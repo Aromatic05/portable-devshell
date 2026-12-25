@@ -2,7 +2,9 @@ import type { DriverStatusEntry, InstanceStatusEntry } from "@portable-devshell/
 import { useState, type FormEvent } from "react";
 import { Button } from "../ui/Button.js";
 import { Dialog } from "../ui/Dialog.js";
-import { Input, Select, Textarea } from "../ui/Input.js";
+import { Input, Textarea } from "../ui/Input.js";
+import { PopoverMenu, type PopoverMenuOption } from "../ui/PopoverMenu.js";
+import { Switch } from "../ui/Switch.js";
 
 export interface NewProjectModalProps {
     open: boolean;
@@ -33,6 +35,25 @@ function NewProjectForm({
     const [instructions, setInstructions] = useState("");
     const [submitting, setSubmitting] = useState(false);
     const [error, setError] = useState<string | undefined>(undefined);
+
+    const instanceOptions: PopoverMenuOption[] = instances.map((entry) => ({
+        value: entry.name,
+        label: entry.name,
+        description: entry.ready ? "Ready" : "Offline",
+        icon: (
+            <span
+                className={`status-dot ${entry.ready ? "status-dot--completed" : "status-dot--failed"}`}
+            />
+        ),
+    }));
+
+    const driverOptions: PopoverMenuOption[] = [
+        { value: "", label: "Auto" },
+        ...drivers.map((entry) => ({
+            value: entry.config.id,
+            label: entry.config.name,
+        })),
+    ];
 
     const handleSubmit = async (event: FormEvent): Promise<void> => {
         event.preventDefault();
@@ -86,19 +107,15 @@ function NewProjectForm({
                     <label className="form-label" htmlFor="project-instance">
                         Target Instance
                     </label>
-                    {instances.length > 0 ? (
-                        <Select
+                    {instanceOptions.length > 0 ? (
+                        <PopoverMenu
                             id="project-instance"
+                            ariaLabel="Target Instance"
                             size="md"
                             value={instance}
-                            onChange={(event) => setInstance(event.target.value)}
-                        >
-                            {instances.map((entry) => (
-                                <option key={entry.name} value={entry.name}>
-                                    {entry.name}
-                                </option>
-                            ))}
-                        </Select>
+                            options={instanceOptions}
+                            onChange={setInstance}
+                        />
                     ) : (
                         <Input
                             id="project-instance"
@@ -114,19 +131,14 @@ function NewProjectForm({
                     <label className="form-label" htmlFor="project-driver">
                         Default Driver
                     </label>
-                    <Select
+                    <PopoverMenu
                         id="project-driver"
+                        ariaLabel="Default Driver"
                         size="md"
                         value={driverId}
-                        onChange={(event) => setDriverId(event.target.value)}
-                    >
-                        <option value="">Auto</option>
-                        {drivers.map((entry) => (
-                            <option key={entry.config.id} value={entry.config.id}>
-                                {entry.config.name}
-                            </option>
-                        ))}
-                    </Select>
+                        options={driverOptions}
+                        onChange={setDriverId}
+                    />
                 </div>
             </div>
 
@@ -145,14 +157,11 @@ function NewProjectForm({
                 />
             </div>
 
-            <label className="form-checkbox">
-                <input
-                    type="checkbox"
-                    checked={gitWorktreeDefault}
-                    onChange={(event) => setGitWorktreeDefault(event.target.checked)}
-                />
-                <span>Default new sessions to isolated Git worktrees</span>
-            </label>
+            <Switch
+                checked={gitWorktreeDefault}
+                onChange={setGitWorktreeDefault}
+                label="Default new sessions to isolated Git worktrees"
+            />
 
             <div className="form-field">
                 <label className="form-label" htmlFor="project-instructions">

@@ -7,11 +7,14 @@ import {
     CpuIcon,
     EditSquareIcon,
     FolderIcon,
+    ListDetailsIcon,
+    PanelBottomIcon,
     PanelLeftIcon,
     PanelRightIcon,
     PlusIcon,
     SearchIcon,
     SettingsIcon,
+    SparklesIcon,
     SunIcon,
 } from "../ui/Icons.js";
 
@@ -24,10 +27,14 @@ export interface CommandPaletteProps {
     onSelectThread: (threadId: string) => void;
     onOpenNewThread: (projectId?: string) => void;
     onOpenNewProject: () => void;
+    onOpenProjectSettings: (projectId: string) => void;
     onOpenSpawnModal: () => void;
     onOpenSettings: (tab: SettingsTabId) => void;
     onToggleTheme: () => void;
-    onToggleContextCard: () => void;
+    onToggleThreadDetails: () => void;
+    onToggleTerminalDrawer: () => void;
+    onToggleWorkspaceSheet: () => void;
+    onCompactContext: () => void;
     onToggleSidebar: () => void;
 }
 
@@ -51,10 +58,14 @@ export function CommandPalette({
     onSelectThread,
     onOpenNewThread,
     onOpenNewProject,
+    onOpenProjectSettings,
     onOpenSpawnModal,
     onOpenSettings,
     onToggleTheme,
-    onToggleContextCard,
+    onToggleThreadDetails,
+    onToggleTerminalDrawer,
+    onToggleWorkspaceSheet,
+    onCompactContext,
     onToggleSidebar,
 }: CommandPaletteProps) {
     const [query, setQuery] = useState("");
@@ -92,15 +103,27 @@ export function CommandPalette({
         ];
 
         if (hasActiveThread) {
-            list.push({
-                id: "act-spawn",
-                group: "Actions",
-                label: "Spawn Subagent",
-                subtitle: "Delegate a task to a child agent",
-                keywords: "spawn child subagent delegate agent",
-                icon: <PlusIcon size={14} />,
-                run: () => onOpenSpawnModal(),
-            });
+            list.push(
+                {
+                    id: "act-spawn",
+                    group: "Actions",
+                    label: "Spawn Subagent",
+                    subtitle: "Delegate a task to a child agent",
+                    keywords: "spawn child subagent delegate agent",
+                    icon: <PlusIcon size={14} />,
+                    run: () => onOpenSpawnModal(),
+                },
+                {
+                    id: "act-compact",
+                    group: "Actions",
+                    label: "Compact Context",
+                    subtitle: "Summarize and shrink active conversation context",
+                    hint: "/compact",
+                    keywords: "compact context tokens shrink summarize",
+                    icon: <SparklesIcon size={14} />,
+                    run: () => onCompactContext(),
+                },
+            );
         }
 
         list.push(
@@ -118,7 +141,7 @@ export function CommandPalette({
                 group: "Actions",
                 label: "Agent Providers",
                 subtitle: "Configure Native, Claude, Codex, and ACP drivers",
-                keywords: "providers drivers models claude codex acp native",
+                keywords: "providers drivers models claude codex acp native agy",
                 icon: <CpuIcon size={14} />,
                 run: () => onOpenSettings("providers"),
             },
@@ -126,7 +149,7 @@ export function CommandPalette({
                 id: "act-settings",
                 group: "Actions",
                 label: "Open Settings",
-                subtitle: "Appearance, shortcuts, and environments",
+                subtitle: "Appearance, projects, shortcuts, and environments",
                 hint: "⌘,",
                 keywords: "settings preferences configuration",
                 icon: <SettingsIcon size={14} />,
@@ -142,13 +165,31 @@ export function CommandPalette({
                 run: () => onToggleTheme(),
             },
             {
-                id: "act-context",
+                id: "act-details",
                 group: "Actions",
-                label: "Toggle Context Card",
-                subtitle: "Show or hide changes and subagents panel",
-                keywords: "context diff inspector card panel",
+                label: "Toggle Thread Details",
+                subtitle: "Show or hide compact floating session summary",
+                keywords: "details context card summary",
+                icon: <ListDetailsIcon size={14} />,
+                run: () => onToggleThreadDetails(),
+            },
+            {
+                id: "act-terminal",
+                group: "Actions",
+                label: "Toggle Terminal Drawer",
+                subtitle: "Open or close bottom workspace terminal",
+                keywords: "terminal shell console drawer",
+                icon: <PanelBottomIcon size={14} />,
+                run: () => onToggleTerminalDrawer(),
+            },
+            {
+                id: "act-sheet",
+                group: "Actions",
+                label: "Toggle Workspace Sheet",
+                subtitle: "Open multi-tab Diff, Files, Subagents, and Tools sheet",
+                keywords: "workspace sheet diff files panel open",
                 icon: <PanelRightIcon size={14} />,
-                run: () => onToggleContextCard(),
+                run: () => onToggleWorkspaceSheet(),
             },
             {
                 id: "act-sidebar",
@@ -179,6 +220,16 @@ export function CommandPalette({
                     </span>
                 ),
                 run: () => onOpenNewThread(project.id),
+            });
+            list.push({
+                id: `proj-settings-${project.id}`,
+                group: "Projects",
+                label: `Project Settings: ${project.name}`,
+                subtitle: "Runtime, instructions, memory, schedules & scripts",
+                hint: "Settings",
+                keywords: `project settings ${project.name} instructions scripts schedules`,
+                icon: <SettingsIcon size={14} />,
+                run: () => onOpenProjectSettings(project.id),
             });
         }
 
@@ -212,10 +263,14 @@ export function CommandPalette({
         query,
         onOpenNewThread,
         onOpenNewProject,
+        onOpenProjectSettings,
         onOpenSpawnModal,
         onOpenSettings,
         onToggleTheme,
-        onToggleContextCard,
+        onToggleThreadDetails,
+        onToggleTerminalDrawer,
+        onToggleWorkspaceSheet,
+        onCompactContext,
         onToggleSidebar,
         onSelectThread,
     ]);

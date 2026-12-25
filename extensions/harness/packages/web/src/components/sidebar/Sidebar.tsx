@@ -1,20 +1,28 @@
 import type { ConnectionState } from "@portable-devshell/harness-client-runtime";
-import type { ProjectRecord, ThreadRecord } from "@portable-devshell/harness-contracts";
-import { useEffect, useMemo, useRef, useState, type MouseEvent } from "react";
+import type {
+    DriverStatusEntry,
+    ProjectRecord,
+    ThreadRecord,
+} from "@portable-devshell/harness-contracts";
+import { useEffect, useMemo, useRef, useState, type FormEvent, type MouseEvent } from "react";
 import {
     buildThreadTree,
-    flattenThreadTree,
+    countDescendants,
     formatDriverLabel,
     formatRelativeTime,
+    getLeafPathName,
     getMonogramTone,
     getProjectMonogram,
     getRunStateDotClass,
     isThreadActiveRunState,
+    treeNodeContains,
+    type ThreadTreeNode,
 } from "../../lib/format.js";
 import type { ThemeMode } from "../../lib/theme.js";
 import type { SettingsTabId } from "../modals/SettingsModal.js";
 import { Button } from "../ui/Button.js";
 import {
+    ArchiveIcon,
     BrainIcon,
     CheckIcon,
     ChevronDownIcon,
@@ -28,8 +36,10 @@ import {
     MoonIcon,
     MoreHorizontalIcon,
     PanelLeftIcon,
+    PencilIcon,
     PinIcon,
     PlusIcon,
+    ProviderGlyph,
     SearchIcon,
     SettingsIcon,
     SunIcon,
@@ -41,6 +51,7 @@ export interface SidebarProps {
     connectionState: ConnectionState;
     projects: readonly ProjectRecord[];
     threads: readonly ThreadRecord[];
+    drivers: readonly DriverStatusEntry[];
     activeThreadId?: string;
     pinnedThreadIds: ReadonlySet<string>;
     theme: ThemeMode;
@@ -52,26 +63,29 @@ export interface SidebarProps {
     onToggleCollapse: () => void;
     onOpenNewThread: (projectId?: string) => void;
     onOpenNewProject: () => void;
+    onOpenProjectSettings: (projectId: string) => void;
+    onDeleteProject: (projectId: string) => void;
     onOpenSettings: (tab: SettingsTabId) => void;
-    onTogglePinThread: (threadId: string) => void;
+    onTogglePinThread: (thread: ThreadRecord) => void;
+    onRenameThread: (threadId: string, title: string) => void;
     onSpawnSubagent: (thread: ThreadRecord) => void;
-    onTerminateThread: (threadId: string) => void;
+    onArchiveThread: (threadId: string) => void;
+    onDeleteThread: (threadId: string) => void;
     onCopyPath: (path: string) => void;
     onCloseMobile: () => void;
 }
 
 type ThreadFilterMode = "all" | "active" | "approvals";
 
-interface ContextMenuState {
-    thread: ThreadRecord;
-    x: number;
-    y: number;
-}
+type ContextMenuState =
+    | { kind: "thread"; thread: ThreadRecord; x: number; y: number }
+    | { kind: "project"; project: ProjectRecord; x: number; y: number };
 
 export function Sidebar({
     connectionState,
     projects,
     threads,
+    drivers,
     activeThreadId,
     pinnedThreadIds,
     theme,
@@ -83,10 +97,14 @@ export function Sidebar({
     onToggleCollapse,
     onOpenNewThread,
     onOpenNewProject,
+    onOpenProjectSettings,
+    onDeleteProject,
     onOpenSettings,
     onTogglePinThread,
+    onRenameThread,
     onSpawnSubagent,
-    onTerminateThread,
+    onArchiveThread,
+    onDeleteThread,
     onCopyPath,
     onCloseMobile,
 }: SidebarProps) {
@@ -95,9 +113,23 @@ export function Sidebar({
     const [collapsedProjects, setCollapsedProjects] = useState<ReadonlySet<string>>(
         () => new Set(),
     );
+    // Manual expand/collapse overrides for parent threads in Explorer tree
+    const [treeExpandOverrides, setTreeExpandOverrides] = useState<ReadonlyMap<string, boolean>>(
+        () => new Map(),
+    );
     const [doneExpanded, setDoneExpanded] = useState(false);
     const [contextMenu, setContextMenu] = useState<ContextMenuState | undefined>(undefined);
+    const [renamingThreadId, setRenamingThreadId] = useState<string | undefined>(undefined);
+    const [renameDraft, setRenameDraft] = useState("");
     const menuRef = useRef<HTMLDivElement | null>(null);
+
+    const driverById = useMemo(() => {
+        const map = new Map<string, DriverStatusEntry>();
+        for (const entry of drivers) {
+            map.set(entry.config.id, entry);
+        }
+        return map;
+    }, [drivers]);
 
     useEffect(() => {
         if (contextMenu === undefined) {
@@ -180,7 +212,7 @@ export function Sidebar({
 
         const groups: Array<{
             project: ProjectRecord;
-            nodes: ReturnType<typeof flattenThreadTree>;
+            roots: ThreadTreeNode[];
         }> = [];
         const knownIds = new Set<string>();
 
@@ -195,7 +227,7 @@ export function Sidebar({
             }
             groups.push({
                 project,
-                nodes: flattenThreadTree(buildThreadTree(projectThreads, pinnedThreadIds)),
+                roots: buildThreadTree(projectThreads, pinnedThreadIds),
             });
         }
 
@@ -209,7 +241,7 @@ export function Sidebar({
                     createdAt: orphanThreads[0].createdAt,
                     updatedAt: orphanThreads[0].updatedAt,
                 },
-                nodes: flattenThreadTree(buildThreadTree(orphanThreads, pinnedThreadIds)),
+                roots: buildThreadTree(orphanThreads, pinnedThreadIds),
             });
         }
 
@@ -234,108 +266,321 @@ export function Sidebar({
         });
     };
 
+    const isNodeExpanded = (node: ThreadTreeNode): boolean => {
+        const override = treeExpandOverrides.get(node.thread.id);
+        if (override !== undefined) {
+            return override;
+        }
+        if (node.thread.id === activeThreadId) {
+            return true;
+        }
+        return treeNodeContains(
+            node,
+            (desc) =>
+                desc.id === activeThreadId ||
+                desc.runState === "running" ||
+                desc.runState === "waiting_approval" ||
+                desc.pendingApprovalCount > 0,
+        );
+    };
+
+    const toggleNodeExpanded = (node: ThreadTreeNode, event: MouseEvent): void => {
+        event.stopPropagation();
+        const currentlyExpanded = isNodeExpanded(node);
+        setTreeExpandOverrides((prev) => {
+            const next = new Map(prev);
+            next.set(node.thread.id, !currentlyExpanded);
+            return next;
+        });
+    };
+
     const openMenuForThread = (thread: ThreadRecord, event: MouseEvent): void => {
         event.preventDefault();
         event.stopPropagation();
         const viewportW = typeof window !== "undefined" ? window.innerWidth : 1280;
         const viewportH = typeof window !== "undefined" ? window.innerHeight : 800;
-        const x = Math.min(event.clientX, viewportW - 200);
-        const y = Math.min(event.clientY, viewportH - 170);
-        setContextMenu({ thread, x: Math.max(8, x), y: Math.max(8, y) });
+        const x = Math.min(event.clientX, viewportW - 210);
+        const y = Math.min(event.clientY, viewportH - 220);
+        setContextMenu({ kind: "thread", thread, x: Math.max(8, x), y: Math.max(8, y) });
     };
 
-    const renderThreadRow = (thread: ThreadRecord, depth: number) => {
+    const openMenuForProject = (project: ProjectRecord, event: MouseEvent): void => {
+        if (project.id === "__unassigned__") {
+            return;
+        }
+        event.preventDefault();
+        event.stopPropagation();
+        const viewportW = typeof window !== "undefined" ? window.innerWidth : 1280;
+        const viewportH = typeof window !== "undefined" ? window.innerHeight : 800;
+        const x = Math.min(event.clientX, viewportW - 210);
+        const y = Math.min(event.clientY, viewportH - 180);
+        setContextMenu({ kind: "project", project, x: Math.max(8, x), y: Math.max(8, y) });
+    };
+
+    const commitRename = (event: FormEvent, threadId: string): void => {
+        event.preventDefault();
+        const trimmed = renameDraft.trim();
+        if (trimmed.length > 0) {
+            onRenameThread(threadId, trimmed);
+        }
+        setRenamingThreadId(undefined);
+    };
+
+    const renderSubagentNode = (node: ThreadTreeNode) => {
+        const { thread, children } = node;
         const active = thread.id === activeThreadId;
-        const isPinned = pinnedThreadIds.has(thread.id);
-        const indentPx = 10 + depth * 14;
+        const hasChildren = children.length > 0;
+        const expanded = hasChildren ? isNodeExpanded(node) : false;
+        const leafName = getLeafPathName(thread.path, thread.title);
         const activeRun = isThreadActiveRunState(thread.runState);
-        const relTime = formatRelativeTime(thread.lastActivity ?? thread.updatedAt);
+        const drvEntry = driverById.get(thread.driverInstanceId);
+        const drvHint =
+            drvEntry !== undefined
+                ? `${drvEntry.config.name} ${drvEntry.config.command ?? ""}`
+                : "";
 
         return (
             <div
                 key={thread.id}
-                className={`thread-row-wrap${active ? " thread-row-wrap--active" : ""}`}
-                onContextMenu={(event) => openMenuForThread(thread, event)}
+                className="subagent-node"
+                data-testid={`subagent-node-${thread.id}`}
             >
-                <button
-                    type="button"
-                    role="treeitem"
-                    aria-selected={active}
-                    className={`thread-row${active ? " thread-row--active" : ""}`}
-                    style={{ paddingLeft: indentPx }}
-                    onClick={() => {
-                        onSelectThread(thread.id);
-                        onCloseMobile();
-                    }}
+                <div
+                    className={`subagent-row-wrap${active ? " subagent-row-wrap--active" : ""}`}
+                    onContextMenu={(event) => openMenuForThread(thread, event)}
                 >
-                    {depth > 0 ? (
-                        <span
-                            className="thread-row-connector"
-                            style={{ left: indentPx - 8 }}
-                            aria-hidden="true"
-                        />
+                    {hasChildren ? (
+                        <button
+                            type="button"
+                            className="subagent-tree-toggle"
+                            aria-label={expanded ? `Collapse ${leafName}` : `Expand ${leafName}`}
+                            aria-expanded={expanded}
+                            onClick={(event) => toggleNodeExpanded(node, event)}
+                        >
+                            <ChevronRightIcon
+                                size={11}
+                                className={`chevron-rot${expanded ? " chevron-rot--open" : ""}`}
+                            />
+                        </button>
+                    ) : (
+                        <span className="subagent-tree-spacer" aria-hidden="true" />
+                    )}
+
+                    <button
+                        type="button"
+                        role="treeitem"
+                        aria-selected={active}
+                        className={`subagent-row${active ? " subagent-row--active" : ""}`}
+                        title={`${thread.title} (${thread.path})`}
+                        onClick={() => {
+                            onSelectThread(thread.id);
+                            onCloseMobile();
+                        }}
+                    >
+                        <span className="subagent-glyph-slot">
+                            <ProviderGlyph driver={thread.driverKind} hint={drvHint} size={13} />
+                            {activeRun ? (
+                                <span
+                                    className={`${getRunStateDotClass(thread.runState)} subagent-live-dot`}
+                                    title={thread.runState}
+                                />
+                            ) : null}
+                        </span>
+
+                        <span className="subagent-leaf-name mono" dir="ltr">
+                            {leafName}
+                        </span>
+
+                        <span className="subagent-row-right">
+                            {thread.pendingApprovalCount > 0 ? (
+                                <span
+                                    className="thread-approval-dot tabular-nums"
+                                    title={`${thread.pendingApprovalCount} pending approval`}
+                                >
+                                    {thread.pendingApprovalCount}
+                                </span>
+                            ) : thread.runState === "running" ? (
+                                <span className="subagent-status-chip subagent-status-chip--running">
+                                    run
+                                </span>
+                            ) : thread.runState === "failed" ? (
+                                <span className="subagent-status-chip subagent-status-chip--failed">
+                                    err
+                                </span>
+                            ) : thread.runState === "completed" ? (
+                                <CheckIcon size={11} className="subagent-done-icon" />
+                            ) : null}
+                        </span>
+                    </button>
+
+                    <button
+                        type="button"
+                        className="thread-more-btn thread-more-btn--compact"
+                        aria-label={`Thread actions for ${thread.title}`}
+                        title="Thread actions"
+                        onClick={(event) => openMenuForThread(thread, event)}
+                    >
+                        <MoreHorizontalIcon size={13} />
+                    </button>
+                </div>
+
+                {hasChildren && expanded ? (
+                    <div className="subagent-tree-branch" role="group">
+                        {children.map((grandChild) => renderSubagentNode(grandChild))}
+                    </div>
+                ) : null}
+            </div>
+        );
+    };
+
+    const renderMainThreadNode = (node: ThreadTreeNode) => {
+        const { thread, children } = node;
+        const active = thread.id === activeThreadId;
+        const isPinned = thread.pinned === true || pinnedThreadIds.has(thread.id);
+        const hasChildren = children.length > 0;
+        const expanded = hasChildren ? isNodeExpanded(node) : false;
+        const childCount = hasChildren ? countDescendants(node) : 0;
+        const activeRun = isThreadActiveRunState(thread.runState);
+        const relTime = formatRelativeTime(thread.lastActivity ?? thread.updatedAt);
+        const isRenaming = renamingThreadId === thread.id;
+
+        return (
+            <div key={thread.id} className="main-thread-group">
+                <div
+                    className={`thread-row-wrap${active ? " thread-row-wrap--active" : ""}`}
+                    onContextMenu={(event) => openMenuForThread(thread, event)}
+                >
+                    {isRenaming ? (
+                        <form
+                            className="thread-rename-form"
+                            onSubmit={(event) => commitRename(event, thread.id)}
+                        >
+                            <input
+                                type="text"
+                                className="ui-input ui-input--sm"
+                                aria-label="Rename session"
+                                value={renameDraft}
+                                autoFocus
+                                onChange={(event) => setRenameDraft(event.target.value)}
+                                onKeyDown={(event) => {
+                                    if (event.key === "Escape") {
+                                        setRenamingThreadId(undefined);
+                                    }
+                                }}
+                                onBlur={() => setRenamingThreadId(undefined)}
+                            />
+                        </form>
+                    ) : (
+                        <button
+                            type="button"
+                            role="treeitem"
+                            aria-selected={active}
+                            aria-expanded={hasChildren ? expanded : undefined}
+                            className={`thread-row${active ? " thread-row--active" : ""}`}
+                            onClick={() => {
+                                onSelectThread(thread.id);
+                                onCloseMobile();
+                            }}
+                        >
+                            <div className="thread-row-main">
+                                <div className="thread-row-line1">
+                                    <span className="thread-row-title-wrap">
+                                        {isPinned ? (
+                                            <PinIcon
+                                                size={11}
+                                                className="thread-pin-icon"
+                                                aria-label="Pinned"
+                                            />
+                                        ) : null}
+                                        <span className="thread-row-title" dir="auto">
+                                            {thread.title}
+                                        </span>
+                                    </span>
+
+                                    <span className="thread-row-status tabular-nums">
+                                        {thread.pendingApprovalCount > 0 ? (
+                                            <span
+                                                className="thread-approval-dot"
+                                                title={`${thread.pendingApprovalCount} pending approval`}
+                                            >
+                                                {thread.pendingApprovalCount}
+                                            </span>
+                                        ) : activeRun ? (
+                                            <span
+                                                className={getRunStateDotClass(thread.runState)}
+                                                title={thread.runState}
+                                            />
+                                        ) : thread.runState === "completed" ? (
+                                            <span className="thread-status-quiet" title="Done">
+                                                <CheckIcon size={11} />
+                                                <span>{relTime}</span>
+                                            </span>
+                                        ) : (
+                                            <span className="thread-status-quiet">{relTime}</span>
+                                        )}
+                                    </span>
+                                </div>
+
+                                <div className="thread-row-line2">
+                                    <span className="thread-row-instance" dir="ltr">
+                                        <MonitorIcon size={11} />
+                                        <span>{thread.target.instance}</span>
+                                        <span className="meta-dot">·</span>
+                                        <span className="thread-row-driver">
+                                            {formatDriverLabel(thread.driverKind)}
+                                        </span>
+                                    </span>
+                                    {hasChildren ? (
+                                        <span className="thread-children-placeholder" />
+                                    ) : null}
+                                </div>
+                            </div>
+                        </button>
+                    )}
+
+                    {hasChildren && !isRenaming ? (
+                        <button
+                            type="button"
+                            className="thread-children-pill"
+                            aria-label={
+                                expanded
+                                    ? `Collapse subagents for ${thread.title}`
+                                    : `Expand subagents for ${thread.title}`
+                            }
+                            aria-expanded={expanded}
+                            title={`${childCount} subagent${childCount === 1 ? "" : "s"}`}
+                            onClick={(event) => toggleNodeExpanded(node, event)}
+                        >
+                            <ChevronRightIcon
+                                size={10}
+                                className={`chevron-rot${expanded ? " chevron-rot--open" : ""}`}
+                            />
+                            <span className="tabular-nums">{childCount}</span>
+                        </button>
                     ) : null}
 
-                    <div className="thread-row-main">
-                        <div className="thread-row-line1">
-                            <span className="thread-row-title-wrap">
-                                {isPinned ? (
-                                    <PinIcon
-                                        size={11}
-                                        className="thread-pin-icon"
-                                        aria-label="Pinned"
-                                    />
-                                ) : null}
-                                <span className="thread-row-title" dir="auto">
-                                    {thread.title}
-                                </span>
-                            </span>
+                    {!isRenaming ? (
+                        <button
+                            type="button"
+                            className="thread-more-btn"
+                            aria-label={`Thread actions for ${thread.title}`}
+                            title="Thread actions"
+                            onClick={(event) => openMenuForThread(thread, event)}
+                        >
+                            <MoreHorizontalIcon size={14} />
+                        </button>
+                    ) : null}
+                </div>
 
-                            <span className="thread-row-status">
-                                {thread.pendingApprovalCount > 0 ? (
-                                    <span
-                                        className="thread-approval-dot"
-                                        title={`${thread.pendingApprovalCount} pending approval`}
-                                    >
-                                        {thread.pendingApprovalCount}
-                                    </span>
-                                ) : activeRun ? (
-                                    <span
-                                        className={getRunStateDotClass(thread.runState)}
-                                        title={thread.runState}
-                                    />
-                                ) : thread.runState === "completed" ? (
-                                    <span className="thread-status-quiet" title="Done">
-                                        <CheckIcon size={11} />
-                                        <span>{relTime}</span>
-                                    </span>
-                                ) : (
-                                    <span className="thread-status-quiet">{relTime}</span>
-                                )}
-                            </span>
-                        </div>
-
-                        <div className="thread-row-line2">
-                            <span className="thread-row-instance" dir="ltr">
-                                <MonitorIcon size={11} />
-                                <span>{thread.target.instance}</span>
-                            </span>
-                            <span className="thread-row-driver">
-                                {formatDriverLabel(thread.driverKind)}
-                            </span>
-                        </div>
+                {hasChildren && expanded ? (
+                    <div
+                        className="subagent-tree-branch"
+                        role="group"
+                        aria-label={`Subagents of ${thread.title}`}
+                    >
+                        {children.map((child) => renderSubagentNode(child))}
                     </div>
-                </button>
-
-                <button
-                    type="button"
-                    className="thread-more-btn"
-                    aria-label={`Thread actions for ${thread.title}`}
-                    title="Thread actions"
-                    onClick={(event) => openMenuForThread(thread, event)}
-                >
-                    <MoreHorizontalIcon size={14} />
-                </button>
+                ) : null}
             </div>
         );
     };
@@ -467,12 +712,17 @@ export function Sidebar({
                             </Button>
                         </div>
                     ) : (
-                        groupedProjects.map(({ project, nodes }) => {
+                        groupedProjects.map(({ project, roots }) => {
                             const isProjectCollapsed = collapsedProjects.has(project.id);
                             const tone = getMonogramTone(project.name);
                             return (
                                 <div key={project.id} className="project-group">
-                                    <div className="project-group-header">
+                                    <div
+                                        className="project-group-header"
+                                        onContextMenu={(event) =>
+                                            openMenuForProject(project, event)
+                                        }
+                                    >
                                         <button
                                             type="button"
                                             className="project-group-toggle"
@@ -489,40 +739,64 @@ export function Sidebar({
                                             <span className="project-group-name">
                                                 {project.name}
                                             </span>
-                                            <span className="project-chevron">
-                                                {isProjectCollapsed ? (
-                                                    <ChevronRightIcon size={12} />
-                                                ) : (
-                                                    <ChevronDownIcon size={12} />
-                                                )}
-                                            </span>
                                         </button>
 
-                                        {project.id !== "__unassigned__" ? (
+                                        <div className="project-header-actions">
+                                            {project.id !== "__unassigned__" ? (
+                                                <>
+                                                    <button
+                                                        type="button"
+                                                        className="project-action-btn"
+                                                        aria-label={`New session in ${project.name}`}
+                                                        title={`New session in ${project.name}`}
+                                                        onClick={() => {
+                                                            onOpenNewThread(project.id);
+                                                            onCloseMobile();
+                                                        }}
+                                                    >
+                                                        <PlusIcon size={13} />
+                                                    </button>
+                                                    <button
+                                                        type="button"
+                                                        className="project-action-btn"
+                                                        aria-label={`Project settings for ${project.name}`}
+                                                        title={`Project settings for ${project.name}`}
+                                                        onClick={() => {
+                                                            onOpenProjectSettings(project.id);
+                                                            onCloseMobile();
+                                                        }}
+                                                    >
+                                                        <SettingsIcon size={13} />
+                                                    </button>
+                                                </>
+                                            ) : null}
                                             <button
                                                 type="button"
-                                                className="project-add-btn"
-                                                aria-label={`New session in ${project.name}`}
-                                                title={`New session in ${project.name}`}
-                                                onClick={() => {
-                                                    onOpenNewThread(project.id);
-                                                    onCloseMobile();
-                                                }}
+                                                className="project-chevron-btn"
+                                                aria-label={
+                                                    isProjectCollapsed
+                                                        ? `Expand ${project.name}`
+                                                        : `Collapse ${project.name}`
+                                                }
+                                                onClick={() => toggleProjectCollapsed(project.id)}
                                             >
-                                                <PlusIcon size={14} />
+                                                <ChevronDownIcon
+                                                    size={12}
+                                                    className={`project-chevron-icon${isProjectCollapsed ? " project-chevron-icon--collapsed" : ""}`}
+                                                />
                                             </button>
-                                        ) : null}
+                                        </div>
                                     </div>
 
                                     {!isProjectCollapsed ? (
                                         <div className="project-group-list">
-                                            {nodes.length === 0 ? (
+                                            {roots.length === 0 ? (
                                                 <div className="project-empty-hint">
                                                     No sessions yet
                                                 </div>
                                             ) : (
-                                                nodes.map(({ thread, depth }) =>
-                                                    renderThreadRow(thread, depth),
+                                                roots.map((rootNode) =>
+                                                    renderMainThreadNode(rootNode),
                                                 )
                                             )}
                                         </div>
@@ -540,16 +814,17 @@ export function Sidebar({
                                 aria-expanded={doneExpanded}
                                 onClick={() => setDoneExpanded((prev) => !prev)}
                             >
-                                <span>Done ({doneThreads.length})</span>
-                                {doneExpanded ? (
-                                    <ChevronDownIcon size={13} />
-                                ) : (
-                                    <ChevronRightIcon size={13} />
-                                )}
+                                <span className="tabular-nums">Done ({doneThreads.length})</span>
+                                <ChevronRightIcon
+                                    size={13}
+                                    className={`chevron-rot${doneExpanded ? " chevron-rot--open" : ""}`}
+                                />
                             </button>
                             {doneExpanded ? (
                                 <div className="project-group-list">
-                                    {doneThreads.map((thread) => renderThreadRow(thread, 0))}
+                                    {buildThreadTree(doneThreads, pinnedThreadIds).map((node) =>
+                                        renderMainThreadNode(node),
+                                    )}
                                 </div>
                             ) : null}
                         </div>
@@ -603,58 +878,147 @@ export function Sidebar({
                     role="menu"
                     style={{ left: contextMenu.x, top: contextMenu.y }}
                 >
-                    <button
-                        type="button"
-                        role="menuitem"
-                        className="context-menu-item"
-                        onClick={() => {
-                            onTogglePinThread(contextMenu.thread.id);
-                            setContextMenu(undefined);
-                        }}
-                    >
-                        <PinIcon size={13} />
-                        <span>{pinnedThreadIds.has(contextMenu.thread.id) ? "Unpin" : "Pin"}</span>
-                    </button>
-                    <button
-                        type="button"
-                        role="menuitem"
-                        className="context-menu-item"
-                        onClick={() => {
-                            onCopyPath(contextMenu.thread.path);
-                            setContextMenu(undefined);
-                        }}
-                    >
-                        <CopyIcon size={13} />
-                        <span className="mono" dir="ltr">
-                            Copy {contextMenu.thread.path}
-                        </span>
-                    </button>
-                    <button
-                        type="button"
-                        role="menuitem"
-                        className="context-menu-item"
-                        onClick={() => {
-                            onSpawnSubagent(contextMenu.thread);
-                            setContextMenu(undefined);
-                        }}
-                    >
-                        <PlusIcon size={13} />
-                        <span>Spawn Subagent</span>
-                    </button>
-                    {contextMenu.thread.lifecycle === "alive" ? (
-                        <button
-                            type="button"
-                            role="menuitem"
-                            className="context-menu-item context-menu-item--danger"
-                            onClick={() => {
-                                onTerminateThread(contextMenu.thread.id);
-                                setContextMenu(undefined);
-                            }}
-                        >
-                            <TrashIcon size={13} />
-                            <span>Archive / Terminate</span>
-                        </button>
-                    ) : null}
+                    {contextMenu.kind === "project" ? (
+                        <>
+                            <button
+                                type="button"
+                                role="menuitem"
+                                className="context-menu-item"
+                                onClick={() => {
+                                    onOpenNewThread(contextMenu.project.id);
+                                    setContextMenu(undefined);
+                                }}
+                            >
+                                <PlusIcon size={13} />
+                                <span>New Session</span>
+                            </button>
+                            <button
+                                type="button"
+                                role="menuitem"
+                                className="context-menu-item"
+                                onClick={() => {
+                                    onOpenProjectSettings(contextMenu.project.id);
+                                    setContextMenu(undefined);
+                                }}
+                            >
+                                <SettingsIcon size={13} />
+                                <span>Project Settings…</span>
+                            </button>
+                            <button
+                                type="button"
+                                role="menuitem"
+                                className="context-menu-item"
+                                onClick={() => {
+                                    onCopyPath(
+                                        `${contextMenu.project.target.instance}:${contextMenu.project.target.path}`,
+                                    );
+                                    setContextMenu(undefined);
+                                }}
+                            >
+                                <CopyIcon size={13} />
+                                <span>Copy Target Path</span>
+                            </button>
+                            <div className="context-menu-divider" />
+                            <button
+                                type="button"
+                                role="menuitem"
+                                className="context-menu-item context-menu-item--danger"
+                                onClick={() => {
+                                    onDeleteProject(contextMenu.project.id);
+                                    setContextMenu(undefined);
+                                }}
+                            >
+                                <TrashIcon size={13} />
+                                <span>Delete Project</span>
+                            </button>
+                        </>
+                    ) : (
+                        <>
+                            <button
+                                type="button"
+                                role="menuitem"
+                                className="context-menu-item"
+                                onClick={() => {
+                                    onTogglePinThread(contextMenu.thread);
+                                    setContextMenu(undefined);
+                                }}
+                            >
+                                <PinIcon size={13} />
+                                <span>
+                                    {contextMenu.thread.pinned === true ||
+                                    pinnedThreadIds.has(contextMenu.thread.id)
+                                        ? "Unpin"
+                                        : "Pin"}
+                                </span>
+                            </button>
+                            <button
+                                type="button"
+                                role="menuitem"
+                                className="context-menu-item"
+                                onClick={() => {
+                                    setRenamingThreadId(contextMenu.thread.id);
+                                    setRenameDraft(contextMenu.thread.title);
+                                    setContextMenu(undefined);
+                                }}
+                            >
+                                <PencilIcon size={13} />
+                                <span>Rename…</span>
+                            </button>
+                            <button
+                                type="button"
+                                role="menuitem"
+                                className="context-menu-item"
+                                onClick={() => {
+                                    onCopyPath(contextMenu.thread.path);
+                                    setContextMenu(undefined);
+                                }}
+                            >
+                                <CopyIcon size={13} />
+                                <span className="mono" dir="ltr">
+                                    Copy {contextMenu.thread.path}
+                                </span>
+                            </button>
+                            <button
+                                type="button"
+                                role="menuitem"
+                                className="context-menu-item"
+                                onClick={() => {
+                                    onSpawnSubagent(contextMenu.thread);
+                                    setContextMenu(undefined);
+                                }}
+                            >
+                                <PlusIcon size={13} />
+                                <span>Spawn Subagent</span>
+                            </button>
+                            <div className="context-menu-divider" />
+                            {contextMenu.thread.lifecycle === "alive" ? (
+                                <button
+                                    type="button"
+                                    role="menuitem"
+                                    className="context-menu-item"
+                                    onClick={() => {
+                                        onArchiveThread(contextMenu.thread.id);
+                                        setContextMenu(undefined);
+                                    }}
+                                >
+                                    <ArchiveIcon size={13} />
+                                    <span>Archive</span>
+                                </button>
+                            ) : null}
+                            <button
+                                type="button"
+                                role="menuitem"
+                                className="context-menu-item context-menu-item--danger"
+                                onClick={() => {
+                                    onDeleteThread(contextMenu.thread.id);
+                                    setContextMenu(undefined);
+                                }}
+                            >
+                                <TrashIcon size={13} />
+                                <span>Delete</span>
+                            </button>
+                        </>
+                    )}
                 </div>
             ) : null}
         </>

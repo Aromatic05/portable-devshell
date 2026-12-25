@@ -8,7 +8,10 @@ import { formatDriverLabel } from "../../lib/format.js";
 import { Badge } from "../ui/Badge.js";
 import { Button } from "../ui/Button.js";
 import { Dialog } from "../ui/Dialog.js";
-import { Input, Select, Textarea } from "../ui/Input.js";
+import { ProviderGlyph } from "../ui/Icons.js";
+import { Input, Textarea } from "../ui/Input.js";
+import { PopoverMenu, type PopoverMenuOption } from "../ui/PopoverMenu.js";
+import { Switch } from "../ui/Switch.js";
 
 export interface SpawnChildModalProps {
     open: boolean;
@@ -45,6 +48,24 @@ function SpawnChildForm({
     const [executionMode, setExecutionMode] = useState<ExecutionMode>(parentThread.executionMode);
     const [submitting, setSubmitting] = useState(false);
     const [error, setError] = useState<string | undefined>(undefined);
+
+    const driverOptions: PopoverMenuOption[] = drivers.map((entry) => ({
+        value: entry.config.id,
+        label: entry.config.name,
+        description: formatDriverLabel(entry.config.driver),
+        icon: (
+            <ProviderGlyph
+                driver={entry.config.driver}
+                hint={`${entry.config.name} ${entry.config.command ?? ""}`}
+                size={13}
+            />
+        ),
+    }));
+
+    const execModeOptions: PopoverMenuOption[] = [
+        { value: "local-hybrid", label: "local-hybrid" },
+        { value: "devshell-strict", label: "devshell-strict" },
+    ];
 
     const handleSubmit = async (event: FormEvent): Promise<void> => {
         event.preventDefault();
@@ -120,33 +141,28 @@ function SpawnChildForm({
                     <label className="form-label" htmlFor="child-driver">
                         Engine Driver
                     </label>
-                    <Select
+                    <PopoverMenu
                         id="child-driver"
+                        ariaLabel="Engine Driver"
                         size="md"
                         value={driverInstanceId}
-                        onChange={(event) => setDriverInstanceId(event.target.value)}
-                    >
-                        {drivers.map((entry) => (
-                            <option key={entry.config.id} value={entry.config.id}>
-                                {entry.config.name} ({formatDriverLabel(entry.config.driver)})
-                            </option>
-                        ))}
-                    </Select>
+                        options={driverOptions}
+                        onChange={setDriverInstanceId}
+                    />
                 </div>
 
                 <div className="form-field">
                     <label className="form-label" htmlFor="child-mode">
                         Execution Mode
                     </label>
-                    <Select
+                    <PopoverMenu
                         id="child-mode"
+                        ariaLabel="Execution Mode"
                         size="md"
                         value={executionMode}
-                        onChange={(event) => setExecutionMode(event.target.value as ExecutionMode)}
-                    >
-                        <option value="local-hybrid">local-hybrid</option>
-                        <option value="devshell-strict">devshell-strict</option>
-                    </Select>
+                        options={execModeOptions}
+                        onChange={(val) => setExecutionMode(val as ExecutionMode)}
+                    />
                 </div>
             </div>
 
@@ -163,14 +179,11 @@ function SpawnChildForm({
                 />
             </div>
 
-            <label className="form-checkbox">
-                <input
-                    type="checkbox"
-                    checked={worktree}
-                    onChange={(event) => setWorktree(event.target.checked)}
-                />
-                <span>Isolate subagent in dedicated Git worktree</span>
-            </label>
+            <Switch
+                checked={worktree}
+                onChange={setWorktree}
+                label="Isolate subagent in dedicated Git worktree"
+            />
 
             <div className="modal-inline-footer">
                 <Button variant="ghost" size="sm" onClick={onClose} disabled={submitting}>

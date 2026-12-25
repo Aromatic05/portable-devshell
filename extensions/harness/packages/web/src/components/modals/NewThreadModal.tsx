@@ -7,7 +7,10 @@ import { useState, type FormEvent } from "react";
 import { formatDriverLabel } from "../../lib/format.js";
 import { Button } from "../ui/Button.js";
 import { Dialog } from "../ui/Dialog.js";
-import { Input, Select } from "../ui/Input.js";
+import { ProviderGlyph } from "../ui/Icons.js";
+import { Input } from "../ui/Input.js";
+import { PopoverMenu, type PopoverMenuOption } from "../ui/PopoverMenu.js";
+import { Switch } from "../ui/Switch.js";
 
 export interface NewThreadModalProps {
     open: boolean;
@@ -37,10 +40,36 @@ function NewThreadForm({
     const [driverInstanceId, setDriverInstanceId] = useState(
         initialProject?.defaultDriverInstanceId ?? drivers[0]?.config.id ?? "",
     );
-    const [executionMode, setExecutionMode] = useState<ExecutionMode>("local-hybrid");
+    const [executionMode, setExecutionMode] = useState<ExecutionMode>(
+        initialProject?.defaultExecutionMode ?? "local-hybrid",
+    );
     const [worktree, setWorktree] = useState(initialProject?.gitWorktreeDefault ?? false);
     const [submitting, setSubmitting] = useState(false);
     const [error, setError] = useState<string | undefined>(undefined);
+
+    const projectOptions: PopoverMenuOption[] = projects.map((project) => ({
+        value: project.id,
+        label: project.name,
+        description: project.target.instance,
+    }));
+
+    const driverOptions: PopoverMenuOption[] = drivers.map((entry) => ({
+        value: entry.config.id,
+        label: entry.config.name,
+        description: formatDriverLabel(entry.config.driver),
+        icon: (
+            <ProviderGlyph
+                driver={entry.config.driver}
+                hint={`${entry.config.name} ${entry.config.command ?? ""}`}
+                size={13}
+            />
+        ),
+    }));
+
+    const execModeOptions: PopoverMenuOption[] = [
+        { value: "local-hybrid", label: "local-hybrid" },
+        { value: "devshell-strict", label: "devshell-strict" },
+    ];
 
     const handleSubmit = async (event: FormEvent): Promise<void> => {
         event.preventDefault();
@@ -83,19 +112,14 @@ function NewThreadForm({
                 <label className="form-label" htmlFor="thread-project">
                     Project
                 </label>
-                <Select
+                <PopoverMenu
                     id="thread-project"
+                    ariaLabel="Project"
                     size="md"
                     value={projectId}
-                    onChange={(event) => setProjectId(event.target.value)}
-                    required
-                >
-                    {projects.map((project) => (
-                        <option key={project.id} value={project.id}>
-                            {project.name} ({project.target.instance})
-                        </option>
-                    ))}
-                </Select>
+                    options={projectOptions}
+                    onChange={setProjectId}
+                />
             </div>
 
             <div className="form-field">
@@ -117,44 +141,36 @@ function NewThreadForm({
                     <label className="form-label" htmlFor="thread-driver">
                         Engine Driver
                     </label>
-                    <Select
+                    <PopoverMenu
                         id="thread-driver"
+                        ariaLabel="Engine Driver"
                         size="md"
                         value={driverInstanceId}
-                        onChange={(event) => setDriverInstanceId(event.target.value)}
-                    >
-                        {drivers.map((entry) => (
-                            <option key={entry.config.id} value={entry.config.id}>
-                                {entry.config.name} ({formatDriverLabel(entry.config.driver)})
-                            </option>
-                        ))}
-                    </Select>
+                        options={driverOptions}
+                        onChange={setDriverInstanceId}
+                    />
                 </div>
 
                 <div className="form-field">
                     <label className="form-label" htmlFor="thread-exec-mode">
                         Execution Mode
                     </label>
-                    <Select
+                    <PopoverMenu
                         id="thread-exec-mode"
+                        ariaLabel="Execution Mode"
                         size="md"
                         value={executionMode}
-                        onChange={(event) => setExecutionMode(event.target.value as ExecutionMode)}
-                    >
-                        <option value="local-hybrid">local-hybrid</option>
-                        <option value="devshell-strict">devshell-strict</option>
-                    </Select>
+                        options={execModeOptions}
+                        onChange={(val) => setExecutionMode(val as ExecutionMode)}
+                    />
                 </div>
             </div>
 
-            <label className="form-checkbox">
-                <input
-                    type="checkbox"
-                    checked={worktree}
-                    onChange={(event) => setWorktree(event.target.checked)}
-                />
-                <span>Create dedicated Git worktree branch</span>
-            </label>
+            <Switch
+                checked={worktree}
+                onChange={setWorktree}
+                label="Create dedicated Git worktree branch"
+            />
 
             <div className="modal-inline-footer">
                 <Button variant="ghost" size="sm" onClick={onClose} disabled={submitting}>

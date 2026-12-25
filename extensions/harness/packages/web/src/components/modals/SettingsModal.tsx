@@ -9,10 +9,18 @@ import type {
     InstanceStatusEntry,
     MemoryRecord,
     MemoryScope,
+    ProjectRecord,
+    ProjectScriptRecord,
+    ScheduleRecord,
     ThreadRecord,
 } from "@portable-devshell/harness-contracts";
 import { useEffect, useMemo, useState, type FormEvent } from "react";
-import { formatDriverLabel } from "../../lib/format.js";
+import {
+    formatCompactNumber,
+    formatDriverLabel,
+    getMonogramTone,
+    getProjectMonogram,
+} from "../../lib/format.js";
 import type { ThemeMode } from "../../lib/theme.js";
 import { Badge, type BadgeVariant } from "../ui/Badge.js";
 import { Button } from "../ui/Button.js";
@@ -20,20 +28,30 @@ import { Dialog } from "../ui/Dialog.js";
 import {
     BotIcon,
     BrainIcon,
+    ClockIcon,
     CpuIcon,
+    FolderIcon,
     GlobeIcon,
-    MoonIcon,
+    PlayIcon,
     PlusIcon,
+    ProviderGlyph,
     RefreshIcon,
     SearchIcon,
     SettingsIcon,
-    SunIcon,
     TrashIcon,
     XIcon,
 } from "../ui/Icons.js";
-import { Input, Select, Textarea } from "../ui/Input.js";
+import { Input, Textarea } from "../ui/Input.js";
+import { PopoverMenu, type PopoverMenuOption } from "../ui/PopoverMenu.js";
+import { Switch } from "../ui/Switch.js";
+import {
+    ProjectSettingsEditor,
+    type ProjectUpdatePayload,
+    type ScheduleUpsertPayload,
+} from "./ProjectSettingsEditor.js";
 
-export type SettingsTabId = "general" | "providers" | "memory" | "automation" | "environments";
+export type SettingsTabId =
+    "general" | "projects" | "providers" | "memory" | "automation" | "environments";
 
 export interface SettingsModalProps {
     open: boolean;
@@ -44,15 +62,20 @@ export interface SettingsModalProps {
     eventLogId?: string;
     shellSeq: number;
     controlConnected: boolean;
+    projects: readonly ProjectRecord[];
     drivers: readonly DriverStatusEntry[];
     instances: readonly InstanceStatusEntry[];
     channels: readonly ChannelAdapterStatus[];
     memories: readonly MemoryRecord[];
+    schedules: readonly ScheduleRecord[];
     activeThread?: ThreadRecord;
     onClose: () => void;
     onChangeTheme: (theme: ThemeMode) => void;
     onUpsertDriver: (config: DriverInstanceConfig) => Promise<void>;
     onDeleteDriver: (driverInstanceId: string) => Promise<void>;
+    onProbeDrivers: (driverInstanceId?: string) => Promise<void>;
+    onUpdateProject: (payload: ProjectUpdatePayload) => Promise<void>;
+    onDeleteProject: (projectId: string) => Promise<void>;
     onUpsertMemory: (input: {
         scope: MemoryScope;
         projectId?: string;
@@ -64,6 +87,10 @@ export interface SettingsModalProps {
         sourceThreadPath?: string;
     }) => Promise<void>;
     onDeleteMemory: (memoryId: string) => Promise<void>;
+    onUpsertSchedule: (input: ScheduleUpsertPayload) => Promise<void>;
+    onDeleteSchedule: (scheduleId: string) => Promise<void>;
+    onTriggerSchedule: (scheduleId: string) => Promise<void>;
+    onRunScript: (script: ProjectScriptRecord) => void;
     onProbeConnection: () => void;
     onResync: () => void;
 }
@@ -87,7 +114,8 @@ const SHORTCUTS: ReadonlyArray<{ keys: string; description: string }> = [
     { keys: "Enter", description: "Send prompt (or steer active run)" },
     { keys: "Alt+Enter", description: "Queue follow-up message" },
     { keys: "Shift+Enter", description: "Insert newline in composer" },
-    { keys: "Esc", description: "Dismiss active modal, menu, or find bar" },
+    { keys: "/ $ @", description: "Inline commands, skills, and workspace files" },
+    { keys: "Esc", description: "Dismiss active modal, popover, or find bar" },
 ];
 
 function scopeVariant(scope: MemoryScope): BadgeVariant {
@@ -107,6 +135,7 @@ interface ProviderEditorProps {
     canDelete: boolean;
     onSave: (config: DriverInstanceConfig) => Promise<void>;
     onDelete: (id: string) => Promise<void>;
+    onProbe: (id: string) => Promise<void>;
     onCancelCreate: () => void;
 }
 
@@ -116,6 +145,7 @@ function ProviderEditor({
     canDelete,
     onSave,
     onDelete,
+    onProbe,
     onCancelCreate,
 }: ProviderEditorProps) {
     const [id, setId] = useState(entry?.config.id ?? "");
@@ -123,13 +153,27 @@ function ProviderEditor({
     const [driver, setDriver] = useState<DriverKind>(entry?.config.driver ?? "native");
     const [enabled, setEnabled] = useState(entry?.config.enabled ?? true);
     const [model, setModel] = useState(entry?.config.model ?? "");
+    const [accountTag, setAccountTag] = useState(entry?.config.accountTag ?? "");
     const [command, setCommand] = useState(entry?.config.command ?? "");
     const [apiBaseUrl, setApiBaseUrl] = useState(entry?.config.apiBaseUrl ?? "");
     const [defaultExecutionMode, setDefaultExecutionMode] = useState<ExecutionMode>(
         entry?.config.defaultExecutionMode ?? "local-hybrid",
     );
     const [saving, setSaving] = useState(false);
+    const [probing, setProbing] = useState(false);
     const [error, setError] = useState<string | undefined>(undefined);
+
+    const driverKindOptions: PopoverMenuOption[] = [
+        { value: "native", label: "Native", icon: <ProviderGlyph driver="native" size={13} /> },
+        { value: "claude", label: "Claude", icon: <ProviderGlyph driver="claude" size={13} /> },
+        { value: "codex", label: "Codex", icon: <ProviderGlyph driver="codex" size={13} /> },
+        { value: "acp", label: "ACP", icon: <ProviderGlyph driver="acp" size={13} /> },
+    ];
+
+    const execModeOptions: PopoverMenuOption[] = [
+        { value: "local-hybrid", label: "local-hybrid" },
+        { value: "devshell-strict", label: "devshell-strict" },
+    ];
 
     const handleSubmit = async (event: FormEvent): Promise<void> => {
         event.preventDefault();
@@ -152,6 +196,8 @@ function ProviderEditor({
                 driver,
                 enabled,
                 model: model.trim().length > 0 ? model.trim() : undefined,
+                accountTag:
+                    accountTag.trim().length > 0 ? accountTag.trim().slice(0, 2) : undefined,
                 command: command.trim().length > 0 ? command.trim() : undefined,
                 apiBaseUrl: apiBaseUrl.trim().length > 0 ? apiBaseUrl.trim() : undefined,
                 defaultExecutionMode,
@@ -166,26 +212,61 @@ function ProviderEditor({
         }
     };
 
+    const handleProbe = async (): Promise<void> => {
+        if (entry === undefined) return;
+        setProbing(true);
+        try {
+            await onProbe(entry.config.id);
+        } finally {
+            setProbing(false);
+        }
+    };
+
     return (
         <div className="provider-detail">
             <div className="provider-detail-header">
-                <div>
-                    <h3 className="settings-section-title">
-                        {creating ? "Add Agent Provider" : (entry?.config.name ?? "Provider")}
-                    </h3>
-                    {!creating && entry !== undefined ? (
-                        <div className="settings-section-sub" dir="ltr">
-                            {formatDriverLabel(entry.config.driver)}
-                            {entry.detail !== undefined ? ` · ${entry.detail}` : ""}
-                        </div>
-                    ) : null}
+                <div className="provider-detail-title-wrap">
+                    <ProviderGlyph
+                        driver={driver}
+                        hint={`${name} ${command}`}
+                        accountTag={accountTag}
+                        size={18}
+                    />
+                    <div>
+                        <h3 className="settings-section-title">
+                            {creating ? "Add Agent Provider" : (entry?.config.name ?? "Provider")}
+                        </h3>
+                        {!creating && entry !== undefined ? (
+                            <div className="settings-section-sub" dir="ltr">
+                                {formatDriverLabel(entry.config.driver)}
+                                {entry.version !== undefined ? ` v${entry.version}` : ""}
+                                {entry.accountLabel !== undefined ? ` · ${entry.accountLabel}` : ""}
+                                {entry.detail !== undefined ? ` · ${entry.detail}` : ""}
+                            </div>
+                        ) : null}
+                    </div>
                 </div>
                 {!creating && entry !== undefined ? (
-                    <Badge variant={entry.available ? "emerald" : "rose"} size="xs">
-                        {entry.available ? "Available" : "Unavailable"}
-                    </Badge>
+                    <div className="provider-detail-header-right">
+                        <Button
+                            variant="secondary"
+                            size="xs"
+                            disabled={probing}
+                            onClick={() => void handleProbe()}
+                        >
+                            <RefreshIcon size={12} />
+                            <span>{probing ? "Probing..." : "Refresh Probe"}</span>
+                        </Button>
+                        <Badge variant={entry.available ? "emerald" : "rose"} size="xs">
+                            {entry.available ? "Available" : "Unavailable"}
+                        </Badge>
+                    </div>
                 ) : null}
             </div>
+
+            {!creating && entry?.quotaSummary !== undefined ? (
+                <div className="settings-card settings-muted">{entry.quotaSummary}</div>
+            ) : null}
 
             {error !== undefined ? <div className="form-error">{error}</div> : null}
 
@@ -208,18 +289,14 @@ function ProviderEditor({
                         <label className="form-label" htmlFor="provider-kind">
                             Driver Kind
                         </label>
-                        <Select
+                        <PopoverMenu
                             id="provider-kind"
-                            size="sm"
+                            ariaLabel="Driver Kind"
                             value={driver}
+                            options={driverKindOptions}
                             disabled={!creating}
-                            onChange={(e) => setDriver(e.target.value as DriverKind)}
-                        >
-                            <option value="native">Native</option>
-                            <option value="claude">Claude</option>
-                            <option value="codex">Codex</option>
-                            <option value="acp">ACP</option>
-                        </Select>
+                            onChange={(val) => setDriver(val as DriverKind)}
+                        />
                     </div>
                 </div>
 
@@ -241,55 +318,68 @@ function ProviderEditor({
                         <label className="form-label" htmlFor="provider-exec-mode">
                             Default Execution Mode
                         </label>
-                        <Select
+                        <PopoverMenu
                             id="provider-exec-mode"
-                            size="sm"
+                            ariaLabel="Default Execution Mode"
                             value={defaultExecutionMode}
-                            onChange={(e) =>
-                                setDefaultExecutionMode(e.target.value as ExecutionMode)
-                            }
-                        >
-                            <option value="local-hybrid">local-hybrid</option>
-                            <option value="devshell-strict">devshell-strict</option>
-                        </Select>
+                            options={execModeOptions}
+                            onChange={(val) => setDefaultExecutionMode(val as ExecutionMode)}
+                        />
                     </div>
                 </div>
 
-                {driver === "native" ? (
+                <div className="form-row">
+                    {driver === "native" ? (
+                        <div className="form-field">
+                            <label className="form-label" htmlFor="provider-endpoint">
+                                API Base URL (optional)
+                            </label>
+                            <Input
+                                id="provider-endpoint"
+                                size="sm"
+                                dir="ltr"
+                                placeholder="https://api.openai.com/v1"
+                                value={apiBaseUrl}
+                                onChange={(e) => setApiBaseUrl(e.target.value)}
+                            />
+                        </div>
+                    ) : (
+                        <div className="form-field">
+                            <label className="form-label" htmlFor="provider-command">
+                                CLI Command (optional)
+                            </label>
+                            <Input
+                                id="provider-command"
+                                size="sm"
+                                dir="ltr"
+                                placeholder={
+                                    driver === "claude"
+                                        ? "claude"
+                                        : driver === "codex"
+                                          ? "codex"
+                                          : "agy"
+                                }
+                                value={command}
+                                onChange={(e) => setCommand(e.target.value)}
+                            />
+                        </div>
+                    )}
+
                     <div className="form-field">
-                        <label className="form-label" htmlFor="provider-endpoint">
-                            API Base URL (optional)
+                        <label className="form-label" htmlFor="provider-tag">
+                            Account Tag (2 chars)
                         </label>
                         <Input
-                            id="provider-endpoint"
+                            id="provider-tag"
                             size="sm"
                             dir="ltr"
-                            placeholder="https://api.openai.com/v1"
-                            value={apiBaseUrl}
-                            onChange={(e) => setApiBaseUrl(e.target.value)}
+                            maxLength={2}
+                            placeholder="AN"
+                            value={accountTag}
+                            onChange={(e) => setAccountTag(e.target.value)}
                         />
                     </div>
-                ) : (
-                    <div className="form-field">
-                        <label className="form-label" htmlFor="provider-command">
-                            CLI Command (optional)
-                        </label>
-                        <Input
-                            id="provider-command"
-                            size="sm"
-                            dir="ltr"
-                            placeholder={
-                                driver === "claude"
-                                    ? "claude"
-                                    : driver === "codex"
-                                      ? "codex"
-                                      : "opencode"
-                            }
-                            value={command}
-                            onChange={(e) => setCommand(e.target.value)}
-                        />
-                    </div>
-                )}
+                </div>
 
                 {creating ? (
                     <div className="form-field">
@@ -307,14 +397,11 @@ function ProviderEditor({
                     </div>
                 ) : null}
 
-                <label className="form-checkbox">
-                    <input
-                        type="checkbox"
-                        checked={enabled}
-                        onChange={(e) => setEnabled(e.target.checked)}
-                    />
-                    <span>Enable this provider for sessions</span>
-                </label>
+                <Switch
+                    checked={enabled}
+                    onChange={setEnabled}
+                    label="Enable this provider for sessions"
+                />
 
                 <div className="settings-form-actions">
                     {creating ? (
@@ -339,6 +426,27 @@ function ProviderEditor({
                     </Button>
                 </div>
             </form>
+
+            {!creating &&
+            entry !== undefined &&
+            entry.models !== undefined &&
+            entry.models.length > 0 ? (
+                <div className="provider-caps-section">
+                    <h4 className="settings-subhead">Discovered Models ({entry.models.length})</h4>
+                    <div className="cap-grid">
+                        {entry.models.map((m) => (
+                            <span key={m.id} className="cap-pill cap-pill--yes mono">
+                                <span>{m.label ?? m.id}</span>
+                                {m.contextWindow !== undefined ? (
+                                    <span className="tabular-nums">
+                                        {formatCompactNumber(m.contextWindow)}
+                                    </span>
+                                ) : null}
+                            </span>
+                        ))}
+                    </div>
+                </div>
+            ) : null}
 
             {!creating && entry !== undefined ? (
                 <div className="provider-caps-section">
@@ -372,22 +480,36 @@ export function SettingsModal({
     eventLogId,
     shellSeq,
     controlConnected,
+    projects,
     drivers,
     instances,
     channels,
     memories,
+    schedules,
     activeThread,
     onClose,
     onChangeTheme,
     onUpsertDriver,
     onDeleteDriver,
+    onProbeDrivers,
+    onUpdateProject,
+    onDeleteProject,
     onUpsertMemory,
     onDeleteMemory,
+    onUpsertSchedule,
+    onDeleteSchedule,
+    onTriggerSchedule,
+    onRunScript,
     onProbeConnection,
     onResync,
 }: SettingsModalProps) {
     const [activeTab, setActiveTab] = useState<SettingsTabId>(initialTab);
     const [navQuery, setNavQuery] = useState("");
+
+    // Projects tab selection
+    const [selectedProjectId, setSelectedProjectId] = useState<string | undefined>(
+        activeThread?.projectId ?? projects[0]?.id,
+    );
 
     // Providers master-detail state
     const [selectedDriverId, setSelectedDriverId] = useState<string | undefined>(
@@ -400,6 +522,9 @@ export function SettingsModal({
     const [memoryQuery, setMemoryQuery] = useState("");
     const [showAddMemory, setShowAddMemory] = useState(false);
     const [memScope, setMemScope] = useState<MemoryScope>("project");
+    const [memProjectId, setMemProjectId] = useState<string>(
+        activeThread?.projectId ?? projects[0]?.id ?? "",
+    );
     const [memKey, setMemKey] = useState("");
     const [memTitle, setMemTitle] = useState("");
     const [memContent, setMemContent] = useState("");
@@ -412,8 +537,15 @@ export function SettingsModal({
             setActiveTab(initialTab);
             setCreatingProvider(false);
             setNavQuery("");
+            setMemProjectId(activeThread?.projectId ?? projects[0]?.id ?? "");
         }
-    }, [open, initialTab]);
+    }, [open, initialTab, activeThread?.projectId, projects]);
+
+    useEffect(() => {
+        if (selectedProjectId === undefined || !projects.some((p) => p.id === selectedProjectId)) {
+            setSelectedProjectId(activeThread?.projectId ?? projects[0]?.id);
+        }
+    }, [projects, selectedProjectId, activeThread?.projectId]);
 
     useEffect(() => {
         if (
@@ -438,9 +570,15 @@ export function SettingsModal({
                 icon: <SettingsIcon size={15} />,
             },
             {
+                id: "projects",
+                label: "Projects",
+                keywords: "projects workspace instructions scripts worktree acl",
+                icon: <FolderIcon size={15} />,
+            },
+            {
                 id: "providers",
                 label: "Agent Providers",
-                keywords: "drivers native claude codex acp models capabilities",
+                keywords: "drivers native claude codex acp agy models capabilities",
                 icon: <CpuIcon size={15} />,
             },
             {
@@ -496,6 +634,19 @@ export function SettingsModal({
     }, [memories, memoryScopeFilter, memoryQuery]);
 
     const selectedDriver = drivers.find((d) => d.config.id === selectedDriverId) ?? drivers[0];
+    const selectedProject = projects.find((p) => p.id === selectedProjectId) ?? projects[0];
+
+    const memScopeOptions: PopoverMenuOption[] = [
+        { value: "global", label: "Global" },
+        { value: "project", label: "Project" },
+        { value: "thread", label: "Thread" },
+    ];
+
+    const projectSelectOptions: PopoverMenuOption[] = projects.map((p) => ({
+        value: p.id,
+        label: p.name,
+        description: p.target.instance,
+    }));
 
     const handleMemorySubmit = async (event: FormEvent): Promise<void> => {
         event.preventDefault();
@@ -513,9 +664,15 @@ export function SettingsModal({
                 .split(",")
                 .map((part) => part.trim())
                 .filter((part) => part.length > 0);
+            const targetProjectId =
+                memScope === "global"
+                    ? undefined
+                    : memProjectId.length > 0
+                      ? memProjectId
+                      : activeThread?.projectId;
             await onUpsertMemory({
                 scope: memScope,
-                projectId: memScope !== "global" ? activeThread?.projectId : undefined,
+                projectId: targetProjectId,
                 threadId: memScope === "thread" ? activeThread?.id : undefined,
                 key: memKey.trim(),
                 title: memTitle.trim(),
@@ -587,13 +744,15 @@ export function SettingsModal({
                         <h2 className="settings-content-title">
                             {activeTab === "general"
                                 ? "General & Appearance"
-                                : activeTab === "providers"
-                                  ? "Agent Providers"
-                                  : activeTab === "memory"
-                                    ? "Memory"
-                                    : activeTab === "automation"
-                                      ? "Automation & Bots"
-                                      : "Environments & IPC"}
+                                : activeTab === "projects"
+                                  ? "Projects"
+                                  : activeTab === "providers"
+                                    ? "Agent Providers"
+                                    : activeTab === "memory"
+                                      ? "Memory"
+                                      : activeTab === "automation"
+                                        ? "Automation & Bots"
+                                        : "Environments & IPC"}
                         </h2>
                         <Button
                             variant="ghost"
@@ -617,11 +776,20 @@ export function SettingsModal({
                                             className={`theme-choice-card${theme === "dark" ? " theme-choice-card--active" : ""}`}
                                             onClick={() => onChangeTheme("dark")}
                                         >
-                                            <MoonIcon size={16} />
-                                            <div>
+                                            <div
+                                                className="theme-preview theme-preview--dark"
+                                                aria-hidden="true"
+                                            >
+                                                <div className="theme-preview-rail" />
+                                                <div className="theme-preview-main">
+                                                    <span className="theme-preview-bar" />
+                                                    <span className="theme-preview-card" />
+                                                </div>
+                                            </div>
+                                            <div className="theme-choice-copy">
                                                 <div className="theme-choice-name">Dark</div>
                                                 <div className="theme-choice-desc">
-                                                    Calm obsidian surfaces
+                                                    Machined obsidian surfaces
                                                 </div>
                                             </div>
                                         </button>
@@ -630,11 +798,20 @@ export function SettingsModal({
                                             className={`theme-choice-card${theme === "light" ? " theme-choice-card--active" : ""}`}
                                             onClick={() => onChangeTheme("light")}
                                         >
-                                            <SunIcon size={16} />
-                                            <div>
+                                            <div
+                                                className="theme-preview theme-preview--light"
+                                                aria-hidden="true"
+                                            >
+                                                <div className="theme-preview-rail" />
+                                                <div className="theme-preview-main">
+                                                    <span className="theme-preview-bar" />
+                                                    <span className="theme-preview-card" />
+                                                </div>
+                                            </div>
+                                            <div className="theme-choice-copy">
                                                 <div className="theme-choice-name">Light</div>
                                                 <div className="theme-choice-desc">
-                                                    Crisp studio paper
+                                                    Studio paper elevation
                                                 </div>
                                             </div>
                                         </button>
@@ -657,6 +834,79 @@ export function SettingsModal({
                             </div>
                         ) : null}
 
+                        {activeTab === "projects" ? (
+                            projects.length === 0 ? (
+                                <div className="empty-panel-state">
+                                    <FolderIcon size={18} />
+                                    <span>No projects registered yet.</span>
+                                </div>
+                            ) : (
+                                <div className="providers-master-detail">
+                                    <div className="providers-list-pane">
+                                        <div className="providers-list-head">
+                                            <span className="settings-subhead">
+                                                Projects ({projects.length})
+                                            </span>
+                                        </div>
+                                        <div className="providers-list">
+                                            {projects.map((proj) => {
+                                                const active = proj.id === selectedProject?.id;
+                                                const tone = getMonogramTone(proj.name);
+                                                return (
+                                                    <button
+                                                        key={proj.id}
+                                                        type="button"
+                                                        className={`provider-list-item provider-list-select${active ? " provider-list-item--active" : ""}`}
+                                                        onClick={() =>
+                                                            setSelectedProjectId(proj.id)
+                                                        }
+                                                    >
+                                                        <span
+                                                            className={`project-monogram project-monogram--${tone}`}
+                                                        >
+                                                            {getProjectMonogram(proj.name)}
+                                                        </span>
+                                                        <div className="provider-list-text">
+                                                            <span className="provider-list-name">
+                                                                {proj.name}
+                                                            </span>
+                                                            <span className="provider-list-meta mono">
+                                                                {proj.target.instance}
+                                                            </span>
+                                                        </div>
+                                                    </button>
+                                                );
+                                            })}
+                                        </div>
+                                    </div>
+
+                                    <div className="providers-detail-pane">
+                                        {selectedProject !== undefined ? (
+                                            <ProjectSettingsEditor
+                                                key={selectedProject.id}
+                                                project={selectedProject}
+                                                drivers={drivers}
+                                                instances={instances}
+                                                memories={memories}
+                                                schedules={schedules}
+                                                onUpdateProject={onUpdateProject}
+                                                onDeleteProject={onDeleteProject}
+                                                onUpsertMemory={onUpsertMemory}
+                                                onDeleteMemory={onDeleteMemory}
+                                                onUpsertSchedule={onUpsertSchedule}
+                                                onDeleteSchedule={onDeleteSchedule}
+                                                onTriggerSchedule={onTriggerSchedule}
+                                                onRunScript={(script) => {
+                                                    onClose();
+                                                    onRunScript(script);
+                                                }}
+                                            />
+                                        ) : null}
+                                    </div>
+                                </div>
+                            )
+                        ) : null}
+
                         {activeTab === "providers" ? (
                             <div className="providers-master-detail">
                                 <div className="providers-list-pane">
@@ -664,14 +914,25 @@ export function SettingsModal({
                                         <span className="settings-subhead">
                                             Configured ({drivers.length})
                                         </span>
-                                        <Button
-                                            variant="secondary"
-                                            size="xs"
-                                            onClick={() => setCreatingProvider(true)}
-                                        >
-                                            <PlusIcon size={12} />
-                                            <span>Add Provider</span>
-                                        </Button>
+                                        <div style={{ display: "flex", gap: 4 }}>
+                                            <Button
+                                                variant="ghost"
+                                                size="icon"
+                                                aria-label="Refresh all provider probes"
+                                                title="Refresh all provider probes"
+                                                onClick={() => void onProbeDrivers()}
+                                            >
+                                                <RefreshIcon size={12} />
+                                            </Button>
+                                            <Button
+                                                variant="secondary"
+                                                size="xs"
+                                                onClick={() => setCreatingProvider(true)}
+                                            >
+                                                <PlusIcon size={12} />
+                                                <span>Add</span>
+                                            </Button>
+                                        </div>
                                     </div>
 
                                     <div className="providers-list">
@@ -692,8 +953,11 @@ export function SettingsModal({
                                                             setSelectedDriverId(entry.config.id);
                                                         }}
                                                     >
-                                                        <span
-                                                            className={`status-dot ${entry.available ? "status-dot--completed" : "status-dot--failed"}`}
+                                                        <ProviderGlyph
+                                                            driver={entry.config.driver}
+                                                            hint={`${entry.config.name} ${entry.config.command ?? ""}`}
+                                                            accountTag={entry.config.accountTag}
+                                                            size={15}
                                                         />
                                                         <div className="provider-list-text">
                                                             <span className="provider-list-name">
@@ -710,23 +974,13 @@ export function SettingsModal({
                                                         </div>
                                                     </button>
 
-                                                    <label
-                                                        className="provider-toggle"
-                                                        title={
-                                                            entry.config.enabled
-                                                                ? "Disable provider"
-                                                                : "Enable provider"
+                                                    <Switch
+                                                        checked={entry.config.enabled}
+                                                        ariaLabel={`Toggle ${entry.config.name}`}
+                                                        onChange={() =>
+                                                            handleToggleDriverEnabled(entry)
                                                         }
-                                                    >
-                                                        <input
-                                                            type="checkbox"
-                                                            aria-label={`Toggle ${entry.config.name}`}
-                                                            checked={entry.config.enabled}
-                                                            onChange={() =>
-                                                                handleToggleDriverEnabled(entry)
-                                                            }
-                                                        />
-                                                    </label>
+                                                    />
                                                 </div>
                                             );
                                         })}
@@ -741,6 +995,7 @@ export function SettingsModal({
                                             canDelete={false}
                                             onSave={onUpsertDriver}
                                             onDelete={onDeleteDriver}
+                                            onProbe={onProbeDrivers}
                                             onCancelCreate={() => setCreatingProvider(false)}
                                         />
                                     ) : selectedDriver !== undefined ? (
@@ -751,6 +1006,7 @@ export function SettingsModal({
                                             canDelete={drivers.length > 1}
                                             onSave={onUpsertDriver}
                                             onDelete={onDeleteDriver}
+                                            onProbe={onProbeDrivers}
                                             onCancelCreate={() => setCreatingProvider(false)}
                                         />
                                     ) : (
@@ -818,19 +1074,49 @@ export function SettingsModal({
                                                 <label className="form-label" htmlFor="mem-scope">
                                                     Scope
                                                 </label>
-                                                <Select
+                                                <PopoverMenu
                                                     id="mem-scope"
-                                                    size="sm"
+                                                    ariaLabel="Memory scope"
                                                     value={memScope}
-                                                    onChange={(e) =>
-                                                        setMemScope(e.target.value as MemoryScope)
+                                                    options={memScopeOptions}
+                                                    onChange={(val) =>
+                                                        setMemScope(val as MemoryScope)
                                                     }
-                                                >
-                                                    <option value="global">Global</option>
-                                                    <option value="project">Project</option>
-                                                    <option value="thread">Thread</option>
-                                                </Select>
+                                                />
                                             </div>
+                                            {memScope !== "global" && projects.length > 0 ? (
+                                                <div className="form-field">
+                                                    <label
+                                                        className="form-label"
+                                                        htmlFor="mem-project"
+                                                    >
+                                                        Project
+                                                    </label>
+                                                    <PopoverMenu
+                                                        id="mem-project"
+                                                        ariaLabel="Memory project"
+                                                        value={memProjectId}
+                                                        options={projectSelectOptions}
+                                                        onChange={setMemProjectId}
+                                                    />
+                                                </div>
+                                            ) : (
+                                                <div className="form-field">
+                                                    <label className="form-label" htmlFor="mem-key">
+                                                        Key
+                                                    </label>
+                                                    <Input
+                                                        id="mem-key"
+                                                        size="sm"
+                                                        placeholder="repo.conventions"
+                                                        value={memKey}
+                                                        onChange={(e) => setMemKey(e.target.value)}
+                                                        required
+                                                    />
+                                                </div>
+                                            )}
+                                        </div>
+                                        {memScope !== "global" && projects.length > 0 ? (
                                             <div className="form-field">
                                                 <label className="form-label" htmlFor="mem-key">
                                                     Key
@@ -844,7 +1130,7 @@ export function SettingsModal({
                                                     required
                                                 />
                                             </div>
-                                        </div>
+                                        ) : null}
                                         <div className="form-field">
                                             <label className="form-label" htmlFor="mem-title">
                                                 Title
@@ -1007,11 +1293,64 @@ export function SettingsModal({
                                 </section>
 
                                 <section className="settings-group">
-                                    <h3 className="settings-section-title">Scheduled Runs</h3>
-                                    <div className="settings-card settings-muted">
-                                        Recurring cron schedules trigger new or reused Harness
-                                        sessions automatically via the daemon scheduler.
-                                    </div>
+                                    <h3 className="settings-section-title">
+                                        Scheduled Runs ({schedules.length})
+                                    </h3>
+                                    {schedules.length === 0 ? (
+                                        <div className="settings-card settings-muted">
+                                            Configure recurring cron schedules inside Project
+                                            Settings → Automation &amp; Scripts.
+                                        </div>
+                                    ) : (
+                                        <div className="settings-list">
+                                            {schedules.map((sched) => (
+                                                <div key={sched.id} className="settings-card">
+                                                    <div className="settings-card-row">
+                                                        <div className="settings-card-left">
+                                                            <ClockIcon size={13} />
+                                                            <span className="settings-card-name">
+                                                                {sched.name}
+                                                            </span>
+                                                            <Badge variant="neutral" size="xs" mono>
+                                                                {sched.cronExpr}
+                                                            </Badge>
+                                                        </div>
+                                                        <div className="settings-card-actions">
+                                                            <Switch
+                                                                checked={sched.enabled}
+                                                                ariaLabel={`Toggle schedule ${sched.name}`}
+                                                                onChange={(enabled) =>
+                                                                    void onUpsertSchedule({
+                                                                        id: sched.id,
+                                                                        projectId: sched.projectId,
+                                                                        name: sched.name,
+                                                                        cronExpr: sched.cronExpr,
+                                                                        prompt: sched.prompt,
+                                                                        driverInstanceId:
+                                                                            sched.driverInstanceId,
+                                                                        enabled,
+                                                                    })
+                                                                }
+                                                            />
+                                                            <Button
+                                                                variant="secondary"
+                                                                size="xs"
+                                                                onClick={() =>
+                                                                    void onTriggerSchedule(sched.id)
+                                                                }
+                                                            >
+                                                                <PlayIcon size={10} />
+                                                                <span>Run now</span>
+                                                            </Button>
+                                                        </div>
+                                                    </div>
+                                                    <div className="settings-muted">
+                                                        {sched.prompt}
+                                                    </div>
+                                                </div>
+                                            ))}
+                                        </div>
+                                    )}
                                 </section>
                             </div>
                         ) : null}
@@ -1072,7 +1411,7 @@ export function SettingsModal({
                                                 </Button>
                                             </div>
                                         </div>
-                                        <div className="settings-muted mono" dir="ltr">
+                                        <div className="settings-muted mono tabular-nums" dir="ltr">
                                             log: {eventLogId ?? "—"} · seq: {shellSeq}
                                             {connectionError !== undefined
                                                 ? ` · ${connectionError}`

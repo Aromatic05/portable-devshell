@@ -1,11 +1,21 @@
-import type { ConnectionState, ThreadDetailState } from "@portable-devshell/harness-client-runtime";
 import type {
-    ApprovalDecision,
+    ConnectionState,
+    TerminalExecResponse,
+    ThreadDetailState,
+} from "@portable-devshell/harness-client-runtime";
+import type {
+    ApprovalProfile,
     ApprovalRecord,
+    AttachmentRecord,
+    DiffFileRecord,
     DriverStatusEntry,
     ExecutionMode,
+    FavoriteModelRef,
     InteractMode,
     ProjectRecord,
+    ProjectScriptRecord,
+    ReasoningEffort,
+    SlashCommandDescriptor,
     ThreadRecord,
 } from "@portable-devshell/harness-contracts";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
@@ -17,20 +27,24 @@ import {
     groupTranscriptBlocks,
     isThreadActiveRunState,
 } from "../../lib/format.js";
+import { TerminalDrawer } from "../inspector/TerminalDrawer.js";
+import { ThreadDetailsCard } from "../inspector/ThreadDetailsCard.js";
 import { Button } from "../ui/Button.js";
 import {
     ArrowDownIcon,
     CheckIcon,
     CommandIcon,
     CopyIcon,
+    ListDetailsIcon,
     MenuIcon,
+    PanelBottomIcon,
     PanelLeftIcon,
     PanelRightIcon,
-    PlusIcon,
     StopIcon,
 } from "../ui/Icons.js";
 import { ChatComposer } from "./ChatComposer.js";
-import { ComposerBanner } from "./ComposerBanner.js";
+import { ComposerBanner, type ResolveApprovalPayload } from "./ComposerBanner.js";
+import type { TriggerSuggestion } from "./ComposerTriggerPopover.js";
 import { FindBar } from "./FindBar.js";
 import { StepItemView, TurnWorkGroup } from "./StepItemView.js";
 
@@ -43,10 +57,15 @@ export interface ChatViewProps {
     threadDetail?: ThreadDetailState;
     allThreads: readonly ThreadRecord[];
     drivers: readonly DriverStatusEntry[];
+    favoriteModels: readonly FavoriteModelRef[];
+    skills: readonly SlashCommandDescriptor[];
     pendingApprovals: readonly ApprovalRecord[];
+    diffFiles: readonly DiffFileRecord[];
     sidebarCollapsed: boolean;
-    contextOpen: boolean;
-    diffCount: number;
+    detailsOpen: boolean;
+    terminalOpen: boolean;
+    sheetOpen: boolean;
+    pendingScriptCommand?: string;
     findOpen: boolean;
     onCloseFind: () => void;
     onSelectThread: (threadId: string) => void;
@@ -55,26 +74,52 @@ export interface ChatViewProps {
         message: string,
         mode: InteractMode,
         executionMode: ExecutionMode,
+        attachments?: readonly AttachmentRecord[],
     ) => void;
     onLaunchpadSend: (input: {
         projectId: string;
         driverInstanceId?: string;
+        model?: string;
+        reasoningEffort?: ReasoningEffort;
+        approvalProfile?: ApprovalProfile;
         executionMode: ExecutionMode;
         message: string;
+        attachments?: readonly AttachmentRecord[];
     }) => void;
     onAbortThread: (threadId: string) => void;
     onRollbackTurn: (threadId: string, turnId: string) => void;
-    onSwitchDriver: (threadId: string, driverInstanceId: string) => void;
-    onResolveApproval: (approvalId: string, decision: ApprovalDecision) => Promise<void>;
+    onCompactThread: (threadId: string) => void;
+    onSelectModel: (threadId: string, driverInstanceId: string, model?: string) => void;
+    onToggleFavoriteModel: (driverInstanceId: string, model: string) => void;
+    onChangeReasoningEffort: (threadId: string, effort: ReasoningEffort) => void;
+    onChangeApprovalProfile: (threadId: string, profile: ApprovalProfile) => void;
+    onChangeExecutionMode: (threadId: string, mode: ExecutionMode) => void;
+    onEditQueuedTurn: (threadId: string, turnId: string, message: string) => void;
+    onCancelQueuedTurn: (threadId: string, turnId: string) => void;
+    onResolveApproval: (payload: ResolveApprovalPayload) => Promise<void>;
+    onSearchWorkspaceFiles: (threadId: string, query: string) => Promise<string[]>;
+    onUploadAttachment: (input: {
+        name: string;
+        mimeType: string;
+        dataBase64: string;
+    }) => Promise<AttachmentRecord>;
+    onRunTerminalCommand: (threadId: string, command: string) => Promise<TerminalExecResponse>;
+    onRunScript: (script: ProjectScriptRecord) => void;
+    onConsumePendingScript: () => void;
     onResync: () => void;
     onApplyToken: (token: string) => void;
     onClearToken: () => void;
     onOpenSpawnModal: () => void;
     onOpenNewProject: () => void;
+    onOpenProjectSettings: (projectId: string, tab?: "general" | "automation") => void;
+    onOpenSettings: (tab: "general" | "providers" | "memory") => void;
     onOpenCommandPalette: () => void;
     onToggleSidebarCollapse: () => void;
-    onToggleContextCard: () => void;
-    onOpenDiffCard: () => void;
+    onToggleDetails: () => void;
+    onToggleTerminal: () => void;
+    onToggleSheet: () => void;
+    onOpenDiffSheet: () => void;
+    onOpenSubagentsSheet: () => void;
     onToggleMobileSidebar: () => void;
     onCopyPath: (path: string) => void;
 }
@@ -88,10 +133,15 @@ export function ChatView({
     threadDetail,
     allThreads,
     drivers,
+    favoriteModels,
+    skills,
     pendingApprovals,
+    diffFiles,
     sidebarCollapsed,
-    contextOpen,
-    diffCount,
+    detailsOpen,
+    terminalOpen,
+    sheetOpen,
+    pendingScriptCommand,
     findOpen,
     onCloseFind,
     onSelectThread,
@@ -99,27 +149,45 @@ export function ChatView({
     onLaunchpadSend,
     onAbortThread,
     onRollbackTurn,
-    onSwitchDriver,
+    onCompactThread,
+    onSelectModel,
+    onToggleFavoriteModel,
+    onChangeReasoningEffort,
+    onChangeApprovalProfile,
+    onChangeExecutionMode,
+    onEditQueuedTurn,
+    onCancelQueuedTurn,
     onResolveApproval,
+    onSearchWorkspaceFiles,
+    onUploadAttachment,
+    onRunTerminalCommand,
+    onRunScript,
+    onConsumePendingScript,
     onResync,
     onApplyToken,
     onClearToken,
     onOpenSpawnModal,
     onOpenNewProject,
+    onOpenProjectSettings,
+    onOpenSettings,
     onOpenCommandPalette,
     onToggleSidebarCollapse,
-    onToggleContextCard,
-    onOpenDiffCard,
+    onToggleDetails,
+    onToggleTerminal,
+    onToggleSheet,
+    onOpenDiffSheet,
+    onOpenSubagentsSheet,
     onToggleMobileSidebar,
     onCopyPath,
 }: ChatViewProps) {
-    const [modeOverride, setModeOverride] = useState<ExecutionMode | undefined>(undefined);
-    const [queuedFollowUps, setQueuedFollowUps] = useState<string[]>([]);
     const [copiedPath, setCopiedPath] = useState(false);
 
     // Launchpad state
     const [launchProjectId, setLaunchProjectId] = useState<string>(projects[0]?.id ?? "");
     const [launchDriverId, setLaunchDriverId] = useState<string>(drivers[0]?.config.id ?? "");
+    const [launchModel, setLaunchModel] = useState<string | undefined>(drivers[0]?.config.model);
+    const [launchEffort, setLaunchEffort] = useState<ReasoningEffort | undefined>(undefined);
+    const [launchProfile, setLaunchProfile] = useState<ApprovalProfile>("supervised");
     const [launchMode, setLaunchMode] = useState<ExecutionMode>("local-hybrid");
 
     // In-thread find state
@@ -143,12 +211,11 @@ export function ChatView({
     useEffect(() => {
         if (launchDriverId.length === 0 && drivers[0] !== undefined) {
             setLaunchDriverId(drivers[0].config.id);
+            setLaunchModel(drivers[0].config.model);
         }
     }, [launchDriverId, drivers]);
 
     useEffect(() => {
-        setModeOverride(undefined);
-        setQueuedFollowUps([]);
         stickyRef.current = true;
         setIsAtBottom(true);
         setFindQuery("");
@@ -164,6 +231,11 @@ export function ChatView({
 
     const items = useMemo(() => threadDetail?.items ?? [], [threadDetail?.items]);
     const turns = useMemo(() => threadDetail?.turns ?? [], [threadDetail?.turns]);
+    const queuedTurns = useMemo(() => threadDetail?.queuedTurns ?? [], [threadDetail?.queuedTurns]);
+    const availableCommands = useMemo(
+        () => threadDetail?.availableCommands ?? [],
+        [threadDetail?.availableCommands],
+    );
 
     const isRunning = activeThread !== undefined && isThreadActiveRunState(activeThread.runState);
 
@@ -172,7 +244,6 @@ export function ChatView({
         [items, turns, isRunning],
     );
 
-    // Find matches across transcript items
     const matchingItemIds = useMemo(() => {
         const needle = findQuery.trim().toLowerCase();
         if (!findOpen || needle.length === 0) {
@@ -267,22 +338,22 @@ export function ChatView({
         [activeThread, drivers],
     );
 
-    const effectiveExecutionMode: ExecutionMode =
-        modeOverride ?? activeThread?.executionMode ?? "local-hybrid";
+    const effectiveExecutionMode: ExecutionMode = activeThread?.executionMode ?? "local-hybrid";
+    const effectiveApprovalProfile: ApprovalProfile =
+        activeThread?.approvalProfile ?? activeProject?.defaultApprovalProfile ?? "supervised";
     const canSteer = activeDriverEntry?.capabilities.steer ?? true;
     const canRollback = activeDriverEntry?.capabilities.rollbackConversation === true;
 
-    const handleSend = useStableCallback((message: string, mode: InteractMode): void => {
-        if (activeThread === undefined) {
-            return;
-        }
-        stickyRef.current = true;
-        setIsAtBottom(true);
-        if (isRunning && mode === "followUp") {
-            setQueuedFollowUps((prev) => [...prev, message]);
-        }
-        onSendMessage(activeThread.id, message, mode, effectiveExecutionMode);
-    });
+    const handleSend = useStableCallback(
+        (message: string, mode: InteractMode, attachments?: readonly AttachmentRecord[]): void => {
+            if (activeThread === undefined) {
+                return;
+            }
+            stickyRef.current = true;
+            setIsAtBottom(true);
+            onSendMessage(activeThread.id, message, mode, effectiveExecutionMode, attachments);
+        },
+    );
 
     const handleAbort = useStableCallback((): void => {
         if (activeThread !== undefined) {
@@ -311,6 +382,41 @@ export function ChatView({
             onRollbackTurn(activeThread.id, turnId);
         }
     });
+
+    const handleSlashAction = useStableCallback(
+        (action: NonNullable<TriggerSuggestion["action"]>): void => {
+            switch (action) {
+                case "compact":
+                    if (activeThread !== undefined) {
+                        onCompactThread(activeThread.id);
+                    }
+                    break;
+                case "spawn":
+                    onOpenSpawnModal();
+                    break;
+                case "diff":
+                    onOpenDiffSheet();
+                    break;
+                case "memory":
+                    onOpenSettings("memory");
+                    break;
+                case "settings":
+                    onOpenSettings("general");
+                    break;
+                case "rollback": {
+                    if (activeThread !== undefined) {
+                        const lastCheckpointTurn = [...turns]
+                            .reverse()
+                            .find((t) => t.checkpointRef !== undefined);
+                        if (lastCheckpointTurn !== undefined) {
+                            onRollbackTurn(activeThread.id, lastCheckpointTurn.id);
+                        }
+                    }
+                    break;
+                }
+            }
+        },
+    );
 
     // Empty / New Session Launchpad
     if (activeThread === undefined) {
@@ -360,11 +466,11 @@ export function ChatView({
                             <CommandIcon size={15} />
                         </Button>
                         <Button
-                            variant="ghost"
+                            variant={sheetOpen ? "secondary" : "ghost"}
                             size="icon"
-                            aria-label="Toggle context card"
-                            title="Toggle context card"
-                            onClick={onToggleContextCard}
+                            aria-label="Toggle workspace sheet"
+                            title="Toggle workspace sheet"
+                            onClick={onToggleSheet}
                         >
                             <PanelRightIcon size={16} />
                         </Button>
@@ -379,12 +485,11 @@ export function ChatView({
                             connectionState={connectionState}
                             connectionError={connectionError}
                             pendingApprovals={pendingApprovals}
-                            queuedFollowUps={[]}
+                            queuedTurns={[]}
                             onResolveApproval={onResolveApproval}
                             onResync={onResync}
                             onApplyToken={onApplyToken}
                             onClearToken={onClearToken}
-                            onClearQueue={() => undefined}
                         />
 
                         {projects.length > 1 ? (
@@ -418,14 +523,28 @@ export function ChatView({
                             isRunning={false}
                             canSteer={false}
                             drivers={drivers}
+                            favoriteModels={favoriteModels}
                             selectedDriverId={launchDriverId}
+                            selectedModel={launchModel}
+                            reasoningEffort={launchEffort}
+                            approvalProfile={launchProfile}
                             executionMode={launchMode}
                             instanceName={selectedLaunchProject?.target.instance ?? "local"}
                             leftActionLabel="New project"
+                            skills={skills}
                             onLeftAction={onOpenNewProject}
-                            onChangeDriver={setLaunchDriverId}
+                            onSelectModel={(driverId, model) => {
+                                setLaunchDriverId(driverId);
+                                setLaunchModel(model);
+                            }}
+                            onToggleFavoriteModel={onToggleFavoriteModel}
+                            onChangeReasoningEffort={setLaunchEffort}
+                            onChangeApprovalProfile={setLaunchProfile}
                             onChangeExecutionMode={setLaunchMode}
-                            onSend={(message) => {
+                            onOpenProvidersSettings={() => onOpenSettings("providers")}
+                            onSlashAction={handleSlashAction}
+                            onUploadAttachment={onUploadAttachment}
+                            onSend={(message, _mode, attachments) => {
                                 if (selectedLaunchProject === undefined) {
                                     onOpenNewProject();
                                     return;
@@ -434,8 +553,12 @@ export function ChatView({
                                     projectId: selectedLaunchProject.id,
                                     driverInstanceId:
                                         launchDriverId.length > 0 ? launchDriverId : undefined,
+                                    model: launchModel,
+                                    reasoningEffort: launchEffort,
+                                    approvalProfile: launchProfile,
                                     executionMode: launchMode,
                                     message,
+                                    attachments,
                                 });
                             }}
                             onAbort={() => undefined}
@@ -483,15 +606,31 @@ export function ChatView({
                         </Button>
                     ) : null}
 
-                    <span
-                        className={`project-monogram project-monogram--${monogramTone}`}
-                        aria-hidden="true"
-                    >
-                        {getProjectMonogram(projectName)}
-                    </span>
+                    {activeProject !== undefined ? (
+                        <button
+                            type="button"
+                            className="topbar-project-btn"
+                            title={`Open Project Settings for ${projectName}`}
+                            onClick={() => onOpenProjectSettings(activeProject.id, "general")}
+                        >
+                            <span
+                                className={`project-monogram project-monogram--${monogramTone}`}
+                                aria-hidden="true"
+                            >
+                                {getProjectMonogram(projectName)}
+                            </span>
+                            <span className="topbar-project-name">{projectName}</span>
+                        </button>
+                    ) : (
+                        <span
+                            className={`project-monogram project-monogram--${monogramTone}`}
+                            aria-hidden="true"
+                        >
+                            {getProjectMonogram(projectName)}
+                        </span>
+                    )}
 
                     <div className="topbar-title-group" title={activeThread.path}>
-                        <span className="topbar-project-name">{projectName}</span>
                         <span className="topbar-sep" aria-hidden="true">
                             /
                         </span>
@@ -537,29 +676,49 @@ export function ChatView({
                         <CommandIcon size={15} />
                     </Button>
 
-                    <Button
-                        variant="ghost"
-                        size="icon"
-                        aria-label="Spawn subagent"
-                        title="Spawn subagent"
-                        onClick={onOpenSpawnModal}
+                    {/* 3-Surface Spatial Toggle Trio: ≡ Details / ▭ Terminal / ◫ Workspace Sheet */}
+                    <div
+                        className="topbar-surface-trio"
+                        role="toolbar"
+                        aria-label="Workspace surfaces"
                     >
-                        <PlusIcon size={16} />
-                    </Button>
+                        <Button
+                            variant={detailsOpen ? "secondary" : "ghost"}
+                            size="icon"
+                            aria-label="Toggle thread details"
+                            aria-pressed={detailsOpen}
+                            title="Thread details"
+                            onClick={onToggleDetails}
+                        >
+                            <ListDetailsIcon size={15} />
+                        </Button>
 
-                    <Button
-                        variant={contextOpen ? "secondary" : "ghost"}
-                        size="icon"
-                        className="topbar-context-btn"
-                        aria-label="Toggle context card"
-                        title="Toggle context card"
-                        onClick={onToggleContextCard}
-                    >
-                        <PanelRightIcon size={16} />
-                        {diffCount > 0 ? (
-                            <span className="topbar-diff-dot" aria-hidden="true" />
-                        ) : null}
-                    </Button>
+                        <Button
+                            variant={terminalOpen ? "secondary" : "ghost"}
+                            size="icon"
+                            aria-label="Toggle terminal drawer"
+                            aria-pressed={terminalOpen}
+                            title="Terminal drawer"
+                            onClick={onToggleTerminal}
+                        >
+                            <PanelBottomIcon size={15} />
+                        </Button>
+
+                        <Button
+                            variant={sheetOpen ? "secondary" : "ghost"}
+                            size="icon"
+                            className="topbar-context-btn"
+                            aria-label="Toggle workspace sheet"
+                            aria-pressed={sheetOpen}
+                            title="Workspace sheet (Diff, Files, Tools)"
+                            onClick={onToggleSheet}
+                        >
+                            <PanelRightIcon size={15} />
+                            {diffFiles.length > 0 ? (
+                                <span className="topbar-diff-dot" aria-hidden="true" />
+                            ) : null}
+                        </Button>
+                    </div>
                 </div>
             </header>
 
@@ -586,6 +745,21 @@ export function ChatView({
                         )
                     }
                     onClose={onCloseFind}
+                />
+
+                <ThreadDetailsCard
+                    open={detailsOpen}
+                    activeThread={activeThread}
+                    activeProject={activeProject}
+                    allThreads={allThreads}
+                    drivers={drivers}
+                    turns={turns}
+                    diffFiles={diffFiles}
+                    onOpenProjectSettings={onOpenProjectSettings}
+                    onOpenDiffSheet={onOpenDiffSheet}
+                    onOpenSubagentsSheet={onOpenSubagentsSheet}
+                    onRunScript={onRunScript}
+                    onCompactContext={() => onCompactThread(activeThread.id)}
                 />
 
                 <section
@@ -620,7 +794,7 @@ export function ChatView({
                                             forceExpanded={containsMatch}
                                             highlightedItemId={activeMatchItemId}
                                             onJumpToPath={handleJumpToPath}
-                                            onOpenDiffTab={onOpenDiffCard}
+                                            onOpenDiffTab={onOpenDiffSheet}
                                         />
                                     );
                                 }
@@ -633,7 +807,7 @@ export function ChatView({
                                         canRollback={canRollback}
                                         highlighted={activeMatchItemId === block.item.id}
                                         onJumpToPath={handleJumpToPath}
-                                        onOpenDiffTab={onOpenDiffCard}
+                                        onOpenDiffTab={onOpenDiffSheet}
                                         onRollbackTurn={handleRollback}
                                     />
                                 );
@@ -678,12 +852,15 @@ export function ChatView({
                         connectionState={connectionState}
                         connectionError={connectionError}
                         pendingApprovals={threadPendingApprovals}
-                        queuedFollowUps={queuedFollowUps}
+                        queuedTurns={queuedTurns}
                         onResolveApproval={onResolveApproval}
+                        onEditQueuedTurn={(turnId, message) =>
+                            onEditQueuedTurn(activeThread.id, turnId, message)
+                        }
+                        onCancelQueuedTurn={(turnId) => onCancelQueuedTurn(activeThread.id, turnId)}
                         onResync={onResync}
                         onApplyToken={onApplyToken}
                         onClearToken={onClearToken}
-                        onClearQueue={() => setQueuedFollowUps([])}
                     />
 
                     <ChatComposer
@@ -692,20 +869,52 @@ export function ChatView({
                         isRunning={isRunning}
                         canSteer={canSteer}
                         drivers={drivers}
+                        favoriteModels={favoriteModels}
                         selectedDriverId={activeThread.driverInstanceId}
                         selectedModel={activeThread.model}
+                        reasoningEffort={activeThread.reasoningEffort}
+                        approvalProfile={effectiveApprovalProfile}
                         executionMode={effectiveExecutionMode}
                         instanceName={activeThread.target.instance}
                         worktreeBranch={activeThread.target.worktree?.branch}
                         leftActionLabel="Spawn subagent"
+                        availableCommands={availableCommands}
+                        skills={skills}
                         onLeftAction={onOpenSpawnModal}
-                        onChangeDriver={(driverId) => onSwitchDriver(activeThread.id, driverId)}
-                        onChangeExecutionMode={setModeOverride}
+                        onSelectModel={(driverId, model) =>
+                            onSelectModel(activeThread.id, driverId, model)
+                        }
+                        onToggleFavoriteModel={onToggleFavoriteModel}
+                        onChangeReasoningEffort={(effort) =>
+                            onChangeReasoningEffort(activeThread.id, effort)
+                        }
+                        onChangeApprovalProfile={(profile) =>
+                            onChangeApprovalProfile(activeThread.id, profile)
+                        }
+                        onChangeExecutionMode={(mode) =>
+                            onChangeExecutionMode(activeThread.id, mode)
+                        }
+                        onOpenProvidersSettings={() => onOpenSettings("providers")}
+                        onSlashAction={handleSlashAction}
+                        onSearchWorkspaceFiles={(query) =>
+                            onSearchWorkspaceFiles(activeThread.id, query)
+                        }
+                        onUploadAttachment={onUploadAttachment}
                         onSend={handleSend}
                         onAbort={handleAbort}
                     />
                 </div>
             </div>
+
+            <TerminalDrawer
+                open={terminalOpen}
+                activeThread={activeThread}
+                scripts={activeProject?.scripts}
+                pendingScriptCommand={pendingScriptCommand}
+                onConsumePendingScript={onConsumePendingScript}
+                onRunCommand={onRunTerminalCommand}
+                onClose={onToggleTerminal}
+            />
         </main>
     );
 }

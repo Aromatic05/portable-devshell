@@ -1,19 +1,22 @@
 import type { StepItem, TurnRecord } from "@portable-devshell/harness-contracts";
 import { useState } from "react";
 import {
+    extractToolArgPreview,
     formatDurationMs,
     formatJsonPayload,
     formatTimeShort,
+    getToolCategory,
     summarizeWorkGroup,
 } from "../../lib/format.js";
 import { Badge, type BadgeVariant } from "../ui/Badge.js";
 import { Button } from "../ui/Button.js";
 import {
     ArrowUpRightIcon,
-    ChevronDownIcon,
     ChevronRightIcon,
     FileDiffIcon,
+    FileIcon,
     RotateCcwIcon,
+    SearchIcon,
     ShieldAlertIcon,
     SparklesIcon,
     TerminalIcon,
@@ -43,6 +46,17 @@ function getToolStatusVariant(status: string): BadgeVariant {
         default:
             return "neutral";
     }
+}
+
+function ToolCategoryIcon({ toolName }: { toolName: string }) {
+    const category = getToolCategory(toolName);
+    if (category === "file") {
+        return <FileIcon size={12} />;
+    }
+    if (category === "search") {
+        return <SearchIcon size={12} />;
+    }
+    return <TerminalIcon size={12} />;
 }
 
 export function StepItemView({
@@ -75,7 +89,9 @@ export function StepItemView({
                             ))}
                         </div>
                     ) : null}
-                    <div className="step-user-meta">{formatTimeShort(item.createdAt)}</div>
+                    <div className="step-user-meta tabular-nums">
+                        {formatTimeShort(item.createdAt)}
+                    </div>
                 </div>
             );
 
@@ -120,28 +136,34 @@ export function StepItemView({
                         aria-expanded={expanded}
                     >
                         <span className="step-work-row-left">
-                            {expanded ? (
-                                <ChevronDownIcon size={12} />
-                            ) : (
-                                <ChevronRightIcon size={12} />
-                            )}
+                            <ChevronRightIcon
+                                size={12}
+                                className={`chevron-rot${expanded ? " chevron-rot--open" : ""}`}
+                            />
                             <SparklesIcon size={12} />
                             <span>{item.streaming === true ? "Thinking..." : "Reasoning"}</span>
                         </span>
-                        <span className="step-work-row-right mono">{item.text.length} chars</span>
+                        <span className="step-work-row-right mono tabular-nums">
+                            {item.text.length} chars
+                        </span>
                     </button>
-                    {expanded ? (
-                        <div className="step-work-row-body">
-                            <pre className="step-thinking-text" dir="auto">
-                                {item.text}
-                            </pre>
+                    <div className={`accordion-panel${expanded ? " accordion-panel--open" : ""}`}>
+                        <div className="accordion-panel-inner">
+                            {expanded ? (
+                                <div className="step-work-row-body">
+                                    <pre className="step-thinking-text" dir="auto">
+                                        {item.text}
+                                    </pre>
+                                </div>
+                            ) : null}
                         </div>
-                    ) : null}
+                    </div>
                 </div>
             );
 
         case "tool_call": {
             const inputText = formatJsonPayload(item.input);
+            const argPreview = extractToolArgPreview(item.toolName, item.input);
             const durationText = formatDurationMs(item.durationMs);
             return (
                 <div className={`step-work-row${highlightClass}`} data-item-id={item.id}>
@@ -152,59 +174,72 @@ export function StepItemView({
                         aria-expanded={expanded}
                     >
                         <span className="step-work-row-left">
-                            {expanded ? (
-                                <ChevronDownIcon size={12} />
-                            ) : (
-                                <ChevronRightIcon size={12} />
-                            )}
-                            <TerminalIcon size={12} />
+                            <ChevronRightIcon
+                                size={12}
+                                className={`chevron-rot${expanded ? " chevron-rot--open" : ""}`}
+                            />
+                            <ToolCategoryIcon toolName={item.toolName} />
                             <span className="mono step-tool-name">{item.toolName}</span>
-                            <span className="step-source-tag mono">{item.source}</span>
+                            {!expanded && argPreview.length > 0 ? (
+                                <span
+                                    className="step-tool-preview mono"
+                                    dir="ltr"
+                                    title={argPreview}
+                                >
+                                    {argPreview}
+                                </span>
+                            ) : (
+                                <span className="step-source-tag mono">{item.source}</span>
+                            )}
                         </span>
                         <span className="step-work-row-right">
                             {durationText.length > 0 ? (
-                                <span className="mono">{durationText}</span>
+                                <span className="mono tabular-nums">{durationText}</span>
                             ) : null}
                             <Badge variant={getToolStatusVariant(item.status)} size="xs">
                                 {item.status}
                             </Badge>
                         </span>
                     </button>
-                    {expanded ? (
-                        <div className="step-work-row-body">
-                            <div>
-                                <div className="code-block-label">Input</div>
-                                <pre className="payload-pre" dir="ltr">
-                                    {inputText.length > 0 ? inputText : "{}"}
-                                </pre>
-                            </div>
-                            {item.output !== undefined && item.output.length > 0 ? (
-                                <div>
-                                    <div className="code-block-label">Output</div>
-                                    <pre className="payload-pre" dir="ltr">
-                                        {item.output}
-                                    </pre>
-                                </div>
-                            ) : null}
-                            {item.error !== undefined && item.error.length > 0 ? (
-                                <div>
-                                    <div
-                                        className="code-block-label"
-                                        style={{ color: "var(--accent-rose-text)" }}
-                                    >
-                                        Error
+                    <div className={`accordion-panel${expanded ? " accordion-panel--open" : ""}`}>
+                        <div className="accordion-panel-inner">
+                            {expanded ? (
+                                <div className="step-work-row-body">
+                                    <div>
+                                        <div className="code-block-label">Input</div>
+                                        <pre className="payload-pre" dir="ltr">
+                                            {inputText.length > 0 ? inputText : "{}"}
+                                        </pre>
                                     </div>
-                                    <pre
-                                        className="payload-pre"
-                                        dir="ltr"
-                                        style={{ borderColor: "var(--accent-rose-border)" }}
-                                    >
-                                        {item.error}
-                                    </pre>
+                                    {item.output !== undefined && item.output.length > 0 ? (
+                                        <div>
+                                            <div className="code-block-label">Output</div>
+                                            <pre className="payload-pre" dir="ltr">
+                                                {item.output}
+                                            </pre>
+                                        </div>
+                                    ) : null}
+                                    {item.error !== undefined && item.error.length > 0 ? (
+                                        <div>
+                                            <div
+                                                className="code-block-label"
+                                                style={{ color: "var(--accent-rose-text)" }}
+                                            >
+                                                Error
+                                            </div>
+                                            <pre
+                                                className="payload-pre"
+                                                dir="ltr"
+                                                style={{ borderColor: "var(--accent-rose-border)" }}
+                                            >
+                                                {item.error}
+                                            </pre>
+                                        </div>
+                                    ) : null}
                                 </div>
                             ) : null}
                         </div>
-                    ) : null}
+                    </div>
                 </div>
             );
         }
@@ -241,7 +276,7 @@ export function StepItemView({
                                 {item.files.length} {item.files.length === 1 ? "file" : "files"}{" "}
                                 changed
                             </span>
-                            <span className="diff-stats">
+                            <span className="diff-stats tabular-nums">
                                 <span className="diff-add-stat">+{totalAdd}</span>
                                 <span className="diff-del-stat">-{totalDel}</span>
                             </span>
@@ -254,7 +289,7 @@ export function StepItemView({
                     {item.files.slice(0, 6).map((file) => (
                         <div key={file.path} className="step-diff-file-row" dir="ltr">
                             <span className="step-diff-file-name">{file.path}</span>
-                            <span className="diff-stats">
+                            <span className="diff-stats tabular-nums">
                                 <span className="diff-add-stat">+{file.additions}</span>
                                 <span className="diff-del-stat">-{file.deletions}</span>
                             </span>
@@ -350,22 +385,29 @@ export function TurnWorkGroup({
             >
                 {isLive ? <span className="status-dot status-dot--running" /> : null}
                 <span>{summary}</span>
-                {expanded ? <ChevronDownIcon size={13} /> : <ChevronRightIcon size={13} />}
+                <ChevronRightIcon
+                    size={13}
+                    className={`chevron-rot${expanded ? " chevron-rot--open" : ""}`}
+                />
             </button>
 
-            {expanded ? (
-                <div className="work-group-body">
-                    {items.map((item) => (
-                        <StepItemView
-                            key={item.id}
-                            item={item}
-                            highlighted={highlightedItemId === item.id}
-                            onJumpToPath={onJumpToPath}
-                            onOpenDiffTab={onOpenDiffTab}
-                        />
-                    ))}
+            <div className={`accordion-panel${expanded ? " accordion-panel--open" : ""}`}>
+                <div className="accordion-panel-inner">
+                    {expanded ? (
+                        <div className="work-group-body">
+                            {items.map((item) => (
+                                <StepItemView
+                                    key={item.id}
+                                    item={item}
+                                    highlighted={highlightedItemId === item.id}
+                                    onJumpToPath={onJumpToPath}
+                                    onOpenDiffTab={onOpenDiffTab}
+                                />
+                            ))}
+                        </div>
+                    ) : null}
                 </div>
-            ) : null}
+            </div>
         </div>
     );
 }

@@ -1,4 +1,5 @@
 import { Fragment, memo, useMemo, useState, type ReactNode } from "react";
+import { tokenizeLine } from "../../lib/syntax.js";
 import { Button } from "../ui/Button.js";
 import { CheckIcon, CopyIcon } from "../ui/Icons.js";
 
@@ -205,6 +206,31 @@ function parseBlocks(source: string): MarkdownBlock[] {
     return blocks;
 }
 
+export function HighlightedCode({ content, lang }: { content: string; lang: string }) {
+    const lines = useMemo(() => content.split("\n"), [content]);
+    return (
+        <>
+            {lines.map((line, lineIdx) => {
+                const tokens = tokenizeLine(line, lang);
+                return (
+                    <Fragment key={lineIdx}>
+                        {lineIdx > 0 ? "\n" : null}
+                        {tokens.map((tok, tokIdx) =>
+                            tok.kind === "plain" ? (
+                                <Fragment key={tokIdx}>{tok.value}</Fragment>
+                            ) : (
+                                <span key={tokIdx} className={`tok-${tok.kind}`}>
+                                    {tok.value}
+                                </span>
+                            ),
+                        )}
+                    </Fragment>
+                );
+            })}
+        </>
+    );
+}
+
 function CodeBlock({ lang, content }: { lang: string; content: string }) {
     const [copied, setCopied] = useState(false);
 
@@ -223,20 +249,23 @@ function CodeBlock({ lang, content }: { lang: string; content: string }) {
     return (
         <div className="md-code-block" dir="ltr">
             <div className="md-code-header">
-                <span>{lang.length > 0 ? lang : "text"}</span>
+                <span className="md-code-lang mono">{lang.length > 0 ? lang : "text"}</span>
                 <Button
                     variant="ghost"
-                    size="icon"
+                    size="xs"
                     className="md-code-copy-btn"
                     onClick={handleCopy}
                     aria-label={copied ? "Copied code" : "Copy code"}
                     title={copied ? "Copied" : "Copy code"}
                 >
-                    {copied ? <CheckIcon size={13} /> : <CopyIcon size={13} />}
+                    {copied ? <CheckIcon size={12} /> : <CopyIcon size={12} />}
+                    <span>{copied ? "Copied" : "Copy"}</span>
                 </Button>
             </div>
             <pre className="md-code-pre">
-                <code>{content}</code>
+                <code>
+                    <HighlightedCode content={content} lang={lang} />
+                </code>
             </pre>
         </div>
     );

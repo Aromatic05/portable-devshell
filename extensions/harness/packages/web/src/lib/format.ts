@@ -1,7 +1,9 @@
 import type {
+    ApprovalProfile,
     DiffFileRecord,
     DriverKind,
     JsonValue,
+    ReasoningEffort,
     RunState,
     StepItem,
     ThreadRecord,
@@ -22,6 +24,18 @@ export interface ParsedDiffLine {
     newLine?: number;
     content: string;
     commentLine?: number;
+}
+
+export interface SplitDiffCell {
+    index: number;
+    line: ParsedDiffLine;
+}
+
+export interface SplitDiffRow {
+    kind: "hunk" | "meta" | "pair";
+    hunkLine?: ParsedDiffLine;
+    left?: SplitDiffCell;
+    right?: SplitDiffCell;
 }
 
 export type TranscriptBlock =
@@ -45,6 +59,37 @@ export function formatDriverLabel(driver: DriverKind): string {
             return "Codex";
         case "acp":
             return "ACP";
+    }
+}
+
+export function formatApprovalProfileLabel(profile?: ApprovalProfile): string {
+    switch (profile) {
+        case "plan":
+            return "Plan";
+        case "workspace-auto":
+            return "Workspace Auto";
+        case "full-auto":
+            return "Full Auto";
+        case "supervised":
+        default:
+            return "Supervised";
+    }
+}
+
+export function formatReasoningEffortLabel(effort?: ReasoningEffort): string {
+    switch (effort) {
+        case "none":
+            return "None";
+        case "low":
+            return "Low";
+        case "medium":
+            return "Medium";
+        case "high":
+            return "High";
+        case "xhigh":
+            return "Extra";
+        default:
+            return "Default";
     }
 }
 
@@ -79,6 +124,15 @@ export function getMonogramTone(name: string): number {
         hash = (hash * 31 + name.charCodeAt(i)) % 6;
     }
     return Math.abs(hash) % 6;
+}
+
+export function getLeafPathName(path: string, fallback?: string): string {
+    const trimmed = path.replace(/\/+$/u, "");
+    const idx = trimmed.lastIndexOf("/");
+    if (idx !== -1 && idx + 1 < trimmed.length) {
+        return trimmed.slice(idx + 1);
+    }
+    return fallback ?? trimmed;
 }
 
 export function isThreadActiveRunState(state: RunState): boolean {
@@ -164,7 +218,8 @@ export function formatCompactNumber(value: number): string {
         return `${(value / 1_000_000).toFixed(1)}M`;
     }
     if (value >= 1_000) {
-        return `${(value / 1_000).toFixed(1)}k`;
+        const k = value / 1_000;
+        return k >= 100 ? `${Math.round(k)}k` : `${k.toFixed(k >= 10 ? 0 : 1)}k`;
     }
     return String(value);
 }
@@ -181,6 +236,80 @@ export function formatJsonPayload(value: JsonValue | undefined): string {
     } catch {
         return String(value);
     }
+}
+
+export type ToolCategory = "terminal" | "file" | "search" | "other";
+
+export function getToolCategory(toolName: string): ToolCategory {
+    const lower = toolName.toLowerCase();
+    if (
+        lower.includes("bash") ||
+        lower.includes("shell") ||
+        lower.includes("exec") ||
+        lower.includes("command") ||
+        lower.includes("terminal") ||
+        lower.includes("run")
+    ) {
+        return "terminal";
+    }
+    if (
+        lower.includes("grep") ||
+        lower.includes("glob") ||
+        lower.includes("search") ||
+        lower.includes("find")
+    ) {
+        return "search";
+    }
+    if (
+        lower.includes("file") ||
+        lower.includes("read") ||
+        lower.includes("edit") ||
+        lower.includes("write") ||
+        lower.includes("patch")
+    ) {
+        return "file";
+    }
+    return "other";
+}
+
+export function extractToolArgPreview(toolName: string, input: JsonValue | undefined): string {
+    if (input === undefined || input === null) {
+        return "";
+    }
+    if (typeof input === "string") {
+        return input.replace(/\s+/gu, " ").trim().slice(0, 72);
+    }
+    if (typeof input !== "object" || Array.isArray(input)) {
+        return "";
+    }
+    const keys = [
+        "command",
+        "cmd",
+        "path",
+        "filePath",
+        "file_path",
+        "pattern",
+        "query",
+        "glob",
+        "url",
+        "agent",
+        "name",
+        "key",
+    ] as const;
+    for (const key of keys) {
+        const val = input[key];
+        if (typeof val === "string" && val.trim().length > 0) {
+            const cleaned = val.replace(/\s+/gu, " ").trim();
+            return cleaned.length > 72 ? `${cleaned.slice(0, 71)}…` : cleaned;
+        }
+    }
+    if (toolName.toLowerCase().includes("edit") && Array.isArray(input.files)) {
+        const first = input.files[0];
+        if (typeof first === "string") {
+            return first;
+        }
+    }
+    return "";
 }
 
 /**
@@ -223,8 +352,8 @@ export function buildThreadTree(
 
     const sortThreads = (list: ThreadRecord[]): ThreadRecord[] =>
         [...list].sort((a, b) => {
-            const aPinned = pinnedIds?.has(a.id) === true ? 1 : 0;
-            const bPinned = pinnedIds?.has(b.id) === true ? 1 : 0;
+            const aPinned = a.pinned === true || pinnedIds?.has(a.id) === true ? 1 : 0;
+            const bPinned = b.pinned === true || pinnedIds?.has(b.id) === true ? 1 : 0;
             if (aPinned !== bPinned) {
                 return bPinned - aPinned;
             }
@@ -252,6 +381,26 @@ export function buildThreadTree(
     };
 
     return sortThreads(roots).map((root) => buildNode(root, 0));
+}
+
+export function countDescendants(node: ThreadTreeNode): number {
+    let total = 0;
+    for (const child of node.children) {
+        total += 1 + countDescendants(child);
+    }
+    return total;
+}
+
+export function treeNodeContains(
+    node: ThreadTreeNode,
+    predicate: (thread: ThreadRecord) => boolean,
+): boolean {
+    for (const child of node.children) {
+        if (predicate(child.thread) || treeNodeContains(child, predicate)) {
+            return true;
+        }
+    }
+    return false;
 }
 
 export function flattenThreadTree(nodes: readonly ThreadTreeNode[]): ThreadTreeNode[] {
@@ -360,6 +509,42 @@ export function parseUnifiedPatch(patch: string): ParsedDiffLine[] {
     }
 
     return parsed;
+}
+
+export function buildSplitDiffRows(lines: readonly ParsedDiffLine[]): SplitDiffRow[] {
+    const rows: SplitDiffRow[] = [];
+    let i = 0;
+
+    while (i < lines.length) {
+        const line = lines[i];
+        if (line.kind === "hunk" || line.kind === "meta") {
+            rows.push({ kind: line.kind, hunkLine: line });
+            i += 1;
+            continue;
+        }
+        if (line.kind === "context") {
+            const cell: SplitDiffCell = { index: i, line };
+            rows.push({ kind: "pair", left: cell, right: cell });
+            i += 1;
+            continue;
+        }
+        const dels: SplitDiffCell[] = [];
+        const adds: SplitDiffCell[] = [];
+        while (i < lines.length && lines[i].kind === "del") {
+            dels.push({ index: i, line: lines[i] });
+            i += 1;
+        }
+        while (i < lines.length && lines[i].kind === "add") {
+            adds.push({ index: i, line: lines[i] });
+            i += 1;
+        }
+        const count = Math.max(dels.length, adds.length);
+        for (let k = 0; k < count; k += 1) {
+            rows.push({ kind: "pair", left: dels[k], right: adds[k] });
+        }
+    }
+
+    return rows;
 }
 
 export function extractDiffFilesFromItems(items: readonly StepItem[]): DiffFileRecord[] {
@@ -489,7 +674,6 @@ export function groupTranscriptBlocks(
         turnById.set(turn.id, turn);
     }
 
-    // Track the last assistant_message id per turn so turn footer appears once per turn
     const lastAssistantIdByTurn = new Map<string, string>();
     for (const item of items) {
         if (item.kind === "assistant_message") {

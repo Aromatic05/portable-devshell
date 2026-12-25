@@ -1,30 +1,43 @@
 import type { ConnectionState } from "@portable-devshell/harness-client-runtime";
-import type { ApprovalDecision, ApprovalRecord } from "@portable-devshell/harness-contracts";
+import {
+    suggestPermissionRule,
+    type ApprovalDecision,
+    type ApprovalRecord,
+    type TurnRecord,
+} from "@portable-devshell/harness-contracts";
 import { useState, type FormEvent } from "react";
 import { formatJsonPayload } from "../../lib/format.js";
 import { Badge } from "../ui/Badge.js";
 import { Button } from "../ui/Button.js";
 import {
     CheckIcon,
-    ChevronDownIcon,
     ChevronRightIcon,
     KeyIcon,
+    PencilIcon,
     RefreshIcon,
     ShieldAlertIcon,
     XIcon,
 } from "../ui/Icons.js";
 import { Input } from "../ui/Input.js";
 
+export interface ResolveApprovalPayload {
+    approvalId: string;
+    decision: ApprovalDecision;
+    rulePattern?: string;
+    ruleLabel?: string;
+}
+
 export interface ComposerBannerProps {
     connectionState: ConnectionState;
     connectionError?: string;
     pendingApprovals: readonly ApprovalRecord[];
-    queuedFollowUps: readonly string[];
-    onResolveApproval: (approvalId: string, decision: ApprovalDecision) => Promise<void>;
+    queuedTurns: readonly TurnRecord[];
+    onResolveApproval: (payload: ResolveApprovalPayload) => Promise<void>;
+    onEditQueuedTurn?: (turnId: string, message: string) => void;
+    onCancelQueuedTurn?: (turnId: string) => void;
     onResync: () => void;
     onApplyToken: (token: string) => void;
     onClearToken: () => void;
-    onClearQueue: () => void;
 }
 
 function ApprovalBannerCard({
@@ -32,15 +45,27 @@ function ApprovalBannerCard({
     onResolve,
 }: {
     approval: ApprovalRecord;
-    onResolve: (approvalId: string, decision: ApprovalDecision) => Promise<void>;
+    onResolve: (payload: ResolveApprovalPayload) => Promise<void>;
 }) {
     const [expanded, setExpanded] = useState(false);
     const [busy, setBusy] = useState(false);
 
+    const suggested =
+        approval.suggestedRule ?? suggestPermissionRule(approval.toolName, approval.input);
+
     const handleDecision = async (decision: ApprovalDecision): Promise<void> => {
         setBusy(true);
         try {
-            await onResolve(approval.id, decision);
+            await onResolve({
+                approvalId: approval.id,
+                decision,
+                ...(decision === "approve_rule" || decision === "approve_project_rule"
+                    ? {
+                          rulePattern: suggested.pattern,
+                          ruleLabel: suggested.label,
+                      }
+                    : {}),
+            });
         } finally {
             setBusy(false);
         }
@@ -52,7 +77,10 @@ function ApprovalBannerCard({
         <div className="banner-card banner-card--approval" data-testid="approval-banner">
             <div className="banner-card-top">
                 <div className="banner-card-meta">
-                    <ShieldAlertIcon size={15} style={{ color: "var(--accent-amber)" }} />
+                    <ShieldAlertIcon
+                        size={15}
+                        style={{ color: "var(--accent-amber)", flexShrink: 0 }}
+                    />
                     <span className="mono" style={{ fontWeight: 600, fontSize: 12.5 }}>
                         {approval.toolName}
                     </span>
@@ -67,11 +95,10 @@ function ApprovalBannerCard({
                             aria-expanded={expanded}
                             onClick={() => setExpanded((prev) => !prev)}
                         >
-                            {expanded ? (
-                                <ChevronDownIcon size={12} />
-                            ) : (
-                                <ChevronRightIcon size={12} />
-                            )}
+                            <ChevronRightIcon
+                                size={12}
+                                className={`chevron-rot${expanded ? " chevron-rot--open" : ""}`}
+                            />
                             <span>Details</span>
                         </button>
                     ) : null}
@@ -85,12 +112,22 @@ function ApprovalBannerCard({
                         <span>Approve</span>
                     </Button>
                     <Button
+                        variant="secondary"
+                        size="xs"
+                        disabled={busy}
+                        title={suggested.label}
+                        onClick={() => void handleDecision("approve_rule")}
+                    >
+                        <span>Allow Similar</span>
+                    </Button>
+                    <Button
                         variant="warning"
                         size="xs"
                         disabled={busy}
-                        onClick={() => void handleDecision("approve_session")}
+                        title={`Persist rule in project: ${suggested.label}`}
+                        onClick={() => void handleDecision("approve_project_rule")}
                     >
-                        <span>Approve Session</span>
+                        <span>Allow in Project</span>
                     </Button>
                     <Button
                         variant="danger"
@@ -104,6 +141,10 @@ function ApprovalBannerCard({
                 </div>
             </div>
 
+            {suggested.label.length > 0 ? (
+                <div className="banner-rule-hint">Rule: {suggested.label}</div>
+            ) : null}
+
             {expanded && payload.length > 0 ? (
                 <pre className="payload-pre" dir="ltr" data-testid="approval-input-payload">
                     {payload}
@@ -113,16 +154,101 @@ function ApprovalBannerCard({
     );
 }
 
+function QueuedTurnRow({
+    turn,
+    onEdit,
+    onCancel,
+}: {
+    turn: TurnRecord;
+    onEdit?: (turnId: string, message: string) => void;
+    onCancel?: (turnId: string) => void;
+}) {
+    const [editing, setEditing] = useState(false);
+    const [draft, setDraft] = useState(turn.inputText);
+
+    const handleSave = (event: FormEvent): void => {
+        event.preventDefault();
+        const trimmed = draft.trim();
+        if (trimmed.length === 0) {
+            return;
+        }
+        onEdit?.(turn.id, trimmed);
+        setEditing(false);
+    };
+
+    if (editing) {
+        return (
+            <form className="queued-turn-edit" onSubmit={handleSave}>
+                <Input
+                    size="sm"
+                    aria-label="Edit queued message"
+                    value={draft}
+                    autoFocus
+                    onChange={(event) => setDraft(event.target.value)}
+                />
+                <Button variant="primary" size="xs" type="submit">
+                    Save
+                </Button>
+                <Button
+                    variant="ghost"
+                    size="xs"
+                    type="button"
+                    onClick={() => {
+                        setDraft(turn.inputText);
+                        setEditing(false);
+                    }}
+                >
+                    Cancel
+                </Button>
+            </form>
+        );
+    }
+
+    return (
+        <div className="queued-turn-row" data-testid="queued-turn-row">
+            <span className="banner-summary-text">{turn.inputText}</span>
+            <div className="queued-turn-actions">
+                {onEdit !== undefined ? (
+                    <Button
+                        variant="ghost"
+                        size="xs"
+                        aria-label={`Edit queued turn ${turn.id}`}
+                        onClick={() => {
+                            setDraft(turn.inputText);
+                            setEditing(true);
+                        }}
+                    >
+                        <PencilIcon size={11} />
+                        <span>Edit</span>
+                    </Button>
+                ) : null}
+                {onCancel !== undefined ? (
+                    <Button
+                        variant="ghost"
+                        size="xs"
+                        aria-label={`Cancel queued turn ${turn.id}`}
+                        onClick={() => onCancel(turn.id)}
+                    >
+                        <XIcon size={12} />
+                        <span>Cancel</span>
+                    </Button>
+                ) : null}
+            </div>
+        </div>
+    );
+}
+
 export function ComposerBanner({
     connectionState,
     connectionError,
     pendingApprovals,
-    queuedFollowUps,
+    queuedTurns,
     onResolveApproval,
+    onEditQueuedTurn,
+    onCancelQueuedTurn,
     onResync,
     onApplyToken,
     onClearToken,
-    onClearQueue,
 }: ComposerBannerProps) {
     const [tokenInput, setTokenInput] = useState("");
 
@@ -131,7 +257,7 @@ export function ComposerBanner({
         connectionState === "disconnected" ||
         connectionState === "auth_failed";
 
-    if (!showConnectionWarning && pendingApprovals.length === 0 && queuedFollowUps.length === 0) {
+    if (!showConnectionWarning && pendingApprovals.length === 0 && queuedTurns.length === 0) {
         return null;
     }
 
@@ -219,20 +345,24 @@ export function ComposerBanner({
                 </div>
             ) : null}
 
-            {queuedFollowUps.length > 0 ? (
-                <div className="banner-card">
+            {queuedTurns.length > 0 ? (
+                <div className="banner-card" data-testid="queued-turns-banner">
                     <div className="banner-card-top">
                         <div className="banner-card-meta">
-                            <Badge variant="neutral" size="xs">
-                                Queued ({queuedFollowUps.length})
+                            <Badge variant="blue" size="xs">
+                                Queued ({queuedTurns.length})
                             </Badge>
-                            <span className="banner-summary-text">
-                                {queuedFollowUps[queuedFollowUps.length - 1]}
-                            </span>
                         </div>
-                        <Button variant="ghost" size="xs" onClick={onClearQueue}>
-                            Clear
-                        </Button>
+                    </div>
+                    <div className="queued-turn-list">
+                        {queuedTurns.map((turn) => (
+                            <QueuedTurnRow
+                                key={turn.id}
+                                turn={turn}
+                                onEdit={onEditQueuedTurn}
+                                onCancel={onCancelQueuedTurn}
+                            />
+                        ))}
                     </div>
                 </div>
             ) : null}
