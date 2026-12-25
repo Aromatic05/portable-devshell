@@ -37,6 +37,9 @@ import {
     toDevshellToolName,
 } from "./ToolProjection.js";
 
+export const DEFAULT_SESSION_CLOSE_TIMEOUT_MS = 3_000;
+export const DEFAULT_REPROBE_INTERVAL_MS = 5_000;
+
 export interface ControlConnectionConfig {
     readonly controlUrl?: string;
     readonly controlToken?: string;
@@ -44,6 +47,9 @@ export interface ControlConnectionConfig {
     readonly xdgRuntimeDir?: string;
     readonly socketPath?: string;
     readonly connectChannel?: (signal?: AbortSignal) => Promise<Channel>;
+    readonly sessionCloseTimeoutMs?: number;
+    readonly reprobeIntervalMs?: number;
+    readonly now?: () => number;
 }
 
 export interface ControlInstanceInfo {
@@ -99,6 +105,8 @@ export interface ControlBridgeSession {
 
 export interface ControlClientLike {
     isConnected(): boolean;
+    probe?(signal?: AbortSignal): Promise<boolean>;
+    reprobeIfDisconnected?(signal?: AbortSignal): Promise<boolean>;
     listInstances(signal?: AbortSignal): Promise<readonly ControlInstanceInfo[]>;
     openWorkspaceSession(options: OpenWorkspaceSessionOptions): Promise<ControlBridgeSession>;
     close(): Promise<void>;
@@ -162,16 +170,49 @@ async function waitForPromiseOrAbort(promise: Promise<void>, signal?: AbortSigna
     }
 }
 
+async function waitWithTimeout(promise: Promise<unknown>, timeoutMs: number): Promise<void> {
+    const signal = AbortSignal.timeout(timeoutMs);
+    let onAbort: (() => void) | undefined;
+    const timeoutPromise = new Promise<void>((resolve) => {
+        onAbort = () => {
+            resolve();
+        };
+        signal.addEventListener("abort", onAbort, { once: true });
+    });
+    try {
+        await Promise.race([
+            promise.then(
+                () => undefined,
+                () => undefined,
+            ),
+            timeoutPromise,
+        ]);
+    } finally {
+        if (onAbort !== undefined) {
+            signal.removeEventListener("abort", onAbort);
+        }
+    }
+}
+
 export class ControlIpcConnector implements ControlClientLike {
     readonly #config: ControlConnectionConfig;
+    readonly #sessionCloseTimeoutMs: number;
+    readonly #reprobeIntervalMs: number;
+    readonly #now: () => number;
     readonly #sessions = new Set<ControlBridgeSession>();
     readonly #sessionEndpoints = new Map<ControlBridgeSession, Endpoint>();
     #endpoint?: Endpoint;
     #connectPromise?: Promise<Endpoint>;
+    #reprobePromise?: Promise<boolean>;
+    #lastFailedProbeAt?: number;
     #closed = false;
 
     constructor(config: ControlConnectionConfig = {}) {
         this.#config = config;
+        this.#sessionCloseTimeoutMs =
+            config.sessionCloseTimeoutMs ?? DEFAULT_SESSION_CLOSE_TIMEOUT_MS;
+        this.#reprobeIntervalMs = config.reprobeIntervalMs ?? DEFAULT_REPROBE_INTERVAL_MS;
+        this.#now = config.now ?? Date.now;
     }
 
     isConnected(): boolean {
@@ -194,13 +235,52 @@ export class ControlIpcConnector implements ControlClientLike {
         if (this.#closed) return false;
         try {
             await this.#ensureEndpoint(signal);
-            return this.isConnected();
+            const connected = this.isConnected();
+            if (connected) {
+                this.#lastFailedProbeAt = undefined;
+            } else {
+                this.#lastFailedProbeAt = this.#now();
+            }
+            return connected;
         } catch (error) {
             if (isControlOfflineError(error)) {
+                this.#lastFailedProbeAt = this.#now();
                 return false;
             }
             throw error;
         }
+    }
+
+    /**
+     * Rate-limited auto-reconnect helper. When disconnected, attempts to re-probe
+     * Control IPC at most once per `reprobeIntervalMs` (default 5s) so callers
+     * recover automatically after Control restarts without spamming failed connects.
+     */
+    async reprobeIfDisconnected(signal?: AbortSignal): Promise<boolean> {
+        if (this.#closed) return false;
+        if (this.isConnected()) return true;
+        if (this.#reprobePromise !== undefined) {
+            return await this.#reprobePromise;
+        }
+        const now = this.#now();
+        if (
+            this.#lastFailedProbeAt !== undefined &&
+            now - this.#lastFailedProbeAt < this.#reprobeIntervalMs
+        ) {
+            return false;
+        }
+        const promise = this.probe(signal)
+            .catch(() => {
+                this.#lastFailedProbeAt = this.#now();
+                return false;
+            })
+            .finally(() => {
+                if (this.#reprobePromise === promise) {
+                    this.#reprobePromise = undefined;
+                }
+            });
+        this.#reprobePromise = promise;
+        return await promise;
     }
 
     async listInstances(signal?: AbortSignal): Promise<readonly ControlInstanceInfo[]> {
@@ -601,7 +681,10 @@ export class ControlIpcConnector implements ControlClientLike {
                     this.#sessions.delete(session);
                     this.#sessionEndpoints.delete(session);
                     try {
-                        await primaryTool.closeSession().catch(() => undefined);
+                        await waitWithTimeout(
+                            primaryTool.closeSession(),
+                            this.#sessionCloseTimeoutMs,
+                        );
                     } finally {
                         endpoint.close();
                     }
@@ -669,6 +752,7 @@ export class ControlIpcConnector implements ControlClientLike {
                     throw new Error("ControlIpcConnector has been closed.");
                 }
                 this.#endpoint = endpoint;
+                this.#lastFailedProbeAt = undefined;
                 endpoint.onTransportClose(() => {
                     if (this.#endpoint === endpoint) {
                         this.#endpoint = undefined;

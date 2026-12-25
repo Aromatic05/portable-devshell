@@ -23,7 +23,11 @@ import {
     type WsClientMessage,
     type WsServerMessage,
 } from "@portable-devshell/harness-contracts";
+import { ChannelBase, Endpoint, Rpc, type WebSocketClientLike } from "@portable-devshell/shared";
 import {
+    DevShellTransport,
+    HARNESS_RPC_PORT,
+    HARNESS_RPC_SERVER_HOST,
     HarnessClient,
     HarnessCommandError,
     HarnessHttpError,
@@ -38,6 +42,8 @@ import {
     createInitialHarnessClientState,
     deriveRpcUrl,
     deriveWebSocketUrl,
+    getTurnState,
+    markNeedsResync,
     setActiveThread,
     type FetchLike,
     type WebSocketLike,
@@ -2074,5 +2080,632 @@ describe("HarnessClient & ConnectionSupervisor", () => {
         assert.deepEqual(JSON.parse(httpCalls[3].body ?? "{}"), { command: "pnpm test" });
 
         client.disconnect();
+    });
+
+    it("projects thread.commands_updated, instances.updated, thread.usage_updated, queued->started turn transition, and getTurnState", () => {
+        let state = createInitialHarnessClientState();
+        state = applyShellSnapshot(state, makeShellSnapshot({ seq: 10 }));
+        state = setActiveThread(state, "thr_1");
+        state = applyThreadSnapshot(state, makeThreadSnapshot({ seq: 10 }));
+
+        const commands: SlashCommandDescriptor[] = [
+            {
+                name: "review",
+                description: "Review git changes",
+                source: "skill",
+                scope: "repo",
+                skillPath: ".agents/skills/review/SKILL.md",
+            },
+        ];
+
+        state = applyEventEnvelope(state, {
+            seq: 11,
+            eventLogId: "log_v1",
+            timestamp: "2026-01-01T00:01:00.000Z",
+            threadId: "thr_1",
+            event: {
+                type: "thread.commands_updated",
+                threadId: "thr_1",
+                commands,
+            },
+        });
+        assert.deepEqual(state.threadDetails.thr_1.availableCommands, commands);
+
+        state = applyEventEnvelope(state, {
+            seq: 12,
+            eventLogId: "log_v1",
+            timestamp: "2026-01-01T00:01:01.000Z",
+            event: {
+                type: "instances.updated",
+                instances: [
+                    {
+                        name: "local",
+                        ready: true,
+                        kind: "local",
+                        homeDirectory: "/home/dev",
+                        remoteAllowed: true,
+                    },
+                    {
+                        name: "gpu-box",
+                        ready: false,
+                        kind: "ssh",
+                        homeDirectory: "/root",
+                        remoteAllowed: false,
+                    },
+                ],
+                controlConnected: false,
+            },
+        });
+        assert.equal(state.controlConnected, false);
+        assert.equal(state.instances.length, 2);
+        assert.equal(state.instances[0].homeDirectory, "/home/dev");
+        assert.equal(state.instances[0].remoteAllowed, true);
+        assert.equal(state.instances[1].name, "gpu-box");
+
+        state = applyEventEnvelope(state, {
+            seq: 13,
+            eventLogId: "log_v1",
+            timestamp: "2026-01-01T00:01:02.000Z",
+            threadId: "thr_1",
+            event: {
+                type: "thread.usage_updated",
+                threadId: "thr_1",
+                contextWindow: 200_000,
+                totalTokens: 12_500,
+                latestInputTokens: 10_000,
+                latestCachedTokens: 4_000,
+                latestOutputTokens: 2_500,
+            },
+        });
+        assert.equal(state.threads.thr_1.contextWindow, 200_000);
+        assert.equal(state.threads.thr_1.totalTokens, 12_500);
+        assert.equal(state.threads.thr_1.latestInputTokens, 10_000);
+        assert.equal(state.threads.thr_1.latestCachedTokens, 4_000);
+        assert.equal(state.threads.thr_1.latestOutputTokens, 2_500);
+
+        // Regression test: turn.queued -> turn.started atomically moves turn out of queuedTurns into turns
+        const queuedTurn = makeTurn("turn_q", "thr_1", {
+            state: "queued",
+            inputText: "Queued msg",
+        });
+        state = applyEventEnvelope(state, {
+            seq: 14,
+            eventLogId: "log_v1",
+            timestamp: "2026-01-01T00:01:03.000Z",
+            threadId: "thr_1",
+            event: { type: "turn.queued", turn: queuedTurn },
+        });
+        assert.equal(state.threadDetails.thr_1.queuedTurns.length, 1);
+        assert.equal(state.threadDetails.thr_1.turns.length, 0);
+        assert.equal(getTurnState(state.threadDetails.thr_1, "turn_q"), "queued");
+        assert.equal(getTurnState(state.threadDetails.thr_1, "missing_turn"), undefined);
+        assert.equal(getTurnState(undefined, "turn_q"), undefined);
+
+        const startedTurn = makeTurn("turn_q", "thr_1", {
+            state: "running",
+            inputText: "Queued msg",
+        });
+        state = applyEventEnvelope(state, {
+            seq: 15,
+            eventLogId: "log_v1",
+            timestamp: "2026-01-01T00:01:04.000Z",
+            threadId: "thr_1",
+            event: { type: "turn.started", turn: startedTurn },
+        });
+        assert.equal(state.threadDetails.thr_1.queuedTurns.length, 0);
+        assert.equal(state.threadDetails.thr_1.turns.length, 1);
+        assert.equal(state.threadDetails.thr_1.turns[0].state, "running");
+        assert.equal(getTurnState(state.threadDetails.thr_1, "turn_q"), "running");
+    });
+
+    it("guards against stale-snapshot overwrite race in applyThreadSnapshot and applyShellSnapshot", () => {
+        let state = createInitialHarnessClientState();
+        state = applyShellSnapshot(state, makeShellSnapshot({ seq: 10 }));
+        state = setActiveThread(state, "thr_1");
+        state = applyThreadSnapshot(
+            state,
+            makeThreadSnapshot({
+                seq: 10,
+                turns: [makeTurn("turn_1", "thr_1", { state: "running" })],
+            }),
+        );
+
+        // Live events advance shellSeq and detail.seq to 12
+        state = applyEventEnvelope(state, {
+            seq: 11,
+            eventLogId: "log_v1",
+            timestamp: "2026-01-01T00:02:00.000Z",
+            threadId: "thr_1",
+            event: {
+                type: "item.appended",
+                item: {
+                    kind: "assistant_message",
+                    id: "item_new",
+                    threadId: "thr_1",
+                    turnId: "turn_1",
+                    seq: 11,
+                    text: "Fresh live text",
+                    createdAt: "2026-01-01T00:02:00.000Z",
+                },
+            },
+        });
+        state = applyEventEnvelope(state, {
+            seq: 12,
+            eventLogId: "log_v1",
+            timestamp: "2026-01-01T00:02:01.000Z",
+            threadId: "thr_1",
+            event: {
+                type: "turn.completed",
+                turn: makeTurn("turn_1", "thr_1", { state: "completed" }),
+            },
+        });
+        assert.equal(state.shellSeq, 12);
+        assert.equal(state.threadDetails.thr_1.seq, 12);
+        assert.equal(state.threadDetails.thr_1.items.length, 1);
+
+        // Stale thread snapshot (seq 10 < 12) must NOT overwrite newer turns/items or regress seq
+        const afterStaleThread = applyThreadSnapshot(
+            state,
+            makeThreadSnapshot({
+                seq: 10,
+                turns: [makeTurn("turn_1", "thr_1", { state: "running" })],
+                items: [],
+            }),
+        );
+        assert.equal(afterStaleThread.threadDetails.thr_1.seq, 12);
+        assert.equal(afterStaleThread.threadDetails.thr_1.turns[0].state, "completed");
+        assert.equal(afterStaleThread.threadDetails.thr_1.items.length, 1);
+        assert.equal(afterStaleThread.threads.thr_1.runState, "completed");
+
+        // Stale shell snapshot (seq 10 < 12) must NOT regress shellSeq or overwrite newer thread state
+        const afterStaleShell = applyShellSnapshot(
+            afterStaleThread,
+            makeShellSnapshot({
+                seq: 10,
+                threads: [makeThread("thr_1", { runState: "running" })],
+            }),
+        );
+        assert.equal(afterStaleShell.shellSeq, 12);
+        assert.equal(afterStaleShell.threads.thr_1.runState, "completed");
+
+        // When needsResync is true, snapshots ARE applied authoritatively
+        const resyncState = markNeedsResync(afterStaleShell);
+        const afterResyncShell = applyShellSnapshot(
+            resyncState,
+            makeShellSnapshot({ seq: 8, threads: [makeThread("thr_1", { runState: "idle" })] }),
+        );
+        assert.equal(afterResyncShell.shellSeq, 8);
+        assert.equal(afterResyncShell.needsResync, false);
+        assert.equal(afterResyncShell.threads.thr_1.runState, "idle");
+
+        // When eventLogId rotates, snapshots ARE applied authoritatively
+        const afterRotatedThread = applyThreadSnapshot(
+            afterStaleThread,
+            makeThreadSnapshot({
+                eventLogId: "log_v2",
+                seq: 2,
+                turns: [],
+                items: [],
+            }),
+        );
+        assert.equal(afterRotatedThread.threadDetails.thr_1.eventLogId, "log_v2");
+        assert.equal(afterRotatedThread.threadDetails.thr_1.seq, 2);
+        assert.equal(afterRotatedThread.needsResync, true);
+    });
+
+    it("sends Wave 1A commands and HTTP helpers cleanly", async () => {
+        const sockets: FakeWebSocket[] = [];
+        const httpCalls: Array<{ url: string; method?: string }> = [];
+        const mockFetch: FetchLike = async (input, init) => {
+            httpCalls.push({ url: input, method: init?.method });
+            if (input.includes("/api/fs/dirs")) {
+                return {
+                    ok: true,
+                    status: 200,
+                    statusText: "OK",
+                    json: async () => ({
+                        instance: "local",
+                        path: "/workspace",
+                        parentPath: "/",
+                        homePath: "/home/dev",
+                        entries: [{ name: "repo", path: "/workspace/repo", kind: "directory" }],
+                        exists: true,
+                    }),
+                    text: async () => "",
+                };
+            }
+            if (input.endsWith("/api/threads/thr_1/vcs")) {
+                return {
+                    ok: true,
+                    status: 200,
+                    statusText: "OK",
+                    json: async () => ({
+                        isGitRepo: true,
+                        currentBranch: "main",
+                        branches: [{ name: "main", current: true }],
+                    }),
+                    text: async () => "",
+                };
+            }
+            if (input.includes("/api/threads/thr_1/diff")) {
+                return {
+                    ok: true,
+                    status: 200,
+                    statusText: "OK",
+                    json: async () => ({
+                        files: [
+                            {
+                                path: "src/index.ts",
+                                status: "modified",
+                                additions: 2,
+                                deletions: 1,
+                                patch: "@@ -1 +1,2 @@",
+                            },
+                        ],
+                    }),
+                    text: async () => "",
+                };
+            }
+            return {
+                ok: false,
+                status: 404,
+                statusText: "Not Found",
+                json: async () => ({}),
+                text: async () => "not found",
+            };
+        };
+
+        const client = new HarnessClient({
+            baseUrl: "http://127.0.0.1:4310",
+            token: "tok_w1a",
+            fetch: mockFetch,
+            webSocketFactory: (url) => {
+                const ws = new FakeWebSocket(url);
+                sockets.push(ws);
+                return ws;
+            },
+        });
+
+        client.connect();
+        completeHandshake(sockets[0]);
+
+        const cmdPromises = [
+            client.refreshDriverUsage("drv_codex"),
+            client.refreshDriverModels("drv_claude"),
+            client.openScratchProject("local"),
+            client.initGitProject({ name: "my-repo", instance: "local", parentDir: "/workspace" }),
+            client.cloneGitProject({
+                url: "https://example.com/repo.git",
+                instance: "local",
+                parentDir: "/workspace",
+                name: "cloned-repo",
+            }),
+            client.moveThreadProject("thr_1", "proj_2"),
+            client.forkThread("thr_1", "Forked"),
+            client.clearThread("thr_1"),
+            client.switchBranch("thr_1", "feat/x", { create: true, baseRef: "main" }),
+        ];
+
+        const frames = sockets[0].sent.filter(
+            (m): m is Extract<WsClientMessage, { type: "command" }> => m.type === "command",
+        );
+        assert.deepEqual(
+            frames.map((f) => f.command),
+            [
+                { type: "driver.refresh_usage", driverInstanceId: "drv_codex" },
+                { type: "driver.refresh_models", driverInstanceId: "drv_claude" },
+                { type: "project.open_scratch", instance: "local" },
+                {
+                    type: "project.init_git",
+                    name: "my-repo",
+                    instance: "local",
+                    parentDir: "/workspace",
+                },
+                {
+                    type: "project.clone_git",
+                    url: "https://example.com/repo.git",
+                    instance: "local",
+                    parentDir: "/workspace",
+                    name: "cloned-repo",
+                },
+                { type: "thread.move_project", threadId: "thr_1", projectId: "proj_2" },
+                { type: "thread.fork", threadId: "thr_1", title: "Forked" },
+                { type: "thread.clear", threadId: "thr_1" },
+                {
+                    type: "vcs.switch_branch",
+                    threadId: "thr_1",
+                    branch: "feat/x",
+                    create: true,
+                    baseRef: "main",
+                },
+            ],
+        );
+
+        for (const frame of frames) {
+            sockets[0].receiveServer({
+                type: "command_ack",
+                requestId: frame.requestId,
+                result: { ok: true },
+            });
+        }
+        await Promise.all(cmdPromises);
+
+        const dirRes = await client.browseDirectory({
+            instance: "local",
+            path: "/workspace",
+            includeHidden: true,
+        });
+        assert.equal(dirRes.exists, true);
+        assert.equal(dirRes.entries.length, 1);
+        assert.equal(
+            httpCalls[0].url,
+            "http://127.0.0.1:4310/api/fs/dirs?instance=local&path=%2Fworkspace&includeHidden=true",
+        );
+
+        const vcsRes = await client.getVcsStatus("thr_1");
+        assert.equal(vcsRes.isGitRepo, true);
+        assert.equal(vcsRes.currentBranch, "main");
+        assert.equal(httpCalls[1].url, "http://127.0.0.1:4310/api/threads/thr_1/vcs");
+
+        const diffRes = await client.getThreadDiff("thr_1", "origin/main");
+        assert.equal(diffRes.files.length, 1);
+        assert.equal(
+            httpCalls[2].url,
+            "http://127.0.0.1:4310/api/threads/thr_1/diff?baseRef=origin%2Fmain",
+        );
+
+        client.disconnect();
+    });
+
+    it("DevShellTransport dispatches snapshot before catch-up event_delta for subscribeShell and subscribeThread", async () => {
+        class PairedWebSocketChannel extends ChannelBase {
+            #peer?: FakeBinaryWebSocket;
+
+            attachPeer(peer: FakeBinaryWebSocket): void {
+                this.#peer = peer;
+            }
+
+            deliver(data: Uint8Array): void {
+                this.emitData(data);
+            }
+
+            async write(data: Uint8Array): Promise<void> {
+                if (this.closed) {
+                    throw new Error("Server channel closed");
+                }
+                const copy = Uint8Array.from(data);
+                queueMicrotask(() => {
+                    this.#peer?.receiveBinary(copy);
+                });
+            }
+
+            close(error?: Error): void {
+                this.finish(error);
+                this.#peer?.closeFromServer();
+            }
+        }
+
+        class FakeBinaryWebSocket implements WebSocketClientLike {
+            binaryType = "arraybuffer";
+            readyState = 0;
+            readonly #serverChannel: PairedWebSocketChannel;
+            readonly #openListeners = new Set<() => void>();
+            readonly #errorListeners = new Set<(event: unknown) => void>();
+            readonly #closeListeners = new Set<
+                (event: { code?: number; reason?: string }) => void
+            >();
+            readonly #messageListeners = new Set<(event: { data: unknown }) => void>();
+
+            constructor(serverChannel: PairedWebSocketChannel) {
+                this.#serverChannel = serverChannel;
+                this.#serverChannel.attachPeer(this);
+                queueMicrotask(() => {
+                    if (this.readyState === 0) {
+                        this.readyState = 1;
+                        for (const listener of [...this.#openListeners]) {
+                            listener();
+                        }
+                    }
+                });
+            }
+
+            send(data: ArrayBufferView | ArrayBuffer): void {
+                const bytes =
+                    data instanceof ArrayBuffer
+                        ? new Uint8Array(data)
+                        : new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
+                const copy = Uint8Array.from(bytes);
+                queueMicrotask(() => {
+                    this.#serverChannel.deliver(copy);
+                });
+            }
+
+            receiveBinary(bytes: Uint8Array): void {
+                if (this.readyState !== 1) return;
+                const copy = Uint8Array.from(bytes);
+                for (const listener of [...this.#messageListeners]) {
+                    listener({ data: copy.buffer });
+                }
+            }
+
+            close(code = 1000, reason = ""): void {
+                if (this.readyState === 3) return;
+                this.readyState = 3;
+                this.#serverChannel.close();
+                for (const listener of [...this.#closeListeners]) {
+                    listener({ code, reason });
+                }
+            }
+
+            closeFromServer(): void {
+                if (this.readyState === 3) return;
+                this.readyState = 3;
+                for (const listener of [...this.#closeListeners]) {
+                    listener({ code: 1000, reason: "" });
+                }
+            }
+
+            addEventListener(type: "open", listener: () => void): void;
+            addEventListener(type: "error", listener: (event: unknown) => void): void;
+            addEventListener(
+                type: "close",
+                listener: (event: { code?: number; reason?: string }) => void,
+            ): void;
+            addEventListener(type: "message", listener: (event: { data: unknown }) => void): void;
+            addEventListener(type: string, listener: (...args: never[]) => void): void {
+                if (type === "open") this.#openListeners.add(listener as () => void);
+                else if (type === "error")
+                    this.#errorListeners.add(listener as (event: unknown) => void);
+                else if (type === "close")
+                    this.#closeListeners.add(
+                        listener as (event: { code?: number; reason?: string }) => void,
+                    );
+                else if (type === "message")
+                    this.#messageListeners.add(listener as (event: { data: unknown }) => void);
+            }
+
+            removeEventListener(type: "open", listener: () => void): void;
+            removeEventListener(type: "error", listener: (event: unknown) => void): void;
+            removeEventListener(
+                type: "close",
+                listener: (event: { code?: number; reason?: string }) => void,
+            ): void;
+            removeEventListener(
+                type: "message",
+                listener: (event: { data: unknown }) => void,
+            ): void;
+            removeEventListener(type: string, listener: (...args: never[]) => void): void {
+                if (type === "open") this.#openListeners.delete(listener as () => void);
+                else if (type === "error")
+                    this.#errorListeners.delete(listener as (event: unknown) => void);
+                else if (type === "close")
+                    this.#closeListeners.delete(
+                        listener as (event: { code?: number; reason?: string }) => void,
+                    );
+                else if (type === "message")
+                    this.#messageListeners.delete(listener as (event: { data: unknown }) => void);
+            }
+        }
+
+        const serverEndpoint = new Endpoint({ host: HARNESS_RPC_SERVER_HOST });
+        const serverPort = serverEndpoint.bind(HARNESS_RPC_PORT);
+        const serverRpc = new Rpc(serverPort);
+        serverRpc.handle("hello", async () => ({
+            protocolVersion: HARNESS_PROTOCOL_VERSION,
+            serverVersion: "0.1.0",
+            eventLogId: "log_v1",
+            latestSeq: 12,
+        }));
+        serverRpc.handle("subscribeShell", async () => ({
+            snapshot: makeShellSnapshot({ seq: 10 }),
+            events: [
+                {
+                    seq: 10,
+                    eventLogId: "log_v1",
+                    timestamp: "2026-01-01T00:00:10.000Z",
+                    event: {
+                        type: "instances.updated",
+                        instances: [{ name: "stale", ready: false }],
+                        controlConnected: false,
+                    },
+                },
+                {
+                    seq: 11,
+                    eventLogId: "log_v1",
+                    timestamp: "2026-01-01T00:00:11.000Z",
+                    event: {
+                        type: "instances.updated",
+                        instances: [{ name: "local", ready: true, kind: "local" }],
+                        controlConnected: true,
+                    },
+                },
+            ] satisfies StoredEventEnvelope[],
+        }));
+        serverRpc.handle("subscribeThread", async () => ({
+            snapshot: makeThreadSnapshot({ seq: 10 }),
+            events: [
+                {
+                    seq: 9,
+                    eventLogId: "log_v1",
+                    timestamp: "2026-01-01T00:00:09.000Z",
+                    threadId: "thr_1",
+                    event: {
+                        type: "thread.commands_updated",
+                        threadId: "thr_1",
+                        commands: [],
+                    },
+                },
+                {
+                    seq: 12,
+                    eventLogId: "log_v1",
+                    timestamp: "2026-01-01T00:00:12.000Z",
+                    threadId: "thr_1",
+                    event: {
+                        type: "thread.commands_updated",
+                        threadId: "thr_1",
+                        commands: [
+                            {
+                                name: "compact",
+                                description: "Compact thread",
+                                source: "harness",
+                                scope: "harness",
+                            },
+                        ],
+                    },
+                },
+            ] satisfies StoredEventEnvelope[],
+        }));
+
+        const received: WsServerMessage[] = [];
+        const transport = new DevShellTransport({
+            url: "ws://127.0.0.1:4310/rpc",
+            getActiveThreadSubscription: () => ({ threadId: "thr_1" }),
+            webSocketFactory: () => {
+                const serverChannel = new PairedWebSocketChannel();
+                void serverEndpoint.accept(serverChannel);
+                return new FakeBinaryWebSocket(serverChannel);
+            },
+            onMessage: (msg) => {
+                received.push(msg);
+            },
+        });
+
+        try {
+            transport.connect();
+            for (let i = 0; i < 40 && received.length < 5; i += 1) {
+                await sleep(10);
+            }
+
+            const shellSnapIdx = received.findIndex((m) => m.type === "shell_snapshot");
+            const shellDeltaIdx = received.findIndex(
+                (m) => m.type === "event_delta" && m.events.some((e) => e.seq === 11),
+            );
+            const threadSnapIdx = received.findIndex((m) => m.type === "thread_snapshot");
+            const threadDeltaIdx = received.findIndex(
+                (m) => m.type === "event_delta" && m.events.some((e) => e.seq === 12),
+            );
+
+            assert.ok(shellSnapIdx >= 0 && shellDeltaIdx > shellSnapIdx);
+            assert.ok(threadSnapIdx >= 0 && threadDeltaIdx > threadSnapIdx);
+
+            // Events with seq <= snapshot.seq must be filtered out
+            const shellDelta = received[shellDeltaIdx];
+            assert.equal(shellDelta.type, "event_delta");
+            assert.deepEqual(
+                shellDelta.events.map((e) => e.seq),
+                [11],
+            );
+
+            const threadDelta = received[threadDeltaIdx];
+            assert.equal(threadDelta.type, "event_delta");
+            assert.deepEqual(
+                threadDelta.events.map((e) => e.seq),
+                [12],
+            );
+        } finally {
+            transport.disconnect();
+            serverRpc.close();
+            serverEndpoint.close();
+        }
     });
 });

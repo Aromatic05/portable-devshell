@@ -15,7 +15,7 @@ export type ApiProtocol = "openai-responses" | "anthropic-messages" | "openai-ch
 
 export type ExecutionMode = "local-hybrid" | "devshell-strict";
 
-export type ReasoningEffort = "none" | "low" | "medium" | "high" | "xhigh";
+export type ReasoningEffort = "none" | "low" | "medium" | "high" | "xhigh" | "max";
 
 export type ThreadOrigin = "user" | "agent" | "bot" | "schedule";
 
@@ -59,6 +59,9 @@ export type ChannelKind = "telegram" | "feishu" | "discord" | "qq" | "webhook" |
 export interface ModelDescriptor {
     readonly id: string;
     readonly label?: string;
+    readonly description?: string;
+    readonly isCustom?: boolean;
+    readonly isDefault?: boolean;
     readonly contextWindow?: number;
     readonly reasoningLevels?: readonly ReasoningEffort[];
     readonly defaultEffort?: ReasoningEffort;
@@ -70,6 +73,36 @@ export interface SlashCommandDescriptor {
     readonly description: string;
     readonly source: "harness" | "provider" | "skill";
     readonly argumentHint?: string;
+    readonly scope?: "harness" | "provider" | "repo" | "project" | "personal" | "system" | "plugin";
+    readonly skillPath?: string;
+}
+
+export interface UsageQuotaWindow {
+    readonly id: string;
+    readonly kind: "session" | "weekly" | "monthly" | "other";
+    readonly label: string;
+    readonly usedPercent: number;
+    readonly remainingPercent: number;
+    readonly resetsAt?: string;
+    readonly windowDurationMins?: number;
+}
+
+export interface DriverUsageLimits {
+    readonly checkedAt: string;
+    readonly nextAllowedAt?: string;
+    readonly backoffUntil?: string;
+    readonly windows: readonly UsageQuotaWindow[];
+    readonly source: "passive_stream" | "active_probe";
+    readonly unsupported?: boolean;
+    readonly message?: string;
+    readonly accountEmail?: string;
+}
+
+export interface DriverAuthStatus {
+    readonly status: "authenticated" | "unauthenticated" | "unknown";
+    readonly label?: string;
+    readonly email?: string;
+    readonly endpoint?: string;
 }
 
 export interface AttachmentRecord {
@@ -148,14 +181,21 @@ export interface DriverStatusEntry {
     config: DriverInstanceConfig;
     capabilities: DriverCapabilities;
     available: boolean;
+    readonly installed?: boolean;
+    readonly status?: "ready" | "warning" | "error" | "disabled";
+    readonly checkedAt?: string;
+    readonly modelsIncomplete?: boolean;
     detail?: string;
     readonly version?: string;
     readonly models?: readonly ModelDescriptor[];
     readonly modes?: readonly string[];
     readonly reasoningLevels?: readonly ReasoningEffort[];
     readonly commands?: readonly SlashCommandDescriptor[];
+    readonly skills?: readonly SlashCommandDescriptor[];
     readonly accountLabel?: string;
     readonly quotaSummary?: string;
+    readonly auth?: DriverAuthStatus;
+    readonly usageLimits?: DriverUsageLimits;
 }
 
 export interface ProjectRecord {
@@ -165,6 +205,7 @@ export interface ProjectRecord {
     defaultDriverInstanceId?: string;
     gitWorktreeDefault?: boolean;
     instructions?: string;
+    readonly isScratch?: boolean;
     readonly defaultModel?: string;
     readonly defaultExecutionMode?: ExecutionMode;
     readonly defaultApprovalProfile?: ApprovalProfile;
@@ -213,6 +254,9 @@ export interface ThreadRecord {
     readonly capabilityBoundary?: CapabilityBoundary;
     readonly contextWindow?: number;
     readonly totalTokens?: number;
+    readonly latestInputTokens?: number;
+    readonly latestCachedTokens?: number;
+    readonly latestOutputTokens?: number;
     createdAt: string;
     updatedAt: string;
 }

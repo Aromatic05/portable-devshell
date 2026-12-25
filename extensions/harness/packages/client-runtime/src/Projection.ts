@@ -9,6 +9,7 @@ import type {
     MemoryRecord,
     PermissionRule,
     ProjectRecord,
+    RunState,
     ScheduleRecord,
     SessionRecord,
     ShellSnapshot,
@@ -20,6 +21,8 @@ import type {
     TurnRecord,
 } from "@portable-devshell/harness-contracts";
 import type { ConnectionState } from "./Transport.js";
+
+export type TurnState = RunState;
 
 export interface ThreadDetailState {
     seq: number;
@@ -200,11 +203,32 @@ function countPendingApprovalsForThread(
     return count;
 }
 
+export function getTurnState(
+    detail: ThreadDetailState | undefined,
+    turnId: string,
+): TurnState | undefined {
+    if (detail === undefined) {
+        return undefined;
+    }
+    const turn = detail.turns.find((candidate) => candidate.id === turnId);
+    if (turn !== undefined) {
+        return turn.state;
+    }
+    const queued = detail.queuedTurns.find((candidate) => candidate.id === turnId);
+    if (queued !== undefined) {
+        return queued.state;
+    }
+    return undefined;
+}
+
 export function applyShellSnapshot(
     state: HarnessClientState,
     snapshot: ShellSnapshot,
 ): HarnessClientState {
     const logChanged = state.eventLogId !== undefined && state.eventLogId !== snapshot.eventLogId;
+    if (!logChanged && !state.needsResync && state.shellHydrated && state.shellSeq > snapshot.seq) {
+        return state;
+    }
 
     const nextThreadDetails: Record<string, ThreadDetailState> = {};
     for (const [threadId, detail] of Object.entries(state.threadDetails)) {
@@ -235,7 +259,8 @@ export function applyShellSnapshot(
     return {
         ...state,
         eventLogId: snapshot.eventLogId,
-        shellSeq: snapshot.seq,
+        shellSeq:
+            logChanged || state.needsResync ? snapshot.seq : Math.max(state.shellSeq, snapshot.seq),
         shellHydrated: true,
         needsResync: false,
         projects: indexById(snapshot.projects),
@@ -271,6 +296,56 @@ export function applyThreadSnapshot(
     snapshot: ThreadDetailSnapshot,
 ): HarnessClientState {
     const logChanged = state.eventLogId !== undefined && state.eventLogId !== snapshot.eventLogId;
+    const existing = state.threadDetails[snapshot.thread.id];
+    const isStaleDetail =
+        existing !== undefined &&
+        !logChanged &&
+        !state.needsResync &&
+        existing.eventLogId === snapshot.eventLogId &&
+        existing.seq > snapshot.seq;
+
+    if (isStaleDetail) {
+        const shouldBeUnsubscribed =
+            state.activeThreadId !== undefined && state.activeThreadId !== snapshot.thread.id;
+        let nextDetail = existing;
+        if (shouldBeUnsubscribed && existing.unsubscribed !== true) {
+            nextDetail = { ...existing, unsubscribed: true };
+        } else if (!shouldBeUnsubscribed && existing.unsubscribed === true) {
+            const { unsubscribed: _removed, ...rest } = existing;
+            nextDetail = rest;
+        }
+
+        let nextThreads = state.threads;
+        if (!(snapshot.thread.id in nextThreads)) {
+            nextThreads = {
+                ...nextThreads,
+                [snapshot.thread.id]: snapshot.thread,
+            };
+        }
+        for (const child of snapshot.children) {
+            if (!(child.id in nextThreads)) {
+                if (nextThreads === state.threads) {
+                    nextThreads = { ...state.threads };
+                }
+                nextThreads[child.id] = child;
+            }
+        }
+
+        if (nextDetail === existing && nextThreads === state.threads) {
+            return state;
+        }
+        return {
+            ...state,
+            threads: nextThreads,
+            threadDetails:
+                nextDetail === existing
+                    ? state.threadDetails
+                    : {
+                          ...state.threadDetails,
+                          [snapshot.thread.id]: nextDetail,
+                      },
+        };
+    }
 
     const nextThreads: Record<string, ThreadRecord> = {
         ...state.threads,
@@ -329,6 +404,8 @@ function resolveEventThreadId(envelope: StoredEventEnvelope): string | undefined
         case "thread.terminated":
         case "thread.deleted":
         case "thread.rolled_back":
+        case "thread.commands_updated":
+        case "thread.usage_updated":
             return event.threadId;
         case "turn.started":
         case "turn.queued":
@@ -666,6 +743,13 @@ function applyEventToThreadDetail(
                 ...detail,
                 seq: envelope.seq,
                 permissionRules: [...event.rules],
+            };
+        }
+        case "thread.commands_updated": {
+            return {
+                ...detail,
+                seq: envelope.seq,
+                availableCommands: [...event.commands],
             };
         }
         default: {
@@ -1035,6 +1119,45 @@ function applyShellEvent(
                 favoriteModels: [...event.favoriteModels],
             };
         }
+        case "instances.updated": {
+            return {
+                ...state,
+                instances: [...event.instances],
+                controlConnected: event.controlConnected,
+            };
+        }
+        case "thread.usage_updated": {
+            const existing = state.threads[event.threadId];
+            if (existing === undefined) {
+                return state;
+            }
+            return {
+                ...state,
+                threads: {
+                    ...state.threads,
+                    [event.threadId]: {
+                        ...existing,
+                        ...(event.contextWindow !== undefined
+                            ? { contextWindow: event.contextWindow }
+                            : {}),
+                        ...(event.totalTokens !== undefined
+                            ? { totalTokens: event.totalTokens }
+                            : {}),
+                        ...(event.latestInputTokens !== undefined
+                            ? { latestInputTokens: event.latestInputTokens }
+                            : {}),
+                        ...(event.latestCachedTokens !== undefined
+                            ? { latestCachedTokens: event.latestCachedTokens }
+                            : {}),
+                        ...(event.latestOutputTokens !== undefined
+                            ? { latestOutputTokens: event.latestOutputTokens }
+                            : {}),
+                        updatedAt: envelope.timestamp,
+                    },
+                },
+            };
+        }
+        case "thread.commands_updated":
         case "turn.queued":
         case "turn.dequeued":
         case "item.delta":

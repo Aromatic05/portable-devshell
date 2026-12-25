@@ -10,12 +10,14 @@ import type {
     RunState,
     ScheduleRecord,
     SessionRecord,
+    SlashCommandDescriptor,
     StepItem,
     ThreadRecord,
     ToolCallStatus,
     TurnRecord,
 } from "./Domain.js";
 import type { ApprovalProfile, CapabilityBoundary, PermissionRule } from "./Permissions.js";
+import type { InstanceStatusEntry } from "./Protocol.js";
 
 export interface ReplayCursor {
     eventLogId: string;
@@ -169,6 +171,25 @@ export type HarnessEvent =
     | {
           readonly type: "favorites.updated";
           readonly favoriteModels: readonly FavoriteModelRef[];
+      }
+    | {
+          readonly type: "thread.commands_updated";
+          readonly threadId: string;
+          readonly commands: readonly SlashCommandDescriptor[];
+      }
+    | {
+          readonly type: "instances.updated";
+          readonly instances: readonly InstanceStatusEntry[];
+          readonly controlConnected: boolean;
+      }
+    | {
+          readonly type: "thread.usage_updated";
+          readonly threadId: string;
+          readonly contextWindow?: number;
+          readonly totalTokens?: number;
+          readonly latestInputTokens?: number;
+          readonly latestCachedTokens?: number;
+          readonly latestOutputTokens?: number;
       };
 
 export interface StoredEventEnvelope {

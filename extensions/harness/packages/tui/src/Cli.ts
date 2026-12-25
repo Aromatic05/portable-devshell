@@ -79,59 +79,74 @@ function deriveWsUrl(httpUrl: string): string {
     return `${trimmed}/ws`;
 }
 
-function resolveDefaultDataDir(env: NodeJS.ProcessEnv = process.env): string {
+export function resolveDefaultDataDirs(env: NodeJS.ProcessEnv = process.env): string[] {
     const configured =
         asNonEmptyString(env.DEVSHELL_HARNESS_DATA_DIR) ??
         asNonEmptyString(env.DEVSHELL_HARNESS_HOME);
     if (configured !== undefined) {
-        return resolve(configured);
+        return [resolve(configured)];
     }
-    return join(homedir(), ".devshell", "extensions", "harness");
+    const portableHome = asNonEmptyString(env.PORTABLE_DEVSHELL_HOME);
+    const controlHome =
+        portableHome !== undefined
+            ? join(resolve(portableHome), "control")
+            : join(homedir(), ".devshell", "control");
+    const xdgDataHome = asNonEmptyString(env.XDG_DATA_HOME) ?? join(homedir(), ".local", "share");
+    return [
+        join(controlHome, "extensions", "state", "harness"),
+        join(homedir(), ".devshell", "extensions", "harness"),
+        join(xdgDataHome, "portable-devshell", "extension-data", "harness"),
+    ];
 }
 
 export function discoverLocalRuntime(
     dataDir?: string,
     env: NodeJS.ProcessEnv = process.env,
 ): DiscoveredLocalRuntime | undefined {
-    const resolvedDir =
+    const candidateDirs =
         dataDir !== undefined && dataDir.trim().length > 0
-            ? resolve(dataDir.trim())
-            : resolveDefaultDataDir(env);
-    const runtimeFilePath = join(resolvedDir, "runtime.json");
+            ? [resolve(dataDir.trim())]
+            : resolveDefaultDataDirs(env);
 
-    let raw: string;
-    try {
-        raw = readFileSync(runtimeFilePath, "utf8");
-    } catch {
-        return undefined;
+    for (const resolvedDir of candidateDirs) {
+        const runtimeFilePath = join(resolvedDir, "runtime.json");
+
+        let raw: string;
+        try {
+            raw = readFileSync(runtimeFilePath, "utf8");
+        } catch {
+            continue;
+        }
+
+        let parsed: unknown;
+        try {
+            parsed = JSON.parse(raw);
+        } catch {
+            continue;
+        }
+
+        if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+            continue;
+        }
+
+        const record = parsed as Record<string, unknown>;
+        const pid = record.pid;
+        if (typeof pid !== "number" || !isProcessAlive(pid)) {
+            continue;
+        }
+
+        const url = asNonEmptyString(record.url);
+        if (url === undefined) {
+            continue;
+        }
+
+        const wsUrl = asNonEmptyString(record.wsUrl) ?? deriveWsUrl(url);
+        const token = asNonEmptyString(record.token) ?? asNonEmptyString(record.gatewayToken);
+
+        return { url, wsUrl, token };
     }
 
-    let parsed: unknown;
-    try {
-        parsed = JSON.parse(raw);
-    } catch {
-        return undefined;
-    }
-
-    if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
-        return undefined;
-    }
-
-    const record = parsed as Record<string, unknown>;
-    const pid = record.pid;
-    if (typeof pid !== "number" || !isProcessAlive(pid)) {
-        return undefined;
-    }
-
-    const url = asNonEmptyString(record.url);
-    if (url === undefined) {
-        return undefined;
-    }
-
-    const wsUrl = asNonEmptyString(record.wsUrl) ?? deriveWsUrl(url);
-    const token = asNonEmptyString(record.token) ?? asNonEmptyString(record.gatewayToken);
-
-    return { url, wsUrl, token };
+    return undefined;
 }
 
 function readOptionValue(
@@ -283,6 +298,18 @@ export function formatCliUsage(): string {
     ].join("\n");
 }
 
+export function createDynamicTokenResolver(
+    options: HarnessTuiCliOptions,
+    discovered: boolean,
+    dataDir?: string,
+    env: NodeJS.ProcessEnv = process.env,
+): (() => string | undefined) | undefined {
+    if (!discovered) {
+        return undefined;
+    }
+    return () => discoverLocalRuntime(dataDir, env)?.token ?? options.token;
+}
+
 export async function runHarnessTuiCli(
     argv: readonly string[] = process.argv.slice(2),
     env: NodeJS.ProcessEnv = process.env,
@@ -308,13 +335,16 @@ export async function runHarnessTuiCli(
         return;
     }
 
+    const getToken = createDynamicTokenResolver(options, resolved.discovered, undefined, env);
     const client = new HarnessClient({
         baseUrl: options.url,
         token: options.token,
+        ...(getToken !== undefined ? { getToken } : {}),
         clientKind: "tui",
-        webSocketFactory: createNodeWebSocketFactory({
-            token: options.token,
-        }),
+        webSocketFactory: (wsUrl: string) =>
+            createNodeWebSocketFactory({
+                token: getToken !== undefined ? getToken() : options.token,
+            })(wsUrl),
     });
 
     client.connect();

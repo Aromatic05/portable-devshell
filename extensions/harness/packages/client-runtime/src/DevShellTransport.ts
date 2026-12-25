@@ -292,17 +292,24 @@ export class DevShellTransport implements HarnessTransportLike {
                 if (this.generation !== generation) {
                     return;
                 }
-                if (result?.snapshot !== undefined) {
+                const snapshot = result?.snapshot;
+                if (snapshot !== undefined) {
                     this.options.onMessage?.({
                         type: "shell_snapshot",
-                        snapshot: result.snapshot,
+                        snapshot,
                     });
                 }
                 if (result?.events !== undefined && result.events.length > 0) {
-                    this.options.onMessage?.({
-                        type: "event_delta",
-                        events: result.events,
-                    });
+                    const events =
+                        snapshot !== undefined
+                            ? result.events.filter((event) => event.seq > snapshot.seq)
+                            : result.events;
+                    if (events.length > 0) {
+                        this.options.onMessage?.({
+                            type: "event_delta",
+                            events,
+                        });
+                    }
                 }
             })
             .catch(() => {
@@ -323,17 +330,24 @@ export class DevShellTransport implements HarnessTransportLike {
                 if (this.generation !== generation) {
                     return;
                 }
-                if (result?.snapshot !== undefined) {
+                const snapshot = result?.snapshot;
+                if (snapshot !== undefined) {
                     this.options.onMessage?.({
                         type: "thread_snapshot",
-                        snapshot: result.snapshot,
+                        snapshot,
                     });
                 }
                 if (result?.events !== undefined && result.events.length > 0) {
-                    this.options.onMessage?.({
-                        type: "event_delta",
-                        events: result.events,
-                    });
+                    const events =
+                        snapshot !== undefined
+                            ? result.events.filter((event) => event.seq > snapshot.seq)
+                            : result.events;
+                    if (events.length > 0) {
+                        this.options.onMessage?.({
+                            type: "event_delta",
+                            events,
+                        });
+                    }
                 }
             })
             .catch(() => {

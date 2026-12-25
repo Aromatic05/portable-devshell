@@ -520,7 +520,7 @@ export class HarnessDaemonServer {
         });
 
         httpServer.on("upgrade", (req: IncomingMessage, socket: Duplex, head: Buffer) => {
-            if (!isAllowedUpgradeOrigin(req)) {
+            if (!this.#isTrustedGatewayProxyHeader(req) && !isAllowedUpgradeOrigin(req)) {
                 socket.write("HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n");
                 socket.destroy();
                 return;
@@ -661,6 +661,15 @@ export class HarnessDaemonServer {
         const token = extractGatewayToken(req, url);
         if (!token) return false;
         return constantTimeTokenMatch(this.#gatewayToken, token);
+    }
+
+    #isTrustedGatewayProxyHeader(req: IncomingMessage): boolean {
+        if (!this.#gatewayToken) return false;
+        const headerToken = req.headers["x-devshell-gateway-token"];
+        if (typeof headerToken !== "string" || headerToken.trim().length === 0) {
+            return false;
+        }
+        return constantTimeTokenMatch(this.#gatewayToken, headerToken.trim());
     }
 
     async #handleHttp(req: IncomingMessage, res: ServerResponse): Promise<void> {

@@ -6,6 +6,7 @@ import { fileURLToPath } from "node:url";
 import type { ExtensionCapabilities, ExtensionLogger } from "@portable-devshell/extension";
 
 export type HarnessProcessCapability = NonNullable<ExtensionCapabilities["processes"]>;
+export type HarnessSecretsCapability = NonNullable<ExtensionCapabilities["secrets"]>;
 export type HarnessManagedProcess = Awaited<ReturnType<HarnessProcessCapability["start"]>>;
 export type HarnessProcessExit = Awaited<HarnessManagedProcess["closed"]>;
 
@@ -18,6 +19,13 @@ const STOP_GRACE_MS = 5_000;
 const STDERR_TAIL_LIMIT = 4096;
 const PROBE_INTERVAL_MS = 150;
 
+const VAULT_SECRET_KEYS = [
+    "AROMATIC_API_KEY",
+    "OPENAI_API_KEY",
+    "ANTHROPIC_API_KEY",
+    "GEMINI_API_KEY",
+] as const;
+
 const INHERITED_ENV_KEYS = [
     "PORTABLE_DEVSHELL_HOME",
     "XDG_RUNTIME_DIR",
@@ -28,6 +36,7 @@ const INHERITED_ENV_KEYS = [
     "HTTPS_PROXY",
     "NO_PROXY",
     "SSH_AUTH_SOCK",
+    "AROMATIC_API_KEY",
     "OPENAI_API_KEY",
     "ANTHROPIC_API_KEY",
     "GEMINI_API_KEY",
@@ -57,6 +66,7 @@ export interface HarnessDaemonSupervisorOptions {
     readonly env?: Readonly<Record<string, string | undefined>>;
     readonly logger?: ExtensionLogger;
     readonly processes: HarnessProcessCapability;
+    readonly secrets?: HarnessSecretsCapability;
     readonly startupTimeoutMs?: number;
     readonly stateDirectory: string;
     readonly stopGraceMs?: number;
@@ -79,6 +89,7 @@ export class HarnessDaemonSupervisor {
     readonly #env: Readonly<Record<string, string | undefined>>;
     readonly #logger?: ExtensionLogger;
     readonly #processes: HarnessProcessCapability;
+    readonly #secrets?: HarnessSecretsCapability;
     readonly #startupTimeoutMs: number;
     readonly #stateDirectory: string;
     readonly #stopGraceMs: number;
@@ -98,6 +109,7 @@ export class HarnessDaemonSupervisor {
         this.#env = options.env ?? process.env;
         this.#logger = options.logger;
         this.#processes = options.processes;
+        this.#secrets = options.secrets;
         this.#startupTimeoutMs = options.startupTimeoutMs ?? STARTUP_TIMEOUT_MS;
         this.#stateDirectory = options.stateDirectory;
         this.#stopGraceMs = options.stopGraceMs ?? STOP_GRACE_MS;
@@ -218,11 +230,49 @@ export class HarnessDaemonSupervisor {
         return join(roots[0]!, "packages", "web", "dist");
     }
 
-    #buildChildEnvironment(useTsx: boolean, gatewayToken: string): Record<string, string> {
+    async #readVaultSecrets(): Promise<Record<string, string>> {
+        if (this.#secrets === undefined) return {};
+        const resolved: Record<string, string> = {};
+        for (const key of VAULT_SECRET_KEYS) {
+            try {
+                const record = await this.#secrets.get(key);
+                let value: string | undefined;
+                if (typeof record === "string") {
+                    value = record;
+                } else if (typeof record === "object" && record !== null) {
+                    const obj = record as { utf8?: unknown; base64?: unknown; value?: unknown };
+                    if (typeof obj.utf8 === "string") {
+                        value = obj.utf8;
+                    } else if (typeof obj.value === "string") {
+                        value = obj.value;
+                    } else if (typeof obj.base64 === "string" && obj.base64.length > 0) {
+                        value = Buffer.from(obj.base64, "base64").toString("utf8");
+                    }
+                }
+                if (value !== undefined && value.trim().length > 0) {
+                    resolved[key] = value.trim();
+                }
+            } catch {
+                // Optional secret slot not configured
+            }
+        }
+        return resolved;
+    }
+
+    #buildChildEnvironment(
+        useTsx: boolean,
+        gatewayToken: string,
+        vaultSecrets: Readonly<Record<string, string>>,
+    ): Record<string, string> {
         const environment: Record<string, string> = {};
         for (const key of INHERITED_ENV_KEYS) {
             const value = this.#env[key];
             if (value !== undefined && value.length > 0) {
+                environment[key] = value;
+            }
+        }
+        for (const [key, value] of Object.entries(vaultSecrets)) {
+            if (value.length > 0) {
                 environment[key] = value;
             }
         }
@@ -250,7 +300,9 @@ export class HarnessDaemonSupervisor {
         const webDistDir = this.#resolveWebDistDir();
         const gatewayToken = randomBytes(32).toString("hex");
         const useTsx = /\.(?:mts|ts)$/u.test(daemonEntrypoint);
-        // B-3: Use --port 0 --json --watch-stdin to eliminate port TOCTOU and orphan daemons
+        // Use --port 0 --json to eliminate port TOCTOU.
+        // Do NOT pass --watch-stdin here: Control's ExtensionProcessCapability spawns with
+        // stdio[0] = "ignore" (/dev/null immediate EOF) and already owns child lifecycle via closeAll().
         const args = [
             ...(useTsx ? ["--import", "tsx"] : []),
             daemonEntrypoint,
@@ -263,9 +315,9 @@ export class HarnessDaemonSupervisor {
             "--web-dist",
             webDistDir,
             "--json",
-            "--watch-stdin",
         ];
-        const environment = this.#buildChildEnvironment(useTsx, gatewayToken);
+        const vaultSecrets = await this.#readVaultSecrets();
+        const environment = this.#buildChildEnvironment(useTsx, gatewayToken, vaultSecrets);
         const abortController = new AbortController();
         this.#startAbort = abortController;
         this.#state = "starting";

@@ -1,6 +1,8 @@
 export {
     ControlIpcConnector,
     ControlOfflineError,
+    DEFAULT_REPROBE_INTERVAL_MS,
+    DEFAULT_SESSION_CLOSE_TIMEOUT_MS,
     isControlOfflineError,
     type BridgeToolCallRequest,
     type BridgeToolDefinition,

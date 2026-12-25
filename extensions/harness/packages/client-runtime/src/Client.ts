@@ -1,6 +1,8 @@
 import type {
     ApprovalDecision,
     AttachmentRecord,
+    DiffFileRecord,
+    DirectoryBrowseResponse,
     DriverInstanceConfig,
     HarnessCommand,
     JsonValue,
@@ -9,6 +11,7 @@ import type {
     ReplayCursor,
     ThreadDetailSnapshot,
     ThreadRecord,
+    VcsStatusResponse,
     WsClientKind,
     WsServerMessage,
 } from "@portable-devshell/harness-contracts";
@@ -101,6 +104,17 @@ export interface ResolveApprovalOptions extends SendCommandOptions {
     ruleLabel?: string;
 }
 
+export interface SwitchBranchOptions extends SendCommandOptions {
+    create?: boolean;
+    baseRef?: string;
+}
+
+export interface BrowseDirectoryQuery {
+    instance?: string;
+    path?: string;
+    includeHidden?: boolean;
+}
+
 export interface WorkspaceFileListResponse {
     files: string[];
 }
@@ -154,6 +168,17 @@ type CommandPayload<T extends HarnessCommand["type"]> = Omit<
 >;
 
 type TimerHandle = ReturnType<typeof setTimeout>;
+
+function unrefTimer(timer: TimerHandle): void {
+    if (
+        typeof timer === "object" &&
+        timer !== null &&
+        "unref" in timer &&
+        typeof (timer as { unref?: unknown }).unref === "function"
+    ) {
+        (timer as { unref: () => void }).unref();
+    }
+}
 
 function stripTrailingSlash(url: string): string {
     return url.replace(/\/+$/u, "");
@@ -367,6 +392,29 @@ export class HarnessClient {
         return this.sendCommand({ type: "project.delete", projectId }, options);
     }
 
+    openScratchProject(instance?: string, options?: SendCommandOptions): Promise<JsonValue> {
+        return this.sendCommand(
+            instance === undefined
+                ? { type: "project.open_scratch" }
+                : { type: "project.open_scratch", instance },
+            options,
+        );
+    }
+
+    initGitProject(
+        input: CommandPayload<"project.init_git">,
+        options?: SendCommandOptions,
+    ): Promise<JsonValue> {
+        return this.sendCommand({ type: "project.init_git", ...input }, options);
+    }
+
+    cloneGitProject(
+        input: CommandPayload<"project.clone_git">,
+        options?: SendCommandOptions,
+    ): Promise<JsonValue> {
+        return this.sendCommand({ type: "project.clone_git", ...input }, options);
+    }
+
     createThread(
         input: CommandPayload<"thread.create">,
         options?: SendCommandOptions,
@@ -452,6 +500,46 @@ export class HarnessClient {
                 ? { type: "thread.switch_driver", threadId, driverInstanceId }
                 : { type: "thread.switch_driver", threadId, driverInstanceId, model },
             options,
+        );
+    }
+
+    moveThreadProject(
+        threadId: string,
+        projectId: string,
+        options?: SendCommandOptions,
+    ): Promise<JsonValue> {
+        return this.sendCommand({ type: "thread.move_project", threadId, projectId }, options);
+    }
+
+    forkThread(threadId: string, title?: string, options?: SendCommandOptions): Promise<JsonValue> {
+        return this.sendCommand(
+            title === undefined
+                ? { type: "thread.fork", threadId }
+                : { type: "thread.fork", threadId, title },
+            options,
+        );
+    }
+
+    clearThread(threadId: string, options?: SendCommandOptions): Promise<JsonValue> {
+        return this.sendCommand({ type: "thread.clear", threadId }, options);
+    }
+
+    switchBranch(
+        threadId: string,
+        branch: string,
+        options?: SwitchBranchOptions,
+    ): Promise<JsonValue> {
+        const commandOptions: SendCommandOptions | undefined =
+            options?.timeoutMs !== undefined ? { timeoutMs: options.timeoutMs } : undefined;
+        return this.sendCommand(
+            {
+                type: "vcs.switch_branch",
+                threadId,
+                branch,
+                ...(options?.create !== undefined ? { create: options.create } : {}),
+                ...(options?.baseRef !== undefined ? { baseRef: options.baseRef } : {}),
+            },
+            commandOptions,
         );
     }
 
@@ -542,6 +630,17 @@ export class HarnessClient {
                 : { type: "driver.probe", driverInstanceId },
             options,
         );
+    }
+
+    refreshDriverUsage(driverInstanceId: string, options?: SendCommandOptions): Promise<JsonValue> {
+        return this.sendCommand({ type: "driver.refresh_usage", driverInstanceId }, options);
+    }
+
+    refreshDriverModels(
+        driverInstanceId: string,
+        options?: SendCommandOptions,
+    ): Promise<JsonValue> {
+        return this.sendCommand({ type: "driver.refresh_models", driverInstanceId }, options);
     }
 
     toggleFavoriteModel(
@@ -699,6 +798,46 @@ export class HarnessClient {
             method: "POST",
             body: { command },
         })) as TerminalExecResponse;
+    }
+
+    async browseDirectory(input: BrowseDirectoryQuery = {}): Promise<DirectoryBrowseResponse> {
+        const params = new URLSearchParams();
+        if (input.instance !== undefined && input.instance.length > 0) {
+            params.set("instance", input.instance);
+        }
+        if (input.path !== undefined && input.path.length > 0) {
+            params.set("path", input.path);
+        }
+        if (input.includeHidden !== undefined) {
+            params.set("includeHidden", String(input.includeHidden));
+        }
+        const qs = params.toString();
+        return (await this.fetchJson(
+            qs.length > 0 ? `/api/fs/dirs?${qs}` : "/api/fs/dirs",
+        )) as DirectoryBrowseResponse;
+    }
+
+    async getVcsStatus(threadId: string): Promise<VcsStatusResponse> {
+        return (await this.fetchJson(
+            `/api/threads/${encodeURIComponent(threadId)}/vcs`,
+        )) as VcsStatusResponse;
+    }
+
+    async getThreadDiff(threadId: string, baseRef?: string): Promise<{ files: DiffFileRecord[] }> {
+        const params = new URLSearchParams();
+        if (baseRef !== undefined && baseRef.length > 0) {
+            params.set("baseRef", baseRef);
+        }
+        const qs = params.toString();
+        const basePath = `/api/threads/${encodeURIComponent(threadId)}/diff`;
+        const data = await this.fetchJson(qs.length > 0 ? `${basePath}?${qs}` : basePath);
+        if (isRecord(data) && Array.isArray(data.files)) {
+            return { files: data.files as DiffFileRecord[] };
+        }
+        if (Array.isArray(data)) {
+            return { files: data as DiffFileRecord[] };
+        }
+        return { files: [] };
     }
 
     // ---- Internal Transport & Projection Wiring ----
@@ -883,6 +1022,7 @@ export class HarnessClient {
                 this.evictThreadDetail(threadId);
             }
         }, this.threadCacheTtlMs);
+        unrefTimer(timer);
         this.threadCacheEvictionTimers.set(threadId, timer);
     }
 

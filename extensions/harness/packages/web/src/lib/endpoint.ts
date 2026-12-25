@@ -94,13 +94,38 @@ function readRuntimeToken(href: string, shouldStripLocation: boolean): string | 
     return getStoredToken();
 }
 
+function resolveBrowserBaseHref(fallbackHref: string): string {
+    if (typeof document === "undefined") {
+        return fallbackHref;
+    }
+    try {
+        const baseElHref = document.querySelector("base")?.getAttribute("href")?.trim();
+        if (baseElHref !== undefined && baseElHref.length > 0) {
+            return new URL(baseElHref, fallbackHref).toString();
+        }
+        if (typeof document.baseURI === "string" && document.baseURI.length > 0) {
+            const parsedBase = new URL(document.baseURI, fallbackHref);
+            if (parsedBase.protocol === "http:" || parsedBase.protocol === "https:") {
+                return parsedBase.toString();
+            }
+        }
+    } catch {
+        // Ignore invalid base element or document.baseURI values
+    }
+    return fallbackHref;
+}
+
 export function resolveHarnessEndpoints(href?: string): HarnessEndpoints {
     const effectiveHref =
         href ??
         (typeof window !== "undefined" ? window.location.href : DEFAULT_HARNESS_FALLBACK_URL);
     const shouldStripLocation =
         typeof window !== "undefined" && (href === undefined || href === window.location.href);
-    const baseUrl = resolveBaseUrlFromHref(effectiveHref);
+    const baseHref =
+        href === undefined && typeof document !== "undefined"
+            ? resolveBrowserBaseHref(effectiveHref)
+            : effectiveHref;
+    const baseUrl = resolveBaseUrlFromHref(baseHref);
     const token = readRuntimeToken(effectiveHref, shouldStripLocation);
     const wsUrl = deriveWebSocketUrl(baseUrl);
     const rpcUrl = deriveRpcUrl(baseUrl);

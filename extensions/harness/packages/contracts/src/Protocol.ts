@@ -38,6 +38,37 @@ export interface InstanceStatusEntry {
     name: string;
     ready: boolean;
     kind?: string;
+    homeDirectory?: string;
+    remoteAllowed?: boolean;
+}
+
+export interface DirectoryEntry {
+    name: string;
+    path: string;
+    kind: "directory" | "file";
+}
+
+export interface DirectoryBrowseResponse {
+    instance: string;
+    path: string;
+    parentPath?: string;
+    homePath?: string;
+    entries: DirectoryEntry[];
+    exists: boolean;
+}
+
+export interface VcsBranchInfo {
+    name: string;
+    current: boolean;
+    remote?: boolean;
+    worktreePath?: string;
+}
+
+export interface VcsStatusResponse {
+    isGitRepo: boolean;
+    currentBranch?: string;
+    branches: VcsBranchInfo[];
+    worktrees?: Array<{ path: string; branch?: string; head?: string }>;
 }
 
 export interface ShellSnapshot {
@@ -108,6 +139,23 @@ export type HarnessCommand =
     | {
           type: "project.delete";
           projectId: string;
+      }
+    | {
+          type: "project.open_scratch";
+          instance?: string;
+      }
+    | {
+          type: "project.init_git";
+          name: string;
+          instance?: string;
+          parentDir?: string;
+      }
+    | {
+          type: "project.clone_git";
+          url: string;
+          instance?: string;
+          parentDir?: string;
+          name?: string;
       }
     | {
           type: "thread.create";
@@ -192,6 +240,27 @@ export type HarnessCommand =
           model?: string;
       }
     | {
+          type: "thread.move_project";
+          threadId: string;
+          projectId: string;
+      }
+    | {
+          type: "thread.fork";
+          threadId: string;
+          title?: string;
+      }
+    | {
+          type: "thread.clear";
+          threadId: string;
+      }
+    | {
+          type: "vcs.switch_branch";
+          threadId: string;
+          branch: string;
+          create?: boolean;
+          baseRef?: string;
+      }
+    | {
           type: "approval.resolve";
           approvalId: string;
           decision: ApprovalDecision;
@@ -244,6 +313,14 @@ export type HarnessCommand =
     | {
           type: "driver.probe";
           driverInstanceId?: string;
+      }
+    | {
+          type: "driver.refresh_usage";
+          driverInstanceId: string;
+      }
+    | {
+          type: "driver.refresh_models";
+          driverInstanceId: string;
       }
     | {
           type: "favorites.toggle";

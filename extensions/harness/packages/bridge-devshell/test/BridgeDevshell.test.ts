@@ -5,6 +5,9 @@ import { join } from "node:path";
 import { describe, it } from "node:test";
 
 import type { JsonValue } from "@portable-devshell/harness-contracts";
+import { CONTROL_PROTOCOL_VERSION, ChannelBase, Endpoint, Rpc } from "@portable-devshell/shared";
+
+const TEST_CONTROL_HOST = "@control";
 
 import {
     BRIDGE_INSTANCE_LIST_TOOL_NAME,
@@ -615,5 +618,216 @@ describe("Graceful offline Control IPC behavior", () => {
             () => client.openWorkspaceSession({ workspace: "/repo" }),
             (error: unknown) => isControlOfflineError(error),
         );
+    });
+
+    it("bounds session.close() on a stalled closeSession RPC and force-closes the endpoint", async () => {
+        class MemoryChannel extends ChannelBase {
+            #peer?: MemoryChannel;
+
+            link(peer: MemoryChannel): void {
+                this.#peer = peer;
+            }
+
+            async write(data: Uint8Array): Promise<void> {
+                if (this.closed) {
+                    throw new Error("Channel closed");
+                }
+                const copy = Uint8Array.from(data);
+                queueMicrotask(() => {
+                    this.#peer?.emitData(copy);
+                });
+            }
+
+            close(error?: Error): void {
+                if (this.closed) return;
+                this.finish(error);
+                this.#peer?.finish(error);
+            }
+        }
+
+        const serverEndpoint = new Endpoint({ host: TEST_CONTROL_HOST });
+        const serverRpc = new Rpc(serverEndpoint.bind("server"));
+        serverRpc.handle("hello", async () => ({
+            protocolVersion: CONTROL_PROTOCOL_VERSION,
+            serverVersion: "0.1.0",
+        }));
+
+        const objectRpc = new Rpc(serverEndpoint.bind("object"));
+        objectRpc.handle("invoke", async (req) => {
+            const payload = req as { path?: string; method?: string };
+            if (payload.path === "/instances" && payload.method === "list") {
+                return [
+                    {
+                        name: "local",
+                        provider: "local",
+                        homeDirectory: "/home/dev",
+                        snapshot: { ready: true },
+                    },
+                ];
+            }
+            if (payload.path === "/config" && payload.method === "get") {
+                return {
+                    instances: [
+                        {
+                            name: "local",
+                            provider: "local",
+                            security: { remote: "deny" },
+                        },
+                    ],
+                };
+            }
+            return {};
+        });
+
+        let closeSessionCalls = 0;
+        const toolRpc = new Rpc(serverEndpoint.bind("tool", "local"));
+        toolRpc.handle("openSession", async () => ({
+            workspace: "/repo",
+            tools: [
+                {
+                    name: "bash_run",
+                    description: "Run bash",
+                    inputSchema: { type: "object", properties: { command: { type: "string" } } },
+                },
+            ],
+        }));
+        toolRpc.handle("closeSession", async () => {
+            closeSessionCalls += 1;
+            // Intentionally never resolve to simulate a stalled Control IPC daemon.
+            return await new Promise<Record<string, never>>(() => undefined);
+        });
+
+        let clientChannelClosed = false;
+        const connector = new ControlIpcConnector({
+            sessionCloseTimeoutMs: 60,
+            connectChannel: async () => {
+                const a = new MemoryChannel();
+                const b = new MemoryChannel();
+                a.link(b);
+                b.link(a);
+                a.onClose(() => {
+                    clientChannelClosed = true;
+                });
+                void serverEndpoint.accept(b);
+                return a;
+            },
+        });
+
+        try {
+            const session = await connector.openWorkspaceSession({
+                instance: "local",
+                workspace: "/repo",
+            });
+            assert.equal(connector.isConnected(), true);
+
+            const startedAt = Date.now();
+            await session.close();
+            const elapsedMs = Date.now() - startedAt;
+
+            assert.equal(closeSessionCalls, 1);
+            assert.equal(clientChannelClosed, true);
+            assert.equal(connector.isConnected(), false);
+            assert.ok(elapsedMs < 1_000, `Expected bounded close (<1000ms), got ${elapsedMs}ms`);
+        } finally {
+            await connector.close();
+            toolRpc.close();
+            objectRpc.close();
+            serverRpc.close();
+            serverEndpoint.close();
+        }
+    });
+
+    it("rate-limits reprobeIfDisconnected and recovers automatically when Control restarts", async () => {
+        class MemoryChannel extends ChannelBase {
+            #peer?: MemoryChannel;
+
+            link(peer: MemoryChannel): void {
+                this.#peer = peer;
+            }
+
+            async write(data: Uint8Array): Promise<void> {
+                if (this.closed) {
+                    throw new Error("Channel closed");
+                }
+                const copy = Uint8Array.from(data);
+                queueMicrotask(() => {
+                    this.#peer?.emitData(copy);
+                });
+            }
+
+            close(error?: Error): void {
+                if (this.closed) return;
+                this.finish(error);
+                this.#peer?.finish(error);
+            }
+        }
+
+        const serverEndpoint = new Endpoint({ host: TEST_CONTROL_HOST });
+        const serverRpc = new Rpc(serverEndpoint.bind("server"));
+        serverRpc.handle("hello", async () => ({
+            protocolVersion: CONTROL_PROTOCOL_VERSION,
+            serverVersion: "0.1.0",
+        }));
+
+        let fakeNow = 10_000;
+        let controlOnline = false;
+        let connectAttempts = 0;
+        let lastServerChannel: MemoryChannel | undefined;
+
+        const connector = new ControlIpcConnector({
+            reprobeIntervalMs: 5_000,
+            now: () => fakeNow,
+            connectChannel: async () => {
+                connectAttempts += 1;
+                if (!controlOnline) {
+                    const err = new Error("Control offline") as Error & { code: string };
+                    err.code = "ENOENT";
+                    throw err;
+                }
+                const a = new MemoryChannel();
+                const b = new MemoryChannel();
+                a.link(b);
+                b.link(a);
+                lastServerChannel = b;
+                void serverEndpoint.accept(b);
+                return a;
+            },
+        });
+
+        try {
+            // 1. Initial offline reprobe fails and records failure timestamp
+            assert.equal(await connector.reprobeIfDisconnected(), false);
+            assert.equal(connectAttempts, 1);
+            assert.equal(connector.isConnected(), false);
+
+            // 2. Within 5s cooldown, reprobeIfDisconnected is rate-limited (no extra connect)
+            fakeNow += 2_000;
+            assert.equal(await connector.reprobeIfDisconnected(), false);
+            assert.equal(connectAttempts, 1);
+
+            // 3. After cooldown expires and Control comes online, reprobeIfDisconnected recovers
+            controlOnline = true;
+            fakeNow += 3_500;
+            assert.equal(await connector.reprobeIfDisconnected(), true);
+            assert.equal(connectAttempts, 2);
+            assert.equal(connector.isConnected(), true);
+
+            // 4. While connected, reprobeIfDisconnected returns true without reconnecting
+            assert.equal(await connector.reprobeIfDisconnected(), true);
+            assert.equal(connectAttempts, 2);
+
+            // 5. Simulate Control restart (drop transport), then recover on next reprobe
+            lastServerChannel?.close();
+            await new Promise((resolve) => setTimeout(resolve, 20));
+            assert.equal(connector.isConnected(), false);
+
+            assert.equal(await connector.reprobeIfDisconnected(), true);
+            assert.equal(connectAttempts, 3);
+            assert.equal(connector.isConnected(), true);
+        } finally {
+            await connector.close();
+            serverRpc.close();
+            serverEndpoint.close();
+        }
     });
 });

@@ -209,7 +209,7 @@ function readFlag(args: readonly string[], flag: string): string {
 const extensionDir = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 
 describe("devshell-extension.json manifest", () => {
-    it("declares only processes capability and web points without tui.pages", async () => {
+    it("declares processes and secrets capabilities and web points without tui.pages", async () => {
         const raw = JSON.parse(
             await readFile(resolve(extensionDir, "devshell-extension.json"), "utf8"),
         );
@@ -217,7 +217,7 @@ describe("devshell-extension.json manifest", () => {
         assert.equal(manifest.id, "harness");
         assert.equal(manifest.activation, "lazy");
         assert.equal(manifest.entry, "dist/index.js");
-        assert.deepEqual(manifest.capabilities, ["processes"]);
+        assert.deepEqual(manifest.capabilities, ["processes", "secrets"]);
         assert.deepEqual(manifest.extensions["web.applications"], [
             { id: "harness", title: "Harness" },
         ]);
@@ -234,7 +234,7 @@ describe("HarnessDaemonSupervisor", () => {
         fake = undefined;
     });
 
-    it("lazy-starts once with --port 0 --json --watch-stdin, passes gatewayToken via env only, and inherits allowed env keys", async () => {
+    it("lazy-starts once with --port 0 --json, passes gatewayToken & vault secrets via env only, and inherits allowed env keys", async () => {
         fake = new FakeProcessHarness({ healthDelayMs: 40 });
         const supervisor = new HarnessDaemonSupervisor({
             daemonEntrypoint: "/tmp/fake-daemon/Cli.js",
@@ -258,6 +258,27 @@ describe("HarnessDaemonSupervisor", () => {
                 XDG_RUNTIME_DIR: "/run/user/1000",
             },
             processes: fake.capability,
+            secrets: {
+                get: async (key: string) =>
+                    key === "AROMATIC_API_KEY"
+                        ? {
+                              base64: Buffer.from("sk-aromatic-vault").toString("base64"),
+                              key,
+                              metadata: {
+                                  bytes: 17,
+                                  createdAtMs: 1,
+                                  key,
+                                  persistence: "persistent" as const,
+                                  scope: "extension:harness",
+                                  updatedAtMs: 1,
+                                  visibility: "model-hidden" as const,
+                              },
+                              utf8: "sk-aromatic-vault",
+                          }
+                        : undefined,
+                has: async (key: string) => key === "AROMATIC_API_KEY",
+                list: async () => [],
+            },
             startupTimeoutMs: 5_000,
             stateDirectory: "/tmp/harness-state",
             webDistDir: "/tmp/fake-web/dist",
@@ -283,7 +304,10 @@ describe("HarnessDaemonSupervisor", () => {
         assert.equal(readFlag(args, "--data-dir"), "/tmp/harness-state");
         assert.equal(readFlag(args, "--web-dist"), "/tmp/fake-web/dist");
         assert.ok(args.includes("--json"), "must pass --json");
-        assert.ok(args.includes("--watch-stdin"), "must pass --watch-stdin");
+        assert.ok(
+            !args.includes("--watch-stdin"),
+            "must NOT pass --watch-stdin because Control spawns processes with stdio[0]='ignore'",
+        );
         assert.ok(
             !args.includes("--gateway-token"),
             "gatewayToken must NEVER be passed via process argv (B-3)",
@@ -296,6 +320,7 @@ describe("HarnessDaemonSupervisor", () => {
 
         assert.deepEqual(record.input.environment, {
             ANTHROPIC_API_KEY: "sk-ant-test",
+            AROMATIC_API_KEY: "sk-aromatic-vault",
             DEVSHELL_CONTROL_TOKEN: "ctrl-tok-123",
             DEVSHELL_CONTROL_URL: "http://127.0.0.1:4321",
             DEVSHELL_HARNESS_GATEWAY_TOKEN: token,

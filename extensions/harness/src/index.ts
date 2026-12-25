@@ -27,6 +27,9 @@ export async function activate(context: ExtensionContext): Promise<void> {
         codeDirectory: context.paths.codeDirectory,
         logger: context.logger,
         processes,
+        ...(context.capabilities.secrets === undefined
+            ? {}
+            : { secrets: context.capabilities.secrets }),
         stateDirectory: context.paths.stateDirectory,
     });
 

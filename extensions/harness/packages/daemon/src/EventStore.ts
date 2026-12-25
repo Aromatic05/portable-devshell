@@ -209,19 +209,43 @@ function applyItemDelta(
 export function buildDefaultDriverConfigs(
     env: Readonly<Record<string, string | undefined>>,
 ): DriverInstanceConfig[] {
+    const hasAromaticKey = Boolean(env.AROMATIC_API_KEY && env.AROMATIC_API_KEY.trim().length > 0);
     const hasOpenAiKey = Boolean(env.OPENAI_API_KEY && env.OPENAI_API_KEY.trim().length > 0);
+    const nativeDefault: DriverInstanceConfig = hasAromaticKey
+        ? {
+              id: "native-default",
+              name: "Native (Aromatic)",
+              driver: "native",
+              enabled: true,
+              apiBaseUrl: "https://gpt.aromatic05.top",
+              apiProtocol: "openai-responses",
+              envKeys: ["AROMATIC_API_KEY", "OPENAI_API_KEY"],
+              accountTag: "AR",
+              model: "deepseek-v4.1-flash",
+              models: [
+                  "deepseek-v4.1-flash",
+                  "gpt-5.6-luna",
+                  "gpt-6.2-sol",
+                  "gpt-6.3-astra",
+                  "k3.1-pro",
+                  "qwen4-max-preview",
+              ],
+              defaultExecutionMode: "local-hybrid",
+              defaultApprovalProfile: "workspace-auto",
+          }
+        : {
+              id: "native-default",
+              name: "Native Agent (Default)",
+              driver: "native",
+              enabled: true,
+              apiProtocol: hasOpenAiKey ? "openai-responses" : "mock",
+              model: hasOpenAiKey ? "gpt-5.4" : "native-mock",
+              models: ["native-mock", "gpt-5.4", "claude-sonnet-4-6"],
+              defaultExecutionMode: "local-hybrid",
+              defaultApprovalProfile: "workspace-auto",
+          };
     return [
-        {
-            id: "native-default",
-            name: "Native Agent (Default)",
-            driver: "native",
-            enabled: true,
-            apiProtocol: hasOpenAiKey ? "openai-responses" : "mock",
-            model: hasOpenAiKey ? "gpt-5.4" : "native-mock",
-            models: ["native-mock", "gpt-5.4", "claude-sonnet-4-6"],
-            defaultExecutionMode: "local-hybrid",
-            defaultApprovalProfile: "workspace-auto",
-        },
+        nativeDefault,
         {
             id: "claude-cli",
             name: "Claude Code CLI",

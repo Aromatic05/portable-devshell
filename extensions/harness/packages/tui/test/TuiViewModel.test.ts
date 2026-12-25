@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import net from "node:net";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { homedir, tmpdir } from "node:os";
+import { join, resolve } from "node:path";
 import { describe, it } from "node:test";
 import stringWidth from "string-width";
 import WebSocket from "ws";
@@ -36,9 +36,11 @@ import { NodeWebSocketAdapter, buildAuthHeaders } from "../src/NodeSocketAdapter
 import {
     DEFAULT_HARNESS_URL,
     NO_RUNNING_DAEMON_MESSAGE,
+    createDynamicTokenResolver,
     discoverLocalRuntime,
     parseCliArgs,
     resolveCliConnection,
+    resolveDefaultDataDirs,
 } from "../src/Cli.js";
 
 function makeProject(id: string, name: string, path = "/workspace/repo"): ProjectRecord {
@@ -1092,6 +1094,72 @@ describe("NodeSocketAdapter auth headers and CLI args", () => {
             // Corrupt JSON -> undefined
             writeFileSync(join(tempDir, "runtime.json"), "{not-json", "utf8");
             assert.equal(discoverLocalRuntime(tempDir), undefined);
+        } finally {
+            rmSync(tempDir, { recursive: true, force: true });
+        }
+    });
+
+    it("resolves Control extension state dir first in resolveDefaultDataDirs and refreshes token via createDynamicTokenResolver", () => {
+        const defaultDirs = resolveDefaultDataDirs({});
+        assert.deepEqual(defaultDirs, [
+            join(homedir(), ".devshell", "control", "extensions", "state", "harness"),
+            join(homedir(), ".devshell", "extensions", "harness"),
+            join(homedir(), ".local", "share", "portable-devshell", "extension-data", "harness"),
+        ]);
+
+        const customHome = "/tmp/custom-portable-home";
+        const customXdg = "/tmp/custom-xdg";
+        assert.deepEqual(
+            resolveDefaultDataDirs({
+                PORTABLE_DEVSHELL_HOME: customHome,
+                XDG_DATA_HOME: customXdg,
+            }),
+            [
+                join(resolve(customHome), "control", "extensions", "state", "harness"),
+                join(homedir(), ".devshell", "extensions", "harness"),
+                join(customXdg, "portable-devshell", "extension-data", "harness"),
+            ],
+        );
+
+        const tempDir = mkdtempSync(join(tmpdir(), "harness-tui-token-rotate-"));
+        try {
+            writeFileSync(
+                join(tempDir, "runtime.json"),
+                JSON.stringify({
+                    pid: process.pid,
+                    url: "http://127.0.0.1:4588",
+                    token: "tok-initial",
+                }),
+                "utf8",
+            );
+
+            const resolved = resolveCliConnection([], { DEVSHELL_HARNESS_DATA_DIR: tempDir });
+            assert.equal(resolved.ok, true);
+            if (!resolved.ok) return;
+            assert.equal(resolved.discovered, true);
+
+            const getToken = createDynamicTokenResolver(
+                resolved.options,
+                resolved.discovered,
+                tempDir,
+            );
+            assert.ok(getToken !== undefined);
+            assert.equal(getToken(), "tok-initial");
+
+            // Daemon restarts and writes a fresh token to runtime.json
+            writeFileSync(
+                join(tempDir, "runtime.json"),
+                JSON.stringify({
+                    pid: process.pid,
+                    url: "http://127.0.0.1:4588",
+                    token: "tok-rotated",
+                }),
+                "utf8",
+            );
+            assert.equal(getToken(), "tok-rotated");
+
+            // Non-discovered connections do not create a dynamic token resolver
+            assert.equal(createDynamicTokenResolver(resolved.options, false, tempDir), undefined);
         } finally {
             rmSync(tempDir, { recursive: true, force: true });
         }

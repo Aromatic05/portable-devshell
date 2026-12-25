@@ -6,7 +6,35 @@
   "name": "portable-devshell Agent Harness",
   "version": "0.1.0",
   "entry": "dist/index.js",
-  "capabilities": ["processes"],
+  "capabilities": ["processes", "secrets"],
+  "secrets": {
+    "slots": [
+      {
+        "key": "AROMATIC_API_KEY",
+        "optional": true,
+        "visibility": "model-hidden",
+        "summary": "API key for Aromatic OpenAI Responses provider"
+      },
+      {
+        "key": "OPENAI_API_KEY",
+        "optional": true,
+        "visibility": "model-hidden",
+        "summary": "API key for OpenAI / OpenAI-compatible native channels"
+      },
+      {
+        "key": "ANTHROPIC_API_KEY",
+        "optional": true,
+        "visibility": "model-hidden",
+        "summary": "API key for Anthropic Messages native channels"
+      },
+      {
+        "key": "GEMINI_API_KEY",
+        "optional": true,
+        "visibility": "model-hidden",
+        "summary": "API key for Gemini native channels"
+      }
+    ]
+  },
   "extensions": {
     "web.applications": [
       {

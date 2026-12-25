@@ -127,8 +127,8 @@ function isWorkspaceAutoGatedTool(toolName: string): boolean {
 }
 
 function buildNativeModelDescriptors(instance: DriverInstanceConfig): readonly ModelDescriptor[] {
-    const descriptors: ModelDescriptor[] = [...NATIVE_BUILTIN_MODEL_DESCRIPTORS];
-    const seen = new Set<string>(descriptors.map((descriptor) => descriptor.id));
+    const descriptors: ModelDescriptor[] = [];
+    const seen = new Set<string>();
 
     const customModelIds: string[] = [];
     if (instance.models) {
@@ -142,14 +142,25 @@ function buildNativeModelDescriptors(instance: DriverInstanceConfig): readonly M
         const id = rawId.trim();
         if (!id || seen.has(id)) continue;
         seen.add(id);
-        descriptors.push({
-            id,
-            label: id,
-            contextWindow: 128_000,
-            reasoningLevels: NATIVE_REASONING_LEVELS,
-            defaultEffort: "medium",
-            supportsVision: true,
-        });
+        const builtin = NATIVE_BUILTIN_MODEL_DESCRIPTORS.find((d) => d.id === id);
+        descriptors.push(
+            builtin ?? {
+                id,
+                label: id,
+                contextWindow: 350_000,
+                reasoningLevels: NATIVE_REASONING_LEVELS,
+                defaultEffort: "high",
+                supportsVision: true,
+            },
+        );
+    }
+
+    if (descriptors.length === 0 || instance.apiProtocol === "mock") {
+        for (const builtin of NATIVE_BUILTIN_MODEL_DESCRIPTORS) {
+            if (seen.has(builtin.id)) continue;
+            seen.add(builtin.id);
+            descriptors.push(builtin);
+        }
     }
 
     return descriptors;
