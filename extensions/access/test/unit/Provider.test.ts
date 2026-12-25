@@ -51,6 +51,9 @@ class FakeProcess implements ExtensionManagedProcess {
     async terminate(): Promise<void> {
         this.#resolve({ signal: "SIGTERM" });
     }
+    exit(exit: ExtensionProcessExit): void {
+        this.#resolve(exit);
+    }
 }
 
 function processContext(directory: string) {
@@ -370,6 +373,66 @@ test("FRP and SSH handle default HTTP/HTTPS ports, SSH blocks leading dash, and 
         const cfSession = await opening;
         assert.deepEqual(cfHarness.starts[0]?.environment, { TUNNEL_TOKEN: "slot-cf-secret" });
         await cfSession.stop();
+    } finally {
+        await rm(directory, { force: true, recursive: true });
+    }
+});
+
+test("FRP and SSH providers fail startup instead of reporting running when process exits early", async () => {
+    const directory = await createTestTempDirectory("access-early-exit");
+    try {
+        const frpHarness = processContext(directory);
+        const frpProvider = new FrpProvider(frpHarness.context, new AccessBinaryManager(directory));
+        const frpOpening = frpProvider.open({
+            endpoint: {
+                binary: "/opt/frpc",
+                enabled: true,
+                id: "frp-fail",
+                provider: "frp",
+                remotePort: 9443,
+                serverHost: "frp.example.test",
+                serverPort: 7000,
+                target: "mcp",
+            },
+            target: { kind: "mcp", origin: new URL("http://127.0.0.1:8080/") },
+        });
+        await waitForProcess(frpHarness);
+        frpHarness.processes[0]!.emitStderr("login to server failed\n");
+        frpHarness.processes[0]!.exit({ code: 1 });
+        await assert.rejects(
+            frpOpening,
+            /frpc exited during startup \(code 1\): login to server failed/u,
+        );
+        const configPath = frpHarness.starts[0]?.args?.[1];
+        assert.ok(configPath);
+        await assert.rejects(access(configPath));
+
+        const sshHarness = processContext(directory);
+        const sshProvider = new SshReverseProvider(
+            sshHarness.context,
+            new AccessBinaryManager(directory),
+        );
+        const sshOpening = sshProvider.open({
+            endpoint: {
+                binary: "/usr/bin/ssh",
+                enabled: true,
+                host: "gateway.example.test",
+                id: "ssh-fail",
+                port: 22,
+                provider: "ssh",
+                remoteBindHost: "127.0.0.1",
+                remotePort: 9443,
+                target: "mcp",
+            },
+            target: { kind: "mcp", origin: new URL("http://127.0.0.1:8080/") },
+        });
+        await waitForProcess(sshHarness);
+        sshHarness.processes[0]!.emitStderr("Permission denied (publickey)\n");
+        sshHarness.processes[0]!.exit({ code: 255 });
+        await assert.rejects(
+            sshOpening,
+            /ssh exited during startup \(code 255\): Permission denied \(publickey\)/u,
+        );
     } finally {
         await rm(directory, { force: true, recursive: true });
     }

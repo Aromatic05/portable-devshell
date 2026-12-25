@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 
-import { scanSecrets } from "../../src/builtin/scan/SecretScan.ts";
+import { scanSecrets, scanSecretText } from "../../src/builtin/scan/SecretScan.ts";
 
 test("secret scan reports locations without returning secret values", async () => {
     const root = await mkdtemp(join(tmpdir(), "devshell-secret-scan-"));
@@ -121,4 +121,37 @@ test("secret scan honors nested ignore scopes and negation", async () => {
     } finally {
         await rm(root, { force: true, recursive: true });
     }
+});
+
+test("secret scan detects provider tokens and unquoted .env assignments without false positives in code", () => {
+    const providerSamples = [
+        [["sk", "ant", "api03", "abcdefghijklmnopqrstuvwxyz123456"].join("-"), "anthropic_api_key"],
+        [["sk", "proj", "abcdefghijklmnopqrstuvwxyz123456"].join("-"), "openai_api_key"],
+        [["AIza", "SyABCDEFGHIJKLMNOPQRSTUVWXYZ1234567"].join(""), "google_api_key"],
+        [["xoxb", "1234567890", "1234567890", "abcdefghij"].join("-"), "slack_token"],
+        [["sk", "live", "1234567890abcdefghijklmnop"].join("_"), "stripe_live_key"],
+        [["glpat", "1234567890abcdefghij"].join("-"), "gitlab_token"],
+    ] as const;
+    for (const [sample, expectedType] of providerSamples) {
+        const findings = scanSecretText("config.txt", `val = "${sample}"\n`);
+        assert.deepEqual(findings, [{ line: 1, path: "config.txt", type: expectedType }]);
+    }
+
+    const envFindings = scanSecretText(
+        ".env.local",
+        "API_KEY=real-unquoted-secret-123\nSECRET=${PLACEHOLDER}\n",
+    );
+    assert.deepEqual(envFindings, [{ line: 1, path: ".env.local", type: "env_assignment" }]);
+    assert.deepEqual(scanSecretText(".env", "API_KEY=\nOTHER_VAR=12345678\n"), []);
+    assert.deepEqual(scanSecretText(".env", "\nAPI_KEY=real-secret-123\n"), [
+        { line: 2, path: ".env", type: "env_assignment" },
+    ]);
+
+    assert.deepEqual(
+        scanSecretText(
+            "src/app.ts",
+            "const password = options.password;\nconst token = req.headers;\n",
+        ),
+        [],
+    );
 });

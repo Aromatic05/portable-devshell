@@ -1,5 +1,5 @@
 import { homedir } from "node:os";
-import { lstat, open, readdir, realpath } from "node:fs/promises";
+import { lstat, open, readdir, realpath, stat } from "node:fs/promises";
 import { isAbsolute, join, relative, resolve } from "node:path";
 import {
     builtinSkillManifestFile,
@@ -208,7 +208,7 @@ export async function loadSkill(
         description: selected.parsed.description,
         ...(selected.parsed.disableModelInvocation ? { disableModelInvocation: true } : {}),
         name,
-        relatedFiles: await listSkillRelativeFiles(selected.root, {
+        relatedFiles: await listSkillRelativeFiles(await realpath(selected.root), {
             excludeSkillMd: true,
             ignoreSymlinks: false,
             maxFiles: MAX_RELATED_FILES,
@@ -251,7 +251,7 @@ export async function resolveSkillSource(
     const selected = await selectSkillSource(name, options);
     return {
         name,
-        root: selected.root,
+        root: await realpath(selected.root),
         source: selected.source.source,
         sourcePath: selected.source.path,
     };
@@ -299,7 +299,7 @@ async function selectSkillSource(
     const errors: string[] = [];
     for (const source of skillSources(options)) {
         const root = join(source.path, name);
-        if (!(await isDirectory(root))) continue;
+        if (!(await isSafeSkillDirectory(source.path, root))) continue;
         try {
             const entry = await readTextWithinRoot(root, "SKILL.md", MAX_ENTRY_BYTES, false);
             const parsed = parseSkillFrontmatter(entry.content);
@@ -339,10 +339,17 @@ async function skillDirectoryNames(
         warnings.push(`${source}: could not scan ${path}: ${errorMessage(error)}`);
         return [];
     }
-    return entries
-        .filter((entry) => entry.isDirectory())
-        .map((entry) => entry.name)
-        .sort();
+    const names: string[] = [];
+    for (const entry of entries) {
+        if (entry.isDirectory()) {
+            names.push(entry.name);
+            continue;
+        }
+        if (entry.isSymbolicLink() && (await isSafeSkillDirectory(path, join(path, entry.name)))) {
+            names.push(entry.name);
+        }
+    }
+    return names.sort();
 }
 
 async function readText(
@@ -382,25 +389,50 @@ async function readTextWithinRoot(
 ): Promise<{ bytes: number; content: string }> {
     const canonicalRoot = await realpath(root);
     const canonicalTarget = await realpath(join(root, ...relativePath.split("/")));
-    const escaped = relative(canonicalRoot, canonicalTarget);
-    const parentPrefix = `..${process.platform === "win32" ? "\\" : "/"}`;
-    if (escaped === ".." || escaped.startsWith(parentPrefix) || isAbsolute(escaped)) {
+    if (!isWithinDirectory(canonicalRoot, canonicalTarget)) {
         throw new Error("Skill file resolves outside the Skill directory");
     }
     return await readText(canonicalTarget, maxBytes, allowTruncate);
 }
 
-async function isDirectory(path: string): Promise<boolean> {
+async function isSafeSkillDirectory(sourcePath: string, candidatePath: string): Promise<boolean> {
     try {
-        return (await lstat(path)).isDirectory();
+        const linkStat = await lstat(candidatePath);
+        if (linkStat.isDirectory()) return true;
+        if (!linkStat.isSymbolicLink()) return false;
+        const targetStat = await stat(candidatePath);
+        if (!targetStat.isDirectory()) return false;
+        const [canonicalSource, canonicalTarget] = await Promise.all([
+            realpath(sourcePath),
+            realpath(candidatePath),
+        ]);
+        // Reject symlink cycles or links pointing to the skills root or an ancestor directory.
+        return !isWithinDirectory(canonicalTarget, canonicalSource);
     } catch (error) {
-        if (isEnoent(error)) return false;
+        if (isNotFoundOrLoop(error)) return false;
         throw error;
     }
 }
 
+function isWithinDirectory(root: string, target: string): boolean {
+    const escaped = relative(root, target);
+    const parentPrefix = `..${process.platform === "win32" ? "\\" : "/"}`;
+    return escaped !== ".." && !escaped.startsWith(parentPrefix) && !isAbsolute(escaped);
+}
+
 function sortedSkills(skills: SkillMetadata[]): SkillMetadata[] {
     return [...skills].sort((a, b) => a.name.localeCompare(b.name));
+}
+
+function isNotFoundOrLoop(error: unknown): boolean {
+    if (typeof error !== "object" || error === null || !("code" in error)) return false;
+    return (
+        error.code === "ENOENT" ||
+        error.code === "ELOOP" ||
+        error.code === "ENOTDIR" ||
+        error.code === "EACCES" ||
+        error.code === "EPERM"
+    );
 }
 
 function isEnoent(error: unknown): boolean {
