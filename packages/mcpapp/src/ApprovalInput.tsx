@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { readMcpAppApprovalInput } from "./Connection.js";
+import { mcpAppReadErrorMessage, readMcpAppApprovalInput } from "./Connection.js";
 import type { McpAppSession } from "./Session.js";
 
 export function ApprovalInput({
@@ -10,6 +10,7 @@ export function ApprovalInput({
     approvalId: string;
 }) {
     const [expanded, setExpanded] = useState(false);
+    const [attempt, setAttempt] = useState(0);
     const [input, setInput] = useState<string>();
     const [failure, setFailure] = useState<string>();
     useEffect(() => {
@@ -21,13 +22,13 @@ export function ApprovalInput({
             (value) => {
                 if (!controller.signal.aborted) setInput(value);
             },
-            () => {
+            (error: unknown) => {
                 if (!controller.signal.aborted)
-                    setFailure("Approval input unavailable. Close and reopen details to retry.");
+                    setFailure(mcpAppReadErrorMessage(error, "Approval input"));
             },
         );
         return () => controller.abort();
-    }, [expanded, session, approvalId]);
+    }, [expanded, session, approvalId, attempt]);
     return (
         <div>
             <button type="button" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
@@ -35,7 +36,12 @@ export function ApprovalInput({
             </button>
             {expanded &&
                 (failure ? (
-                    <p role="alert">{failure}</p>
+                    <div className="approval-input-error">
+                        <p role="alert">{failure}</p>
+                        <button type="button" onClick={() => setAttempt((count) => count + 1)}>
+                            Retry
+                        </button>
+                    </div>
                 ) : input === undefined ? (
                     <p role="status">Loading input…</p>
                 ) : (

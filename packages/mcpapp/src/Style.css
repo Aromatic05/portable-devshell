@@ -154,6 +154,36 @@ p {
     opacity: 0.4;
     cursor: default;
 }
+.workspace-confirm-message {
+    margin-top: 6px;
+    font-size: 11px;
+    opacity: 0.85;
+}
+.workspace-notice-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    flex-wrap: wrap;
+}
+.workspace-retry-btn,
+.approval-input-error button {
+    background: color-mix(in srgb, currentColor 6%, transparent);
+    color: inherit;
+    font: inherit;
+    font-size: 11px;
+    border: 1px solid color-mix(in srgb, currentColor 20%, transparent);
+    border-radius: 6px;
+    padding: 3px 8px;
+    cursor: pointer;
+}
+.approval-input-error {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+    margin-top: 4px;
+}
 @media (min-width: 600px) {
     .workspace {
         min-height: 280px;
@@ -960,6 +990,25 @@ p {
 }
 .dashboard-activity-head h2 {
     margin: 0;
+}
+.dashboard-activity-controls {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    flex-wrap: wrap;
+}
+.dashboard-activity-filter {
+    flex: 1 1 180px;
+    max-width: 280px;
+    min-width: 0;
+    padding: 4px 8px;
+    font: inherit;
+    font-size: 11px;
+    color: inherit;
+    background: color-mix(in srgb, currentColor 4%, transparent);
+    border: 1px solid color-mix(in srgb, currentColor 18%, transparent);
+    border-radius: 6px;
 }
 .dashboard-timeline time {
     font-size: 10px;
