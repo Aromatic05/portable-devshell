@@ -1234,9 +1234,7 @@ export class CodexDriver implements EngineDriver {
                         this.fetchAllModels(rpc, this.probeTimeoutMs),
                         rpc.request("config/read", { includeLayers: false }, this.probeTimeoutMs),
                         rpc.request("configRequirements/read", {}, this.probeTimeoutMs),
-                        cwd
-                            ? rpc.request("skills/list", { cwds: [cwd] }, this.probeTimeoutMs)
-                            : Promise.resolve(undefined),
+                        rpc.request("skills/list", cwd ? { cwds: [cwd] } : {}, this.probeTimeoutMs),
                     ]);
 
                 const discoveredModels =
@@ -2232,21 +2230,33 @@ export class CodexDriver implements EngineDriver {
                 };
             }
 
+            const resolvedThreadModel = isRecord(threadResponse)
+                ? (asString(threadResponse.model) ??
+                  (isRecord(threadResponse.thread)
+                      ? asString(threadResponse.thread.model)
+                      : undefined))
+                : undefined;
+            const effectiveModel = model ?? resolvedThreadModel;
+
             const turnStartParams: Record<string, unknown> = {
                 threadId: externalSessionId,
                 input: buildCodexTurnInput(context.inputText, context.attachments),
                 summary: "auto",
                 approvalPolicy: policy.approvalPolicy,
                 sandboxPolicy: policy.sandboxPolicy,
-                collaborationMode: {
-                    mode: policy.interactionMode,
-                    settings: {
-                        ...(model ? { model } : {}),
-                        ...(effectiveEffort ? { reasoning_effort: effectiveEffort } : {}),
-                    },
-                },
+                ...(effectiveModel
+                    ? {
+                          collaborationMode: {
+                              mode: policy.interactionMode,
+                              settings: {
+                                  model: effectiveModel,
+                                  ...(effectiveEffort ? { reasoning_effort: effectiveEffort } : {}),
+                              },
+                          },
+                      }
+                    : {}),
                 ...(cwd ? { cwd } : {}),
-                ...(model ? { model } : {}),
+                ...(effectiveModel ? { model: effectiveModel } : {}),
                 ...(effectiveEffort ? { effort: effectiveEffort } : {}),
             };
 
