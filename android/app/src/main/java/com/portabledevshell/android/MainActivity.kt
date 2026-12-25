@@ -5,15 +5,19 @@ import android.graphics.Color
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Cloud
@@ -45,6 +49,7 @@ import com.portabledevshell.android.ui.theme.DevShellTheme
 class MainActivity : ComponentActivity() {
     private val vm: AppViewModel by viewModels()
 
+    @OptIn(ExperimentalLayoutApi::class)
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge(
@@ -57,6 +62,11 @@ class MainActivity : ComponentActivity() {
             val selected by vm.selectedDestination.collectAsState()
             val pendingPair by vm.pendingPairConfirmation.collectAsState()
             val savedControlUrl by vm.savedControlUrl.collectAsState()
+            val hideBottomBar = selected == 0 && WindowInsets.isImeVisible
+
+            BackHandler(enabled = selected != 1) {
+                vm.selectDestination(1)
+            }
 
             DevShellTheme(style = themeStyle) {
                 val navItemColors = NavigationBarItemDefaults.colors(
@@ -66,58 +76,43 @@ class MainActivity : ComponentActivity() {
                     unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
                     unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
+                val destinations = listOf(
+                    "Terminal" to Icons.Default.Terminal,
+                    "Control" to Icons.Default.Cloud,
+                    "Arch" to Icons.Default.Memory,
+                )
 
                 Scaffold(
                     containerColor = MaterialTheme.colorScheme.background,
                     bottomBar = {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .background(MaterialTheme.colorScheme.surfaceContainerLow),
-                        ) {
-                            HorizontalDivider(
-                                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f),
-                            )
-                            NavigationBar(
-                                containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
-                                tonalElevation = 0.dp,
+                        if (!hideBottomBar) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .background(MaterialTheme.colorScheme.surfaceContainerLow),
                             ) {
-                                NavigationBarItem(
-                                    selected = selected == 0,
-                                    onClick = { vm.selectDestination(0) },
-                                    icon = { Icon(Icons.Default.Terminal, contentDescription = null) },
-                                    label = {
-                                        Text(
-                                            "Terminal",
-                                            fontWeight = if (selected == 0) FontWeight.Bold else FontWeight.Medium,
-                                        )
-                                    },
-                                    colors = navItemColors,
+                                HorizontalDivider(
+                                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f),
                                 )
-                                NavigationBarItem(
-                                    selected = selected == 1,
-                                    onClick = { vm.selectDestination(1) },
-                                    icon = { Icon(Icons.Default.Cloud, contentDescription = null) },
-                                    label = {
-                                        Text(
-                                            "Control",
-                                            fontWeight = if (selected == 1) FontWeight.Bold else FontWeight.Medium,
+                                NavigationBar(
+                                    containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                                    tonalElevation = 0.dp,
+                                ) {
+                                    destinations.forEachIndexed { index, (label, icon) ->
+                                        NavigationBarItem(
+                                            selected = selected == index,
+                                            onClick = { vm.selectDestination(index) },
+                                            icon = { Icon(icon, contentDescription = null) },
+                                            label = {
+                                                Text(
+                                                    label,
+                                                    fontWeight = if (selected == index) FontWeight.Bold else FontWeight.Medium,
+                                                )
+                                            },
+                                            colors = navItemColors,
                                         )
-                                    },
-                                    colors = navItemColors,
-                                )
-                                NavigationBarItem(
-                                    selected = selected == 2,
-                                    onClick = { vm.selectDestination(2) },
-                                    icon = { Icon(Icons.Default.Memory, contentDescription = null) },
-                                    label = {
-                                        Text(
-                                            "Arch",
-                                            fontWeight = if (selected == 2) FontWeight.Bold else FontWeight.Medium,
-                                        )
-                                    },
-                                    colors = navItemColors,
-                                )
+                                    }
+                                }
                             }
                         }
                     },
