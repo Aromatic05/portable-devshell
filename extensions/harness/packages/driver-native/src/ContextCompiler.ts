@@ -1,9 +1,18 @@
-import type { MemoryRecord, StepItem } from "@portable-devshell/harness-contracts";
+import type {
+    ApprovalProfile,
+    AttachmentRecord,
+    AttachmentRef,
+    MemoryRecord,
+    StepItem,
+} from "@portable-devshell/harness-contracts";
 
 import type { CompiledMessage } from "./ModelChannel.js";
 
 export const DEFAULT_NATIVE_SYSTEM_PROMPT =
     "You are a concise, accurate software engineering assistant running inside Portable DevShell Harness.";
+
+export const PLAN_MODE_SYSTEM_INSTRUCTION =
+    "## Plan Mode (Read-Only)\nYou are in read-only planning mode (`plan`). Only read-only inspection tools are available. Do not modify files, execute shell commands, or mutate workspace state; focus on researching the codebase and producing a clear, actionable plan.";
 
 export const DEFAULT_MAX_CHAR_BUDGET = 64_000;
 export const DEFAULT_MAX_SUMMARY_CHARS = 4_000;
@@ -11,6 +20,7 @@ export const DEFAULT_MAX_SUMMARY_CHARS = 4_000;
 export interface ContextCompilerOptions {
     systemPrompt?: string;
     projectInstructions?: string;
+    approvalProfile?: ApprovalProfile;
     memorySnippets?: readonly MemoryRecord[];
     compactionSummary?: string;
     maxCharBudget?: number;
@@ -18,6 +28,7 @@ export interface ContextCompilerOptions {
     keepRecentItems?: number;
     currentInput?: string;
     currentTurnId?: string;
+    attachments?: readonly (AttachmentRecord | AttachmentRef)[];
     steeringMessages?: readonly string[];
 }
 
@@ -54,15 +65,51 @@ function estimateMessagesChars(messages: readonly CompiledMessage[]): number {
     return total;
 }
 
-function formatSystemMessage(systemPrompt: string, projectInstructions?: string): CompiledMessage {
+function formatSystemMessage(
+    systemPrompt: string,
+    projectInstructions?: string,
+    approvalProfile?: ApprovalProfile,
+): CompiledMessage {
+    const parts: string[] = [systemPrompt.trim()];
     const trimmedInstructions = projectInstructions?.trim();
-    const content = trimmedInstructions
-        ? `${systemPrompt.trim()}\n\n## Project Instructions\n${trimmedInstructions}`
-        : systemPrompt.trim();
+    if (trimmedInstructions) {
+        parts.push(`## Project Instructions\n${trimmedInstructions}`);
+    }
+    if (approvalProfile === "plan") {
+        parts.push(PLAN_MODE_SYSTEM_INSTRUCTION);
+    }
     return {
         role: "system",
-        content,
+        content: parts.join("\n\n"),
     };
+}
+
+function formatAttachmentReference(attachment: AttachmentRecord | AttachmentRef): string {
+    const details: string[] = [];
+    if (attachment.mimeType) {
+        details.push(attachment.mimeType);
+    }
+    if (attachment.size !== undefined) {
+        details.push(`${attachment.size} bytes`);
+    }
+    if (attachment.path) {
+        details.push(`path=${attachment.path}`);
+    } else if (attachment.url) {
+        details.push(`url=${attachment.url}`);
+    }
+    return details.length > 0 ? `${attachment.name} (${details.join(", ")})` : attachment.name;
+}
+
+export function formatUserMessageWithAttachments(
+    text: string,
+    attachments?: readonly (AttachmentRecord | AttachmentRef)[],
+): string {
+    if (!attachments || attachments.length === 0) {
+        return text;
+    }
+    const refs = attachments.map((attachment) => formatAttachmentReference(attachment)).join("; ");
+    const line = `[Attachments: ${refs}]`;
+    return text.length > 0 ? `${text}\n\n${line}` : line;
 }
 
 function formatMemoryMessage(memorySnippets: readonly MemoryRecord[]): CompiledMessage | undefined {
@@ -80,7 +127,12 @@ function formatMemoryMessage(memorySnippets: readonly MemoryRecord[]): CompiledM
 function convertStepItemToMessages(item: StepItem): CompiledMessage[] {
     switch (item.kind) {
         case "user_message":
-            return [{ role: "user", content: item.text }];
+            return [
+                {
+                    role: "user",
+                    content: formatUserMessageWithAttachments(item.text, item.attachments),
+                },
+            ];
         case "assistant_message":
             return item.text.length > 0 ? [{ role: "assistant", content: item.text }] : [];
         case "thinking":
@@ -251,7 +303,7 @@ export function compileContext(
 
     // [1. System & instructions] — stable prefix slot 1
     const prefixMessages: CompiledMessage[] = [
-        formatSystemMessage(systemPrompt, options.projectInstructions),
+        formatSystemMessage(systemPrompt, options.projectInstructions, options.approvalProfile),
     ];
 
     // [2. Memory snippets] — stable prefix slot 2
@@ -263,11 +315,30 @@ export function compileContext(
     }
 
     const tailMessages: CompiledMessage[] = [];
-    if (shouldAppendCurrentInput(history, options.currentInput, options.currentTurnId)) {
+    const hasOptionAttachments =
+        options.attachments !== undefined && options.attachments.length > 0;
+    const appendCurrentInput = shouldAppendCurrentInput(
+        history,
+        options.currentInput,
+        options.currentTurnId,
+    );
+    if (appendCurrentInput) {
         tailMessages.push({
             role: "user",
-            content: options.currentInput!,
+            content: formatUserMessageWithAttachments(options.currentInput!, options.attachments),
         });
+    } else if (hasOptionAttachments && !options.currentInput) {
+        const hasTurnUserInHistory =
+            options.currentTurnId !== undefined &&
+            history.some(
+                (item) => item.kind === "user_message" && item.turnId === options.currentTurnId,
+            );
+        if (!hasTurnUserInHistory) {
+            tailMessages.push({
+                role: "user",
+                content: formatUserMessageWithAttachments("", options.attachments),
+            });
+        }
     }
     if (options.steeringMessages) {
         for (const steer of options.steeringMessages) {
@@ -280,7 +351,30 @@ export function compileContext(
         }
     }
 
-    const itemMessageGroups = history.map((item) => convertStepItemToMessages(item));
+    let currentTurnAttachIndex = -1;
+    if (!appendCurrentInput && hasOptionAttachments && options.currentTurnId) {
+        for (let i = history.length - 1; i >= 0; i -= 1) {
+            const item = history[i];
+            if (item.kind === "user_message" && item.turnId === options.currentTurnId) {
+                if (!item.attachments || item.attachments.length === 0) {
+                    currentTurnAttachIndex = i;
+                }
+                break;
+            }
+        }
+    }
+
+    const itemMessageGroups = history.map((item, idx) => {
+        if (idx === currentTurnAttachIndex && item.kind === "user_message") {
+            return [
+                {
+                    role: "user" as const,
+                    content: formatUserMessageWithAttachments(item.text, options.attachments),
+                },
+            ];
+        }
+        return convertStepItemToMessages(item);
+    });
     const itemGroupChars = itemMessageGroups.map((group) => estimateMessagesChars(group));
 
     const existingSummary = options.compactionSummary?.trim();

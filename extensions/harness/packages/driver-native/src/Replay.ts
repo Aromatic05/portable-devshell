@@ -1,8 +1,11 @@
 import type {
     ApprovalDecision,
+    ApprovalProfile,
+    AttachmentRecord,
     DriverInstanceConfig,
     JsonValue,
     MemoryRecord,
+    ReasoningEffort,
     StepItem,
     ThreadRecord,
 } from "@portable-devshell/harness-contracts";
@@ -54,6 +57,10 @@ export interface ReplayScenario {
     tools?: readonly ReplayToolSpec[];
     steers?: readonly ReplaySteerTrigger[];
     approvalDecision?: ApprovalDecision;
+    approvalProfile?: ApprovalProfile;
+    reasoningEffort?: ReasoningEffort;
+    attachments?: readonly AttachmentRecord[];
+    onApprovalRequest?: (toolName: string, input?: JsonValue) => ApprovalDecision | void;
     requireApprovalForTools?: readonly string[];
     maxSteps?: number;
     maxCharBudget?: number;
@@ -206,11 +213,21 @@ export async function runReplayScenario(scenario: ReplayScenario): Promise<Repla
         turnId: "turn-replay-1",
         inputText: scenario.inputText,
         mode: "followUp",
+        ...(scenario.approvalProfile !== undefined
+            ? { approvalProfile: scenario.approvalProfile }
+            : {}),
+        ...(scenario.reasoningEffort !== undefined
+            ? { reasoningEffort: scenario.reasoningEffort }
+            : {}),
+        ...(scenario.attachments !== undefined ? { attachments: scenario.attachments } : {}),
         history: scenario.history ?? [],
         memorySnippets: scenario.memorySnippets,
         projectInstructions: scenario.projectInstructions,
         toolExecutor,
-        requestApproval: async () => scenario.approvalDecision ?? "approve",
+        requestApproval: async (req) => {
+            const customDecision = scenario.onApprovalRequest?.(req.toolName, req.input);
+            return customDecision ?? scenario.approvalDecision ?? "approve";
+        },
         emit: (event) => {
             events.push(event);
         },

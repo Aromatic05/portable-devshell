@@ -1,18 +1,36 @@
 import type {
     ApprovalDecision,
+    ApprovalProfile,
     ApprovalSource,
+    AttachmentRecord,
+    CapabilityBoundary,
     DriverCapabilities,
     DriverInstanceConfig,
     DriverKind,
     InteractMode,
     JsonValue,
     MemoryRecord,
+    ModelDescriptor,
+    ReasoningEffort,
+    SlashCommandDescriptor,
     StepItem,
     SystemNoticeLevel,
     ThreadRecord,
     TokenUsage,
     ToolCallSource,
 } from "@portable-devshell/harness-contracts";
+
+export function isApprovalAllowed(decision: ApprovalDecision): boolean {
+    return decision !== "deny";
+}
+
+export function isSessionScopeApproval(decision: ApprovalDecision): boolean {
+    return (
+        decision === "approve_session" ||
+        decision === "approve_rule" ||
+        decision === "approve_project_rule"
+    );
+}
 
 export interface DriverToolDescriptor {
     name: string;
@@ -101,6 +119,10 @@ export type DriverTurnEvent =
           type: "notice";
           level: SystemNoticeLevel;
           text: string;
+      }
+    | {
+          type: "available_commands";
+          commands: readonly SlashCommandDescriptor[];
       };
 
 export interface DriverTurnContext {
@@ -108,6 +130,10 @@ export interface DriverTurnContext {
     turnId: string;
     inputText: string;
     mode: InteractMode;
+    approvalProfile?: ApprovalProfile;
+    reasoningEffort?: ReasoningEffort;
+    capabilityBoundary?: CapabilityBoundary;
+    attachments?: readonly AttachmentRecord[];
     history: readonly StepItem[];
     memorySnippets?: readonly MemoryRecord[];
     projectInstructions?: string;
@@ -131,6 +157,12 @@ export interface DriverHealthStatus {
     detail?: string;
     version?: string;
     models?: readonly string[];
+    modelDescriptors?: readonly ModelDescriptor[];
+    modes?: readonly string[];
+    reasoningLevels?: readonly ReasoningEffort[];
+    commands?: readonly SlashCommandDescriptor[];
+    accountLabel?: string;
+    quotaSummary?: string;
 }
 
 export interface EngineDriver {

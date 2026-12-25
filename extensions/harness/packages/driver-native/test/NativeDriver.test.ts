@@ -2,9 +2,11 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
 import type {
+    AttachmentRecord,
     DriverInstanceConfig,
     JsonObject,
     MemoryRecord,
+    ReasoningEffort,
     StepItem,
     ThreadRecord,
 } from "@portable-devshell/harness-contracts";
@@ -13,6 +15,7 @@ import type { DriverToolDescriptor, DriverTurnEvent } from "@portable-devshell/h
 import {
     AnthropicMessagesChannel,
     compileContext,
+    NATIVE_DRIVER_CAPABILITIES,
     NativeDriver,
     OpenAiResponsesChannel,
     parseSseStream,
@@ -343,6 +346,43 @@ describe("ContextCompiler", () => {
         // 3) summarizeForCompaction strictly respects maxSummaryChars
         const capped = summarizeForCompaction(items, 90);
         assert.ok(capped.length <= 90);
+    });
+
+    it("injects plan-mode read-only instruction and formats user attachments cleanly", () => {
+        const attachments: readonly AttachmentRecord[] = [
+            {
+                id: "att-1",
+                name: "diagram.png",
+                mimeType: "image/png",
+                size: 4096,
+                path: "/tmp/diagram.png",
+            },
+            {
+                id: "att-2",
+                name: "spec.md",
+                mimeType: "text/markdown",
+                size: 1024,
+            },
+        ];
+
+        const compiled = compileContext([], {
+            approvalProfile: "plan",
+            currentInput: "Review the architecture",
+            currentTurnId: "turn-plan-1",
+            attachments,
+        });
+
+        assert.equal(compiled.messages[0].role, "system");
+        assert.match(compiled.messages[0].content, /Plan Mode \(Read-Only\)/);
+        assert.match(compiled.messages[0].content, /read-only planning mode/i);
+
+        const userMsg = compiled.messages[compiled.messages.length - 1];
+        assert.equal(userMsg.role, "user");
+        assert.match(userMsg.content, /^Review the architecture/);
+        assert.match(
+            userMsg.content,
+            /\[Attachments: diagram\.png \(image\/png, 4096 bytes, path=\/tmp\/diagram\.png\); spec\.md \(text\/markdown, 1024 bytes\)\]/,
+        );
     });
 });
 
@@ -780,6 +820,267 @@ describe("NativeDriver & Replay", () => {
         assert.equal(secondResult.status, "completed");
         assert.equal(secondResult.assistantText, "Second run completed");
     });
+
+    it("probe() declares honest capabilities, modes, reasoningLevels, and modelDescriptors including custom models", async () => {
+        assert.equal(NATIVE_DRIVER_CAPABILITIES.planMode, true);
+        assert.equal(NATIVE_DRIVER_CAPABILITIES.reasoningEffort, true);
+        assert.equal(NATIVE_DRIVER_CAPABILITIES.availableCommands, true);
+        assert.equal(NATIVE_DRIVER_CAPABILITIES.vision, true);
+
+        const driver = new NativeDriver();
+        const health = await driver.probe({
+            id: "native-rich",
+            name: "Native Rich",
+            driver: "native",
+            enabled: true,
+            apiProtocol: "mock",
+            models: ["gpt-5.4", "my-local-qwen"],
+        });
+
+        assert.equal(health.available, true);
+        assert.deepEqual(health.modes, ["plan", "supervised", "workspace-auto", "full-auto"]);
+        assert.deepEqual(health.reasoningLevels, ["none", "low", "medium", "high", "xhigh"]);
+        assert.ok(health.modelDescriptors);
+
+        const byId = new Map(health.modelDescriptors.map((d) => [d.id, d]));
+        assert.equal(byId.get("native-mock")?.contextWindow, 128_000);
+        assert.deepEqual(byId.get("native-mock")?.reasoningLevels, ["low", "medium", "high"]);
+        assert.equal(byId.get("native-mock")?.defaultEffort, "medium");
+
+        assert.equal(byId.get("gpt-5.4")?.contextWindow, 400_000);
+        assert.deepEqual(byId.get("gpt-5.4")?.reasoningLevels, ["low", "medium", "high", "xhigh"]);
+        assert.equal(byId.get("gpt-5.4")?.defaultEffort, "high");
+
+        assert.equal(byId.get("claude-sonnet-4-6")?.contextWindow, 200_000);
+        assert.deepEqual(byId.get("claude-sonnet-4-6")?.reasoningLevels, [
+            "none",
+            "low",
+            "medium",
+            "high",
+        ]);
+        assert.equal(byId.get("claude-sonnet-4-6")?.defaultEffort, "medium");
+
+        assert.ok(byId.has("my-local-qwen"));
+        assert.ok(health.models?.includes("my-local-qwen"));
+    });
+
+    it("plan mode filters mutating tools from model, injects plan instruction, and blocks forced write calls", async () => {
+        const editTool: DriverToolDescriptor = {
+            name: "ds_file_edit",
+            description: "Edit a file",
+            inputSchema: { type: "object" },
+            source: "bridge",
+        };
+        const bashTool: DriverToolDescriptor = {
+            name: "ds_bash_run",
+            description: "Run bash command",
+            inputSchema: { type: "object" },
+            source: "bridge",
+        };
+        const approvalPrompts: string[] = [];
+
+        const replay = await runReplayScenario({
+            name: "plan-mode-enforcement",
+            inputText: "Plan refactoring src/app.ts",
+            approvalProfile: "plan",
+            onApprovalRequest: (toolName) => {
+                approvalPrompts.push(toolName);
+                return "approve";
+            },
+            scriptedTurns: [
+                [
+                    {
+                        type: "tool_call",
+                        id: "call_read_plan",
+                        name: "ds_file_read",
+                        arguments: { path: "src/app.ts" },
+                    },
+                    {
+                        type: "tool_call",
+                        id: "call_edit_plan",
+                        name: "ds_file_edit",
+                        arguments: { path: "src/app.ts", content: "mutated" },
+                    },
+                    { type: "done" },
+                ],
+                [{ type: "text_delta", delta: "Here is my read-only plan." }, { type: "done" }],
+            ],
+            tools: [
+                { descriptor: readTool, handler: () => ({ output: "export const app = 1;" }) },
+                { descriptor: editTool, handler: () => ({ output: "SHOULD_NEVER_RUN" }) },
+                { descriptor: bashTool, handler: () => ({ output: "SHOULD_NEVER_RUN" }) },
+            ],
+        });
+
+        assert.equal(replay.result.status, "completed");
+        assert.equal(replay.result.assistantText, "Here is my read-only plan.");
+
+        // Model only saw read-only tools and received the read-only plan system instruction.
+        assert.deepEqual(
+            replay.modelRequests[0].tools.map((t) => t.name),
+            ["ds_file_read"],
+        );
+        assert.match(replay.modelRequests[0].messages[0].content, /Plan Mode \(Read-Only\)/);
+
+        // Only ds_file_read executed; ds_file_edit was rejected immediately with zero prompts.
+        assert.deepEqual(
+            replay.toolInvocations.map((inv) => inv.name),
+            ["ds_file_read"],
+        );
+        assert.deepEqual(approvalPrompts, []);
+        const rejectedEnd = replay.events.find(
+            (event): event is Extract<DriverTurnEvent, { type: "tool_end" }> =>
+                event.type === "tool_end" && event.callId === "call_edit_plan",
+        );
+        assert.ok(rejectedEnd?.error);
+        assert.match(rejectedEnd.error, /plan mode/i);
+    });
+
+    it("enforces supervised vs workspace-auto vs full-auto approval profiles and accepts approve_rule", async () => {
+        const editTool: DriverToolDescriptor = {
+            name: "ds_file_edit",
+            description: "Edit file",
+            inputSchema: { type: "object" },
+            source: "bridge",
+        };
+        const bashTool: DriverToolDescriptor = {
+            name: "ds_bash_run",
+            description: "Run bash",
+            inputSchema: { type: "object" },
+            source: "bridge",
+        };
+        const evalTool: DriverToolDescriptor = {
+            name: "ds_code_eval",
+            description: "Eval code",
+            inputSchema: { type: "object" },
+            source: "bridge",
+        };
+
+        const runProfileCheck = async (
+            approvalProfile: "supervised" | "workspace-auto" | "full-auto",
+            decision: "approve_rule" | "deny" = "approve_rule",
+        ) => {
+            const prompted: string[] = [];
+            const replay = await runReplayScenario({
+                name: `profile-${approvalProfile}`,
+                inputText: "Read, edit, and run tests",
+                approvalProfile,
+                onApprovalRequest: (toolName) => {
+                    prompted.push(toolName);
+                    return decision;
+                },
+                scriptedTurns: [
+                    [
+                        {
+                            type: "tool_call",
+                            id: "c_read",
+                            name: "ds_file_read",
+                            arguments: { path: "a.ts" },
+                        },
+                        {
+                            type: "tool_call",
+                            id: "c_edit",
+                            name: "ds_file_edit",
+                            arguments: { path: "a.ts" },
+                        },
+                        {
+                            type: "tool_call",
+                            id: "c_bash",
+                            name: "ds_bash_run",
+                            arguments: { command: "pnpm test" },
+                        },
+                        {
+                            type: "tool_call",
+                            id: "c_eval",
+                            name: "ds_code_eval",
+                            arguments: { code: "1+1" },
+                        },
+                        { type: "done" },
+                    ],
+                    [{ type: "text_delta", delta: "Done." }, { type: "done" }],
+                ],
+                tools: [
+                    { descriptor: readTool, handler: () => ({ output: "ok-read" }) },
+                    { descriptor: editTool, handler: () => ({ output: "ok-edit" }) },
+                    { descriptor: bashTool, handler: () => ({ output: "ok-bash" }) },
+                    { descriptor: evalTool, handler: () => ({ output: "ok-eval" }) },
+                ],
+            });
+            return { replay, prompted };
+        };
+
+        // supervised: gates edit, bash, eval (not read); approve_rule allows execution!
+        const supervised = await runProfileCheck("supervised", "approve_rule");
+        assert.deepEqual(supervised.prompted, ["ds_file_edit", "ds_bash_run", "ds_code_eval"]);
+        assert.deepEqual(
+            supervised.replay.toolInvocations.map((inv) => inv.name),
+            ["ds_file_read", "ds_file_edit", "ds_bash_run", "ds_code_eval"],
+        );
+
+        // workspace-auto: allows read + ds_file_edit without prompt; gates bash & eval.
+        const workspaceAuto = await runProfileCheck("workspace-auto", "deny");
+        assert.deepEqual(workspaceAuto.prompted, ["ds_bash_run", "ds_code_eval"]);
+        assert.deepEqual(
+            workspaceAuto.replay.toolInvocations.map((inv) => inv.name),
+            ["ds_file_read", "ds_file_edit"],
+        );
+
+        // full-auto: skips driver-side approval prompt entirely.
+        const fullAuto = await runProfileCheck("full-auto", "deny");
+        assert.deepEqual(fullAuto.prompted, []);
+        assert.deepEqual(
+            fullAuto.replay.toolInvocations.map((inv) => inv.name),
+            ["ds_file_read", "ds_file_edit", "ds_bash_run", "ds_code_eval"],
+        );
+    });
+
+    it("forwards reasoningEffort, approvalProfile, and attachments cleanly in mock mode", async () => {
+        const driver = new NativeDriver();
+        const instance: DriverInstanceConfig = {
+            id: "native-mock-meta",
+            name: "Native Mock Meta",
+            driver: "native",
+            enabled: true,
+            model: "native-mock",
+            apiProtocol: "mock",
+        };
+        const events: DriverTurnEvent[] = [];
+        const result = await driver.runTurn(instance, {
+            thread: { ...makeThread("thread-meta"), model: "native-mock" },
+            turnId: "turn-meta-1",
+            inputText: "Inspect attached log",
+            mode: "followUp",
+            approvalProfile: "workspace-auto",
+            reasoningEffort: "high",
+            attachments: [
+                {
+                    id: "att-log",
+                    name: "error.log",
+                    mimeType: "text/plain",
+                    size: 512,
+                },
+            ],
+            history: [],
+            requestApproval: async () => "approve",
+            emit: (event) => events.push(event),
+            signal: new AbortController().signal,
+        });
+
+        assert.equal(result.status, "completed");
+        assert.match(result.assistantText ?? "", /\[mode=workspace-auto, effort=high\]/);
+        assert.match(
+            result.assistantText ?? "",
+            /\[Attachments: error\.log \(text\/plain, 512 bytes\)\]/,
+        );
+        const thinkingText = events
+            .filter(
+                (event): event is Extract<DriverTurnEvent, { type: "thinking_delta" }> =>
+                    event.type === "thinking_delta",
+            )
+            .map((event) => event.delta)
+            .join("");
+        assert.match(thinkingText, /\[mode=workspace-auto, effort=high\]/);
+    });
 });
 
 describe("OpenAiResponsesChannel", () => {
@@ -956,6 +1257,42 @@ describe("OpenAiResponsesChannel", () => {
         );
         assert.deepEqual(chunks, [{ type: "text_delta", delta: "Starting..." }, { type: "done" }]);
     });
+
+    it("forwards reasoningEffort to OpenAI /responses payload (mapping xhigh -> high and omitting none)", async () => {
+        const sentPayloads: JsonObject[] = [];
+        const mockFetch: FetchLike = async (_input, init) => {
+            sentPayloads.push(JSON.parse(String(init?.body ?? "{}")) as JsonObject);
+            return createSseResponse([
+                'event: response.output_text.delta\ndata: {"type":"response.output_text.delta","delta":"ok"}\n\n',
+                'event: response.completed\ndata: {"type":"response.completed","response":{}}\n\n',
+            ]);
+        };
+
+        const channel = new OpenAiResponsesChannel({
+            baseUrl: "https://api.example.test/v1",
+            apiKey: "test-key",
+            fetchImpl: mockFetch,
+        });
+
+        const efforts: readonly ReasoningEffort[] = ["none", "low", "medium", "high", "xhigh"];
+        for (const reasoningEffort of efforts) {
+            for await (const _chunk of channel.stream({
+                model: "gpt-5.4",
+                messages: [{ role: "user", content: "Think" }],
+                tools: [],
+                reasoningEffort,
+                signal: new AbortController().signal,
+            })) {
+                // drain stream
+            }
+        }
+
+        assert.equal(sentPayloads[0].reasoning, undefined);
+        assert.deepEqual(sentPayloads[1].reasoning, { effort: "low" });
+        assert.deepEqual(sentPayloads[2].reasoning, { effort: "medium" });
+        assert.deepEqual(sentPayloads[3].reasoning, { effort: "high" });
+        assert.deepEqual(sentPayloads[4].reasoning, { effort: "high" });
+    });
 });
 
 describe("AnthropicMessagesChannel", () => {
@@ -1036,5 +1373,65 @@ describe("AnthropicMessagesChannel", () => {
             { type: "usage", inputTokens: 150, outputTokens: 45, cachedTokens: 80 },
             { type: "done" },
         ]);
+    });
+
+    it("maps reasoningEffort to Anthropic thinking budget_tokens and ensures max_tokens > budget_tokens", async () => {
+        const sentPayloads: Array<{
+            max_tokens: number;
+            thinking?: { type: string; budget_tokens: number };
+        }> = [];
+
+        const mockFetch: FetchLike = async (_input, init) => {
+            sentPayloads.push(
+                JSON.parse(String(init?.body ?? "{}")) as {
+                    max_tokens: number;
+                    thinking?: { type: string; budget_tokens: number };
+                },
+            );
+            return createSseResponse(['event: message_stop\ndata: {"type":"message_stop"}\n\n']);
+        };
+
+        const channel = new AnthropicMessagesChannel({
+            baseUrl: "https://api.anthropic.test",
+            apiKey: "sk-ant-test",
+            thinkingBudgetTokens: 1024,
+            fetchImpl: mockFetch,
+        });
+
+        const expectedBudgets: ReadonlyArray<[ReasoningEffort, number | undefined]> = [
+            ["none", undefined],
+            ["low", 2048],
+            ["medium", 6144],
+            ["high", 12288],
+            ["xhigh", 20480],
+        ];
+
+        for (const [reasoningEffort] of expectedBudgets) {
+            for await (const _chunk of channel.stream({
+                model: "claude-sonnet-4-6",
+                messages: [{ role: "user", content: "Analyze" }],
+                tools: [],
+                reasoningEffort,
+                signal: new AbortController().signal,
+            })) {
+                // drain stream
+            }
+        }
+
+        expectedBudgets.forEach(([, expectedBudget], idx) => {
+            const payload = sentPayloads[idx];
+            if (expectedBudget === undefined) {
+                assert.equal(payload.thinking, undefined);
+            } else {
+                assert.deepEqual(payload.thinking, {
+                    type: "enabled",
+                    budget_tokens: expectedBudget,
+                });
+                assert.ok(
+                    payload.max_tokens > expectedBudget,
+                    `expected max_tokens (${payload.max_tokens}) > budget_tokens (${expectedBudget})`,
+                );
+            }
+        });
     });
 });

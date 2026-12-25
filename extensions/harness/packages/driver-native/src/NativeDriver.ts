@@ -1,18 +1,23 @@
 import type {
     ApprovalDecision,
+    ApprovalProfile,
     DriverCapabilities,
     DriverInstanceConfig,
+    ModelDescriptor,
+    ReasoningEffort,
+    SlashCommandDescriptor,
     StepItem,
     ThreadRecord,
     TokenUsage,
     ToolCallStepItem,
 } from "@portable-devshell/harness-contracts";
-import type {
-    DriverHealthStatus,
-    DriverToolDescriptor,
-    DriverTurnContext,
-    DriverTurnResult,
-    EngineDriver,
+import {
+    isApprovalAllowed,
+    type DriverHealthStatus,
+    type DriverToolDescriptor,
+    type DriverTurnContext,
+    type DriverTurnResult,
+    type EngineDriver,
 } from "@portable-devshell/harness-driver-core";
 
 import { compileContext, DEFAULT_MAX_CHAR_BUDGET } from "./ContextCompiler.js";
@@ -35,7 +40,120 @@ export const NATIVE_DRIVER_CAPABILITIES: DriverCapabilities = {
     mcpInjection: false,
     disableBuiltinTools: true,
     modelSelection: true,
+    reasoningEffort: true,
+    planMode: true,
+    availableCommands: true,
+    vision: true,
 };
+
+export const NATIVE_MODES: readonly ApprovalProfile[] = [
+    "plan",
+    "supervised",
+    "workspace-auto",
+    "full-auto",
+];
+
+export const NATIVE_REASONING_LEVELS: readonly ReasoningEffort[] = [
+    "none",
+    "low",
+    "medium",
+    "high",
+    "xhigh",
+];
+
+export const NATIVE_BUILTIN_MODEL_DESCRIPTORS: readonly ModelDescriptor[] = [
+    {
+        id: "native-mock",
+        label: "Native Mock",
+        contextWindow: 128_000,
+        reasoningLevels: ["low", "medium", "high"],
+        defaultEffort: "medium",
+        supportsVision: true,
+    },
+    {
+        id: "gpt-5.4",
+        label: "GPT-5.4",
+        contextWindow: 400_000,
+        reasoningLevels: ["low", "medium", "high", "xhigh"],
+        defaultEffort: "high",
+        supportsVision: true,
+    },
+    {
+        id: "claude-sonnet-4-6",
+        label: "Claude Sonnet 4.6",
+        contextWindow: 200_000,
+        reasoningLevels: ["none", "low", "medium", "high"],
+        defaultEffort: "medium",
+        supportsVision: true,
+    },
+];
+
+export const NATIVE_SLASH_COMMANDS: readonly SlashCommandDescriptor[] = [
+    {
+        name: "tool",
+        description: "Invoke a registered tool directly in native mock mode",
+        source: "provider",
+        argumentHint: "<toolName> [jsonArgs]",
+    },
+];
+
+export const PLAN_MODE_READ_ONLY_TOOLS: ReadonlySet<string> = new Set([
+    "ds_file_read",
+    "ds_file_glob",
+    "ds_file_grep",
+    "ds_instance_list",
+    "memory_search",
+    "memory_get",
+    "recall_threads",
+    "board_read",
+    "agent_poll",
+]);
+
+export const WORKSPACE_AUTO_GATED_TOOLS: ReadonlySet<string> = new Set([
+    "ds_bash_run",
+    "ds_code_eval",
+    "ds_task_input",
+    "ds_task_manage",
+    "ds_environ_remote",
+    "environ_remote",
+]);
+
+function isPlanModeReadOnlyTool(toolName: string): boolean {
+    return PLAN_MODE_READ_ONLY_TOOLS.has(toolName);
+}
+
+function isWorkspaceAutoGatedTool(toolName: string): boolean {
+    return WORKSPACE_AUTO_GATED_TOOLS.has(toolName);
+}
+
+function buildNativeModelDescriptors(instance: DriverInstanceConfig): readonly ModelDescriptor[] {
+    const descriptors: ModelDescriptor[] = [...NATIVE_BUILTIN_MODEL_DESCRIPTORS];
+    const seen = new Set<string>(descriptors.map((descriptor) => descriptor.id));
+
+    const customModelIds: string[] = [];
+    if (instance.models) {
+        customModelIds.push(...instance.models);
+    }
+    if (instance.model) {
+        customModelIds.push(instance.model);
+    }
+
+    for (const rawId of customModelIds) {
+        const id = rawId.trim();
+        if (!id || seen.has(id)) continue;
+        seen.add(id);
+        descriptors.push({
+            id,
+            label: id,
+            contextWindow: 128_000,
+            reasoningLevels: NATIVE_REASONING_LEVELS,
+            defaultEffort: "medium",
+            supportsVision: true,
+        });
+    }
+
+    return descriptors;
+}
 
 export interface NativeDriverOptions {
     channelFactory?: (instance: DriverInstanceConfig) => ModelChannel;
@@ -81,13 +199,13 @@ function defaultModelForInstance(instance: DriverInstanceConfig): string {
     if (instance.models && instance.models.length > 0) return instance.models[0];
     switch (instance.apiProtocol) {
         case "mock":
-            return "mock-native-1";
+            return "native-mock";
         case "anthropic-messages":
-            return "claude-sonnet-4-5";
+            return "claude-sonnet-4-6";
         case "openai-chat":
         case "openai-responses":
         default:
-            return "gpt-4.1";
+            return "gpt-5.4";
     }
 }
 
@@ -106,7 +224,8 @@ export class NativeDriver implements EngineDriver {
 
     async probe(instance: DriverInstanceConfig): Promise<DriverHealthStatus> {
         const protocol = instance.apiProtocol ?? "openai-responses";
-        const models = instance.models ?? (instance.model ? [instance.model] : undefined);
+        const modelDescriptors = buildNativeModelDescriptors(instance);
+        const models = modelDescriptors.map((descriptor) => descriptor.id);
 
         if (protocol === "mock" || this.options.channelFactory) {
             return {
@@ -115,7 +234,11 @@ export class NativeDriver implements EngineDriver {
                     protocol === "mock"
                         ? "Native mock model channel ready"
                         : "Native custom model channel ready",
-                models: models ?? [defaultModelForInstance(instance)],
+                models,
+                modelDescriptors,
+                modes: NATIVE_MODES,
+                reasoningLevels: NATIVE_REASONING_LEVELS,
+                commands: NATIVE_SLASH_COMMANDS,
             };
         }
 
@@ -125,13 +248,21 @@ export class NativeDriver implements EngineDriver {
                 available: false,
                 detail: `Missing API credentials for native protocol "${protocol}"`,
                 models,
+                modelDescriptors,
+                modes: NATIVE_MODES,
+                reasoningLevels: NATIVE_REASONING_LEVELS,
+                commands: NATIVE_SLASH_COMMANDS,
             };
         }
 
         return {
             available: true,
             detail: `Native ${protocol} channel configured`,
-            models: models ?? [defaultModelForInstance(instance)],
+            models,
+            modelDescriptors,
+            modes: NATIVE_MODES,
+            reasoningLevels: NATIVE_REASONING_LEVELS,
+            commands: NATIVE_SLASH_COMMANDS,
         };
     }
 
@@ -194,6 +325,15 @@ export class NativeDriver implements EngineDriver {
         const maxSteps = this.options.maxSteps ?? 24;
         const maxCharBudget = this.options.maxCharBudget ?? DEFAULT_MAX_CHAR_BUDGET;
         const model = context.thread.model ?? defaultModelForInstance(instance);
+        const approvalProfile: ApprovalProfile =
+            context.approvalProfile ??
+            context.thread.approvalProfile ??
+            instance.defaultApprovalProfile ??
+            "supervised";
+        const reasoningEffort: ReasoningEffort | undefined =
+            context.reasoningEffort ??
+            context.thread.reasoningEffort ??
+            instance.defaultReasoningEffort;
         const totalUsage: TokenUsage = { inputTokens: 0, outputTokens: 0 };
         let hasUsage = false;
         let finalAssistantText = "";
@@ -206,11 +346,15 @@ export class NativeDriver implements EngineDriver {
             context.emit({ type: "startup_phase", phase: "initializing" });
 
             const channel = this.resolveChannel(instance);
-            const tools: readonly DriverToolDescriptor[] = context.toolExecutor
+            const allTools: readonly DriverToolDescriptor[] = context.toolExecutor
                 ? await context.toolExecutor.listTools()
                 : [];
+            const visibleTools: readonly DriverToolDescriptor[] =
+                approvalProfile === "plan"
+                    ? allTools.filter((tool) => isPlanModeReadOnlyTool(tool.name))
+                    : allTools;
             const toolMap = new Map<string, DriverToolDescriptor>(
-                tools.map((tool) => [tool.name, tool]),
+                allTools.map((tool) => [tool.name, tool]),
             );
 
             // Never mutate context.history (INV-7): build a turn-local working list.
@@ -218,16 +362,20 @@ export class NativeDriver implements EngineDriver {
             let nextSeq =
                 workingHistory.length > 0 ? workingHistory[workingHistory.length - 1].seq + 1 : 1;
 
-            let alreadyHasCurrentInput = false;
+            let currentUserItemIndex = -1;
             for (let i = workingHistory.length - 1; i >= 0; i -= 1) {
                 const item = workingHistory[i];
                 if (item.kind === "user_message" && item.turnId === context.turnId) {
-                    alreadyHasCurrentInput = item.text === context.inputText;
+                    if (item.text === context.inputText) {
+                        currentUserItemIndex = i;
+                    }
                     break;
                 }
             }
 
-            if (!alreadyHasCurrentInput && context.inputText.length > 0) {
+            const hasAttachments =
+                context.attachments !== undefined && context.attachments.length > 0;
+            if (currentUserItemIndex === -1 && (context.inputText.length > 0 || hasAttachments)) {
                 workingHistory.push({
                     kind: "user_message",
                     id: `${context.turnId}:user:0`,
@@ -235,8 +383,20 @@ export class NativeDriver implements EngineDriver {
                     turnId: context.turnId,
                     seq: nextSeq++,
                     text: context.inputText,
+                    ...(hasAttachments ? { attachments: context.attachments } : {}),
                     createdAt: new Date().toISOString(),
                 });
+            } else if (currentUserItemIndex !== -1 && hasAttachments) {
+                const existing = workingHistory[currentUserItemIndex];
+                if (
+                    existing.kind === "user_message" &&
+                    (!existing.attachments || existing.attachments.length === 0)
+                ) {
+                    workingHistory[currentUserItemIndex] = {
+                        ...existing,
+                        attachments: context.attachments,
+                    };
+                }
             }
 
             for (let step = 0; step < maxSteps; step += 1) {
@@ -265,6 +425,7 @@ export class NativeDriver implements EngineDriver {
                 const compiled = compileContext(workingHistory, {
                     systemPrompt: this.options.systemPrompt,
                     projectInstructions: context.projectInstructions,
+                    approvalProfile,
                     memorySnippets: context.memorySnippets,
                     maxCharBudget,
                 });
@@ -286,7 +447,9 @@ export class NativeDriver implements EngineDriver {
                 for await (const chunk of channel.stream({
                     model,
                     messages: compiled.messages,
-                    tools,
+                    tools: visibleTools,
+                    ...(reasoningEffort !== undefined ? { reasoningEffort } : {}),
+                    approvalProfile,
                     signal: runController.signal,
                 })) {
                     if (runController.signal.aborted) {
@@ -400,7 +563,14 @@ export class NativeDriver implements EngineDriver {
                         );
                     };
 
-                    if (descriptor && this.requiresApproval(descriptor)) {
+                    if (approvalProfile === "plan" && !isPlanModeReadOnlyTool(call.name)) {
+                        errorText = `Tool "${call.name}" is blocked in plan mode (read-only)`;
+                    }
+
+                    if (
+                        !errorText &&
+                        this.requiresApproval(call.name, descriptor, approvalProfile)
+                    ) {
                         let decision: ApprovalDecision;
                         try {
                             decision = await context.requestApproval({
@@ -419,7 +589,7 @@ export class NativeDriver implements EngineDriver {
                         if (runController.signal.aborted) {
                             return emitAbortedToolEnd();
                         }
-                        if (decision === "deny") {
+                        if (!isApprovalAllowed(decision)) {
                             errorText = `Tool "${call.name}" execution denied`;
                         }
                     }
@@ -510,11 +680,38 @@ export class NativeDriver implements EngineDriver {
         }
     }
 
-    private requiresApproval(tool: DriverToolDescriptor): boolean {
+    private matchesExplicitApprovalRule(tool: DriverToolDescriptor): boolean {
         const rule = this.options.requireApprovalForTools;
         if (!rule) return false;
         if (typeof rule === "function") return rule(tool);
         return rule.includes(tool.name);
+    }
+
+    private requiresApproval(
+        toolName: string,
+        descriptor: DriverToolDescriptor | undefined,
+        approvalProfile: ApprovalProfile,
+    ): boolean {
+        if (approvalProfile === "full-auto") {
+            return false;
+        }
+
+        if (descriptor && this.matchesExplicitApprovalRule(descriptor)) {
+            return true;
+        }
+
+        if (approvalProfile === "plan") {
+            return false;
+        }
+
+        if (approvalProfile === "workspace-auto") {
+            if (isPlanModeReadOnlyTool(toolName) || toolName === "ds_file_edit") {
+                return false;
+            }
+            return isWorkspaceAutoGatedTool(toolName);
+        }
+
+        return !isPlanModeReadOnlyTool(toolName);
     }
 
     private abortedResult(assistantText: string, tokenUsage?: TokenUsage): DriverTurnResult {

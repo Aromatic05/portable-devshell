@@ -1,4 +1,9 @@
-import type { JsonObject, JsonValue } from "@portable-devshell/harness-contracts";
+import type {
+    ApprovalProfile,
+    JsonObject,
+    JsonValue,
+    ReasoningEffort,
+} from "@portable-devshell/harness-contracts";
 import type { DriverToolDescriptor } from "@portable-devshell/harness-driver-core";
 
 export interface CompiledToolCall {
@@ -43,6 +48,8 @@ export interface ModelStreamRequest {
     model: string;
     messages: readonly CompiledMessage[];
     tools: readonly DriverToolDescriptor[];
+    reasoningEffort?: ReasoningEffort;
+    approvalProfile?: ApprovalProfile;
     signal: AbortSignal;
 }
 
@@ -683,6 +690,12 @@ export class OpenAiResponsesChannel implements ModelChannel {
             }));
         }
 
+        if (request.reasoningEffort !== undefined && request.reasoningEffort !== "none") {
+            payload.reasoning = {
+                effort: request.reasoningEffort === "xhigh" ? "high" : request.reasoningEffort,
+            };
+        }
+
         return payload;
     }
 
@@ -736,6 +749,15 @@ export class OpenAiResponsesChannel implements ModelChannel {
         return payload;
     }
 }
+
+const ANTHROPIC_THINKING_BUDGET_BY_EFFORT: Readonly<
+    Record<Exclude<ReasoningEffort, "none">, number>
+> = {
+    low: 2048,
+    medium: 6144,
+    high: 12288,
+    xhigh: 20480,
+};
 
 export interface AnthropicMessagesChannelOptions {
     baseUrl?: string;
@@ -988,9 +1010,23 @@ export class AnthropicMessagesChannel implements ModelChannel {
             systemBlocks[systemBlocks.length - 1].cache_control = { type: "ephemeral" };
         }
 
+        let thinkingBudgetTokens: number | undefined;
+        if (request.reasoningEffort === "none") {
+            thinkingBudgetTokens = undefined;
+        } else if (request.reasoningEffort !== undefined) {
+            thinkingBudgetTokens = ANTHROPIC_THINKING_BUDGET_BY_EFFORT[request.reasoningEffort];
+        } else if (this.thinkingBudgetTokens !== undefined && this.thinkingBudgetTokens > 0) {
+            thinkingBudgetTokens = this.thinkingBudgetTokens;
+        }
+
+        const effectiveMaxTokens =
+            thinkingBudgetTokens !== undefined && thinkingBudgetTokens > 0
+                ? Math.max(this.maxTokens, thinkingBudgetTokens + 4096)
+                : this.maxTokens;
+
         const payload: JsonObject = {
             model: request.model,
-            max_tokens: this.maxTokens,
+            max_tokens: effectiveMaxTokens,
             stream: true,
             messages: anthropicMessages.map((msg) => ({
                 role: msg.role,
@@ -1012,10 +1048,10 @@ export class AnthropicMessagesChannel implements ModelChannel {
             payload.tools = tools;
         }
 
-        if (this.thinkingBudgetTokens !== undefined && this.thinkingBudgetTokens > 0) {
+        if (thinkingBudgetTokens !== undefined && thinkingBudgetTokens > 0) {
             payload.thinking = {
                 type: "enabled",
-                budget_tokens: this.thinkingBudgetTokens,
+                budget_tokens: thinkingBudgetTokens,
             };
         }
 
@@ -1047,6 +1083,12 @@ export class MockModelChannel implements ModelChannel {
                 ...(msg.toolCalls ? { toolCalls: msg.toolCalls.map((tc) => ({ ...tc })) } : {}),
             })),
             tools: [...request.tools],
+            ...(request.reasoningEffort !== undefined
+                ? { reasoningEffort: request.reasoningEffort }
+                : {}),
+            ...(request.approvalProfile !== undefined
+                ? { approvalProfile: request.approvalProfile }
+                : {}),
             signal: request.signal,
         });
 
@@ -1075,12 +1117,24 @@ export class MockModelChannel implements ModelChannel {
             .find((message) => message.role === "user");
         const promptText = lastUserMessage?.content.trim() ?? "";
 
+        const metaParts: string[] = [];
+        if (request.approvalProfile !== undefined) {
+            metaParts.push(`mode=${request.approvalProfile}`);
+        }
+        if (request.reasoningEffort !== undefined) {
+            metaParts.push(`effort=${request.reasoningEffort}`);
+        }
+        const metaTag = metaParts.length > 0 ? ` [${metaParts.join(", ")}]` : "";
+
         // If the most recent message is a tool result, summarize the tool execution cleanly.
         if (lastMessage?.role === "tool") {
             const toolOutput = lastMessage.content;
             const summary = `Tool result (${lastMessage.toolCallId ?? "call"}): ${toolOutput}`;
             return [
-                { type: "thinking_delta", delta: "Reviewing tool output before responding." },
+                {
+                    type: "thinking_delta",
+                    delta: `Reviewing tool output before responding${metaTag}.`,
+                },
                 { type: "text_delta", delta: summary },
                 {
                     type: "usage",
@@ -1101,7 +1155,7 @@ export class MockModelChannel implements ModelChannel {
                 return [
                     {
                         type: "thinking_delta",
-                        delta: `Invoking requested tool "${matched.name}" in mock mode.`,
+                        delta: `Invoking requested tool "${matched.name}" in mock mode${metaTag}.`,
                     },
                     {
                         type: "tool_call",
@@ -1122,11 +1176,14 @@ export class MockModelChannel implements ModelChannel {
         const toolNote =
             request.tools.length > 0 ? ` (${request.tools.length} tools available)` : "";
         const reply = promptText
-            ? `[mock:${request.model}]${toolNote} ${promptText}`
-            : `[mock:${request.model}]${toolNote} Ready.`;
+            ? `[mock:${request.model}]${metaTag}${toolNote} ${promptText}`
+            : `[mock:${request.model}]${metaTag}${toolNote} Ready.`;
 
         return [
-            { type: "thinking_delta", delta: "Generating deterministic mock response." },
+            {
+                type: "thinking_delta",
+                delta: `Generating deterministic mock response${metaTag}.`,
+            },
             { type: "text_delta", delta: reply },
             {
                 type: "usage",
