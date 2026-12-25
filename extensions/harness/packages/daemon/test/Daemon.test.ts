@@ -1255,9 +1255,10 @@ describe("@portable-devshell/harness-daemon", () => {
         const workspaceRoot = await mkdtemp(join(tmpdir(), "harness-b2-ws-"));
 
         const fakeSession: ControlBridgeSession = {
-            sessionId: "sess-b2",
             instance: "local",
+            workspace: workspaceRoot,
             remoteManagement: true,
+            rebindWorkspace: async (nextWorkspace) => nextWorkspace,
             tools: [
                 {
                     name: "ds_file_read",

@@ -1234,9 +1234,10 @@ test("Real agy acp initialize smoke test (skipped if agy is not on PATH)", async
         assert.ok(isRecord(initResponse), "initialize response must be an object");
         assert.equal(initResponse.protocolVersion, ACP_PROTOCOL_VERSION);
         assert.ok(isRecord(initResponse.agentInfo), "agentInfo must be present");
-        assert.equal(typeof initResponse.agentInfo.name, "string");
+        const agentName = initResponse.agentInfo.name;
+        assert.equal(typeof agentName, "string");
         assert.ok(
-            initResponse.agentInfo.name.length > 0,
+            typeof agentName === "string" && agentName.length > 0,
             "agentInfo.name should be a non-empty string",
         );
 
