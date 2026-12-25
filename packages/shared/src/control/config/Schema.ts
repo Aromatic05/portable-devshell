@@ -105,7 +105,7 @@ const SecurityRemoteRuntimeSchema = wildcardOrStrings<string>({
 export const ApprovalPolicyRuleSchema = z.strictObject({
     decision: trimmedEnum(["allow", "ask", "deny"] as const),
     match: trimmedEnum(["exact"] as const),
-    source: trimmedEnum(["all", "cli", "tui", "mcp"] as const),
+    source: trimmedEnum(["all", "cli", "tui", "web", "mcp", "extension"] as const),
     toolName: trimmedString.optional(),
 });
 export const ApprovalPolicySchema = z.strictObject({
