@@ -1,9 +1,9 @@
 import type { DiffCommentRecord, DiffFileRecord } from "@portable-devshell/harness-contracts";
-import { Fragment, useEffect, useMemo, useState } from "react";
+import { Fragment, useEffect, useMemo, useState, type KeyboardEvent } from "react";
 import { parseUnifiedPatch } from "../../lib/format.js";
 import { Badge, type BadgeVariant } from "../ui/Badge.js";
 import { Button } from "../ui/Button.js";
-import { FileDiffIcon, MessageSquareIcon, SendIcon } from "../ui/Icons.js";
+import { CheckIcon, CopyIcon, FileDiffIcon, MessageSquareIcon, SendIcon } from "../ui/Icons.js";
 import { Textarea } from "../ui/Input.js";
 
 export interface DiffPanelProps {
@@ -38,6 +38,7 @@ export function DiffPanel({ threadId, files, comments, onAddComment }: DiffPanel
         undefined,
     );
     const [commentBody, setCommentBody] = useState("");
+    const [copiedFile, setCopiedFile] = useState(false);
 
     useEffect(() => {
         if (files.length === 0) {
@@ -64,27 +65,50 @@ export function DiffPanel({ threadId, files, comments, onAddComment }: DiffPanel
         [activeFile],
     );
 
-    const commentsByLine = useMemo(() => {
-        const map = new Map<number, DiffCommentRecord[]>();
+    const activeFileComments = useMemo(() => {
         if (activeFile === undefined) {
-            return map;
+            return [];
         }
-        for (const comment of comments) {
-            if (comment.filePath !== activeFile.path) {
-                continue;
-            }
-            const list = map.get(comment.line) ?? [];
-            list.push(comment);
-            map.set(comment.line, list);
-        }
-        return map;
+        return comments.filter((comment) => comment.filePath === activeFile.path);
     }, [comments, activeFile]);
+
+    // Assign each comment to a single line index (preferring add/context newLine, falling back to del oldLine)
+    const { commentsByLineIndex, unmatchedComments } = useMemo(() => {
+        const byIndex = new Map<number, DiffCommentRecord[]>();
+        const newLineToIndex = new Map<number, number>();
+        const delLineToIndex = new Map<number, number>();
+
+        parsedLines.forEach((line, index) => {
+            if ((line.kind === "add" || line.kind === "context") && line.newLine !== undefined) {
+                if (!newLineToIndex.has(line.newLine)) {
+                    newLineToIndex.set(line.newLine, index);
+                }
+            } else if (line.kind === "del" && line.oldLine !== undefined) {
+                if (!delLineToIndex.has(line.oldLine)) {
+                    delLineToIndex.set(line.oldLine, index);
+                }
+            }
+        });
+
+        const unmatched: DiffCommentRecord[] = [];
+        for (const comment of activeFileComments) {
+            const targetIdx = newLineToIndex.get(comment.line) ?? delLineToIndex.get(comment.line);
+            if (targetIdx === undefined) {
+                unmatched.push(comment);
+            } else {
+                const list = byIndex.get(targetIdx) ?? [];
+                list.push(comment);
+                byIndex.set(targetIdx, list);
+            }
+        }
+        return { commentsByLineIndex: byIndex, unmatchedComments: unmatched };
+    }, [parsedLines, activeFileComments]);
 
     if (threadId === undefined) {
         return (
             <div className="empty-panel-state">
-                <FileDiffIcon size={18} />
-                <span>Select a thread to inspect workspace diffs.</span>
+                <FileDiffIcon size={16} />
+                <span>Select a session to review file changes.</span>
             </div>
         );
     }
@@ -92,8 +116,8 @@ export function DiffPanel({ threadId, files, comments, onAddComment }: DiffPanel
     if (files.length === 0) {
         return (
             <div className="empty-panel-state">
-                <FileDiffIcon size={18} />
-                <span>No file changes recorded for this thread yet.</span>
+                <FileDiffIcon size={16} />
+                <span>No file changes yet.</span>
             </div>
         );
     }
@@ -108,8 +132,40 @@ export function DiffPanel({ threadId, files, comments, onAddComment }: DiffPanel
         setCommentTarget(undefined);
     };
 
+    const handleCommentKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>): void => {
+        if (event.nativeEvent.isComposing || event.keyCode === 229) {
+            return;
+        }
+        if (event.key === "Escape") {
+            event.preventDefault();
+            event.stopPropagation();
+            setCommentTarget(undefined);
+            setCommentBody("");
+            return;
+        }
+        if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
+            event.preventDefault();
+            handleSubmitComment(true);
+        }
+    };
+
+    const handleCopyPath = (): void => {
+        if (activeFile === undefined) {
+            return;
+        }
+        if (typeof navigator !== "undefined" && navigator.clipboard !== undefined) {
+            void navigator.clipboard.writeText(activeFile.path).then(
+                () => {
+                    setCopiedFile(true);
+                    setTimeout(() => setCopiedFile(false), 1400);
+                },
+                () => undefined,
+            );
+        }
+    };
+
     return (
-        <>
+        <div className="diff-panel">
             <div className="diff-file-list" aria-label="Changed files">
                 {files.map((file) => {
                     const badge = statusBadge(file.status);
@@ -122,14 +178,7 @@ export function DiffPanel({ threadId, files, comments, onAddComment }: DiffPanel
                             className={`diff-file-btn${active ? " diff-file-btn--active" : ""}`}
                             onClick={() => setSelectedPath(file.path)}
                         >
-                            <div
-                                style={{
-                                    display: "flex",
-                                    alignItems: "center",
-                                    gap: 6,
-                                    minWidth: 0,
-                                }}
-                            >
+                            <div className="diff-file-btn-left">
                                 <Badge variant={badge.variant} size="xs" mono>
                                     {badge.letter}
                                 </Badge>
@@ -154,164 +203,217 @@ export function DiffPanel({ threadId, files, comments, onAddComment }: DiffPanel
             {activeFile !== undefined ? (
                 <div className="diff-viewer">
                     <div className="diff-viewer-header" dir="ltr">
-                        <span style={{ overflow: "hidden", textOverflow: "ellipsis" }}>
+                        <span className="diff-viewer-filename" title={activeFile.path}>
                             {activeFile.path}
                         </span>
-                        <span style={{ fontSize: 10.5, color: "var(--text-muted)" }}>
-                            Click any line to comment
-                        </span>
+                        <Button
+                            variant="ghost"
+                            size="icon"
+                            className="diff-copy-btn"
+                            aria-label="Copy file path"
+                            title={copiedFile ? "Copied path" : "Copy file path"}
+                            onClick={handleCopyPath}
+                        >
+                            {copiedFile ? <CheckIcon size={13} /> : <CopyIcon size={13} />}
+                        </Button>
                     </div>
 
-                    <div className="diff-lines" dir="ltr">
-                        {parsedLines.map((line, index) => {
-                            const targetLine = line.commentLine;
-                            const isCommenting =
-                                targetLine !== undefined &&
-                                line.kind !== "hunk" &&
-                                commentTarget?.index === index;
-                            const existingComments =
-                                targetLine !== undefined &&
-                                (line.kind === "add" || line.kind === "context")
-                                    ? (commentsByLine.get(targetLine) ?? [])
-                                    : [];
+                    {parsedLines.length === 0 ? (
+                        <div className="diff-empty-patch">
+                            Patch preview unavailable (
+                            {`+${activeFile.additions} -${activeFile.deletions}`}).
+                        </div>
+                    ) : (
+                        <div className="diff-lines" dir="ltr">
+                            <div className="diff-lines-inner">
+                                {parsedLines.map((line, index) => {
+                                    const isNonInteractive =
+                                        line.kind === "hunk" || line.kind === "meta";
+                                    const targetLine = line.commentLine;
+                                    const isCommenting =
+                                        !isNonInteractive &&
+                                        targetLine !== undefined &&
+                                        commentTarget?.index === index;
+                                    const existingComments = commentsByLineIndex.get(index) ?? [];
 
-                            const lineClass =
-                                line.kind === "add"
-                                    ? "diff-line diff-line--add"
-                                    : line.kind === "del"
-                                      ? "diff-line diff-line--del"
-                                      : line.kind === "hunk"
-                                        ? "diff-line diff-line--hunk"
-                                        : "diff-line";
+                                    const lineClass =
+                                        line.kind === "add"
+                                            ? "diff-line diff-line--add"
+                                            : line.kind === "del"
+                                              ? "diff-line diff-line--del"
+                                              : line.kind === "hunk"
+                                                ? "diff-line diff-line--hunk"
+                                                : line.kind === "meta"
+                                                  ? "diff-line diff-line--meta"
+                                                  : "diff-line";
 
-                            const ariaLabel =
-                                line.kind === "hunk" || targetLine === undefined
-                                    ? "Diff hunk header"
-                                    : line.kind === "add"
-                                      ? `Comment on added line ${targetLine}`
-                                      : line.kind === "del"
-                                        ? `Comment on deleted line ${targetLine}`
-                                        : `Comment on line ${targetLine}`;
+                                    const ariaLabel =
+                                        isNonInteractive || targetLine === undefined
+                                            ? line.kind === "meta"
+                                                ? "Diff metadata"
+                                                : "Diff hunk header"
+                                            : line.kind === "add"
+                                              ? `Comment on added line ${targetLine}`
+                                              : line.kind === "del"
+                                                ? `Comment on deleted line ${targetLine}`
+                                                : `Comment on line ${targetLine}`;
 
-                            return (
-                                <Fragment key={`${activeFile.path}-${index}`}>
-                                    <button
-                                        type="button"
-                                        className={lineClass}
-                                        disabled={line.kind === "hunk"}
-                                        aria-label={ariaLabel}
-                                        onClick={() => {
-                                            if (targetLine !== undefined) {
-                                                setCommentTarget((prev) =>
-                                                    prev?.index === index
-                                                        ? undefined
-                                                        : { index, line: targetLine },
-                                                );
-                                                setCommentBody("");
-                                            }
-                                        }}
-                                    >
-                                        <span className="diff-line-num">{line.oldLine ?? ""}</span>
-                                        <span className="diff-line-num">{line.newLine ?? ""}</span>
-                                        <span className="diff-line-add-btn">
-                                            {line.kind === "hunk" ? "" : "+"}
-                                        </span>
-                                        <span className="diff-line-code">{line.content}</span>
-                                    </button>
-
-                                    {existingComments.map((comment) => (
-                                        <div key={comment.id} className="diff-comment-thread">
-                                            <div
-                                                style={{
-                                                    display: "flex",
-                                                    alignItems: "center",
-                                                    gap: 6,
-                                                    fontSize: 11,
-                                                    color: "var(--text-muted)",
-                                                }}
-                                            >
-                                                <MessageSquareIcon size={11} />
-                                                <span className="mono">L{comment.line}</span>
-                                                <Badge
-                                                    variant={comment.resolved ? "emerald" : "blue"}
-                                                    size="xs"
-                                                >
-                                                    {comment.resolved ? "resolved" : "review note"}
-                                                </Badge>
-                                            </div>
-                                            <div style={{ fontSize: 12.5 }}>{comment.body}</div>
-                                        </div>
-                                    ))}
-
-                                    {isCommenting ? (
-                                        <div
-                                            className="diff-comment-box"
-                                            data-testid="diff-comment-box"
-                                        >
-                                            <div
-                                                style={{
-                                                    fontSize: 11.5,
-                                                    color: "var(--text-secondary)",
-                                                }}
-                                            >
-                                                Inline review on{" "}
-                                                <code className="mono">
-                                                    {activeFile.path}:{targetLine}
-                                                </code>
-                                            </div>
-                                            <Textarea
-                                                rows={3}
-                                                aria-label="Diff review comment"
-                                                placeholder="Write review feedback for this line..."
-                                                value={commentBody}
-                                                onChange={(event) =>
-                                                    setCommentBody(event.target.value)
-                                                }
-                                            />
-                                            <div
-                                                style={{
-                                                    display: "flex",
-                                                    justifyContent: "flex-end",
-                                                    gap: 6,
-                                                    flexWrap: "wrap",
-                                                }}
-                                            >
-                                                <Button
-                                                    variant="ghost"
-                                                    size="xs"
-                                                    onClick={() => {
-                                                        setCommentTarget(undefined);
+                                    return (
+                                        <Fragment key={`${activeFile.path}-${index}`}>
+                                            <button
+                                                type="button"
+                                                className={lineClass}
+                                                disabled={isNonInteractive}
+                                                aria-label={ariaLabel}
+                                                onClick={() => {
+                                                    if (
+                                                        !isNonInteractive &&
+                                                        targetLine !== undefined
+                                                    ) {
+                                                        setCommentTarget((prev) =>
+                                                            prev?.index === index
+                                                                ? undefined
+                                                                : { index, line: targetLine },
+                                                        );
                                                         setCommentBody("");
-                                                    }}
+                                                    }
+                                                }}
+                                            >
+                                                <span className="diff-line-num">
+                                                    {line.oldLine ?? ""}
+                                                </span>
+                                                <span className="diff-line-num">
+                                                    {line.newLine ?? ""}
+                                                </span>
+                                                <span className="diff-line-add-btn">
+                                                    {isNonInteractive ? "" : "+"}
+                                                </span>
+                                                <span className="diff-line-code">
+                                                    {line.content}
+                                                </span>
+                                            </button>
+
+                                            {existingComments.map((comment) => (
+                                                <div
+                                                    key={comment.id}
+                                                    className="diff-comment-thread"
                                                 >
-                                                    Cancel
-                                                </Button>
-                                                <Button
-                                                    variant="secondary"
-                                                    size="xs"
-                                                    disabled={commentBody.trim().length === 0}
-                                                    onClick={() => handleSubmitComment(false)}
+                                                    <div className="diff-comment-meta">
+                                                        <MessageSquareIcon size={11} />
+                                                        <span className="mono">
+                                                            L{comment.line}
+                                                        </span>
+                                                        <Badge
+                                                            variant={
+                                                                comment.resolved
+                                                                    ? "emerald"
+                                                                    : "blue"
+                                                            }
+                                                            size="xs"
+                                                        >
+                                                            {comment.resolved
+                                                                ? "resolved"
+                                                                : "review note"}
+                                                        </Badge>
+                                                    </div>
+                                                    <div className="diff-comment-text">
+                                                        {comment.body}
+                                                    </div>
+                                                </div>
+                                            ))}
+
+                                            {isCommenting ? (
+                                                <div
+                                                    className="diff-comment-box"
+                                                    data-testid="diff-comment-box"
                                                 >
-                                                    Save Comment
-                                                </Button>
-                                                <Button
-                                                    variant="primary"
-                                                    size="xs"
-                                                    disabled={commentBody.trim().length === 0}
-                                                    onClick={() => handleSubmitComment(true)}
-                                                >
-                                                    <SendIcon size={11} />
-                                                    <span>Comment &amp; Send to Agent</span>
-                                                </Button>
-                                            </div>
-                                        </div>
-                                    ) : null}
-                                </Fragment>
-                            );
-                        })}
-                    </div>
+                                                    <div className="diff-comment-box-label">
+                                                        Review comment on{" "}
+                                                        <code className="mono">
+                                                            {activeFile.path}:{targetLine}
+                                                        </code>
+                                                    </div>
+                                                    <Textarea
+                                                        rows={3}
+                                                        autoFocus
+                                                        aria-label="Diff review comment"
+                                                        placeholder="Write review feedback... (⌘Enter to send, Esc to cancel)"
+                                                        value={commentBody}
+                                                        onChange={(event) =>
+                                                            setCommentBody(event.target.value)
+                                                        }
+                                                        onKeyDown={handleCommentKeyDown}
+                                                    />
+                                                    <div className="diff-comment-box-actions">
+                                                        <Button
+                                                            variant="ghost"
+                                                            size="xs"
+                                                            onClick={() => {
+                                                                setCommentTarget(undefined);
+                                                                setCommentBody("");
+                                                            }}
+                                                        >
+                                                            Cancel
+                                                        </Button>
+                                                        <Button
+                                                            variant="secondary"
+                                                            size="xs"
+                                                            disabled={
+                                                                commentBody.trim().length === 0
+                                                            }
+                                                            onClick={() =>
+                                                                handleSubmitComment(false)
+                                                            }
+                                                        >
+                                                            Save
+                                                        </Button>
+                                                        <Button
+                                                            variant="primary"
+                                                            size="xs"
+                                                            disabled={
+                                                                commentBody.trim().length === 0
+                                                            }
+                                                            onClick={() =>
+                                                                handleSubmitComment(true)
+                                                            }
+                                                        >
+                                                            <SendIcon size={11} />
+                                                            <span>Send to Agent</span>
+                                                        </Button>
+                                                    </div>
+                                                </div>
+                                            ) : null}
+                                        </Fragment>
+                                    );
+                                })}
+                            </div>
+                        </div>
+                    )}
+
+                    {unmatchedComments.length > 0 ? (
+                        <div className="diff-unmatched-footer">
+                            <div className="diff-unmatched-title">
+                                Additional comments ({unmatchedComments.length})
+                            </div>
+                            {unmatchedComments.map((comment) => (
+                                <div key={comment.id} className="diff-comment-thread">
+                                    <div className="diff-comment-meta">
+                                        <MessageSquareIcon size={11} />
+                                        <span className="mono">L{comment.line}</span>
+                                        <Badge
+                                            variant={comment.resolved ? "emerald" : "blue"}
+                                            size="xs"
+                                        >
+                                            {comment.resolved ? "resolved" : "review note"}
+                                        </Badge>
+                                    </div>
+                                    <div className="diff-comment-text">{comment.body}</div>
+                                </div>
+                            ))}
+                        </div>
+                    ) : null}
                 </div>
             ) : null}
-        </>
+        </div>
     );
 }

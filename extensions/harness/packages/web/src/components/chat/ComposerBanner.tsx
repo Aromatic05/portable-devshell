@@ -1,6 +1,6 @@
 import type { ConnectionState } from "@portable-devshell/harness-client-runtime";
 import type { ApprovalDecision, ApprovalRecord } from "@portable-devshell/harness-contracts";
-import { useState } from "react";
+import { useState, type FormEvent } from "react";
 import { formatJsonPayload } from "../../lib/format.js";
 import { Badge } from "../ui/Badge.js";
 import { Button } from "../ui/Button.js";
@@ -8,18 +8,22 @@ import {
     CheckIcon,
     ChevronDownIcon,
     ChevronRightIcon,
+    KeyIcon,
     RefreshIcon,
     ShieldAlertIcon,
     XIcon,
 } from "../ui/Icons.js";
+import { Input } from "../ui/Input.js";
 
 export interface ComposerBannerProps {
     connectionState: ConnectionState;
     connectionError?: string;
     pendingApprovals: readonly ApprovalRecord[];
     queuedFollowUps: readonly string[];
-    onResolveApproval: (approvalId: string, decision: ApprovalDecision) => void;
+    onResolveApproval: (approvalId: string, decision: ApprovalDecision) => Promise<void>;
     onResync: () => void;
+    onApplyToken: (token: string) => void;
+    onClearToken: () => void;
     onClearQueue: () => void;
 }
 
@@ -28,14 +32,18 @@ function ApprovalBannerCard({
     onResolve,
 }: {
     approval: ApprovalRecord;
-    onResolve: (approvalId: string, decision: ApprovalDecision) => void;
+    onResolve: (approvalId: string, decision: ApprovalDecision) => Promise<void>;
 }) {
     const [expanded, setExpanded] = useState(false);
     const [busy, setBusy] = useState(false);
 
-    const handleDecision = (decision: ApprovalDecision): void => {
+    const handleDecision = async (decision: ApprovalDecision): Promise<void> => {
         setBusy(true);
-        onResolve(approval.id, decision);
+        try {
+            await onResolve(approval.id, decision);
+        } finally {
+            setBusy(false);
+        }
     };
 
     const payload = formatJsonPayload(approval.input);
@@ -48,24 +56,30 @@ function ApprovalBannerCard({
                     <span className="mono" style={{ fontWeight: 600, fontSize: 12.5 }}>
                         {approval.toolName}
                     </span>
-                    <Badge
-                        variant={approval.source === "bridge" ? "violet" : "amber"}
-                        size="xs"
-                        mono
-                    >
-                        {approval.source}
-                    </Badge>
-                    <Badge variant="neutral" size="xs" mono dir="ltr">
-                        {approval.threadPath}
-                    </Badge>
+                    <span className="banner-summary-text">{approval.summary}</span>
                 </div>
 
                 <div className="banner-card-actions">
+                    {payload.length > 0 ? (
+                        <button
+                            type="button"
+                            className="banner-details-toggle"
+                            aria-expanded={expanded}
+                            onClick={() => setExpanded((prev) => !prev)}
+                        >
+                            {expanded ? (
+                                <ChevronDownIcon size={12} />
+                            ) : (
+                                <ChevronRightIcon size={12} />
+                            )}
+                            <span>Details</span>
+                        </button>
+                    ) : null}
                     <Button
                         variant="success"
                         size="xs"
                         disabled={busy}
-                        onClick={() => handleDecision("approve")}
+                        onClick={() => void handleDecision("approve")}
                     >
                         <CheckIcon size={12} />
                         <span>Approve</span>
@@ -74,7 +88,7 @@ function ApprovalBannerCard({
                         variant="warning"
                         size="xs"
                         disabled={busy}
-                        onClick={() => handleDecision("approve_session")}
+                        onClick={() => void handleDecision("approve_session")}
                     >
                         <span>Approve Session</span>
                     </Button>
@@ -82,7 +96,7 @@ function ApprovalBannerCard({
                         variant="danger"
                         size="xs"
                         disabled={busy}
-                        onClick={() => handleDecision("deny")}
+                        onClick={() => void handleDecision("deny")}
                     >
                         <XIcon size={12} />
                         <span>Deny</span>
@@ -90,27 +104,8 @@ function ApprovalBannerCard({
                 </div>
             </div>
 
-            <div
-                style={{
-                    display: "flex",
-                    alignItems: "center",
-                    justifyContent: "space-between",
-                    gap: 8,
-                }}
-            >
-                <span style={{ fontSize: 12.5, color: "var(--text-primary)" }}>
-                    {approval.summary}
-                </span>
-                {payload.length > 0 ? (
-                    <Button variant="ghost" size="xs" onClick={() => setExpanded((prev) => !prev)}>
-                        {expanded ? <ChevronDownIcon size={12} /> : <ChevronRightIcon size={12} />}
-                        <span>{expanded ? "Hide input" : "Inspect input"}</span>
-                    </Button>
-                ) : null}
-            </div>
-
             {expanded && payload.length > 0 ? (
-                <pre className="payload-pre" dir="ltr">
+                <pre className="payload-pre" dir="ltr" data-testid="approval-input-payload">
                     {payload}
                 </pre>
             ) : null}
@@ -125,8 +120,12 @@ export function ComposerBanner({
     queuedFollowUps,
     onResolveApproval,
     onResync,
+    onApplyToken,
+    onClearToken,
     onClearQueue,
 }: ComposerBannerProps) {
+    const [tokenInput, setTokenInput] = useState("");
+
     const showConnectionWarning =
         connectionState === "reconnecting" ||
         connectionState === "disconnected" ||
@@ -136,19 +135,39 @@ export function ComposerBanner({
         return null;
     }
 
+    const handleTokenSubmit = (event: FormEvent): void => {
+        event.preventDefault();
+        const trimmed = tokenInput.trim();
+        if (trimmed.length === 0) {
+            return;
+        }
+        onApplyToken(trimmed);
+        setTokenInput("");
+    };
+
     return (
         <div className="banner-stack">
             {showConnectionWarning ? (
-                <div className="banner-card banner-card--warning" role="status">
+                <div
+                    className="banner-card banner-card--warning"
+                    role="status"
+                    data-testid="connection-banner"
+                >
                     <div className="banner-card-top">
                         <div className="banner-card-meta">
-                            <span className="status-dot status-dot--failed" />
+                            <span
+                                className={`status-dot ${
+                                    connectionState === "reconnecting"
+                                        ? "status-dot--waiting"
+                                        : "status-dot--failed"
+                                }`}
+                            />
                             <strong style={{ fontSize: 12.5 }}>
                                 {connectionState === "auth_failed"
-                                    ? "Authentication required for Harness Daemon"
+                                    ? "Authentication required"
                                     : connectionState === "reconnecting"
-                                      ? "Reconnecting to Harness Daemon..."
-                                      : "Offline — waiting for Harness Daemon"}
+                                      ? "Reconnecting to daemon..."
+                                      : "Disconnected from daemon"}
                             </strong>
                             {connectionError !== undefined ? (
                                 <span style={{ fontSize: 11.5, color: "var(--text-secondary)" }}>
@@ -156,11 +175,47 @@ export function ComposerBanner({
                                 </span>
                             ) : null}
                         </div>
-                        <Button variant="secondary" size="xs" onClick={onResync}>
-                            <RefreshIcon size={12} />
-                            <span>Reconnect</span>
-                        </Button>
+
+                        {connectionState !== "auth_failed" ? (
+                            <Button variant="secondary" size="xs" onClick={onResync}>
+                                <RefreshIcon size={12} />
+                                <span>Reconnect</span>
+                            </Button>
+                        ) : null}
                     </div>
+
+                    {connectionState === "auth_failed" ? (
+                        <form className="auth-token-form" onSubmit={handleTokenSubmit}>
+                            <KeyIcon size={14} style={{ color: "var(--text-muted)" }} />
+                            <Input
+                                type="password"
+                                size="sm"
+                                aria-label="Daemon access token"
+                                placeholder="Paste access token..."
+                                value={tokenInput}
+                                onChange={(event) => setTokenInput(event.target.value)}
+                            />
+                            <Button
+                                variant="primary"
+                                size="xs"
+                                type="submit"
+                                disabled={tokenInput.trim().length === 0}
+                            >
+                                Apply &amp; Reconnect
+                            </Button>
+                            <Button
+                                variant="ghost"
+                                size="xs"
+                                type="button"
+                                onClick={() => {
+                                    setTokenInput("");
+                                    onClearToken();
+                                }}
+                            >
+                                Clear Token
+                            </Button>
+                        </form>
+                    ) : null}
                 </div>
             ) : null}
 
@@ -168,18 +223,10 @@ export function ComposerBanner({
                 <div className="banner-card">
                     <div className="banner-card-top">
                         <div className="banner-card-meta">
-                            <Badge variant="blue" size="xs">
+                            <Badge variant="neutral" size="xs">
                                 Queued ({queuedFollowUps.length})
                             </Badge>
-                            <span
-                                style={{
-                                    fontSize: 12,
-                                    color: "var(--text-secondary)",
-                                    overflow: "hidden",
-                                    textOverflow: "ellipsis",
-                                    whiteSpace: "nowrap",
-                                }}
-                            >
+                            <span className="banner-summary-text">
                                 {queuedFollowUps[queuedFollowUps.length - 1]}
                             </span>
                         </div>

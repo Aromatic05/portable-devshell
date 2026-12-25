@@ -67,6 +67,10 @@ export default async function createConfig() {
                     import.meta.dirname,
                     "../client-runtime/src/index.ts",
                 ),
+                "@portable-devshell/shared": resolve(
+                    import.meta.dirname,
+                    "../../../../packages/shared/src/index.ts",
+                ),
                 ...fallbackAliases,
             },
         },

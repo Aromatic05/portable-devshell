@@ -1,6 +1,11 @@
-import type { StepItem } from "@portable-devshell/harness-contracts";
+import type { StepItem, TurnRecord } from "@portable-devshell/harness-contracts";
 import { useState } from "react";
-import { formatDurationMs, formatJsonPayload, formatTimeShort } from "../../lib/format.js";
+import {
+    formatDurationMs,
+    formatJsonPayload,
+    formatTimeShort,
+    summarizeWorkGroup,
+} from "../../lib/format.js";
 import { Badge, type BadgeVariant } from "../ui/Badge.js";
 import { Button } from "../ui/Button.js";
 import {
@@ -8,6 +13,7 @@ import {
     ChevronDownIcon,
     ChevronRightIcon,
     FileDiffIcon,
+    RotateCcwIcon,
     ShieldAlertIcon,
     SparklesIcon,
     TerminalIcon,
@@ -17,8 +23,13 @@ import { MarkdownView } from "./MarkdownView.js";
 
 export interface StepItemViewProps {
     item: StepItem;
+    turn?: TurnRecord;
+    showTurnFooter?: boolean;
+    canRollback?: boolean;
+    highlighted?: boolean;
     onJumpToPath: (path: string) => void;
     onOpenDiffTab: () => void;
+    onRollbackTurn?: (turnId: string) => void;
 }
 
 function getToolStatusVariant(status: string): BadgeVariant {
@@ -34,29 +45,29 @@ function getToolStatusVariant(status: string): BadgeVariant {
     }
 }
 
-function getToolSourceVariant(source: string): BadgeVariant {
-    switch (source) {
-        case "bridge":
-            return "violet";
-        case "mcp":
-            return "amber";
-        default:
-            return "neutral";
-    }
-}
-
-export function StepItemView({ item, onJumpToPath, onOpenDiffTab }: StepItemViewProps) {
+export function StepItemView({
+    item,
+    turn,
+    showTurnFooter = false,
+    canRollback = false,
+    highlighted = false,
+    onJumpToPath,
+    onOpenDiffTab,
+    onRollbackTurn,
+}: StepItemViewProps) {
     const [expanded, setExpanded] = useState(
         item.kind === "tool_call" ? item.status === "failed" : false,
     );
 
+    const highlightClass = highlighted ? " step-item--highlighted" : "";
+
     switch (item.kind) {
         case "user_message":
             return (
-                <div className="step-user" dir="auto">
-                    <div>{item.text}</div>
+                <div className={`step-user${highlightClass}`} data-item-id={item.id} dir="auto">
+                    <div className="step-user-text">{item.text}</div>
                     {item.attachments !== undefined && item.attachments.length > 0 ? (
-                        <div style={{ display: "flex", flexWrap: "wrap", gap: 4, marginTop: 6 }}>
+                        <div className="step-user-attachments">
                             {item.attachments.map((att, idx) => (
                                 <Badge key={`${att.name}-${idx}`} variant="neutral" size="xs" mono>
                                     {att.name}
@@ -64,51 +75,63 @@ export function StepItemView({ item, onJumpToPath, onOpenDiffTab }: StepItemView
                             ))}
                         </div>
                     ) : null}
-                    <div className="step-user-meta">
-                        <span>You</span>
-                        <span>{formatTimeShort(item.createdAt)}</span>
-                    </div>
+                    <div className="step-user-meta">{formatTimeShort(item.createdAt)}</div>
                 </div>
             );
 
         case "assistant_message":
             return (
-                <div className="step-assistant">
+                <div className={`step-assistant${highlightClass}`} data-item-id={item.id}>
                     <MarkdownView text={item.text} />
                     {item.streaming === true ? (
                         <span className="streaming-cursor" aria-label="Streaming" />
+                    ) : null}
+                    {showTurnFooter &&
+                    turn !== undefined &&
+                    turn.checkpointRef !== undefined &&
+                    onRollbackTurn !== undefined ? (
+                        <div className="turn-footer">
+                            <button
+                                type="button"
+                                className="turn-restore-btn"
+                                disabled={!canRollback}
+                                title={
+                                    canRollback
+                                        ? `Restore checkpoint ${turn.checkpointRef}`
+                                        : "Current driver does not support conversation rollback"
+                                }
+                                onClick={() => onRollbackTurn(turn.id)}
+                            >
+                                <RotateCcwIcon size={12} />
+                                <span>Restore checkpoint</span>
+                            </button>
+                        </div>
                     ) : null}
                 </div>
             );
 
         case "thinking":
             return (
-                <div className="step-card">
+                <div className={`step-work-row${highlightClass}`} data-item-id={item.id}>
                     <button
                         type="button"
-                        className="step-card-header"
+                        className="step-work-row-header"
                         onClick={() => setExpanded((prev) => !prev)}
                         aria-expanded={expanded}
                     >
-                        <span className="step-card-header-left">
+                        <span className="step-work-row-left">
                             {expanded ? (
-                                <ChevronDownIcon size={13} />
+                                <ChevronDownIcon size={12} />
                             ) : (
-                                <ChevronRightIcon size={13} />
+                                <ChevronRightIcon size={12} />
                             )}
-                            <SparklesIcon size={13} style={{ color: "var(--accent-violet)" }} />
-                            <span style={{ fontWeight: 500 }}>
-                                {item.streaming === true ? "Thinking..." : "Reasoning"}
-                            </span>
+                            <SparklesIcon size={12} />
+                            <span>{item.streaming === true ? "Thinking..." : "Reasoning"}</span>
                         </span>
-                        <span className="step-card-header-right">
-                            <span className="mono" style={{ fontSize: 10.5 }}>
-                                {item.text.length} chars
-                            </span>
-                        </span>
+                        <span className="step-work-row-right mono">{item.text.length} chars</span>
                     </button>
                     {expanded ? (
-                        <div className="step-card-body">
+                        <div className="step-work-row-body">
                             <pre className="step-thinking-text" dir="auto">
                                 {item.text}
                             </pre>
@@ -121,35 +144,26 @@ export function StepItemView({ item, onJumpToPath, onOpenDiffTab }: StepItemView
             const inputText = formatJsonPayload(item.input);
             const durationText = formatDurationMs(item.durationMs);
             return (
-                <div className="step-card">
+                <div className={`step-work-row${highlightClass}`} data-item-id={item.id}>
                     <button
                         type="button"
-                        className="step-card-header"
+                        className="step-work-row-header"
                         onClick={() => setExpanded((prev) => !prev)}
                         aria-expanded={expanded}
                     >
-                        <span className="step-card-header-left">
+                        <span className="step-work-row-left">
                             {expanded ? (
-                                <ChevronDownIcon size={13} />
+                                <ChevronDownIcon size={12} />
                             ) : (
-                                <ChevronRightIcon size={13} />
+                                <ChevronRightIcon size={12} />
                             )}
-                            <TerminalIcon size={13} />
-                            <span
-                                className="mono"
-                                style={{ fontWeight: 600, color: "var(--text-primary)" }}
-                            >
-                                {item.toolName}
-                            </span>
-                            <Badge variant={getToolSourceVariant(item.source)} size="xs" mono>
-                                {item.source}
-                            </Badge>
+                            <TerminalIcon size={12} />
+                            <span className="mono step-tool-name">{item.toolName}</span>
+                            <span className="step-source-tag mono">{item.source}</span>
                         </span>
-                        <span className="step-card-header-right">
+                        <span className="step-work-row-right">
                             {durationText.length > 0 ? (
-                                <span className="mono" style={{ fontSize: 10.5 }}>
-                                    {durationText}
-                                </span>
+                                <span className="mono">{durationText}</span>
                             ) : null}
                             <Badge variant={getToolStatusVariant(item.status)} size="xs">
                                 {item.status}
@@ -157,7 +171,7 @@ export function StepItemView({ item, onJumpToPath, onOpenDiffTab }: StepItemView
                         </span>
                     </button>
                     {expanded ? (
-                        <div className="step-card-body">
+                        <div className="step-work-row-body">
                             <div>
                                 <div className="code-block-label">Input</div>
                                 <pre className="payload-pre" dir="ltr">
@@ -197,18 +211,14 @@ export function StepItemView({ item, onJumpToPath, onOpenDiffTab }: StepItemView
 
         case "agent_event":
             return (
-                <div className="step-agent-event">
+                <div className={`step-agent-event${highlightClass}`} data-item-id={item.id}>
                     <div className="step-agent-event-main">
-                        <UsersIcon size={14} style={{ color: "var(--accent-violet-text)" }} />
-                        <Badge variant="violet" size="xs" mono>
-                            {item.eventKind}
-                        </Badge>
-                        <span style={{ fontSize: 12.5, color: "var(--text-primary)" }}>
-                            {item.summary}
-                        </span>
+                        <UsersIcon size={13} style={{ color: "var(--text-muted)" }} />
+                        <span className="step-source-tag mono">{item.eventKind}</span>
+                        <span className="step-agent-summary">{item.summary}</span>
                     </div>
                     <Button
-                        variant="secondary"
+                        variant="ghost"
                         size="xs"
                         onClick={() => onJumpToPath(item.targetPath)}
                         dir="ltr"
@@ -223,33 +233,27 @@ export function StepItemView({ item, onJumpToPath, onOpenDiffTab }: StepItemView
             const totalAdd = item.files.reduce((sum, file) => sum + file.additions, 0);
             const totalDel = item.files.reduce((sum, file) => sum + file.deletions, 0);
             return (
-                <div className="step-diff-card">
-                    <div className="panel-card-header">
-                        <div style={{ display: "flex", alignItems: "center", gap: 7 }}>
-                            <FileDiffIcon size={14} style={{ color: "var(--accent-blue-text)" }} />
-                            <strong style={{ fontSize: 12.5 }}>
-                                Workspace Diff ({item.files.length} files)
-                            </strong>
+                <div className={`step-diff-card${highlightClass}`} data-item-id={item.id}>
+                    <div className="step-diff-header">
+                        <div className="step-diff-title">
+                            <FileDiffIcon size={13} />
+                            <span>
+                                {item.files.length} {item.files.length === 1 ? "file" : "files"}{" "}
+                                changed
+                            </span>
                             <span className="diff-stats">
                                 <span className="diff-add-stat">+{totalAdd}</span>
                                 <span className="diff-del-stat">-{totalDel}</span>
                             </span>
-                            {item.checkpointRef !== undefined ? (
-                                <Badge variant="neutral" size="xs" mono dir="ltr">
-                                    {item.checkpointRef}
-                                </Badge>
-                            ) : null}
                         </div>
                         <Button variant="secondary" size="xs" onClick={onOpenDiffTab}>
                             <span>Inspect Diff</span>
                             <ArrowUpRightIcon size={12} />
                         </Button>
                     </div>
-                    {item.files.slice(0, 5).map((file) => (
+                    {item.files.slice(0, 6).map((file) => (
                         <div key={file.path} className="step-diff-file-row" dir="ltr">
-                            <span style={{ overflow: "hidden", textOverflow: "ellipsis" }}>
-                                {file.path}
-                            </span>
+                            <span className="step-diff-file-name">{file.path}</span>
                             <span className="diff-stats">
                                 <span className="diff-add-stat">+{file.additions}</span>
                                 <span className="diff-del-stat">-{file.deletions}</span>
@@ -268,23 +272,14 @@ export function StepItemView({ item, onJumpToPath, onOpenDiffTab }: StepItemView
                       ? "rose"
                       : "amber";
             return (
-                <div className="step-card">
-                    <div className="step-card-header" style={{ cursor: "default" }}>
-                        <span className="step-card-header-left">
-                            <ShieldAlertIcon size={13} style={{ color: "var(--accent-amber)" }} />
-                            <span className="mono" style={{ fontWeight: 600 }}>
-                                {item.toolName}
-                            </span>
-                            <Badge
-                                variant={item.source === "bridge" ? "violet" : "amber"}
-                                size="xs"
-                                mono
-                            >
-                                {item.source}
-                            </Badge>
-                            <span style={{ color: "var(--text-secondary)" }}>{item.summary}</span>
+                <div className={`step-work-row${highlightClass}`} data-item-id={item.id}>
+                    <div className="step-work-row-header" style={{ cursor: "default" }}>
+                        <span className="step-work-row-left">
+                            <ShieldAlertIcon size={12} style={{ color: "var(--accent-amber)" }} />
+                            <span className="mono step-tool-name">{item.toolName}</span>
+                            <span className="step-agent-summary">{item.summary}</span>
                         </span>
-                        <span className="step-card-header-right">
+                        <span className="step-work-row-right">
                             <Badge variant={statusVariant} size="xs">
                                 {item.decision ?? item.status}
                             </Badge>
@@ -302,14 +297,14 @@ export function StepItemView({ item, onJumpToPath, onOpenDiffTab }: StepItemView
                       ? " step-notice--warning"
                       : "";
             return (
-                <div className={`step-notice${levelClass}`}>
+                <div className={`step-notice${levelClass}${highlightClass}`} data-item-id={item.id}>
                     <Badge
                         variant={
                             item.level === "error"
                                 ? "rose"
                                 : item.level === "warning"
                                   ? "amber"
-                                  : "blue"
+                                  : "neutral"
                         }
                         size="xs"
                     >
@@ -320,4 +315,57 @@ export function StepItemView({ item, onJumpToPath, onOpenDiffTab }: StepItemView
             );
         }
     }
+}
+
+export interface TurnWorkGroupProps {
+    groupId: string;
+    items: readonly StepItem[];
+    isLive: boolean;
+    forceExpanded?: boolean;
+    highlightedItemId?: string;
+    onJumpToPath: (path: string) => void;
+    onOpenDiffTab: () => void;
+}
+
+export function TurnWorkGroup({
+    groupId,
+    items,
+    isLive,
+    forceExpanded = false,
+    highlightedItemId,
+    onJumpToPath,
+    onOpenDiffTab,
+}: TurnWorkGroupProps) {
+    const [manualExpanded, setManualExpanded] = useState(false);
+    const expanded = manualExpanded || forceExpanded;
+    const summary = summarizeWorkGroup(items, isLive);
+
+    return (
+        <div className="work-group" data-testid="turn-work-group" data-group-id={groupId}>
+            <button
+                type="button"
+                className="work-group-toggle"
+                aria-expanded={expanded}
+                onClick={() => setManualExpanded((prev) => !prev)}
+            >
+                {isLive ? <span className="status-dot status-dot--running" /> : null}
+                <span>{summary}</span>
+                {expanded ? <ChevronDownIcon size={13} /> : <ChevronRightIcon size={13} />}
+            </button>
+
+            {expanded ? (
+                <div className="work-group-body">
+                    {items.map((item) => (
+                        <StepItemView
+                            key={item.id}
+                            item={item}
+                            highlighted={highlightedItemId === item.id}
+                            onJumpToPath={onJumpToPath}
+                            onOpenDiffTab={onOpenDiffTab}
+                        />
+                    ))}
+                </div>
+            ) : null}
+        </div>
+    );
 }

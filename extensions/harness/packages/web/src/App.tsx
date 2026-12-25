@@ -1,25 +1,30 @@
 import type { HarnessClient } from "@portable-devshell/harness-client-runtime";
 import type {
     ApprovalDecision,
-    DriverKind,
+    DriverInstanceConfig,
     ExecutionMode,
     InteractMode,
     JsonValue,
-    MemoryRecord,
     MemoryScope,
     ThreadRecord,
 } from "@portable-devshell/harness-contracts";
 import { useEffect, useMemo, useState } from "react";
 import { ChatView } from "./components/chat/ChatView.js";
-import { InspectorPanel, type InspectorTabId } from "./components/inspector/InspectorPanel.js";
+import { ContextCard } from "./components/inspector/ContextCard.js";
+import { CommandPalette } from "./components/modals/CommandPalette.js";
 import { NewProjectModal } from "./components/modals/NewProjectModal.js";
 import { NewThreadModal } from "./components/modals/NewThreadModal.js";
+import { SettingsModal, type SettingsTabId } from "./components/modals/SettingsModal.js";
 import { SpawnChildModal } from "./components/modals/SpawnChildModal.js";
 import { Sidebar } from "./components/sidebar/Sidebar.js";
 import { Button } from "./components/ui/Button.js";
 import { XIcon } from "./components/ui/Icons.js";
+import { RenderErrorBoundary } from "./components/ui/RenderErrorBoundary.js";
 import { useHarnessClient } from "./hooks/useHarnessClient.js";
 import { useStableCallback } from "./hooks/useStableCallback.js";
+import { loadPinnedThreadIds, savePinnedThreadIds } from "./lib/drafts.js";
+import { setStoredToken } from "./lib/endpoint.js";
+import { extractDiffFilesFromItems } from "./lib/format.js";
 import { applyTheme, getStoredTheme, type ThemeMode } from "./lib/theme.js";
 
 export interface AppProps {
@@ -45,99 +50,144 @@ function extractCreatedThreadId(result: JsonValue): string | undefined {
     return undefined;
 }
 
-export function App({ client: injectedClient }: AppProps = {}) {
+function copyTextToClipboard(text: string): void {
+    if (typeof navigator !== "undefined" && navigator.clipboard !== undefined) {
+        void navigator.clipboard.writeText(text).catch(() => undefined);
+    }
+}
+
+function HarnessWorkspace({ client: injectedClient }: AppProps) {
     const { client, state } = useHarnessClient(injectedClient);
 
     const [theme, setTheme] = useState<ThemeMode>(() => getStoredTheme());
-    const [inspectorOpen, setInspectorOpen] = useState(true);
-    const [inspectorTab, setInspectorTab] = useState<InspectorTabId>("diff");
+    const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+    const [contextOpen, setContextOpen] = useState<boolean>(() =>
+        typeof window !== "undefined" ? window.innerWidth > 1180 : true,
+    );
     const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
     const [showLaunchpad, setShowLaunchpad] = useState(false);
+
+    const [pinnedIds, setPinnedIds] = useState<string[]>(() => loadPinnedThreadIds());
+    const pinnedSet = useMemo(() => new Set(pinnedIds), [pinnedIds]);
+
+    const [settingsOpen, setSettingsOpen] = useState(false);
+    const [settingsTab, setSettingsTab] = useState<SettingsTabId>("general");
+    const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
+    const [findOpen, setFindOpen] = useState(false);
 
     const [newProjectOpen, setNewProjectOpen] = useState(false);
     const [newThreadOpen, setNewThreadOpen] = useState(false);
     const [newThreadProjectId, setNewThreadProjectId] = useState<string | undefined>(undefined);
-    const [spawnModalOpen, setSpawnModalOpen] = useState(false);
+    const [spawnParentThread, setSpawnParentThread] = useState<ThreadRecord | undefined>(undefined);
 
-    const [fetchedMemories, setFetchedMemories] = useState<MemoryRecord[]>([]);
     const [errorToast, setErrorToast] = useState<string | undefined>(undefined);
 
     const projects = useMemo(() => Object.values(state.projects), [state.projects]);
     const threads = useMemo(() => Object.values(state.threads), [state.threads]);
+    const memories = useMemo(() => Object.values(state.memories), [state.memories]);
     const pendingApprovals = useMemo(
         () => Object.values(state.pendingApprovals).filter((item) => item.status === "pending"),
         [state.pendingApprovals],
     );
 
-    const mergedMemories = useMemo(() => {
-        const byId = new Map<string, MemoryRecord>();
-        for (const mem of fetchedMemories) {
-            byId.set(mem.id, mem);
-        }
-        for (const mem of Object.values(state.memories)) {
-            byId.set(mem.id, mem);
-        }
-        return Array.from(byId.values());
-    }, [fetchedMemories, state.memories]);
-
     const activeThread =
         !showLaunchpad && state.activeThreadId !== undefined
             ? state.threads[state.activeThreadId]
             : undefined;
+    const activeProject =
+        activeThread !== undefined ? state.projects[activeThread.projectId] : undefined;
     const activeDetail =
         activeThread !== undefined ? state.threadDetails[activeThread.id] : undefined;
 
-    // Auto-select the first available thread once shell snapshot arrives unless user opened Launchpad
+    // Auto-select first available alive thread once shell snapshot arrives unless user opened Launchpad
     useEffect(() => {
         if (showLaunchpad || state.activeThreadId !== undefined || threads.length === 0) {
             return;
         }
         const preferred =
-            threads.find((thread) => thread.parentThreadId === undefined) ?? threads[0];
+            threads.find(
+                (thread) => thread.parentThreadId === undefined && thread.lifecycle === "alive",
+            ) ??
+            threads.find((thread) => thread.parentThreadId === undefined) ??
+            threads[0];
         if (preferred !== undefined) {
             client.selectThread(preferred.id);
         }
     }, [client, showLaunchpad, state.activeThreadId, threads]);
 
-    // Fetch memories from daemon REST API when connected
+    // Global keyboard shortcuts: Cmd/Ctrl+K, Cmd/Ctrl+,, Cmd/Ctrl+F
     useEffect(() => {
-        if (state.connectionState !== "connected") {
-            return undefined;
-        }
-        let cancelled = false;
-        void client.listMemories({ limit: 100 }).then(
-            (list) => {
-                if (!cancelled) {
-                    setFetchedMemories(list);
-                }
-            },
-            () => {
-                // Ignore if daemon doesn't expose HTTP memories or in WS-only test mode
-            },
-        );
-        return () => {
-            cancelled = true;
+        const handleKeyDown = (event: KeyboardEvent): void => {
+            if (event.isComposing || event.keyCode === 229) {
+                return;
+            }
+            const mod = event.metaKey || event.ctrlKey;
+            if (!mod) {
+                return;
+            }
+            const key = event.key.toLowerCase();
+            if (key === "k") {
+                event.preventDefault();
+                setCommandPaletteOpen((prev) => !prev);
+                return;
+            }
+            if (key === ",") {
+                event.preventDefault();
+                setSettingsTab("general");
+                setSettingsOpen(true);
+                return;
+            }
+            if (key === "f" && activeThread !== undefined && !settingsOpen && !commandPaletteOpen) {
+                event.preventDefault();
+                setFindOpen(true);
+            }
         };
-    }, [client, state.connectionState]);
+        window.addEventListener("keydown", handleKeyDown);
+        return () => window.removeEventListener("keydown", handleKeyDown);
+    }, [activeThread, settingsOpen, commandPaletteOpen]);
 
     const reportCommandError = useStableCallback((err: unknown): void => {
         const message = err instanceof Error ? err.message : String(err);
         setErrorToast(message);
     });
 
-    const handleToggleTheme = useStableCallback((): void => {
-        const next: ThemeMode = theme === "dark" ? "light" : "dark";
+    const handleChangeTheme = useStableCallback((next: ThemeMode): void => {
         setTheme(next);
         applyTheme(next);
     });
 
+    const handleToggleTheme = useStableCallback((): void => {
+        handleChangeTheme(theme === "dark" ? "light" : "dark");
+    });
+
     const handleSelectThread = useStableCallback((threadId: string): void => {
         setShowLaunchpad(false);
+        setFindOpen(false);
         client.selectThread(threadId);
     });
 
     const handleOpenLaunchpad = useStableCallback((): void => {
         setShowLaunchpad(true);
+        setFindOpen(false);
+    });
+
+    const handleTogglePinThread = useStableCallback((threadId: string): void => {
+        setPinnedIds((prev) => {
+            const next = prev.includes(threadId)
+                ? prev.filter((id) => id !== threadId)
+                : [...prev, threadId];
+            savePinnedThreadIds(next);
+            return next;
+        });
+    });
+
+    const handleCopyPath = useStableCallback((path: string): void => {
+        copyTextToClipboard(path);
+    });
+
+    const handleOpenSettings = useStableCallback((tab: SettingsTabId): void => {
+        setSettingsTab(tab);
+        setSettingsOpen(true);
     });
 
     const handleSendMessage = useStableCallback(
@@ -158,12 +208,53 @@ export function App({ client: injectedClient }: AppProps = {}) {
         },
     );
 
+    const handleLaunchpadSend = useStableCallback(
+        (input: {
+            projectId: string;
+            driverInstanceId?: string;
+            executionMode: ExecutionMode;
+            message: string;
+        }): void => {
+            const project = state.projects[input.projectId];
+            const firstLine = input.message.split("\n")[0]?.trim() ?? "";
+            const title = firstLine.length > 48 ? `${firstLine.slice(0, 48)}…` : firstLine;
+            void client
+                .createThread({
+                    projectId: input.projectId,
+                    title: title.length > 0 ? title : undefined,
+                    driverInstanceId: input.driverInstanceId,
+                    executionMode: input.executionMode,
+                    worktree: project?.gitWorktreeDefault ?? false,
+                    origin: "user",
+                })
+                .then((result) => {
+                    const createdId = extractCreatedThreadId(result);
+                    if (createdId !== undefined) {
+                        setShowLaunchpad(false);
+                        client.selectThread(createdId);
+                        return client.sendMessage({
+                            threadId: createdId,
+                            message: input.message,
+                            mode: "followUp",
+                            executionMode: input.executionMode,
+                        });
+                    }
+                    return undefined;
+                })
+                .catch(reportCommandError);
+        },
+    );
+
     const handleAbortThread = useStableCallback((threadId: string): void => {
         void client.abortThread(threadId).catch(reportCommandError);
     });
 
+    const handleRollbackTurn = useStableCallback((threadId: string, turnId: string): void => {
+        void client.rollbackThread(threadId, turnId).catch(reportCommandError);
+    });
+
     const handleTerminateThread = useStableCallback((threadId: string): void => {
-        void client.terminateThread(threadId, "Terminated from WebUI").catch(reportCommandError);
+        void client.terminateThread(threadId, "Archived from WebUI").catch(reportCommandError);
     });
 
     const handleSwitchDriver = useStableCallback(
@@ -173,8 +264,12 @@ export function App({ client: injectedClient }: AppProps = {}) {
     );
 
     const handleResolveApproval = useStableCallback(
-        (approvalId: string, decision: ApprovalDecision): void => {
-            void client.resolveApproval(approvalId, decision).catch(reportCommandError);
+        async (approvalId: string, decision: ApprovalDecision): Promise<void> => {
+            try {
+                await client.resolveApproval(approvalId, decision);
+            } catch (err: unknown) {
+                reportCommandError(err);
+            }
         },
     );
 
@@ -184,6 +279,22 @@ export function App({ client: injectedClient }: AppProps = {}) {
         } else {
             client.connect();
         }
+    });
+
+    const handleProbeConnection = useStableCallback((): void => {
+        void client.probeConnection();
+    });
+
+    const handleApplyToken = useStableCallback((token: string): void => {
+        setStoredToken(token);
+        client.disconnect();
+        client.connect();
+    });
+
+    const handleClearToken = useStableCallback((): void => {
+        setStoredToken(undefined);
+        client.disconnect();
+        client.connect();
     });
 
     const handleAddDiffComment = useStableCallback(
@@ -206,8 +317,24 @@ export function App({ client: injectedClient }: AppProps = {}) {
         },
     );
 
+    const handleUpsertDriver = useStableCallback(
+        async (config: DriverInstanceConfig): Promise<void> => {
+            await client.upsertDriver(config);
+        },
+    );
+
+    const handleDeleteDriver = useStableCallback(
+        async (driverInstanceId: string): Promise<void> => {
+            try {
+                await client.deleteDriver(driverInstanceId);
+            } catch (err: unknown) {
+                reportCommandError(err);
+            }
+        },
+    );
+
     const handleUpsertMemory = useStableCallback(
-        (input: {
+        async (input: {
             scope: MemoryScope;
             projectId?: string;
             threadId?: string;
@@ -216,156 +343,148 @@ export function App({ client: injectedClient }: AppProps = {}) {
             content: string;
             tags: string[];
             sourceThreadPath?: string;
-        }): void => {
-            void client.upsertMemory(input).catch(reportCommandError);
+        }): Promise<void> => {
+            await client.upsertMemory(input);
         },
     );
 
-    const handleDeleteMemory = useStableCallback((memoryId: string): void => {
-        setFetchedMemories((prev) => prev.filter((item) => item.id !== memoryId));
-        void client.deleteMemory(memoryId).catch(reportCommandError);
+    const handleDeleteMemory = useStableCallback(async (memoryId: string): Promise<void> => {
+        try {
+            await client.deleteMemory(memoryId);
+        } catch (err: unknown) {
+            reportCommandError(err);
+        }
     });
 
     const handleCreateProject = useStableCallback(
-        (input: {
+        async (input: {
             name: string;
             instance: string;
             path: string;
             defaultDriverInstanceId?: string;
             gitWorktreeDefault: boolean;
             instructions?: string;
-        }): void => {
-            void client
-                .createProject({
-                    name: input.name,
-                    target: {
-                        instance: input.instance,
-                        path: input.path,
-                    },
-                    defaultDriverInstanceId: input.defaultDriverInstanceId,
-                    gitWorktreeDefault: input.gitWorktreeDefault,
-                    instructions: input.instructions,
-                })
-                .catch(reportCommandError);
+        }): Promise<void> => {
+            await client.createProject({
+                name: input.name,
+                target: {
+                    instance: input.instance,
+                    path: input.path,
+                },
+                defaultDriverInstanceId: input.defaultDriverInstanceId,
+                gitWorktreeDefault: input.gitWorktreeDefault,
+                instructions: input.instructions,
+            });
         },
     );
 
     const handleCreateThread = useStableCallback(
-        (input: {
+        async (input: {
             projectId: string;
             title?: string;
             driverInstanceId?: string;
             executionMode: ExecutionMode;
             worktree: boolean;
-        }): void => {
-            void client
-                .createThread({
-                    projectId: input.projectId,
-                    title: input.title,
-                    driverInstanceId: input.driverInstanceId,
-                    executionMode: input.executionMode,
-                    worktree: input.worktree,
-                    origin: "user",
-                })
-                .then((result) => {
-                    const createdId = extractCreatedThreadId(result);
-                    if (createdId !== undefined) {
-                        setShowLaunchpad(false);
-                        client.selectThread(createdId);
-                    }
-                })
-                .catch(reportCommandError);
+        }): Promise<void> => {
+            const result = await client.createThread({
+                projectId: input.projectId,
+                title: input.title,
+                driverInstanceId: input.driverInstanceId,
+                executionMode: input.executionMode,
+                worktree: input.worktree,
+                origin: "user",
+            });
+            const createdId = extractCreatedThreadId(result);
+            if (createdId !== undefined) {
+                setShowLaunchpad(false);
+                client.selectThread(createdId);
+            }
         },
     );
 
     const handleSpawnChild = useStableCallback(
-        (input: {
+        async (input: {
             parentThread: ThreadRecord;
             name: string;
             driverInstanceId?: string;
             task: string;
             worktree: boolean;
             executionMode: ExecutionMode;
-        }): void => {
-            void client
-                .createThread({
-                    projectId: input.parentThread.projectId,
-                    sid: input.parentThread.sid,
-                    parentThreadId: input.parentThread.id,
-                    name: input.name,
-                    title: input.name,
-                    origin: "user",
-                    driverInstanceId: input.driverInstanceId,
-                    executionMode: input.executionMode,
-                    worktree: input.worktree,
-                })
-                .then((result) => {
-                    const createdId = extractCreatedThreadId(result);
-                    if (createdId !== undefined) {
-                        setShowLaunchpad(false);
-                        client.selectThread(createdId);
-                        if (input.task.length > 0) {
-                            return client.sendMessage({
-                                threadId: createdId,
-                                message: input.task,
-                                mode: "followUp",
-                                executionMode: input.executionMode,
-                            });
-                        }
-                    }
-                    return undefined;
-                })
-                .catch(reportCommandError);
-        },
-    );
-
-    const handleQuickLaunchDriver = useStableCallback(
-        (driverKind: DriverKind, driverInstanceId?: string): void => {
-            const targetProject = projects[0];
-            if (targetProject === undefined) {
-                setNewProjectOpen(true);
-                return;
-            }
-            handleCreateThread({
-                projectId: targetProject.id,
-                title: `${driverKind.toUpperCase()} Session`,
-                driverInstanceId,
-                executionMode: "local-hybrid",
-                worktree: targetProject.gitWorktreeDefault ?? false,
+        }): Promise<void> => {
+            const result = await client.createThread({
+                projectId: input.parentThread.projectId,
+                sid: input.parentThread.sid,
+                parentThreadId: input.parentThread.id,
+                name: input.name,
+                title: input.name,
+                origin: "user",
+                driverInstanceId: input.driverInstanceId,
+                executionMode: input.executionMode,
+                worktree: input.worktree,
             });
+            const createdId = extractCreatedThreadId(result);
+            if (createdId !== undefined) {
+                setShowLaunchpad(false);
+                client.selectThread(createdId);
+                if (input.task.length > 0) {
+                    await client.sendMessage({
+                        threadId: createdId,
+                        message: input.task,
+                        mode: "followUp",
+                        executionMode: input.executionMode,
+                    });
+                }
+            }
         },
     );
 
-    const diffFiles = activeDetail?.diff ?? [];
+    // Diff files: prefer threadDetail.diff, automatically fall back to diff_summary items in transcript
+    const effectiveDiffFiles = useMemo(() => {
+        if (activeDetail === undefined) {
+            return [];
+        }
+        if (activeDetail.diff.length > 0) {
+            return activeDetail.diff;
+        }
+        return extractDiffFilesFromItems(activeDetail.items);
+    }, [activeDetail]);
+
     const diffComments = activeDetail?.diffComments ?? [];
+    const activeTurns = activeDetail?.turns ?? [];
+
+    const shellClasses = [
+        "workspace-shell",
+        sidebarCollapsed ? "workspace-shell--sidebar-collapsed" : undefined,
+        !contextOpen ? "workspace-shell--context-hidden" : undefined,
+    ]
+        .filter((part): part is string => Boolean(part))
+        .join(" ");
 
     return (
-        <div
-            className={`workspace-shell${inspectorOpen ? "" : " workspace-shell--inspector-hidden"}`}
-        >
+        <div className={shellClasses}>
             <Sidebar
                 connectionState={state.connectionState}
-                controlConnected={state.controlConnected}
                 projects={projects}
                 threads={threads}
-                drivers={state.drivers}
-                instances={state.instances}
-                channels={state.channels}
                 activeThreadId={activeThread?.id}
+                pinnedThreadIds={pinnedSet}
                 theme={theme}
+                collapsed={sidebarCollapsed}
                 mobileOpen={mobileSidebarOpen}
                 onSelectThread={handleSelectThread}
                 onOpenLaunchpad={handleOpenLaunchpad}
                 onToggleTheme={handleToggleTheme}
+                onToggleCollapse={() => setSidebarCollapsed((prev) => !prev)}
                 onOpenNewThread={(projectId) => {
                     setNewThreadProjectId(projectId);
                     setNewThreadOpen(true);
                 }}
                 onOpenNewProject={() => setNewProjectOpen(true)}
-                onOpenSystemInspector={() => {
-                    setInspectorOpen(true);
-                    setInspectorTab("system");
-                }}
+                onOpenSettings={handleOpenSettings}
+                onTogglePinThread={handleTogglePinThread}
+                onSpawnSubagent={(thread) => setSpawnParentThread(thread)}
+                onTerminateThread={handleTerminateThread}
+                onCopyPath={handleCopyPath}
                 onCloseMobile={() => setMobileSidebarOpen(false)}
             />
 
@@ -373,50 +492,94 @@ export function App({ client: injectedClient }: AppProps = {}) {
                 connectionState={state.connectionState}
                 connectionError={state.connectionError}
                 activeThread={activeThread}
+                activeProject={activeProject}
+                projects={projects}
                 threadDetail={activeDetail}
                 allThreads={threads}
                 drivers={state.drivers}
                 pendingApprovals={pendingApprovals}
-                inspectorOpen={inspectorOpen}
-                diffCount={diffFiles.length}
+                sidebarCollapsed={sidebarCollapsed}
+                contextOpen={contextOpen}
+                diffCount={effectiveDiffFiles.length}
+                findOpen={findOpen}
+                onCloseFind={() => setFindOpen(false)}
                 onSelectThread={handleSelectThread}
                 onSendMessage={handleSendMessage}
+                onLaunchpadSend={handleLaunchpadSend}
                 onAbortThread={handleAbortThread}
+                onRollbackTurn={handleRollbackTurn}
                 onSwitchDriver={handleSwitchDriver}
                 onResolveApproval={handleResolveApproval}
                 onResync={handleResync}
-                onOpenSpawnModal={() => setSpawnModalOpen(true)}
-                onQuickLaunchDriver={handleQuickLaunchDriver}
-                onToggleInspector={() => setInspectorOpen((prev) => !prev)}
-                onOpenDiffTab={() => {
-                    setInspectorOpen(true);
-                    setInspectorTab("diff");
-                }}
+                onApplyToken={handleApplyToken}
+                onClearToken={handleClearToken}
+                onOpenSpawnModal={() => setSpawnParentThread(activeThread)}
+                onOpenNewProject={() => setNewProjectOpen(true)}
+                onOpenCommandPalette={() => setCommandPaletteOpen(true)}
+                onToggleSidebarCollapse={() => setSidebarCollapsed((prev) => !prev)}
+                onToggleContextCard={() => setContextOpen((prev) => !prev)}
+                onOpenDiffCard={() => setContextOpen(true)}
                 onToggleMobileSidebar={() => setMobileSidebarOpen((prev) => !prev)}
+                onCopyPath={handleCopyPath}
             />
 
-            {inspectorOpen ? (
-                <InspectorPanel
-                    activeTab={inspectorTab}
-                    onChangeTab={setInspectorTab}
-                    activeThread={activeThread}
-                    allThreads={threads}
-                    diffFiles={diffFiles}
-                    diffComments={diffComments}
-                    memories={mergedMemories}
-                    drivers={state.drivers}
-                    instances={state.instances}
-                    channels={state.channels}
-                    controlConnected={state.controlConnected}
-                    onSelectThread={handleSelectThread}
-                    onAbortThread={handleAbortThread}
-                    onTerminateThread={handleTerminateThread}
-                    onAddDiffComment={handleAddDiffComment}
-                    onSpawnChild={handleSpawnChild}
-                    onUpsertMemory={handleUpsertMemory}
-                    onDeleteMemory={handleDeleteMemory}
-                />
-            ) : null}
+            <ContextCard
+                open={contextOpen}
+                activeThread={activeThread}
+                allThreads={threads}
+                turns={activeTurns}
+                diffFiles={effectiveDiffFiles}
+                diffComments={diffComments}
+                onClose={() => setContextOpen(false)}
+                onSelectThread={handleSelectThread}
+                onOpenSpawnModal={() => setSpawnParentThread(activeThread)}
+                onAbortThread={handleAbortThread}
+                onTerminateThread={handleTerminateThread}
+                onAddDiffComment={handleAddDiffComment}
+            />
+
+            <SettingsModal
+                open={settingsOpen}
+                initialTab={settingsTab}
+                theme={theme}
+                connectionState={state.connectionState}
+                connectionError={state.connectionError}
+                eventLogId={state.eventLogId}
+                shellSeq={state.shellSeq}
+                controlConnected={state.controlConnected}
+                drivers={state.drivers}
+                instances={state.instances}
+                channels={state.channels}
+                memories={memories}
+                activeThread={activeThread}
+                onClose={() => setSettingsOpen(false)}
+                onChangeTheme={handleChangeTheme}
+                onUpsertDriver={handleUpsertDriver}
+                onDeleteDriver={handleDeleteDriver}
+                onUpsertMemory={handleUpsertMemory}
+                onDeleteMemory={handleDeleteMemory}
+                onProbeConnection={handleProbeConnection}
+                onResync={handleResync}
+            />
+
+            <CommandPalette
+                open={commandPaletteOpen}
+                projects={projects}
+                threads={threads}
+                hasActiveThread={activeThread !== undefined}
+                onClose={() => setCommandPaletteOpen(false)}
+                onSelectThread={handleSelectThread}
+                onOpenNewThread={(projectId) => {
+                    setNewThreadProjectId(projectId);
+                    setNewThreadOpen(true);
+                }}
+                onOpenNewProject={() => setNewProjectOpen(true)}
+                onOpenSpawnModal={() => setSpawnParentThread(activeThread)}
+                onOpenSettings={handleOpenSettings}
+                onToggleTheme={handleToggleTheme}
+                onToggleContextCard={() => setContextOpen((prev) => !prev)}
+                onToggleSidebar={() => setSidebarCollapsed((prev) => !prev)}
+            />
 
             <NewProjectModal
                 open={newProjectOpen}
@@ -436,10 +599,10 @@ export function App({ client: injectedClient }: AppProps = {}) {
             />
 
             <SpawnChildModal
-                open={spawnModalOpen}
-                parentThread={activeThread}
+                open={spawnParentThread !== undefined}
+                parentThread={spawnParentThread}
                 drivers={state.drivers}
-                onClose={() => setSpawnModalOpen(false)}
+                onClose={() => setSpawnParentThread(undefined)}
                 onSubmit={handleSpawnChild}
             />
 
@@ -450,6 +613,7 @@ export function App({ client: injectedClient }: AppProps = {}) {
                         variant="ghost"
                         size="icon"
                         aria-label="Dismiss error"
+                        title="Dismiss"
                         onClick={() => setErrorToast(undefined)}
                     >
                         <XIcon size={13} />
@@ -457,5 +621,13 @@ export function App({ client: injectedClient }: AppProps = {}) {
                 </div>
             ) : null}
         </div>
+    );
+}
+
+export function App(props: AppProps = {}) {
+    return (
+        <RenderErrorBoundary>
+            <HarnessWorkspace {...props} />
+        </RenderErrorBoundary>
     );
 }

@@ -6,15 +6,21 @@ import {
 import {
     HARNESS_PROTOCOL_VERSION,
     type HarnessCommand,
+    type MemoryRecord,
     type ShellSnapshot,
     type ThreadDetailSnapshot,
     type WsClientMessage,
     type WsServerMessage,
 } from "@portable-devshell/harness-contracts";
-import { act, fireEvent, render, screen, within } from "@testing-library/react";
-import { describe, expect, it } from "vitest";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { describe, expect, it, vi } from "vitest";
 import { App } from "../src/App.js";
-import { resolveHarnessEndpoints } from "../src/lib/endpoint.js";
+import {
+    DEFAULT_HARNESS_FALLBACK_URL,
+    getStoredToken,
+    resolveHarnessEndpoints,
+} from "../src/lib/endpoint.js";
+import { parseUnifiedPatch } from "../src/lib/format.js";
 import { initTheme } from "../src/lib/theme.js";
 
 class MockHarnessSocket implements WebSocketLike {
@@ -69,9 +75,10 @@ class MockHarnessSocket implements WebSocketLike {
     }
 }
 
-function createSeededFixtures(): {
+function createSeededFixtures(options?: { useDiffSummaryFallback?: boolean }): {
     shell: ShellSnapshot;
     detail: ThreadDetailSnapshot;
+    memories: MemoryRecord[];
 } {
     const now = "2026-12-25T12:00:00.000Z";
     const mainThread = {
@@ -136,6 +143,15 @@ function createSeededFixtures(): {
         status: "pending" as const,
         createdAt: now,
     };
+
+    const patchText = [
+        "@@ -10,3 +10,4 @@",
+        " export function App() {",
+        "-    return <div>old</div>;",
+        "+    return <main>DevShell Harness</main>;",
+        "+}",
+        "\\ No newline at end of file",
+    ].join("\n");
 
     const shell: ShellSnapshot = {
         eventLogId: "log-1",
@@ -216,6 +232,83 @@ function createSeededFixtures(): {
         controlConnected: true,
     };
 
+    const items: ThreadDetailSnapshot["items"] = [
+        {
+            kind: "user_message",
+            id: "item-1",
+            threadId: "t-main",
+            turnId: "turn-1",
+            seq: 1,
+            text: "Create the calm workspace UI",
+            createdAt: now,
+        },
+        {
+            kind: "thinking",
+            id: "item-2",
+            threadId: "t-main",
+            turnId: "turn-1",
+            seq: 2,
+            text: "Planning the sidebar tree, chat transcript, and context card.",
+            createdAt: now,
+        },
+        {
+            kind: "tool_call",
+            id: "item-3",
+            threadId: "t-main",
+            turnId: "turn-1",
+            seq: 3,
+            callId: "call-1",
+            toolName: "ds_file_edit",
+            source: "bridge",
+            input: { path: "src/App.tsx" },
+            status: "completed",
+            output: "Updated src/App.tsx",
+            durationMs: 42,
+            createdAt: now,
+        },
+        {
+            kind: "agent_event",
+            id: "item-4",
+            threadId: "t-main",
+            turnId: "turn-1",
+            seq: 4,
+            targetPath: "/a7k2m9/main/codex-review",
+            eventKind: "spawned",
+            summary: "Spawned Codex reviewer for diff inspection",
+            createdAt: now,
+        },
+        ...(options?.useDiffSummaryFallback === true
+            ? [
+                  {
+                      kind: "diff_summary" as const,
+                      id: "item-diff-1",
+                      threadId: "t-main",
+                      turnId: "turn-1",
+                      seq: 5,
+                      files: [
+                          {
+                              path: "src/App.tsx",
+                              additions: 2,
+                              deletions: 1,
+                              patch: patchText,
+                          },
+                      ],
+                      checkpointRef: "chk-1",
+                      createdAt: now,
+                  },
+              ]
+            : []),
+        {
+            kind: "assistant_message",
+            id: "item-5",
+            threadId: "t-main",
+            turnId: "turn-1",
+            seq: 6,
+            text: "Implemented the **calm workspace** with `useStableCallback`.",
+            createdAt: now,
+        },
+    ];
+
     const detail: ThreadDetailSnapshot = {
         eventLogId: "log-1",
         seq: 10,
@@ -225,100 +318,85 @@ function createSeededFixtures(): {
                 id: "turn-1",
                 threadId: "t-main",
                 state: "waiting_approval",
-                inputText: "Create the 3-column harness UI",
+                inputText: "Create the calm workspace UI",
                 mode: "followUp",
+                checkpointRef: "chk-1",
+                tokenUsage: {
+                    inputTokens: 1200,
+                    outputTokens: 450,
+                    cachedTokens: 300,
+                },
                 startedAt: now,
             },
         ],
-        items: [
-            {
-                kind: "user_message",
-                id: "item-1",
-                threadId: "t-main",
-                turnId: "turn-1",
-                seq: 1,
-                text: "Create the 3-column harness UI",
-                createdAt: now,
-            },
-            {
-                kind: "thinking",
-                id: "item-2",
-                threadId: "t-main",
-                turnId: "turn-1",
-                seq: 2,
-                text: "Planning the sidebar tree, chat transcript, and Orca diff review panel.",
-                createdAt: now,
-            },
-            {
-                kind: "tool_call",
-                id: "item-3",
-                threadId: "t-main",
-                turnId: "turn-1",
-                seq: 3,
-                callId: "call-1",
-                toolName: "ds_file_edit",
-                source: "bridge",
-                input: { path: "src/App.tsx" },
-                status: "completed",
-                output: "Updated src/App.tsx",
-                durationMs: 42,
-                createdAt: now,
-            },
-            {
-                kind: "agent_event",
-                id: "item-4",
-                threadId: "t-main",
-                turnId: "turn-1",
-                seq: 4,
-                targetPath: "/a7k2m9/main/codex-review",
-                eventKind: "spawned",
-                summary: "Spawned Codex reviewer for diff inspection",
-                createdAt: now,
-            },
-            {
-                kind: "assistant_message",
-                id: "item-5",
-                threadId: "t-main",
-                turnId: "turn-1",
-                seq: 5,
-                text: "Implemented the **3-column workspace** with `useStableCallback`.",
-                createdAt: now,
-            },
-        ],
+        items,
         children: [childThread],
         pendingApprovals: [pendingApproval],
-        diff: [
-            {
-                path: "src/App.tsx",
-                status: "modified",
-                additions: 2,
-                deletions: 1,
-                patch: [
-                    "@@ -10,3 +10,4 @@",
-                    " export function App() {",
-                    "-    return <div>old</div>;",
-                    "+    return <main>DevShell Harness</main>;",
-                    "+}",
-                ].join("\n"),
-            },
-        ],
+        diff:
+            options?.useDiffSummaryFallback === true
+                ? []
+                : [
+                      {
+                          path: "src/App.tsx",
+                          status: "modified",
+                          additions: 2,
+                          deletions: 1,
+                          patch: patchText,
+                      },
+                  ],
         diffComments: [],
     };
 
-    return { shell, detail };
+    const memories: MemoryRecord[] = [
+        {
+            id: "mem-1",
+            scope: "project",
+            projectId: "proj-1",
+            key: "repo.formatting",
+            title: "Strict Prettier Style",
+            content: "Use 4 spaces, double quotes, trailing commas.",
+            tags: ["style", "lint"],
+            sourceThreadPath: "/a7k2m9/main",
+            createdAt: now,
+            updatedAt: now,
+        },
+    ];
+
+    return { shell, detail, memories };
 }
 
-function createConnectedTestHarness() {
+function createConnectedTestHarness(options?: {
+    useDiffSummaryFallback?: boolean;
+    viewportWidth?: number;
+}) {
+    if (options?.viewportWidth !== undefined) {
+        Object.defineProperty(window, "innerWidth", {
+            configurable: true,
+            writable: true,
+            value: options.viewportWidth,
+        });
+    } else {
+        Object.defineProperty(window, "innerWidth", {
+            configurable: true,
+            writable: true,
+            value: 1440,
+        });
+    }
+
+    const { shell, detail, memories } = createSeededFixtures({
+        useDiffSummaryFallback: options?.useDiffSummaryFallback,
+    });
+
     const socket = new MockHarnessSocket();
     const client = new HarnessClient({
-        baseUrl: "http://127.0.0.1:4200",
+        baseUrl: "http://127.0.0.1:17920",
         webSocketFactory: () => socket,
         fetch: async () => ({
             ok: true,
             status: 200,
             statusText: "OK",
-            json: async () => ({ memories: [] }),
-            text: async () => '{"memories":[]}',
+            json: async () => ({ memories }),
+            text: async () => JSON.stringify({ memories }),
         }),
     });
 
@@ -332,7 +410,6 @@ function createConnectedTestHarness() {
         latestSeq: 10,
     });
 
-    const { shell, detail } = createSeededFixtures();
     socket.emitMessage({ type: "shell_snapshot", snapshot: shell });
     client.selectThread("t-main");
     socket.emitMessage({ type: "thread_snapshot", snapshot: detail });
@@ -341,94 +418,208 @@ function createConnectedTestHarness() {
 }
 
 describe("DevShell Harness WebUI", () => {
-    it("resolves dynamic HTTP and WebSocket endpoints for standalone and proxied paths", () => {
-        const standalone = resolveHarnessEndpoints("http://127.0.0.1:4200/");
-        expect(standalone.baseUrl).toBe("http://127.0.0.1:4200");
-        expect(standalone.wsUrl).toBe("ws://127.0.0.1:4200/ws");
+    it("resolves HTTP, WS, and /rpc endpoints and strips ?token= from browser history", () => {
+        expect(DEFAULT_HARNESS_FALLBACK_URL).toBe("http://127.0.0.1:17920/");
+
+        const standalone = resolveHarnessEndpoints("http://127.0.0.1:17920/");
+        expect(standalone.baseUrl).toBe("http://127.0.0.1:17920");
+        expect(standalone.wsUrl).toBe("ws://127.0.0.1:17920/ws");
+        expect(standalone.rpcUrl).toBe("ws://127.0.0.1:17920/rpc");
 
         const proxied = resolveHarnessEndpoints(
             "https://dev.example.com/web/extensions/harness/index.html",
         );
         expect(proxied.baseUrl).toBe("https://dev.example.com/web/extensions/harness");
         expect(proxied.wsUrl).toBe("wss://dev.example.com/web/extensions/harness/ws");
+        expect(proxied.rpcUrl).toBe("wss://dev.example.com/web/extensions/harness/rpc");
+
+        // Persist ?token= to sessionStorage and strip it from window.location via replaceState
+        window.history.replaceState(null, "", "/web/harness/?token=secret-tok-42&foo=1");
+        const replaceSpy = vi.spyOn(window.history, "replaceState");
+        const resolved = resolveHarnessEndpoints();
+        expect(resolved.token).toBe("secret-tok-42");
+        expect(getStoredToken()).toBe("secret-tok-42");
+        expect(replaceSpy).toHaveBeenCalled();
+        expect(window.location.search).not.toContain("token=");
+        expect(window.location.search).toContain("foo=1");
+        replaceSpy.mockRestore();
     });
 
-    it("renders 3-column workspace, hierarchical /<sid>/main/... tree, driver badges, and pending approval banner", () => {
+    it("renders calm T3-style workspace with quiet sidebar, turn-level work folding, and collapsed approval details", () => {
         initTheme();
         const { client } = createConnectedTestHarness();
         render(<App client={client} />);
 
-        // Sidebar brand, connection state, and hierarchical tree paths
+        // Brand present, NO noisy green Connected / IPC Ready pills during normal operation
         expect(screen.getByText("DevShell Harness")).toBeInTheDocument();
-        expect(screen.getByTestId("connection-pill")).toHaveTextContent("Connected");
+        expect(screen.queryByTestId("connection-alert-dot")).not.toBeInTheDocument();
 
+        // Sidebar shows verbatim project name, monogram, and clean 2-line thread rows
         const tree = screen.getByRole("tree", { name: "Session threads" });
-        expect(within(tree).getByText("/a7k2m9/main")).toBeInTheDocument();
-        expect(within(tree).getByText("/a7k2m9/main/codex-review")).toBeInTheDocument();
+        expect(within(tree).getByText("portable-devshell")).toBeInTheDocument();
+        expect(within(tree).getByText("Build Harness WebUI")).toBeInTheDocument();
+        expect(within(tree).getByText("Codex Diff Review")).toBeInTheDocument();
         expect(within(tree).getByText("Native")).toBeInTheDocument();
         expect(within(tree).getByText("Codex")).toBeInTheDocument();
 
-        // Center transcript & pending approval banner
-        expect(screen.getByText("Create the 3-column harness UI")).toBeInTheDocument();
+        // Turn-level work folding collapses thinking, tool_call, and agent_event by default
+        const workGroup = screen.getByTestId("turn-work-group");
+        expect(within(workGroup).getByText(/1 tool, 1 subagent/i)).toBeInTheDocument();
+        expect(within(workGroup).queryByText("ds_file_edit")).not.toBeInTheDocument();
+
+        // Clicking work group expands internal work steps
+        fireEvent.click(within(workGroup).getByRole("button"));
+        expect(within(workGroup).getByText("ds_file_edit")).toBeInTheDocument();
+        expect(within(workGroup).getByText("/a7k2m9/main/codex-review")).toBeInTheDocument();
+
+        // Assistant answer renders cleanly unboxed alongside checkpoint restore button
         expect(screen.getByText("useStableCallback")).toBeInTheDocument();
+        expect(screen.getByRole("button", { name: /Restore checkpoint/i })).toBeEnabled();
+
+        // Approval banner collapses raw JSON input behind Details toggle
         const approvalBanner = screen.getByTestId("approval-banner");
         expect(within(approvalBanner).getByText("ds_bash_run")).toBeInTheDocument();
         expect(
-            within(approvalBanner).getByText("Run pnpm test in extensions/harness/packages/web"),
-        ).toBeInTheDocument();
+            within(approvalBanner).queryByTestId("approval-input-payload"),
+        ).not.toBeInTheDocument();
+
+        fireEvent.click(within(approvalBanner).getByRole("button", { name: /Details/i }));
+        expect(within(approvalBanner).getByTestId("approval-input-payload")).toHaveTextContent(
+            "pnpm test",
+        );
 
         client.disconnect();
     });
 
-    it("dispatches approval.resolve command when clicking Approve in the banner", () => {
+    it("dispatches approval.resolve command when clicking Approve in the banner", async () => {
         const { client, socket } = createConnectedTestHarness();
         render(<App client={client} />);
 
         const banner = screen.getByTestId("approval-banner");
         fireEvent.click(within(banner).getByRole("button", { name: "Approve" }));
 
-        expect(socket.commands).toContainEqual({
-            type: "approval.resolve",
-            approvalId: "apr-1",
-            decision: "approve",
+        await waitFor(() => {
+            expect(socket.commands).toContainEqual({
+                type: "approval.resolve",
+                approvalId: "apr-1",
+                decision: "approve",
+            });
         });
 
         client.disconnect();
     });
 
-    it("switches right-panel tabs and submits an inline Diff review comment", () => {
+    it("opens Settings Modal with Agent Providers Master-Detail and Dedicated Memory Panel backed by state.memories", async () => {
         const { client, socket } = createConnectedTestHarness();
         render(<App client={client} />);
 
-        const inspector = screen.getByRole("complementary", { name: "Workspace inspector" });
+        // Open Agent Providers via bottom-left rail icon
+        fireEvent.click(screen.getByRole("button", { name: "Providers & Environments" }));
+        const modal = screen.getByTestId("settings-modal");
+        expect(within(modal).getAllByText("Native Primary").length).toBeGreaterThanOrEqual(1);
+        expect(within(modal).getByText("Codex CLI")).toBeInTheDocument();
 
-        // Switch through Agents, Memory, System, then back to Diff
-        fireEvent.click(within(inspector).getByRole("tab", { name: /Agents/i }));
-        expect(within(inspector).getByText("Session Family")).toBeInTheDocument();
-        expect(within(inspector).getByText("/a7k2m9/main/codex-review")).toBeInTheDocument();
+        // Switch master-detail selection to Codex CLI
+        fireEvent.click(within(modal).getByRole("button", { name: /Codex CLI/i }));
+        expect(within(modal).getByDisplayValue("o4-mini")).toBeInTheDocument();
+        expect(within(modal).getByText("MCP Injection")).toBeInTheDocument();
 
-        fireEvent.click(within(inspector).getByRole("tab", { name: /Memory/i }));
-        expect(
-            within(inspector).getByPlaceholderText("Search memory keys, content, tags..."),
-        ).toBeInTheDocument();
+        // Switch to Memory tab — hydrated from client.refreshMemories()
+        fireEvent.click(within(modal).getByRole("tab", { name: "Memory" }));
+        await waitFor(() => {
+            expect(within(modal).getByText("Strict Prettier Style")).toBeInTheDocument();
+        });
 
-        fireEvent.click(within(inspector).getByRole("tab", { name: /System/i }));
-        expect(within(inspector).getByText("Engine Drivers Capability Matrix")).toBeInTheDocument();
-        expect(within(inspector).getByText("Native Primary")).toBeInTheDocument();
-
-        fireEvent.click(within(inspector).getByRole("tab", { name: /Diff/i }));
-
-        // Click the added diff line (line 11) to open inline Orca-style review box
+        // Delete memory and emit memory.deleted event -> no zombie state remains
         fireEvent.click(
-            within(inspector).getByRole("button", { name: "Comment on added line 11" }),
+            within(modal).getByRole("button", { name: "Delete memory repo.formatting" }),
         );
-        const commentBox = within(inspector).getByTestId("diff-comment-box");
+        expect(socket.commands).toContainEqual({
+            type: "memory.delete",
+            memoryId: "mem-1",
+        });
+
+        act(() => {
+            socket.emitMessage({
+                type: "event_delta",
+                events: [
+                    {
+                        eventLogId: "log-1",
+                        seq: 11,
+                        timestamp: "2026-12-25T12:01:00.000Z",
+                        event: { type: "memory.deleted", memoryId: "mem-1" },
+                    },
+                ],
+            });
+        });
+        expect(within(modal).queryByText("Strict Prettier Style")).not.toBeInTheDocument();
+
+        client.disconnect();
+    });
+
+    it("opens Command Palette on Ctrl+K, searches sessions, and navigates with keyboard", () => {
+        const { client } = createConnectedTestHarness();
+        render(<App client={client} />);
+
+        fireEvent.keyDown(window, { key: "k", ctrlKey: true });
+        const palette = screen.getByTestId("command-palette");
+        const input = within(palette).getByLabelText("Search commands, projects, and sessions");
+
+        fireEvent.change(input, { target: { value: "codex-review" } });
+        expect(within(palette).getByText("Codex Diff Review")).toBeInTheDocument();
+        fireEvent.keyDown(input, { key: "Enter" });
+
+        expect(screen.queryByTestId("command-palette")).not.toBeInTheDocument();
+        expect(client.getSnapshot().activeThreadId).toBe("t-child");
+
+        client.disconnect();
+    });
+
+    it("falls back to diff_summary patches, handles no-newline marker, and supports inline comments on both deleted and added lines", () => {
+        // Unit check for parseUnifiedPatch handling "\ No newline at end of file"
+        const parsed = parseUnifiedPatch(
+            ["@@ -10,2 +10,2 @@", "-old line", "+new line", "\\ No newline at end of file"].join(
+                "\n",
+            ),
+        );
+        expect(parsed.some((l) => l.kind === "meta")).toBe(true);
+        expect(parsed.find((l) => l.kind === "del")?.commentLine).toBe(10);
+        expect(parsed.find((l) => l.kind === "add")?.commentLine).toBe(10);
+
+        const { client, socket } = createConnectedTestHarness({ useDiffSummaryFallback: true });
+        render(<App client={client} />);
+
+        const contextCard = screen.getByRole("complementary", { name: "Session context" });
+        expect(within(contextCard).getAllByText("src/App.tsx").length).toBeGreaterThanOrEqual(1);
+
+        // Comment on deleted line 11
+        fireEvent.click(
+            within(contextCard).getByRole("button", { name: "Comment on deleted line 11" }),
+        );
+        let commentBox = within(contextCard).getByTestId("diff-comment-box");
+        fireEvent.change(within(commentBox).getByLabelText("Diff review comment"), {
+            target: { value: "Keep legacy fallback check here." },
+        });
+        fireEvent.click(within(commentBox).getByRole("button", { name: "Save" }));
+
+        expect(socket.commands).toContainEqual({
+            type: "diff.add_comment",
+            threadId: "t-main",
+            filePath: "src/App.tsx",
+            line: 11,
+            body: "Keep legacy fallback check here.",
+            sendToAgent: false,
+        });
+
+        // Comment on added line 11
+        fireEvent.click(
+            within(contextCard).getByRole("button", { name: "Comment on added line 11" }),
+        );
+        commentBox = within(contextCard).getByTestId("diff-comment-box");
         fireEvent.change(within(commentBox).getByLabelText("Diff review comment"), {
             target: { value: "Consider extracting semantic landmark wrapper." },
         });
-        fireEvent.click(
-            within(commentBox).getByRole("button", { name: /Comment & Send to Agent/i }),
-        );
+        fireEvent.click(within(commentBox).getByRole("button", { name: /Send to Agent/i }));
 
         expect(socket.commands).toContainEqual({
             type: "diff.add_comment",
@@ -438,6 +629,32 @@ describe("DevShell Harness WebUI", () => {
             body: "Consider extracting semantic landmark wrapper.",
             sendToAgent: true,
         });
+
+        client.disconnect();
+    });
+
+    it("defaults Context Card closed on narrow viewports and dismisses drawers via backdrop and Close button", () => {
+        const { client } = createConnectedTestHarness({ viewportWidth: 768 });
+        render(<App client={client} />);
+
+        // Context card starts closed on <= 1180px
+        expect(
+            screen.queryByRole("complementary", { name: "Session context" }),
+        ).not.toBeInTheDocument();
+
+        // Open context card and dismiss via backdrop click
+        fireEvent.click(screen.getByRole("button", { name: "Toggle context card" }));
+        expect(screen.getByRole("complementary", { name: "Session context" })).toBeInTheDocument();
+        fireEvent.click(screen.getByTestId("context-backdrop"));
+        expect(
+            screen.queryByRole("complementary", { name: "Session context" }),
+        ).not.toBeInTheDocument();
+
+        // Open mobile sidebar and dismiss via backdrop click
+        fireEvent.click(screen.getByRole("button", { name: "Open sidebar" }));
+        expect(screen.getByTestId("sidebar-backdrop")).toBeInTheDocument();
+        fireEvent.click(screen.getByTestId("sidebar-backdrop"));
+        expect(screen.queryByTestId("sidebar-backdrop")).not.toBeInTheDocument();
 
         client.disconnect();
     });
@@ -465,14 +682,19 @@ describe("DevShell Harness WebUI", () => {
         client.disconnect();
     });
 
-    it("handles composer Enter (steer when active) and Alt+Enter (queued follow-up)", () => {
+    it("handles composer Enter (steer), Alt+Enter (follow-up), and ignores CJK IME Enter (keyCode 229)", () => {
         const { client, socket } = createConnectedTestHarness();
         render(<App client={client} />);
 
         const promptInput = screen.getByLabelText("Message prompt");
         fireEvent.change(promptInput, { target: { value: "Focus on accessibility first" } });
-        fireEvent.keyDown(promptInput, { key: "Enter" });
 
+        // IME composition Enter (keyCode 229) must NOT send
+        fireEvent.keyDown(promptInput, { key: "Enter", keyCode: 229 });
+        expect(socket.commands).toHaveLength(0);
+
+        // Normal Enter sends steer while active
+        fireEvent.keyDown(promptInput, { key: "Enter" });
         expect(socket.commands).toContainEqual({
             type: "thread.send",
             threadId: "t-main",
@@ -481,6 +703,7 @@ describe("DevShell Harness WebUI", () => {
             executionMode: "local-hybrid",
         });
 
+        // Alt+Enter queues follow-up
         fireEvent.change(promptInput, { target: { value: "Then run build check" } });
         fireEvent.keyDown(promptInput, { key: "Enter", altKey: true });
 
@@ -491,6 +714,23 @@ describe("DevShell Harness WebUI", () => {
             mode: "followUp",
             executionMode: "local-hybrid",
         });
+
+        client.disconnect();
+    });
+
+    it("opens in-thread FindBar on Ctrl+F and navigates matching transcript items", () => {
+        const { client } = createConnectedTestHarness();
+        render(<App client={client} />);
+
+        fireEvent.keyDown(window, { key: "f", ctrlKey: true });
+        const findBar = screen.getByTestId("find-bar");
+        const searchInput = within(findBar).getByLabelText("Find in conversation");
+
+        fireEvent.change(searchInput, { target: { value: "useStableCallback" } });
+        expect(within(findBar).getByText("1 / 1")).toBeInTheDocument();
+
+        fireEvent.keyDown(searchInput, { key: "Escape" });
+        expect(screen.queryByTestId("find-bar")).not.toBeInTheDocument();
 
         client.disconnect();
     });

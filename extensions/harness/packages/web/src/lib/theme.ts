@@ -19,7 +19,7 @@ export function applyTheme(theme: ThemeMode): void {
         document.documentElement.dataset.theme = theme;
         const meta = document.querySelector<HTMLMetaElement>('meta[name="theme-color"]');
         if (meta !== null) {
-            meta.content = theme === "dark" ? "#0b0c10" : "#f8fafc";
+            meta.content = theme === "dark" ? "#0c0d10" : "#ffffff";
         }
     }
     try {

@@ -14,7 +14,8 @@
     },
     "dependencies": {
         "@portable-devshell/harness-client-runtime": "workspace:*",
-        "@portable-devshell/harness-contracts": "workspace:*"
+        "@portable-devshell/harness-contracts": "workspace:*",
+        "@portable-devshell/shared": "workspace:*"
     },
     "devDependencies": {
         "@fontsource/jetbrains-mono": "^5.3.0",

@@ -1,8 +1,11 @@
 import type {
+    DiffFileRecord,
     DriverKind,
     JsonValue,
     RunState,
+    StepItem,
     ThreadRecord,
+    TurnRecord,
 } from "@portable-devshell/harness-contracts";
 
 export interface ThreadTreeNode {
@@ -11,7 +14,7 @@ export interface ThreadTreeNode {
     children: ThreadTreeNode[];
 }
 
-export type DiffLineKind = "hunk" | "add" | "del" | "context";
+export type DiffLineKind = "hunk" | "add" | "del" | "context" | "meta";
 
 export interface ParsedDiffLine {
     kind: DiffLineKind;
@@ -19,6 +22,17 @@ export interface ParsedDiffLine {
     newLine?: number;
     content: string;
     commentLine?: number;
+}
+
+export type TranscriptBlock =
+    | { kind: "item"; item: StepItem; turn?: TurnRecord; showTurnFooter?: boolean }
+    | { kind: "work_group"; id: string; turnId?: string; items: StepItem[]; isLive: boolean };
+
+export interface TokenUsageSummary {
+    inputTokens: number;
+    outputTokens: number;
+    cachedTokens: number;
+    totalTokens: number;
 }
 
 export function formatDriverLabel(driver: DriverKind): string {
@@ -45,6 +59,26 @@ export function getDriverBadgeVariant(driver: DriverKind): "blue" | "violet" | "
         case "acp":
             return "violet";
     }
+}
+
+export function getProjectMonogram(name: string): string {
+    const cleaned = name.trim();
+    if (cleaned.length === 0) {
+        return "WS";
+    }
+    const parts = cleaned.split(/[-_\s./]+/u).filter((part) => part.length > 0);
+    if (parts.length >= 2) {
+        return `${parts[0][0] ?? ""}${parts[1][0] ?? ""}`.toUpperCase();
+    }
+    return cleaned.slice(0, 2).toUpperCase();
+}
+
+export function getMonogramTone(name: string): number {
+    let hash = 0;
+    for (let i = 0; i < name.length; i += 1) {
+        hash = (hash * 31 + name.charCodeAt(i)) % 6;
+    }
+    return Math.abs(hash) % 6;
 }
 
 export function isThreadActiveRunState(state: RunState): boolean {
@@ -98,6 +132,43 @@ export function formatTimeShort(iso?: string): string {
     return parsed.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 }
 
+export function formatRelativeTime(iso?: string, nowMs: number = Date.now()): string {
+    if (iso === undefined || iso.length === 0) {
+        return "";
+    }
+    const parsed = Date.parse(iso);
+    if (Number.isNaN(parsed)) {
+        return "";
+    }
+    const diffSec = Math.max(0, Math.floor((nowMs - parsed) / 1000));
+    if (diffSec < 60) {
+        return "now";
+    }
+    const diffMin = Math.floor(diffSec / 60);
+    if (diffMin < 60) {
+        return `${diffMin}m`;
+    }
+    const diffHr = Math.floor(diffMin / 60);
+    if (diffHr < 24) {
+        return `${diffHr}h`;
+    }
+    const diffDay = Math.floor(diffHr / 24);
+    if (diffDay < 14) {
+        return `${diffDay}d`;
+    }
+    return `${Math.floor(diffDay / 7)}w`;
+}
+
+export function formatCompactNumber(value: number): string {
+    if (value >= 1_000_000) {
+        return `${(value / 1_000_000).toFixed(1)}M`;
+    }
+    if (value >= 1_000) {
+        return `${(value / 1_000).toFixed(1)}k`;
+    }
+    return String(value);
+}
+
 export function formatJsonPayload(value: JsonValue | undefined): string {
     if (value === undefined) {
         return "";
@@ -112,7 +183,14 @@ export function formatJsonPayload(value: JsonValue | undefined): string {
     }
 }
 
-export function buildThreadTree(threads: readonly ThreadRecord[]): ThreadTreeNode[] {
+/**
+ * Builds a stable thread tree sorted by pinned state, then creation time (NOT updatedAt)
+ * so background streaming threads never reorder and cause layout shift.
+ */
+export function buildThreadTree(
+    threads: readonly ThreadRecord[],
+    pinnedIds?: ReadonlySet<string>,
+): ThreadTreeNode[] {
     const byId = new Map<string, ThreadRecord>();
     const byPath = new Map<string, ThreadRecord>();
     for (const thread of threads) {
@@ -145,10 +223,19 @@ export function buildThreadTree(threads: readonly ThreadRecord[]): ThreadTreeNod
 
     const sortThreads = (list: ThreadRecord[]): ThreadRecord[] =>
         [...list].sort((a, b) => {
-            if (a.path !== b.path && a.sid === b.sid) {
+            const aPinned = pinnedIds?.has(a.id) === true ? 1 : 0;
+            const bPinned = pinnedIds?.has(b.id) === true ? 1 : 0;
+            if (aPinned !== bPinned) {
+                return bPinned - aPinned;
+            }
+            if (a.sid === b.sid && a.path !== b.path) {
                 return a.path.localeCompare(b.path);
             }
-            return b.updatedAt.localeCompare(a.updatedAt);
+            const createdDiff = b.createdAt.localeCompare(a.createdAt);
+            if (createdDiff !== 0) {
+                return createdDiff;
+            }
+            return a.id.localeCompare(b.id);
         });
 
     const visited = new Set<string>();
@@ -191,10 +278,27 @@ export function parseUnifiedPatch(patch: string): ParsedDiffLine[] {
     let newLine = 0;
 
     for (const raw of rawLines) {
-        if (raw.startsWith("diff --git") || raw.startsWith("index ")) {
+        if (
+            raw.startsWith("diff --git") ||
+            raw.startsWith("index ") ||
+            raw.startsWith("new file mode") ||
+            raw.startsWith("deleted file mode") ||
+            raw.startsWith("old mode") ||
+            raw.startsWith("new mode") ||
+            raw.startsWith("similarity index") ||
+            raw.startsWith("rename from") ||
+            raw.startsWith("rename to")
+        ) {
             continue;
         }
         if (raw.startsWith("--- ") || raw.startsWith("+++ ")) {
+            continue;
+        }
+        if (raw.startsWith("\\ No newline at end of file")) {
+            parsed.push({
+                kind: "meta",
+                content: raw,
+            });
             continue;
         }
         if (raw.startsWith("@@")) {
@@ -227,7 +331,7 @@ export function parseUnifiedPatch(patch: string): ParsedDiffLine[] {
             parsed.push({
                 kind: "del",
                 oldLine: currentOld,
-                commentLine: newLine > 0 ? newLine : currentOld,
+                commentLine: currentOld,
                 content: raw,
             });
             if (oldLine > 0) {
@@ -256,4 +360,206 @@ export function parseUnifiedPatch(patch: string): ParsedDiffLine[] {
     }
 
     return parsed;
+}
+
+export function extractDiffFilesFromItems(items: readonly StepItem[]): DiffFileRecord[] {
+    const byPath = new Map<string, DiffFileRecord>();
+    for (const item of items) {
+        if (item.kind !== "diff_summary") {
+            continue;
+        }
+        for (const file of item.files) {
+            const patch = file.patch ?? "";
+            let status: DiffFileRecord["status"] = "modified";
+            if (
+                patch.includes("--- /dev/null") ||
+                (file.additions > 0 && file.deletions === 0 && patch.includes("@@ -0,0"))
+            ) {
+                status = "added";
+            } else if (
+                patch.includes("+++ /dev/null") ||
+                (file.deletions > 0 && file.additions === 0 && patch.includes("+0,0 @@"))
+            ) {
+                status = "deleted";
+            }
+            byPath.set(file.path, {
+                path: file.path,
+                status,
+                additions: file.additions,
+                deletions: file.deletions,
+                patch,
+            });
+        }
+    }
+    return Array.from(byPath.values());
+}
+
+export function computeTokenUsageSummary(turns: readonly TurnRecord[]): TokenUsageSummary {
+    let inputTokens = 0;
+    let outputTokens = 0;
+    let cachedTokens = 0;
+    for (const turn of turns) {
+        if (turn.tokenUsage !== undefined) {
+            inputTokens += turn.tokenUsage.inputTokens;
+            outputTokens += turn.tokenUsage.outputTokens;
+            cachedTokens += turn.tokenUsage.cachedTokens ?? 0;
+        }
+    }
+    return {
+        inputTokens,
+        outputTokens,
+        cachedTokens,
+        totalTokens: inputTokens + outputTokens,
+    };
+}
+
+function isInternalWorkItem(item: StepItem): boolean {
+    return (
+        item.kind === "thinking" ||
+        item.kind === "tool_call" ||
+        item.kind === "agent_event" ||
+        item.kind === "diff_summary" ||
+        item.kind === "approval"
+    );
+}
+
+export function summarizeWorkGroup(items: readonly StepItem[], isLive: boolean): string {
+    let thinkingCount = 0;
+    let toolCount = 0;
+    let agentCount = 0;
+    let diffFileCount = 0;
+    let approvalCount = 0;
+
+    for (const item of items) {
+        switch (item.kind) {
+            case "thinking":
+                thinkingCount += 1;
+                break;
+            case "tool_call":
+                toolCount += 1;
+                break;
+            case "agent_event":
+                agentCount += 1;
+                break;
+            case "diff_summary":
+                diffFileCount += item.files.length;
+                break;
+            case "approval":
+                approvalCount += 1;
+                break;
+            default:
+                break;
+        }
+    }
+
+    const parts: string[] = [];
+    if (toolCount > 0) {
+        parts.push(`${toolCount} ${toolCount === 1 ? "tool" : "tools"}`);
+    }
+    if (diffFileCount > 0) {
+        parts.push(`${diffFileCount} ${diffFileCount === 1 ? "file changed" : "files changed"}`);
+    }
+    if (agentCount > 0) {
+        parts.push(`${agentCount} ${agentCount === 1 ? "subagent" : "subagents"}`);
+    }
+    if (approvalCount > 0) {
+        parts.push(`${approvalCount} ${approvalCount === 1 ? "approval" : "approvals"}`);
+    }
+
+    if (parts.length === 0 && thinkingCount > 0) {
+        return isLive
+            ? "Reasoning..."
+            : `Reasoning · ${thinkingCount} ${thinkingCount === 1 ? "step" : "steps"}`;
+    }
+
+    const prefix = isLive ? "Working" : "Worked";
+    if (parts.length === 0) {
+        return `${prefix} · ${items.length} ${items.length === 1 ? "step" : "steps"}`;
+    }
+    return `${prefix} · ${parts.join(", ")}`;
+}
+
+export function groupTranscriptBlocks(
+    items: readonly StepItem[],
+    turns: readonly TurnRecord[],
+    isThreadRunning: boolean,
+): TranscriptBlock[] {
+    const turnById = new Map<string, TurnRecord>();
+    for (const turn of turns) {
+        turnById.set(turn.id, turn);
+    }
+
+    // Track the last assistant_message id per turn so turn footer appears once per turn
+    const lastAssistantIdByTurn = new Map<string, string>();
+    for (const item of items) {
+        if (item.kind === "assistant_message") {
+            lastAssistantIdByTurn.set(item.turnId, item.id);
+        }
+    }
+
+    const blocks: TranscriptBlock[] = [];
+    let currentWork: StepItem[] = [];
+
+    const flushWork = (atTail: boolean): void => {
+        if (currentWork.length === 0) {
+            return;
+        }
+        const first = currentWork[0];
+        const hasStreaming = currentWork.some(
+            (entry) =>
+                (entry.kind === "thinking" && entry.streaming === true) ||
+                (entry.kind === "tool_call" && entry.status === "running"),
+        );
+        const turnId = "turnId" in first ? first.turnId : undefined;
+        blocks.push({
+            kind: "work_group",
+            id: `work-${first.id}`,
+            turnId,
+            items: currentWork,
+            isLive: hasStreaming || (atTail && isThreadRunning),
+        });
+        currentWork = [];
+    };
+
+    for (const item of items) {
+        if (isInternalWorkItem(item)) {
+            currentWork.push(item);
+        } else {
+            flushWork(false);
+            if (item.kind === "assistant_message") {
+                const turn = turnById.get(item.turnId);
+                const showTurnFooter =
+                    turn !== undefined && lastAssistantIdByTurn.get(item.turnId) === item.id;
+                blocks.push({ kind: "item", item, turn, showTurnFooter });
+            } else {
+                blocks.push({ kind: "item", item });
+            }
+        }
+    }
+
+    flushWork(true);
+    return blocks;
+}
+
+export function getStepItemSearchableText(item: StepItem): string {
+    switch (item.kind) {
+        case "user_message":
+        case "assistant_message":
+        case "thinking":
+        case "system_notice":
+            return item.text;
+        case "tool_call":
+            return [
+                item.toolName,
+                formatJsonPayload(item.input),
+                item.output ?? "",
+                item.error ?? "",
+            ].join(" ");
+        case "agent_event":
+            return `${item.targetPath} ${item.summary}`;
+        case "diff_summary":
+            return item.files.map((file) => file.path).join(" ");
+        case "approval":
+            return `${item.toolName} ${item.summary}`;
+    }
 }

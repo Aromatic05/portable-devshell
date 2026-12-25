@@ -1,4 +1,4 @@
-import { Fragment, useState, type ReactNode } from "react";
+import { Fragment, memo, useMemo, useState, type ReactNode } from "react";
 import { Button } from "../ui/Button.js";
 import { CheckIcon, CopyIcon } from "../ui/Icons.js";
 
@@ -12,6 +12,7 @@ type MarkdownBlock =
     | { kind: "blockquote"; lines: string[] }
     | { kind: "ul"; items: string[] }
     | { kind: "ol"; items: string[] }
+    | { kind: "table"; headers: string[]; rows: string[][] }
     | { kind: "hr" }
     | { kind: "paragraph"; lines: string[] };
 
@@ -30,7 +31,7 @@ function isSafeHref(url: string): boolean {
 
 function renderInline(text: string, keyPrefix: string): ReactNode[] {
     const nodes: ReactNode[] = [];
-    const tokenRegex = /(`[^`]+`|\*\*[^*]+\*\*|\*[^*\n]+\*|\[([^\]]+)\]\(([^)\s]+)\))/gu;
+    const tokenRegex = /(`[^`]+`|\*\*[^*]+\*\*|~~[^~]+~~|\*[^*\n]+\*|\[([^\]]+)\]\(([^)\s]+)\))/gu;
 
     let lastIndex = 0;
     let match: RegExpExecArray | null = tokenRegex.exec(text);
@@ -53,6 +54,8 @@ function renderInline(text: string, keyPrefix: string): ReactNode[] {
             );
         } else if (full.startsWith("**") && full.endsWith("**")) {
             nodes.push(<strong key={key}>{full.slice(2, -2)}</strong>);
+        } else if (full.startsWith("~~") && full.endsWith("~~")) {
+            nodes.push(<del key={key}>{full.slice(2, -2)}</del>);
         } else if (full.startsWith("*") && full.endsWith("*")) {
             nodes.push(<em key={key}>{full.slice(1, -1)}</em>);
         } else if (match[2] !== undefined && match[3] !== undefined) {
@@ -80,6 +83,20 @@ function renderInline(text: string, keyPrefix: string): ReactNode[] {
     }
 
     return nodes;
+}
+
+function splitTableRow(line: string): string[] {
+    const trimmed = line.trim().replace(/^\|/u, "").replace(/\|$/u, "");
+    return trimmed.split("|").map((cell) => cell.trim());
+}
+
+function isTableSeparator(line: string): boolean {
+    const trimmed = line.trim();
+    if (!trimmed.includes("|") && !trimmed.includes("-")) {
+        return false;
+    }
+    const cells = splitTableRow(trimmed);
+    return cells.length > 0 && cells.every((cell) => /^:?-{3,}:?$/u.test(cell));
 }
 
 function parseBlocks(source: string): MarkdownBlock[] {
@@ -125,6 +142,18 @@ function parseBlocks(source: string): MarkdownBlock[] {
             continue;
         }
 
+        if (line.includes("|") && i + 1 < lines.length && isTableSeparator(lines[i + 1])) {
+            const headers = splitTableRow(line);
+            const rows: string[][] = [];
+            i += 2;
+            while (i < lines.length && lines[i].trim().length > 0 && lines[i].includes("|")) {
+                rows.push(splitTableRow(lines[i]));
+                i += 1;
+            }
+            blocks.push({ kind: "table", headers, rows });
+            continue;
+        }
+
         if (line.startsWith(">")) {
             const quoteLines: string[] = [];
             while (i < lines.length && lines[i].startsWith(">")) {
@@ -164,7 +193,8 @@ function parseBlocks(source: string): MarkdownBlock[] {
             !lines[i].startsWith(">") &&
             !/^\s*[-*+]\s+/u.test(lines[i]) &&
             !/^\s*\d+\.\s+/u.test(lines[i]) &&
-            !/^(?:-{3,}|\*{3,}|_{3,})$/u.test(lines[i].trim())
+            !/^(?:-{3,}|\*{3,}|_{3,})$/u.test(lines[i].trim()) &&
+            !(lines[i].includes("|") && i + 1 < lines.length && isTableSeparator(lines[i + 1]))
         ) {
             paraLines.push(lines[i]);
             i += 1;
@@ -194,9 +224,15 @@ function CodeBlock({ lang, content }: { lang: string; content: string }) {
         <div className="md-code-block" dir="ltr">
             <div className="md-code-header">
                 <span>{lang.length > 0 ? lang : "text"}</span>
-                <Button variant="ghost" size="xs" onClick={handleCopy} aria-label="Copy code">
-                    {copied ? <CheckIcon size={12} /> : <CopyIcon size={12} />}
-                    <span>{copied ? "Copied" : "Copy"}</span>
+                <Button
+                    variant="ghost"
+                    size="icon"
+                    className="md-code-copy-btn"
+                    onClick={handleCopy}
+                    aria-label={copied ? "Copied code" : "Copy code"}
+                    title={copied ? "Copied" : "Copy code"}
+                >
+                    {copied ? <CheckIcon size={13} /> : <CopyIcon size={13} />}
                 </Button>
             </div>
             <pre className="md-code-pre">
@@ -206,8 +242,8 @@ function CodeBlock({ lang, content }: { lang: string; content: string }) {
     );
 }
 
-export function MarkdownView({ text }: MarkdownViewProps) {
-    const blocks = parseBlocks(text);
+export const MarkdownView = memo(function MarkdownView({ text }: MarkdownViewProps) {
+    const blocks = useMemo(() => parseBlocks(text), [text]);
 
     return (
         <div className="md-content" dir="auto">
@@ -225,6 +261,36 @@ export function MarkdownView({ text }: MarkdownViewProps) {
                     }
                     case "hr":
                         return <hr key={key} />;
+                    case "table":
+                        return (
+                            <div key={key} className="md-table-wrap">
+                                <table className="md-table">
+                                    <thead>
+                                        <tr>
+                                            {block.headers.map((header, idx) => (
+                                                <th key={`${key}-th-${idx}`}>
+                                                    {renderInline(header, `${key}-th-${idx}`)}
+                                                </th>
+                                            ))}
+                                        </tr>
+                                    </thead>
+                                    <tbody>
+                                        {block.rows.map((row, rIdx) => (
+                                            <tr key={`${key}-tr-${rIdx}`}>
+                                                {row.map((cell, cIdx) => (
+                                                    <td key={`${key}-td-${rIdx}-${cIdx}`}>
+                                                        {renderInline(
+                                                            cell,
+                                                            `${key}-td-${rIdx}-${cIdx}`,
+                                                        )}
+                                                    </td>
+                                                ))}
+                                            </tr>
+                                        ))}
+                                    </tbody>
+                                </table>
+                            </div>
+                        );
                     case "blockquote":
                         return (
                             <blockquote key={key}>
@@ -270,4 +336,4 @@ export function MarkdownView({ text }: MarkdownViewProps) {
             })}
         </div>
     );
-}
+});

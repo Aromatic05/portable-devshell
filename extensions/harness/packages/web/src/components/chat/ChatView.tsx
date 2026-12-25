@@ -2,44 +2,53 @@ import type { ConnectionState, ThreadDetailState } from "@portable-devshell/harn
 import type {
     ApprovalDecision,
     ApprovalRecord,
-    DriverKind,
     DriverStatusEntry,
     ExecutionMode,
     InteractMode,
+    ProjectRecord,
     ThreadRecord,
 } from "@portable-devshell/harness-contracts";
-import { Fragment, useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useStableCallback } from "../../hooks/useStableCallback.js";
 import {
-    formatDriverLabel,
-    getDriverBadgeVariant,
+    getMonogramTone,
+    getProjectMonogram,
+    getStepItemSearchableText,
+    groupTranscriptBlocks,
     isThreadActiveRunState,
 } from "../../lib/format.js";
-import { Badge } from "../ui/Badge.js";
 import { Button } from "../ui/Button.js";
 import {
-    GitBranchIcon,
+    ArrowDownIcon,
+    CheckIcon,
+    CommandIcon,
+    CopyIcon,
     MenuIcon,
+    PanelLeftIcon,
     PanelRightIcon,
     PlusIcon,
     StopIcon,
-    TerminalIcon,
 } from "../ui/Icons.js";
-import { Select } from "../ui/Input.js";
 import { ChatComposer } from "./ChatComposer.js";
 import { ComposerBanner } from "./ComposerBanner.js";
-import { StepItemView } from "./StepItemView.js";
+import { FindBar } from "./FindBar.js";
+import { StepItemView, TurnWorkGroup } from "./StepItemView.js";
 
 export interface ChatViewProps {
     connectionState: ConnectionState;
     connectionError?: string;
     activeThread?: ThreadRecord;
+    activeProject?: ProjectRecord;
+    projects: readonly ProjectRecord[];
     threadDetail?: ThreadDetailState;
     allThreads: readonly ThreadRecord[];
     drivers: readonly DriverStatusEntry[];
     pendingApprovals: readonly ApprovalRecord[];
-    inspectorOpen: boolean;
+    sidebarCollapsed: boolean;
+    contextOpen: boolean;
     diffCount: number;
+    findOpen: boolean;
+    onCloseFind: () => void;
     onSelectThread: (threadId: string) => void;
     onSendMessage: (
         threadId: string,
@@ -47,100 +56,200 @@ export interface ChatViewProps {
         mode: InteractMode,
         executionMode: ExecutionMode,
     ) => void;
+    onLaunchpadSend: (input: {
+        projectId: string;
+        driverInstanceId?: string;
+        executionMode: ExecutionMode;
+        message: string;
+    }) => void;
     onAbortThread: (threadId: string) => void;
+    onRollbackTurn: (threadId: string, turnId: string) => void;
     onSwitchDriver: (threadId: string, driverInstanceId: string) => void;
-    onResolveApproval: (approvalId: string, decision: ApprovalDecision) => void;
+    onResolveApproval: (approvalId: string, decision: ApprovalDecision) => Promise<void>;
     onResync: () => void;
+    onApplyToken: (token: string) => void;
+    onClearToken: () => void;
     onOpenSpawnModal: () => void;
-    onQuickLaunchDriver: (driverKind: DriverKind, driverInstanceId?: string) => void;
-    onToggleInspector: () => void;
-    onOpenDiffTab: () => void;
+    onOpenNewProject: () => void;
+    onOpenCommandPalette: () => void;
+    onToggleSidebarCollapse: () => void;
+    onToggleContextCard: () => void;
+    onOpenDiffCard: () => void;
     onToggleMobileSidebar: () => void;
+    onCopyPath: (path: string) => void;
 }
-
-interface LaunchCardDescriptor {
-    kind: DriverKind;
-    title: string;
-    subtitle: string;
-}
-
-const LAUNCH_CARDS: readonly LaunchCardDescriptor[] = [
-    {
-        kind: "native",
-        title: "Native Harness",
-        subtitle:
-            "First-party multi-protocol engine with ContextCompiler, live steer, and native MCP.",
-    },
-    {
-        kind: "claude",
-        title: "Claude Code",
-        subtitle:
-            "Official Claude Code CLI with Per-Thread Scoped MCP Bridge and unified approvals.",
-    },
-    {
-        kind: "codex",
-        title: "Codex",
-        subtitle:
-            "Codex app-server driver with worktree isolation, diff checkpoints, and cross-agent collab.",
-    },
-    {
-        kind: "acp",
-        title: "Generic ACP",
-        subtitle:
-            "Strict Agent Client Protocol bridge for OpenCode, Gemini CLI, and custom ACP agents.",
-    },
-];
 
 export function ChatView({
     connectionState,
     connectionError,
     activeThread,
+    activeProject,
+    projects,
     threadDetail,
     allThreads,
     drivers,
     pendingApprovals,
-    inspectorOpen,
+    sidebarCollapsed,
+    contextOpen,
     diffCount,
+    findOpen,
+    onCloseFind,
     onSelectThread,
     onSendMessage,
+    onLaunchpadSend,
     onAbortThread,
+    onRollbackTurn,
     onSwitchDriver,
     onResolveApproval,
     onResync,
+    onApplyToken,
+    onClearToken,
     onOpenSpawnModal,
-    onQuickLaunchDriver,
-    onToggleInspector,
-    onOpenDiffTab,
+    onOpenNewProject,
+    onOpenCommandPalette,
+    onToggleSidebarCollapse,
+    onToggleContextCard,
+    onOpenDiffCard,
     onToggleMobileSidebar,
+    onCopyPath,
 }: ChatViewProps) {
     const [modeOverride, setModeOverride] = useState<ExecutionMode | undefined>(undefined);
     const [queuedFollowUps, setQueuedFollowUps] = useState<string[]>([]);
+    const [copiedPath, setCopiedPath] = useState(false);
+
+    // Launchpad state
+    const [launchProjectId, setLaunchProjectId] = useState<string>(projects[0]?.id ?? "");
+    const [launchDriverId, setLaunchDriverId] = useState<string>(drivers[0]?.config.id ?? "");
+    const [launchMode, setLaunchMode] = useState<ExecutionMode>("local-hybrid");
+
+    // In-thread find state
+    const [findQuery, setFindQuery] = useState("");
+    const [findIndex, setFindIndex] = useState(0);
+
+    // Sticky auto-scroll state
     const transcriptRef = useRef<HTMLDivElement | null>(null);
+    const transcriptInnerRef = useRef<HTMLDivElement | null>(null);
+    const stickyRef = useRef(true);
+    const [isAtBottom, setIsAtBottom] = useState(true);
 
     const activeThreadId = activeThread?.id;
 
     useEffect(() => {
-        setModeOverride(undefined);
-        setQueuedFollowUps([]);
-    }, [activeThreadId]);
-
-    const items = threadDetail?.items ?? [];
-    const itemCount = items.length;
-    const lastItemTextLen =
-        itemCount > 0 && "text" in items[itemCount - 1]
-            ? (items[itemCount - 1] as { text: string }).text.length
-            : 0;
+        if (launchProjectId.length === 0 && projects[0] !== undefined) {
+            setLaunchProjectId(projects[0].id);
+        }
+    }, [launchProjectId, projects]);
 
     useEffect(() => {
+        if (launchDriverId.length === 0 && drivers[0] !== undefined) {
+            setLaunchDriverId(drivers[0].config.id);
+        }
+    }, [launchDriverId, drivers]);
+
+    useEffect(() => {
+        setModeOverride(undefined);
+        setQueuedFollowUps([]);
+        stickyRef.current = true;
+        setIsAtBottom(true);
+        setFindQuery("");
+        setFindIndex(0);
+    }, [activeThreadId]);
+
+    useEffect(() => {
+        if (!findOpen) {
+            setFindQuery("");
+            setFindIndex(0);
+        }
+    }, [findOpen]);
+
+    const items = useMemo(() => threadDetail?.items ?? [], [threadDetail?.items]);
+    const turns = useMemo(() => threadDetail?.turns ?? [], [threadDetail?.turns]);
+
+    const isRunning = activeThread !== undefined && isThreadActiveRunState(activeThread.runState);
+
+    const transcriptBlocks = useMemo(
+        () => groupTranscriptBlocks(items, turns, isRunning),
+        [items, turns, isRunning],
+    );
+
+    // Find matches across transcript items
+    const matchingItemIds = useMemo(() => {
+        const needle = findQuery.trim().toLowerCase();
+        if (!findOpen || needle.length === 0) {
+            return [];
+        }
+        const ids: string[] = [];
+        for (const item of items) {
+            if (getStepItemSearchableText(item).toLowerCase().includes(needle)) {
+                ids.push(item.id);
+            }
+        }
+        return ids;
+    }, [findOpen, findQuery, items]);
+
+    const safeFindIndex = matchingItemIds.length === 0 ? 0 : findIndex % matchingItemIds.length;
+    const activeMatchItemId =
+        matchingItemIds.length > 0 ? matchingItemIds[safeFindIndex] : undefined;
+
+    useEffect(() => {
+        if (activeMatchItemId === undefined) {
+            return;
+        }
+        const el = transcriptRef.current?.querySelector<HTMLElement>(
+            `[data-item-id="${activeMatchItemId}"]`,
+        );
+        if (el !== null && el !== undefined && typeof el.scrollIntoView === "function") {
+            el.scrollIntoView({ block: "center" });
+        }
+    }, [activeMatchItemId]);
+
+    const scrollToBottom = useStableCallback((): void => {
         const el = transcriptRef.current;
         if (el === null) {
             return;
         }
-        const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
-        if (distanceFromBottom < 140) {
-            el.scrollTop = el.scrollHeight;
+        el.scrollTop = el.scrollHeight;
+        stickyRef.current = true;
+        setIsAtBottom(true);
+    });
+
+    const handleTranscriptScroll = useStableCallback((): void => {
+        const el = transcriptRef.current;
+        if (el === null) {
+            return;
         }
-    }, [itemCount, lastItemTextLen, activeThreadId]);
+        const distance = el.scrollHeight - el.scrollTop - el.clientHeight;
+        const nearBottom = distance < 64;
+        stickyRef.current = nearBottom;
+        setIsAtBottom(nearBottom);
+    });
+
+    const lastItemLen =
+        items.length > 0 && "text" in items[items.length - 1]
+            ? (items[items.length - 1] as { text: string }).text.length
+            : 0;
+
+    useLayoutEffect(() => {
+        const el = transcriptRef.current;
+        if (el === null || !stickyRef.current) {
+            return;
+        }
+        el.scrollTop = el.scrollHeight;
+    }, [items.length, lastItemLen, activeThreadId]);
+
+    useEffect(() => {
+        const inner = transcriptInnerRef.current;
+        if (inner === null || typeof ResizeObserver === "undefined") {
+            return undefined;
+        }
+        const observer = new ResizeObserver(() => {
+            if (stickyRef.current && transcriptRef.current !== null) {
+                transcriptRef.current.scrollTop = transcriptRef.current.scrollHeight;
+            }
+        });
+        observer.observe(inner);
+        return () => observer.disconnect();
+    }, [activeThreadId]);
 
     const threadByPath = useMemo(() => {
         const map = new Map<string, ThreadRecord>();
@@ -160,13 +269,15 @@ export function ChatView({
 
     const effectiveExecutionMode: ExecutionMode =
         modeOverride ?? activeThread?.executionMode ?? "local-hybrid";
-    const isRunning = activeThread !== undefined && isThreadActiveRunState(activeThread.runState);
     const canSteer = activeDriverEntry?.capabilities.steer ?? true;
+    const canRollback = activeDriverEntry?.capabilities.rollbackConversation === true;
 
     const handleSend = useStableCallback((message: string, mode: InteractMode): void => {
         if (activeThread === undefined) {
             return;
         }
+        stickyRef.current = true;
+        setIsAtBottom(true);
         if (isRunning && mode === "followUp") {
             setQueuedFollowUps((prev) => [...prev, message]);
         }
@@ -186,27 +297,29 @@ export function ChatView({
         }
     });
 
-    const handleClearQueue = useStableCallback((): void => {
-        setQueuedFollowUps([]);
+    const handleCopyActivePath = useStableCallback((): void => {
+        if (activeThread === undefined) {
+            return;
+        }
+        onCopyPath(activeThread.path);
+        setCopiedPath(true);
+        setTimeout(() => setCopiedPath(false), 1400);
     });
 
-    const breadcrumbSegments = useMemo(() => {
-        if (activeThread === undefined) {
-            return [];
+    const handleRollback = useStableCallback((turnId: string): void => {
+        if (activeThread !== undefined) {
+            onRollbackTurn(activeThread.id, turnId);
         }
-        const parts = activeThread.path.split("/").filter((part) => part.length > 0);
-        return parts.map((segment, index) => {
-            const fullPath = `/${parts.slice(0, index + 1).join("/")}`;
-            return {
-                segment,
-                fullPath,
-                targetThread: threadByPath.get(fullPath),
-                isLast: index === parts.length - 1,
-            };
-        });
-    }, [activeThread, threadByPath]);
+    });
 
+    // Empty / New Session Launchpad
     if (activeThread === undefined) {
+        const selectedLaunchProject = projects.find((p) => p.id === launchProjectId) ?? projects[0];
+        const headline =
+            selectedLaunchProject !== undefined
+                ? `What would you like to build in ${selectedLaunchProject.name}?`
+                : "What would you like to build?";
+
         return (
             <main className="chat-workspace">
                 <header className="chat-topbar">
@@ -216,74 +329,117 @@ export function ChatView({
                             size="icon"
                             className="mobile-only"
                             aria-label="Open sidebar"
+                            title="Open sidebar"
                             onClick={onToggleMobileSidebar}
                         >
-                            <MenuIcon />
+                            <MenuIcon size={16} />
                         </Button>
-                        <span style={{ fontWeight: 600, fontSize: 13 }}>Launchpad</span>
+                        {sidebarCollapsed ? (
+                            <Button
+                                variant="ghost"
+                                size="icon"
+                                className="desktop-only"
+                                aria-label="Expand sidebar"
+                                title="Expand sidebar"
+                                onClick={onToggleSidebarCollapse}
+                            >
+                                <PanelLeftIcon size={16} />
+                            </Button>
+                        ) : null}
+                        <span className="topbar-thread-title">New Session</span>
                     </div>
+
                     <div className="chat-topbar-right">
-                        <Button variant="ghost" size="sm" onClick={onToggleInspector}>
-                            <PanelRightIcon size={14} />
-                            <span>{inspectorOpen ? "Hide Inspector" : "Inspector"}</span>
+                        <Button
+                            variant="ghost"
+                            size="icon"
+                            aria-label="Command palette"
+                            title="Command palette (⌘K)"
+                            onClick={onOpenCommandPalette}
+                        >
+                            <CommandIcon size={15} />
+                        </Button>
+                        <Button
+                            variant="ghost"
+                            size="icon"
+                            aria-label="Toggle context card"
+                            title="Toggle context card"
+                            onClick={onToggleContextCard}
+                        >
+                            <PanelRightIcon size={16} />
                         </Button>
                     </div>
                 </header>
 
-                <div className="welcome-view">
-                    <div className="welcome-container">
-                        <div className="welcome-hero">
-                            <Badge variant="blue" size="sm" style={{ alignSelf: "flex-start" }}>
-                                DevShell Native Agent Harness
-                            </Badge>
-                            <h1 className="welcome-title">
-                                Orchestrate heterogeneous coding agents in one control plane.
-                            </h1>
-                            <p className="welcome-subtitle">
-                                Launch a Native Harness session or drive Claude Code, Codex, and ACP
-                                CLIs with shared SQLite memory, unified approvals, and Git worktree
-                                checkpoints.
-                            </p>
-                        </div>
+                <div className="launchpad-view">
+                    <div className="launchpad-container">
+                        <h1 className="launchpad-headline">{headline}</h1>
 
-                        <div className="driver-launch-grid">
-                            {LAUNCH_CARDS.map((card) => {
-                                const matchingDriver = drivers.find(
-                                    (entry) =>
-                                        entry.config.driver === card.kind && entry.config.enabled,
-                                );
-                                return (
-                                    <button
-                                        key={card.kind}
-                                        type="button"
-                                        className="driver-launch-card"
-                                        onClick={() =>
-                                            onQuickLaunchDriver(
-                                                card.kind,
-                                                matchingDriver?.config.id,
-                                            )
-                                        }
-                                    >
-                                        <div className="driver-launch-top">
-                                            <span className="driver-launch-name">{card.title}</span>
-                                            <Badge
-                                                variant={
-                                                    matchingDriver?.available === true
-                                                        ? "emerald"
-                                                        : getDriverBadgeVariant(card.kind)
-                                                }
-                                                size="xs"
+                        <ComposerBanner
+                            connectionState={connectionState}
+                            connectionError={connectionError}
+                            pendingApprovals={pendingApprovals}
+                            queuedFollowUps={[]}
+                            onResolveApproval={onResolveApproval}
+                            onResync={onResync}
+                            onApplyToken={onApplyToken}
+                            onClearToken={onClearToken}
+                            onClearQueue={() => undefined}
+                        />
+
+                        {projects.length > 1 ? (
+                            <div className="launchpad-project-row">
+                                {projects.map((proj) => {
+                                    const selected = proj.id === selectedLaunchProject?.id;
+                                    const tone = getMonogramTone(proj.name);
+                                    return (
+                                        <button
+                                            key={proj.id}
+                                            type="button"
+                                            className={`launchpad-project-pill${selected ? " launchpad-project-pill--active" : ""}`}
+                                            onClick={() => setLaunchProjectId(proj.id)}
+                                        >
+                                            <span
+                                                className={`project-monogram project-monogram--${tone}`}
+                                                aria-hidden="true"
                                             >
-                                                {matchingDriver?.available === true
-                                                    ? "Ready"
-                                                    : formatDriverLabel(card.kind)}
-                                            </Badge>
-                                        </div>
-                                        <p className="driver-launch-desc">{card.subtitle}</p>
-                                    </button>
-                                );
-                            })}
-                        </div>
+                                                {getProjectMonogram(proj.name)}
+                                            </span>
+                                            <span>{proj.name}</span>
+                                        </button>
+                                    );
+                                })}
+                            </div>
+                        ) : null}
+
+                        <ChatComposer
+                            draftKey="launchpad"
+                            disabled={false}
+                            isRunning={false}
+                            canSteer={false}
+                            drivers={drivers}
+                            selectedDriverId={launchDriverId}
+                            executionMode={launchMode}
+                            instanceName={selectedLaunchProject?.target.instance ?? "local"}
+                            leftActionLabel="New project"
+                            onLeftAction={onOpenNewProject}
+                            onChangeDriver={setLaunchDriverId}
+                            onChangeExecutionMode={setLaunchMode}
+                            onSend={(message) => {
+                                if (selectedLaunchProject === undefined) {
+                                    onOpenNewProject();
+                                    return;
+                                }
+                                onLaunchpadSend({
+                                    projectId: selectedLaunchProject.id,
+                                    driverInstanceId:
+                                        launchDriverId.length > 0 ? launchDriverId : undefined,
+                                    executionMode: launchMode,
+                                    message,
+                                });
+                            }}
+                            onAbort={() => undefined}
+                        />
                     </div>
                 </div>
             </main>
@@ -296,6 +452,9 @@ export function ChatView({
             approval.threadPath.startsWith(`/${activeThread.sid}/`),
     );
 
+    const projectName = activeProject?.name ?? "Workspace";
+    const monogramTone = getMonogramTone(projectName);
+
     return (
         <main className="chat-workspace">
             <header className="chat-topbar">
@@ -305,148 +464,191 @@ export function ChatView({
                         size="icon"
                         className="mobile-only"
                         aria-label="Open sidebar"
+                        title="Open sidebar"
                         onClick={onToggleMobileSidebar}
                     >
-                        <MenuIcon />
+                        <MenuIcon size={16} />
                     </Button>
 
-                    <nav className="path-breadcrumb" aria-label="Agent path" dir="ltr">
-                        {breadcrumbSegments.map((seg) => (
-                            <Fragment key={seg.fullPath}>
-                                <span style={{ color: "var(--text-muted)" }}>/</span>
-                                {seg.targetThread !== undefined && !seg.isLast ? (
-                                    <button
-                                        type="button"
-                                        className="path-segment-btn"
-                                        onClick={() => onSelectThread(seg.targetThread!.id)}
-                                    >
-                                        {seg.segment}
-                                    </button>
-                                ) : (
-                                    <span
-                                        className={seg.isLast ? "path-segment-current" : undefined}
-                                        style={{ padding: "2px 3px" }}
-                                    >
-                                        {seg.segment}
-                                    </span>
-                                )}
-                            </Fragment>
-                        ))}
-                    </nav>
+                    {sidebarCollapsed ? (
+                        <Button
+                            variant="ghost"
+                            size="icon"
+                            className="desktop-only"
+                            aria-label="Expand sidebar"
+                            title="Expand sidebar"
+                            onClick={onToggleSidebarCollapse}
+                        >
+                            <PanelLeftIcon size={16} />
+                        </Button>
+                    ) : null}
+
+                    <span
+                        className={`project-monogram project-monogram--${monogramTone}`}
+                        aria-hidden="true"
+                    >
+                        {getProjectMonogram(projectName)}
+                    </span>
+
+                    <div className="topbar-title-group" title={activeThread.path}>
+                        <span className="topbar-project-name">{projectName}</span>
+                        <span className="topbar-sep" aria-hidden="true">
+                            /
+                        </span>
+                        <span className="topbar-thread-title" dir="auto">
+                            {activeThread.title}
+                        </span>
+                    </div>
+
+                    <button
+                        type="button"
+                        className="topbar-copy-path-btn"
+                        aria-label={`Copy path ${activeThread.path}`}
+                        title={
+                            copiedPath ? `Copied ${activeThread.path}` : `Copy ${activeThread.path}`
+                        }
+                        onClick={handleCopyActivePath}
+                    >
+                        {copiedPath ? <CheckIcon size={13} /> : <CopyIcon size={13} />}
+                    </button>
                 </div>
 
                 <div className="chat-topbar-right">
-                    <Select
-                        aria-label="Switch driver"
-                        value={activeThread.driverInstanceId}
-                        onChange={(event) => onSwitchDriver(activeThread.id, event.target.value)}
-                        style={{ width: "auto", minWidth: 132 }}
-                    >
-                        {drivers.length > 0 ? (
-                            drivers.map((entry) => (
-                                <option key={entry.config.id} value={entry.config.id}>
-                                    {entry.config.name} ({formatDriverLabel(entry.config.driver)})
-                                </option>
-                            ))
-                        ) : (
-                            <option value={activeThread.driverInstanceId}>
-                                {formatDriverLabel(activeThread.driverKind)}
-                            </option>
-                        )}
-                    </Select>
-
-                    <div className="segmented-control" role="group" aria-label="Execution mode">
-                        <button
-                            type="button"
-                            className={`segmented-btn${effectiveExecutionMode === "local-hybrid" ? " segmented-btn--active" : ""}`}
-                            onClick={() => setModeOverride("local-hybrid")}
-                        >
-                            local-hybrid
-                        </button>
-                        <button
-                            type="button"
-                            className={`segmented-btn${effectiveExecutionMode === "devshell-strict" ? " segmented-btn--active" : ""}`}
-                            onClick={() => setModeOverride("devshell-strict")}
-                        >
-                            devshell-strict
-                        </button>
-                    </div>
-
-                    <span
-                        className="target-pill"
-                        dir="ltr"
-                        title={`${activeThread.target.instance}:${activeThread.target.path}`}
-                    >
-                        {activeThread.target.worktree !== undefined ? (
-                            <>
-                                <GitBranchIcon size={11} />
-                                <span>{activeThread.target.worktree.branch}</span>
-                            </>
-                        ) : (
-                            <>
-                                <TerminalIcon size={11} />
-                                <span>{activeThread.target.instance}</span>
-                            </>
-                        )}
-                    </span>
-
-                    <Button variant="secondary" size="sm" onClick={onOpenSpawnModal}>
-                        <PlusIcon size={12} />
-                        <span>Spawn Child</span>
-                    </Button>
-
                     {isRunning ? (
-                        <Button variant="danger" size="sm" onClick={handleAbort}>
-                            <StopIcon size={12} />
-                            <span>Abort</span>
+                        <Button
+                            variant="danger"
+                            size="xs"
+                            aria-label="Stop run"
+                            title="Stop active run"
+                            onClick={handleAbort}
+                        >
+                            <StopIcon size={11} />
+                            <span>Stop</span>
                         </Button>
                     ) : null}
 
                     <Button
-                        variant={inspectorOpen ? "secondary" : "ghost"}
-                        size="sm"
-                        onClick={onToggleInspector}
-                        aria-label="Toggle inspector"
+                        variant="ghost"
+                        size="icon"
+                        aria-label="Command palette"
+                        title="Command palette (⌘K)"
+                        onClick={onOpenCommandPalette}
                     >
-                        <PanelRightIcon size={14} />
+                        <CommandIcon size={15} />
+                    </Button>
+
+                    <Button
+                        variant="ghost"
+                        size="icon"
+                        aria-label="Spawn subagent"
+                        title="Spawn subagent"
+                        onClick={onOpenSpawnModal}
+                    >
+                        <PlusIcon size={16} />
+                    </Button>
+
+                    <Button
+                        variant={contextOpen ? "secondary" : "ghost"}
+                        size="icon"
+                        className="topbar-context-btn"
+                        aria-label="Toggle context card"
+                        title="Toggle context card"
+                        onClick={onToggleContextCard}
+                    >
+                        <PanelRightIcon size={16} />
                         {diffCount > 0 ? (
-                            <Badge variant="blue" size="xs" mono>
-                                {diffCount}
-                            </Badge>
+                            <span className="topbar-diff-dot" aria-hidden="true" />
                         ) : null}
                     </Button>
                 </div>
             </header>
 
-            <section
-                ref={transcriptRef}
-                className="chat-transcript"
-                aria-label="Conversation transcript"
-            >
-                <div className="chat-transcript-inner">
-                    {items.length === 0 ? (
-                        <div className="empty-panel-state" style={{ paddingTop: 64 }}>
-                            <strong style={{ color: "var(--text-primary)", fontSize: 14 }}>
-                                {activeThread.title}
-                            </strong>
-                            <span className="mono" dir="ltr" style={{ fontSize: 11.5 }}>
-                                {activeThread.path} · {activeThread.target.instance}:
-                                {activeThread.target.path}
-                            </span>
-                            <span>Send a prompt below to start this turn.</span>
-                        </div>
-                    ) : (
-                        items.map((item) => (
-                            <StepItemView
-                                key={item.id}
-                                item={item}
-                                onJumpToPath={handleJumpToPath}
-                                onOpenDiffTab={onOpenDiffTab}
-                            />
-                        ))
-                    )}
-                </div>
-            </section>
+            <div className="chat-stage">
+                <FindBar
+                    open={findOpen}
+                    query={findQuery}
+                    matchCount={matchingItemIds.length}
+                    activeMatchIndex={safeFindIndex}
+                    onChangeQuery={(q) => {
+                        setFindQuery(q);
+                        setFindIndex(0);
+                    }}
+                    onNext={() =>
+                        setFindIndex((prev) =>
+                            matchingItemIds.length === 0 ? 0 : (prev + 1) % matchingItemIds.length,
+                        )
+                    }
+                    onPrev={() =>
+                        setFindIndex((prev) =>
+                            matchingItemIds.length === 0
+                                ? 0
+                                : (prev - 1 + matchingItemIds.length) % matchingItemIds.length,
+                        )
+                    }
+                    onClose={onCloseFind}
+                />
+
+                <section
+                    ref={transcriptRef}
+                    className="chat-transcript"
+                    aria-label="Conversation transcript"
+                    onScroll={handleTranscriptScroll}
+                >
+                    <div ref={transcriptInnerRef} className="chat-transcript-inner">
+                        {items.length === 0 ? (
+                            <div className="transcript-empty">
+                                <h2 className="transcript-empty-title" dir="auto">
+                                    {activeThread.title}
+                                </h2>
+                                <span className="mono transcript-empty-path" dir="ltr">
+                                    {activeThread.path} · {activeThread.target.instance}:
+                                    {activeThread.target.path}
+                                </span>
+                            </div>
+                        ) : (
+                            transcriptBlocks.map((block) => {
+                                if (block.kind === "work_group") {
+                                    const containsMatch =
+                                        activeMatchItemId !== undefined &&
+                                        block.items.some((entry) => entry.id === activeMatchItemId);
+                                    return (
+                                        <TurnWorkGroup
+                                            key={block.id}
+                                            groupId={block.id}
+                                            items={block.items}
+                                            isLive={block.isLive}
+                                            forceExpanded={containsMatch}
+                                            highlightedItemId={activeMatchItemId}
+                                            onJumpToPath={handleJumpToPath}
+                                            onOpenDiffTab={onOpenDiffCard}
+                                        />
+                                    );
+                                }
+                                return (
+                                    <StepItemView
+                                        key={block.item.id}
+                                        item={block.item}
+                                        turn={block.turn}
+                                        showTurnFooter={block.showTurnFooter}
+                                        canRollback={canRollback}
+                                        highlighted={activeMatchItemId === block.item.id}
+                                        onJumpToPath={handleJumpToPath}
+                                        onOpenDiffTab={onOpenDiffCard}
+                                        onRollbackTurn={handleRollback}
+                                    />
+                                );
+                            })
+                        )}
+                    </div>
+                </section>
+
+                {!isAtBottom && items.length > 0 ? (
+                    <button type="button" className="scroll-bottom-pill" onClick={scrollToBottom}>
+                        <ArrowDownIcon size={13} />
+                        <span>Scroll to bottom</span>
+                    </button>
+                ) : null}
+            </div>
 
             <div className="composer-dock">
                 <div className="composer-dock-inner">
@@ -457,19 +659,26 @@ export function ChatView({
                         queuedFollowUps={queuedFollowUps}
                         onResolveApproval={onResolveApproval}
                         onResync={onResync}
-                        onClearQueue={handleClearQueue}
+                        onApplyToken={onApplyToken}
+                        onClearToken={onClearToken}
+                        onClearQueue={() => setQueuedFollowUps([])}
                     />
 
                     <ChatComposer
+                        draftKey={activeThread.id}
                         disabled={activeThread.lifecycle === "terminated"}
                         isRunning={isRunning}
                         canSteer={canSteer}
+                        drivers={drivers}
+                        selectedDriverId={activeThread.driverInstanceId}
+                        selectedModel={activeThread.model}
                         executionMode={effectiveExecutionMode}
-                        driverLabel={
-                            activeDriverEntry?.config.name ??
-                            formatDriverLabel(activeThread.driverKind)
-                        }
-                        model={activeThread.model ?? activeDriverEntry?.config.model}
+                        instanceName={activeThread.target.instance}
+                        worktreeBranch={activeThread.target.worktree?.branch}
+                        leftActionLabel="Spawn subagent"
+                        onLeftAction={onOpenSpawnModal}
+                        onChangeDriver={(driverId) => onSwitchDriver(activeThread.id, driverId)}
+                        onChangeExecutionMode={setModeOverride}
                         onSend={handleSend}
                         onAbort={handleAbort}
                     />

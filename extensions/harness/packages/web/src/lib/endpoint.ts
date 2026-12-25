@@ -1,12 +1,14 @@
-import { deriveWebSocketUrl } from "@portable-devshell/harness-client-runtime";
+import { deriveRpcUrl, deriveWebSocketUrl } from "@portable-devshell/harness-client-runtime";
 
 export interface HarnessEndpoints {
     baseUrl: string;
     wsUrl: string;
+    rpcUrl: string;
     token?: string;
 }
 
-const TOKEN_STORAGE_KEY = "devshell.harness.token";
+export const TOKEN_STORAGE_KEY = "devshell.harness.token";
+export const DEFAULT_HARNESS_FALLBACK_URL = "http://127.0.0.1:17920/";
 
 function stripIndexHtmlAndTrailingSlash(pathname: string): string {
     let cleaned = pathname;
@@ -27,22 +29,7 @@ export function resolveBaseUrlFromHref(href: string): string {
     return `${parsed.origin}${normalizedPath}`;
 }
 
-function readRuntimeToken(href: string): string | undefined {
-    try {
-        const parsed = new URL(href);
-        const queryToken = parsed.searchParams.get("token");
-        if (queryToken !== null && queryToken.length > 0) {
-            try {
-                globalThis.sessionStorage?.setItem(TOKEN_STORAGE_KEY, queryToken);
-            } catch {
-                // Ignore restricted storage environments
-            }
-            return queryToken;
-        }
-    } catch {
-        // Ignore malformed URLs
-    }
-
+export function getStoredToken(): string | undefined {
     try {
         const sessionToken = globalThis.sessionStorage?.getItem(TOKEN_STORAGE_KEY);
         if (sessionToken !== null && sessionToken.length > 0) {
@@ -55,19 +42,72 @@ function readRuntimeToken(href: string): string | undefined {
     } catch {
         // Ignore restricted storage environments
     }
-
     return undefined;
 }
 
-export function resolveHarnessEndpoints(
-    href: string = typeof window !== "undefined" ? window.location.href : "http://127.0.0.1:4200/",
-): HarnessEndpoints {
-    const baseUrl = resolveBaseUrlFromHref(href);
-    const token = readRuntimeToken(href);
-    const wsUrl = deriveWebSocketUrl(baseUrl, token);
+export function setStoredToken(token: string | undefined): void {
+    const normalized = token?.trim();
+    try {
+        if (normalized !== undefined && normalized.length > 0) {
+            globalThis.sessionStorage?.setItem(TOKEN_STORAGE_KEY, normalized);
+        } else {
+            globalThis.sessionStorage?.removeItem(TOKEN_STORAGE_KEY);
+            globalThis.localStorage?.removeItem(TOKEN_STORAGE_KEY);
+        }
+    } catch {
+        // Ignore restricted storage environments
+    }
+}
+
+function stripTokenFromBrowserLocation(): void {
+    if (typeof window === "undefined" || typeof window.history?.replaceState !== "function") {
+        return;
+    }
+    try {
+        const current = new URL(window.location.href);
+        if (!current.searchParams.has("token")) {
+            return;
+        }
+        current.searchParams.delete("token");
+        const nextUrl = `${current.pathname}${current.search}${current.hash}`;
+        window.history.replaceState(window.history.state, "", nextUrl);
+    } catch {
+        // Ignore history API restrictions
+    }
+}
+
+function readRuntimeToken(href: string, shouldStripLocation: boolean): string | undefined {
+    try {
+        const parsed = new URL(href);
+        const queryToken = parsed.searchParams.get("token");
+        if (queryToken !== null && queryToken.length > 0) {
+            setStoredToken(queryToken);
+            if (shouldStripLocation) {
+                stripTokenFromBrowserLocation();
+            }
+            return queryToken;
+        }
+    } catch {
+        // Ignore malformed URLs
+    }
+
+    return getStoredToken();
+}
+
+export function resolveHarnessEndpoints(href?: string): HarnessEndpoints {
+    const effectiveHref =
+        href ??
+        (typeof window !== "undefined" ? window.location.href : DEFAULT_HARNESS_FALLBACK_URL);
+    const shouldStripLocation =
+        typeof window !== "undefined" && (href === undefined || href === window.location.href);
+    const baseUrl = resolveBaseUrlFromHref(effectiveHref);
+    const token = readRuntimeToken(effectiveHref, shouldStripLocation);
+    const wsUrl = deriveWebSocketUrl(baseUrl);
+    const rpcUrl = deriveRpcUrl(baseUrl);
     return {
         baseUrl,
         wsUrl,
+        rpcUrl,
         ...(token !== undefined ? { token } : {}),
     };
 }
