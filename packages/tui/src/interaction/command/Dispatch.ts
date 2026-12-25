@@ -400,6 +400,10 @@ export class TuiCommandDispatcher {
             case "approval.open":
                 this.#audit.openDetail(intent.instance, intent.approvalId);
                 return true;
+            case "approval.activateAction":
+                return await this.#audit.activate(intent.action);
+            case "approval.jumpPending":
+                return this.#jumpToPendingApproval();
             case "approval.decide":
                 return await this.#decideApproval(
                     intent.instance,
@@ -442,16 +446,18 @@ export class TuiCommandDispatcher {
             case "approval.back":
                 this.#audit.returnToPage();
                 return true;
-            case "toolForm.open":
+            case "toolForm.open": {
+                const initialInput = intent.toolName === "bash_run" ? '{"command":""}' : "{}";
                 this.#focusManager.pushRestore("toolForm");
                 this.#store.pushOverlay({
-                    cursor: '{"command":""}'.length,
-                    input: '{"command":""}',
+                    cursor: initialInput.length,
+                    input: initialInput,
                     instance: intent.instance,
                     kind: "tool-form",
                     toolName: intent.toolName,
                 });
                 return true;
+            }
             case "toolForm.append":
             case "toolForm.backspace":
             case "toolForm.delete":
@@ -582,6 +588,70 @@ export class TuiCommandDispatcher {
             return await this.#editor.activate();
         }
         return true;
+    }
+
+    #jumpToPendingApproval(): boolean {
+        const state = this.#store.getState();
+        const domains = this.#projection.domains;
+        const overviewInstances = domains.overview.overview?.instances ?? [];
+        const candidates = [
+            ...new Set([
+                ...(state.ui.selectedInstance === undefined ? [] : [state.ui.selectedInstance]),
+                ...overviewInstances
+                    .filter((entry) => entry.pendingApprovals > 0)
+                    .map((entry) => entry.name),
+                ...domains.instances.instances.map((entry) => entry.name),
+            ]),
+        ];
+
+        for (const instance of candidates) {
+            const pending = domains
+                .approval(instance)
+                .approvals.find((approval) => approval.status === "pending");
+            if (pending !== undefined) {
+                const targetRoute =
+                    pending.ctxId !== undefined && pending.ctxId.length > 0
+                        ? ({
+                              ctxId: pending.ctxId,
+                              page: "audit",
+                              scope: "context",
+                              view: "context",
+                          } as const)
+                        : ({ page: "audit", scope: "unscoped", view: "context" } as const);
+                this.#store.setSelectedInstance(instance);
+                this.#store.setSelectedPage("audit");
+                this.#store.resetRoute();
+                this.#store.pushRoute(targetRoute);
+                this.#store.setFocusScope("mainBoxes");
+                this.#store.setMainFocusId(`approval-${pending.approvalId}`);
+                this.#audit.openDetail(instance, pending.approvalId);
+                return true;
+            }
+        }
+
+        const pendingOverview = overviewInstances.find((entry) => entry.pendingApprovals > 0);
+        if (pendingOverview !== undefined) {
+            this.#store.setSelectedInstance(pendingOverview.name);
+            this.#store.setSelectedPage("audit");
+            this.#store.setFocusScope("mainBoxes");
+            this.#focus.syncMainFocus();
+            this.#store.setScreenStatus(
+                "audit",
+                `Jumped to pending approvals on ${pendingOverview.name}.`,
+            );
+            return true;
+        }
+
+        if (domains.mcp.approvals.some((approval) => approval.status === "pending")) {
+            this.#store.setSelectedPage("connections");
+            this.#store.setFocusScope("mainBoxes");
+            this.#focus.syncMainFocus();
+            this.#store.setScreenStatus("connections", "Jumped to pending OAuth approvals.");
+            return true;
+        }
+
+        this.#store.setScreenStatus(state.ui.selectedPage, "No pending approvals.");
+        return false;
     }
 
     async #decideApproval(

@@ -81,7 +81,7 @@ export function TuiApp(props: TuiAppProps) {
         <Box height={renderRows} width={viewport.columns}>
             <TuiRootLayout
                 columns={viewport.columns}
-                footer={<TuiComponentFooter text={footer.text} />}
+                footer={<TuiComponentFooter columns={viewport.columns} text={footer.text} />}
                 header={
                     <TuiComponentHeader
                         stateLabel={connection.status}
