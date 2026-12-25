@@ -65,7 +65,7 @@ export const browserCapability = defineCapabilityObject({
             summary: "Click an interactive element by snapshot ref.",
         },
         {
-            input: strictObj({ ref: nonEmpty, text: nonEmpty }),
+            input: strictObj({ ref: nonEmpty, text: Type.String() }),
             mutating: true,
             name: "fill",
             summary: "Fill text or a stored credential name into an input ref.",
@@ -155,7 +155,7 @@ export const browserCapability = defineCapabilityObject({
         },
         {
             cli: { positionals: ["ref", "text"] },
-            input: strictObj({ profile: optStr, ref: nonEmpty, text: nonEmpty }),
+            input: strictObj({ profile: optStr, ref: nonEmpty, text: Type.String() }),
             mutating: true,
             name: "fill",
             summary: "Fill text or a stored credential name into an input ref.",
@@ -575,8 +575,12 @@ async function runProfileAction(
             return await runCmd(["goto", reqStr(args, "url")]);
         case "click":
             return await runCmd(["click", reqStr(args, "ref")]);
-        case "fill":
-            return await runCmd(["fill", reqStr(args, "ref"), reqStr(args, "text")]);
+        case "fill": {
+            const text = args.text;
+            if (typeof text !== "string")
+                throw new TypeError('Browser method requires a string "text".');
+            return await runCmd(["fill", reqStr(args, "ref"), text]);
+        }
         case "press":
             return await runCmd(["press", reqStr(args, "key")]);
         case "screenshot": {
