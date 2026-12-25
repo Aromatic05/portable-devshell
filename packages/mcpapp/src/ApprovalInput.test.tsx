@@ -51,3 +51,56 @@ test("authorized pending full input is fetched on demand and tail is readable be
     await click("Hide full input");
     expect(container.textContent).not.toContain("TAIL-MCPAPP");
 });
+
+test("ApprovalInput shows error detail and inline Retry button on failure and renders confirmation message + Retry now in AppView", async () => {
+    const state = snapshot();
+    state.presentation.primary!.inputAvailable = true;
+    state.presentation.primary!.actions = [
+        {
+            id: "approve",
+            label: "Approve",
+            confirmation: { message: "This runs a destructive shell command." },
+        },
+    ];
+    let inputAttempts = 0;
+    let watchAttempts = 0;
+    let snapshotAttempts = 0;
+    serve((url, init) => {
+        if (url.pathname.endsWith("/snapshot")) {
+            snapshotAttempts++;
+            return response(state);
+        }
+        if (url.pathname.endsWith("/approval-input")) {
+            inputAttempts++;
+            if (inputAttempts === 1) return new Response("{}", { status: 503 });
+            return response({ approvalId: "approval-a", originalInput: '{"command":"ls -la"}' });
+        }
+        if (url.pathname.endsWith("/watch")) {
+            watchAttempts++;
+            if (watchAttempts === 1) return new Response("{}", { status: 503 });
+            return hold(init?.signal);
+        }
+        return hold(init?.signal);
+    });
+    await render(<AppView view="interaction" />);
+    await authorize();
+
+    // Live watch failed once and is in backoff -> "Retry now" button triggers immediate reconnect.
+    expect(container.textContent).toContain("Retry now");
+    await click("Retry now");
+    expect(snapshotAttempts).toBeGreaterThanOrEqual(2);
+
+    // ApprovalInput fails on first attempt, renders categorized error + inline Retry button.
+    await click("Show full input");
+    expect(container.querySelector('[role="alert"]')?.textContent).toContain(
+        "Approval input is temporarily unavailable.",
+    );
+    await click("Retry");
+    expect(
+        container.querySelector<HTMLElement>('[aria-label="Original approval input"]')?.textContent,
+    ).toBe('{"command":"ls -la"}');
+
+    // Clicking an action with confirmation renders action.confirmation.message.
+    await click("Approve");
+    expect(container.textContent).toContain("This runs a destructive shell command.");
+});

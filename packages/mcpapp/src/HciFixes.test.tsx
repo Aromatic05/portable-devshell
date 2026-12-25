@@ -294,3 +294,55 @@ test("ToolCallInline enforces initialName matching and extracts widgetPayload.in
     expect(host.textContent).not.toContain("foreign-payload");
     expect(host.textContent).toContain("Linux devshell");
 });
+
+test("WorkspaceDashboard filters Activity tab items client-side", async () => {
+    const timeline = [
+        {
+            at: "2026-01-01T00:00:01.000Z",
+            callId: "call-1",
+            name: "bash_run",
+            state: "completed",
+            target: "pnpm test",
+        },
+        {
+            at: "2026-01-01T00:00:02.000Z",
+            callId: "call-2",
+            name: "file_read",
+            state: "completed",
+            target: "README.md",
+        },
+    ];
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
+        if (String(input).includes("/timeline"))
+            return jsonResponse({ activity: timeline, ctxId: "ctx-filter" });
+        return new Response("{}", { status: 404 });
+    }) as typeof fetch;
+
+    await mount(
+        <WorkspaceDashboard
+            snapshot={makeSnapshot("ctx-filter")}
+            session={makeSession("ctx-filter", "tok-dddddddddddddddd")}
+            renderItem={() => null}
+        />,
+    );
+    await clickEl(findButton("Activity"));
+    expect(container!.textContent).toContain("pnpm test");
+    expect(container!.textContent).toContain("file_read");
+
+    const filterInput = container!.querySelector<HTMLInputElement>(
+        'input[aria-label="Filter activity"]',
+    )!;
+    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
+    await act(async () => {
+        setter.call(filterInput, "readme");
+        filterInput.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    expect(container!.textContent).toContain("file_read");
+    expect(container!.textContent).not.toContain("pnpm test");
+
+    await act(async () => {
+        setter.call(filterInput, "nomatch");
+        filterInput.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    expect(container!.textContent).toContain("No ToolCalls match the current filter.");
+});

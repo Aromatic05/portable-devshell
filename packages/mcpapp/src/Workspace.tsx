@@ -387,6 +387,7 @@ export function WorkspaceDashboard({
     const [tab, setTab] = useState<Tab>("overview");
     const [showHistory, setShowHistory] = useState(true);
     const [showInternalCalls, setShowInternalCalls] = useState(false);
+    const [activityQuery, setActivityQuery] = useState("");
     const [activity, setActivity] = useState<Activity[]>();
     const [activityError, setActivityError] = useState<string>();
     const { primary, work, background } = snapshot.presentation;
@@ -406,12 +407,22 @@ export function WorkspaceDashboard({
         return () => controller.abort();
     }, [tab, showHistory, snapshot.cursor, session]);
     const history = session ? activity : snapshot.activity;
-    const visibleActivity = showInternalCalls
+    const baseActivity = showInternalCalls
         ? history
         : history?.filter((item) => {
               if (internalActivity.has(item.name) || item.name.startsWith("mcpapp_")) return false;
               return true;
           });
+    const normalizedQuery = activityQuery.trim().toLowerCase();
+    const visibleActivity = normalizedQuery
+        ? baseActivity?.filter((item) =>
+              [item.name, item.target, item.purpose, item.summary, item.detail, item.state]
+                  .filter((part): part is string => typeof part === "string" && part.length > 0)
+                  .join(" ")
+                  .toLowerCase()
+                  .includes(normalizedQuery),
+          )
+        : baseActivity;
     const pollsByTask = new Map<string, Activity[]>();
     for (const item of history ?? []) {
         if (item.name !== "task_input" || !item.taskId) continue;
@@ -520,14 +531,26 @@ export function WorkspaceDashboard({
                             </label>
                         </div>
                         {showHistory && (
-                            <label className="workspace-setting">
+                            <div className="dashboard-activity-controls">
                                 <input
-                                    type="checkbox"
-                                    checked={showInternalCalls}
-                                    onChange={(event) => setShowInternalCalls(event.target.checked)}
+                                    aria-label="Filter activity"
+                                    className="dashboard-activity-filter"
+                                    onChange={(event) => setActivityQuery(event.target.value)}
+                                    placeholder="Filter tool calls…"
+                                    type="search"
+                                    value={activityQuery}
                                 />
-                                Include polling and workspace events
-                            </label>
+                                <label className="workspace-setting">
+                                    <input
+                                        type="checkbox"
+                                        checked={showInternalCalls}
+                                        onChange={(event) =>
+                                            setShowInternalCalls(event.target.checked)
+                                        }
+                                    />
+                                    Include polling and workspace events
+                                </label>
+                            </div>
                         )}
                         {!showHistory ? (
                             <p className="dashboard-empty">ToolCall history is hidden.</p>
@@ -562,7 +585,9 @@ export function WorkspaceDashboard({
                             </ol>
                         ) : (
                             <p className="dashboard-empty">
-                                No recent audited ToolCalls for this Context.
+                                {normalizedQuery && (baseActivity?.length ?? 0) > 0
+                                    ? "No ToolCalls match the current filter."
+                                    : "No recent audited ToolCalls for this Context."}
                             </p>
                         )}
                     </>
