@@ -1,13 +1,10 @@
-import { readFile } from "node:fs/promises";
-import { homedir } from "node:os";
-import { join } from "node:path";
-
 import type {
     ApprovalDecision,
     ApprovalProfile,
     DriverAuthStatus,
     DriverCapabilities,
     DriverInstanceConfig,
+    JsonValue,
     ModelDescriptor,
     ReasoningEffort,
     SlashCommandDescriptor,
@@ -29,14 +26,22 @@ import {
     type EngineDriver,
 } from "@portable-devshell/harness-driver-core";
 
-import { compileContext, DEFAULT_MAX_CHAR_BUDGET } from "./ContextCompiler.js";
+import {
+    compileContext,
+    summarizeForCompaction,
+    type AssistantStepReplayMetadata,
+} from "./ContextCompiler.js";
 import {
     AnthropicMessagesChannel,
     MockModelChannel,
     OpenAiResponsesChannel,
+    type CompiledMessage,
+    type CompiledReasoningBlock,
     type FetchLike,
     type ModelChannel,
 } from "./ModelChannel.js";
+import { isAbortError, isContextOverflowError } from "./ModelErrors.js";
+import { buildNativeSystemPrompt } from "./SystemPrompt.js";
 
 export const NATIVE_DRIVER_CAPABILITIES: DriverCapabilities = {
     streaming: true,
@@ -112,7 +117,9 @@ export const PLAN_MODE_READ_ONLY_TOOLS: ReadonlySet<string> = new Set([
     "ds_file_read",
     "ds_file_glob",
     "ds_file_grep",
+    "ds_task_inspect",
     "ds_instance_list",
+    "ds_environ_info",
     "memory_search",
     "memory_get",
     "recall_threads",
@@ -120,147 +127,64 @@ export const PLAN_MODE_READ_ONLY_TOOLS: ReadonlySet<string> = new Set([
     "agent_poll",
 ]);
 
-export const WORKSPACE_AUTO_GATED_TOOLS: ReadonlySet<string> = new Set([
-    "ds_bash_run",
-    "ds_code_eval",
-    "ds_task_input",
-    "ds_task_manage",
-    "ds_environ_remote",
-    "environ_remote",
+export const WORKSPACE_AUTO_ALLOWED_TOOLS: ReadonlySet<string> = new Set([
+    ...PLAN_MODE_READ_ONLY_TOOLS,
+    "ds_file_edit",
 ]);
+
+export const PARALLEL_SAFE_READ_ONLY_TOOLS: ReadonlySet<string> = new Set([
+    "ds_file_read",
+    "ds_file_glob",
+    "ds_file_grep",
+    "ds_task_inspect",
+    "ds_environ_info",
+    "ds_instance_list",
+    "memory_search",
+    "memory_get",
+    "board_read",
+    "recall_threads",
+]);
+
+const DYNAMIC_TOOL_REFRESH_TRIGGERS: ReadonlySet<string> = new Set(["agent_spawn", "agent_manage"]);
+
+const DEFAULT_MAX_STEPS = 64;
+const DOOM_LOOP_REPEAT_THRESHOLD = 3;
+const MODELS_REFRESH_TIMEOUT_MS = 8_000;
+const DEFAULT_OPENAI_BASE_URL = "https://api.openai.com/v1";
+const DEFAULT_ANTHROPIC_BASE_URL = "https://api.anthropic.com";
+const DEFAULT_ANTHROPIC_VERSION = "2023-06-01";
+const SKIPPED_DUE_TO_STEER_ERROR = "Skipped because the user sent a new steering message.";
 
 function isPlanModeReadOnlyTool(toolName: string): boolean {
     return PLAN_MODE_READ_ONLY_TOOLS.has(toolName);
 }
 
-function isWorkspaceAutoGatedTool(toolName: string): boolean {
-    return WORKSPACE_AUTO_GATED_TOOLS.has(toolName);
-}
-
-interface PiProviderCatalogEntry {
-    readonly providerName?: string;
-    readonly baseUrl: string;
-    readonly modelsById: ReadonlyMap<string, ModelDescriptor>;
-}
-
-const MODELS_REFRESH_TIMEOUT_MS = 8_000;
-
-function normalizeEndpointForMatch(rawUrl: string): string {
-    const trimmed = rawUrl.trim();
-    if (!trimmed) return "";
+function isLocalBaseUrl(rawUrl: string): boolean {
     try {
-        const parsed = new URL(trimmed);
-        let pathname = parsed.pathname.replace(/\/+$/u, "");
-        if (pathname === "/v1") {
-            pathname = "";
-        } else if (pathname.endsWith("/v1")) {
-            pathname = pathname.slice(0, -3);
-        }
-        return `${parsed.protocol.toLowerCase()}//${parsed.host.toLowerCase()}${pathname}`;
+        const parsed = new URL(rawUrl.trim());
+        const host = parsed.hostname.toLowerCase();
+        return host === "localhost" || host === "127.0.0.1" || host === "::1" || host === "[::1]";
     } catch {
-        return trimmed.replace(/\/+$/u, "").replace(/\/v1$/iu, "").toLowerCase();
+        return false;
     }
 }
 
-function parsePiModelEntry(raw: unknown): ModelDescriptor | undefined {
-    if (!isRecord(raw)) return undefined;
-    const id = asString(raw.id)?.trim();
-    if (!id) return undefined;
-    const label = (asString(raw.name) ?? asString(raw.label))?.trim() || undefined;
-    const description = asString(raw.description)?.trim() || undefined;
-    const contextWindow = asNumber(raw.contextWindow) ?? asNumber(raw.context_window);
-    const reasoning = asBoolean(raw.reasoning);
-    const supportsVision = Array.isArray(raw.input)
-        ? raw.input.some((item) => typeof item === "string" && item.toLowerCase() === "image")
-        : undefined;
-
-    return {
-        id,
-        ...(label ? { label } : {}),
-        ...(description ? { description } : {}),
-        ...(contextWindow !== undefined && contextWindow > 0
-            ? { contextWindow: Math.floor(contextWindow) }
-            : {}),
-        ...(reasoning === false
-            ? { reasoningLevels: ["none"] }
-            : reasoning === true
-              ? { reasoningLevels: NATIVE_REASONING_LEVELS }
-              : {}),
-        ...(supportsVision !== undefined ? { supportsVision } : {}),
-    };
-}
-
-async function readMatchingPiProviderCatalog(
-    apiBaseUrl: string | undefined,
-    piModelsPath: string,
-): Promise<PiProviderCatalogEntry | undefined> {
-    if (!apiBaseUrl?.trim()) return undefined;
-    const targetKey = normalizeEndpointForMatch(apiBaseUrl);
-    if (!targetKey) return undefined;
-
-    let rawText: string;
-    try {
-        rawText = await readFile(piModelsPath, "utf8");
-    } catch {
-        return undefined;
+function findKnownContextWindow(modelId: string): number | undefined {
+    const builtin = NATIVE_BUILTIN_MODEL_DESCRIPTORS.find((d) => d.id === modelId);
+    if (builtin?.contextWindow !== undefined) {
+        return builtin.contextWindow;
     }
-
-    let parsed: unknown;
-    try {
-        parsed = JSON.parse(rawText);
-    } catch {
-        return undefined;
+    const lower = modelId.toLowerCase();
+    if (lower.startsWith("claude-")) return 200_000;
+    if (lower.startsWith("gpt-5")) return 400_000;
+    if (lower.startsWith("gpt-4.1")) return 1_000_000;
+    if (lower.startsWith("gpt-4o") || lower.startsWith("o3") || lower.startsWith("o4")) {
+        return 128_000;
     }
-    if (!isRecord(parsed) || !isRecord(parsed.providers)) return undefined;
-
-    for (const [providerKey, rawProvider] of Object.entries(parsed.providers)) {
-        if (!isRecord(rawProvider)) continue;
-        const providerBaseUrl = asString(rawProvider.baseUrl) ?? asString(rawProvider.base_url);
-        if (!providerBaseUrl) continue;
-        if (normalizeEndpointForMatch(providerBaseUrl) !== targetKey) continue;
-
-        const modelsById = new Map<string, ModelDescriptor>();
-        if (Array.isArray(rawProvider.models)) {
-            for (const rawModel of rawProvider.models) {
-                const descriptor = parsePiModelEntry(rawModel);
-                if (descriptor && !modelsById.has(descriptor.id)) {
-                    modelsById.set(descriptor.id, descriptor);
-                }
-            }
-        }
-
-        return {
-            providerName: asString(rawProvider.name)?.trim() || providerKey,
-            baseUrl: providerBaseUrl,
-            modelsById,
-        };
-    }
-
     return undefined;
 }
 
-function enrichModelDescriptor(
-    base: ModelDescriptor,
-    piCatalog?: PiProviderCatalogEntry,
-): ModelDescriptor {
-    const piMatch = piCatalog?.modelsById.get(base.id);
-    if (!piMatch) return base;
-    return {
-        ...base,
-        ...(piMatch.label ? { label: piMatch.label } : {}),
-        ...(piMatch.description ? { description: piMatch.description } : {}),
-        ...(piMatch.contextWindow !== undefined ? { contextWindow: piMatch.contextWindow } : {}),
-        ...(piMatch.reasoningLevels !== undefined
-            ? { reasoningLevels: piMatch.reasoningLevels }
-            : {}),
-        ...(piMatch.supportsVision !== undefined ? { supportsVision: piMatch.supportsVision } : {}),
-    };
-}
-
-function buildNativeModelDescriptors(
-    instance: DriverInstanceConfig,
-    piCatalog?: PiProviderCatalogEntry,
-): readonly ModelDescriptor[] {
+function buildNativeModelDescriptors(instance: DriverInstanceConfig): readonly ModelDescriptor[] {
     const descriptors: ModelDescriptor[] = [];
     const seen = new Set<string>();
 
@@ -277,22 +201,19 @@ function buildNativeModelDescriptors(
         if (!id || seen.has(id)) continue;
         seen.add(id);
         const builtin = NATIVE_BUILTIN_MODEL_DESCRIPTORS.find((d) => d.id === id);
-        const base: ModelDescriptor = builtin ?? {
-            id,
-            label: id,
-            contextWindow: 350_000,
-            reasoningLevels: NATIVE_REASONING_LEVELS,
-            defaultEffort: "high",
-            supportsVision: true,
-        };
-        descriptors.push(enrichModelDescriptor(base, piCatalog));
+        descriptors.push(
+            builtin ?? {
+                id,
+                label: id,
+            },
+        );
     }
 
     if (descriptors.length === 0 || instance.apiProtocol === "mock") {
         for (const builtin of NATIVE_BUILTIN_MODEL_DESCRIPTORS) {
             if (seen.has(builtin.id)) continue;
             seen.add(builtin.id);
-            descriptors.push(enrichModelDescriptor(builtin, piCatalog));
+            descriptors.push(builtin);
         }
     }
 
@@ -311,58 +232,102 @@ function buildModelsEndpoints(apiBaseUrl: string): string[] {
     return [`${clean}/v1/models`, `${clean}/models`];
 }
 
-function parseOpenAiModelsResponse(raw: unknown): string[] {
+function parseDiscoveredModelDescriptor(raw: unknown): ModelDescriptor | undefined {
+    if (!isRecord(raw)) return undefined;
+    const id = asString(raw.id)?.trim();
+    if (!id) return undefined;
+
+    const builtin = NATIVE_BUILTIN_MODEL_DESCRIPTORS.find((d) => d.id === id);
+    const label =
+        (asString(raw.display_name) ?? asString(raw.name) ?? asString(raw.label))?.trim() ||
+        builtin?.label ||
+        id;
+    const description = asString(raw.description)?.trim() || builtin?.description;
+
+    const rawContextWindow =
+        asNumber(raw.context_window) ??
+        asNumber(raw.contextWindow) ??
+        asNumber(raw.context_length) ??
+        asNumber(raw.max_input_tokens);
+    const contextWindow =
+        rawContextWindow !== undefined && rawContextWindow > 0
+            ? Math.floor(rawContextWindow)
+            : builtin?.contextWindow;
+
+    let supportsVision = asBoolean(raw.supports_vision) ?? asBoolean(raw.supportsVision);
+    if (supportsVision === undefined && Array.isArray(raw.input)) {
+        supportsVision = raw.input.some(
+            (item) => typeof item === "string" && item.toLowerCase() === "image",
+        );
+    }
+    if (supportsVision === undefined && isRecord(raw.architecture)) {
+        const modalities = raw.architecture.input_modalities;
+        if (Array.isArray(modalities)) {
+            supportsVision = modalities.some(
+                (item) => typeof item === "string" && item.toLowerCase() === "image",
+            );
+        }
+    }
+    if (supportsVision === undefined) {
+        supportsVision = builtin?.supportsVision;
+    }
+
+    const reasoning = asBoolean(raw.reasoning);
+    const reasoningLevels =
+        reasoning === false
+            ? (["none"] as const)
+            : reasoning === true
+              ? NATIVE_REASONING_LEVELS
+              : builtin?.reasoningLevels;
+
+    return {
+        id,
+        label,
+        ...(description ? { description } : {}),
+        ...(contextWindow !== undefined ? { contextWindow } : {}),
+        ...(reasoningLevels !== undefined ? { reasoningLevels } : {}),
+        ...(builtin?.defaultEffort !== undefined ? { defaultEffort: builtin.defaultEffort } : {}),
+        ...(supportsVision !== undefined ? { supportsVision } : {}),
+    };
+}
+
+function parseModelsResponse(raw: unknown): ModelDescriptor[] {
     if (!isRecord(raw) || !Array.isArray(raw.data)) return [];
-    const ids: string[] = [];
+    const descriptors: ModelDescriptor[] = [];
     const seen = new Set<string>();
     for (const entry of raw.data) {
-        if (!isRecord(entry)) continue;
-        const id = asString(entry.id)?.trim();
-        if (!id || seen.has(id)) continue;
-        seen.add(id);
-        ids.push(id);
+        const descriptor = parseDiscoveredModelDescriptor(entry);
+        if (!descriptor || seen.has(descriptor.id)) continue;
+        seen.add(descriptor.id);
+        descriptors.push(descriptor);
     }
-    return ids;
-}
-
-export interface NativeDriverOptions {
-    channelFactory?: (instance: DriverInstanceConfig) => ModelChannel;
-    env?: Readonly<Record<string, string | undefined>>;
-    fetchImpl?: FetchLike;
-    piModelsPath?: string;
-    refreshTimeoutMs?: number;
-    maxSteps?: number;
-    maxCharBudget?: number;
-    systemPrompt?: string;
-    requireApprovalForTools?: readonly string[] | ((tool: DriverToolDescriptor) => boolean);
-}
-
-interface ActiveRunState {
-    steerQueue: string[];
-    abortController: AbortController;
-}
-
-function isAbortError(error: unknown): boolean {
-    return error instanceof Error && error.name === "AbortError";
+    return descriptors;
 }
 
 function resolveApiKey(
     instance: DriverInstanceConfig,
     env: Readonly<Record<string, string | undefined>>,
 ): string | undefined {
+    const lookupKey = (key: string): string | undefined => {
+        const fromExtra = instance.extraEnv?.[key];
+        if (fromExtra && fromExtra.length > 0) return fromExtra;
+        const fromEnv = env[key];
+        return fromEnv && fromEnv.length > 0 ? fromEnv : undefined;
+    };
+
     if (instance.envKeys && instance.envKeys.length > 0) {
         for (const key of instance.envKeys) {
-            const value = env[key];
+            const value = lookupKey(key);
             if (value) return value;
         }
         return undefined;
     }
     const protocol = instance.apiProtocol ?? "openai-responses";
     if (protocol === "anthropic-messages") {
-        return env.ANTHROPIC_API_KEY;
+        return lookupKey("ANTHROPIC_API_KEY");
     }
     if (protocol === "openai-responses" || protocol === "openai-chat") {
-        return env.OPENAI_API_KEY;
+        return lookupKey("OPENAI_API_KEY");
     }
     return undefined;
 }
@@ -382,6 +347,185 @@ function defaultModelForInstance(instance: DriverInstanceConfig): string {
     }
 }
 
+function stableJsonForKey(value: JsonValue): string {
+    if (value === null || typeof value !== "object") {
+        return JSON.stringify(value);
+    }
+    if (Array.isArray(value)) {
+        return `[${value.map((item) => stableJsonForKey(item)).join(",")}]`;
+    }
+    const keys = Object.keys(value).sort();
+    return `{${keys.map((k) => `${JSON.stringify(k)}:${stableJsonForKey(value[k])}`).join(",")}}`;
+}
+
+function extractFileOpsFromHistory(history: readonly StepItem[]): {
+    readFiles: string[];
+    modifiedFiles: string[];
+} {
+    const readSet = new Set<string>();
+    const modifiedSet = new Set<string>();
+
+    for (const item of history) {
+        if (item.kind === "tool_call" && item.status === "completed") {
+            if (item.toolName === "ds_file_read" && isRecord(item.input)) {
+                const path = asString(item.input.path)?.trim();
+                if (path) readSet.add(path);
+            } else if (item.toolName === "ds_file_edit" && isRecord(item.input)) {
+                const path = asString(item.input.path)?.trim();
+                if (path) modifiedSet.add(path);
+                const patch = asString(item.input.patch);
+                if (patch) {
+                    for (const match of patch.matchAll(
+                        /^\*\*\* (?:Update|Add|Delete) File:\s*(.+)$/gmu,
+                    )) {
+                        const filePath = match[1]?.trim();
+                        if (filePath) modifiedSet.add(filePath);
+                    }
+                }
+            }
+        } else if (item.kind === "diff_summary") {
+            for (const file of item.files) {
+                if (file.path) modifiedSet.add(file.path);
+            }
+        }
+    }
+
+    return {
+        readFiles: [...readSet].sort(),
+        modifiedFiles: [...modifiedSet].sort(),
+    };
+}
+
+function formatFileOpsAppendix(
+    readFiles: readonly string[],
+    modifiedFiles: readonly string[],
+): string {
+    const lines: string[] = [];
+    if (readFiles.length > 0) {
+        lines.push(`<files_read>\n${readFiles.join("\n")}\n</files_read>`);
+    }
+    if (modifiedFiles.length > 0) {
+        lines.push(`<files_modified>\n${modifiedFiles.join("\n")}\n</files_modified>`);
+    }
+    return lines.length > 0 ? `\n\n${lines.join("\n\n")}` : "";
+}
+
+function serializeHistoryForCompaction(history: readonly StepItem[], maxChars = 48_000): string {
+    const lines: string[] = [];
+    let total = 0;
+
+    for (const item of history) {
+        let entry: string | undefined;
+        switch (item.kind) {
+            case "user_message":
+                entry = `User: ${item.text.slice(0, 2_000)}`;
+                break;
+            case "assistant_message":
+                if (item.text.trim()) {
+                    entry = `Assistant: ${item.text.slice(0, 2_000)}`;
+                }
+                break;
+            case "thinking":
+                break;
+            case "tool_call": {
+                const inputPreview = JSON.stringify(item.input).slice(0, 300);
+                const body = item.error
+                    ? `ERROR: ${item.error.slice(0, 600)}`
+                    : (item.output ?? "").slice(0, 600);
+                entry = `Tool ${item.toolName}(${inputPreview}) [${item.status}]: ${body}`;
+                break;
+            }
+            case "diff_summary":
+                entry = `Diff: ${item.files.map((f) => `${f.path} (+${f.additions}/-${f.deletions})`).join(", ")}`;
+                break;
+            case "agent_event":
+                entry = `AgentEvent(${item.eventKind} ${item.targetPath}): ${item.summary}`;
+                break;
+            case "approval":
+                entry = `Approval(${item.toolName} ${item.status}): ${item.summary}`;
+                break;
+            case "system_notice":
+                entry = `Notice(${item.level}): ${item.text}`;
+                break;
+        }
+        if (!entry) continue;
+        if (total + entry.length + 1 > maxChars) {
+            lines.push("... [earlier entries truncated for summarization]");
+            break;
+        }
+        lines.push(entry);
+        total += entry.length + 1;
+    }
+
+    return lines.join("\n");
+}
+
+const COMPACTION_SYSTEM_PROMPT = [
+    "You are a context summarization assistant. Do NOT answer the user's request or call tools.",
+    "Summarize the conversation transcript into a concise, high-signal checkpoint so a coding agent can resume seamlessly without losing critical facts.",
+    "Always preserve:",
+    "1. ## User Goal & Constraints (explicit requirements, preferences, hard rules)",
+    "2. ## Active Plan & Progress (what is completed vs remaining)",
+    "3. ## Files Read & Modified (exact paths and key symbols)",
+    "4. ## Key Decisions & Facts (architecture, test commands, findings)",
+    "5. ## Unresolved Errors & Next Steps (exact error messages or blockers)",
+].join("\n");
+
+export interface CompactConversationOptions {
+    history: readonly StepItem[];
+    model?: string;
+    threadId?: string;
+    previousSummary?: string;
+    customInstructions?: string;
+    maxSummaryChars?: number;
+    signal?: AbortSignal;
+}
+
+export interface CompactConversationResult {
+    summary: string;
+    compactedItemCount: number;
+    usedLlm: boolean;
+    tokenUsage?: TokenUsage;
+}
+
+export interface NativeDriverOptions {
+    channelFactory?: (instance: DriverInstanceConfig) => ModelChannel;
+    env?: Readonly<Record<string, string | undefined>>;
+    fetchImpl?: FetchLike;
+    refreshTimeoutMs?: number;
+    maxSteps?: number;
+    maxCharBudget?: number;
+    maxRetries?: number;
+    retryBaseDelayMs?: number;
+    idleTimeoutMs?: number;
+    systemPrompt?: string;
+    requireApprovalForTools?: readonly string[] | ((tool: DriverToolDescriptor) => boolean);
+}
+
+interface ActiveRunState {
+    steerQueue: string[];
+    abortController: AbortController;
+}
+
+interface PendingToolCall {
+    readonly id: string;
+    readonly itemId?: string;
+    readonly name: string;
+    readonly arguments: ToolCallStepItem["input"];
+    readonly parseError?: string;
+    readonly rawArguments?: string;
+}
+
+interface ExecutedToolOutcome {
+    readonly call: PendingToolCall;
+    readonly source: ToolCallStepItem["source"];
+    readonly output?: string;
+    readonly errorText?: string;
+    readonly status: ToolCallStepItem["status"];
+    readonly durationMs: number;
+    readonly aborted?: boolean;
+}
+
 export class NativeDriver implements EngineDriver {
     readonly kind = "native" as const;
     readonly capabilities: DriverCapabilities = NATIVE_DRIVER_CAPABILITIES;
@@ -389,26 +533,26 @@ export class NativeDriver implements EngineDriver {
     private readonly options: NativeDriverOptions;
     private readonly env: Readonly<Record<string, string | undefined>>;
     private readonly fetchImpl: FetchLike;
-    private readonly piModelsPath: string;
     private readonly refreshTimeoutMs: number;
     private readonly activeRuns = new Map<string, ActiveRunState>();
+    private readonly lastSeenHistory = new Map<string, readonly StepItem[]>();
+    private readonly threadCompactions = new Map<
+        string,
+        { readonly summary: string; readonly compactedUpToSeq: number }
+    >();
 
     constructor(options: NativeDriverOptions = {}) {
         this.options = options;
         this.env = options.env ?? process.env;
         this.fetchImpl = options.fetchImpl ?? fetch;
-        this.piModelsPath = options.piModelsPath ?? join(homedir(), ".pi", "agent", "models.json");
         this.refreshTimeoutMs = options.refreshTimeoutMs ?? MODELS_REFRESH_TIMEOUT_MS;
     }
 
     async probe(instance: DriverInstanceConfig): Promise<DriverHealthStatus> {
         const protocol = instance.apiProtocol ?? "openai-responses";
-        const piCatalog = await readMatchingPiProviderCatalog(
-            instance.apiBaseUrl,
-            this.piModelsPath,
-        );
-        const modelDescriptors = buildNativeModelDescriptors(instance, piCatalog);
+        const modelDescriptors = buildNativeModelDescriptors(instance);
         const models = modelDescriptors.map((descriptor) => descriptor.id);
+        const commands = protocol === "mock" ? NATIVE_SLASH_COMMANDS : [];
 
         if (protocol === "mock" || this.options.channelFactory) {
             return {
@@ -423,7 +567,7 @@ export class NativeDriver implements EngineDriver {
                 modelDescriptors,
                 modes: NATIVE_MODES,
                 reasoningLevels: NATIVE_REASONING_LEVELS,
-                commands: NATIVE_SLASH_COMMANDS,
+                commands,
             };
         }
 
@@ -442,14 +586,37 @@ export class NativeDriver implements EngineDriver {
                 modelDescriptors,
                 modes: NATIVE_MODES,
                 reasoningLevels: NATIVE_REASONING_LEVELS,
-                commands: NATIVE_SLASH_COMMANDS,
+                commands,
+                auth,
+            };
+        }
+
+        if (!apiKey && instance.apiBaseUrl) {
+            const localEndpoint = isLocalBaseUrl(instance.apiBaseUrl);
+            const auth: DriverAuthStatus = {
+                status: localEndpoint ? "unknown" : "unauthenticated",
+                label: protocol,
+                endpoint: instance.apiBaseUrl,
+            };
+            return {
+                available: true,
+                installed: true,
+                status: localEndpoint ? "ready" : "warning",
+                detail: localEndpoint
+                    ? `Native ${protocol} local endpoint configured`
+                    : `Native ${protocol} endpoint configured without API key`,
+                models,
+                modelDescriptors,
+                modes: NATIVE_MODES,
+                reasoningLevels: NATIVE_REASONING_LEVELS,
+                commands,
                 auth,
             };
         }
 
         const auth: DriverAuthStatus = {
             status: "authenticated",
-            label: piCatalog?.providerName ?? protocol,
+            label: protocol,
             ...(instance.apiBaseUrl ? { endpoint: instance.apiBaseUrl } : {}),
         };
 
@@ -462,7 +629,7 @@ export class NativeDriver implements EngineDriver {
             modelDescriptors,
             modes: NATIVE_MODES,
             reasoningLevels: NATIVE_REASONING_LEVELS,
-            commands: NATIVE_SLASH_COMMANDS,
+            commands,
             auth,
         };
     }
@@ -471,17 +638,19 @@ export class NativeDriver implements EngineDriver {
         instance: DriverInstanceConfig,
         signal?: AbortSignal,
     ): Promise<readonly ModelDescriptor[]> {
-        const piCatalog = await readMatchingPiProviderCatalog(
-            instance.apiBaseUrl,
-            this.piModelsPath,
-        );
-        const fallback = buildNativeModelDescriptors(instance, piCatalog);
+        const protocol = instance.apiProtocol ?? "openai-responses";
+        const fallback = buildNativeModelDescriptors(instance);
 
-        if (!instance.apiBaseUrl || signal?.aborted) {
+        if (protocol === "mock" || signal?.aborted) {
             return fallback;
         }
 
-        const endpoints = buildModelsEndpoints(instance.apiBaseUrl);
+        const baseUrl =
+            instance.apiBaseUrl?.trim() ||
+            (protocol === "anthropic-messages"
+                ? DEFAULT_ANTHROPIC_BASE_URL
+                : DEFAULT_OPENAI_BASE_URL);
+        const endpoints = buildModelsEndpoints(baseUrl);
         if (endpoints.length === 0) {
             return fallback;
         }
@@ -490,7 +659,12 @@ export class NativeDriver implements EngineDriver {
         const headers: Record<string, string> = {
             accept: "application/json",
         };
-        if (apiKey) {
+        if (protocol === "anthropic-messages") {
+            headers["anthropic-version"] = DEFAULT_ANTHROPIC_VERSION;
+            if (apiKey) {
+                headers["x-api-key"] = apiKey;
+            }
+        } else if (apiKey) {
             headers.authorization = `Bearer ${apiKey}`;
         }
 
@@ -520,26 +694,9 @@ export class NativeDriver implements EngineDriver {
                     continue;
                 }
                 const payload: unknown = await response.json();
-                const discoveredIds = parseOpenAiModelsResponse(payload);
-                if (discoveredIds.length === 0) {
+                const descriptors = parseModelsResponse(payload);
+                if (descriptors.length === 0) {
                     continue;
-                }
-
-                const descriptors: ModelDescriptor[] = [];
-                const seen = new Set<string>();
-                for (const id of discoveredIds) {
-                    if (seen.has(id)) continue;
-                    seen.add(id);
-                    const builtin = NATIVE_BUILTIN_MODEL_DESCRIPTORS.find((d) => d.id === id);
-                    const base: ModelDescriptor = builtin ?? {
-                        id,
-                        label: id,
-                        contextWindow: 350_000,
-                        reasoningLevels: NATIVE_REASONING_LEVELS,
-                        defaultEffort: "high",
-                        supportsVision: true,
-                    };
-                    descriptors.push(enrichModelDescriptor(base, piCatalog));
                 }
                 return descriptors;
             } catch {
@@ -551,6 +708,166 @@ export class NativeDriver implements EngineDriver {
         }
 
         return fallback;
+    }
+
+    compactConversation(
+        instance: DriverInstanceConfig,
+        thread: ThreadRecord,
+        signal?: AbortSignal,
+    ): Promise<boolean>;
+    compactConversation(
+        instance: DriverInstanceConfig,
+        options: CompactConversationOptions,
+    ): Promise<CompactConversationResult>;
+    async compactConversation(
+        instance: DriverInstanceConfig,
+        optionsOrThread: CompactConversationOptions | ThreadRecord,
+        signal?: AbortSignal,
+    ): Promise<CompactConversationResult | boolean> {
+        if ("history" in optionsOrThread) {
+            return await this.runCompaction(instance, optionsOrThread);
+        }
+
+        const thread = optionsOrThread;
+        const cachedHistory = this.lastSeenHistory.get(thread.id);
+        if (!cachedHistory || cachedHistory.length === 0) {
+            return false;
+        }
+        const existing = this.threadCompactions.get(thread.id);
+        const uncompacted = existing
+            ? cachedHistory.filter((item) => item.seq > existing.compactedUpToSeq)
+            : cachedHistory;
+        if (uncompacted.length === 0) {
+            return true;
+        }
+        const compacted = await this.runCompaction(instance, {
+            history: uncompacted,
+            model: thread.model,
+            threadId: thread.id,
+            previousSummary: existing?.summary,
+            signal,
+        });
+        const maxSeq = uncompacted[uncompacted.length - 1].seq;
+        this.threadCompactions.set(thread.id, {
+            summary: compacted.summary,
+            compactedUpToSeq: maxSeq,
+        });
+        return true;
+    }
+
+    private async runCompaction(
+        instance: DriverInstanceConfig,
+        options: CompactConversationOptions,
+    ): Promise<CompactConversationResult> {
+        const maxSummaryChars = options.maxSummaryChars ?? 4_000;
+        const { readFiles, modifiedFiles } = extractFileOpsFromHistory(options.history);
+        const fileOpsAppendix = formatFileOpsAppendix(readFiles, modifiedFiles);
+
+        const buildDeterministicFallback = (): CompactConversationResult => {
+            const base = summarizeForCompaction(options.history, maxSummaryChars);
+            const merged = options.previousSummary?.trim()
+                ? `${options.previousSummary.trim()}\n\n${base}`
+                : base;
+            const summary = `${merged}${fileOpsAppendix}`.trim();
+            return {
+                summary,
+                compactedItemCount: options.history.length,
+                usedLlm: false,
+            };
+        };
+
+        if (options.history.length === 0) {
+            return {
+                summary: options.previousSummary?.trim() ?? "",
+                compactedItemCount: 0,
+                usedLlm: false,
+            };
+        }
+
+        const protocol = instance.apiProtocol ?? "openai-responses";
+        if (protocol === "mock" && !this.options.channelFactory) {
+            return buildDeterministicFallback();
+        }
+        if (
+            !this.options.channelFactory &&
+            !resolveApiKey(instance, this.env) &&
+            !instance.apiBaseUrl
+        ) {
+            return buildDeterministicFallback();
+        }
+
+        const model = options.model ?? defaultModelForInstance(instance);
+        const transcript = serializeHistoryForCompaction(options.history);
+        const userParts: string[] = [];
+        if (options.previousSummary?.trim()) {
+            userParts.push(`## Previous Checkpoint\n${options.previousSummary.trim()}`);
+        }
+        userParts.push(`## Conversation Transcript to Compact\n${transcript}`);
+        if (options.customInstructions?.trim()) {
+            userParts.push(`## Additional Focus\n${options.customInstructions.trim()}`);
+        }
+        userParts.push("Produce the updated structured checkpoint now.");
+
+        const messages: CompiledMessage[] = [
+            { role: "system", content: COMPACTION_SYSTEM_PROMPT },
+            { role: "user", content: userParts.join("\n\n") },
+        ];
+
+        const signal = options.signal ?? new AbortController().signal;
+        const channel = this.resolveChannel(instance);
+        let summaryText = "";
+        let usage: TokenUsage | undefined;
+
+        try {
+            for await (const chunk of channel.stream({
+                model,
+                messages,
+                tools: [],
+                reasoningEffort: "none",
+                maxTokens: 2_048,
+                ...(options.threadId ? { threadId: options.threadId } : {}),
+                signal,
+            })) {
+                if (chunk.type === "text_delta") {
+                    summaryText += chunk.delta;
+                } else if (chunk.type === "usage") {
+                    usage = {
+                        inputTokens: chunk.inputTokens,
+                        outputTokens: chunk.outputTokens,
+                        ...(chunk.cachedTokens !== undefined
+                            ? { cachedTokens: chunk.cachedTokens }
+                            : {}),
+                    };
+                }
+            }
+        } catch (error: unknown) {
+            if (signal.aborted || isAbortError(error)) {
+                throw error;
+            }
+            return buildDeterministicFallback();
+        }
+
+        const cleaned = summaryText.trim();
+        if (!cleaned) {
+            return buildDeterministicFallback();
+        }
+
+        const withHeader = cleaned.startsWith("[Compacted History Summary")
+            ? cleaned
+            : `[Compacted History Summary: ${options.history.length} earlier items]\n${cleaned}`;
+        const finalSummary =
+            fileOpsAppendix &&
+            !withHeader.includes("<files_modified>") &&
+            !withHeader.includes("<files_read>")
+                ? `${withHeader}${fileOpsAppendix}`
+                : withHeader;
+
+        return {
+            summary: finalSummary.slice(0, Math.max(maxSummaryChars, 2_048)),
+            compactedItemCount: options.history.length,
+            usedLlm: true,
+            ...(usage ? { tokenUsage: usage } : {}),
+        };
     }
 
     async steer(threadId: string, message: string): Promise<boolean> {
@@ -571,9 +888,12 @@ export class NativeDriver implements EngineDriver {
 
     async rollbackConversation(
         _instance: DriverInstanceConfig,
-        _thread: ThreadRecord,
+        thread: ThreadRecord,
         _targetTurnId: string,
     ): Promise<boolean> {
+        await this.abort(thread.id);
+        this.threadCompactions.delete(thread.id);
+        this.lastSeenHistory.delete(thread.id);
         return true;
     }
 
@@ -582,6 +902,8 @@ export class NativeDriver implements EngineDriver {
             active.abortController.abort();
         }
         this.activeRuns.clear();
+        this.threadCompactions.clear();
+        this.lastSeenHistory.clear();
     }
 
     async runTurn(
@@ -589,7 +911,7 @@ export class NativeDriver implements EngineDriver {
         context: DriverTurnContext,
     ): Promise<DriverTurnResult> {
         const runController = new AbortController();
-        const onParentAbort = () => {
+        const onParentAbort = (): void => {
             runController.abort(context.signal.reason);
         };
         if (context.signal.aborted) {
@@ -609,9 +931,9 @@ export class NativeDriver implements EngineDriver {
         };
         this.activeRuns.set(context.thread.id, activeRun);
 
-        const maxSteps = this.options.maxSteps ?? 24;
-        const maxCharBudget = this.options.maxCharBudget ?? DEFAULT_MAX_CHAR_BUDGET;
+        const maxSteps = this.options.maxSteps ?? DEFAULT_MAX_STEPS;
         const model = context.thread.model ?? defaultModelForInstance(instance);
+        const contextWindow = context.thread.contextWindow ?? findKnownContextWindow(model);
         const approvalProfile: ApprovalProfile =
             context.approvalProfile ??
             context.thread.approvalProfile ??
@@ -621,9 +943,24 @@ export class NativeDriver implements EngineDriver {
             context.reasoningEffort ??
             context.thread.reasoningEffort ??
             instance.defaultReasoningEffort;
-        const totalUsage: TokenUsage = { inputTokens: 0, outputTokens: 0 };
+
         let hasUsage = false;
+        let latestInputTokens = 0;
+        let latestCachedTokens: number | undefined;
+        let cumulativeOutputTokens = 0;
         let finalAssistantText = "";
+        let workingHistory: StepItem[] = [...context.history];
+
+        const buildCurrentUsage = (): TokenUsage | undefined =>
+            hasUsage
+                ? {
+                      inputTokens: latestInputTokens,
+                      outputTokens: cumulativeOutputTokens,
+                      ...(latestCachedTokens !== undefined
+                          ? { cachedTokens: latestCachedTokens }
+                          : {}),
+                  }
+                : undefined;
 
         try {
             if (runController.signal.aborted) {
@@ -633,29 +970,36 @@ export class NativeDriver implements EngineDriver {
             context.emit({ type: "startup_phase", phase: "initializing" });
 
             const channel = this.resolveChannel(instance);
-            const allTools: readonly DriverToolDescriptor[] = context.toolExecutor
+            const hasBridgeToolExecutor = context.toolExecutor !== undefined;
+            let allTools: readonly DriverToolDescriptor[] = context.toolExecutor
                 ? await context.toolExecutor.listTools()
                 : [];
-            const visibleTools: readonly DriverToolDescriptor[] =
+            let visibleTools: readonly DriverToolDescriptor[] =
                 approvalProfile === "plan"
                     ? allTools.filter((tool) => isPlanModeReadOnlyTool(tool.name))
                     : allTools;
-            const toolMap = new Map<string, DriverToolDescriptor>(
+            let toolMap = new Map<string, DriverToolDescriptor>(
                 allTools.map((tool) => [tool.name, tool]),
             );
 
+            // Build immutable system prompt once per turn to keep KV cache prefix stable across steps.
+            const resolvedSystemPrompt = await buildNativeSystemPrompt({
+                baseSystemPrompt: this.options.systemPrompt,
+                thread: context.thread,
+                tools: visibleTools,
+            });
+
             // Never mutate context.history (INV-7): build a turn-local working list.
-            const workingHistory: StepItem[] = [...context.history];
+            workingHistory = [...context.history];
             let nextSeq =
                 workingHistory.length > 0 ? workingHistory[workingHistory.length - 1].seq + 1 : 1;
 
+            // Deduplicate latest user_message by turnId/position (handles $skill expansion without duplicating!).
             let currentUserItemIndex = -1;
             for (let i = workingHistory.length - 1; i >= 0; i -= 1) {
                 const item = workingHistory[i];
                 if (item.kind === "user_message" && item.turnId === context.turnId) {
-                    if (item.text === context.inputText) {
-                        currentUserItemIndex = i;
-                    }
+                    currentUserItemIndex = i;
                     break;
                 }
             }
@@ -673,29 +1017,47 @@ export class NativeDriver implements EngineDriver {
                     ...(hasAttachments ? { attachments: context.attachments } : {}),
                     createdAt: new Date().toISOString(),
                 });
-            } else if (currentUserItemIndex !== -1 && hasAttachments) {
+            } else if (currentUserItemIndex !== -1) {
                 const existing = workingHistory[currentUserItemIndex];
-                if (
-                    existing.kind === "user_message" &&
-                    (!existing.attachments || existing.attachments.length === 0)
-                ) {
-                    workingHistory[currentUserItemIndex] = {
-                        ...existing,
-                        attachments: context.attachments,
-                    };
+                if (existing.kind === "user_message") {
+                    const needsTextUpdate =
+                        context.inputText.length > 0 && existing.text !== context.inputText;
+                    const needsAttachmentUpdate =
+                        hasAttachments &&
+                        (!existing.attachments || existing.attachments.length === 0);
+                    if (needsTextUpdate || needsAttachmentUpdate) {
+                        workingHistory[currentUserItemIndex] = {
+                            ...existing,
+                            ...(needsTextUpdate ? { text: context.inputText } : {}),
+                            ...(needsAttachmentUpdate ? { attachments: context.attachments } : {}),
+                        };
+                    }
                 }
             }
 
-            for (let step = 0; step < maxSteps; step += 1) {
-                if (runController.signal.aborted) {
-                    return this.abortedResult(
-                        finalAssistantText,
-                        hasUsage ? totalUsage : undefined,
-                    );
-                }
+            const stepMetadataByItemId = new Map<string, AssistantStepReplayMetadata>();
+            const storedThreadCompaction = this.threadCompactions.get(context.thread.id);
+            let activeCompactionSummary: string | undefined = storedThreadCompaction?.summary;
+            let compactedPrefixIndex = 0;
+            if (storedThreadCompaction) {
+                const firstUncompactedIdx = workingHistory.findIndex(
+                    (item) => item.seq > storedThreadCompaction.compactedUpToSeq,
+                );
+                compactedPrefixIndex =
+                    firstUncompactedIdx === -1 ? workingHistory.length : firstUncompactedIdx;
+            }
+            let overflowRecoveryBudgetOverride = this.options.maxCharBudget;
+            let overflowRecoveryCount = 0;
 
-                // Drain any live steering messages into turn-local working history.
+            // Doom-loop guard state
+            let lastToolCallSignature = "";
+            let consecutiveIdenticalCalls = 0;
+            let lastToolErrorSignature = "";
+            let consecutiveIdenticalErrors = 0;
+
+            const drainSteersIntoHistory = (step: number): boolean => {
                 const drainedSteers = activeRun.steerQueue.splice(0);
+                if (drainedSteers.length === 0) return false;
                 for (let steerIdx = 0; steerIdx < drainedSteers.length; steerIdx += 1) {
                     const steerText = drainedSteers[steerIdx];
                     workingHistory.push({
@@ -704,17 +1066,38 @@ export class NativeDriver implements EngineDriver {
                         threadId: context.thread.id,
                         turnId: context.turnId,
                         seq: nextSeq++,
-                        text: `[User Steering Guidance]\n${steerText}`,
+                        // Match persisted Orchestrator user_message format verbatim to protect KV cache.
+                        text: steerText,
                         createdAt: new Date().toISOString(),
                     });
                 }
+                return true;
+            };
 
-                const compiled = compileContext(workingHistory, {
-                    systemPrompt: this.options.systemPrompt,
+            for (let step = 0; step < maxSteps; step += 1) {
+                if (runController.signal.aborted) {
+                    return this.abortedResult(finalAssistantText, buildCurrentUsage());
+                }
+
+                drainSteersIntoHistory(step);
+
+                const activeHistorySlice =
+                    compactedPrefixIndex > 0
+                        ? workingHistory.slice(compactedPrefixIndex)
+                        : workingHistory;
+
+                const compiled = compileContext(activeHistorySlice, {
+                    systemPrompt: resolvedSystemPrompt,
                     projectInstructions: context.projectInstructions,
                     approvalProfile,
                     memorySnippets: context.memorySnippets,
-                    maxCharBudget,
+                    compactionSummary: activeCompactionSummary,
+                    contextWindow,
+                    tools: visibleTools,
+                    ...(overflowRecoveryBudgetOverride !== undefined
+                        ? { maxCharBudget: overflowRecoveryBudgetOverride }
+                        : {}),
+                    stepMetadataByItemId,
                 });
 
                 context.emit({
@@ -722,73 +1105,170 @@ export class NativeDriver implements EngineDriver {
                     phase: step === 0 ? "streaming" : `step_${step + 1}`,
                 });
 
+                const stepGroupKey = `${context.turnId}:step:${step}`;
                 const thinkingItemId = `${context.turnId}:thinking:${step}`;
                 const assistantItemId = `${context.turnId}:assistant:${step}`;
                 let stepAssistantText = "";
-                const pendingToolCalls: Array<{
-                    id: string;
-                    name: string;
-                    arguments: ToolCallStepItem["input"];
-                }> = [];
+                let stepThinkingText = "";
+                const stepThinkingBlocks: CompiledReasoningBlock[] = [];
+                let stepIncompleteReason: string | undefined;
+                const pendingToolCalls: PendingToolCall[] = [];
 
-                for await (const chunk of channel.stream({
-                    model,
-                    messages: compiled.messages,
-                    tools: visibleTools,
-                    ...(reasoningEffort !== undefined ? { reasoningEffort } : {}),
-                    approvalProfile,
-                    signal: runController.signal,
-                })) {
-                    if (runController.signal.aborted) {
+                try {
+                    for await (const chunk of channel.stream({
+                        model,
+                        messages: compiled.messages,
+                        tools: visibleTools,
+                        ...(reasoningEffort !== undefined ? { reasoningEffort } : {}),
+                        approvalProfile,
+                        threadId: context.thread.id,
+                        signal: runController.signal,
+                    })) {
+                        if (runController.signal.aborted) {
+                            return this.abortedResult(
+                                finalAssistantText || stepAssistantText,
+                                buildCurrentUsage(),
+                            );
+                        }
+
+                        switch (chunk.type) {
+                            case "thinking_delta":
+                                stepThinkingText += chunk.delta;
+                                context.emit({
+                                    type: "thinking_delta",
+                                    itemId: thinkingItemId,
+                                    delta: chunk.delta,
+                                });
+                                break;
+                            case "thinking_block":
+                                stepThinkingBlocks.push(chunk.block);
+                                break;
+                            case "text_delta":
+                                stepAssistantText += chunk.delta;
+                                context.emit({
+                                    type: "assistant_delta",
+                                    itemId: assistantItemId,
+                                    delta: chunk.delta,
+                                });
+                                break;
+                            case "tool_call":
+                                pendingToolCalls.push({
+                                    id: chunk.id,
+                                    ...(chunk.itemId ? { itemId: chunk.itemId } : {}),
+                                    name: chunk.name,
+                                    arguments: chunk.arguments,
+                                    ...(chunk.parseError ? { parseError: chunk.parseError } : {}),
+                                    ...(chunk.rawArguments !== undefined
+                                        ? { rawArguments: chunk.rawArguments }
+                                        : {}),
+                                });
+                                break;
+                            case "usage":
+                                hasUsage = true;
+                                latestInputTokens = chunk.inputTokens;
+                                latestCachedTokens = chunk.cachedTokens;
+                                cumulativeOutputTokens += chunk.outputTokens;
+                                context.emit({
+                                    type: "token_usage",
+                                    inputTokens: chunk.inputTokens,
+                                    outputTokens: chunk.outputTokens,
+                                    ...(chunk.cachedTokens !== undefined
+                                        ? { cachedTokens: chunk.cachedTokens }
+                                        : {}),
+                                });
+                                break;
+                            case "incomplete":
+                                stepIncompleteReason = chunk.reason;
+                                break;
+                            case "done":
+                                break;
+                        }
+                    }
+                } catch (streamError: unknown) {
+                    if (runController.signal.aborted || isAbortError(streamError)) {
                         return this.abortedResult(
                             finalAssistantText || stepAssistantText,
-                            hasUsage ? totalUsage : undefined,
+                            buildCurrentUsage(),
                         );
                     }
 
-                    switch (chunk.type) {
-                        case "thinking_delta":
-                            context.emit({
-                                type: "thinking_delta",
-                                itemId: thinkingItemId,
-                                delta: chunk.delta,
+                    // Auto-recovery on context overflow: compact older history once and retry step!
+                    if (isContextOverflowError(streamError) && overflowRecoveryCount < 1) {
+                        overflowRecoveryCount += 1;
+                        context.emit({
+                            type: "notice",
+                            level: "warning",
+                            text: "Context window exceeded; compacting earlier conversation history and retrying step.",
+                        });
+
+                        const remainingItems = workingHistory.length - compactedPrefixIndex;
+                        const splitOffset =
+                            remainingItems > 2
+                                ? Math.max(1, Math.floor(remainingItems * 0.65))
+                                : Math.max(0, remainingItems - 1);
+                        const nextPrefixIndex = compactedPrefixIndex + splitOffset;
+
+                        if (splitOffset > 0) {
+                            const itemsToCompact = workingHistory.slice(
+                                compactedPrefixIndex,
+                                nextPrefixIndex,
+                            );
+                            const compacted = await this.compactConversation(instance, {
+                                history: itemsToCompact,
+                                model,
+                                threadId: context.thread.id,
+                                previousSummary: activeCompactionSummary,
+                                signal: runController.signal,
                             });
-                            break;
-                        case "text_delta":
-                            stepAssistantText += chunk.delta;
-                            context.emit({
-                                type: "assistant_delta",
-                                itemId: assistantItemId,
-                                delta: chunk.delta,
-                            });
-                            break;
-                        case "tool_call":
-                            pendingToolCalls.push({
-                                id: chunk.id,
-                                name: chunk.name,
-                                arguments: chunk.arguments,
-                            });
-                            break;
-                        case "usage":
-                            hasUsage = true;
-                            totalUsage.inputTokens += chunk.inputTokens;
-                            totalUsage.outputTokens += chunk.outputTokens;
-                            if (chunk.cachedTokens !== undefined) {
-                                totalUsage.cachedTokens =
-                                    (totalUsage.cachedTokens ?? 0) + chunk.cachedTokens;
-                            }
-                            context.emit({
-                                type: "token_usage",
-                                inputTokens: chunk.inputTokens,
-                                outputTokens: chunk.outputTokens,
-                                ...(chunk.cachedTokens !== undefined
-                                    ? { cachedTokens: chunk.cachedTokens }
-                                    : {}),
-                            });
-                            break;
-                        case "done":
-                            break;
+                            activeCompactionSummary = compacted.summary;
+                            compactedPrefixIndex = nextPrefixIndex;
+                        }
+
+                        // Also tighten budget on retry so oversized tool results get pruned aggressively.
+                        const currentBudget =
+                            overflowRecoveryBudgetOverride ?? compiled.estimatedChars;
+                        overflowRecoveryBudgetOverride = Math.max(
+                            8_000,
+                            Math.floor(currentBudget * 0.6),
+                        );
+
+                        step -= 1;
+                        continue;
                     }
+
+                    throw streamError;
+                }
+
+                if (stepIncompleteReason !== undefined) {
+                    context.emit({
+                        type: "notice",
+                        level: "warning",
+                        text: `Model response stopped early (${stepIncompleteReason}).`,
+                    });
+                }
+
+                // Store thinking / reasoning metadata for faithful multi-step replay
+                const hasThinkingReplay =
+                    stepThinkingBlocks.length > 0 || stepThinkingText.length > 0;
+                if (hasThinkingReplay) {
+                    workingHistory.push({
+                        kind: "thinking",
+                        id: thinkingItemId,
+                        threadId: context.thread.id,
+                        turnId: context.turnId,
+                        seq: nextSeq++,
+                        text: stepThinkingText,
+                        createdAt: new Date().toISOString(),
+                    });
+                    stepMetadataByItemId.set(thinkingItemId, {
+                        groupKey: stepGroupKey,
+                        ...(stepThinkingBlocks.length > 0
+                            ? { thinkingBlocks: stepThinkingBlocks }
+                            : {}),
+                        ...(stepThinkingText.length > 0
+                            ? { reasoningContent: stepThinkingText }
+                            : {}),
+                    });
                 }
 
                 if (stepAssistantText.length > 0) {
@@ -802,61 +1282,95 @@ export class NativeDriver implements EngineDriver {
                         text: stepAssistantText,
                         createdAt: new Date().toISOString(),
                     });
+                    stepMetadataByItemId.set(assistantItemId, {
+                        groupKey: stepGroupKey,
+                    });
                 }
 
                 if (pendingToolCalls.length === 0) {
                     if (activeRun.steerQueue.length > 0) {
                         continue;
                     }
+                    const usage = buildCurrentUsage();
                     return {
                         status: "completed",
                         assistantText: finalAssistantText,
-                        ...(hasUsage ? { tokenUsage: totalUsage } : {}),
+                        ...(usage ? { tokenUsage: usage } : {}),
                     };
                 }
 
-                for (const call of pendingToolCalls) {
-                    if (runController.signal.aborted) {
-                        return this.abortedResult(
-                            finalAssistantText,
-                            hasUsage ? totalUsage : undefined,
-                        );
-                    }
+                // If the response was truncated by max output tokens, fail all tool calls cleanly
+                // rather than executing potentially cut-off arguments.
+                const effectiveToolCalls: PendingToolCall[] =
+                    stepIncompleteReason !== undefined
+                        ? pendingToolCalls.map((call) =>
+                              call.parseError
+                                  ? call
+                                  : {
+                                        ...call,
+                                        parseError: `Tool call aborted because model response was incomplete (${stepIncompleteReason}). Re-issue with concise arguments.`,
+                                    },
+                          )
+                        : pendingToolCalls;
 
+                // Execute tool calls in ordered batches: parallel for consecutive read-only calls,
+                // sequential for mutating/shell/approval/error calls, checking steer between batches.
+                const canRunInParallel = (call: PendingToolCall): boolean => {
+                    if (call.parseError) return false;
+                    if (!PARALLEL_SAFE_READ_ONLY_TOOLS.has(call.name)) return false;
+                    if (approvalProfile === "plan" && !isPlanModeReadOnlyTool(call.name)) {
+                        return false;
+                    }
+                    const descriptor = toolMap.get(call.name);
+                    if (
+                        this.requiresApproval(
+                            call.name,
+                            descriptor,
+                            approvalProfile,
+                            hasBridgeToolExecutor,
+                        )
+                    ) {
+                        return false;
+                    }
+                    return true;
+                };
+
+                const executeSingleToolCall = async (
+                    call: PendingToolCall,
+                    alreadyEmittedStart: boolean,
+                ): Promise<ExecutedToolOutcome> => {
                     const descriptor = toolMap.get(call.name);
                     const source = descriptor?.source ?? "bridge";
-                    context.emit({
-                        type: "tool_start",
-                        callId: call.id,
-                        toolName: call.name,
-                        source,
-                        input: call.arguments,
-                    });
+                    if (!alreadyEmittedStart) {
+                        context.emit({
+                            type: "tool_start",
+                            callId: call.id,
+                            toolName: call.name,
+                            source,
+                            input: call.arguments,
+                        });
+                    }
 
                     const startedAt = Date.now();
                     let output: string | undefined;
                     let errorText: string | undefined;
 
-                    const emitAbortedToolEnd = (): DriverTurnResult => {
-                        context.emit({
-                            type: "tool_end",
-                            callId: call.id,
-                            error: "Aborted",
-                            durationMs: Date.now() - startedAt,
-                        });
-                        return this.abortedResult(
-                            finalAssistantText,
-                            hasUsage ? totalUsage : undefined,
-                        );
-                    };
-
-                    if (approvalProfile === "plan" && !isPlanModeReadOnlyTool(call.name)) {
+                    if (call.parseError) {
+                        errorText = `Malformed arguments for tool "${call.name}": ${call.parseError}${
+                            call.rawArguments ? ` (raw: ${call.rawArguments.slice(0, 200)})` : ""
+                        }. Please fix the JSON arguments and retry.`;
+                    } else if (approvalProfile === "plan" && !isPlanModeReadOnlyTool(call.name)) {
                         errorText = `Tool "${call.name}" is blocked in plan mode (read-only)`;
                     }
 
                     if (
                         !errorText &&
-                        this.requiresApproval(call.name, descriptor, approvalProfile)
+                        this.requiresApproval(
+                            call.name,
+                            descriptor,
+                            approvalProfile,
+                            hasBridgeToolExecutor,
+                        )
                     ) {
                         let decision: ApprovalDecision;
                         try {
@@ -869,12 +1383,26 @@ export class NativeDriver implements EngineDriver {
                             });
                         } catch (error: unknown) {
                             if (runController.signal.aborted || isAbortError(error)) {
-                                return emitAbortedToolEnd();
+                                return {
+                                    call,
+                                    source,
+                                    errorText: "Aborted",
+                                    status: "cancelled",
+                                    durationMs: Date.now() - startedAt,
+                                    aborted: true,
+                                };
                             }
                             decision = "deny";
                         }
                         if (runController.signal.aborted) {
-                            return emitAbortedToolEnd();
+                            return {
+                                call,
+                                source,
+                                errorText: "Aborted",
+                                status: "cancelled",
+                                durationMs: Date.now() - startedAt,
+                                aborted: true,
+                            };
                         }
                         if (!isApprovalAllowed(decision)) {
                             errorText = `Tool "${call.name}" execution denied`;
@@ -892,7 +1420,14 @@ export class NativeDriver implements EngineDriver {
                                     runController.signal,
                                 );
                                 if (runController.signal.aborted) {
-                                    return emitAbortedToolEnd();
+                                    return {
+                                        call,
+                                        source,
+                                        errorText: "Aborted",
+                                        status: "cancelled",
+                                        durationMs: Date.now() - startedAt,
+                                        aborted: true,
+                                    };
                                 }
                                 if (result.isError) {
                                     errorText = result.output || `Tool "${call.name}" failed`;
@@ -901,36 +1436,214 @@ export class NativeDriver implements EngineDriver {
                                 }
                             } catch (error: unknown) {
                                 if (runController.signal.aborted || isAbortError(error)) {
-                                    return emitAbortedToolEnd();
+                                    return {
+                                        call,
+                                        source,
+                                        errorText: "Aborted",
+                                        status: "cancelled",
+                                        durationMs: Date.now() - startedAt,
+                                        aborted: true,
+                                    };
                                 }
                                 errorText = error instanceof Error ? error.message : String(error);
                             }
                         }
                     }
 
-                    const durationMs = Date.now() - startedAt;
+                    return {
+                        call,
+                        source,
+                        ...(output !== undefined ? { output } : {}),
+                        ...(errorText !== undefined ? { errorText } : {}),
+                        status: errorText !== undefined ? "failed" : "completed",
+                        durationMs: Date.now() - startedAt,
+                    };
+                };
+
+                const recordOutcome = (outcome: ExecutedToolOutcome): void => {
                     context.emit({
                         type: "tool_end",
-                        callId: call.id,
-                        ...(output !== undefined ? { output } : {}),
-                        ...(errorText !== undefined ? { error: errorText } : {}),
-                        durationMs,
+                        callId: outcome.call.id,
+                        ...(outcome.output !== undefined ? { output: outcome.output } : {}),
+                        ...(outcome.errorText !== undefined ? { error: outcome.errorText } : {}),
+                        durationMs: outcome.durationMs,
                     });
 
+                    const itemId = `${context.turnId}:tool:${outcome.call.id}`;
                     workingHistory.push({
                         kind: "tool_call",
-                        id: `${context.turnId}:tool:${call.id}`,
+                        id: itemId,
                         threadId: context.thread.id,
                         turnId: context.turnId,
                         seq: nextSeq++,
-                        callId: call.id,
-                        toolName: call.name,
-                        source,
-                        input: call.arguments,
-                        status: errorText !== undefined ? "failed" : "completed",
-                        ...(output !== undefined ? { output } : {}),
-                        ...(errorText !== undefined ? { error: errorText } : {}),
-                        durationMs,
+                        callId: outcome.call.id,
+                        toolName: outcome.call.name,
+                        source: outcome.source,
+                        input: outcome.call.arguments,
+                        status: outcome.status,
+                        ...(outcome.output !== undefined ? { output: outcome.output } : {}),
+                        ...(outcome.errorText !== undefined ? { error: outcome.errorText } : {}),
+                        durationMs: outcome.durationMs,
+                        createdAt: new Date().toISOString(),
+                    });
+                    stepMetadataByItemId.set(itemId, {
+                        groupKey: stepGroupKey,
+                        ...(outcome.call.itemId ? { toolCallItemId: outcome.call.itemId } : {}),
+                    });
+                };
+
+                const skipRemainingForSteer = (startIdx: number): void => {
+                    for (
+                        let skipIdx = startIdx;
+                        skipIdx < effectiveToolCalls.length;
+                        skipIdx += 1
+                    ) {
+                        const skipped = effectiveToolCalls[skipIdx];
+                        const descriptor = toolMap.get(skipped.name);
+                        const source = descriptor?.source ?? "bridge";
+                        context.emit({
+                            type: "tool_start",
+                            callId: skipped.id,
+                            toolName: skipped.name,
+                            source,
+                            input: skipped.arguments,
+                        });
+                        recordOutcome({
+                            call: skipped,
+                            source,
+                            errorText: SKIPPED_DUE_TO_STEER_ERROR,
+                            status: "cancelled",
+                            durationMs: 0,
+                        });
+                    }
+                };
+
+                let shouldRefreshTools = false;
+                let doomLoopTriggered: string | undefined;
+
+                let callIdx = 0;
+                while (callIdx < effectiveToolCalls.length) {
+                    if (runController.signal.aborted) {
+                        return this.abortedResult(finalAssistantText, buildCurrentUsage());
+                    }
+
+                    // Immediate mid-turn steer check before each batch/call!
+                    if (activeRun.steerQueue.length > 0) {
+                        skipRemainingForSteer(callIdx);
+                        break;
+                    }
+
+                    const firstCall = effectiveToolCalls[callIdx];
+                    let batchEnd = callIdx + 1;
+                    if (canRunInParallel(firstCall)) {
+                        while (
+                            batchEnd < effectiveToolCalls.length &&
+                            canRunInParallel(effectiveToolCalls[batchEnd])
+                        ) {
+                            batchEnd += 1;
+                        }
+                    }
+
+                    const batch = effectiveToolCalls.slice(callIdx, batchEnd);
+                    let outcomes: ExecutedToolOutcome[];
+
+                    if (batch.length > 1) {
+                        for (const call of batch) {
+                            const descriptor = toolMap.get(call.name);
+                            context.emit({
+                                type: "tool_start",
+                                callId: call.id,
+                                toolName: call.name,
+                                source: descriptor?.source ?? "bridge",
+                                input: call.arguments,
+                            });
+                        }
+                        outcomes = await Promise.all(
+                            batch.map((call) => executeSingleToolCall(call, true)),
+                        );
+                    } else {
+                        outcomes = [await executeSingleToolCall(batch[0], false)];
+                    }
+
+                    for (const outcome of outcomes) {
+                        if (outcome.aborted) {
+                            context.emit({
+                                type: "tool_end",
+                                callId: outcome.call.id,
+                                error: "Aborted",
+                                durationMs: outcome.durationMs,
+                            });
+                            return this.abortedResult(finalAssistantText, buildCurrentUsage());
+                        }
+                        recordOutcome(outcome);
+
+                        if (
+                            outcome.status === "completed" &&
+                            DYNAMIC_TOOL_REFRESH_TRIGGERS.has(outcome.call.name)
+                        ) {
+                            shouldRefreshTools = true;
+                        }
+
+                        // Doom-loop guard checks
+                        const callSig = `${outcome.call.name}:${stableJsonForKey(outcome.call.arguments)}`;
+                        if (callSig === lastToolCallSignature) {
+                            consecutiveIdenticalCalls += 1;
+                        } else {
+                            lastToolCallSignature = callSig;
+                            consecutiveIdenticalCalls = 1;
+                        }
+
+                        if (outcome.errorText && outcome.status === "failed") {
+                            const errSig = `${outcome.call.name}:${outcome.errorText.slice(0, 200)}`;
+                            if (errSig === lastToolErrorSignature) {
+                                consecutiveIdenticalErrors += 1;
+                            } else {
+                                lastToolErrorSignature = errSig;
+                                consecutiveIdenticalErrors = 1;
+                            }
+                        } else {
+                            lastToolErrorSignature = "";
+                            consecutiveIdenticalErrors = 0;
+                        }
+
+                        if (consecutiveIdenticalCalls >= DOOM_LOOP_REPEAT_THRESHOLD) {
+                            doomLoopTriggered = `You repeated the exact same tool call "${outcome.call.name}" ${consecutiveIdenticalCalls} times in a row. Stop repeating it; analyze why it is not progressing, try a different approach, or explain the blocker to the user.`;
+                            consecutiveIdenticalCalls = 0;
+                        } else if (consecutiveIdenticalErrors >= DOOM_LOOP_REPEAT_THRESHOLD) {
+                            doomLoopTriggered = `Tool "${outcome.call.name}" failed with the same error ${consecutiveIdenticalErrors} consecutive times. Stop retrying the identical action; inspect the root cause, adjust your inputs/strategy, or report the blocker.`;
+                            consecutiveIdenticalErrors = 0;
+                        }
+                    }
+
+                    callIdx = batchEnd;
+                }
+
+                // Dynamic tool refresh after agent_spawn / agent_manage so progressive-disclosure tools
+                // (agent_poll, agent_interact, agent_manage) become visible in the SAME turn!
+                if (shouldRefreshTools && context.toolExecutor) {
+                    allTools = await context.toolExecutor.listTools();
+                    visibleTools =
+                        approvalProfile === "plan"
+                            ? allTools.filter((tool) => isPlanModeReadOnlyTool(tool.name))
+                            : allTools;
+                    toolMap = new Map<string, DriverToolDescriptor>(
+                        allTools.map((tool) => [tool.name, tool]),
+                    );
+                }
+
+                if (doomLoopTriggered) {
+                    context.emit({
+                        type: "notice",
+                        level: "warning",
+                        text: doomLoopTriggered,
+                    });
+                    workingHistory.push({
+                        kind: "user_message",
+                        id: `${context.turnId}:doomguard:${step}`,
+                        threadId: context.thread.id,
+                        turnId: context.turnId,
+                        seq: nextSeq++,
+                        text: `[System Guard] ${doomLoopTriggered}`,
                         createdAt: new Date().toISOString(),
                     });
                 }
@@ -942,27 +1655,40 @@ export class NativeDriver implements EngineDriver {
                 level: "warning",
                 text: maxStepMessage,
             });
+            const usage = buildCurrentUsage();
             return {
                 status: "failed",
                 assistantText: finalAssistantText || undefined,
                 error: maxStepMessage,
-                ...(hasUsage ? { tokenUsage: totalUsage } : {}),
+                ...(usage ? { tokenUsage: usage } : {}),
             };
         } catch (error: unknown) {
             if (runController.signal.aborted || isAbortError(error)) {
-                return this.abortedResult(finalAssistantText, hasUsage ? totalUsage : undefined);
+                return this.abortedResult(finalAssistantText, buildCurrentUsage());
             }
             const message = error instanceof Error ? error.message : String(error);
+            const usage = buildCurrentUsage();
             return {
                 status: "failed",
                 assistantText: finalAssistantText || undefined,
                 error: message,
-                ...(hasUsage ? { tokenUsage: totalUsage } : {}),
+                ...(usage ? { tokenUsage: usage } : {}),
             };
         } finally {
             context.signal.removeEventListener("abort", onParentAbort);
             if (this.activeRuns.get(context.thread.id) === activeRun) {
                 this.activeRuns.delete(context.thread.id);
+            }
+            if (workingHistory.length > 0) {
+                this.lastSeenHistory.delete(context.thread.id);
+                this.lastSeenHistory.set(context.thread.id, [...workingHistory]);
+                if (this.lastSeenHistory.size > 128) {
+                    const oldest = this.lastSeenHistory.keys().next().value;
+                    if (oldest !== undefined) {
+                        this.lastSeenHistory.delete(oldest);
+                        this.threadCompactions.delete(oldest);
+                    }
+                }
             }
         }
     }
@@ -978,6 +1704,7 @@ export class NativeDriver implements EngineDriver {
         toolName: string,
         descriptor: DriverToolDescriptor | undefined,
         approvalProfile: ApprovalProfile,
+        hasBridgeToolExecutor: boolean,
     ): boolean {
         if (approvalProfile === "full-auto") {
             return false;
@@ -991,11 +1718,15 @@ export class NativeDriver implements EngineDriver {
             return false;
         }
 
+        // Direct bridge toolExecutor (ScopedMcpBridge) already enforces CapabilityBoundary,
+        // PermissionRules, and ApprovalProfile for `source: "bridge"` tools — avoid double prompting!
+        const source = descriptor?.source ?? "bridge";
+        if (hasBridgeToolExecutor && source === "bridge") {
+            return false;
+        }
+
         if (approvalProfile === "workspace-auto") {
-            if (isPlanModeReadOnlyTool(toolName) || toolName === "ds_file_edit") {
-                return false;
-            }
-            return isWorkspaceAutoGatedTool(toolName);
+            return !WORKSPACE_AUTO_ALLOWED_TOOLS.has(toolName);
         }
 
         return !isPlanModeReadOnlyTool(toolName);
@@ -1015,6 +1746,18 @@ export class NativeDriver implements EngineDriver {
         }
         const protocol = instance.apiProtocol ?? "openai-responses";
         const apiKey = resolveApiKey(instance, this.env);
+        const sharedRetryOptions = {
+            fetchImpl: this.fetchImpl,
+            ...(this.options.maxRetries !== undefined
+                ? { maxRetries: this.options.maxRetries }
+                : {}),
+            ...(this.options.retryBaseDelayMs !== undefined
+                ? { retryBaseDelayMs: this.options.retryBaseDelayMs }
+                : {}),
+            ...(this.options.idleTimeoutMs !== undefined
+                ? { idleTimeoutMs: this.options.idleTimeoutMs }
+                : {}),
+        };
 
         switch (protocol) {
             case "mock":
@@ -1023,12 +1766,14 @@ export class NativeDriver implements EngineDriver {
                 return new AnthropicMessagesChannel({
                     baseUrl: instance.apiBaseUrl,
                     apiKey,
+                    ...sharedRetryOptions,
                 });
             case "openai-chat":
                 return new OpenAiResponsesChannel({
                     baseUrl: instance.apiBaseUrl,
                     apiKey,
                     mode: "chat",
+                    ...sharedRetryOptions,
                 });
             case "openai-responses":
             default:
@@ -1036,6 +1781,7 @@ export class NativeDriver implements EngineDriver {
                     baseUrl: instance.apiBaseUrl,
                     apiKey,
                     mode: "responses",
+                    ...sharedRetryOptions,
                 });
         }
     }

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
@@ -17,15 +17,25 @@ import type { DriverToolDescriptor, DriverTurnEvent } from "@portable-devshell/h
 
 import {
     AnthropicMessagesChannel,
+    buildNativeSystemPrompt,
+    clearWorkspacePromptCache,
     compileContext,
+    computeDynamicCharBudget,
+    ContextOverflowError,
+    DEFAULT_ANTHROPIC_MAX_TOKENS,
     NATIVE_DRIVER_CAPABILITIES,
     NativeDriver,
     OpenAiResponsesChannel,
     parseSseStream,
+    PLAN_MODE_READ_ONLY_TOOLS,
     runReplayScenario,
+    StreamInterruptedError,
     summarizeForCompaction,
+    WORKSPACE_AUTO_ALLOWED_TOOLS,
     type FetchLike,
+    type ModelChannel,
     type ModelStreamChunk,
+    type ModelStreamRequest,
 } from "../src/index.js";
 
 function createSseResponse(chunks: readonly string[], status = 200): Response {
@@ -127,13 +137,14 @@ describe("ContextCompiler", () => {
             compactionSummary: "Earlier setup completed.",
         });
 
-        // Slots [1. System & instructions], [2. Memory], [3. Compaction summary] must match verbatim.
+        // Slots [1. System & instructions] and [2. Memory] stay immutable in system;
+        // compaction summary lives at the start of conversation messages (user role) so system KV cache never busts.
         assert.deepEqual(compiled1.messages.slice(0, 3), compiled2.messages.slice(0, 3));
         assert.equal(compiled1.messages[0].role, "system");
         assert.match(compiled1.messages[0].content, /Follow INV-7 strictly\./);
         assert.equal(compiled1.messages[1].role, "system");
         assert.match(compiled1.messages[1].content, /\[project\/coding-style\] Strict TypeScript/);
-        assert.equal(compiled1.messages[2].role, "system");
+        assert.equal(compiled1.messages[2].role, "user");
         assert.equal(compiled1.messages[2].content, "Earlier setup completed.");
         assert.equal(compiled2.messages[3].role, "user");
         assert.equal(compiled2.messages[4].role, "assistant");
@@ -199,10 +210,10 @@ describe("ContextCompiler", () => {
         assert.ok(result.compactionSummary);
         assert.match(result.compactionSummary, /\[Compacted History Summary:/);
 
-        // Compaction summary appears in slot 3 (after system & memory, before recent verbatim).
+        // Compaction summary appears at the start of messages (user role) without mutating system slots 0..1.
         assert.equal(result.messages[0].role, "system");
         assert.equal(result.messages[1].role, "system");
-        assert.equal(result.messages[2].role, "system");
+        assert.equal(result.messages[2].role, "user");
         assert.equal(result.messages[2].content, result.compactionSummary);
 
         // Most recent item remains verbatim at the end.
@@ -327,9 +338,11 @@ describe("ContextCompiler", () => {
         assert.equal(keptFive.compactedCount, 2);
         assert.ok(keptFive.compactionSummary);
         assert.ok(keptFive.compactionSummary.length <= 140);
-        const firstNonSystemFive = keptFive.messages.find((m) => m.role !== "system");
-        assert.equal(firstNonSystemFive?.role, "user");
-        assert.equal(firstNonSystemFive?.content, "Prompt 2");
+        const nonSystemFive = keptFive.messages.filter((m) => m.role !== "system");
+        assert.equal(nonSystemFive[0]?.role, "user");
+        assert.equal(nonSystemFive[0]?.content, keptFive.compactionSummary);
+        assert.equal(nonSystemFive[1]?.role, "user");
+        assert.equal(nonSystemFive[1]?.content, "Prompt 2");
         // Current turn user_message was already in turn-3 before system_notice -> must NOT duplicate
         const currentInputMatches = keptFive.messages.filter(
             (m) => m.role === "user" && m.content === "Current turn question",
@@ -342,9 +355,11 @@ describe("ContextCompiler", () => {
             keepRecentItems: 3, // lands on assistant_message a2 -> must advance past a2 to u3
             maxSummaryChars: 120,
         });
-        const firstNonSystem = avoidLeadingAssistant.messages.find((m) => m.role !== "system");
-        assert.equal(firstNonSystem?.role, "user");
-        assert.equal(firstNonSystem?.content, "Current turn question");
+        const nonSystemAvoid = avoidLeadingAssistant.messages.filter((m) => m.role !== "system");
+        assert.equal(nonSystemAvoid[0]?.role, "user");
+        assert.equal(nonSystemAvoid[0]?.content, avoidLeadingAssistant.compactionSummary);
+        assert.equal(nonSystemAvoid[1]?.role, "user");
+        assert.equal(nonSystemAvoid[1]?.content, "Current turn question");
 
         // 3) summarizeForCompaction strictly respects maxSummaryChars
         const capped = summarizeForCompaction(items, 90);
@@ -440,10 +455,11 @@ describe("NativeDriver & Replay", () => {
 
         assert.equal(replay.result.status, "completed");
         assert.equal(replay.result.assistantText, "The package version is 1.4.2.");
+        // Latest step's inputTokens/cachedTokens reflect prompt occupancy; outputTokens is cumulative.
         assert.deepEqual(replay.result.tokenUsage, {
-            inputTokens: 300,
+            inputTokens: 180,
             outputTokens: 40,
-            cachedTokens: 160,
+            cachedTokens: 100,
         });
 
         assert.equal(replay.toolInvocations.length, 1);
@@ -939,22 +955,38 @@ describe("NativeDriver & Replay", () => {
         assert.match(rejectedEnd.error, /plan mode/i);
     });
 
-    it("enforces supervised vs workspace-auto vs full-auto approval profiles and accepts approve_rule", async () => {
-        const editTool: DriverToolDescriptor = {
+    it("enforces supervised vs workspace-auto allowlist vs full-auto for non-bridge tools and avoids double approval for bridge tools", async () => {
+        const readBuiltin: DriverToolDescriptor = {
+            ...readTool,
+            source: "builtin",
+        };
+        const editBuiltin: DriverToolDescriptor = {
             name: "ds_file_edit",
             description: "Edit file",
             inputSchema: { type: "object" },
-            source: "bridge",
+            source: "builtin",
         };
-        const bashTool: DriverToolDescriptor = {
+        const bashBuiltin: DriverToolDescriptor = {
             name: "ds_bash_run",
             description: "Run bash",
             inputSchema: { type: "object" },
-            source: "bridge",
+            source: "builtin",
         };
-        const evalTool: DriverToolDescriptor = {
+        const evalBuiltin: DriverToolDescriptor = {
             name: "ds_code_eval",
             description: "Eval code",
+            inputSchema: { type: "object" },
+            source: "builtin",
+        };
+        const unknownCustomTool: DriverToolDescriptor = {
+            name: "custom_deploy_prod",
+            description: "Unknown custom mutating tool",
+            inputSchema: { type: "object" },
+            source: "mcp",
+        };
+        const bridgeBashTool: DriverToolDescriptor = {
+            name: "ds_bash_run",
+            description: "Bridge bash tool enforced by ScopedMcpBridge",
             inputSchema: { type: "object" },
             source: "bridge",
         };
@@ -966,7 +998,7 @@ describe("NativeDriver & Replay", () => {
             const prompted: string[] = [];
             const replay = await runReplayScenario({
                 name: `profile-${approvalProfile}`,
-                inputText: "Read, edit, and run tests",
+                inputText: "Read, edit, run tests, and deploy",
                 approvalProfile,
                 onApprovalRequest: (toolName) => {
                     prompted.push(toolName);
@@ -998,31 +1030,47 @@ describe("NativeDriver & Replay", () => {
                             name: "ds_code_eval",
                             arguments: { code: "1+1" },
                         },
+                        {
+                            type: "tool_call",
+                            id: "c_custom",
+                            name: "custom_deploy_prod",
+                            arguments: {},
+                        },
                         { type: "done" },
                     ],
                     [{ type: "text_delta", delta: "Done." }, { type: "done" }],
                 ],
                 tools: [
-                    { descriptor: readTool, handler: () => ({ output: "ok-read" }) },
-                    { descriptor: editTool, handler: () => ({ output: "ok-edit" }) },
-                    { descriptor: bashTool, handler: () => ({ output: "ok-bash" }) },
-                    { descriptor: evalTool, handler: () => ({ output: "ok-eval" }) },
+                    { descriptor: readBuiltin, handler: () => ({ output: "ok-read" }) },
+                    { descriptor: editBuiltin, handler: () => ({ output: "ok-edit" }) },
+                    { descriptor: bashBuiltin, handler: () => ({ output: "ok-bash" }) },
+                    { descriptor: evalBuiltin, handler: () => ({ output: "ok-eval" }) },
+                    { descriptor: unknownCustomTool, handler: () => ({ output: "ok-deploy" }) },
                 ],
             });
             return { replay, prompted };
         };
 
-        // supervised: gates edit, bash, eval (not read); approve_rule allows execution!
+        // supervised: gates edit, bash, eval, and unknown tools (not read); approve_rule allows execution!
         const supervised = await runProfileCheck("supervised", "approve_rule");
-        assert.deepEqual(supervised.prompted, ["ds_file_edit", "ds_bash_run", "ds_code_eval"]);
+        assert.deepEqual(supervised.prompted, [
+            "ds_file_edit",
+            "ds_bash_run",
+            "ds_code_eval",
+            "custom_deploy_prod",
+        ]);
         assert.deepEqual(
             supervised.replay.toolInvocations.map((inv) => inv.name),
-            ["ds_file_read", "ds_file_edit", "ds_bash_run", "ds_code_eval"],
+            ["ds_file_read", "ds_file_edit", "ds_bash_run", "ds_code_eval", "custom_deploy_prod"],
         );
 
-        // workspace-auto: allows read + ds_file_edit without prompt; gates bash & eval.
+        // workspace-auto: explicit allowlist allows read + ds_file_edit; gates bash, eval, AND unknown tools!
         const workspaceAuto = await runProfileCheck("workspace-auto", "deny");
-        assert.deepEqual(workspaceAuto.prompted, ["ds_bash_run", "ds_code_eval"]);
+        assert.deepEqual(workspaceAuto.prompted, [
+            "ds_bash_run",
+            "ds_code_eval",
+            "custom_deploy_prod",
+        ]);
         assert.deepEqual(
             workspaceAuto.replay.toolInvocations.map((inv) => inv.name),
             ["ds_file_read", "ds_file_edit"],
@@ -1033,8 +1081,41 @@ describe("NativeDriver & Replay", () => {
         assert.deepEqual(fullAuto.prompted, []);
         assert.deepEqual(
             fullAuto.replay.toolInvocations.map((inv) => inv.name),
-            ["ds_file_read", "ds_file_edit", "ds_bash_run", "ds_code_eval"],
+            ["ds_file_read", "ds_file_edit", "ds_bash_run", "ds_code_eval", "custom_deploy_prod"],
         );
+
+        // Bridge tools (source: "bridge") with direct toolExecutor present must NOT double-prompt at driver layer!
+        const bridgePrompted: string[] = [];
+        const bridgeReplay = await runReplayScenario({
+            name: "no-double-approval-bridge",
+            inputText: "Run shell via bridge",
+            approvalProfile: "supervised",
+            onApprovalRequest: (toolName) => {
+                bridgePrompted.push(toolName);
+                return "deny";
+            },
+            scriptedTurns: [
+                [
+                    {
+                        type: "tool_call",
+                        id: "c_bridge_bash",
+                        name: "ds_bash_run",
+                        arguments: { command: "echo ok" },
+                    },
+                    { type: "done" },
+                ],
+                [{ type: "text_delta", delta: "Bridge ran." }, { type: "done" }],
+            ],
+            tools: [{ descriptor: bridgeBashTool, handler: () => ({ output: "ok" }) }],
+        });
+        assert.deepEqual(bridgePrompted, []);
+        assert.equal(bridgeReplay.toolInvocations.length, 1);
+
+        // ds_task_inspect must be included in PLAN_MODE_READ_ONLY_TOOLS and WORKSPACE_AUTO_ALLOWED_TOOLS
+        assert.ok(PLAN_MODE_READ_ONLY_TOOLS.has("ds_task_inspect"));
+        assert.ok(WORKSPACE_AUTO_ALLOWED_TOOLS.has("ds_task_inspect"));
+        assert.ok(WORKSPACE_AUTO_ALLOWED_TOOLS.has("ds_file_edit"));
+        assert.ok(!WORKSPACE_AUTO_ALLOWED_TOOLS.has("ds_bash_run"));
     });
 
     it("forwards reasoningEffort, approvalProfile, and attachments cleanly in mock mode", async () => {
@@ -1134,6 +1215,8 @@ describe("OpenAiResponsesChannel", () => {
         assert.equal(requestedUrl, "https://api.example.test/v1/responses");
         const parsedBody = JSON.parse(requestedBody) as JsonObject;
         assert.equal(parsedBody.instructions, "System instructions");
+        assert.equal(parsedBody.store, false);
+        assert.deepEqual(parsedBody.include, ["reasoning.encrypted_content"]);
 
         assert.deepEqual(chunks, [
             { type: "thinking_delta", delta: "Checking repo..." },
@@ -1142,6 +1225,7 @@ describe("OpenAiResponsesChannel", () => {
             {
                 type: "tool_call",
                 id: "call_abc",
+                itemId: "fc_1",
                 name: "ds_bash_run",
                 arguments: { cmd: "pwd" },
             },
@@ -1230,7 +1314,7 @@ describe("OpenAiResponsesChannel", () => {
         ]);
     });
 
-    it("does not emit truncated or malformed JSON tool calls on abnormal EOF without finish_reason/[DONE]", async () => {
+    it("throws retryable StreamInterruptedError on abnormal EOF without finish_reason/[DONE] instead of yielding done", async () => {
         const mockFetch: FetchLike = async () =>
             createSseResponse([
                 'data: {"choices":[{"delta":{"content":"Starting..."}}]}\n\n',
@@ -1241,27 +1325,37 @@ describe("OpenAiResponsesChannel", () => {
             baseUrl: "https://compat.example.test/v1",
             apiKey: "test-key",
             mode: "chat",
+            maxRetries: 0,
             fetchImpl: mockFetch,
         });
 
         const chunks: ModelStreamChunk[] = [];
-        for await (const chunk of channel.stream({
-            model: "custom-model",
-            messages: [{ role: "user", content: "Hi" }],
-            tools: [],
-            signal: new AbortController().signal,
-        })) {
-            chunks.push(chunk);
-        }
+        await assert.rejects(
+            async () => {
+                for await (const chunk of channel.stream({
+                    model: "custom-model",
+                    messages: [{ role: "user", content: "Hi" }],
+                    tools: [],
+                    signal: new AbortController().signal,
+                })) {
+                    chunks.push(chunk);
+                }
+            },
+            (err: unknown) => err instanceof StreamInterruptedError && err.retryable === true,
+        );
 
         assert.equal(
             chunks.some((chunk) => chunk.type === "tool_call"),
             false,
         );
-        assert.deepEqual(chunks, [{ type: "text_delta", delta: "Starting..." }, { type: "done" }]);
+        assert.equal(
+            chunks.some((chunk) => chunk.type === "done"),
+            false,
+        );
+        assert.deepEqual(chunks, [{ type: "text_delta", delta: "Starting..." }]);
     });
 
-    it("forwards reasoningEffort to OpenAI /responses payload (mapping xhigh -> high and omitting none)", async () => {
+    it("forwards reasoningEffort to OpenAI /responses payload (forwarding xhigh and max -> xhigh, omitting none)", async () => {
         const sentPayloads: JsonObject[] = [];
         const mockFetch: FetchLike = async (_input, init) => {
             sentPayloads.push(JSON.parse(String(init?.body ?? "{}")) as JsonObject);
@@ -1301,8 +1395,8 @@ describe("OpenAiResponsesChannel", () => {
         assert.deepEqual(sentPayloads[1].reasoning, { effort: "low" });
         assert.deepEqual(sentPayloads[2].reasoning, { effort: "medium" });
         assert.deepEqual(sentPayloads[3].reasoning, { effort: "high" });
-        assert.deepEqual(sentPayloads[4].reasoning, { effort: "high" });
-        assert.deepEqual(sentPayloads[5].reasoning, { effort: "high" });
+        assert.deepEqual(sentPayloads[4].reasoning, { effort: "xhigh" });
+        assert.deepEqual(sentPayloads[5].reasoning, { effort: "xhigh" });
     });
 });
 
@@ -1362,18 +1456,29 @@ describe("AnthropicMessagesChannel", () => {
         assert.equal(requestedUrl, "https://api.anthropic.test/v1/messages");
 
         const payload = JSON.parse(sentBody) as {
+            max_tokens: number;
             system: Array<{ cache_control?: { type: string } }>;
             tools: Array<{ cache_control?: { type: string } }>;
+            messages: Array<{ role: string; content: Array<{ cache_control?: { type: string } }> }>;
         };
+        assert.equal(payload.max_tokens, DEFAULT_ANTHROPIC_MAX_TOKENS);
         assert.deepEqual(payload.system[payload.system.length - 1].cache_control, {
             type: "ephemeral",
         });
         assert.deepEqual(payload.tools[payload.tools.length - 1].cache_control, {
             type: "ephemeral",
         });
+        const lastUserContent = payload.messages[payload.messages.length - 1].content;
+        assert.deepEqual(lastUserContent[lastUserContent.length - 1].cache_control, {
+            type: "ephemeral",
+        });
 
         assert.deepEqual(chunks, [
             { type: "thinking_delta", delta: "Planning tool call." },
+            {
+                type: "thinking_block",
+                block: { type: "thinking", thinking: "Planning tool call." },
+            },
             { type: "text_delta", delta: "Checking file." },
             {
                 type: "tool_call",
@@ -1381,7 +1486,7 @@ describe("AnthropicMessagesChannel", () => {
                 name: "ds_file_read",
                 arguments: { path: "src/index.ts" },
             },
-            { type: "usage", inputTokens: 150, outputTokens: 45, cachedTokens: 80 },
+            { type: "usage", inputTokens: 230, outputTokens: 45, cachedTokens: 80 },
             { type: "done" },
         ]);
     });
@@ -1585,124 +1690,1218 @@ describe("AnthropicMessagesChannel", () => {
                     media_type: "image/png",
                     data: pngBytes.toString("base64"),
                 },
+                cache_control: { type: "ephemeral" },
             });
         } finally {
             await rm(tempDir, { recursive: true, force: true });
         }
     });
 
-    it("enriches probe() and refreshModels() from pi models.json and fetches /v1/models with fallback", async () => {
-        const tempDir = await mkdtemp(join(tmpdir(), "devshell-native-pi-"));
-        const piModelsPath = join(tempDir, "models.json");
-        await writeFile(
-            piModelsPath,
-            JSON.stringify({
-                providers: {
-                    aromatic: {
-                        name: "Aromatic",
-                        baseUrl: "https://gpt.aromatic05.top",
-                        api: "openai-responses",
-                        models: [
-                            {
-                                id: "deepseek-v4.1-flash",
-                                name: "DeepSeek v4.1 Flash",
-                                reasoning: true,
-                                input: ["text"],
-                                contextWindow: 350000,
-                            },
-                            {
-                                id: "gpt-5.6-luna",
-                                name: "GPT-5.6 Luna",
-                                reasoning: true,
-                                input: ["text", "image"],
-                                contextWindow: 350000,
-                            },
-                        ],
-                    },
-                },
-            }),
-            "utf8",
-        );
+    it("discovers models cleanly via /v1/models without scraping ~/.pi/agent/models.json, supports extraEnv, Anthropic headers, and honest auth/metadata", async () => {
+        const fetchedUrls: string[] = [];
+        const capturedHeaders: Array<Record<string, string>> = [];
 
-        try {
-            const fetchedUrls: string[] = [];
-            let capturedAuth: string | undefined;
+        const mockFetch: FetchLike = async (input, init) => {
+            const url = String(input);
+            fetchedUrls.push(url);
+            capturedHeaders.push({ ...((init?.headers as Record<string, string>) ?? {}) });
 
-            const mockFetch: FetchLike = async (input, init) => {
-                const url = String(input);
-                fetchedUrls.push(url);
-                const hdrs = init?.headers as Record<string, string> | undefined;
-                capturedAuth = hdrs?.authorization ?? hdrs?.Authorization;
-
-                if (url === "https://gpt.aromatic05.top/v1/models") {
-                    return new Response("Not Found", { status: 404 });
-                }
+            if (url === "https://gateway.example.test/v1/models") {
+                return new Response("Not Found", { status: 404 });
+            }
+            if (url === "https://gateway.example.test/models") {
                 return new Response(
                     JSON.stringify({
-                        data: [{ id: "deepseek-v4.1-flash" }, { id: "gpt-5.6-luna" }],
+                        data: [
+                            {
+                                id: "custom-model-rich",
+                                display_name: "Custom Rich Model",
+                                context_length: 262_144,
+                                supports_vision: false,
+                            },
+                            { id: "unknown-bare-model" },
+                        ],
                     }),
                     { status: 200, headers: { "content-type": "application/json" } },
                 );
-            };
+            }
+            if (url === "https://api.anthropic.com/v1/models") {
+                return new Response(
+                    JSON.stringify({
+                        data: [
+                            {
+                                id: "claude-sonnet-4-6",
+                                display_name: "Claude Sonnet 4.6",
+                            },
+                        ],
+                    }),
+                    { status: 200, headers: { "content-type": "application/json" } },
+                );
+            }
+            return new Response("Not Found", { status: 404 });
+        };
 
-            const driver = new NativeDriver({
-                env: { OPENAI_API_KEY: "test-secret" },
-                fetchImpl: mockFetch,
-                piModelsPath,
-            });
+        const driver = new NativeDriver({
+            env: {},
+            fetchImpl: mockFetch,
+        });
 
-            const instance: DriverInstanceConfig = {
-                id: "native-aromatic",
-                name: "Aromatic Native",
+        // 1. extraEnv provides API key, probe() reports authenticated and NEVER advertises mock /tool command
+        const openAiInstance: DriverInstanceConfig = {
+            id: "native-gateway",
+            name: "Gateway Native",
+            driver: "native",
+            enabled: true,
+            apiProtocol: "openai-responses",
+            apiBaseUrl: "https://gateway.example.test",
+            extraEnv: { OPENAI_API_KEY: "extra-env-secret" },
+            models: ["unknown-bare-model"],
+        };
+        const healthWithKey = await driver.probe(openAiInstance);
+        assert.equal(healthWithKey.available, true);
+        assert.equal(healthWithKey.status, "ready");
+        assert.equal(healthWithKey.auth?.status, "authenticated");
+        assert.deepEqual(healthWithKey.commands, []);
+        // Unknown models must NOT be stamped with a fake 350_000 contextWindow!
+        assert.equal(healthWithKey.modelDescriptors?.[0]?.contextWindow, undefined);
+
+        // 2. Missing API key with custom remote baseUrl MUST NEVER report auth.status === "authenticated"
+        const noKeyRemote = await driver.probe({
+            id: "native-no-key",
+            name: "No Key Remote",
+            driver: "native",
+            enabled: true,
+            apiProtocol: "openai-responses",
+            apiBaseUrl: "https://gateway.example.test",
+        });
+        assert.notEqual(noKeyRemote.auth?.status, "authenticated");
+        assert.equal(noKeyRemote.auth?.status, "unauthenticated");
+
+        // 3. Missing API key on localhost reports status "unknown" (not "authenticated")
+        const noKeyLocal = await driver.probe({
+            id: "native-ollama",
+            name: "Local Ollama",
+            driver: "native",
+            enabled: true,
+            apiProtocol: "openai-chat",
+            apiBaseUrl: "http://127.0.0.1:11434/v1",
+        });
+        assert.equal(noKeyLocal.auth?.status, "unknown");
+        assert.equal(noKeyLocal.status, "ready");
+
+        // 4. refreshModels() hits /v1/models, falls back to /models, parses richer metadata, leaves unknown bare models honest
+        const refreshed = await driver.refreshModels(openAiInstance);
+        assert.deepEqual(fetchedUrls, [
+            "https://gateway.example.test/v1/models",
+            "https://gateway.example.test/models",
+        ]);
+        assert.equal(capturedHeaders[0]?.authorization, "Bearer extra-env-secret");
+        assert.equal(refreshed.length, 2);
+        assert.equal(refreshed[0]?.id, "custom-model-rich");
+        assert.equal(refreshed[0]?.label, "Custom Rich Model");
+        assert.equal(refreshed[0]?.contextWindow, 262_144);
+        assert.equal(refreshed[0]?.supportsVision, false);
+        assert.equal(refreshed[1]?.id, "unknown-bare-model");
+        assert.equal(refreshed[1]?.contextWindow, undefined);
+
+        // 5. Anthropic refreshModels() works with default base URL and sends x-api-key + anthropic-version
+        const anthropicModels = await driver.refreshModels({
+            id: "native-anthropic",
+            name: "Anthropic",
+            driver: "native",
+            enabled: true,
+            apiProtocol: "anthropic-messages",
+            extraEnv: { ANTHROPIC_API_KEY: "sk-ant-extra" },
+        });
+        assert.equal(fetchedUrls[2], "https://api.anthropic.com/v1/models");
+        assert.equal(capturedHeaders[2]?.["x-api-key"], "sk-ant-extra");
+        assert.equal(capturedHeaders[2]?.["anthropic-version"], "2023-06-01");
+        assert.equal(anthropicModels[0]?.id, "claude-sonnet-4-6");
+        assert.equal(anthropicModels[0]?.contextWindow, 200_000);
+    });
+});
+
+describe("Native Engine v2 Overhaul", () => {
+    it("retries transient HTTP 429/529 honoring retry-after-ms and short-circuits auth/billing/overflow errors", async () => {
+        let attempts = 0;
+        const mockFetchRetry: FetchLike = async () => {
+            attempts += 1;
+            if (attempts === 1) {
+                return new Response("Rate limited", {
+                    status: 429,
+                    headers: { "retry-after-ms": "5" },
+                });
+            }
+            if (attempts === 2) {
+                return new Response("Overloaded", { status: 529 });
+            }
+            return createSseResponse([
+                'event: message_start\ndata: {"type":"message_start","message":{"usage":{"input_tokens":10,"cache_creation_input_tokens":40,"cache_read_input_tokens":50}}}\n\n',
+                'event: content_block_start\ndata: {"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}\n\n',
+                'event: content_block_delta\ndata: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"Recovered"}}\n\n',
+                'event: content_block_stop\ndata: {"type":"content_block_stop","index":0}\n\n',
+                'event: message_delta\ndata: {"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":7}}\n\n',
+                'event: message_stop\ndata: {"type":"message_stop"}\n\n',
+            ]);
+        };
+
+        const channel = new AnthropicMessagesChannel({
+            baseUrl: "https://api.anthropic.test",
+            apiKey: "sk-ant-test",
+            fetchImpl: mockFetchRetry,
+            maxRetries: 3,
+            retryBaseDelayMs: 5,
+        });
+
+        const chunks: ModelStreamChunk[] = [];
+        for await (const chunk of channel.stream({
+            model: "claude-sonnet-4-6",
+            messages: [{ role: "user", content: "hi" }],
+            tools: [],
+            signal: new AbortController().signal,
+        })) {
+            chunks.push(chunk);
+        }
+        assert.equal(attempts, 3);
+        const usageChunk = chunks.find(
+            (c): c is Extract<ModelStreamChunk, { type: "usage" }> => c.type === "usage",
+        );
+        assert.deepEqual(usageChunk, {
+            type: "usage",
+            inputTokens: 100, // 10 + 40 + 50
+            outputTokens: 7,
+            cachedTokens: 50,
+            cacheCreationTokens: 40,
+        });
+
+        // Non-retryable 401 auth error must short-circuit after 1 attempt
+        let authAttempts = 0;
+        const authChannel = new OpenAiResponsesChannel({
+            baseUrl: "https://api.example.test/v1",
+            apiKey: "bad-key",
+            maxRetries: 3,
+            retryBaseDelayMs: 5,
+            fetchImpl: async () => {
+                authAttempts += 1;
+                return new Response("invalid_api_key", { status: 401 });
+            },
+        });
+        await assert.rejects(async () => {
+            for await (const _chunk of authChannel.stream({
+                model: "gpt-5.4",
+                messages: [{ role: "user", content: "hi" }],
+                tools: [],
+                signal: new AbortController().signal,
+            })) {
+                // drain
+            }
+        });
+        assert.equal(authAttempts, 1);
+
+        // Non-retryable billing 429 must short-circuit after 1 attempt
+        let billingAttempts = 0;
+        const billingChannel = new OpenAiResponsesChannel({
+            baseUrl: "https://api.example.test/v1",
+            apiKey: "key",
+            maxRetries: 3,
+            retryBaseDelayMs: 5,
+            fetchImpl: async () => {
+                billingAttempts += 1;
+                return new Response('{"error":{"code":"insufficient_quota"}}', { status: 429 });
+            },
+        });
+        await assert.rejects(async () => {
+            for await (const _chunk of billingChannel.stream({
+                model: "gpt-5.4",
+                messages: [{ role: "user", content: "hi" }],
+                tools: [],
+                signal: new AbortController().signal,
+            })) {
+                // drain
+            }
+        });
+        assert.equal(billingAttempts, 1);
+
+        // Context overflow raises typed ContextOverflowError immediately without blind retry
+        let overflowAttempts = 0;
+        const overflowChannel = new AnthropicMessagesChannel({
+            baseUrl: "https://api.anthropic.test",
+            apiKey: "key",
+            maxRetries: 3,
+            retryBaseDelayMs: 5,
+            fetchImpl: async () => {
+                overflowAttempts += 1;
+                return new Response("prompt is too long: 210000 tokens > 200000 maximum", {
+                    status: 400,
+                });
+            },
+        });
+        await assert.rejects(
+            async () => {
+                for await (const _chunk of overflowChannel.stream({
+                    model: "claude-sonnet-4-6",
+                    messages: [{ role: "user", content: "huge" }],
+                    tools: [],
+                    signal: new AbortController().signal,
+                })) {
+                    // drain
+                }
+            },
+            (err: unknown) => err instanceof ContextOverflowError,
+        );
+        assert.equal(overflowAttempts, 1);
+    });
+
+    it("enforces per-chunk SSE idle timeout and throws StreamInterruptedError on premature EOF across protocols", async () => {
+        // Stalled SSE stream triggers idleTimeoutMs
+        const stalledStream = new ReadableStream<Uint8Array>({
+            start(controller) {
+                const encoder = new TextEncoder();
+                controller.enqueue(encoder.encode("event: ping\ndata: first\n\n"));
+                // Never closes or sends next chunk
+            },
+        });
+        const events: Array<{ event?: string; data: string }> = [];
+        await assert.rejects(
+            async () => {
+                for await (const ev of parseSseStream(stalledStream, undefined, 35)) {
+                    events.push(ev);
+                }
+            },
+            (err: unknown) => err instanceof StreamInterruptedError && err.retryable,
+        );
+        assert.equal(events.length, 1);
+
+        // Premature EOF on OpenAI Responses (no response.completed) throws StreamInterruptedError
+        const responsesChannel = new OpenAiResponsesChannel({
+            baseUrl: "https://api.example.test/v1",
+            apiKey: "k",
+            maxRetries: 0,
+            fetchImpl: async () =>
+                createSseResponse([
+                    'event: response.output_text.delta\ndata: {"type":"response.output_text.delta","delta":"partial"}\n\n',
+                ]),
+        });
+        await assert.rejects(
+            async () => {
+                for await (const _c of responsesChannel.stream({
+                    model: "gpt-5.4",
+                    messages: [{ role: "user", content: "hi" }],
+                    tools: [],
+                    signal: new AbortController().signal,
+                })) {
+                    // drain
+                }
+            },
+            (err: unknown) => err instanceof StreamInterruptedError,
+        );
+
+        // Premature EOF on Anthropic Messages (no message_stop) throws StreamInterruptedError
+        const anthropicChannel = new AnthropicMessagesChannel({
+            baseUrl: "https://api.anthropic.test",
+            apiKey: "k",
+            maxRetries: 0,
+            fetchImpl: async () =>
+                createSseResponse([
+                    'event: content_block_delta\ndata: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"partial"}}\n\n',
+                ]),
+        });
+        await assert.rejects(
+            async () => {
+                for await (const _c of anthropicChannel.stream({
+                    model: "claude-sonnet-4-6",
+                    messages: [{ role: "user", content: "hi" }],
+                    tools: [],
+                    signal: new AbortController().signal,
+                })) {
+                    // drain
+                }
+            },
+            (err: unknown) => err instanceof StreamInterruptedError,
+        );
+    });
+
+    it("fixes Chat Completions duplicate fn.name, missing-index parallel tool calls, reasoning_effort, reasoning_content replay, and malformed JSON feedback", async () => {
+        const sentPayloads: JsonObject[] = [];
+        let callNo = 0;
+
+        const mockFetch: FetchLike = async (_url, init) => {
+            sentPayloads.push(JSON.parse(String(init?.body ?? "{}")) as JsonObject);
+            callNo += 1;
+            if (callNo === 1) {
+                return createSseResponse([
+                    'data: {"choices":[{"delta":{"reasoning_content":"Step 1 reasoning"}}]}\n\n',
+                    // Two parallel calls with NO index + repeated fn.name on second delta!
+                    'data: {"choices":[{"delta":{"tool_calls":[{"id":"tc_a","function":{"name":"ds_file_read","arguments":"{\\"path\\":"}}]}}]}\n\n',
+                    'data: {"choices":[{"delta":{"tool_calls":[{"id":"tc_a","function":{"name":"ds_file_read","arguments":"\\"a.ts\\"}"}}]}}]}\n\n',
+                    'data: {"choices":[{"delta":{"tool_calls":[{"id":"tc_b","function":{"name":"ds_file_read","arguments":"{bad json"}}]}}]}\n\n',
+                    'data: {"choices":[{"delta":{},"finish_reason":"tool_calls"}]}\n\n',
+                    "data: [DONE]\n\n",
+                ]);
+            }
+            return createSseResponse([
+                'data: {"choices":[{"delta":{"content":"Recovered from bad JSON."},"finish_reason":"stop"}]}\n\n',
+                "data: [DONE]\n\n",
+            ]);
+        };
+
+        const driver = new NativeDriver({
+            env: { OPENAI_API_KEY: "test-key" },
+            fetchImpl: mockFetch,
+        });
+
+        const toolCallsExecuted: string[] = [];
+        const result = await driver.runTurn(
+            {
+                id: "native-chat",
+                name: "Chat",
+                driver: "native",
+                enabled: true,
+                apiProtocol: "openai-chat",
+                apiBaseUrl: "https://chat.example.test/v1",
+                model: "deepseek-reasoner",
+            },
+            {
+                thread: { ...makeThread("thread-chat-1"), model: "deepseek-reasoner" },
+                turnId: "turn-chat-1",
+                inputText: "Read files",
+                mode: "followUp",
+                reasoningEffort: "high",
+                history: [],
+                toolExecutor: {
+                    listTools: async () => [
+                        {
+                            name: "ds_file_read",
+                            description: "Read file",
+                            inputSchema: { type: "object" },
+                            source: "bridge",
+                        },
+                    ],
+                    callTool: async (name, input) => {
+                        toolCallsExecuted.push(`${name}:${JSON.stringify(input)}`);
+                        return { output: "file contents" };
+                    },
+                },
+                requestApproval: async () => "approve",
+                emit: () => {},
+                signal: new AbortController().signal,
+            },
+        );
+
+        assert.equal(result.status, "completed");
+        assert.equal(result.assistantText, "Recovered from bad JSON.");
+        // Only the valid JSON call executed; the malformed one returned structured JSON parse error feedback!
+        assert.deepEqual(toolCallsExecuted, ['ds_file_read:{"path":"a.ts"}']);
+        assert.equal(sentPayloads[0]?.reasoning_effort, "high");
+
+        // Second request must group both parallel tool calls into ONE assistant message with reasoning_content preserved
+        const secondMsgs = sentPayloads[1]?.messages as Array<{
+            role: string;
+            reasoning_content?: string;
+            tool_calls?: Array<{ id: string; function: { name: string } }>;
+            content?: string;
+            tool_call_id?: string;
+        }>;
+        const assistantMsgs = secondMsgs.filter((m) => m.role === "assistant");
+        assert.equal(assistantMsgs.length, 1);
+        assert.equal(assistantMsgs[0]?.reasoning_content, "Step 1 reasoning");
+        assert.equal(assistantMsgs[0]?.tool_calls?.length, 2);
+        assert.equal(assistantMsgs[0]?.tool_calls?.[0]?.function.name, "ds_file_read");
+        assert.equal(assistantMsgs[0]?.tool_calls?.[1]?.function.name, "ds_file_read");
+
+        const badToolResult = secondMsgs.find(
+            (m) => m.role === "tool" && m.tool_call_id === "tc_b",
+        );
+        assert.ok(badToolResult);
+        assert.match(badToolResult.content ?? "", /Invalid JSON arguments/i);
+    });
+
+    it("captures & replays Anthropic thinking signatures, redacted_thinking, is_error tool_results, and last-message cache_control", async () => {
+        const sentPayloads: JsonObject[] = [];
+        let step = 0;
+
+        const mockFetch: FetchLike = async (_url, init) => {
+            sentPayloads.push(JSON.parse(String(init?.body ?? "{}")) as JsonObject);
+            step += 1;
+            if (step === 1) {
+                return createSseResponse([
+                    'event: message_start\ndata: {"type":"message_start","message":{"usage":{"input_tokens":50,"cache_creation_input_tokens":100,"cache_read_input_tokens":0}}}\n\n',
+                    'event: content_block_start\ndata: {"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":""}}\n\n',
+                    'event: content_block_delta\ndata: {"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"Deep thought"}}\n\n',
+                    'event: content_block_delta\ndata: {"type":"content_block_delta","index":0,"delta":{"type":"signature_delta","signature":"sig_part_1"}}\n\n',
+                    'event: content_block_delta\ndata: {"type":"content_block_delta","index":0,"delta":{"type":"signature_delta","signature":"_part_2"}}\n\n',
+                    'event: content_block_stop\ndata: {"type":"content_block_stop","index":0}\n\n',
+                    'event: content_block_start\ndata: {"type":"content_block_start","index":1,"content_block":{"type":"redacted_thinking","data":"opaque_redacted_blob"}}\n\n',
+                    'event: content_block_stop\ndata: {"type":"content_block_stop","index":1}\n\n',
+                    'event: content_block_start\ndata: {"type":"content_block_start","index":2,"content_block":{"type":"tool_use","id":"toolu_fail","name":"ds_file_read","input":{}}}\n\n',
+                    'event: content_block_delta\ndata: {"type":"content_block_delta","index":2,"delta":{"type":"input_json_delta","partial_json":"{\\"path\\":\\"missing.ts\\"}"}}\n\n',
+                    'event: content_block_stop\ndata: {"type":"content_block_stop","index":2}\n\n',
+                    'event: message_delta\ndata: {"type":"message_delta","delta":{"stop_reason":"tool_use"},"usage":{"output_tokens":30}}\n\n',
+                    'event: message_stop\ndata: {"type":"message_stop"}\n\n',
+                ]);
+            }
+            return createSseResponse([
+                'event: message_start\ndata: {"type":"message_start","message":{"usage":{"input_tokens":20,"cache_read_input_tokens":180}}}\n\n',
+                'event: content_block_start\ndata: {"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}\n\n',
+                'event: content_block_delta\ndata: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"File was missing."}}\n\n',
+                'event: content_block_stop\ndata: {"type":"content_block_stop","index":0}\n\n',
+                'event: message_delta\ndata: {"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":10}}\n\n',
+                'event: message_stop\ndata: {"type":"message_stop"}\n\n',
+            ]);
+        };
+
+        const driver = new NativeDriver({
+            env: { ANTHROPIC_API_KEY: "sk-ant-key" },
+            fetchImpl: mockFetch,
+        });
+
+        const result = await driver.runTurn(
+            {
+                id: "native-ant",
+                name: "Anthropic",
+                driver: "native",
+                enabled: true,
+                apiProtocol: "anthropic-messages",
+                model: "claude-sonnet-4-6",
+            },
+            {
+                thread: { ...makeThread("thread-ant-1"), model: "claude-sonnet-4-6" },
+                turnId: "turn-ant-1",
+                inputText: "Read missing.ts",
+                mode: "followUp",
+                reasoningEffort: "medium",
+                history: [],
+                toolExecutor: {
+                    listTools: async () => [
+                        {
+                            name: "ds_file_read",
+                            description: "Read file",
+                            inputSchema: { type: "object" },
+                            source: "bridge",
+                        },
+                    ],
+                    callTool: async () => ({ output: "ENOENT: no such file", isError: true }),
+                },
+                requestApproval: async () => "approve",
+                emit: () => {},
+                signal: new AbortController().signal,
+            },
+        );
+
+        assert.equal(result.status, "completed");
+        assert.equal(result.assistantText, "File was missing.");
+
+        const secondPayload = sentPayloads[1] as {
+            messages: Array<{ role: string; content: Array<Record<string, unknown>> }>;
+        };
+        const assistantMsg = secondPayload.messages.find((m) => m.role === "assistant");
+        assert.ok(assistantMsg);
+        assert.deepEqual(assistantMsg.content[0], {
+            type: "thinking",
+            thinking: "Deep thought",
+            signature: "sig_part_1_part_2",
+        });
+        assert.deepEqual(assistantMsg.content[1], {
+            type: "redacted_thinking",
+            data: "opaque_redacted_blob",
+        });
+        assert.equal(assistantMsg.content[2]?.type, "tool_use");
+
+        const toolResultMsg = secondPayload.messages[secondPayload.messages.length - 1];
+        assert.equal(toolResultMsg.role, "user");
+        assert.equal(toolResultMsg.content[0]?.type, "tool_result");
+        assert.equal(toolResultMsg.content[0]?.is_error, true);
+        assert.deepEqual(toolResultMsg.content[0]?.cache_control, { type: "ephemeral" });
+    });
+
+    it("captures & replays OpenAI Responses reasoning encrypted_content, fc_* item IDs, prompt_cache_key, and handles response.incomplete", async () => {
+        const sentPayloads: JsonObject[] = [];
+        let step = 0;
+
+        const mockFetch: FetchLike = async (_url, init) => {
+            sentPayloads.push(JSON.parse(String(init?.body ?? "{}")) as JsonObject);
+            step += 1;
+            if (step === 1) {
+                return createSseResponse([
+                    'event: response.output_item.done\ndata: {"type":"response.output_item.done","item":{"id":"rs_123","type":"reasoning","summary":[{"type":"summary_text","text":"Thinking..."}],"encrypted_content":"enc_abc_xyz"}}\n\n',
+                    'event: response.output_item.added\ndata: {"type":"response.output_item.added","item":{"id":"fc_item_99","type":"function_call","call_id":"call_99","name":"ds_file_read"}}\n\n',
+                    'event: response.function_call_arguments.done\ndata: {"type":"response.function_call_arguments.done","item_id":"fc_item_99","arguments":"{\\"path\\":\\"x.ts\\"}"}\n\n',
+                    'event: response.completed\ndata: {"type":"response.completed","response":{"usage":{"input_tokens":100,"output_tokens":20}}}\n\n',
+                ]);
+            }
+            if (step === 2) {
+                // Simulate response.incomplete truncating a tool call
+                return createSseResponse([
+                    'event: response.output_item.added\ndata: {"type":"response.output_item.added","item":{"id":"fc_trunc","type":"function_call","call_id":"call_trunc","name":"ds_file_read"}}\n\n',
+                    'event: response.function_call_arguments.delta\ndata: {"type":"response.function_call_arguments.delta","item_id":"fc_trunc","delta":"{\\"path\\":\\"cut"}\n\n',
+                    'event: response.incomplete\ndata: {"type":"response.incomplete","response":{"status":"incomplete","incomplete_details":{"reason":"max_output_tokens"}}}\n\n',
+                ]);
+            }
+            return createSseResponse([
+                'event: response.output_text.delta\ndata: {"type":"response.output_text.delta","delta":"Finished cleanly."}\n\n',
+                'event: response.completed\ndata: {"type":"response.completed","response":{"usage":{"input_tokens":140,"output_tokens":12}}}\n\n',
+            ]);
+        };
+
+        const driver = new NativeDriver({
+            env: { OPENAI_API_KEY: "sk-test" },
+            fetchImpl: mockFetch,
+        });
+
+        const events: DriverTurnEvent[] = [];
+        const executedCalls: string[] = [];
+        const result = await driver.runTurn(
+            {
+                id: "native-oai",
+                name: "OpenAI",
                 driver: "native",
                 enabled: true,
                 apiProtocol: "openai-responses",
-                apiBaseUrl: "https://gpt.aromatic05.top",
-                models: ["deepseek-v4.1-flash"],
-            };
-
-            // probe() enriches configured models from models.json without hitting network
-            const health = await driver.probe(instance);
-            assert.equal(fetchedUrls.length, 0);
-            assert.equal(health.available, true);
-            assert.equal(health.installed, true);
-            assert.equal(health.status, "ready");
-            assert.equal(health.auth?.label, "Aromatic");
-            const probeDs = health.modelDescriptors?.find((m) => m.id === "deepseek-v4.1-flash");
-            assert.ok(probeDs);
-            assert.equal(probeDs.label, "DeepSeek v4.1 Flash");
-            assert.equal(probeDs.contextWindow, 350_000);
-            assert.equal(probeDs.supportsVision, false);
-
-            // refreshModels() hits /v1/models, falls back to /models, and enriches from models.json
-            const refreshed = await driver.refreshModels(instance);
-            assert.deepEqual(fetchedUrls, [
-                "https://gpt.aromatic05.top/v1/models",
-                "https://gpt.aromatic05.top/models",
-            ]);
-            assert.equal(capturedAuth, "Bearer test-secret");
-            assert.equal(refreshed.length, 2);
-            assert.equal(refreshed[0]?.id, "deepseek-v4.1-flash");
-            assert.equal(refreshed[0]?.label, "DeepSeek v4.1 Flash");
-            assert.equal(refreshed[0]?.supportsVision, false);
-            assert.equal(refreshed[1]?.id, "gpt-5.6-luna");
-            assert.equal(refreshed[1]?.label, "GPT-5.6 Luna");
-            assert.equal(refreshed[1]?.supportsVision, true);
-
-            // When HTTP fetch fails completely, refreshModels() falls back cleanly
-            const failingDriver = new NativeDriver({
-                env: { OPENAI_API_KEY: "test-secret" },
-                fetchImpl: async () => {
-                    throw new Error("Network down");
+                model: "gpt-5.4",
+            },
+            {
+                thread: { ...makeThread("thread-oai-cache-key"), model: "gpt-5.4" },
+                turnId: "turn-oai-1",
+                inputText: "Inspect x.ts",
+                mode: "followUp",
+                reasoningEffort: "xhigh",
+                history: [],
+                toolExecutor: {
+                    listTools: async () => [
+                        {
+                            name: "ds_file_read",
+                            description: "Read",
+                            inputSchema: { type: "object" },
+                            source: "bridge",
+                        },
+                    ],
+                    callTool: async (_name, input) => {
+                        executedCalls.push(JSON.stringify(input));
+                        return { output: "export const x = 1;" };
+                    },
                 },
-                piModelsPath,
+                requestApproval: async () => "approve",
+                emit: (ev) => events.push(ev),
+                signal: new AbortController().signal,
+            },
+        );
+
+        assert.equal(result.status, "completed");
+        assert.equal(result.assistantText, "Finished cleanly.");
+        // Truncated call from step 2 must NOT have executed!
+        assert.deepEqual(executedCalls, ['{"path":"x.ts"}']);
+        assert.ok(
+            events.some(
+                (ev) =>
+                    ev.type === "notice" &&
+                    ev.level === "warning" &&
+                    /max_output_tokens/.test(ev.text),
+            ),
+        );
+
+        assert.equal(sentPayloads[0]?.store, false);
+        assert.deepEqual(sentPayloads[0]?.include, ["reasoning.encrypted_content"]);
+        assert.equal(sentPayloads[0]?.prompt_cache_key, "thread-oai-cache-key");
+
+        const step2Input = sentPayloads[1]?.input as Array<Record<string, unknown>>;
+        const replayedReasoning = step2Input.find((item) => item.type === "reasoning");
+        assert.ok(replayedReasoning);
+        assert.equal(replayedReasoning.encrypted_content, "enc_abc_xyz");
+        const replayedFnCall = step2Input.find((item) => item.type === "function_call");
+        assert.ok(replayedFnCall);
+        assert.equal(replayedFnCall.id, "fc_item_99");
+        assert.equal(replayedFnCall.call_id, "call_99");
+        assert.equal(replayedFnCall.status, "completed");
+    });
+
+    it("groups parallel tool calls, sorts memories deterministically by key, computes dynamic budget, and prunes stale tool outputs before evicting", () => {
+        // Deterministic memory sorting by key (not updatedAt DESC)
+        const unsortedMemories: readonly MemoryRecord[] = [
+            {
+                id: "m2",
+                scope: "project",
+                projectId: "p1",
+                key: "z-last",
+                title: "Z",
+                content: "Last",
+                tags: [],
+                createdAt: "2026-01-02T00:00:00.000Z",
+                updatedAt: "2026-01-05T00:00:00.000Z",
+            },
+            {
+                id: "m1",
+                scope: "project",
+                projectId: "p1",
+                key: "a-first",
+                title: "A",
+                content: "First",
+                tags: [],
+                createdAt: "2026-01-01T00:00:00.000Z",
+                updatedAt: "2026-01-01T00:00:00.000Z",
+            },
+        ];
+
+        const compiledA = compileContext([], { memorySnippets: unsortedMemories });
+        const compiledB = compileContext([], { memorySnippets: [...unsortedMemories].reverse() });
+        assert.equal(compiledA.messages[1]?.content, compiledB.messages[1]?.content);
+        const memText = compiledA.messages[1]?.content ?? "";
+        assert.ok(memText.indexOf("a-first") < memText.indexOf("z-last"));
+
+        // Dynamic budget scales with contextWindow and subtracts tool schemas
+        const budgetLarge = computeDynamicCharBudget({ contextWindow: 400_000 });
+        const budgetSmall = computeDynamicCharBudget({ contextWindow: 32_000 });
+        assert.ok(budgetLarge > budgetSmall * 5);
+
+        // Parallel tool-call grouping + pre-compaction stale tool-result pruning
+        const items: StepItem[] = [
+            {
+                kind: "user_message",
+                id: "u1",
+                threadId: "t1",
+                turnId: "turn-1",
+                seq: 1,
+                text: "Read two files",
+                createdAt: "2026-01-01T00:00:00.000Z",
+            },
+            {
+                kind: "assistant_message",
+                id: "a1",
+                threadId: "t1",
+                turnId: "turn-1",
+                seq: 2,
+                text: "Reading both in parallel.",
+                createdAt: "2026-01-01T00:00:01.000Z",
+            },
+            {
+                kind: "tool_call",
+                id: "tc1",
+                threadId: "t1",
+                turnId: "turn-1",
+                seq: 3,
+                callId: "c1",
+                toolName: "ds_file_read",
+                source: "bridge",
+                input: { path: "big.log" },
+                status: "completed",
+                output: `HEAD_${"X".repeat(3000)}_TAIL`,
+                createdAt: "2026-01-01T00:00:02.000Z",
+            },
+            {
+                kind: "tool_call",
+                id: "tc2",
+                threadId: "t1",
+                turnId: "turn-1",
+                seq: 4,
+                callId: "c2",
+                toolName: "ds_file_read",
+                source: "bridge",
+                input: { path: "small.ts" },
+                status: "completed",
+                output: "export const ok = true;",
+                createdAt: "2026-01-01T00:00:02.000Z",
+            },
+            {
+                kind: "user_message",
+                id: "u2",
+                threadId: "t1",
+                turnId: "turn-2",
+                seq: 5,
+                text: "Now summarize.",
+                createdAt: "2026-01-01T00:00:03.000Z",
+            },
+            {
+                kind: "assistant_message",
+                id: "a2",
+                threadId: "t1",
+                turnId: "turn-2",
+                seq: 6,
+                text: "Summary ready.",
+                createdAt: "2026-01-01T00:00:04.000Z",
+            },
+        ];
+
+        const prunedResult = compileContext(items, {
+            maxCharBudget: 1_800,
+            keepRecentItems: 2,
+        });
+        assert.equal(prunedResult.compactedCount, 0);
+        assert.equal(prunedResult.prunedToolResultCount, 1);
+
+        // Assistant text + BOTH parallel tool_calls grouped into ONE assistant message!
+        const groupedAssistant = prunedResult.messages.find(
+            (m) => m.role === "assistant" && m.toolCalls && m.toolCalls.length > 0,
+        );
+        assert.ok(groupedAssistant);
+        assert.equal(groupedAssistant.content, "Reading both in parallel.");
+        assert.equal(groupedAssistant.toolCalls?.length, 2);
+
+        // Stale big tool output was pruned head+tail without evicting messages!
+        const bigToolMsg = prunedResult.messages.find(
+            (m) => m.role === "tool" && m.toolCallId === "c1",
+        );
+        assert.ok(bigToolMsg);
+        assert.match(bigToolMsg.content, /^HEAD_/);
+        assert.match(bigToolMsg.content, /pruned \d+ chars of older tool output/);
+        assert.match(bigToolMsg.content, /_TAIL$/);
+    });
+
+    it("executes read-only tools in parallel, skips remaining tools on immediate mid-turn steer, refreshes tools after agent_spawn, deduplicates $skill prompts, and triggers doom-loop guard", async () => {
+        // 1. Parallel read-only execution concurrency + deterministic ordering
+        let concurrentInFlight = 0;
+        let maxConcurrent = 0;
+        const parallelReplay = await runReplayScenario({
+            name: "parallel-reads",
+            inputText: "Read 3 files in parallel",
+            scriptedTurns: [
+                [
+                    {
+                        type: "tool_call",
+                        id: "r1",
+                        name: "ds_file_read",
+                        arguments: { path: "1.ts" },
+                    },
+                    {
+                        type: "tool_call",
+                        id: "r2",
+                        name: "ds_file_glob",
+                        arguments: { pattern: "*.ts" },
+                    },
+                    {
+                        type: "tool_call",
+                        id: "r3",
+                        name: "ds_file_grep",
+                        arguments: { pattern: "foo" },
+                    },
+                    { type: "done" },
+                ],
+                [{ type: "text_delta", delta: "All read." }, { type: "done" }],
+            ],
+            tools: [
+                {
+                    descriptor: {
+                        name: "ds_file_read",
+                        description: "Read",
+                        inputSchema: { type: "object" },
+                        source: "bridge",
+                    },
+                    handler: async () => {
+                        concurrentInFlight += 1;
+                        maxConcurrent = Math.max(maxConcurrent, concurrentInFlight);
+                        await new Promise((r) => setTimeout(r, 25));
+                        concurrentInFlight -= 1;
+                        return { output: "file-1" };
+                    },
+                },
+                {
+                    descriptor: {
+                        name: "ds_file_glob",
+                        description: "Glob",
+                        inputSchema: { type: "object" },
+                        source: "bridge",
+                    },
+                    handler: async () => {
+                        concurrentInFlight += 1;
+                        maxConcurrent = Math.max(maxConcurrent, concurrentInFlight);
+                        await new Promise((r) => setTimeout(r, 25));
+                        concurrentInFlight -= 1;
+                        return { output: "1.ts" };
+                    },
+                },
+                {
+                    descriptor: {
+                        name: "ds_file_grep",
+                        description: "Grep",
+                        inputSchema: { type: "object" },
+                        source: "bridge",
+                    },
+                    handler: async () => {
+                        concurrentInFlight += 1;
+                        maxConcurrent = Math.max(maxConcurrent, concurrentInFlight);
+                        await new Promise((r) => setTimeout(r, 25));
+                        concurrentInFlight -= 1;
+                        return { output: "foo:1" };
+                    },
+                },
+            ],
+        });
+        assert.equal(parallelReplay.result.status, "completed");
+        assert.ok(maxConcurrent >= 2, `expected parallel concurrency >= 2, got ${maxConcurrent}`);
+        const toolEndIds = parallelReplay.events
+            .filter(
+                (e): e is Extract<DriverTurnEvent, { type: "tool_end" }> => e.type === "tool_end",
+            )
+            .map((e) => e.callId);
+        assert.deepEqual(toolEndIds, ["r1", "r2", "r3"]);
+
+        // 2. Immediate mid-turn steer between sequential tool calls skips remaining calls & uses plain text (no prefix mismatch)
+        const steerReplay = await runReplayScenario({
+            name: "immediate-steer-skip",
+            inputText: "Run two shell commands",
+            scriptedTurns: [
+                [
+                    {
+                        type: "tool_call",
+                        id: "b1",
+                        name: "ds_bash_run",
+                        arguments: { command: "echo 1" },
+                    },
+                    {
+                        type: "tool_call",
+                        id: "b2",
+                        name: "ds_bash_run",
+                        arguments: { command: "echo 2" },
+                    },
+                    { type: "done" },
+                ],
+                [{ type: "text_delta", delta: "Steered immediately." }, { type: "done" }],
+            ],
+            tools: [
+                {
+                    descriptor: {
+                        name: "ds_bash_run",
+                        description: "Bash",
+                        inputSchema: { type: "object" },
+                        source: "bridge",
+                    },
+                    handler: () => ({ output: "ok" }),
+                },
+            ],
+            steers: [{ afterToolCall: 1, message: "Stop and pivot now." }],
+        });
+        assert.equal(steerReplay.toolInvocations.length, 1);
+        const skippedToolEnd = steerReplay.events.find(
+            (e): e is Extract<DriverTurnEvent, { type: "tool_end" }> =>
+                e.type === "tool_end" && e.callId === "b2",
+        );
+        assert.match(skippedToolEnd?.error ?? "", /Skipped.*steering/i);
+        const steerMsg = steerReplay.modelRequests[1]?.messages.find(
+            (m) => m.role === "user" && m.content === "Stop and pivot now.",
+        );
+        assert.ok(steerMsg, "expected plain steer message matching persisted EventStore format");
+
+        // 3. Dynamic tool refresh after agent_spawn + $skill deduplication + doom-loop guard
+        let spawned = false;
+        const recordedReqs: ModelStreamRequest[] = [];
+        let turnStep = 0;
+        const channel: ModelChannel = {
+            async *stream(req: ModelStreamRequest): AsyncIterable<ModelStreamChunk> {
+                recordedReqs.push({
+                    ...req,
+                    messages: [...req.messages],
+                    tools: [...req.tools],
+                });
+                turnStep += 1;
+                if (turnStep === 1) {
+                    yield {
+                        type: "tool_call",
+                        id: "sp1",
+                        name: "agent_spawn",
+                        arguments: { task: "sub" },
+                    };
+                    yield { type: "done" };
+                } else if (turnStep <= 4) {
+                    // Repeat identical call 3 times to trigger doom-loop guard!
+                    yield {
+                        type: "tool_call",
+                        id: `loop_${turnStep}`,
+                        name: "agent_poll",
+                        arguments: { id: "c1" },
+                    };
+                    yield { type: "done" };
+                } else {
+                    yield { type: "text_delta", delta: "Broke out of loop." };
+                    yield { type: "done" };
+                }
+            },
+        };
+
+        const driver = new NativeDriver({ channelFactory: () => channel });
+        const events: DriverTurnEvent[] = [];
+        const rawSkillHistory: readonly StepItem[] = [
+            {
+                kind: "user_message",
+                id: "u-raw",
+                threadId: "t-dyn",
+                turnId: "turn-dyn-1",
+                seq: 1,
+                text: "$review check repo",
+                createdAt: "2026-01-01T00:00:00.000Z",
+            },
+        ];
+
+        const res = await driver.runTurn(
+            {
+                id: "native-dyn",
+                name: "Dyn",
+                driver: "native",
+                enabled: true,
+                apiProtocol: "mock",
+            },
+            {
+                thread: makeThread("t-dyn"),
+                turnId: "turn-dyn-1",
+                inputText: '<skill name="review">Full instructions</skill>\ncheck repo',
+                mode: "followUp",
+                history: rawSkillHistory,
+                toolExecutor: {
+                    listTools: async () => [
+                        {
+                            name: "agent_spawn",
+                            description: "Spawn",
+                            inputSchema: { type: "object" },
+                            source: "bridge",
+                        },
+                        ...(spawned
+                            ? [
+                                  {
+                                      name: "agent_poll",
+                                      description: "Poll",
+                                      inputSchema: { type: "object" },
+                                      source: "bridge" as const,
+                                  },
+                              ]
+                            : []),
+                    ],
+                    callTool: async (name) => {
+                        if (name === "agent_spawn") {
+                            spawned = true;
+                            return { output: "spawned c1" };
+                        }
+                        return { output: "still running" };
+                    },
+                },
+                requestApproval: async () => "approve",
+                emit: (ev) => events.push(ev),
+                signal: new AbortController().signal,
+            },
+        );
+
+        assert.equal(res.status, "completed");
+        assert.equal(res.assistantText, "Broke out of loop.");
+        // $skill expansion replaced raw user message instead of duplicating it!
+        const step1UserMsgs = recordedReqs[0].messages.filter((m) => m.role === "user");
+        assert.equal(step1UserMsgs.length, 1);
+        assert.match(step1UserMsgs[0].content, /Full instructions/);
+        // Dynamic tool refresh exposed agent_poll on step 2 in the SAME turn!
+        assert.deepEqual(
+            recordedReqs[0].tools.map((t) => t.name),
+            ["agent_spawn"],
+        );
+        assert.deepEqual(
+            recordedReqs[1].tools.map((t) => t.name),
+            ["agent_spawn", "agent_poll"],
+        );
+        // Doom-loop guard injected corrective guidance before step 5!
+        assert.ok(
+            recordedReqs[4].messages.some(
+                (m) => m.role === "user" && m.content.includes("[System Guard]"),
+            ),
+        );
+    });
+
+    it("supports LLM compactConversation, auto-recovers from context overflow during runTurn, aborts active turn on rollbackConversation, and builds rich cached system prompt", async () => {
+        // 1. Overflow auto-recovery during runTurn + LLM compactConversation
+        let streamCalls = 0;
+        const overflowChannel: ModelChannel = {
+            async *stream(req: ModelStreamRequest): AsyncIterable<ModelStreamChunk> {
+                streamCalls += 1;
+                // Compaction call has empty tools and compaction system prompt
+                if (
+                    req.tools.length === 0 &&
+                    req.messages[0]?.content.includes("context summarization assistant")
+                ) {
+                    yield {
+                        type: "text_delta",
+                        delta: "## User Goal & Constraints\nKeep strict TS.\n## Active Plan & Progress\nStep 1 done.",
+                    };
+                    yield { type: "usage", inputTokens: 80, outputTokens: 25 };
+                    yield { type: "done" };
+                    return;
+                }
+                if (streamCalls === 1) {
+                    throw new ContextOverflowError("context_length_exceeded: too many tokens", 400);
+                }
+                yield { type: "text_delta", delta: "Succeeded after auto-compaction!" };
+                yield { type: "usage", inputTokens: 120, outputTokens: 15 };
+                yield { type: "done" };
+            },
+        };
+
+        const driver = new NativeDriver({ channelFactory: () => overflowChannel });
+        const longHistory: readonly StepItem[] = [
+            {
+                kind: "user_message",
+                id: "h1",
+                threadId: "t-ovf",
+                turnId: "turn-0",
+                seq: 1,
+                text: "Initial huge task",
+                createdAt: "2026-01-01T00:00:00.000Z",
+            },
+            {
+                kind: "tool_call",
+                id: "h2",
+                threadId: "t-ovf",
+                turnId: "turn-0",
+                seq: 2,
+                callId: "c-h2",
+                toolName: "ds_file_read",
+                source: "bridge",
+                input: { path: "src/app.ts" },
+                status: "completed",
+                output: "export const app = 1;",
+                createdAt: "2026-01-01T00:00:01.000Z",
+            },
+            {
+                kind: "assistant_message",
+                id: "h3",
+                threadId: "t-ovf",
+                turnId: "turn-0",
+                seq: 3,
+                text: "Read src/app.ts",
+                createdAt: "2026-01-01T00:00:02.000Z",
+            },
+        ];
+
+        const compactDirect = await driver.compactConversation(
+            {
+                id: "native-ovf",
+                name: "Ovf",
+                driver: "native",
+                enabled: true,
+                apiProtocol: "openai-responses",
+            },
+            { history: longHistory },
+        );
+        assert.equal(compactDirect.usedLlm, true);
+        assert.match(compactDirect.summary, /User Goal & Constraints/);
+        assert.match(compactDirect.summary, /src\/app\.ts/);
+
+        // Reset counter for runTurn overflow auto-recovery test
+        streamCalls = 0;
+        const events: DriverTurnEvent[] = [];
+        const recovered = await driver.runTurn(
+            {
+                id: "native-ovf",
+                name: "Ovf",
+                driver: "native",
+                enabled: true,
+                apiProtocol: "openai-responses",
+            },
+            {
+                thread: makeThread("t-ovf"),
+                turnId: "turn-ovf-1",
+                inputText: "Continue work",
+                mode: "followUp",
+                history: longHistory,
+                requestApproval: async () => "approve",
+                emit: (ev) => events.push(ev),
+                signal: new AbortController().signal,
+            },
+        );
+        assert.equal(recovered.status, "completed");
+        assert.equal(recovered.assistantText, "Succeeded after auto-compaction!");
+        assert.ok(
+            events.some((e) => e.type === "notice" && /Context window exceeded/i.test(e.text)),
+        );
+
+        // 2. rollbackConversation() aborts active turn on that thread
+        let runStartedResolve!: () => void;
+        const runStarted = new Promise<void>((r) => {
+            runStartedResolve = r;
+        });
+        const blockingDriver = new NativeDriver({
+            channelFactory: () => ({
+                async *stream(req: ModelStreamRequest) {
+                    runStartedResolve();
+                    await new Promise<void>((_res, rej) => {
+                        req.signal.addEventListener(
+                            "abort",
+                            () => {
+                                const err = new Error("Aborted");
+                                err.name = "AbortError";
+                                rej(err);
+                            },
+                            { once: true },
+                        );
+                    });
+                    yield { type: "done" };
+                },
+            }),
+        });
+        const rbThread = makeThread("t-rollback-active");
+        const rbInstance: DriverInstanceConfig = {
+            id: "native-rb",
+            name: "RB",
+            driver: "native",
+            enabled: true,
+            apiProtocol: "mock",
+        };
+        const activeTurnPromise = blockingDriver.runTurn(rbInstance, {
+            thread: rbThread,
+            turnId: "turn-rb-1",
+            inputText: "Slow task",
+            mode: "followUp",
+            history: [],
+            requestApproval: async () => "approve",
+            emit: () => {},
+            signal: new AbortController().signal,
+        });
+        await runStarted;
+        assert.equal(
+            await blockingDriver.rollbackConversation(rbInstance, rbThread, "turn-0"),
+            true,
+        );
+        const rbResult = await activeTurnPromise;
+        assert.equal(rbResult.status, "aborted");
+
+        // 3. Rich structured system prompt discovers AGENTS.md, git branch, and skills
+        const tempWorkspace = await mkdtemp(join(tmpdir(), "devshell-native-prompt-"));
+        clearWorkspacePromptCache();
+        try {
+            await writeFile(
+                join(tempWorkspace, "AGENTS.md"),
+                "Always run timeout 20s tests.",
+                "utf8",
+            );
+            await mkdir(join(tempWorkspace, ".git"), { recursive: true });
+            await writeFile(
+                join(tempWorkspace, ".git", "HEAD"),
+                "ref: refs/heads/feat/native-v2\n",
+                "utf8",
+            );
+            await mkdir(join(tempWorkspace, ".agents", "skills", "code-audit"), {
+                recursive: true,
             });
-            const fallback = await failingDriver.refreshModels(instance);
-            assert.equal(fallback.length, 1);
-            assert.equal(fallback[0]?.id, "deepseek-v4.1-flash");
-            assert.equal(fallback[0]?.supportsVision, false);
+            await writeFile(
+                join(tempWorkspace, ".agents", "skills", "code-audit", "SKILL.md"),
+                "---\nname: code-audit\ndescription: Audit code quality and security\n---\n# Body",
+                "utf8",
+            );
+
+            const prompt = await buildNativeSystemPrompt({
+                thread: {
+                    ...makeThread("t-prompt"),
+                    target: { instance: "local", path: tempWorkspace },
+                },
+                tools: [
+                    {
+                        name: "ds_file_edit",
+                        description: "Edit",
+                        inputSchema: { type: "object" },
+                        source: "bridge",
+                    },
+                ],
+            });
+            assert.match(prompt, /Begin Patch/);
+            assert.match(prompt, new RegExp(tempWorkspace.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&")));
+            assert.match(prompt, /feat\/native-v2/);
+            assert.match(prompt, /Always run timeout 20s tests\./);
+            assert.match(prompt, /\$code-audit/);
+            assert.match(prompt, /Audit code quality and security/);
         } finally {
-            await rm(tempDir, { recursive: true, force: true });
+            clearWorkspacePromptCache();
+            await rm(tempWorkspace, { recursive: true, force: true });
         }
     });
 });
