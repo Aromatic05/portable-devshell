@@ -1,9 +1,16 @@
-import type { ApprovalDecision, JsonValue, TokenUsage } from "@portable-devshell/harness-contracts";
+import type {
+    ApprovalDecision,
+    JsonValue,
+    SlashCommandDescriptor,
+    TokenUsage,
+} from "@portable-devshell/harness-contracts";
 import {
     asBoolean,
     asNumber,
     asString,
+    isApprovalAllowed,
     isRecord,
+    isSessionScopeApproval,
     toJsonValue,
 } from "@portable-devshell/harness-driver-core";
 
@@ -38,6 +45,7 @@ export function extractTextContent(content: unknown): string {
 export interface ClaudeInitEvent {
     kind: "init";
     sessionId?: string;
+    slashCommands?: readonly SlashCommandDescriptor[];
 }
 
 export interface ClaudeStreamDeltaEvent {
@@ -186,6 +194,40 @@ function parseToolResults(rawContent: unknown): ClaudeToolResultBlock[] {
     return results;
 }
 
+function parseSlashCommands(raw: unknown): readonly SlashCommandDescriptor[] | undefined {
+    if (!Array.isArray(raw)) return undefined;
+    const seen = new Set<string>();
+    const commands: SlashCommandDescriptor[] = [];
+
+    for (const entry of raw) {
+        if (typeof entry === "string") {
+            const name = entry.trim().replace(/^\/+/u, "");
+            if (!name || seen.has(name)) continue;
+            seen.add(name);
+            commands.push({
+                name,
+                description: `Claude Code /${name}`,
+                source: "provider",
+            });
+        } else if (isRecord(entry)) {
+            const rawName = asString(entry.name) ?? asString(entry.command);
+            const name = rawName?.trim().replace(/^\/+/u, "");
+            if (!name || seen.has(name)) continue;
+            seen.add(name);
+            const description = asString(entry.description)?.trim() || `Claude Code /${name}`;
+            const argumentHint = asString(entry.argumentHint) ?? asString(entry.argument_hint);
+            commands.push({
+                name,
+                description,
+                source: "provider",
+                ...(argumentHint ? { argumentHint } : {}),
+            });
+        }
+    }
+
+    return commands.length > 0 ? commands : undefined;
+}
+
 export function parseClaudeStreamLine(line: string): ParsedClaudeEvent | null {
     const trimmed = line.trim();
     if (!trimmed) return null;
@@ -202,9 +244,11 @@ export function parseClaudeStreamLine(line: string): ParsedClaudeEvent | null {
 
     if (type === "system") {
         if (asString(raw.subtype) === "init") {
+            const slashCommands = parseSlashCommands(raw.slash_commands);
             return {
                 kind: "init",
                 sessionId: asString(raw.session_id),
+                ...(slashCommands ? { slashCommands } : {}),
             };
         }
         return null;
@@ -339,21 +383,20 @@ export function formatClaudeControlResponse(
     permissionSuggestions?: readonly JsonValue[],
 ): string {
     const updatedInput = isRecord(input) ? input : {};
-    const innerResponse: Record<string, unknown> =
-        decision === "deny"
-            ? {
-                  behavior: "deny",
-                  message: "Denied by user approval policy",
-              }
-            : {
-                  behavior: "allow",
-                  updatedInput,
-                  ...(decision === "approve_session" &&
-                  permissionSuggestions &&
-                  permissionSuggestions.length > 0
-                      ? { updatedPermissions: permissionSuggestions }
-                      : {}),
-              };
+    const innerResponse: Record<string, unknown> = !isApprovalAllowed(decision)
+        ? {
+              behavior: "deny",
+              message: "Denied by user approval policy",
+          }
+        : {
+              behavior: "allow",
+              updatedInput,
+              ...(isSessionScopeApproval(decision) &&
+              permissionSuggestions &&
+              permissionSuggestions.length > 0
+                  ? { updatedPermissions: permissionSuggestions }
+                  : {}),
+          };
 
     return `${JSON.stringify({
         type: "control_response",

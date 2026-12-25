@@ -2,9 +2,12 @@ import { StringDecoder } from "node:string_decoder";
 
 import type {
     ApprovalDecision,
+    ApprovalProfile,
     DriverCapabilities,
     DriverInstanceConfig,
     JsonValue,
+    ModelDescriptor,
+    ReasoningEffort,
     TokenUsage,
     ToolCallSource,
 } from "@portable-devshell/harness-contracts";
@@ -12,7 +15,9 @@ import {
     asNumber,
     asString,
     defaultProcessSpawner,
+    isApprovalAllowed,
     isRecord,
+    isSessionScopeApproval,
     JsonRpcError,
     probeCliBinary,
     StdioJsonRpcClient,
@@ -30,6 +35,47 @@ import {
 
 export const CODEX_MCP_TOKEN_ENV_VAR = "DEVSHELL_HARNESS_MCP_TOKEN";
 
+export const CODEX_MODES: readonly ApprovalProfile[] = [
+    "plan",
+    "supervised",
+    "workspace-auto",
+    "full-auto",
+];
+
+export const CODEX_REASONING_LEVELS: readonly ReasoningEffort[] = [
+    "low",
+    "medium",
+    "high",
+    "xhigh",
+];
+
+export const CODEX_DEFAULT_MODEL_DESCRIPTORS: readonly ModelDescriptor[] = [
+    {
+        id: "gpt-5.4",
+        label: "GPT-5.4",
+        contextWindow: 400_000,
+        reasoningLevels: CODEX_REASONING_LEVELS,
+        defaultEffort: "medium",
+        supportsVision: true,
+    },
+    {
+        id: "gpt-5.3-codex",
+        label: "GPT-5.3 Codex",
+        contextWindow: 400_000,
+        reasoningLevels: CODEX_REASONING_LEVELS,
+        defaultEffort: "medium",
+        supportsVision: true,
+    },
+    {
+        id: "o3",
+        label: "o3",
+        contextWindow: 200_000,
+        reasoningLevels: CODEX_REASONING_LEVELS,
+        defaultEffort: "medium",
+        supportsVision: true,
+    },
+];
+
 export const CODEX_DRIVER_CAPABILITIES: DriverCapabilities = {
     streaming: true,
     thinking: true,
@@ -42,6 +88,9 @@ export const CODEX_DRIVER_CAPABILITIES: DriverCapabilities = {
     mcpInjection: true,
     disableBuiltinTools: false,
     modelSelection: true,
+    reasoningEffort: true,
+    planMode: true,
+    vision: true,
 };
 
 export interface CodexDriverOptions {
@@ -60,17 +109,13 @@ function formatTomlKeySegment(segment: string): string {
     return /^[A-Za-z0-9_-]+$/u.test(segment) ? segment : JSON.stringify(segment);
 }
 
-function mapApprovalDecisionToCodex(
+export function mapApprovalDecisionToCodex(
     decision: ApprovalDecision,
 ): "accept" | "acceptForSession" | "decline" {
-    switch (decision) {
-        case "approve":
-            return "accept";
-        case "approve_session":
-            return "acceptForSession";
-        case "deny":
-            return "decline";
+    if (!isApprovalAllowed(decision)) {
+        return "decline";
     }
+    return isSessionScopeApproval(decision) ? "acceptForSession" : "accept";
 }
 
 function parseTokenUsage(raw: unknown): TokenUsage | undefined {
@@ -235,8 +280,113 @@ function resolveRequestedSandbox(args?: readonly string[]): string | undefined {
     return undefined;
 }
 
-function buildConfigArgs(context: DriverTurnContext): string[] {
+function hasConfigOverride(args: readonly string[] | undefined, key: string): boolean {
+    if (!args) return false;
+    const pattern = new RegExp(`^${key}\\s*=`, "u");
+    for (let i = 0; i < args.length; i += 1) {
+        const arg = args[i];
+        if (arg === "-c" || arg === "--config") {
+            const next = args[i + 1];
+            if (next && pattern.test(next.trim())) {
+                return true;
+            }
+        } else if (arg.startsWith("-c=")) {
+            if (pattern.test(arg.slice("-c=".length).trim())) {
+                return true;
+            }
+        } else if (arg.startsWith("--config=")) {
+            if (pattern.test(arg.slice("--config=".length).trim())) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+function mapApprovalProfileToCodexPolicy(profile: ApprovalProfile): {
+    sandboxMode: "read-only" | "workspace-write";
+    approvalPolicy: "untrusted" | "on-request" | "never";
+} {
+    switch (profile) {
+        case "plan":
+            return { sandboxMode: "read-only", approvalPolicy: "untrusted" };
+        case "supervised":
+            return { sandboxMode: "workspace-write", approvalPolicy: "untrusted" };
+        case "workspace-auto":
+            return { sandboxMode: "workspace-write", approvalPolicy: "on-request" };
+        case "full-auto":
+            return { sandboxMode: "workspace-write", approvalPolicy: "never" };
+    }
+}
+
+function buildChildEnv(
+    baseEnv: Readonly<Record<string, string | undefined>>,
+    instance: DriverInstanceConfig,
+): Record<string, string> {
+    const env = stripAmbientCredentials(baseEnv, instance.envKeys);
+    if (instance.extraEnv) {
+        for (const [key, value] of Object.entries(instance.extraEnv)) {
+            env[key] = value;
+        }
+    }
+    return env;
+}
+
+function buildCodexModelDescriptors(
+    configuredModels?: readonly string[],
+): readonly ModelDescriptor[] {
+    const descriptors: ModelDescriptor[] = [...CODEX_DEFAULT_MODEL_DESCRIPTORS];
+    const seen = new Set<string>(descriptors.map((descriptor) => descriptor.id));
+
+    if (configuredModels) {
+        for (const modelId of configuredModels) {
+            const trimmed = modelId.trim();
+            if (!trimmed || seen.has(trimmed)) continue;
+            seen.add(trimmed);
+            descriptors.push({
+                id: trimmed,
+                contextWindow: 200_000,
+                reasoningLevels: CODEX_REASONING_LEVELS,
+                supportsVision: true,
+            });
+        }
+    }
+
+    return descriptors;
+}
+
+function buildConfigArgs(instance: DriverInstanceConfig, context: DriverTurnContext): string[] {
     const configArgs: string[] = [];
+
+    const approvalProfile: ApprovalProfile =
+        context.approvalProfile ??
+        context.thread.approvalProfile ??
+        instance.defaultApprovalProfile ??
+        "supervised";
+    const { sandboxMode, approvalPolicy } = mapApprovalProfileToCodexPolicy(approvalProfile);
+
+    if (
+        resolveRequestedSandbox(instance.args) === undefined &&
+        !hasConfigOverride(instance.args, "sandbox_mode")
+    ) {
+        configArgs.push("-c", `sandbox_mode=${JSON.stringify(sandboxMode)}`);
+    }
+
+    if (!hasConfigOverride(instance.args, "approval_policy")) {
+        configArgs.push("-c", `approval_policy=${JSON.stringify(approvalPolicy)}`);
+    }
+
+    const reasoningEffort =
+        context.reasoningEffort ??
+        context.thread.reasoningEffort ??
+        instance.defaultReasoningEffort;
+    if (
+        reasoningEffort &&
+        reasoningEffort !== "none" &&
+        !hasConfigOverride(instance.args, "model_reasoning_effort")
+    ) {
+        configArgs.push("-c", `model_reasoning_effort=${JSON.stringify(reasoningEffort)}`);
+    }
 
     if (context.mcpBridge) {
         const serverKey = formatTomlKeySegment(context.mcpBridge.serverName);
@@ -284,12 +434,18 @@ export class CodexDriver implements EngineDriver {
 
     async probe(instance: DriverInstanceConfig, signal?: AbortSignal): Promise<DriverHealthStatus> {
         const command = instance.command ?? "codex";
-        const env = stripAmbientCredentials(this.baseEnv, instance.envKeys);
-        return probeCliBinary(this.spawner, command, env, {
+        const env = buildChildEnv(this.baseEnv, instance);
+        const health = await probeCliBinary(this.spawner, command, env, {
             timeoutMs: this.probeTimeoutMs,
             signal,
             models: instance.models,
         });
+        return {
+            ...health,
+            modelDescriptors: buildCodexModelDescriptors(instance.models),
+            modes: [...CODEX_MODES],
+            reasoningLevels: [...CODEX_REASONING_LEVELS],
+        };
     }
 
     async runTurn(
@@ -300,7 +456,10 @@ export class CodexDriver implements EngineDriver {
             return { status: "aborted" };
         }
 
-        if (context.thread.executionMode === "devshell-strict") {
+        if (
+            context.thread.executionMode === "devshell-strict" ||
+            context.capabilityBoundary?.executionMode === "devshell-strict"
+        ) {
             return {
                 status: "failed",
                 error: 'Driver "codex" does not support disabling built-in tools required for "devshell-strict" mode',
@@ -308,13 +467,13 @@ export class CodexDriver implements EngineDriver {
         }
 
         const command = instance.command ?? "codex";
-        const env = stripAmbientCredentials(this.baseEnv, instance.envKeys);
+        const env = buildChildEnv(this.baseEnv, instance);
         if (context.mcpBridge) {
             env[CODEX_MCP_TOKEN_ENV_VAR] = context.mcpBridge.bearerToken;
         }
 
         const cwd = context.thread.target.worktree?.path ?? context.thread.target.path;
-        const configArgs = buildConfigArgs(context);
+        const configArgs = buildConfigArgs(instance, context);
 
         if (isExecFallbackMode(instance.args)) {
             return this.runExecTurn(command, instance, context, configArgs, env, cwd);

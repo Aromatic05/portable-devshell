@@ -5,7 +5,9 @@ import test from "node:test";
 
 import type {
     ApprovalDecision,
+    ApprovalProfile,
     DriverInstanceConfig,
+    ReasoningEffort,
     ThreadRecord,
 } from "@portable-devshell/harness-contracts";
 import type {
@@ -17,7 +19,12 @@ import type {
     ProcessSpawner,
 } from "@portable-devshell/harness-driver-core";
 
-import { CODEX_DRIVER_CAPABILITIES, CODEX_MCP_TOKEN_ENV_VAR, CodexDriver } from "../src/index.js";
+import {
+    CODEX_DRIVER_CAPABILITIES,
+    CODEX_MCP_TOKEN_ENV_VAR,
+    CodexDriver,
+    mapApprovalDecisionToCodex,
+} from "../src/index.js";
 
 class FakeProcess extends EventEmitter implements ManagedChildProcess {
     readonly stdin = new PassThrough();
@@ -141,6 +148,9 @@ test("CodexDriver declares honest capabilities and enforces devshell-strict boun
     assert.equal(driver.capabilities.disableBuiltinTools, false);
     assert.equal(driver.capabilities.approvalInterception, true);
     assert.equal(driver.capabilities.mcpInjection, true);
+    assert.equal(driver.capabilities.planMode, true);
+    assert.equal(driver.capabilities.reasoningEffort, true);
+    assert.equal(driver.capabilities.vision, true);
 
     const { context } = createContext({
         thread: createThread({ executionMode: "devshell-strict" }),
@@ -150,7 +160,7 @@ test("CodexDriver declares honest capabilities and enforces devshell-strict boun
     assert.match(strictResult.error ?? "", /devshell-strict/);
 });
 
-test("CodexDriver passive probe checks --version and strips ambient credentials", async () => {
+test("CodexDriver passive probe checks --version, forwards extraEnv, strips ambient credentials, and returns rich metadata", async () => {
     let capturedArgs: readonly string[] = [];
     let capturedEnv: Record<string, string | undefined> | undefined;
 
@@ -174,12 +184,30 @@ test("CodexDriver passive probe checks --version and strips ambient credentials"
         },
     });
 
-    const status = await driver.probe(createInstance());
+    const status = await driver.probe(
+        createInstance({
+            models: ["gpt-5.3-codex", "gpt-5.2-mini"],
+            extraEnv: {
+                CODEX_HOME: "/tmp/codex-alt-home",
+            },
+        }),
+    );
     assert.deepEqual(capturedArgs, ["--version"]);
     assert.equal(capturedEnv?.OPENAI_API_KEY, undefined);
     assert.equal(capturedEnv?.ANTHROPIC_API_KEY, undefined);
+    assert.equal(capturedEnv?.CODEX_HOME, "/tmp/codex-alt-home");
     assert.equal(status.available, true);
     assert.equal(status.version, "codex-cli 0.180.0");
+    assert.deepEqual(status.modes, ["plan", "supervised", "workspace-auto", "full-auto"]);
+    assert.deepEqual(status.reasoningLevels, ["low", "medium", "high", "xhigh"]);
+    const descriptorIds = (status.modelDescriptors ?? []).map((descriptor) => descriptor.id);
+    assert.deepEqual(descriptorIds, ["gpt-5.4", "gpt-5.3-codex", "o3", "gpt-5.2-mini"]);
+    const gpt54 = status.modelDescriptors?.find((d) => d.id === "gpt-5.4");
+    assert.equal(gpt54?.contextWindow, 400_000);
+    assert.deepEqual(gpt54?.reasoningLevels, ["low", "medium", "high", "xhigh"]);
+    assert.equal(gpt54?.supportsVision, true);
+    const o3 = status.modelDescriptors?.find((d) => d.id === "o3");
+    assert.equal(o3?.contextWindow, 200_000);
 });
 
 test("CodexDriver runs JSON-RPC app-server lifecycle, streams deltas, handles approval, and hides bearer token in env", async () => {
@@ -579,4 +607,206 @@ test("CodexDriver does not deadlock teardown when approval promise never settles
     const result = await runPromise;
     assert.equal(result.status, "aborted");
     assert.equal(observedSignal.aborted, true);
+});
+
+test("CodexDriver maps approvalProfile, reasoningEffort, and extraEnv before subcommand", async () => {
+    const cases: Array<{
+        approvalProfile?: ApprovalProfile;
+        threadProfile?: ApprovalProfile;
+        instanceProfile?: ApprovalProfile;
+        expectedSandbox: string;
+        expectedApprovalPolicy: string;
+        reasoningEffort?: ReasoningEffort;
+        expectedReasoningEffort?: string;
+        subcommand: "app-server" | "exec";
+    }> = [
+        {
+            approvalProfile: "plan",
+            expectedSandbox: 'sandbox_mode="read-only"',
+            expectedApprovalPolicy: 'approval_policy="untrusted"',
+            reasoningEffort: "low",
+            expectedReasoningEffort: 'model_reasoning_effort="low"',
+            subcommand: "app-server",
+        },
+        {
+            approvalProfile: "supervised",
+            expectedSandbox: 'sandbox_mode="workspace-write"',
+            expectedApprovalPolicy: 'approval_policy="untrusted"',
+            reasoningEffort: "medium",
+            expectedReasoningEffort: 'model_reasoning_effort="medium"',
+            subcommand: "app-server",
+        },
+        {
+            approvalProfile: "workspace-auto",
+            expectedSandbox: 'sandbox_mode="workspace-write"',
+            expectedApprovalPolicy: 'approval_policy="on-request"',
+            reasoningEffort: "high",
+            expectedReasoningEffort: 'model_reasoning_effort="high"',
+            subcommand: "app-server",
+        },
+        {
+            approvalProfile: "full-auto",
+            expectedSandbox: 'sandbox_mode="workspace-write"',
+            expectedApprovalPolicy: 'approval_policy="never"',
+            reasoningEffort: "xhigh",
+            expectedReasoningEffort: 'model_reasoning_effort="xhigh"',
+            subcommand: "app-server",
+        },
+        {
+            threadProfile: "plan",
+            instanceProfile: "full-auto",
+            expectedSandbox: 'sandbox_mode="read-only"',
+            expectedApprovalPolicy: 'approval_policy="untrusted"',
+            reasoningEffort: "none",
+            expectedReasoningEffort: undefined,
+            subcommand: "exec",
+        },
+    ];
+
+    for (const tc of cases) {
+        let capturedArgs: readonly string[] = [];
+        let capturedEnv: Record<string, string | undefined> | undefined;
+
+        const spawner: ProcessSpawner = (_cmd, args, options) => {
+            capturedArgs = args;
+            capturedEnv = options.env;
+            if (tc.subcommand === "exec") {
+                const proc = new FakeProcess();
+                queueMicrotask(() => {
+                    proc.sendJson({ type: "thread.started", thread_id: "exec-prof-1" });
+                    proc.sendJson({ type: "turn.completed" });
+                    proc.finish(0);
+                });
+                return proc;
+            }
+            return new FakeProcess({
+                onMessage: (msg, p) => {
+                    if (typeof msg.method !== "string") return;
+                    if (msg.method === "initialize") {
+                        p.sendJson({ jsonrpc: "2.0", id: msg.id, result: {} });
+                    } else if (msg.method === "thread/start") {
+                        p.sendJson({
+                            jsonrpc: "2.0",
+                            id: msg.id,
+                            result: { thread: { id: "thr-prof-1" } },
+                        });
+                    } else if (msg.method === "turn/start") {
+                        p.sendJson({
+                            jsonrpc: "2.0",
+                            id: msg.id,
+                            result: { turn: { id: "turn-prof-1" } },
+                        });
+                        p.sendJson({
+                            jsonrpc: "2.0",
+                            method: "turn/completed",
+                            params: { turn: { id: "turn-prof-1", status: "completed" } },
+                        });
+                    }
+                },
+            });
+        };
+
+        const driver = new CodexDriver({
+            spawner,
+            baseEnv: { PATH: "/usr/bin", OPENAI_API_KEY: "ambient-stripped" },
+        });
+        const { context } = createContext({
+            approvalProfile: tc.approvalProfile,
+            reasoningEffort: tc.reasoningEffort,
+            thread: createThread({ approvalProfile: tc.threadProfile }),
+        });
+
+        const result = await driver.runTurn(
+            createInstance({
+                defaultApprovalProfile: tc.instanceProfile,
+                args: tc.subcommand === "exec" ? ["exec"] : undefined,
+                extraEnv: { CODEX_CUSTOM_PROFILE: "work" },
+            }),
+            context,
+        );
+        assert.equal(result.status, "completed");
+        assert.equal(capturedEnv?.OPENAI_API_KEY, undefined);
+        assert.equal(capturedEnv?.CODEX_CUSTOM_PROFILE, "work");
+
+        const subcmdIdx = capturedArgs.indexOf(tc.subcommand);
+        assert.ok(subcmdIdx > 0);
+        const prefixArgs = capturedArgs.slice(0, subcmdIdx);
+
+        assert.ok(prefixArgs.includes(tc.expectedSandbox));
+        assert.ok(prefixArgs.includes(tc.expectedApprovalPolicy));
+        assert.equal(
+            prefixArgs.some((arg) => arg.includes("danger-full-access")),
+            false,
+        );
+
+        if (tc.expectedReasoningEffort) {
+            assert.ok(prefixArgs.includes(tc.expectedReasoningEffort));
+        } else {
+            assert.equal(
+                prefixArgs.some((arg) => arg.startsWith("model_reasoning_effort=")),
+                false,
+            );
+        }
+    }
+});
+
+test("CodexDriver maps approve_rule and approve_project_rule decisions to acceptForSession", async () => {
+    assert.equal(mapApprovalDecisionToCodex("approve"), "accept");
+    assert.equal(mapApprovalDecisionToCodex("approve_session"), "acceptForSession");
+    assert.equal(mapApprovalDecisionToCodex("approve_rule"), "acceptForSession");
+    assert.equal(mapApprovalDecisionToCodex("approve_project_rule"), "acceptForSession");
+    assert.equal(mapApprovalDecisionToCodex("deny"), "decline");
+
+    for (const [decision, expected] of [
+        ["approve_rule", "acceptForSession"],
+        ["approve_project_rule", "acceptForSession"],
+        ["approve", "accept"],
+        ["deny", "decline"],
+    ] as const) {
+        let approvalReply: Record<string, unknown> | undefined;
+        const spawner: ProcessSpawner = () => {
+            return new FakeProcess({
+                onMessage: (msg, p) => {
+                    if (typeof msg.method === "string") {
+                        if (msg.method === "initialize") {
+                            p.sendJson({ jsonrpc: "2.0", id: msg.id, result: {} });
+                        } else if (msg.method === "thread/start") {
+                            p.sendJson({
+                                jsonrpc: "2.0",
+                                id: msg.id,
+                                result: { thread: { id: "thr-rule-1" } },
+                            });
+                        } else if (msg.method === "turn/start") {
+                            p.sendJson({
+                                jsonrpc: "2.0",
+                                id: msg.id,
+                                result: { turn: { id: "turn-rule-1" } },
+                            });
+                            p.sendJson({
+                                jsonrpc: "2.0",
+                                id: "srv-rule-req",
+                                method: "item/commandExecution/requestApproval",
+                                params: { command: "npm test" },
+                            });
+                        }
+                    } else if (msg.id === "srv-rule-req") {
+                        approvalReply = msg.result as Record<string, unknown>;
+                        p.sendJson({
+                            jsonrpc: "2.0",
+                            method: "turn/completed",
+                            params: { turn: { id: "turn-rule-1", status: "completed" } },
+                        });
+                    }
+                },
+            });
+        };
+
+        const driver = new CodexDriver({ spawner, baseEnv: { PATH: "/usr/bin" } });
+        const { context } = createContext({
+            requestApproval: async () => decision,
+        });
+        const result = await driver.runTurn(createInstance(), context);
+        assert.equal(result.status, "completed");
+        assert.deepEqual(approvalReply, { decision: expected });
+    }
 });

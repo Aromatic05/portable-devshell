@@ -6,7 +6,10 @@ import test from "node:test";
 
 import type {
     ApprovalDecision,
+    ApprovalProfile,
     DriverInstanceConfig,
+    ExecutionMode,
+    ReasoningEffort,
     ThreadRecord,
 } from "@portable-devshell/harness-contracts";
 import type {
@@ -157,9 +160,13 @@ test("ClaudeCodeDriver declares honest capabilities", () => {
     assert.equal(driver.capabilities.mcpInjection, true);
     assert.equal(driver.capabilities.disableBuiltinTools, true);
     assert.equal(driver.capabilities.modelSelection, true);
+    assert.equal(driver.capabilities.planMode, true);
+    assert.equal(driver.capabilities.reasoningEffort, true);
+    assert.equal(driver.capabilities.availableCommands, true);
+    assert.equal(driver.capabilities.vision, true);
 });
 
-test("ClaudeCodeDriver passive probe checks --version and strips ambient credentials", async () => {
+test("ClaudeCodeDriver passive probe checks --version, forwards extraEnv, strips ambient credentials, and returns rich metadata", async () => {
     let capturedCommand = "";
     let capturedArgs: readonly string[] = [];
     let capturedEnv: Record<string, string | undefined> | undefined;
@@ -185,14 +192,36 @@ test("ClaudeCodeDriver passive probe checks --version and strips ambient credent
         },
     });
 
-    const health = await driver.probe(createInstance({ envKeys: [] }));
+    const health = await driver.probe(
+        createInstance({
+            envKeys: [],
+            models: ["claude-sonnet-4-6", "claude-sonnet-4-5"],
+            extraEnv: {
+                CLAUDE_CONFIG_DIR: "/tmp/claude-alt-profile",
+            },
+        }),
+    );
     assert.equal(capturedCommand, "claude");
     assert.deepEqual(capturedArgs, ["--version"]);
     assert.equal(capturedEnv?.ANTHROPIC_API_KEY, undefined);
     assert.equal(capturedEnv?.OPENAI_API_KEY, undefined);
+    assert.equal(capturedEnv?.CLAUDE_CONFIG_DIR, "/tmp/claude-alt-profile");
     assert.equal(health.available, true);
     assert.equal(health.version, "2.1.357 (Claude Code)");
-    assert.deepEqual(health.models, ["claude-sonnet-4-5"]);
+    assert.deepEqual(health.models, ["claude-sonnet-4-6", "claude-sonnet-4-5"]);
+    assert.deepEqual(health.modes, ["plan", "supervised", "workspace-auto", "full-auto"]);
+    assert.deepEqual(health.reasoningLevels, ["low", "medium", "high"]);
+    const descriptorIds = (health.modelDescriptors ?? []).map((descriptor) => descriptor.id);
+    assert.deepEqual(descriptorIds, [
+        "claude-sonnet-4-6",
+        "claude-opus-4-6",
+        "claude-haiku-4-5",
+        "claude-sonnet-4-5",
+    ]);
+    const sonnet = health.modelDescriptors?.find((d) => d.id === "claude-sonnet-4-6");
+    assert.equal(sonnet?.contextWindow, 200_000);
+    assert.deepEqual(sonnet?.reasoningLevels, ["low", "medium", "high"]);
+    assert.equal(sonnet?.supportsVision, true);
 });
 
 test("ClaudeCodeDriver builds local-hybrid vs devshell-strict args and cleans up temp --mcp-config", async () => {
@@ -667,4 +696,259 @@ test("ClaudeCodeDriver decodes split multi-byte UTF-8 stdout chunks cleanly", as
     const result = await driver.runTurn(createInstance(), context);
     assert.equal(result.status, "completed");
     assert.equal(result.assistantText, "你好世界🚀");
+});
+
+test("ClaudeCodeDriver maps approvalProfile, executionMode, reasoningEffort, and extraEnv without duplicating CLI flags", async () => {
+    const cases: Array<{
+        approvalProfile?: ApprovalProfile;
+        threadProfile?: ApprovalProfile;
+        instanceProfile?: ApprovalProfile;
+        executionMode: ExecutionMode;
+        expectedPermissionMode: string;
+        reasoningEffort?: ReasoningEffort;
+        expectedEffort?: string;
+        instanceArgs?: string[];
+    }> = [
+        {
+            approvalProfile: "plan",
+            executionMode: "local-hybrid",
+            expectedPermissionMode: "plan",
+            reasoningEffort: "low",
+            expectedEffort: "low",
+        },
+        {
+            approvalProfile: "supervised",
+            executionMode: "local-hybrid",
+            expectedPermissionMode: "default",
+            reasoningEffort: "medium",
+            expectedEffort: "medium",
+        },
+        {
+            approvalProfile: "workspace-auto",
+            executionMode: "local-hybrid",
+            expectedPermissionMode: "acceptEdits",
+            reasoningEffort: "high",
+            expectedEffort: "high",
+        },
+        {
+            approvalProfile: "full-auto",
+            executionMode: "local-hybrid",
+            expectedPermissionMode: "bypassPermissions",
+            reasoningEffort: "xhigh",
+            expectedEffort: "high",
+        },
+        {
+            approvalProfile: "full-auto",
+            executionMode: "devshell-strict",
+            expectedPermissionMode: "acceptEdits",
+            reasoningEffort: "none",
+            expectedEffort: undefined,
+        },
+        {
+            threadProfile: "workspace-auto",
+            instanceProfile: "plan",
+            executionMode: "local-hybrid",
+            expectedPermissionMode: "acceptEdits",
+        },
+        {
+            instanceProfile: "plan",
+            executionMode: "local-hybrid",
+            expectedPermissionMode: "plan",
+        },
+    ];
+
+    for (const tc of cases) {
+        let observedArgs: readonly string[] = [];
+        let observedEnv: Record<string, string | undefined> | undefined;
+
+        const spawner: ProcessSpawner = (_cmd, args, options) => {
+            observedArgs = args;
+            observedEnv = options.env;
+            return new FakeProcess({
+                onStdinLine: (_line, p) => {
+                    p.pushStdoutJson({ type: "result", subtype: "success", result: "ok" });
+                    p.finish(0);
+                },
+            });
+        };
+
+        const driver = new ClaudeCodeDriver({
+            spawner,
+            baseEnv: { PATH: "/usr/bin", ANTHROPIC_API_KEY: "ambient-stripped" },
+        });
+        const { context } = createContext({
+            approvalProfile: tc.approvalProfile,
+            reasoningEffort: tc.reasoningEffort,
+            thread: createThread({
+                executionMode: tc.executionMode,
+                approvalProfile: tc.threadProfile,
+            }),
+        });
+
+        const result = await driver.runTurn(
+            createInstance({
+                defaultApprovalProfile: tc.instanceProfile,
+                args: tc.instanceArgs,
+                extraEnv: { CLAUDE_CUSTOM_FLAG: "enabled" },
+            }),
+            context,
+        );
+        assert.equal(result.status, "completed");
+        assert.equal(observedEnv?.ANTHROPIC_API_KEY, undefined);
+        assert.equal(observedEnv?.CLAUDE_CUSTOM_FLAG, "enabled");
+
+        const modeIdx = observedArgs.indexOf("--permission-mode");
+        assert.ok(modeIdx !== -1);
+        assert.equal(observedArgs[modeIdx + 1], tc.expectedPermissionMode);
+
+        const effortIdx = observedArgs.indexOf("--effort");
+        if (tc.expectedEffort) {
+            assert.ok(effortIdx !== -1);
+            assert.equal(observedArgs[effortIdx + 1], tc.expectedEffort);
+        } else {
+            assert.equal(effortIdx, -1);
+        }
+    }
+
+    // Verify instance.args overrides prevent duplicate --permission-mode and --effort flags
+    let overrideArgs: readonly string[] = [];
+    const overrideDriver = new ClaudeCodeDriver({
+        spawner: (_cmd, args) => {
+            overrideArgs = args;
+            return new FakeProcess({
+                onStdinLine: (_line, p) => {
+                    p.pushStdoutJson({ type: "result", subtype: "success", result: "ok" });
+                    p.finish(0);
+                },
+            });
+        },
+        baseEnv: { PATH: "/usr/bin" },
+    });
+    const overrideCtx = createContext({
+        approvalProfile: "full-auto",
+        reasoningEffort: "high",
+    });
+    await overrideDriver.runTurn(
+        createInstance({
+            args: ["--permission-mode=plan", "--effort", "low"],
+        }),
+        overrideCtx.context,
+    );
+    assert.equal(
+        overrideArgs.filter((a) => a === "--permission-mode" || a.startsWith("--permission-mode="))
+            .length,
+        1,
+    );
+    assert.equal(
+        overrideArgs.filter((a) => a === "--effort" || a.startsWith("--effort=")).length,
+        1,
+    );
+});
+
+test("ClaudeCodeDriver handles approve_rule and approve_project_rule decisions and emits slash_commands", async () => {
+    const suggestions = [{ type: "addRules", rules: [{ toolName: "Bash", pattern: "npm *" }] }];
+
+    for (const decision of ["approve_rule", "approve_project_rule"] as const) {
+        const parsed = JSON.parse(
+            formatClaudeControlResponse("req-rule", decision, { command: "npm test" }, suggestions),
+        ) as {
+            response: {
+                response: {
+                    behavior: string;
+                    updatedInput: Record<string, unknown>;
+                    updatedPermissions?: unknown[];
+                };
+            };
+        };
+        assert.equal(parsed.response.response.behavior, "allow");
+        assert.deepEqual(parsed.response.response.updatedInput, { command: "npm test" });
+        assert.deepEqual(parsed.response.response.updatedPermissions, suggestions);
+    }
+
+    const denyParsed = JSON.parse(
+        formatClaudeControlResponse("req-deny", "deny", { command: "rm -rf /" }, suggestions),
+    ) as {
+        response: {
+            response: {
+                behavior: string;
+                updatedPermissions?: unknown[];
+            };
+        };
+    };
+    assert.equal(denyParsed.response.response.behavior, "deny");
+    assert.equal(denyParsed.response.response.updatedPermissions, undefined);
+
+    // End-to-end turn: verify slash_commands from system init event and approve_project_rule control_response
+    const receivedStdin: Record<string, unknown>[] = [];
+    const spawner: ProcessSpawner = () => {
+        return new FakeProcess({
+            onStdinLine: (line, p) => {
+                const parsed = JSON.parse(line) as Record<string, unknown>;
+                receivedStdin.push(parsed);
+                if (parsed.type === "user") {
+                    p.pushStdoutJson({
+                        type: "system",
+                        subtype: "init",
+                        session_id: "sess-cmd-1",
+                        slash_commands: [
+                            "/compact",
+                            "review",
+                            "compact",
+                            { name: "/cost", description: "Show session cost" },
+                        ],
+                    });
+                    p.pushStdoutJson({
+                        type: "control_request",
+                        request_id: "req-proj-rule",
+                        request: {
+                            subtype: "can_use_tool",
+                            tool_name: "Bash",
+                            input: { command: "npm test" },
+                            permission_suggestions: suggestions,
+                        },
+                    });
+                } else if (parsed.type === "control_response") {
+                    p.pushStdoutJson({
+                        type: "result",
+                        subtype: "success",
+                        session_id: "sess-cmd-1",
+                        result: "Done",
+                    });
+                    p.finish(0);
+                }
+            },
+        });
+    };
+
+    const driver = new ClaudeCodeDriver({ spawner, baseEnv: { PATH: "/usr/bin" } });
+    const { context, events } = createContext({
+        requestApproval: async () => "approve_project_rule",
+    });
+
+    const result = await driver.runTurn(createInstance(), context);
+    assert.equal(result.status, "completed");
+
+    const cmdEvent = events.find(
+        (e): e is Extract<DriverTurnEvent, { type: "available_commands" }> =>
+            e.type === "available_commands",
+    );
+    assert.ok(cmdEvent);
+    assert.deepEqual(cmdEvent.commands, [
+        { name: "compact", description: "Claude Code /compact", source: "provider" },
+        { name: "review", description: "Claude Code /review", source: "provider" },
+        { name: "cost", description: "Show session cost", source: "provider" },
+    ]);
+
+    const controlResp = receivedStdin.find((m) => m.type === "control_response") as
+        | {
+              response: {
+                  request_id: string;
+                  response: { behavior: string; updatedPermissions?: unknown[] };
+              };
+          }
+        | undefined;
+    assert.ok(controlResp);
+    assert.equal(controlResp.response.request_id, "req-proj-rule");
+    assert.equal(controlResp.response.response.behavior, "allow");
+    assert.deepEqual(controlResp.response.response.updatedPermissions, suggestions);
 });

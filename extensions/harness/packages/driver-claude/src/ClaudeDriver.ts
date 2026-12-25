@@ -4,8 +4,13 @@ import { join } from "node:path";
 import { StringDecoder } from "node:string_decoder";
 
 import type {
+    ApprovalDecision,
+    ApprovalProfile,
     DriverCapabilities,
     DriverInstanceConfig,
+    ExecutionMode,
+    ModelDescriptor,
+    ReasoningEffort,
     TokenUsage,
     ToolCallSource,
 } from "@portable-devshell/harness-contracts";
@@ -32,6 +37,42 @@ import {
 export const CLAUDE_STRICT_DISALLOWED_TOOLS =
     "Bash,Edit,Write,MultiEdit,NotebookEdit,Read,Glob,Grep,NotebookRead,LS,WebFetch,WebSearch,Task,Agent";
 
+export const CLAUDE_MODES: readonly ApprovalProfile[] = [
+    "plan",
+    "supervised",
+    "workspace-auto",
+    "full-auto",
+];
+
+export const CLAUDE_REASONING_LEVELS: readonly ReasoningEffort[] = ["low", "medium", "high"];
+
+export const CLAUDE_DEFAULT_MODEL_DESCRIPTORS: readonly ModelDescriptor[] = [
+    {
+        id: "claude-sonnet-4-6",
+        label: "Claude Sonnet 4.6",
+        contextWindow: 200_000,
+        reasoningLevels: CLAUDE_REASONING_LEVELS,
+        defaultEffort: "medium",
+        supportsVision: true,
+    },
+    {
+        id: "claude-opus-4-6",
+        label: "Claude Opus 4.6",
+        contextWindow: 200_000,
+        reasoningLevels: CLAUDE_REASONING_LEVELS,
+        defaultEffort: "high",
+        supportsVision: true,
+    },
+    {
+        id: "claude-haiku-4-5",
+        label: "Claude Haiku 4.5",
+        contextWindow: 200_000,
+        reasoningLevels: CLAUDE_REASONING_LEVELS,
+        defaultEffort: "low",
+        supportsVision: true,
+    },
+];
+
 export const CLAUDE_DRIVER_CAPABILITIES: DriverCapabilities = {
     streaming: true,
     thinking: true,
@@ -44,6 +85,10 @@ export const CLAUDE_DRIVER_CAPABILITIES: DriverCapabilities = {
     mcpInjection: true,
     disableBuiltinTools: true,
     modelSelection: true,
+    reasoningEffort: true,
+    planMode: true,
+    availableCommands: true,
+    vision: true,
 };
 
 export interface ClaudeDriverOptions {
@@ -115,6 +160,72 @@ function hasCliFlag(args: readonly string[] | undefined, flag: string): boolean 
     return args.some((arg) => arg === flag || arg.startsWith(`${flag}=`));
 }
 
+function buildChildEnv(
+    baseEnv: Readonly<Record<string, string | undefined>>,
+    instance: DriverInstanceConfig,
+): Record<string, string> {
+    const env = stripAmbientCredentials(baseEnv, instance.envKeys);
+    if (instance.extraEnv) {
+        for (const [key, value] of Object.entries(instance.extraEnv)) {
+            env[key] = value;
+        }
+    }
+    return env;
+}
+
+function mapApprovalProfileToClaudePermissionMode(
+    profile: ApprovalProfile,
+    executionMode: ExecutionMode,
+): string {
+    switch (profile) {
+        case "plan":
+            return "plan";
+        case "supervised":
+            return "default";
+        case "workspace-auto":
+            return "acceptEdits";
+        case "full-auto":
+            return executionMode === "devshell-strict" ? "acceptEdits" : "bypassPermissions";
+    }
+}
+
+function mapReasoningEffortToClaudeEffort(effort: ReasoningEffort | undefined): string | undefined {
+    switch (effort) {
+        case "low":
+        case "medium":
+        case "high":
+            return effort;
+        case "xhigh":
+            return "high";
+        case "none":
+        case undefined:
+            return undefined;
+    }
+}
+
+function buildClaudeModelDescriptors(
+    configuredModels?: readonly string[],
+): readonly ModelDescriptor[] {
+    const descriptors: ModelDescriptor[] = [...CLAUDE_DEFAULT_MODEL_DESCRIPTORS];
+    const seen = new Set<string>(descriptors.map((descriptor) => descriptor.id));
+
+    if (configuredModels) {
+        for (const modelId of configuredModels) {
+            const trimmed = modelId.trim();
+            if (!trimmed || seen.has(trimmed)) continue;
+            seen.add(trimmed);
+            descriptors.push({
+                id: trimmed,
+                contextWindow: 200_000,
+                reasoningLevels: CLAUDE_REASONING_LEVELS,
+                supportsVision: true,
+            });
+        }
+    }
+
+    return descriptors;
+}
+
 export class ClaudeCodeDriver implements EngineDriver {
     readonly kind = "claude" as const;
     readonly capabilities: DriverCapabilities = CLAUDE_DRIVER_CAPABILITIES;
@@ -136,12 +247,18 @@ export class ClaudeCodeDriver implements EngineDriver {
 
     async probe(instance: DriverInstanceConfig, signal?: AbortSignal): Promise<DriverHealthStatus> {
         const command = instance.command ?? "claude";
-        const env = stripAmbientCredentials(this.baseEnv, instance.envKeys);
-        return probeCliBinary(this.spawner, command, env, {
+        const env = buildChildEnv(this.baseEnv, instance);
+        const health = await probeCliBinary(this.spawner, command, env, {
             timeoutMs: this.probeTimeoutMs,
             signal,
             models: instance.models,
         });
+        return {
+            ...health,
+            modelDescriptors: buildClaudeModelDescriptors(instance.models),
+            modes: [...CLAUDE_MODES],
+            reasoningLevels: [...CLAUDE_REASONING_LEVELS],
+        };
     }
 
     async runTurn(
@@ -153,7 +270,7 @@ export class ClaudeCodeDriver implements EngineDriver {
         }
 
         const command = instance.command ?? "claude";
-        const env = stripAmbientCredentials(this.baseEnv, instance.envKeys);
+        const env = buildChildEnv(this.baseEnv, instance);
         const cwd = context.thread.target.worktree?.path ?? context.thread.target.path;
         let mcpHandle: McpConfigHandle | undefined;
 
@@ -239,8 +356,37 @@ export class ClaudeCodeDriver implements EngineDriver {
             "--include-partial-messages",
         ];
 
+        const executionMode: ExecutionMode =
+            context.thread.executionMode === "devshell-strict" ||
+            context.capabilityBoundary?.executionMode === "devshell-strict"
+                ? "devshell-strict"
+                : context.thread.executionMode;
+
         if (!hasCliFlag(instance.args, "--permission-prompt-tool")) {
             args.push("--permission-prompt-tool", "stdio");
+        }
+
+        if (!hasCliFlag(instance.args, "--permission-mode")) {
+            const approvalProfile: ApprovalProfile =
+                context.approvalProfile ??
+                context.thread.approvalProfile ??
+                instance.defaultApprovalProfile ??
+                "supervised";
+            args.push(
+                "--permission-mode",
+                mapApprovalProfileToClaudePermissionMode(approvalProfile, executionMode),
+            );
+        }
+
+        if (!hasCliFlag(instance.args, "--effort")) {
+            const reasoningEffort =
+                context.reasoningEffort ??
+                context.thread.reasoningEffort ??
+                instance.defaultReasoningEffort;
+            const mappedEffort = mapReasoningEffortToClaudeEffort(reasoningEffort);
+            if (mappedEffort) {
+                args.push("--effort", mappedEffort);
+            }
         }
 
         if (context.thread.externalSessionId) {
@@ -256,7 +402,7 @@ export class ClaudeCodeDriver implements EngineDriver {
             args.push("--mcp-config", mcpConfigPath);
         }
 
-        if (context.thread.executionMode === "devshell-strict") {
+        if (executionMode === "devshell-strict") {
             args.push("--disallowedTools", CLAUDE_STRICT_DISALLOWED_TOOLS);
             if (!hasCliFlag(instance.args, "--strict-mcp-config")) {
                 args.push("--strict-mcp-config");
@@ -390,6 +536,12 @@ export class ClaudeCodeDriver implements EngineDriver {
                                 externalSessionId: parsed.sessionId,
                             });
                         }
+                        if (parsed.slashCommands && parsed.slashCommands.length > 0) {
+                            context.emit({
+                                type: "available_commands",
+                                commands: parsed.slashCommands,
+                            });
+                        }
                         break;
                     }
                     case "stream_delta": {
@@ -519,7 +671,7 @@ export class ClaudeCodeDriver implements EngineDriver {
                             break;
                         }
                         const controlPromise = (async () => {
-                            let decision: "approve" | "approve_session" | "deny" = "deny";
+                            let decision: ApprovalDecision = "deny";
                             try {
                                 decision = await context.requestApproval({
                                     source: "driver",
