@@ -118,6 +118,14 @@ const workspaceCrates = [
     },
 ];
 
+export const versionManagedFiles = [
+    "package.json",
+    ...workspaceCrates.map((crate) => crate.manifestPath),
+    "Cargo.lock",
+    "extensions/computer/runtime/Cargo.lock",
+    "scripts/install-local.test.mjs",
+];
+
 export async function readProjectVersions(root = defaultRepoRoot) {
     const packageJson = JSON.parse(await readFile(resolve(root, "package.json"), "utf8"));
     const cargoLock = await readFile(resolve(root, "Cargo.lock"), "utf8");

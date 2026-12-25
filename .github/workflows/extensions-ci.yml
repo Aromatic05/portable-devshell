@@ -68,10 +68,7 @@ jobs:
                   node-version: 24
                   cache: pnpm
             - name: 安装 Rust 工具链
-              run: |
-                  rustup toolchain install stable --profile minimal
-                  rustup default stable
-                  rustup target add "${{ matrix.rust_target }}"
+              run: rustup toolchain install stable --profile minimal && rustup default stable && rustup target add "${{ matrix.rust_target }}"
             - uses: Swatinem/rust-cache@v2
               with:
                   workspaces: extensions/computer/runtime -> target
