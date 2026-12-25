@@ -538,6 +538,9 @@ describe("Explorer renderer & stream fixes", () => {
         const dlBtn = screen.getAllByRole("button", { name: "Download" })[0]!;
         fireEvent.click(dlBtn);
         expect(createObjectURL).toHaveBeenCalled();
-        expect(revokeObjectURL).toHaveBeenCalledWith("blob:test-logs");
+        expect(revokeObjectURL).not.toHaveBeenCalled();
+        await waitFor(() => expect(revokeObjectURL).toHaveBeenCalledWith("blob:test-logs"), {
+            timeout: 2_000,
+        });
     });
 });

@@ -86,13 +86,17 @@ export function ExplorerTree(p: {
 }) {
     const [expanded, setExpanded] = useState<ReadonlySet<string>>(() => new Set(["/"]));
     const listRef = useRef<HTMLUListElement>(null);
+    const didInitExpandRef = useRef(false);
     const foldSubsidiaryStreams = p.foldSubsidiaryStreams ?? true;
 
     useEffect(() => {
-        if (p.root.children.length === 0) return;
-        setExpanded((prev) =>
-            prev.size > 1 ? prev : new Set([...prev, "/", ...p.root.children.map((c) => c.path)]),
-        );
+        if (p.root.children.length === 0) {
+            didInitExpandRef.current = false;
+            return;
+        }
+        if (didInitExpandRef.current) return;
+        didInitExpandRef.current = true;
+        setExpanded((prev) => new Set([...prev, "/", ...p.root.children.map((c) => c.path)]));
     }, [p.root.children]);
 
     useEffect(() => {

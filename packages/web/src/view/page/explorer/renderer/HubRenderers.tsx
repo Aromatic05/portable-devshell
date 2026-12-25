@@ -1062,6 +1062,10 @@ export function InstanceApprovalsView({
     const query = P.useListQuery(ctx, path, "list");
     const items = query.data ?? [];
 
+    useEffect(() => {
+        expandedInputs.clear();
+    }, [expandedInputs.clear, instance]);
+
     return (
         <Stack>
             <OverviewBar
@@ -1077,6 +1081,7 @@ export function InstanceApprovalsView({
             <DataTable
                 cells={(item, idx) => {
                     const id = str(item.approvalId ?? item.id, String(idx));
+                    const rowId = `${instance}:${id}`;
                     const st = str(item.status, "pending");
                     const inputSummary = P.nonEmptyStr(item.inputSummary, item.summary);
                     const originalInput =
@@ -1091,7 +1096,7 @@ export function InstanceApprovalsView({
                     );
                     const decide = (decision: "approve" | "deny") =>
                         void rpc.exec(
-                            `${decision}:${id}`,
+                            `${decision}:${rowId}`,
                             path,
                             "decide",
                             { approvalId: id, decision },
@@ -1136,14 +1141,14 @@ export function InstanceApprovalsView({
                                 <div>
                                     <ActionBtn
                                         label={
-                                            expandedInputs.has(id)
+                                            expandedInputs.has(rowId)
                                                 ? "Hide full input"
                                                 : "Show full input"
                                         }
-                                        onClick={() => expandedInputs.toggle(id)}
+                                        onClick={() => expandedInputs.toggle(rowId)}
                                         variant="link"
                                     />
-                                    {expandedInputs.has(id) && (
+                                    {expandedInputs.has(rowId) && (
                                         <pre
                                             aria-label="Original approval input"
                                             className="explorer-stream-json"
@@ -1164,10 +1169,10 @@ export function InstanceApprovalsView({
                         />,
                         <P.ApprovalActions
                             action={rpc.action}
-                            approveKey={`approve:${id}`}
+                            approveKey={`approve:${rowId}`}
                             busy={rpc.busy}
                             confirmApprove
-                            denyKey={`deny:${id}`}
+                            denyKey={`deny:${rowId}`}
                             onApprove={() => decide("approve")}
                             onDeny={() => decide("deny")}
                             pending={st === "pending"}
@@ -1177,7 +1182,7 @@ export function InstanceApprovalsView({
                 columns="Approval|Tool / Summary|Status|Actions"
                 empty={`No approval requests for ${instance}.`}
                 items={items}
-                keyOf={(item, idx) => str(item.approvalId ?? item.id, String(idx))}
+                keyOf={(item, idx) => `${instance}:${str(item.approvalId ?? item.id, String(idx))}`}
             />
         </Stack>
     );

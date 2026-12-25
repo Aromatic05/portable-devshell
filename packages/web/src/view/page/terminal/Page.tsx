@@ -256,9 +256,12 @@ export function TerminalPage({
         };
     }, [activeTarget, domains, interactive, selectedEntry]);
 
+    useEffect(() => {
+        setConfirmCloseId(undefined);
+    }, [route.tab, route.terminalId, selectedInstance]);
+
     const handleTabChange = (tab: WebTerminalTab) => {
         setActionError(undefined);
-        setConfirmCloseId(undefined);
         navigate({
             page: "terminal",
             ...(selectedInstance === undefined ? {} : { instance: selectedInstance }),
@@ -268,7 +271,6 @@ export function TerminalPage({
 
     const handleInstanceChange = (instance: string) => {
         setActionError(undefined);
-        setConfirmCloseId(undefined);
         navigate({
             page: "terminal",
             instance,
@@ -416,7 +418,6 @@ export function TerminalPage({
 
     const handleReconnectSession = () => {
         setActionError(undefined);
-        setConfirmCloseId(undefined);
         setActiveTarget((current) =>
             current === undefined ? undefined : { ...current, nonce: ++nonceRef.current },
         );
@@ -425,7 +426,6 @@ export function TerminalPage({
     const handleReconnectShell = () => {
         if (selectedInstance === undefined) return;
         setActionError(undefined);
-        setConfirmCloseId(undefined);
         setActiveTarget({
             instance: selectedInstance,
             mode: "control",
@@ -468,6 +468,41 @@ export function TerminalPage({
     const isConnected = connectionState?.status === "connected";
     const writable = interactive && isConnected && currentMode === "control" && !isPipe;
     const modeClass = isPipe ? "pipe" : currentMode === "control" ? "control" : "observe";
+    const renderCloseConfirm = (
+        session: TerminalSessionDescriptor,
+        label: string,
+        onConfirm: () => void,
+    ) => {
+        const closing = closingId === session.terminalId;
+        return confirmCloseId === session.terminalId ? (
+            <>
+                <button
+                    className="danger"
+                    disabled={!interactive || closing}
+                    onClick={onConfirm}
+                    type="button"
+                >
+                    {closing ? "Closing…" : "Confirm close"}
+                </button>
+                <button
+                    disabled={closing}
+                    onClick={() => setConfirmCloseId(undefined)}
+                    type="button"
+                >
+                    Cancel
+                </button>
+            </>
+        ) : (
+            <button
+                className="danger"
+                disabled={!interactive || closing}
+                onClick={() => setConfirmCloseId(session.terminalId)}
+                type="button"
+            >
+                {closing ? "Closing…" : label}
+            </button>
+        );
+    };
 
     const androidHost = getAndroidHost();
 
@@ -622,60 +657,13 @@ export function TerminalPage({
                                         </button>
                                     ) : null}
                                     {activeSession !== undefined &&
-                                    activeSession.state === "running" ? (
-                                        confirmCloseId === activeSession.terminalId ? (
-                                            <>
-                                                <button
-                                                    className="danger"
-                                                    disabled={
-                                                        !interactive ||
-                                                        closingId === activeSession.terminalId
-                                                    }
-                                                    onClick={() =>
-                                                        void handleKillSession(activeSession)
-                                                    }
-                                                    type="button"
-                                                >
-                                                    {closingId === activeSession.terminalId
-                                                        ? "Closing…"
-                                                        : "Confirm close"}
-                                                </button>
-                                                <button
-                                                    disabled={
-                                                        closingId === activeSession.terminalId
-                                                    }
-                                                    onClick={() => setConfirmCloseId(undefined)}
-                                                    type="button"
-                                                >
-                                                    Cancel
-                                                </button>
-                                            </>
-                                        ) : (
-                                            <button
-                                                className="danger"
-                                                disabled={
-                                                    !interactive ||
-                                                    closingId === activeSession.terminalId
-                                                }
-                                                onClick={() =>
-                                                    setConfirmCloseId(activeSession.terminalId)
-                                                }
-                                                type="button"
-                                            >
-                                                {closingId === activeSession.terminalId
-                                                    ? "Closing…"
-                                                    : "Close session"}
-                                            </button>
-                                        )
-                                    ) : null}
+                                    activeSession.state === "running"
+                                        ? renderCloseConfirm(activeSession, "Close session", () => {
+                                              void handleKillSession(activeSession);
+                                          })
+                                        : null}
                                     <span aria-hidden="true" className="terminal-bar-divider" />
-                                    <button
-                                        onClick={() => {
-                                            setConfirmCloseId(undefined);
-                                            detachSession();
-                                        }}
-                                        type="button"
-                                    >
+                                    <button onClick={detachSession} type="button">
                                         Back to sessions
                                     </button>
                                 </>
@@ -699,50 +687,11 @@ export function TerminalPage({
                                               ? "Reconnect"
                                               : "New shell"}
                                     </button>
-                                    {activeSession !== undefined && isConnected ? (
-                                        confirmCloseId === activeSession.terminalId ? (
-                                            <>
-                                                <button
-                                                    className="danger"
-                                                    disabled={
-                                                        !interactive ||
-                                                        closingId === activeSession.terminalId
-                                                    }
-                                                    onClick={() => void handleCloseShell()}
-                                                    type="button"
-                                                >
-                                                    {closingId === activeSession.terminalId
-                                                        ? "Closing…"
-                                                        : "Confirm close"}
-                                                </button>
-                                                <button
-                                                    disabled={
-                                                        closingId === activeSession.terminalId
-                                                    }
-                                                    onClick={() => setConfirmCloseId(undefined)}
-                                                    type="button"
-                                                >
-                                                    Cancel
-                                                </button>
-                                            </>
-                                        ) : (
-                                            <button
-                                                className="danger"
-                                                disabled={
-                                                    !interactive ||
-                                                    closingId === activeSession.terminalId
-                                                }
-                                                onClick={() =>
-                                                    setConfirmCloseId(activeSession.terminalId)
-                                                }
-                                                type="button"
-                                            >
-                                                {closingId === activeSession.terminalId
-                                                    ? "Closing…"
-                                                    : "Close shell"}
-                                            </button>
-                                        )
-                                    ) : null}
+                                    {activeSession !== undefined && isConnected
+                                        ? renderCloseConfirm(activeSession, "Close shell", () => {
+                                              void handleCloseShell();
+                                          })
+                                        : null}
                                 </>
                             )}
                         </>

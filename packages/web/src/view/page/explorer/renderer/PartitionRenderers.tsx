@@ -722,7 +722,7 @@ export function InstanceLogsView({
             link.click();
         } finally {
             link.remove();
-            URL.revokeObjectURL(url);
+            window.setTimeout(() => URL.revokeObjectURL(url), 1_000);
         }
     };
 
