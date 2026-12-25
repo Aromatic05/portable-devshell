@@ -1,49 +1,13 @@
-import type {
-    ApprovalDecision,
-    JsonObject,
-    JsonValue,
-    TokenUsage,
-} from "@portable-devshell/harness-contracts";
+import type { ApprovalDecision, JsonValue, TokenUsage } from "@portable-devshell/harness-contracts";
+import {
+    asBoolean,
+    asNumber,
+    asString,
+    isRecord,
+    toJsonValue,
+} from "@portable-devshell/harness-driver-core";
 
-export function isRecord(value: unknown): value is Record<string, unknown> {
-    return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-export function asString(value: unknown): string | undefined {
-    return typeof value === "string" ? value : undefined;
-}
-
-export function asNumber(value: unknown): number | undefined {
-    return typeof value === "number" && Number.isFinite(value) ? value : undefined;
-}
-
-export function asBoolean(value: unknown): boolean | undefined {
-    return typeof value === "boolean" ? value : undefined;
-}
-
-export function toJsonValue(value: unknown): JsonValue {
-    if (
-        value === null ||
-        typeof value === "string" ||
-        typeof value === "number" ||
-        typeof value === "boolean"
-    ) {
-        return value;
-    }
-    if (Array.isArray(value)) {
-        return value.map((item) => toJsonValue(item));
-    }
-    if (isRecord(value)) {
-        const result: JsonObject = {};
-        for (const [key, entry] of Object.entries(value)) {
-            if (entry !== undefined) {
-                result[key] = toJsonValue(entry);
-            }
-        }
-        return result;
-    }
-    return String(value);
-}
+export { asBoolean, asNumber, asString, isRecord, toJsonValue };
 
 export function extractTextContent(content: unknown): string {
     if (typeof content === "string") {
@@ -135,6 +99,7 @@ export interface ClaudeControlRequestEvent {
     toolName: string;
     summary: string;
     input: JsonValue;
+    permissionSuggestions?: readonly JsonValue[];
 }
 
 export type ParsedClaudeEvent =
@@ -337,6 +302,9 @@ export function parseClaudeStreamLine(line: string): ParsedClaudeEvent | null {
             asString(reqObj.description) ??
             asString(reqObj.summary) ??
             `Approve Claude tool "${toolName}"`;
+        const permissionSuggestions = Array.isArray(reqObj.permission_suggestions)
+            ? reqObj.permission_suggestions.map((item) => toJsonValue(item))
+            : undefined;
 
         return {
             kind: "control_request",
@@ -345,6 +313,9 @@ export function parseClaudeStreamLine(line: string): ParsedClaudeEvent | null {
             toolName,
             summary,
             input,
+            ...(permissionSuggestions && permissionSuggestions.length > 0
+                ? { permissionSuggestions }
+                : {}),
         };
     }
 
@@ -365,7 +336,9 @@ export function formatClaudeControlResponse(
     requestId: string,
     decision: ApprovalDecision,
     input: JsonValue,
+    permissionSuggestions?: readonly JsonValue[],
 ): string {
+    const updatedInput = isRecord(input) ? input : {};
     const innerResponse: Record<string, unknown> =
         decision === "deny"
             ? {
@@ -374,8 +347,12 @@ export function formatClaudeControlResponse(
               }
             : {
                   behavior: "allow",
-                  updatedInput: input,
-                  ...(decision === "approve_session" ? { scope: "session" } : {}),
+                  updatedInput,
+                  ...(decision === "approve_session" &&
+                  permissionSuggestions &&
+                  permissionSuggestions.length > 0
+                      ? { updatedPermissions: permissionSuggestions }
+                      : {}),
               };
 
     return `${JSON.stringify({

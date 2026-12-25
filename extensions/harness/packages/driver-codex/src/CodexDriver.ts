@@ -1,28 +1,32 @@
+import { StringDecoder } from "node:string_decoder";
+
 import type {
     ApprovalDecision,
     DriverCapabilities,
     DriverInstanceConfig,
-    JsonObject,
     JsonValue,
     TokenUsage,
     ToolCallSource,
 } from "@portable-devshell/harness-contracts";
 import {
+    asNumber,
+    asString,
+    defaultProcessSpawner,
+    isRecord,
+    JsonRpcError,
+    probeCliBinary,
+    StdioJsonRpcClient,
     stripAmbientCredentials,
+    terminateChildProcess,
+    toJsonValue,
     type DriverHealthStatus,
     type DriverMcpInjection,
     type DriverTurnContext,
     type DriverTurnResult,
     type EngineDriver,
-} from "@portable-devshell/harness-driver-core";
-
-import { StdioJsonRpcClient } from "./JsonRpc.js";
-import {
-    defaultProcessSpawner,
-    probeCliBinary,
+    type ManagedChildProcess,
     type ProcessSpawner,
-    type SpawnedProcess,
-} from "./Process.js";
+} from "@portable-devshell/harness-driver-core";
 
 export const CODEX_MCP_TOKEN_ENV_VAR = "DEVSHELL_HARNESS_MCP_TOKEN";
 
@@ -36,7 +40,7 @@ export const CODEX_DRIVER_CAPABILITIES: DriverCapabilities = {
     rollbackConversation: false,
     approvalInterception: true,
     mcpInjection: true,
-    disableBuiltinTools: true,
+    disableBuiltinTools: false,
     modelSelection: true,
 };
 
@@ -50,42 +54,6 @@ export interface CodexDriverOptions {
 
 interface ActiveCodexTurn {
     abort: () => Promise<void>;
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-    return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-function asString(value: unknown): string | undefined {
-    return typeof value === "string" ? value : undefined;
-}
-
-function asNumber(value: unknown): number | undefined {
-    return typeof value === "number" && Number.isFinite(value) ? value : undefined;
-}
-
-function toJsonValue(value: unknown): JsonValue {
-    if (
-        value === null ||
-        typeof value === "string" ||
-        typeof value === "number" ||
-        typeof value === "boolean"
-    ) {
-        return value;
-    }
-    if (Array.isArray(value)) {
-        return value.map((item) => toJsonValue(item));
-    }
-    if (isRecord(value)) {
-        const out: JsonObject = {};
-        for (const [key, entry] of Object.entries(value)) {
-            if (entry !== undefined) {
-                out[key] = toJsonValue(entry);
-            }
-        }
-        return out;
-    }
-    return String(value);
 }
 
 function formatTomlKeySegment(segment: string): string {
@@ -243,6 +211,30 @@ function isExecFallbackMode(args?: readonly string[]): boolean {
     return args[0] === "exec";
 }
 
+function resolveRequestedSandbox(args?: readonly string[]): string | undefined {
+    if (!args) return undefined;
+    for (let i = 0; i < args.length; i += 1) {
+        const arg = args[i];
+        if (arg === "--sandbox" || arg === "-s") {
+            const next = args[i + 1];
+            if (next) return next;
+        } else if (arg.startsWith("--sandbox=")) {
+            const val = arg.slice("--sandbox=".length);
+            if (val) return val;
+        } else if (arg.startsWith("-s=")) {
+            const val = arg.slice("-s=".length);
+            if (val) return val;
+        } else if (arg === "-c" || arg === "--config") {
+            const next = args[i + 1];
+            if (next) {
+                const match = /^sandbox_mode\s*=\s*"?([^"\s]+)"?$/u.exec(next.trim());
+                if (match?.[1]) return match[1];
+            }
+        }
+    }
+    return undefined;
+}
+
 function buildConfigArgs(context: DriverTurnContext): string[] {
     const configArgs: string[] = [];
 
@@ -266,10 +258,6 @@ function buildConfigArgs(context: DriverTurnContext): string[] {
                 );
             }
         }
-    }
-
-    if (context.thread.executionMode === "devshell-strict") {
-        configArgs.push("-c", 'sandbox_mode="read-only"');
     }
 
     return configArgs;
@@ -312,6 +300,13 @@ export class CodexDriver implements EngineDriver {
             return { status: "aborted" };
         }
 
+        if (context.thread.executionMode === "devshell-strict") {
+            return {
+                status: "failed",
+                error: 'Driver "codex" does not support disabling built-in tools required for "devshell-strict" mode',
+            };
+        }
+
         const command = instance.command ?? "codex";
         const env = stripAmbientCredentials(this.baseEnv, instance.envKeys);
         if (context.mcpBridge) {
@@ -346,10 +341,10 @@ export class CodexDriver implements EngineDriver {
         env: Record<string, string>,
         cwd: string,
     ): Promise<DriverTurnResult> {
-        const args: string[] = ["app-server", ...configArgs, ...(instance.args ?? [])];
+        const args: string[] = [...configArgs, "app-server", ...(instance.args ?? [])];
         context.emit({ type: "startup_phase", phase: "spawning_codex" });
 
-        let child: SpawnedProcess;
+        let child: ManagedChildProcess;
         try {
             child = this.spawner(command, args, {
                 cwd: cwd || undefined,
@@ -364,7 +359,7 @@ export class CodexDriver implements EngineDriver {
         }
 
         if (!child.stdin || !child.stdout) {
-            this.terminateProcess(child);
+            terminateChildProcess(child, this.abortGraceMs);
             return {
                 status: "failed",
                 error: "Codex app-server stdio streams are unavailable",
@@ -372,12 +367,16 @@ export class CodexDriver implements EngineDriver {
         }
 
         const rpc = new StdioJsonRpcClient(child.stdin, child.stdout, this.rpcTimeoutMs);
+        const approvalController = new AbortController();
+        const stderrDecoder = new StringDecoder("utf8");
         let stderrBuffer = "";
         let externalSessionId = context.thread.externalSessionId;
         let activeCodexTurnId: string | undefined;
         let assistantText = "";
         let tokenUsage: TokenUsage | undefined;
         let aborted = false;
+        let interruptSentForTurnId: string | undefined;
+        let interruptSentWithoutTurnId = false;
         let exited = false;
         let killTimer: ReturnType<typeof setTimeout> | undefined;
 
@@ -397,12 +396,15 @@ export class CodexDriver implements EngineDriver {
 
         child.stderr?.on("data", (chunk: Buffer | string) => {
             if (stderrBuffer.length < 16_384) {
-                stderrBuffer += chunk.toString();
+                stderrBuffer += typeof chunk === "string" ? chunk : stderrDecoder.write(chunk);
             }
         });
 
         child.once("error", (error) => {
             exited = true;
+            if (!approvalController.signal.aborted) {
+                approvalController.abort();
+            }
             rpc.close(error);
             resolveTurn({
                 status: aborted ? "aborted" : "failed",
@@ -418,6 +420,12 @@ export class CodexDriver implements EngineDriver {
             if (killTimer) {
                 clearTimeout(killTimer);
                 killTimer = undefined;
+            }
+            if (!approvalController.signal.aborted) {
+                approvalController.abort();
+            }
+            if (stderrBuffer.length < 16_384) {
+                stderrBuffer += stderrDecoder.end();
             }
             const detail =
                 stderrBuffer.trim() ||
@@ -632,6 +640,10 @@ export class CodexDriver implements EngineDriver {
                 method === "item/fileChange/requestApproval" ||
                 method.endsWith("/requestApproval")
             ) {
+                if (aborted || exited || approvalController.signal.aborted) {
+                    return { decision: "decline" };
+                }
+
                 const isCommand = method.includes("commandExecution");
                 const isFile = method.includes("fileChange");
                 const toolName = isCommand ? "commandExecution" : isFile ? "fileChange" : method;
@@ -648,6 +660,7 @@ export class CodexDriver implements EngineDriver {
                         toolName,
                         summary,
                         input: toJsonValue(payload),
+                        signal: approvalController.signal,
                     });
                 } catch {
                     decision = "deny";
@@ -658,33 +671,53 @@ export class CodexDriver implements EngineDriver {
                 };
             }
 
-            return {};
+            throw new JsonRpcError(-32601, `Method not found: ${method}`);
         });
 
-        const performAbort = async (): Promise<void> => {
-            if (aborted) return;
-            aborted = true;
-
-            if (!exited && externalSessionId) {
-                const interruptParams: Record<string, unknown> = {
-                    threadId: externalSessionId,
-                    ...(activeCodexTurnId ? { turnId: activeCodexTurnId } : {}),
-                };
-                try {
-                    await rpc.request(
-                        "turn/interrupt",
-                        interruptParams,
-                        Math.min(this.abortGraceMs, 3_000),
-                    );
-                } catch {
-                    // Fall through to signal termination if interrupt RPC fails.
+        const sendTurnInterrupt = async (): Promise<void> => {
+            if (exited || turnSettled || !externalSessionId) {
+                return;
+            }
+            if (activeCodexTurnId) {
+                if (interruptSentForTurnId === activeCodexTurnId) {
+                    return;
                 }
+                interruptSentForTurnId = activeCodexTurnId;
+            } else {
+                if (interruptSentWithoutTurnId) {
+                    return;
+                }
+                interruptSentWithoutTurnId = true;
             }
 
-            if (!exited && !turnSettled) {
+            const interruptParams: Record<string, unknown> = {
+                threadId: externalSessionId,
+                ...(activeCodexTurnId ? { turnId: activeCodexTurnId } : {}),
+            };
+            try {
+                await rpc.request(
+                    "turn/interrupt",
+                    interruptParams,
+                    Math.min(this.abortGraceMs, 3_000),
+                );
+            } catch {
+                // Fall through to signal termination if interrupt RPC fails.
+            }
+        };
+
+        const performAbort = async (): Promise<void> => {
+            const firstAbort = !aborted;
+            aborted = true;
+            if (!approvalController.signal.aborted) {
+                approvalController.abort(context.signal.reason);
+            }
+
+            await sendTurnInterrupt();
+
+            if (firstAbort && !exited && !turnSettled && !killTimer) {
                 killTimer = setTimeout(() => {
                     if (!exited) {
-                        this.terminateProcess(child);
+                        terminateChildProcess(child, this.abortGraceMs);
                     }
                 }, this.abortGraceMs);
                 killTimer.unref?.();
@@ -701,6 +734,9 @@ export class CodexDriver implements EngineDriver {
             void performAbort();
         };
         context.signal.addEventListener("abort", onSignalAbort, { once: true });
+        if (context.signal.aborted) {
+            void performAbort();
+        }
 
         try {
             context.emit({ type: "startup_phase", phase: "initializing_codex" });
@@ -713,18 +749,18 @@ export class CodexDriver implements EngineDriver {
             rpc.notify("initialized", {});
 
             const model = context.thread.model ?? instance.model;
+            const requestedSandbox = resolveRequestedSandbox(instance.args);
             const threadResponse = context.thread.externalSessionId
                 ? await rpc.request("thread/resume", {
                       threadId: context.thread.externalSessionId,
                       ...(cwd ? { cwd } : {}),
                       ...(model ? { model } : {}),
+                      ...(requestedSandbox ? { sandbox: requestedSandbox } : {}),
                   })
                 : await rpc.request("thread/start", {
                       ...(cwd ? { cwd } : {}),
                       ...(model ? { model } : {}),
-                      ...(context.thread.executionMode === "devshell-strict"
-                          ? { sandbox: "read-only" }
-                          : {}),
+                      ...(requestedSandbox ? { sandbox: requestedSandbox } : {}),
                       ...(context.projectInstructions
                           ? { baseInstructions: context.projectInstructions }
                           : {}),
@@ -755,7 +791,7 @@ export class CodexDriver implements EngineDriver {
             activeCodexTurnId = this.extractTurnId(turnResponse);
 
             if (aborted && !turnSettled) {
-                await performAbort();
+                await sendTurnInterrupt();
             }
 
             return await turnDone;
@@ -782,11 +818,14 @@ export class CodexDriver implements EngineDriver {
             }
             if (killTimer) {
                 clearTimeout(killTimer);
+                killTimer = undefined;
             }
-            await rpc.drainServerRequests();
+            if (!approvalController.signal.aborted) {
+                approvalController.abort();
+            }
             rpc.close();
             if (!exited) {
-                this.terminateProcess(child);
+                terminateChildProcess(child, this.abortGraceMs);
             }
         }
     }
@@ -802,18 +841,19 @@ export class CodexDriver implements EngineDriver {
         const extraArgs = (instance.args ?? []).slice(1).filter((arg) => arg !== "--json");
         const model = context.thread.model ?? instance.model;
         const args: string[] = [
+            ...configArgs,
             "exec",
             "--json",
-            ...configArgs,
             ...(model ? ["-m", model] : []),
             ...extraArgs,
+            "--",
             context.inputText,
         ];
 
         context.emit({ type: "startup_phase", phase: "spawning_codex_exec" });
 
         return new Promise<DriverTurnResult>((resolve) => {
-            let child: SpawnedProcess;
+            let child: ManagedChildProcess;
             try {
                 child = this.spawner(command, args, {
                     cwd: cwd || undefined,
@@ -830,6 +870,8 @@ export class CodexDriver implements EngineDriver {
 
             let stdoutBuffer = "";
             let stderrBuffer = "";
+            const stdoutDecoder = new StringDecoder("utf8");
+            const stderrDecoder = new StringDecoder("utf8");
             let externalSessionId = context.thread.externalSessionId;
             let assistantText = "";
             let tokenUsage: TokenUsage | undefined;
@@ -843,7 +885,7 @@ export class CodexDriver implements EngineDriver {
                     if (aborted) return;
                     aborted = true;
                     if (!exited) {
-                        this.terminateProcess(child);
+                        terminateChildProcess(child, this.abortGraceMs);
                     }
                 },
             };
@@ -918,6 +960,23 @@ export class CodexDriver implements EngineDriver {
                 }
             };
 
+            const drainStdout = (flush: boolean): void => {
+                if (flush) {
+                    stdoutBuffer += stdoutDecoder.end();
+                }
+                let idx = stdoutBuffer.indexOf("\n");
+                while (idx !== -1) {
+                    const line = stdoutBuffer.slice(0, idx);
+                    stdoutBuffer = stdoutBuffer.slice(idx + 1);
+                    handleExecLine(line);
+                    idx = stdoutBuffer.indexOf("\n");
+                }
+                if (flush && stdoutBuffer.trim()) {
+                    handleExecLine(stdoutBuffer);
+                    stdoutBuffer = "";
+                }
+            };
+
             const finalize = (code: number | null, signal: NodeJS.Signals | null): void => {
                 if (settled) return;
                 settled = true;
@@ -927,10 +986,10 @@ export class CodexDriver implements EngineDriver {
                     this.activeTurns.delete(threadId);
                 }
 
-                if (stdoutBuffer.trim()) {
-                    handleExecLine(stdoutBuffer);
-                    stdoutBuffer = "";
+                if (stderrBuffer.length < 16_384) {
+                    stderrBuffer += stderrDecoder.end();
                 }
+                drainStdout(true);
 
                 if (aborted || context.signal.aborted) {
                     resolve({
@@ -977,19 +1036,13 @@ export class CodexDriver implements EngineDriver {
             };
 
             child.stdout?.on("data", (chunk: Buffer | string) => {
-                stdoutBuffer += chunk.toString();
-                let idx = stdoutBuffer.indexOf("\n");
-                while (idx !== -1) {
-                    const line = stdoutBuffer.slice(0, idx);
-                    stdoutBuffer = stdoutBuffer.slice(idx + 1);
-                    handleExecLine(line);
-                    idx = stdoutBuffer.indexOf("\n");
-                }
+                stdoutBuffer += typeof chunk === "string" ? chunk : stdoutDecoder.write(chunk);
+                drainStdout(false);
             });
 
             child.stderr?.on("data", (chunk: Buffer | string) => {
                 if (stderrBuffer.length < 16_384) {
-                    stderrBuffer += chunk.toString();
+                    stderrBuffer += typeof chunk === "string" ? chunk : stderrDecoder.write(chunk);
                 }
             });
 
@@ -1001,6 +1054,10 @@ export class CodexDriver implements EngineDriver {
             child.once("close", (code, signal) => {
                 finalize(code, signal);
             });
+
+            if (context.signal.aborted) {
+                void activeTurn.abort();
+            }
         });
     }
 
@@ -1018,20 +1075,5 @@ export class CodexDriver implements EngineDriver {
             return asString(response.turn.id);
         }
         return asString(response.turnId) ?? asString(response.id);
-    }
-
-    private terminateProcess(child: SpawnedProcess): void {
-        try {
-            if (child.stdin && !child.stdin.destroyed && child.stdin.writable) {
-                child.stdin.end();
-            }
-        } catch {
-            // Ignore closed stdin errors.
-        }
-        try {
-            child.kill("SIGTERM");
-        } catch {
-            // Ignore kill errors when process already exited.
-        }
     }
 }

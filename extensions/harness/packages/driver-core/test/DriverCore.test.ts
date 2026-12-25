@@ -1,4 +1,6 @@
 import assert from "node:assert/strict";
+import { EventEmitter } from "node:events";
+import { PassThrough } from "node:stream";
 import { describe, it } from "node:test";
 
 import type {
@@ -8,14 +10,24 @@ import type {
 
 import {
     AMBIENT_CREDENTIAL_ENV_KEYS,
+    asBoolean,
+    asNumber,
     assertCapabilities,
+    asString,
     DriverCapabilityError,
     DriverRegistry,
+    isRecord,
+    JsonRpcError,
+    probeCliBinary,
+    StdioJsonRpcClient,
     stripAmbientCredentials,
+    terminateChildProcess,
+    toJsonValue,
     type DriverHealthStatus,
     type DriverTurnContext,
     type DriverTurnResult,
     type EngineDriver,
+    type ManagedChildProcess,
 } from "../src/index.js";
 
 function createFakeDriver(
@@ -134,7 +146,12 @@ describe("stripAmbientCredentials", () => {
             PATH: "/usr/bin:/bin",
             HOME: "/home/dev",
             ANTHROPIC_API_KEY: "sk-ant-secret",
+            ANTHROPIC_AUTH_TOKEN: "ant-auth-secret",
+            ANTHROPIC_BASE_URL: "https://proxy.anthropic.local",
+            CLAUDE_CODE_OAUTH_TOKEN: "oauth-secret",
             OPENAI_API_KEY: "sk-openai-secret",
+            OPENAI_BASE_URL: "https://proxy.openai.local",
+            CODEX_API_KEY: "codex-secret",
             GEMINI_API_KEY: "gemini-secret",
             GOOGLE_API_KEY: "google-secret",
             OPENROUTER_API_KEY: "or-secret",
@@ -167,6 +184,146 @@ describe("stripAmbientCredentials", () => {
         assert.deepEqual(sanitized, {
             PATH: "/usr/bin",
             OPENAI_API_KEY: "sk-openai-secret",
+        });
+    });
+});
+
+class MockChildProcess extends EventEmitter implements ManagedChildProcess {
+    readonly stdin = new PassThrough();
+    readonly stdout = new PassThrough();
+    readonly stderr = new PassThrough();
+    readonly pid = 9999;
+    killed = false;
+    exitCode: number | null = null;
+    readonly signals: Array<NodeJS.Signals | number | undefined> = [];
+    private readonly exitOnTerm: boolean;
+
+    constructor(exitOnTerm = false) {
+        super();
+        this.exitOnTerm = exitOnTerm;
+    }
+
+    kill(signal?: NodeJS.Signals | number): boolean {
+        this.killed = true;
+        this.signals.push(signal);
+        if (signal === "SIGKILL" || (this.exitOnTerm && signal === "SIGTERM")) {
+            this.finish(null, typeof signal === "string" ? signal : "SIGTERM");
+        }
+        return true;
+    }
+
+    finish(code: number | null = 0, signal: NodeJS.Signals | null = null): void {
+        this.exitCode = code;
+        this.stdout.end();
+        this.stderr.end();
+        this.emit("exit", code, signal);
+        this.emit("close", code, signal);
+    }
+}
+
+describe("Process utilities", () => {
+    it("escalates SIGTERM to SIGKILL after graceMs when child stays alive", async () => {
+        const stubborn = new MockChildProcess(false);
+        terminateChildProcess(stubborn, 20);
+        assert.deepEqual(stubborn.signals, ["SIGTERM"]);
+        await new Promise((r) => setTimeout(r, 40));
+        assert.deepEqual(stubborn.signals, ["SIGTERM", "SIGKILL"]);
+    });
+
+    it("does not send SIGKILL when child exits on SIGTERM", async () => {
+        const cooperative = new MockChildProcess(true);
+        terminateChildProcess(cooperative, 20);
+        await new Promise((r) => setTimeout(r, 40));
+        assert.deepEqual(cooperative.signals, ["SIGTERM"]);
+    });
+
+    it("decodes split multi-byte UTF-8 chunks in probeCliBinary", async () => {
+        const versionBytes = Buffer.from("v1.0-你好\n", "utf8");
+        const status = await probeCliBinary(
+            () => {
+                const proc = new MockChildProcess(true);
+                queueMicrotask(() => {
+                    proc.stdout.write(versionBytes.subarray(0, 6));
+                    proc.stdout.write(versionBytes.subarray(6));
+                    proc.finish(0);
+                });
+                return proc;
+            },
+            "fake-cli",
+            {},
+            { timeoutMs: 500 },
+        );
+        assert.equal(status.available, true);
+        assert.equal(status.version, "v1.0-你好");
+    });
+});
+
+describe("StdioJsonRpcClient & JsonUtils", () => {
+    it("decodes split multi-byte UTF-8 JSON-RPC messages and rejects unknown server methods with -32601", async () => {
+        const stdin = new PassThrough();
+        const stdout = new PassThrough();
+        const written: Record<string, unknown>[] = [];
+        let stdinBuf = "";
+        stdin.on("data", (chunk: Buffer | string) => {
+            stdinBuf += chunk.toString("utf8");
+            let idx = stdinBuf.indexOf("\n");
+            while (idx !== -1) {
+                const line = stdinBuf.slice(0, idx).trim();
+                stdinBuf = stdinBuf.slice(idx + 1);
+                if (line) {
+                    written.push(JSON.parse(line) as Record<string, unknown>);
+                }
+                idx = stdinBuf.indexOf("\n");
+            }
+        });
+
+        const rpc = new StdioJsonRpcClient(stdin, stdout, 1_000);
+        const notifications: Array<{ method: string; params: unknown }> = [];
+        rpc.setNotificationHandler((method, params) => {
+            notifications.push({ method, params });
+        });
+        rpc.setRequestHandler(async (method) => {
+            if (method === "known/ping") return { ok: true };
+            throw new JsonRpcError(-32601, `Method not found: ${method}`);
+        });
+
+        const notifBytes = Buffer.from(
+            `${JSON.stringify({ jsonrpc: "2.0", method: "msg/delta", params: { text: "你好世界🚀" } })}\n`,
+            "utf8",
+        );
+        // Split right in the middle of a multi-byte UTF-8 sequence.
+        const splitAt = notifBytes.indexOf(Buffer.from("你", "utf8")) + 1;
+        stdout.write(notifBytes.subarray(0, splitAt));
+        stdout.write(notifBytes.subarray(splitAt));
+
+        stdout.write(
+            `${JSON.stringify({ jsonrpc: "2.0", id: "srv-1", method: "unknown/method", params: {} })}\n`,
+        );
+
+        await new Promise((r) => setTimeout(r, 20));
+        rpc.close();
+
+        assert.deepEqual(notifications, [{ method: "msg/delta", params: { text: "你好世界🚀" } }]);
+        const errReply = written.find((entry) => entry.id === "srv-1");
+        assert.ok(errReply);
+        const errObj = errReply.error as { code: number; message: string };
+        assert.equal(errObj.code, -32601);
+        assert.match(errObj.message, /unknown\/method/);
+    });
+
+    it("provides shared JSON type guards and conversion helpers", () => {
+        assert.equal(isRecord({ a: 1 }), true);
+        assert.equal(isRecord([]), false);
+        assert.equal(isRecord(null), false);
+        assert.equal(asString("ok"), "ok");
+        assert.equal(asString(42), undefined);
+        assert.equal(asNumber(3.14), 3.14);
+        assert.equal(asNumber(Number.NaN), undefined);
+        assert.equal(asBoolean(false), false);
+        assert.equal(asBoolean("false"), undefined);
+        assert.deepEqual(toJsonValue({ a: 1, b: undefined, c: [true, null] }), {
+            a: 1,
+            c: [true, null],
         });
     });
 });

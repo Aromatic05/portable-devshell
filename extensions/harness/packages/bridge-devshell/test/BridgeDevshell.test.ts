@@ -31,7 +31,6 @@ import {
 } from "../src/index.js";
 
 function makeStandardTools(remoteManagement: boolean): readonly BridgeToolDefinition[] {
-    const schema: JsonValue = { type: "object", properties: {} };
     const entries: Array<[string, boolean]> = [
         ["bash_run", true],
         ["file_read", true],
@@ -47,7 +46,15 @@ function makeStandardTools(remoteManagement: boolean): readonly BridgeToolDefini
         name: toBridgeToolName(devshellName),
         devshellName,
         description: `Mock ${devshellName}`,
-        inputSchema: schema,
+        inputSchema: supportsRemote
+            ? {
+                  type: "object",
+                  properties: {
+                      command: { type: "string" },
+                      instance: { type: "string" },
+                  },
+              }
+            : { type: "object", properties: {} },
         supportsRemote: remoteManagement && supportsRemote,
     }));
 }
@@ -212,6 +219,14 @@ describe("ToolProjection ExecutionMode filtering", () => {
             "ds_code_eval",
             "ds_instance_list",
         ]);
+        // When supportsRemote === false, `instance` property must be stripped from inputSchema
+        const bashTool = projected.find((tool) => tool.name === "ds_bash_run");
+        assert.equal(bashTool?.supportsRemote, false);
+        const bashProps = (bashTool?.inputSchema as { properties?: Record<string, unknown> })
+            ?.properties;
+        assert.ok(bashProps);
+        assert.equal("instance" in bashProps, false);
+        assert.equal("command" in bashProps, true);
     });
 
     it("filters out local-only file/bash tools in local-hybrid mode when excludeLocalBuiltins is true", () => {
@@ -410,10 +425,52 @@ describe("allowedInstances ACL enforcement", () => {
             verifyNoLeak,
         );
 
-        // Remote instance on non-remote tool ds_code_eval is rejected
+        // When remoteManagement === true and allowedInstances is set, ds_code_eval is hidden/denied
+        // to prevent devshell.remote(...) bypass inside the VM.
+        assert.equal(
+            surface.tools.some((tool) => tool.name === "ds_code_eval"),
+            false,
+        );
         await assert.rejects(
             () =>
                 surface.callTool({
+                    toolName: "ds_code_eval",
+                    input: { source: "1 + 1" },
+                }),
+            ToolUnavailableError,
+        );
+
+        // Unauthorized remote instance embedded in file_edit changes header is rejected
+        await assert.rejects(
+            () =>
+                surface.callTool({
+                    toolName: "ds_file_edit",
+                    input: {
+                        changes: "instance: prod-secret\n*** Begin Patch\n*** End Patch",
+                    },
+                }),
+            verifyNoLeak,
+        );
+
+        // Local-only session with allowedInstances still exposes ds_code_eval, and rejects remote instance on it
+        const localOnlySession = new FakeControlSession({
+            instance: "local",
+            workspace: "/repo",
+            remoteManagement: false,
+        });
+        const localOnlySurface = new BridgeToolSurface({
+            client,
+            session: localOnlySession,
+            executionMode: "devshell-strict",
+            allowedInstances: ["local"],
+        });
+        assert.equal(
+            localOnlySurface.tools.some((tool) => tool.name === "ds_code_eval"),
+            true,
+        );
+        await assert.rejects(
+            () =>
+                localOnlySurface.callTool({
                     toolName: "ds_code_eval",
                     input: { source: "1 + 1" },
                     instance: "gpu-box",
@@ -422,6 +479,7 @@ describe("allowedInstances ACL enforcement", () => {
         );
 
         assert.equal(session.calls.length, 0);
+        assert.equal(localOnlySession.calls.length, 0);
     });
 
     it("filters ds_instance_list results according to allowedInstances", async () => {
@@ -471,6 +529,31 @@ describe("allowedInstances ACL enforcement", () => {
                 assertInstanceAllowed("prod-secret", {
                     allowedInstances: ["local"],
                     primaryInstance: "local",
+                }),
+            InstanceAccessDeniedError,
+        );
+        // Parses optional first-line `instance: <name>` header in file_edit changes
+        assert.equal(
+            extractRequestedInstance({
+                toolName: "ds_file_edit",
+                input: { changes: "instance: gpu-box\n*** Begin Patch\n*** End Patch" },
+            }),
+            "gpu-box",
+        );
+        assert.throws(
+            () =>
+                extractRequestedInstance({
+                    toolName: "ds_file_edit",
+                    input: { changes: "instance:   \n*** Begin Patch" },
+                }),
+            InstanceAccessDeniedError,
+        );
+        assert.throws(
+            () =>
+                extractRequestedInstance({
+                    toolName: "ds_file_edit",
+                    instance: "gpu-box",
+                    input: { changes: "instance: prod-secret\n*** Begin Patch" },
                 }),
             InstanceAccessDeniedError,
         );

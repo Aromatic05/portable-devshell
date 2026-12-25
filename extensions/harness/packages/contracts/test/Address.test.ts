@@ -4,6 +4,7 @@ import { describe, it } from "node:test";
 import {
     AGENT_SEGMENT_PATTERN,
     MAIN_AGENT_NAME,
+    RESERVED_AGENT_NAMES,
     SESSION_ID_PATTERN,
     createChildAgentPath,
     createMainAgentPath,
@@ -100,6 +101,15 @@ describe("Address", () => {
             assert.throws(() => createChildAgentPath("/a7k2m9/main", "../escape"));
             assert.throws(() => createChildAgentPath("/a7k2m9/main", ".dot"));
             assert.throws(() => createChildAgentPath("/a7k2m9/main", "a/b"));
+        });
+
+        it("rejects reserved child agent names self and parent", () => {
+            assert.equal(RESERVED_AGENT_NAMES.has("self"), true);
+            assert.equal(RESERVED_AGENT_NAMES.has("parent"), true);
+            assert.throws(() => createChildAgentPath("/a7k2m9/main", "self"), /reserved/iu);
+            assert.throws(() => createChildAgentPath("/a7k2m9/main", "parent"), /reserved/iu);
+            assert.throws(() => createChildAgentPath("/a7k2m9/main/impl", "self"), /reserved/iu);
+            assert.throws(() => createChildAgentPath("/a7k2m9/main/impl", "parent"), /reserved/iu);
         });
     });
 

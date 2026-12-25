@@ -1,6 +1,7 @@
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { StringDecoder } from "node:string_decoder";
 
 import type {
     DriverCapabilities,
@@ -9,27 +10,27 @@ import type {
     ToolCallSource,
 } from "@portable-devshell/harness-contracts";
 import {
+    defaultProcessSpawner,
+    probeCliBinary,
     stripAmbientCredentials,
+    terminateChildProcess,
     type DriverHealthStatus,
     type DriverMcpInjection,
     type DriverTurnContext,
     type DriverTurnResult,
     type EngineDriver,
+    type ManagedChildProcess,
+    type ProcessSpawner,
 } from "@portable-devshell/harness-driver-core";
 
-import {
-    defaultProcessSpawner,
-    probeCliBinary,
-    type ProcessSpawner,
-    type SpawnedProcess,
-} from "./Process.js";
 import {
     formatClaudeControlResponse,
     formatClaudeUserMessage,
     parseClaudeStreamLine,
 } from "./StreamJson.js";
 
-export const CLAUDE_STRICT_DISALLOWED_TOOLS = "Bash,Edit,Write,MultiEdit,NotebookEdit";
+export const CLAUDE_STRICT_DISALLOWED_TOOLS =
+    "Bash,Edit,Write,MultiEdit,NotebookEdit,Read,Glob,Grep,NotebookRead,LS,WebFetch,WebSearch,Task,Agent";
 
 export const CLAUDE_DRIVER_CAPABILITIES: DriverCapabilities = {
     streaming: true,
@@ -54,7 +55,7 @@ export interface ClaudeDriverOptions {
 }
 
 interface ActiveClaudeTurn {
-    child: SpawnedProcess;
+    child: ManagedChildProcess;
     aborted: boolean;
     exited: boolean;
     killTimer?: ReturnType<typeof setTimeout>;
@@ -77,10 +78,15 @@ function resolveToolSource(toolName: string, mcpBridge?: DriverMcpInjection): To
 }
 
 function buildMcpConfigPayload(mcpBridge: DriverMcpInjection): Record<string, unknown> {
-    const headers: Record<string, string> = {
-        ...(mcpBridge.headers ?? {}),
-        Authorization: `Bearer ${mcpBridge.bearerToken}`,
-    };
+    const headers: Record<string, string> = {};
+    if (mcpBridge.headers) {
+        for (const [key, value] of Object.entries(mcpBridge.headers)) {
+            if (key.toLowerCase() !== "authorization") {
+                headers[key] = value;
+            }
+        }
+    }
+    headers.Authorization = `Bearer ${mcpBridge.bearerToken}`;
 
     return {
         mcpServers: {
@@ -102,6 +108,11 @@ async function createTempMcpConfig(
     const content = JSON.stringify(buildMcpConfigPayload(mcpBridge), null, 2);
     await writeFile(filePath, content, { encoding: "utf8", mode: 0o600 });
     return { dirPath, filePath };
+}
+
+function hasCliFlag(args: readonly string[] | undefined, flag: string): boolean {
+    if (!args) return false;
+    return args.some((arg) => arg === flag || arg.startsWith(`${flag}=`));
 }
 
 export class ClaudeCodeDriver implements EngineDriver {
@@ -153,6 +164,10 @@ export class ClaudeCodeDriver implements EngineDriver {
                 mcpHandle = await createTempMcpConfig(this.tempDir, context.mcpBridge);
             }
 
+            if (context.signal.aborted) {
+                return { status: "aborted" };
+            }
+
             const args = this.buildArgs(instance, context, mcpHandle?.filePath);
             context.emit({ type: "startup_phase", phase: "spawning_claude" });
 
@@ -164,6 +179,9 @@ export class ClaudeCodeDriver implements EngineDriver {
 
             return await this.executeChildTurn(child, context);
         } catch (error) {
+            if (context.signal.aborted) {
+                return { status: "aborted" };
+            }
             return {
                 status: "failed",
                 error: error instanceof Error ? error.message : String(error),
@@ -221,6 +239,10 @@ export class ClaudeCodeDriver implements EngineDriver {
             "--include-partial-messages",
         ];
 
+        if (!hasCliFlag(instance.args, "--permission-prompt-tool")) {
+            args.push("--permission-prompt-tool", "stdio");
+        }
+
         if (context.thread.externalSessionId) {
             args.push("--resume", context.thread.externalSessionId);
         }
@@ -236,6 +258,9 @@ export class ClaudeCodeDriver implements EngineDriver {
 
         if (context.thread.executionMode === "devshell-strict") {
             args.push("--disallowedTools", CLAUDE_STRICT_DISALLOWED_TOOLS);
+            if (!hasCliFlag(instance.args, "--strict-mcp-config")) {
+                args.push("--strict-mcp-config");
+            }
         }
 
         if (instance.args && instance.args.length > 0) {
@@ -246,12 +271,14 @@ export class ClaudeCodeDriver implements EngineDriver {
     }
 
     private executeChildTurn(
-        child: SpawnedProcess,
+        child: ManagedChildProcess,
         context: DriverTurnContext,
     ): Promise<DriverTurnResult> {
         return new Promise<DriverTurnResult>((resolve) => {
             let stdoutBuffer = "";
             let stderrBuffer = "";
+            const stdoutDecoder = new StringDecoder("utf8");
+            const stderrDecoder = new StringDecoder("utf8");
             let externalSessionId = context.thread.externalSessionId;
             let assistantText = "";
             let tokenUsage: TokenUsage | undefined;
@@ -268,6 +295,7 @@ export class ClaudeCodeDriver implements EngineDriver {
             const emittedToolCalls = new Set<string>();
             const toolStartTimes = new Map<string, number>();
             const pendingControlRequests = new Set<Promise<void>>();
+            const approvalController = new AbortController();
 
             const activeTurn: ActiveClaudeTurn = {
                 child,
@@ -276,6 +304,9 @@ export class ClaudeCodeDriver implements EngineDriver {
                 abort: () => {
                     if (activeTurn.aborted) return;
                     activeTurn.aborted = true;
+                    if (!approvalController.signal.aborted) {
+                        approvalController.abort(context.signal.reason);
+                    }
                     if (activeTurn.exited) return;
                     try {
                         child.kill("SIGINT");
@@ -284,11 +315,7 @@ export class ClaudeCodeDriver implements EngineDriver {
                     }
                     activeTurn.killTimer = setTimeout(() => {
                         if (!activeTurn.exited) {
-                            try {
-                                child.kill("SIGTERM");
-                            } catch {
-                                // Ignore if already exited.
-                            }
+                            terminateChildProcess(child, this.abortGraceMs);
                         }
                     }, this.abortGraceMs);
                     activeTurn.killTimer.unref?.();
@@ -315,11 +342,21 @@ export class ClaudeCodeDriver implements EngineDriver {
             };
 
             const scheduleStdinCloseAfterControls = (): void => {
-                if (pendingControlRequests.size === 0) {
+                if (pendingControlRequests.size === 0 || activeTurn.aborted || activeTurn.exited) {
                     endStdinSafely();
                     return;
                 }
-                void Promise.allSettled([...pendingControlRequests]).then(() => {
+                const controlsSettled = Promise.allSettled([...pendingControlRequests]);
+                const abortRace = new Promise<void>((resolveAbort) => {
+                    if (approvalController.signal.aborted) {
+                        resolveAbort();
+                        return;
+                    }
+                    approvalController.signal.addEventListener("abort", () => resolveAbort(), {
+                        once: true,
+                    });
+                });
+                void Promise.race([controlsSettled, abortRace]).then(() => {
                     endStdinSafely();
                 });
             };
@@ -474,6 +511,13 @@ export class ClaudeCodeDriver implements EngineDriver {
                         break;
                     }
                     case "control_request": {
+                        if (
+                            activeTurn.aborted ||
+                            activeTurn.exited ||
+                            approvalController.signal.aborted
+                        ) {
+                            break;
+                        }
                         const controlPromise = (async () => {
                             let decision: "approve" | "approve_session" | "deny" = "deny";
                             try {
@@ -482,18 +526,27 @@ export class ClaudeCodeDriver implements EngineDriver {
                                     toolName: parsed.toolName,
                                     summary: parsed.summary,
                                     input: parsed.input,
+                                    signal: approvalController.signal,
                                 });
                             } catch {
                                 decision = "deny";
                             }
+                            if (
+                                activeTurn.aborted ||
+                                activeTurn.exited ||
+                                approvalController.signal.aborted
+                            ) {
+                                return;
+                            }
                             const stdin = child.stdin;
-                            if (!activeTurn.exited && stdin && !stdin.destroyed && stdin.writable) {
+                            if (stdin && !stdin.destroyed && stdin.writable) {
                                 try {
                                     stdin.write(
                                         formatClaudeControlResponse(
                                             parsed.requestId,
                                             decision,
                                             parsed.input,
+                                            parsed.permissionSuggestions,
                                         ),
                                     );
                                 } catch {
@@ -511,6 +564,9 @@ export class ClaudeCodeDriver implements EngineDriver {
             };
 
             const drainBuffer = (flushRemainder: boolean): void => {
+                if (flushRemainder) {
+                    stdoutBuffer += stdoutDecoder.end();
+                }
                 let newlineIndex = stdoutBuffer.indexOf("\n");
                 while (newlineIndex !== -1) {
                     const line = stdoutBuffer.slice(0, newlineIndex);
@@ -526,13 +582,13 @@ export class ClaudeCodeDriver implements EngineDriver {
             };
 
             child.stdout?.on("data", (chunk: Buffer | string) => {
-                stdoutBuffer += chunk.toString();
+                stdoutBuffer += typeof chunk === "string" ? chunk : stdoutDecoder.write(chunk);
                 drainBuffer(false);
             });
 
             child.stderr?.on("data", (chunk: Buffer | string) => {
                 if (stderrBuffer.length < 16_384) {
-                    stderrBuffer += chunk.toString();
+                    stderrBuffer += typeof chunk === "string" ? chunk : stderrDecoder.write(chunk);
                 }
             });
 
@@ -549,68 +605,72 @@ export class ClaudeCodeDriver implements EngineDriver {
                     clearTimeout(activeTurn.killTimer);
                     activeTurn.killTimer = undefined;
                 }
+                if (!approvalController.signal.aborted) {
+                    approvalController.abort();
+                }
                 context.signal.removeEventListener("abort", onSignalAbort);
                 if (this.activeTurns.get(threadId) === activeTurn) {
                     this.activeTurns.delete(threadId);
                 }
 
+                if (stderrBuffer.length < 16_384) {
+                    stderrBuffer += stderrDecoder.end();
+                }
                 drainBuffer(true);
 
-                void Promise.allSettled([...pendingControlRequests]).then(() => {
-                    if (activeTurn.aborted || context.signal.aborted) {
-                        resolve({
-                            status: "aborted",
-                            assistantText: assistantText || undefined,
-                            externalSessionId,
-                            tokenUsage,
-                        });
-                        return;
-                    }
-
-                    if (spawnError) {
-                        resolve({
-                            status: "failed",
-                            error: spawnError.message,
-                            assistantText: assistantText || undefined,
-                            externalSessionId,
-                            tokenUsage,
-                        });
-                        return;
-                    }
-
-                    if (resultError) {
-                        resolve({
-                            status: "failed",
-                            error: resultError,
-                            assistantText: assistantText || undefined,
-                            externalSessionId,
-                            tokenUsage,
-                        });
-                        return;
-                    }
-
-                    if (code !== 0 && !receivedResult) {
-                        const detail =
-                            stderrBuffer.trim() ||
-                            (signal
-                                ? `Claude process terminated by signal ${signal}`
-                                : `Claude process exited with code ${code ?? -1}`);
-                        resolve({
-                            status: "failed",
-                            error: detail,
-                            assistantText: assistantText || undefined,
-                            externalSessionId,
-                            tokenUsage,
-                        });
-                        return;
-                    }
-
+                if (activeTurn.aborted || context.signal.aborted) {
                     resolve({
-                        status: "completed",
+                        status: "aborted",
                         assistantText: assistantText || undefined,
                         externalSessionId,
                         tokenUsage,
                     });
+                    return;
+                }
+
+                if (spawnError) {
+                    resolve({
+                        status: "failed",
+                        error: spawnError.message,
+                        assistantText: assistantText || undefined,
+                        externalSessionId,
+                        tokenUsage,
+                    });
+                    return;
+                }
+
+                if (resultError) {
+                    resolve({
+                        status: "failed",
+                        error: resultError,
+                        assistantText: assistantText || undefined,
+                        externalSessionId,
+                        tokenUsage,
+                    });
+                    return;
+                }
+
+                if (code !== 0 && !receivedResult) {
+                    const detail =
+                        stderrBuffer.trim() ||
+                        (signal
+                            ? `Claude process terminated by signal ${signal}`
+                            : `Claude process exited with code ${code ?? -1}`);
+                    resolve({
+                        status: "failed",
+                        error: detail,
+                        assistantText: assistantText || undefined,
+                        externalSessionId,
+                        tokenUsage,
+                    });
+                    return;
+                }
+
+                resolve({
+                    status: "completed",
+                    assistantText: assistantText || undefined,
+                    externalSessionId,
+                    tokenUsage,
                 });
             };
 
@@ -623,14 +683,26 @@ export class ClaudeCodeDriver implements EngineDriver {
                 finalize(code, signal);
             });
 
+            // Re-check abort right after attaching listeners so a pre-spawn race never leaks.
+            if (context.signal.aborted) {
+                activeTurn.abort();
+                terminateChildProcess(child, this.abortGraceMs);
+                finalize(null, null);
+                return;
+            }
+
             if (child.stdin && !child.stdin.destroyed && child.stdin.writable) {
                 try {
                     child.stdin.write(formatClaudeUserMessage(context.inputText));
                 } catch (error) {
                     spawnError = error instanceof Error ? error : new Error(String(error));
+                    terminateChildProcess(child, this.abortGraceMs);
+                    finalize(null, null);
                 }
             } else {
                 spawnError = new Error("Claude child process stdin is not writable");
+                terminateChildProcess(child, this.abortGraceMs);
+                finalize(null, null);
             }
         });
     }

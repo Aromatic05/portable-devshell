@@ -13,17 +13,13 @@ import type {
     DriverMcpInjection,
     DriverTurnContext,
     DriverTurnEvent,
+    ManagedChildProcess,
+    ProcessSpawner,
 } from "@portable-devshell/harness-driver-core";
 
-import {
-    CODEX_DRIVER_CAPABILITIES,
-    CODEX_MCP_TOKEN_ENV_VAR,
-    CodexDriver,
-    type ProcessSpawner,
-    type SpawnedProcess,
-} from "../src/index.js";
+import { CODEX_DRIVER_CAPABILITIES, CODEX_MCP_TOKEN_ENV_VAR, CodexDriver } from "../src/index.js";
 
-class FakeProcess extends EventEmitter implements SpawnedProcess {
+class FakeProcess extends EventEmitter implements ManagedChildProcess {
     readonly stdin = new PassThrough();
     readonly stdout = new PassThrough();
     readonly stderr = new PassThrough();
@@ -137,14 +133,21 @@ function createContext(overrides: Partial<DriverTurnContext> = {}): {
     return { context, events, approvals, controller };
 }
 
-test("CodexDriver declares honest capabilities", () => {
+test("CodexDriver declares honest capabilities and enforces devshell-strict boundary", async () => {
     const driver = new CodexDriver();
     assert.equal(driver.kind, "codex");
     assert.deepEqual(driver.capabilities, CODEX_DRIVER_CAPABILITIES);
     assert.equal(driver.capabilities.steer, false);
-    assert.equal(driver.capabilities.disableBuiltinTools, true);
+    assert.equal(driver.capabilities.disableBuiltinTools, false);
     assert.equal(driver.capabilities.approvalInterception, true);
     assert.equal(driver.capabilities.mcpInjection, true);
+
+    const { context } = createContext({
+        thread: createThread({ executionMode: "devshell-strict" }),
+    });
+    const strictResult = await driver.runTurn(createInstance(), context);
+    assert.equal(strictResult.status, "failed");
+    assert.match(strictResult.error ?? "", /devshell-strict/);
 });
 
 test("CodexDriver passive probe checks --version and strips ambient credentials", async () => {
@@ -288,7 +291,7 @@ test("CodexDriver runs JSON-RPC app-server lifecycle, streams deltas, handles ap
 
     const driver = new CodexDriver({ spawner, baseEnv: { PATH: "/usr/bin" } });
     const { context, events, approvals } = createContext({
-        thread: createThread({ executionMode: "devshell-strict" }),
+        thread: createThread({ executionMode: "local-hybrid" }),
         mcpBridge,
         requestApproval: async (req): Promise<ApprovalDecision> => {
             approvals.push(req);
@@ -312,14 +315,17 @@ test("CodexDriver runs JSON-RPC app-server lifecycle, streams deltas, handles ap
         false,
     );
     assert.equal(capturedEnv?.[CODEX_MCP_TOKEN_ENV_VAR], "ultra-secret-bearer-token");
-    assert.ok(capturedArgs.includes("app-server"));
+    // Verify global -c flags precede the app-server subcommand
+    const appServerIdx = capturedArgs.indexOf("app-server");
+    const firstConfigIdx = capturedArgs.indexOf("-c");
+    assert.ok(appServerIdx > 0);
+    assert.ok(firstConfigIdx >= 0 && firstConfigIdx < appServerIdx);
     assert.ok(capturedArgs.includes('mcp_servers.devshell.url="http://127.0.0.1:4444/mcp"'));
     assert.ok(
         capturedArgs.includes(
             `mcp_servers.devshell.bearer_token_env_var="${CODEX_MCP_TOKEN_ENV_VAR}"`,
         ),
     );
-    assert.ok(capturedArgs.includes('sandbox_mode="read-only"'));
 
     // Verify JSON-RPC handshake order & approval mapping
     assert.deepEqual(receivedMethods, ["initialize", "initialized", "thread/start", "turn/start"]);
@@ -420,13 +426,157 @@ test("CodexDriver supports codex exec --json fallback when configured via instan
     };
 
     const driver = new CodexDriver({ spawner, baseEnv: { PATH: "/usr/bin" } });
-    const { context } = createContext();
+    const { context } = createContext({
+        inputText: "--malicious-flag-prompt",
+        mcpBridge: {
+            endpointUrl: "http://127.0.0.1:4444/mcp",
+            bearerToken: "tok",
+            serverName: "devshell",
+        },
+    });
     const result = await driver.runTurn(createInstance({ args: ["exec"] }), context);
 
     assert.equal(result.status, "completed");
     assert.equal(result.externalSessionId, "exec-thr-1");
     assert.equal(result.assistantText, "Exec done");
     assert.deepEqual(result.tokenUsage, { inputTokens: 10, outputTokens: 5 });
-    assert.equal(capturedArgs[0], "exec");
-    assert.equal(capturedArgs[1], "--json");
+    const execIdx = capturedArgs.indexOf("exec");
+    const firstConfigIdx = capturedArgs.indexOf("-c");
+    assert.ok(firstConfigIdx >= 0 && firstConfigIdx < execIdx);
+    assert.equal(capturedArgs[execIdx + 1], "--json");
+    assert.equal(capturedArgs[capturedArgs.length - 2], "--");
+    assert.equal(capturedArgs[capturedArgs.length - 1], "--malicious-flag-prompt");
+});
+
+test("CodexDriver passes sandbox on thread/resume, rejects unknown server RPC with -32601, and re-interrupts after turn/start resolves", async () => {
+    let resumeParams: Record<string, unknown> | undefined;
+    let unknownRpcError: { code: number; message: string } | undefined;
+    const interruptCalls: Array<Record<string, unknown>> = [];
+    let resolveTurnStart: (() => void) | undefined;
+
+    const spawner: ProcessSpawner = () => {
+        return new FakeProcess({
+            onMessage: (msg, p) => {
+                if (msg.id === "srv-unknown" && msg.error) {
+                    unknownRpcError = msg.error as { code: number; message: string };
+                    return;
+                }
+                if (typeof msg.method !== "string") return;
+                if (msg.method === "initialize") {
+                    p.sendJson({ jsonrpc: "2.0", id: msg.id, result: {} });
+                } else if (msg.method === "thread/resume") {
+                    resumeParams = msg.params as Record<string, unknown>;
+                    p.sendJson({
+                        jsonrpc: "2.0",
+                        id: msg.id,
+                        result: { thread: { id: "existing-thr-77" } },
+                    });
+                    // Send unknown server RPC method to verify -32601 error response
+                    p.sendJson({
+                        jsonrpc: "2.0",
+                        id: "srv-unknown",
+                        method: "server/doesNotExist",
+                        params: {},
+                    });
+                } else if (msg.method === "turn/start") {
+                    const startId = msg.id;
+                    resolveTurnStart = () => {
+                        p.sendJson({
+                            jsonrpc: "2.0",
+                            id: startId,
+                            result: { turn: { id: "late-turn-1" } },
+                        });
+                    };
+                } else if (msg.method === "turn/interrupt") {
+                    const params = msg.params as Record<string, unknown>;
+                    interruptCalls.push(params);
+                    p.sendJson({ jsonrpc: "2.0", id: msg.id, result: {} });
+                    if (params.turnId === "late-turn-1") {
+                        p.sendJson({
+                            jsonrpc: "2.0",
+                            method: "turn/completed",
+                            params: { turn: { id: "late-turn-1", status: "interrupted" } },
+                        });
+                    }
+                }
+            },
+        });
+    };
+
+    const driver = new CodexDriver({ spawner, baseEnv: { PATH: "/usr/bin" }, abortGraceMs: 200 });
+    const { context } = createContext({
+        thread: createThread({ externalSessionId: "existing-thr-77" }),
+    });
+
+    const runPromise = driver.runTurn(
+        createInstance({ args: ["--sandbox", "read-only"] }),
+        context,
+    );
+    await new Promise((r) => setTimeout(r, 20));
+    // Abort while turn/start is still in flight (turnId not yet known).
+    const abortPromise = driver.abort(context.thread.id);
+    await new Promise((r) => setTimeout(r, 15));
+    // Now turn/start resolves with turnId; driver must re-send turn/interrupt with turnId.
+    resolveTurnStart?.();
+    await abortPromise;
+
+    const result = await runPromise;
+    assert.equal(result.status, "aborted");
+    assert.equal(resumeParams?.sandbox, "read-only");
+    assert.equal(unknownRpcError?.code, -32601);
+    assert.ok(
+        interruptCalls.some(
+            (call) => call.threadId === "existing-thr-77" && call.turnId === "late-turn-1",
+        ),
+    );
+});
+
+test("CodexDriver does not deadlock teardown when approval promise never settles on abort", async () => {
+    let observedSignal: AbortSignal | undefined;
+    const spawner: ProcessSpawner = () => {
+        return new FakeProcess({
+            onMessage: (msg, p) => {
+                if (typeof msg.method !== "string") return;
+                if (msg.method === "initialize") {
+                    p.sendJson({ jsonrpc: "2.0", id: msg.id, result: {} });
+                } else if (msg.method === "thread/start") {
+                    p.sendJson({
+                        jsonrpc: "2.0",
+                        id: msg.id,
+                        result: { thread: { id: "codex-thr-hang" } },
+                    });
+                } else if (msg.method === "turn/start") {
+                    p.sendJson({
+                        jsonrpc: "2.0",
+                        id: msg.id,
+                        result: { turn: { id: "codex-turn-hang" } },
+                    });
+                    p.sendJson({
+                        jsonrpc: "2.0",
+                        id: "srv-approve-hang",
+                        method: "item/commandExecution/requestApproval",
+                        params: { command: "rm -rf tmp" },
+                    });
+                }
+            },
+        });
+    };
+
+    const driver = new CodexDriver({ spawner, baseEnv: { PATH: "/usr/bin" }, abortGraceMs: 25 });
+    const { context } = createContext({
+        requestApproval: (req) => {
+            observedSignal = req.signal;
+            return new Promise<ApprovalDecision>(() => {});
+        },
+    });
+
+    const runPromise = driver.runTurn(createInstance(), context);
+    await new Promise((r) => setTimeout(r, 20));
+    assert.ok(observedSignal);
+    assert.equal(observedSignal.aborted, false);
+
+    await driver.abort(context.thread.id);
+    const result = await runPromise;
+    assert.equal(result.status, "aborted");
+    assert.equal(observedSignal.aborted, true);
 });

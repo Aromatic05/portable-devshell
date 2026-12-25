@@ -1,28 +1,31 @@
+import { StringDecoder } from "node:string_decoder";
+
 import type {
     ApprovalDecision,
     DriverCapabilities,
     DriverInstanceConfig,
-    JsonObject,
-    JsonValue,
     TokenUsage,
     ToolCallSource,
 } from "@portable-devshell/harness-contracts";
 import {
+    asNumber,
+    asString,
+    defaultProcessSpawner,
+    isRecord,
+    JsonRpcError,
+    probeCliBinary,
+    StdioJsonRpcClient,
     stripAmbientCredentials,
+    terminateChildProcess,
+    toJsonValue,
     type DriverHealthStatus,
     type DriverMcpInjection,
     type DriverTurnContext,
     type DriverTurnResult,
     type EngineDriver,
-} from "@portable-devshell/harness-driver-core";
-
-import { StdioJsonRpcClient } from "./JsonRpc.js";
-import {
-    defaultProcessSpawner,
-    probeCliBinary,
+    type ManagedChildProcess,
     type ProcessSpawner,
-    type SpawnedProcess,
-} from "./Process.js";
+} from "@portable-devshell/harness-driver-core";
 
 export const ACP_PROTOCOL_VERSION = 1;
 
@@ -68,42 +71,6 @@ interface AcpHttpMcpServer {
     name: string;
     url: string;
     headers: readonly AcpHttpHeader[];
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-    return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-function asString(value: unknown): string | undefined {
-    return typeof value === "string" ? value : undefined;
-}
-
-function asNumber(value: unknown): number | undefined {
-    return typeof value === "number" && Number.isFinite(value) ? value : undefined;
-}
-
-function toJsonValue(value: unknown): JsonValue {
-    if (
-        value === null ||
-        typeof value === "string" ||
-        typeof value === "number" ||
-        typeof value === "boolean"
-    ) {
-        return value;
-    }
-    if (Array.isArray(value)) {
-        return value.map((item) => toJsonValue(item));
-    }
-    if (isRecord(value)) {
-        const out: JsonObject = {};
-        for (const [key, entry] of Object.entries(value)) {
-            if (entry !== undefined) {
-                out[key] = toJsonValue(entry);
-            }
-        }
-        return out;
-    }
-    return String(value);
 }
 
 function extractContentText(content: unknown): string {
@@ -182,6 +149,10 @@ function parsePermissionOptions(rawOptions: unknown): AcpPermissionOption[] {
     return options;
 }
 
+function isRejectPermissionOption(option: AcpPermissionOption): boolean {
+    return option.kind !== undefined && option.kind.startsWith("reject_");
+}
+
 function selectPermissionOutcome(
     decision: ApprovalDecision,
     options: readonly AcpPermissionOption[],
@@ -195,7 +166,9 @@ function selectPermissionOutcome(
     };
 
     if (decision === "approve") {
-        const chosen = findByKind(["allow_once", "allow_always"]) ?? options[0];
+        const chosen =
+            findByKind(["allow_once", "allow_always"]) ??
+            options.find((opt) => !isRejectPermissionOption(opt));
         if (chosen) {
             return { outcome: { outcome: "selected", optionId: chosen.optionId } };
         }
@@ -203,7 +176,9 @@ function selectPermissionOutcome(
     }
 
     if (decision === "approve_session") {
-        const chosen = findByKind(["allow_always", "allow_once"]) ?? options[0];
+        const chosen =
+            findByKind(["allow_always", "allow_once"]) ??
+            options.find((opt) => !isRejectPermissionOption(opt));
         if (chosen) {
             return { outcome: { outcome: "selected", optionId: chosen.optionId } };
         }
@@ -307,7 +282,7 @@ export class AcpDriver implements EngineDriver {
 
         context.emit({ type: "startup_phase", phase: "spawning_acp" });
 
-        let child: SpawnedProcess;
+        let child: ManagedChildProcess;
         try {
             child = this.spawner(instance.command, args, {
                 cwd: cwd || undefined,
@@ -322,7 +297,7 @@ export class AcpDriver implements EngineDriver {
         }
 
         if (!child.stdin || !child.stdout) {
-            this.terminateProcess(child);
+            terminateChildProcess(child, this.abortGraceMs);
             return {
                 status: "failed",
                 error: "ACP stdio streams are unavailable",
@@ -330,15 +305,19 @@ export class AcpDriver implements EngineDriver {
         }
 
         const rpc = new StdioJsonRpcClient(child.stdin, child.stdout, this.rpcTimeoutMs);
+        const approvalController = new AbortController();
+        const stderrDecoder = new StringDecoder("utf8");
         let stderrBuffer = "";
         let externalSessionId = context.thread.externalSessionId;
         let assistantText = "";
         let tokenUsage: TokenUsage | undefined;
         let aborted = false;
         let exited = false;
+        let suppressUpdates = false;
         let killTimer: ReturnType<typeof setTimeout> | undefined;
 
         const startedTools = new Set<string>();
+        const endedTools = new Set<string>();
         const toolStartTimes = new Map<string, number>();
 
         const assistantItemId = `${context.turnId}:assistant`;
@@ -346,12 +325,15 @@ export class AcpDriver implements EngineDriver {
 
         child.stderr?.on("data", (chunk: Buffer | string) => {
             if (stderrBuffer.length < 16_384) {
-                stderrBuffer += chunk.toString();
+                stderrBuffer += typeof chunk === "string" ? chunk : stderrDecoder.write(chunk);
             }
         });
 
         child.once("error", (error) => {
             exited = true;
+            if (!approvalController.signal.aborted) {
+                approvalController.abort();
+            }
             rpc.close(error);
         });
 
@@ -360,6 +342,12 @@ export class AcpDriver implements EngineDriver {
             if (killTimer) {
                 clearTimeout(killTimer);
                 killTimer = undefined;
+            }
+            if (!approvalController.signal.aborted) {
+                approvalController.abort();
+            }
+            if (stderrBuffer.length < 16_384) {
+                stderrBuffer += stderrDecoder.end();
             }
             const detail =
                 stderrBuffer.trim() ||
@@ -370,6 +358,7 @@ export class AcpDriver implements EngineDriver {
         });
 
         rpc.setNotificationHandler((method, params) => {
+            if (suppressUpdates) return;
             if (method !== "session/update" || !isRecord(params)) return;
             const update = isRecord(params.update) ? params.update : params;
             const kind = asString(update.sessionUpdate);
@@ -425,34 +414,46 @@ export class AcpDriver implements EngineDriver {
                 if (!callId) return;
                 const status = asString(update.status);
 
-                if (status === "completed") {
+                if (status === "completed" || status === "failed" || status === "cancelled") {
+                    if (endedTools.has(callId)) return;
+                    if (!startedTools.has(callId)) {
+                        startedTools.add(callId);
+                        const toolName =
+                            asString(update.title) ?? asString(update.kind) ?? "tool_call";
+                        const input =
+                            update.rawInput !== undefined ? toJsonValue(update.rawInput) : {};
+                        context.emit({
+                            type: "tool_start",
+                            callId,
+                            toolName,
+                            source: resolveToolSource(toolName, context.mcpBridge),
+                            input,
+                        });
+                    }
+                    endedTools.add(callId);
                     const startedAt = toolStartTimes.get(callId);
                     toolStartTimes.delete(callId);
                     const durationMs =
                         startedAt !== undefined ? Math.max(0, Date.now() - startedAt) : undefined;
-                    const output = formatRawOutput(update.rawOutput, update.content);
-                    context.emit({
-                        type: "tool_end",
-                        callId,
-                        ...(output !== undefined ? { output } : {}),
-                        ...(durationMs !== undefined ? { durationMs } : {}),
-                    });
-                    return;
-                }
 
-                if (status === "failed" || status === "cancelled") {
-                    const startedAt = toolStartTimes.get(callId);
-                    toolStartTimes.delete(callId);
-                    const durationMs =
-                        startedAt !== undefined ? Math.max(0, Date.now() - startedAt) : undefined;
-                    const errorText =
-                        formatRawOutput(update.rawOutput, update.content) ?? `Tool ${status}`;
-                    context.emit({
-                        type: "tool_end",
-                        callId,
-                        error: errorText,
-                        ...(durationMs !== undefined ? { durationMs } : {}),
-                    });
+                    if (status === "completed") {
+                        const output = formatRawOutput(update.rawOutput, update.content);
+                        context.emit({
+                            type: "tool_end",
+                            callId,
+                            ...(output !== undefined ? { output } : {}),
+                            ...(durationMs !== undefined ? { durationMs } : {}),
+                        });
+                    } else {
+                        const errorText =
+                            formatRawOutput(update.rawOutput, update.content) ?? `Tool ${status}`;
+                        context.emit({
+                            type: "tool_end",
+                            callId,
+                            error: errorText,
+                            ...(durationMs !== undefined ? { durationMs } : {}),
+                        });
+                    }
                     return;
                 }
 
@@ -469,6 +470,10 @@ export class AcpDriver implements EngineDriver {
 
         rpc.setRequestHandler(async (method, params) => {
             if (method === "session/request_permission") {
+                if (aborted || exited || approvalController.signal.aborted) {
+                    return { outcome: { outcome: "cancelled" } };
+                }
+
                 const payload = isRecord(params) ? params : {};
                 const toolCall = isRecord(payload.toolCall) ? payload.toolCall : {};
                 const toolName =
@@ -488,6 +493,7 @@ export class AcpDriver implements EngineDriver {
                         toolName,
                         summary,
                         input,
+                        signal: approvalController.signal,
                     });
                 } catch {
                     decision = "deny";
@@ -496,12 +502,15 @@ export class AcpDriver implements EngineDriver {
                 return selectPermissionOutcome(decision, options);
             }
 
-            return {};
+            throw new JsonRpcError(-32601, `Method not found: ${method}`);
         });
 
         const performAbort = (): void => {
             if (aborted) return;
             aborted = true;
+            if (!approvalController.signal.aborted) {
+                approvalController.abort(context.signal.reason);
+            }
 
             if (!exited && externalSessionId) {
                 rpc.notify("session/cancel", { sessionId: externalSessionId });
@@ -510,7 +519,7 @@ export class AcpDriver implements EngineDriver {
             if (!exited) {
                 killTimer = setTimeout(() => {
                     if (!exited) {
-                        this.terminateProcess(child);
+                        terminateChildProcess(child, this.abortGraceMs);
                     }
                 }, this.abortGraceMs);
                 killTimer.unref?.();
@@ -527,6 +536,9 @@ export class AcpDriver implements EngineDriver {
             performAbort();
         };
         context.signal.addEventListener("abort", onSignalAbort, { once: true });
+        if (context.signal.aborted) {
+            performAbort();
+        }
 
         try {
             context.emit({ type: "startup_phase", phase: "initializing_acp" });
@@ -545,21 +557,42 @@ export class AcpDriver implements EngineDriver {
                     ? initResponse.agentCapabilities
                     : {};
             const supportsLoadSession = agentCapabilities.loadSession === true;
+            const mcpCapabilities = isRecord(agentCapabilities.mcpCapabilities)
+                ? agentCapabilities.mcpCapabilities
+                : undefined;
+            const supportsHttpMcp = mcpCapabilities?.http === true;
 
-            const mcpServers = buildAcpMcpServers(context.mcpBridge);
+            let mcpServers: AcpHttpMcpServer[] = [];
+            if (context.mcpBridge) {
+                if (supportsHttpMcp) {
+                    mcpServers = buildAcpMcpServers(context.mcpBridge);
+                } else {
+                    context.emit({
+                        type: "notice",
+                        level: "warning",
+                        text: "ACP agent does not advertise HTTP MCP support (agentCapabilities.mcpCapabilities.http); omitting DevShell HTTP MCP bridge.",
+                    });
+                }
+            }
+
             const sessionCwd = cwd || process.cwd();
 
             if (context.thread.externalSessionId && supportsLoadSession) {
-                const loadResponse = await rpc.request("session/load", {
-                    sessionId: context.thread.externalSessionId,
-                    cwd: sessionCwd,
-                    mcpServers,
-                });
-                const loadedId =
-                    isRecord(loadResponse) && asString(loadResponse.sessionId)
-                        ? asString(loadResponse.sessionId)
-                        : context.thread.externalSessionId;
-                externalSessionId = loadedId;
+                suppressUpdates = true;
+                try {
+                    const loadResponse = await rpc.request("session/load", {
+                        sessionId: context.thread.externalSessionId,
+                        cwd: sessionCwd,
+                        mcpServers,
+                    });
+                    const loadedId =
+                        isRecord(loadResponse) && asString(loadResponse.sessionId)
+                            ? asString(loadResponse.sessionId)
+                            : context.thread.externalSessionId;
+                    externalSessionId = loadedId;
+                } finally {
+                    suppressUpdates = false;
+                }
             } else {
                 const newResponse = await rpc.request("session/new", {
                     cwd: sessionCwd,
@@ -655,11 +688,14 @@ export class AcpDriver implements EngineDriver {
             }
             if (killTimer) {
                 clearTimeout(killTimer);
+                killTimer = undefined;
             }
-            await rpc.drainServerRequests();
+            if (!approvalController.signal.aborted) {
+                approvalController.abort();
+            }
             rpc.close();
             if (!exited) {
-                this.terminateProcess(child);
+                terminateChildProcess(child, this.abortGraceMs);
             }
         }
     }
@@ -673,21 +709,6 @@ export class AcpDriver implements EngineDriver {
     async dispose(): Promise<void> {
         for (const active of this.activeTurns.values()) {
             active.abort();
-        }
-    }
-
-    private terminateProcess(child: SpawnedProcess): void {
-        try {
-            if (child.stdin && !child.stdin.destroyed && child.stdin.writable) {
-                child.stdin.end();
-            }
-        } catch {
-            // Ignore closed stdin errors.
-        }
-        try {
-            child.kill("SIGTERM");
-        } catch {
-            // Ignore kill errors when process already exited.
         }
     }
 }

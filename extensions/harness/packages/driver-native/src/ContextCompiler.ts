@@ -6,6 +6,7 @@ export const DEFAULT_NATIVE_SYSTEM_PROMPT =
     "You are a concise, accurate software engineering assistant running inside Portable DevShell Harness.";
 
 export const DEFAULT_MAX_CHAR_BUDGET = 64_000;
+export const DEFAULT_MAX_SUMMARY_CHARS = 4_000;
 
 export interface ContextCompilerOptions {
     systemPrompt?: string;
@@ -13,6 +14,7 @@ export interface ContextCompilerOptions {
     memorySnippets?: readonly MemoryRecord[];
     compactionSummary?: string;
     maxCharBudget?: number;
+    maxSummaryChars?: number;
     keepRecentItems?: number;
     currentInput?: string;
     currentTurnId?: string;
@@ -27,6 +29,7 @@ export interface CompiledContextResult {
 }
 
 function truncateText(text: string, maxChars: number): string {
+    if (maxChars <= 0) return "";
     if (text.length <= maxChars) return text;
     if (maxChars <= 3) return text.slice(0, maxChars);
     return `${text.slice(0, maxChars - 3)}...`;
@@ -141,21 +144,31 @@ function convertStepItemToMessages(item: StepItem): CompiledMessage[] {
     }
 }
 
-export function summarizeForCompaction(items: readonly StepItem[]): string {
-    if (items.length === 0) return "";
+export function summarizeForCompaction(
+    items: readonly StepItem[],
+    maxSummaryChars = DEFAULT_MAX_SUMMARY_CHARS,
+): string {
+    if (items.length === 0 || maxSummaryChars <= 0) return "";
 
-    const lines: string[] = [`[Compacted History Summary: ${items.length} earlier items]`];
+    const header = `[Compacted History Summary: ${items.length} earlier items]`;
+    if (header.length >= maxSummaryChars) {
+        return truncateText(header, maxSummaryChars);
+    }
 
-    for (const item of items) {
+    const lines: string[] = [header];
+    let currentLen = header.length;
+    let omittedCount = 0;
+
+    for (let i = 0; i < items.length; i += 1) {
+        const item = items[i];
+        let entry: string | undefined;
         switch (item.kind) {
             case "user_message":
-                lines.push(`- User: ${truncateText(item.text.replace(/\s+/gu, " ").trim(), 160)}`);
+                entry = `- User: ${truncateText(item.text.replace(/\s+/gu, " ").trim(), 160)}`;
                 break;
             case "assistant_message":
                 if (item.text.trim()) {
-                    lines.push(
-                        `- Assistant: ${truncateText(item.text.replace(/\s+/gu, " ").trim(), 160)}`,
-                    );
+                    entry = `- Assistant: ${truncateText(item.text.replace(/\s+/gu, " ").trim(), 160)}`;
                 }
                 break;
             case "thinking":
@@ -167,31 +180,47 @@ export function summarizeForCompaction(items: readonly StepItem[]): string {
                         : item.output !== undefined
                           ? `output=${truncateText(item.output.replace(/\s+/gu, " ").trim(), 100)}`
                           : "no output";
-                lines.push(`- Tool ${item.toolName} (${item.status}): ${detail}`);
+                entry = `- Tool ${item.toolName} (${item.status}): ${detail}`;
                 break;
             }
             case "diff_summary": {
                 const paths = item.files.map((file) => file.path).join(", ");
-                lines.push(`- Diff (${item.files.length} files): ${truncateText(paths, 120)}`);
+                entry = `- Diff (${item.files.length} files): ${truncateText(paths, 120)}`;
                 break;
             }
             case "agent_event":
-                lines.push(
-                    `- Agent ${item.targetPath} (${item.eventKind}): ${truncateText(item.summary, 120)}`,
-                );
+                entry = `- Agent ${item.targetPath} (${item.eventKind}): ${truncateText(item.summary, 120)}`;
                 break;
             case "approval":
-                lines.push(
-                    `- Approval ${item.toolName} (${item.status}): ${truncateText(item.summary, 100)}`,
-                );
+                entry = `- Approval ${item.toolName} (${item.status}): ${truncateText(item.summary, 100)}`;
                 break;
             case "system_notice":
-                lines.push(`- Notice (${item.level}): ${truncateText(item.text, 120)}`);
+                entry = `- Notice (${item.level}): ${truncateText(item.text, 120)}`;
                 break;
+        }
+
+        if (!entry) continue;
+
+        const remainingItems = items.length - i;
+        const footerReserve = remainingItems > 1 ? 36 : 0;
+        const additionLen = 1 + entry.length;
+        if (currentLen + additionLen + footerReserve > maxSummaryChars) {
+            omittedCount = items.length - i;
+            break;
+        }
+
+        lines.push(entry);
+        currentLen += additionLen;
+    }
+
+    if (omittedCount > 0) {
+        const omittedLine = `- ... (${omittedCount} more items omitted)`;
+        if (currentLen + 1 + omittedLine.length <= maxSummaryChars) {
+            lines.push(omittedLine);
         }
     }
 
-    return lines.join("\n");
+    return truncateText(lines.join("\n"), maxSummaryChars);
 }
 
 function shouldAppendCurrentInput(
@@ -201,14 +230,11 @@ function shouldAppendCurrentInput(
 ): boolean {
     if (!currentInput || currentInput.length === 0) return false;
     if (!currentTurnId) return true;
-    const last = history[history.length - 1];
-    if (
-        last &&
-        last.kind === "user_message" &&
-        last.turnId === currentTurnId &&
-        last.text === currentInput
-    ) {
-        return false;
+    for (let i = history.length - 1; i >= 0; i -= 1) {
+        const item = history[i];
+        if (item.kind === "user_message" && item.turnId === currentTurnId) {
+            return item.text !== currentInput;
+        }
     }
     return true;
 }
@@ -219,6 +245,9 @@ export function compileContext(
 ): CompiledContextResult {
     const systemPrompt = options.systemPrompt ?? DEFAULT_NATIVE_SYSTEM_PROMPT;
     const maxCharBudget = options.maxCharBudget ?? DEFAULT_MAX_CHAR_BUDGET;
+    const maxSummaryChars =
+        options.maxSummaryChars ??
+        Math.min(DEFAULT_MAX_SUMMARY_CHARS, Math.max(256, Math.floor(maxCharBudget * 0.4)));
 
     // [1. System & instructions] — stable prefix slot 1
     const prefixMessages: CompiledMessage[] = [
@@ -266,12 +295,10 @@ export function compileContext(
 
     if (fixedChars + existingSummaryChars + allHistoryChars > maxCharBudget && history.length > 0) {
         const minKeep = Math.min(history.length, Math.max(0, options.keepRecentItems ?? 2));
-        // Reserve budget for the compaction summary + at least the newest items that fit.
         let recentChars = 0;
         let keptFrom = history.length;
 
-        // First try to keep as many recent items as fit while leaving room for a compaction summary.
-        const tentativeSummaryReserve = Math.min(2_000, Math.floor(maxCharBudget * 0.25));
+        const tentativeSummaryReserve = Math.min(maxSummaryChars, Math.floor(maxCharBudget * 0.25));
         const availableForRecent = Math.max(
             0,
             maxCharBudget - fixedChars - existingSummaryChars - tentativeSummaryReserve,
@@ -279,32 +306,76 @@ export function compileContext(
 
         for (let idx = history.length - 1; idx >= 0; idx -= 1) {
             const groupSize = itemGroupChars[idx];
-            if (recentChars + groupSize > availableForRecent && history.length - keptFrom >= 1) {
-                break;
+            const keptCount = history.length - keptFrom;
+            if (keptCount < minKeep) {
+                recentChars += groupSize;
+                keptFrom = idx;
+                continue;
             }
-            if (recentChars + groupSize > availableForRecent && keptFrom === history.length) {
-                // Even a single newest item exceeds budget; still keep it if minKeep >= 1.
-                if (minKeep >= 1) {
-                    recentChars += groupSize;
-                    keptFrom = idx;
-                }
+            if (recentChars + groupSize > availableForRecent) {
                 break;
             }
             recentChars += groupSize;
             keptFrom = idx;
         }
 
-        // Ensure at least one item gets compacted when over budget and history has items.
-        if (keptFrom === 0 && history.length > 1) {
+        // Ensure at least one item gets compacted when over budget and history exceeds minKeep.
+        if (keptFrom === 0 && history.length > minKeep) {
             keptFrom = 1;
         }
 
         splitIndex = keptFrom;
+
+        // Ensure post-compaction messages never start with "assistant" or "tool" role.
+        if (splitIndex > 0) {
+            const firstRoleAt = (index: number): CompiledMessage["role"] | undefined => {
+                for (let i = index; i < itemMessageGroups.length; i += 1) {
+                    const group = itemMessageGroups[i];
+                    if (group.length > 0) return group[0].role;
+                }
+                return undefined;
+            };
+
+            const initialRole = firstRoleAt(splitIndex);
+            if (initialRole === "assistant" || initialRole === "tool") {
+                let forwardIndex = splitIndex;
+                while (forwardIndex < itemMessageGroups.length) {
+                    const nextRole = firstRoleAt(forwardIndex);
+                    if (
+                        nextRole === undefined ||
+                        (nextRole !== "assistant" && nextRole !== "tool")
+                    ) {
+                        break;
+                    }
+                    forwardIndex += 1;
+                }
+
+                if (forwardIndex < itemMessageGroups.length) {
+                    splitIndex = forwardIndex;
+                } else {
+                    let backwardIndex = splitIndex - 1;
+                    while (backwardIndex > 0) {
+                        const group = itemMessageGroups[backwardIndex];
+                        if (group.length > 0 && group[0].role === "user") {
+                            break;
+                        }
+                        backwardIndex -= 1;
+                    }
+                    const backwardRole = firstRoleAt(backwardIndex);
+                    if (backwardIndex > 0 && backwardRole === "user" && tailMessages.length === 0) {
+                        splitIndex = backwardIndex;
+                    } else {
+                        splitIndex = forwardIndex;
+                    }
+                }
+            }
+        }
+
         if (splitIndex > 0) {
             const olderItems = history.slice(0, splitIndex);
-            const generatedSummary = summarizeForCompaction(olderItems);
+            const generatedSummary = summarizeForCompaction(olderItems, maxSummaryChars);
             combinedSummary = existingSummary
-                ? `${existingSummary}\n\n${generatedSummary}`
+                ? truncateText(`${existingSummary}\n\n${generatedSummary}`, maxSummaryChars)
                 : generatedSummary;
         }
     }

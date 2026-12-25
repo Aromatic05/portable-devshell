@@ -1,6 +1,15 @@
 import type { Readable, Writable } from "node:stream";
+import { StringDecoder } from "node:string_decoder";
+
+import { isRecord } from "./JsonUtils.js";
 
 export type JsonRpcId = string | number;
+
+export interface JsonRpcErrorPayload {
+    code: number;
+    message: string;
+    data?: unknown;
+}
 
 export class JsonRpcError extends Error {
     readonly code: number;
@@ -23,10 +32,6 @@ interface PendingRequest {
     timer?: ReturnType<typeof setTimeout>;
 }
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-    return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
 function isJsonRpcId(value: unknown): value is JsonRpcId {
     return typeof value === "string" || typeof value === "number";
 }
@@ -37,6 +42,7 @@ export class StdioJsonRpcClient {
     private readonly defaultTimeoutMs: number;
     private readonly pending = new Map<JsonRpcId, PendingRequest>();
     private readonly inFlightServerRequests = new Set<Promise<void>>();
+    private readonly decoder = new StringDecoder("utf8");
     private notificationHandler?: JsonRpcNotificationHandler;
     private requestHandler?: JsonRpcRequestHandler;
     private buffer = "";
@@ -44,18 +50,12 @@ export class StdioJsonRpcClient {
     private closed = false;
 
     private readonly onStdoutData = (chunk: Buffer | string): void => {
-        this.buffer += chunk.toString();
-        let newlineIndex = this.buffer.indexOf("\n");
-        while (newlineIndex !== -1) {
-            const line = this.buffer.slice(0, newlineIndex);
-            this.buffer = this.buffer.slice(newlineIndex + 1);
-            this.handleLine(line);
-            newlineIndex = this.buffer.indexOf("\n");
-        }
+        this.buffer += typeof chunk === "string" ? chunk : this.decoder.write(chunk);
+        this.drainLines();
     };
 
     private readonly onStdinError = (): void => {
-        // Handled via process close or explicit transport close.
+        // Handled through process exit / explicit close.
     };
 
     constructor(stdin: Writable, stdout: Readable, defaultTimeoutMs = 30_000) {
@@ -148,6 +148,8 @@ export class StdioJsonRpcClient {
         this.stdout.off("data", this.onStdoutData);
         this.stdin.off("error", this.onStdinError);
 
+        this.buffer += this.decoder.end();
+        this.drainLines();
         if (this.buffer.trim()) {
             const remainder = this.buffer;
             this.buffer = "";
@@ -159,6 +161,16 @@ export class StdioJsonRpcClient {
             if (entry.timer) clearTimeout(entry.timer);
             entry.reject(err);
             this.pending.delete(id);
+        }
+    }
+
+    private drainLines(): void {
+        let newlineIndex = this.buffer.indexOf("\n");
+        while (newlineIndex !== -1) {
+            const line = this.buffer.slice(0, newlineIndex);
+            this.buffer = this.buffer.slice(newlineIndex + 1);
+            this.handleLine(line);
+            newlineIndex = this.buffer.indexOf("\n");
         }
     }
 
@@ -221,16 +233,20 @@ export class StdioJsonRpcClient {
     private handleIncomingRequest(id: JsonRpcId, method: string, params: unknown): void {
         const task = (async () => {
             if (!this.requestHandler) {
-                this.safeReplyError(id, -32601, `Method not implemented: ${method}`);
+                this.safeReplyError(id, -32601, `Method not found: ${method}`);
                 return;
             }
             try {
                 const result = await this.requestHandler(method, params);
+                if (result === undefined) {
+                    this.safeReplyError(id, -32601, `Method not found: ${method}`);
+                    return;
+                }
                 if (!this.closed) {
                     this.writeJson({
                         jsonrpc: "2.0",
                         id,
-                        result: result ?? {},
+                        result,
                     });
                 }
             } catch (error) {

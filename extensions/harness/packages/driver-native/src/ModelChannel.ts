@@ -95,6 +95,16 @@ function parseJsonValue(raw: string): JsonValue {
     }
 }
 
+function tryParseStrictJsonValue(raw: string): { ok: true; value: JsonValue } | { ok: false } {
+    const trimmed = raw.trim();
+    if (!trimmed) return { ok: true, value: {} };
+    try {
+        return { ok: true, value: toJsonValue(JSON.parse(trimmed)) };
+    } catch {
+        return { ok: false };
+    }
+}
+
 function readNumber(value: unknown): number | undefined {
     return typeof value === "number" && Number.isFinite(value) ? value : undefined;
 }
@@ -136,10 +146,11 @@ function parseSseBlock(block: string): SseEvent | undefined {
     const dataLines: string[] = [];
 
     for (const rawLine of lines) {
-        if (!rawLine || rawLine.startsWith(":")) continue;
-        const colonIdx = rawLine.indexOf(":");
-        const field = colonIdx === -1 ? rawLine : rawLine.slice(0, colonIdx);
-        let value = colonIdx === -1 ? "" : rawLine.slice(colonIdx + 1);
+        const line = rawLine.endsWith("\r") ? rawLine.slice(0, -1) : rawLine;
+        if (!line || line.startsWith(":")) continue;
+        const colonIdx = line.indexOf(":");
+        const field = colonIdx === -1 ? line : line.slice(0, colonIdx);
+        let value = colonIdx === -1 ? "" : line.slice(colonIdx + 1);
         if (value.startsWith(" ")) {
             value = value.slice(1);
         }
@@ -164,6 +175,18 @@ export async function* parseSseStream(
     const reader = stream.getReader();
     const decoder = new TextDecoder();
     let buffer = "";
+    let pendingCr = false;
+
+    const appendChunk = (decoded: string, flush: boolean): void => {
+        let text = pendingCr ? `\r${decoded}` : decoded;
+        pendingCr = false;
+        if (!flush && text.endsWith("\r")) {
+            pendingCr = true;
+            text = text.slice(0, -1);
+        }
+        buffer += text;
+        buffer = buffer.replace(/\r\n/gu, "\n").replace(/\r/gu, "\n");
+    };
 
     const onAbort = () => {
         void reader.cancel().catch(() => {});
@@ -183,7 +206,7 @@ export async function* parseSseStream(
             }
             const { value, done } = await reader.read();
             if (done) break;
-            buffer += decoder.decode(value, { stream: true }).replace(/\r\n/gu, "\n");
+            appendChunk(decoder.decode(value, { stream: true }), false);
 
             let boundary = buffer.indexOf("\n\n");
             while (boundary !== -1) {
@@ -197,7 +220,17 @@ export async function* parseSseStream(
             }
         }
 
-        buffer += decoder.decode().replace(/\r\n/gu, "\n");
+        appendChunk(decoder.decode(), true);
+        let boundary = buffer.indexOf("\n\n");
+        while (boundary !== -1) {
+            const rawBlock = buffer.slice(0, boundary);
+            buffer = buffer.slice(boundary + 2);
+            const parsed = parseSseBlock(rawBlock);
+            if (parsed) {
+                yield parsed;
+            }
+            boundary = buffer.indexOf("\n\n");
+        }
         if (buffer.trim().length > 0) {
             const parsed = parseSseBlock(buffer);
             if (parsed) {
@@ -281,6 +314,7 @@ export class OpenAiResponsesChannel implements ModelChannel {
             this.fallbackToChatOnNotFound &&
             (response.status === 404 || response.status === 405 || response.status === 501)
         ) {
+            void response.body?.cancel().catch(() => {});
             yield* this.streamChatCompletions(request);
             return;
         }
@@ -454,20 +488,24 @@ export class OpenAiResponsesChannel implements ModelChannel {
         >();
         const emittedToolIndices = new Set<number>();
         let doneEmitted = false;
+        let truncatedByLength = false;
 
         const flushPendingToolCalls = (): ModelStreamChunk[] => {
+            if (truncatedByLength) return [];
             const chunks: ModelStreamChunk[] = [];
             const indices = [...pendingToolCalls.keys()].sort((a, b) => a - b);
             for (const index of indices) {
                 if (emittedToolIndices.has(index)) continue;
                 const entry = pendingToolCalls.get(index);
                 if (!entry || !entry.name) continue;
+                const parsedArgs = tryParseStrictJsonValue(entry.argsBuffer);
+                if (!parsedArgs.ok) continue;
                 emittedToolIndices.add(index);
                 chunks.push({
                     type: "tool_call",
                     id: entry.id || `call_${index}`,
                     name: entry.name,
-                    arguments: parseJsonValue(entry.argsBuffer),
+                    arguments: parsedArgs.value,
                 });
             }
             return chunks;
@@ -537,7 +575,9 @@ export class OpenAiResponsesChannel implements ModelChannel {
                     }
 
                     const finishReason = readString(choice.finish_reason);
-                    if (finishReason === "tool_calls" || finishReason === "stop") {
+                    if (finishReason === "length") {
+                        truncatedByLength = true;
+                    } else if (finishReason === "tool_calls" || finishReason === "stop") {
                         for (const chunk of flushPendingToolCalls()) {
                             yield chunk;
                         }
@@ -561,9 +601,7 @@ export class OpenAiResponsesChannel implements ModelChannel {
             }
         }
 
-        for (const chunk of flushPendingToolCalls()) {
-            yield chunk;
-        }
+        // Do not flush pending tool calls on abnormal EOF without finish_reason or [DONE].
         if (!doneEmitted) {
             yield { type: "done" };
         }

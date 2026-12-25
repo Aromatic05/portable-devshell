@@ -1,4 +1,5 @@
 import type {
+    ApprovalDecision,
     DriverCapabilities,
     DriverInstanceConfig,
     StepItem,
@@ -58,11 +59,12 @@ function resolveApiKey(
     instance: DriverInstanceConfig,
     env: Readonly<Record<string, string | undefined>>,
 ): string | undefined {
-    if (instance.envKeys) {
+    if (instance.envKeys && instance.envKeys.length > 0) {
         for (const key of instance.envKeys) {
             const value = env[key];
             if (value) return value;
         }
+        return undefined;
     }
     const protocol = instance.apiProtocol ?? "openai-responses";
     if (protocol === "anthropic-messages") {
@@ -178,6 +180,11 @@ export class NativeDriver implements EngineDriver {
             context.signal.addEventListener("abort", onParentAbort, { once: true });
         }
 
+        const existingRun = this.activeRuns.get(context.thread.id);
+        if (existingRun) {
+            existingRun.abortController.abort();
+        }
+
         const activeRun: ActiveRunState = {
             steerQueue: [],
             abortController: runController,
@@ -211,12 +218,14 @@ export class NativeDriver implements EngineDriver {
             let nextSeq =
                 workingHistory.length > 0 ? workingHistory[workingHistory.length - 1].seq + 1 : 1;
 
-            const lastWorkingItem = workingHistory[workingHistory.length - 1];
-            const alreadyHasCurrentInput =
-                lastWorkingItem !== undefined &&
-                lastWorkingItem.kind === "user_message" &&
-                lastWorkingItem.turnId === context.turnId &&
-                lastWorkingItem.text === context.inputText;
+            let alreadyHasCurrentInput = false;
+            for (let i = workingHistory.length - 1; i >= 0; i -= 1) {
+                const item = workingHistory[i];
+                if (item.kind === "user_message" && item.turnId === context.turnId) {
+                    alreadyHasCurrentInput = item.text === context.inputText;
+                    break;
+                }
+            }
 
             if (!alreadyHasCurrentInput && context.inputText.length > 0) {
                 workingHistory.push({
@@ -378,13 +387,38 @@ export class NativeDriver implements EngineDriver {
                     let output: string | undefined;
                     let errorText: string | undefined;
 
-                    if (descriptor && this.requiresApproval(descriptor)) {
-                        const decision = await context.requestApproval({
-                            source: source === "builtin" ? "driver" : "bridge",
-                            toolName: call.name,
-                            summary: `Execute tool "${call.name}"`,
-                            input: call.arguments,
+                    const emitAbortedToolEnd = (): DriverTurnResult => {
+                        context.emit({
+                            type: "tool_end",
+                            callId: call.id,
+                            error: "Aborted",
+                            durationMs: Date.now() - startedAt,
                         });
+                        return this.abortedResult(
+                            finalAssistantText,
+                            hasUsage ? totalUsage : undefined,
+                        );
+                    };
+
+                    if (descriptor && this.requiresApproval(descriptor)) {
+                        let decision: ApprovalDecision;
+                        try {
+                            decision = await context.requestApproval({
+                                source: source === "builtin" ? "driver" : "bridge",
+                                toolName: call.name,
+                                summary: `Execute tool "${call.name}"`,
+                                input: call.arguments,
+                                signal: runController.signal,
+                            });
+                        } catch (error: unknown) {
+                            if (runController.signal.aborted || isAbortError(error)) {
+                                return emitAbortedToolEnd();
+                            }
+                            decision = "deny";
+                        }
+                        if (runController.signal.aborted) {
+                            return emitAbortedToolEnd();
+                        }
                         if (decision === "deny") {
                             errorText = `Tool "${call.name}" execution denied`;
                         }
@@ -400,6 +434,9 @@ export class NativeDriver implements EngineDriver {
                                     call.arguments,
                                     runController.signal,
                                 );
+                                if (runController.signal.aborted) {
+                                    return emitAbortedToolEnd();
+                                }
                                 if (result.isError) {
                                     errorText = result.output || `Tool "${call.name}" failed`;
                                 } else {
@@ -407,10 +444,7 @@ export class NativeDriver implements EngineDriver {
                                 }
                             } catch (error: unknown) {
                                 if (runController.signal.aborted || isAbortError(error)) {
-                                    return this.abortedResult(
-                                        finalAssistantText,
-                                        hasUsage ? totalUsage : undefined,
-                                    );
+                                    return emitAbortedToolEnd();
                                 }
                                 errorText = error instanceof Error ? error.message : String(error);
                             }

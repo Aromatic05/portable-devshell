@@ -41,6 +41,7 @@ export interface DriverApprovalRequest {
     toolName: string;
     summary: string;
     input?: JsonValue;
+    signal?: AbortSignal;
 }
 
 export type DriverApprovalRequester = (req: DriverApprovalRequest) => Promise<ApprovalDecision>;

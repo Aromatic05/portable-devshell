@@ -27,7 +27,15 @@ import {
     type ServerTransport,
 } from "@portable-devshell/shared";
 
-import { toBridgeToolName, toDevshellToolName } from "./ToolProjection.js";
+import {
+    InstanceAccessDeniedError,
+    assertInstanceAllowed,
+    extractRequestedInstance,
+    hasAllowedRemoteTarget,
+    stripInstanceFromInputSchema,
+    toBridgeToolName,
+    toDevshellToolName,
+} from "./ToolProjection.js";
 
 export interface ControlConnectionConfig {
     readonly controlUrl?: string;
@@ -64,6 +72,7 @@ export interface OpenWorkspaceSessionOptions {
     readonly instance?: string;
     readonly workspace: string;
     readonly remoteManagement?: boolean;
+    readonly allowedInstances?: readonly string[];
     readonly codeMode?: boolean;
     readonly taskHandles?: boolean;
     readonly signal?: AbortSignal;
@@ -131,12 +140,34 @@ export function isControlOfflineError(error: unknown): boolean {
     return false;
 }
 
+async function waitForPromiseOrAbort(promise: Promise<void>, signal?: AbortSignal): Promise<void> {
+    if (!signal) {
+        await promise;
+        return;
+    }
+    signal.throwIfAborted();
+    let onAbort: (() => void) | undefined;
+    const abortPromise = new Promise<never>((_resolve, reject) => {
+        onAbort = () => {
+            reject(signal.reason ?? new Error("Aborted"));
+        };
+        signal.addEventListener("abort", onAbort, { once: true });
+    });
+    try {
+        await Promise.race([promise, abortPromise]);
+    } finally {
+        if (onAbort) {
+            signal.removeEventListener("abort", onAbort);
+        }
+    }
+}
+
 export class ControlIpcConnector implements ControlClientLike {
     readonly #config: ControlConnectionConfig;
     readonly #sessions = new Set<ControlBridgeSession>();
+    readonly #sessionEndpoints = new Map<ControlBridgeSession, Endpoint>();
     #endpoint?: Endpoint;
     #connectPromise?: Promise<Endpoint>;
-    #connected = false;
     #closed = false;
 
     constructor(config: ControlConnectionConfig = {}) {
@@ -144,7 +175,14 @@ export class ControlIpcConnector implements ControlClientLike {
     }
 
     isConnected(): boolean {
-        return this.#connected && !this.#closed;
+        if (this.#closed) return false;
+        if (this.#endpoint !== undefined && this.#endpoint.connected) {
+            return true;
+        }
+        for (const endpoint of this.#sessionEndpoints.values()) {
+            if (endpoint.connected) return true;
+        }
+        return false;
     }
 
     /**
@@ -217,6 +255,8 @@ export class ControlIpcConnector implements ControlClientLike {
         }
         const endpoint = await this.#connectNegotiatedEndpoint(options.signal);
         let sessionClosed = false;
+        let detachTransportClose: (() => void) | undefined;
+
         try {
             const [instances, configView] = await Promise.all([
                 createInstanceTransport(endpoint).list(),
@@ -234,11 +274,24 @@ export class ControlIpcConnector implements ControlClientLike {
             if (selected === undefined) {
                 throw new Error(`Unknown devshell instance: ${selectedInstance}`);
             }
+
+            const allowedInstances =
+                options.allowedInstances === undefined ? undefined : [...options.allowedInstances];
+            assertInstanceAllowed(selectedInstance, {
+                ...(allowedInstances === undefined ? {} : { allowedInstances }),
+                primaryInstance: selectedInstance,
+            });
+
             const entryConfig = configView?.instances.find(
                 (candidate) => candidate.name === selectedInstance,
             );
             const aclAllowsRemote = hasRemoteInstanceAccess(entryConfig?.security.remote);
-            const remoteManagement = (options.remoteManagement ?? true) && aclAllowsRemote;
+            const allowlistPermitsRemote = hasAllowedRemoteTarget(
+                allowedInstances,
+                selectedInstance,
+            );
+            const remoteManagement =
+                (options.remoteManagement ?? true) && aclAllowsRemote && allowlistPermitsRemote;
 
             const runtime = createProcessTransport(endpoint, selectedInstance);
             if (!selected.snapshot.ready) {
@@ -264,13 +317,18 @@ export class ControlIpcConnector implements ControlClientLike {
                 remoteManagement,
                 taskHandles: useTaskHandles,
             });
-            const bridgeTools: readonly BridgeToolDefinition[] = projectedTools.map((tool) => ({
-                name: toBridgeToolName(tool.name),
-                devshellName: tool.name,
-                description: tool.description,
-                inputSchema: tool.inputSchema,
-                supportsRemote: remoteManagement && toolSupportsRemoteInstance(tool.name),
-            }));
+            const bridgeTools: readonly BridgeToolDefinition[] = projectedTools.map((tool) => {
+                const supportsRemote = remoteManagement && toolSupportsRemoteInstance(tool.name);
+                return {
+                    name: toBridgeToolName(tool.name),
+                    devshellName: tool.name,
+                    description: tool.description,
+                    inputSchema: supportsRemote
+                        ? tool.inputSchema
+                        : stripInstanceFromInputSchema(tool.inputSchema),
+                    supportsRemote,
+                };
+            });
 
             const context = createContextTransport(endpoint);
             const taskHandles = useTaskHandles ? new AgentTaskHandleRegistry() : undefined;
@@ -306,6 +364,17 @@ export class ControlIpcConnector implements ControlClientLike {
             let currentWorkspace = opened.workspace;
             let currentAutoSession = createAutoSession(currentWorkspace);
             let rebindChain: Promise<void> = Promise.resolve();
+            const inFlightCalls = new Set<Promise<unknown>>();
+
+            const teardownDeadSession = (): void => {
+                if (sessionClosed) return;
+                sessionClosed = true;
+                detachTransportClose?.();
+                detachTransportClose = undefined;
+                this.#sessions.delete(session);
+                this.#sessionEndpoints.delete(session);
+                endpoint.close();
+            };
 
             const session: ControlBridgeSession = {
                 instance: selectedInstance,
@@ -319,6 +388,12 @@ export class ControlIpcConnector implements ControlClientLike {
                     if (sessionClosed) {
                         throw new Error("ControlBridgeSession has been closed.");
                     }
+                    await waitForPromiseOrAbort(rebindChain, request.signal);
+                    request.signal?.throwIfAborted();
+                    if (sessionClosed) {
+                        throw new Error("ControlBridgeSession has been closed.");
+                    }
+
                     const devshellName = toDevshellToolName(request.toolName);
                     if (devshellName === undefined) {
                         throw new Error(`Unknown DevShell tool: ${request.toolName}`);
@@ -332,106 +407,149 @@ export class ControlIpcConnector implements ControlClientLike {
                             ? { defaultInstance: selectedInstance }
                             : { defaultInstance: selectedInstance, taskHandles },
                     );
-                    try {
-                        return await currentAutoSession.execute(
-                            devshellName,
-                            prepared,
-                            async ({
-                                ctxId,
-                                instance: targetInstance,
-                                isRemote,
-                                payload,
-                                workspace,
-                            }) => {
-                                const transport = isRemote
-                                    ? createToolTransport(endpoint, targetInstance)
-                                    : primaryTool;
-                                const rawResult = await transport.callStreaming(
-                                    devshellName,
+
+                    // Enforce allowedInstances AFTER task-handle resolution so resolved remote
+                    // handles cannot bypass session-level instance ACLs.
+                    const resolvedInstance = extractRequestedInstance({
+                        toolName: request.toolName,
+                        input: prepared,
+                        ...(request.instance === undefined ? {} : { instance: request.instance }),
+                    });
+                    assertInstanceAllowed(resolvedInstance, {
+                        ...(allowedInstances === undefined ? {} : { allowedInstances }),
+                        primaryInstance: selectedInstance,
+                    });
+                    if (
+                        resolvedInstance !== undefined &&
+                        resolvedInstance !== selectedInstance &&
+                        !remoteManagement
+                    ) {
+                        throw new InstanceAccessDeniedError();
+                    }
+
+                    const activeAutoSession = currentAutoSession;
+                    const callPromise = (async (): Promise<BridgeToolResult> => {
+                        try {
+                            return await activeAutoSession.execute(
+                                devshellName,
+                                prepared,
+                                async ({
+                                    ctxId,
+                                    instance: targetInstance,
+                                    isRemote,
                                     payload,
                                     workspace,
-                                    {
-                                        ...(ctxId === undefined
+                                }) => {
+                                    assertInstanceAllowed(targetInstance, {
+                                        ...(allowedInstances === undefined
                                             ? {}
-                                            : { ctxId, source: "mcp" as const }),
-                                        operationId: request.operationId ?? randomUUID(),
-                                        recording: "caller",
-                                        ...(request.signal === undefined
-                                            ? {}
-                                            : { signal: request.signal }),
-                                        ...(request.onProgress === undefined
-                                            ? {}
-                                            : {
-                                                  onProgress: (progress) => {
-                                                      const chunk = projectAgentModelToolResult(
-                                                          devshellName,
-                                                          progress,
-                                                          {
-                                                              defaultInstance: selectedInstance,
-                                                              ...(isRemote
-                                                                  ? { instance: targetInstance }
-                                                                  : {}),
-                                                              ...(taskHandles === undefined
-                                                                  ? {}
-                                                                  : { taskHandles }),
-                                                              updateCursor: false,
-                                                          },
-                                                      );
-                                                      if (chunk.length > 0) {
-                                                          request.onProgress?.(chunk);
-                                                      }
-                                                  },
-                                              }),
-                                    },
-                                );
-                                const extracted = extractToolResultPresentation(rawResult);
-                                const projectedText = projectAgentModelToolResult(
-                                    devshellName,
-                                    extracted.structured,
-                                    {
-                                        defaultInstance: selectedInstance,
-                                        ...(isRemote ? { instance: targetInstance } : {}),
-                                        ...(taskHandles === undefined ? {} : { taskHandles }),
-                                        updateCursor,
-                                    },
-                                );
-                                const structuredJson =
-                                    extracted.texts.length === 0
-                                        ? undefined
-                                        : JSON.stringify(extracted.structured);
-                                const extraTexts = extracted.texts.filter(
-                                    (entry) =>
-                                        entry.length > 0 &&
-                                        entry !== projectedText &&
-                                        entry !== structuredJson,
-                                );
-                                const text = [projectedText, ...extraTexts]
-                                    .filter(Boolean)
-                                    .join("\n");
-                                const isError =
-                                    extracted.isError === true ||
-                                    hasStructuredErrorField(extracted.structured);
-                                return {
-                                    text,
-                                    ...(isError ? { isError: true } : {}),
-                                    structured: extracted.structured,
-                                };
-                            },
-                            request.signal,
-                        );
-                    } catch (error) {
-                        if (isControlOfflineError(error)) {
-                            this.#markOffline();
-                            throw new ControlOfflineError(
-                                `DevShell Control became unreachable while invoking ${request.toolName}.`,
-                                { cause: error },
+                                            : { allowedInstances }),
+                                        primaryInstance: selectedInstance,
+                                    });
+                                    const transport = isRemote
+                                        ? createToolTransport(endpoint, targetInstance)
+                                        : primaryTool;
+                                    const rawResult = await transport.callStreaming(
+                                        devshellName,
+                                        payload,
+                                        workspace,
+                                        {
+                                            ...(ctxId === undefined
+                                                ? {}
+                                                : { ctxId, source: "mcp" as const }),
+                                            operationId: request.operationId ?? randomUUID(),
+                                            recording: "caller",
+                                            ...(request.signal === undefined
+                                                ? {}
+                                                : { signal: request.signal }),
+                                            ...(request.onProgress === undefined
+                                                ? {}
+                                                : {
+                                                      onProgress: (progress) => {
+                                                          const chunk = projectAgentModelToolResult(
+                                                              devshellName,
+                                                              progress,
+                                                              {
+                                                                  defaultInstance: selectedInstance,
+                                                                  ...(isRemote
+                                                                      ? { instance: targetInstance }
+                                                                      : {}),
+                                                                  ...(taskHandles === undefined
+                                                                      ? {}
+                                                                      : { taskHandles }),
+                                                                  updateCursor: false,
+                                                              },
+                                                          );
+                                                          if (chunk.length > 0) {
+                                                              request.onProgress?.(chunk);
+                                                          }
+                                                      },
+                                                  }),
+                                        },
+                                    );
+                                    const extracted = extractToolResultPresentation(rawResult);
+                                    const projectedText = projectAgentModelToolResult(
+                                        devshellName,
+                                        extracted.structured,
+                                        {
+                                            defaultInstance: selectedInstance,
+                                            ...(isRemote ? { instance: targetInstance } : {}),
+                                            ...(taskHandles === undefined ? {} : { taskHandles }),
+                                            updateCursor,
+                                        },
+                                    );
+                                    const structuredJson =
+                                        extracted.texts.length === 0
+                                            ? undefined
+                                            : JSON.stringify(extracted.structured);
+                                    const extraTexts = extracted.texts.filter(
+                                        (entry) =>
+                                            entry.length > 0 &&
+                                            entry !== projectedText &&
+                                            entry !== structuredJson,
+                                    );
+                                    const text = [projectedText, ...extraTexts]
+                                        .filter(Boolean)
+                                        .join("\n");
+                                    const isError =
+                                        extracted.isError === true ||
+                                        hasStructuredErrorField(extracted.structured);
+                                    return {
+                                        text,
+                                        ...(isError ? { isError: true } : {}),
+                                        structured: extracted.structured,
+                                    };
+                                },
+                                request.signal,
                             );
+                        } catch (error) {
+                            if (isControlOfflineError(error)) {
+                                teardownDeadSession();
+                                this.#markOffline();
+                                throw new ControlOfflineError(
+                                    `DevShell Control became unreachable while invoking ${request.toolName}.`,
+                                    { cause: error },
+                                );
+                            }
+                            throw error;
                         }
-                        throw error;
+                    })();
+
+                    inFlightCalls.add(callPromise);
+                    try {
+                        return await callPromise;
+                    } finally {
+                        inFlightCalls.delete(callPromise);
                     }
                 },
-                async rebindWorkspace(nextWorkspace, signal) {
+                rebindWorkspace: async (nextWorkspace, signal) => {
                     const run = rebindChain.then(async () => {
+                        if (inFlightCalls.size > 0) {
+                            await waitForPromiseOrAbort(
+                                Promise.allSettled([...inFlightCalls]).then(() => undefined),
+                                signal,
+                            );
+                        }
                         signal?.throwIfAborted();
                         if (sessionClosed) {
                             throw new Error("ControlBridgeSession has been closed.");
@@ -440,22 +558,34 @@ export class ControlIpcConnector implements ControlClientLike {
                             return currentWorkspace;
                         }
                         const previousWorkspace = currentWorkspace;
-                        const reopened = await primaryTool.openSession(nextWorkspace);
-                        const nextAutoSession = createAutoSession(reopened.workspace);
                         try {
-                            await nextAutoSession.ensureContext(signal);
-                            signal?.throwIfAborted();
+                            const reopened = await primaryTool.openSession(nextWorkspace);
+                            const nextAutoSession = createAutoSession(reopened.workspace);
+                            try {
+                                await nextAutoSession.ensureContext(signal);
+                                signal?.throwIfAborted();
+                            } catch (error) {
+                                if (reopened.workspace !== previousWorkspace) {
+                                    await primaryTool
+                                        .openSession(previousWorkspace)
+                                        .catch(() => undefined);
+                                }
+                                throw error;
+                            }
+                            currentWorkspace = reopened.workspace;
+                            currentAutoSession = nextAutoSession;
+                            return currentWorkspace;
                         } catch (error) {
-                            if (reopened.workspace !== previousWorkspace) {
-                                await primaryTool
-                                    .openSession(previousWorkspace)
-                                    .catch(() => undefined);
+                            if (isControlOfflineError(error)) {
+                                teardownDeadSession();
+                                this.#markOffline();
+                                throw new ControlOfflineError(
+                                    "DevShell Control became unreachable while rebinding workspace.",
+                                    { cause: error },
+                                );
                             }
                             throw error;
                         }
-                        currentWorkspace = reopened.workspace;
-                        currentAutoSession = nextAutoSession;
-                        return currentWorkspace;
                     });
                     rebindChain = run.then(
                         () => undefined,
@@ -466,7 +596,10 @@ export class ControlIpcConnector implements ControlClientLike {
                 close: async () => {
                     if (sessionClosed) return;
                     sessionClosed = true;
+                    detachTransportClose?.();
+                    detachTransportClose = undefined;
                     this.#sessions.delete(session);
+                    this.#sessionEndpoints.delete(session);
                     try {
                         await primaryTool.closeSession().catch(() => undefined);
                     } finally {
@@ -475,11 +608,20 @@ export class ControlIpcConnector implements ControlClientLike {
                 },
             };
 
+            detachTransportClose = endpoint.onTransportClose(() => {
+                sessionClosed = true;
+                this.#sessions.delete(session);
+                this.#sessionEndpoints.delete(session);
+            });
+
             this.#sessions.add(session);
+            this.#sessionEndpoints.set(session, endpoint);
             return session;
         } catch (error) {
             if (!sessionClosed) {
                 sessionClosed = true;
+                detachTransportClose?.();
+                detachTransportClose = undefined;
                 endpoint.close();
             }
             if (isControlOfflineError(error)) {
@@ -496,9 +638,9 @@ export class ControlIpcConnector implements ControlClientLike {
     async close(): Promise<void> {
         if (this.#closed) return;
         this.#closed = true;
-        this.#connected = false;
         const openSessions = [...this.#sessions];
         this.#sessions.clear();
+        this.#sessionEndpoints.clear();
         await Promise.allSettled(openSessions.map(async (session) => await session.close()));
         this.#endpoint?.close();
         this.#endpoint = undefined;
@@ -510,8 +652,12 @@ export class ControlIpcConnector implements ControlClientLike {
         if (this.#closed) {
             throw new Error("ControlIpcConnector has been closed.");
         }
-        if (this.#endpoint !== undefined && this.#connected) {
-            return this.#endpoint;
+        if (this.#endpoint !== undefined) {
+            if (this.#endpoint.connected) {
+                return this.#endpoint;
+            }
+            this.#endpoint.close();
+            this.#endpoint = undefined;
         }
         if (this.#connectPromise !== undefined) {
             return await this.#connectPromise;
@@ -523,6 +669,11 @@ export class ControlIpcConnector implements ControlClientLike {
                     throw new Error("ControlIpcConnector has been closed.");
                 }
                 this.#endpoint = endpoint;
+                endpoint.onTransportClose(() => {
+                    if (this.#endpoint === endpoint) {
+                        this.#endpoint = undefined;
+                    }
+                });
                 return endpoint;
             })
             .finally(() => {
@@ -539,12 +690,10 @@ export class ControlIpcConnector implements ControlClientLike {
         const endpoint = createControlEndpoint(this.#config);
         try {
             await negotiateControlProtocol(createServerTransport(endpoint, { clientKind: "cli" }));
-            this.#connected = !this.#closed;
             return endpoint;
         } catch (error) {
             endpoint.close();
             if (isControlOfflineError(error)) {
-                this.#connected = false;
                 throw new ControlOfflineError(
                     "DevShell Control is offline or unreachable; harness-daemon can continue in standalone mode.",
                     { cause: error },
@@ -555,7 +704,6 @@ export class ControlIpcConnector implements ControlClientLike {
     }
 
     #markOffline(): void {
-        this.#connected = false;
         this.#endpoint?.close();
         this.#endpoint = undefined;
     }

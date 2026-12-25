@@ -5,6 +5,7 @@ export const SESSION_ID_MAX_LENGTH = 12;
 export const SESSION_ID_PATTERN = /^[0-9a-hjkmnp-tv-z]{6,12}$/u;
 export const AGENT_SEGMENT_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/u;
 export const MAIN_AGENT_NAME = "main";
+export const RESERVED_AGENT_NAMES: ReadonlySet<string> = new Set(["self", "parent"]);
 
 export interface ParsedAgentPath {
     readonly sid: string;
@@ -110,6 +111,11 @@ export function createChildAgentPath(parentPath: string, name: string): string {
     if (!isAgentSegment(name)) {
         throw new Error(
             `Invalid child agent name "${name}". Must start with an alphanumeric character and contain only letters, digits, '.', '_' or '-'.`,
+        );
+    }
+    if (RESERVED_AGENT_NAMES.has(name)) {
+        throw new Error(
+            `Child agent name "${name}" is reserved because it shadows relative agent references.`,
         );
     }
     return `${parentPath}/${name}`;

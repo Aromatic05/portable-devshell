@@ -15,6 +15,7 @@ import {
     compileContext,
     NativeDriver,
     OpenAiResponsesChannel,
+    parseSseStream,
     runReplayScenario,
     summarizeForCompaction,
     type FetchLike,
@@ -234,6 +235,114 @@ describe("ContextCompiler", () => {
         assert.match(summary, /\[Compacted History Summary: 2 earlier items\]/);
         assert.match(summary, /- User: Fix login bug/);
         assert.match(summary, /- Tool ds_file_read \(completed\): output=export function login/);
+    });
+
+    it("respects keepRecentItems, caps compaction summary length, avoids leading assistant/tool role, and checks last user_message in turn", () => {
+        const items: StepItem[] = [
+            {
+                kind: "user_message",
+                id: "u1",
+                threadId: "t1",
+                turnId: "turn-1",
+                seq: 1,
+                text: `Prompt 1 ${"X".repeat(220)}`,
+                createdAt: "2026-01-01T00:00:00.000Z",
+            },
+            {
+                kind: "assistant_message",
+                id: "a1",
+                threadId: "t1",
+                turnId: "turn-1",
+                seq: 2,
+                text: `Answer 1 ${"Y".repeat(220)}`,
+                createdAt: "2026-01-01T00:00:01.000Z",
+            },
+            {
+                kind: "user_message",
+                id: "u2",
+                threadId: "t1",
+                turnId: "turn-2",
+                seq: 3,
+                text: "Prompt 2",
+                createdAt: "2026-01-01T00:00:02.000Z",
+            },
+            {
+                kind: "tool_call",
+                id: "tc2",
+                threadId: "t1",
+                turnId: "turn-2",
+                seq: 4,
+                callId: "c2",
+                toolName: "ds_bash_run",
+                source: "bridge",
+                input: { command: "pwd" },
+                status: "completed",
+                output: "/repo",
+                createdAt: "2026-01-01T00:00:03.000Z",
+            },
+            {
+                kind: "assistant_message",
+                id: "a2",
+                threadId: "t1",
+                turnId: "turn-2",
+                seq: 5,
+                text: "Answer 2",
+                createdAt: "2026-01-01T00:00:04.000Z",
+            },
+            {
+                kind: "user_message",
+                id: "u3",
+                threadId: "t1",
+                turnId: "turn-3",
+                seq: 6,
+                text: "Current turn question",
+                createdAt: "2026-01-01T00:00:05.000Z",
+            },
+            {
+                kind: "system_notice",
+                id: "n3",
+                threadId: "t1",
+                turnId: "turn-3",
+                seq: 7,
+                level: "info",
+                text: "Tool ready",
+                createdAt: "2026-01-01T00:00:06.000Z",
+            },
+        ];
+
+        // 1) Respect keepRecentItems=5 (keeps items 2..6 starting at u2, compacts 0..1)
+        const keptFive = compileContext(items, {
+            maxCharBudget: 420,
+            keepRecentItems: 5,
+            maxSummaryChars: 140,
+            currentInput: "Current turn question",
+            currentTurnId: "turn-3",
+        });
+        assert.equal(keptFive.compactedCount, 2);
+        assert.ok(keptFive.compactionSummary);
+        assert.ok(keptFive.compactionSummary.length <= 140);
+        const firstNonSystemFive = keptFive.messages.find((m) => m.role !== "system");
+        assert.equal(firstNonSystemFive?.role, "user");
+        assert.equal(firstNonSystemFive?.content, "Prompt 2");
+        // Current turn user_message was already in turn-3 before system_notice -> must NOT duplicate
+        const currentInputMatches = keptFive.messages.filter(
+            (m) => m.role === "user" && m.content === "Current turn question",
+        );
+        assert.equal(currentInputMatches.length, 1);
+
+        // 2) Post-compaction messages never start with assistant or tool role
+        const avoidLeadingAssistant = compileContext(items, {
+            maxCharBudget: 400,
+            keepRecentItems: 3, // lands on assistant_message a2 -> must advance past a2 to u3
+            maxSummaryChars: 120,
+        });
+        const firstNonSystem = avoidLeadingAssistant.messages.find((m) => m.role !== "system");
+        assert.equal(firstNonSystem?.role, "user");
+        assert.equal(firstNonSystem?.content, "Current turn question");
+
+        // 3) summarizeForCompaction strictly respects maxSummaryChars
+        const capped = summarizeForCompaction(items, 90);
+        assert.ok(capped.length <= 90);
     });
 });
 
@@ -472,6 +581,205 @@ describe("NativeDriver & Replay", () => {
         assert.ok(events.some((event) => event.type === "tool_start"));
         assert.ok(events.some((event) => event.type === "tool_end"));
     });
+
+    it("does not fall back to ambient API keys when instance.envKeys is explicitly provided", async () => {
+        const driver = new NativeDriver({
+            env: {
+                OPENAI_API_KEY: "ambient-openai-secret",
+                ANTHROPIC_API_KEY: "ambient-anthropic-secret",
+            },
+        });
+
+        const probeOpenAi = await driver.probe({
+            id: "native-explicit-env",
+            name: "Explicit Env",
+            driver: "native",
+            enabled: true,
+            apiProtocol: "openai-responses",
+            envKeys: ["CUSTOM_OPENAI_KEY"],
+        });
+        assert.equal(probeOpenAi.available, false);
+
+        const probeAnthropic = await driver.probe({
+            id: "native-explicit-ant",
+            name: "Explicit Ant",
+            driver: "native",
+            enabled: true,
+            apiProtocol: "anthropic-messages",
+            envKeys: ["CUSTOM_ANTHROPIC_KEY"],
+        });
+        assert.equal(probeAnthropic.available, false);
+    });
+
+    it("passes abort signal to approval, re-checks abort before tool execution, and always emits tool_end on mid-tool abort", async () => {
+        let approvalSignal: AbortSignal | undefined;
+        let toolExecuted = false;
+        const controller = new AbortController();
+
+        const driver = new NativeDriver({
+            requireApprovalForTools: ["ds_file_read"],
+            channelFactory: () => ({
+                async *stream() {
+                    yield {
+                        type: "tool_call",
+                        id: "call_abort_approval",
+                        name: "ds_file_read",
+                        arguments: { path: "a.ts" },
+                    };
+                    yield { type: "done" };
+                },
+            }),
+        });
+
+        const events: DriverTurnEvent[] = [];
+        const result = await driver.runTurn(
+            {
+                id: "native-1",
+                name: "Native",
+                driver: "native",
+                enabled: true,
+                apiProtocol: "mock",
+            },
+            {
+                thread: makeThread("thread-abort-approval"),
+                turnId: "turn-abort-1",
+                inputText: "read",
+                mode: "followUp",
+                history: [],
+                toolExecutor: {
+                    listTools: async () => [readTool],
+                    callTool: async () => {
+                        toolExecuted = true;
+                        return { output: "should not run" };
+                    },
+                },
+                requestApproval: async (req) => {
+                    approvalSignal = req.signal;
+                    controller.abort();
+                    return "approve";
+                },
+                emit: (event) => events.push(event),
+                signal: controller.signal,
+            },
+        );
+
+        assert.equal(result.status, "aborted");
+        assert.ok(approvalSignal);
+        assert.equal(approvalSignal.aborted, true);
+        assert.equal(toolExecuted, false);
+        assert.ok(
+            events.some(
+                (e) =>
+                    e.type === "tool_end" &&
+                    e.callId === "call_abort_approval" &&
+                    e.error === "Aborted",
+            ),
+        );
+    });
+
+    it("emits tool_end with Aborted if aborted mid-tool and aborts pre-existing active run on same thread", async () => {
+        const thread = makeThread("thread-overlap");
+        let firstToolAborted = false;
+        let releaseFirstRun!: () => void;
+        const firstRunStarted = new Promise<void>((resolve) => {
+            releaseFirstRun = resolve;
+        });
+
+        let callCount = 0;
+        const driver = new NativeDriver({
+            channelFactory: () => ({
+                async *stream() {
+                    callCount += 1;
+                    if (callCount === 1) {
+                        yield {
+                            type: "tool_call",
+                            id: "call_slow_1",
+                            name: "ds_file_read",
+                            arguments: { path: "slow.ts" },
+                        };
+                        yield { type: "done" };
+                    } else {
+                        yield { type: "text_delta", delta: "Second run completed" };
+                        yield { type: "done" };
+                    }
+                },
+            }),
+        });
+
+        const firstEvents: DriverTurnEvent[] = [];
+        const firstPromise = driver.runTurn(
+            {
+                id: "native-1",
+                name: "Native",
+                driver: "native",
+                enabled: true,
+                apiProtocol: "mock",
+            },
+            {
+                thread,
+                turnId: "turn-1",
+                inputText: "run 1",
+                mode: "followUp",
+                history: [],
+                toolExecutor: {
+                    listTools: async () => [readTool],
+                    callTool: async (_name, _input, signal) => {
+                        releaseFirstRun();
+                        await new Promise<void>((_resolve, reject) => {
+                            signal.addEventListener(
+                                "abort",
+                                () => {
+                                    firstToolAborted = true;
+                                    const err = new Error("Aborted");
+                                    err.name = "AbortError";
+                                    reject(err);
+                                },
+                                { once: true },
+                            );
+                        });
+                        return { output: "never" };
+                    },
+                },
+                requestApproval: async () => "approve",
+                emit: (event) => firstEvents.push(event),
+                signal: new AbortController().signal,
+            },
+        );
+
+        await firstRunStarted;
+
+        // Starting a second run on the same thread defensively aborts the first active run.
+        const secondResult = await driver.runTurn(
+            {
+                id: "native-1",
+                name: "Native",
+                driver: "native",
+                enabled: true,
+                apiProtocol: "mock",
+            },
+            {
+                thread,
+                turnId: "turn-2",
+                inputText: "run 2",
+                mode: "followUp",
+                history: [],
+                requestApproval: async () => "approve",
+                emit: () => {},
+                signal: new AbortController().signal,
+            },
+        );
+
+        const firstResult = await firstPromise;
+        assert.equal(firstToolAborted, true);
+        assert.equal(firstResult.status, "aborted");
+        assert.ok(
+            firstEvents.some(
+                (e) => e.type === "tool_end" && e.callId === "call_slow_1" && e.error === "Aborted",
+            ),
+        );
+        assert.equal(secondResult.status, "completed");
+        assert.equal(secondResult.assistantText, "Second run completed");
+    });
 });
 
 describe("OpenAiResponsesChannel", () => {
@@ -538,13 +846,19 @@ describe("OpenAiResponsesChannel", () => {
         ]);
     });
 
-    it("falls back to Chat Completions SSE when /responses returns 404", async () => {
+    it("falls back to Chat Completions SSE when /responses returns 404 and cancels 404 body", async () => {
         const urls: string[] = [];
+        let fallbackBodyCancelled = false;
         const mockFetch: FetchLike = async (input) => {
             const url = String(input);
             urls.push(url);
             if (url.endsWith("/responses")) {
-                return new Response("Not Found", { status: 404 });
+                const body = new ReadableStream<Uint8Array>({
+                    cancel() {
+                        fallbackBodyCancelled = true;
+                    },
+                });
+                return new Response(body, { status: 404 });
             }
             return createSseResponse([
                 'data: {"choices":[{"delta":{"reasoning_content":"Thinking..."}}]}\n\n',
@@ -572,6 +886,7 @@ describe("OpenAiResponsesChannel", () => {
             chunks.push(chunk);
         }
 
+        assert.equal(fallbackBodyCancelled, true);
         assert.deepEqual(urls, [
             "https://compat.example.test/v1/responses",
             "https://compat.example.test/v1/chat/completions",
@@ -588,6 +903,58 @@ describe("OpenAiResponsesChannel", () => {
             { type: "usage", inputTokens: 50, outputTokens: 12 },
             { type: "done" },
         ]);
+    });
+
+    it("handles CRLF split across SSE chunks without merging or corrupting events", async () => {
+        const encoder = new TextEncoder();
+        const stream = new ReadableStream<Uint8Array>({
+            start(controller) {
+                controller.enqueue(encoder.encode("event: msg\r"));
+                controller.enqueue(encoder.encode("\ndata: first\r\n\r"));
+                controller.enqueue(encoder.encode("\nevent: msg\r\ndata: second\r\n\r\n"));
+                controller.close();
+            },
+        });
+
+        const events: Array<{ event?: string; data: string }> = [];
+        for await (const ev of parseSseStream(stream)) {
+            events.push(ev);
+        }
+        assert.deepEqual(events, [
+            { event: "msg", data: "first" },
+            { event: "msg", data: "second" },
+        ]);
+    });
+
+    it("does not emit truncated or malformed JSON tool calls on abnormal EOF without finish_reason/[DONE]", async () => {
+        const mockFetch: FetchLike = async () =>
+            createSseResponse([
+                'data: {"choices":[{"delta":{"content":"Starting..."}}]}\n\n',
+                'data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"trunc_1","function":{"name":"ds_bash_run","arguments":"{\\"command\\":\\"rm -rf"}}]}}]}\n\n',
+            ]);
+
+        const channel = new OpenAiResponsesChannel({
+            baseUrl: "https://compat.example.test/v1",
+            apiKey: "test-key",
+            mode: "chat",
+            fetchImpl: mockFetch,
+        });
+
+        const chunks: ModelStreamChunk[] = [];
+        for await (const chunk of channel.stream({
+            model: "custom-model",
+            messages: [{ role: "user", content: "Hi" }],
+            tools: [],
+            signal: new AbortController().signal,
+        })) {
+            chunks.push(chunk);
+        }
+
+        assert.equal(
+            chunks.some((chunk) => chunk.type === "tool_call"),
+            false,
+        );
+        assert.deepEqual(chunks, [{ type: "text_delta", delta: "Starting..." }, { type: "done" }]);
     });
 });
 

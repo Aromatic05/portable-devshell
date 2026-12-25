@@ -13,16 +13,13 @@ import type {
     DriverMcpInjection,
     DriverTurnContext,
     DriverTurnEvent,
+    ManagedChildProcess,
+    ProcessSpawner,
 } from "@portable-devshell/harness-driver-core";
 
-import {
-    ACP_DRIVER_CAPABILITIES,
-    AcpDriver,
-    type ProcessSpawner,
-    type SpawnedProcess,
-} from "../src/index.js";
+import { ACP_DRIVER_CAPABILITIES, AcpDriver } from "../src/index.js";
 
-class FakeProcess extends EventEmitter implements SpawnedProcess {
+class FakeProcess extends EventEmitter implements ManagedChildProcess {
     readonly stdin = new PassThrough();
     readonly stdout = new PassThrough();
     readonly stderr = new PassThrough();
@@ -212,7 +209,10 @@ test("AcpDriver runs standard ACP handshake, injects mcpServers, streams updates
                             id: msg.id,
                             result: {
                                 protocolVersion: 1,
-                                agentCapabilities: { loadSession: true },
+                                agentCapabilities: {
+                                    loadSession: true,
+                                    mcpCapabilities: { http: true },
+                                },
                             },
                         });
                     } else if (msg.method === "session/new") {
@@ -414,4 +414,187 @@ test("AcpDriver uses session/load when supported and sends session/cancel on abo
     assert.equal(result.status, "aborted");
     assert.deepEqual(methods, ["initialize", "session/load", "session/prompt", "session/cancel"]);
     assert.deepEqual(cancelParams, { sessionId: "saved-acp-session" });
+});
+
+test("AcpDriver suppresses historical updates during session/load, warns when HTTP MCP is unsupported, guards orphan tool_call_update, and never falls back to reject_* on approve", async () => {
+    let capturedLoadParams: Record<string, unknown> | undefined;
+    let permissionOutcome: Record<string, unknown> | undefined;
+    let promptId: string | number | undefined;
+
+    const spawner: ProcessSpawner = () => {
+        return new FakeProcess({
+            onMessage: (msg, p) => {
+                if (typeof msg.method === "string") {
+                    if (msg.method === "initialize") {
+                        p.sendJson({
+                            jsonrpc: "2.0",
+                            id: msg.id,
+                            result: {
+                                protocolVersion: 1,
+                                agentCapabilities: {
+                                    loadSession: true,
+                                    mcpCapabilities: { http: false },
+                                },
+                            },
+                        });
+                    } else if (msg.method === "session/load") {
+                        capturedLoadParams = msg.params as Record<string, unknown>;
+                        // Replayed historical notifications during session/load must be suppressed!
+                        p.sendJson({
+                            jsonrpc: "2.0",
+                            method: "session/update",
+                            params: {
+                                sessionId: "saved-acp-session",
+                                update: {
+                                    sessionUpdate: "agent_message_chunk",
+                                    content: { type: "text", text: "OLD REPLAYED TEXT" },
+                                },
+                            },
+                        });
+                        p.sendJson({ jsonrpc: "2.0", id: msg.id, result: {} });
+                    } else if (msg.method === "session/prompt") {
+                        promptId = msg.id as string | number;
+                        // Terminal tool_call_update without prior tool_call
+                        p.sendJson({
+                            jsonrpc: "2.0",
+                            method: "session/update",
+                            params: {
+                                sessionId: "saved-acp-session",
+                                update: {
+                                    sessionUpdate: "tool_call_update",
+                                    toolCallId: "orphan-tc-1",
+                                    title: "Orphan Tool",
+                                    status: "completed",
+                                    rawOutput: "done",
+                                },
+                            },
+                        });
+                        // Permission request whose only options are reject_*
+                        p.sendJson({
+                            jsonrpc: "2.0",
+                            id: "perm-reject-only",
+                            method: "session/request_permission",
+                            params: {
+                                sessionId: "saved-acp-session",
+                                toolCall: { title: "Edit file" },
+                                options: [
+                                    {
+                                        optionId: "opt-reject-only",
+                                        name: "Reject",
+                                        kind: "reject_once",
+                                    },
+                                ],
+                            },
+                        });
+                    }
+                } else if (msg.id === "perm-reject-only") {
+                    permissionOutcome = msg.result as Record<string, unknown>;
+                    p.sendJson({
+                        jsonrpc: "2.0",
+                        method: "session/update",
+                        params: {
+                            sessionId: "saved-acp-session",
+                            update: {
+                                sessionUpdate: "agent_message_chunk",
+                                content: { type: "text", text: "Current turn text." },
+                            },
+                        },
+                    });
+                    p.sendJson({
+                        jsonrpc: "2.0",
+                        id: promptId,
+                        result: { stopReason: "end_turn" },
+                    });
+                }
+            },
+        });
+    };
+
+    const driver = new AcpDriver({ spawner, baseEnv: { PATH: "/usr/bin" } });
+    const { context, events } = createContext({
+        thread: createThread({ externalSessionId: "saved-acp-session" }),
+        mcpBridge: {
+            endpointUrl: "http://127.0.0.1:4555/mcp",
+            bearerToken: "tok",
+            serverName: "devshell",
+        },
+        requestApproval: async () => "approve",
+    });
+
+    const result = await driver.runTurn(createInstance(), context);
+    assert.equal(result.status, "completed");
+    assert.equal(result.assistantText, "Current turn text.");
+    assert.equal(
+        events.some((e) => e.type === "assistant_delta" && e.delta.includes("OLD REPLAYED TEXT")),
+        false,
+    );
+    assert.deepEqual(capturedLoadParams?.mcpServers, []);
+    assert.ok(
+        events.some(
+            (e) =>
+                e.type === "notice" &&
+                e.level === "warning" &&
+                e.text.includes("mcpCapabilities.http"),
+        ),
+    );
+    // Approving when only reject_* options exist must cancel instead of selecting reject_*
+    assert.deepEqual(permissionOutcome, { outcome: { outcome: "cancelled" } });
+    // Orphan terminal tool_call_update synthesizes tool_start before tool_end
+    const startIdx = events.findIndex((e) => e.type === "tool_start" && e.callId === "orphan-tc-1");
+    const endIdx = events.findIndex((e) => e.type === "tool_end" && e.callId === "orphan-tc-1");
+    assert.ok(startIdx >= 0 && endIdx > startIdx);
+});
+
+test("AcpDriver aborts pending permission signal on abort without deadlocking teardown", async () => {
+    let observedSignal: AbortSignal | undefined;
+
+    const spawner: ProcessSpawner = () => {
+        return new FakeProcess({
+            onMessage: (msg, p) => {
+                if (typeof msg.method !== "string") return;
+                if (msg.method === "initialize") {
+                    p.sendJson({
+                        jsonrpc: "2.0",
+                        id: msg.id,
+                        result: { protocolVersion: 1, agentCapabilities: {} },
+                    });
+                } else if (msg.method === "session/new") {
+                    p.sendJson({
+                        jsonrpc: "2.0",
+                        id: msg.id,
+                        result: { sessionId: "acp-hang-1" },
+                    });
+                } else if (msg.method === "session/prompt") {
+                    p.sendJson({
+                        jsonrpc: "2.0",
+                        id: "perm-hang-1",
+                        method: "session/request_permission",
+                        params: {
+                            sessionId: "acp-hang-1",
+                            toolCall: { title: "Run shell" },
+                            options: [{ optionId: "allow", kind: "allow_once" }],
+                        },
+                    });
+                }
+            },
+        });
+    };
+
+    const driver = new AcpDriver({ spawner, baseEnv: { PATH: "/usr/bin" }, abortGraceMs: 25 });
+    const { context } = createContext({
+        requestApproval: (req) => {
+            observedSignal = req.signal;
+            return new Promise<ApprovalDecision>(() => {});
+        },
+    });
+
+    const runPromise = driver.runTurn(createInstance(), context);
+    await new Promise((r) => setTimeout(r, 20));
+    assert.ok(observedSignal);
+    assert.equal(observedSignal.aborted, false);
+
+    await driver.abort(context.thread.id);
+    const result = await runPromise;
+    assert.equal(result.status, "aborted");
+    assert.equal(observedSignal.aborted, true);
 });

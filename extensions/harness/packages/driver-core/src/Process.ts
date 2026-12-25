@@ -1,9 +1,10 @@
 import { spawn, type SpawnOptions } from "node:child_process";
 import type { Readable, Writable } from "node:stream";
+import { StringDecoder } from "node:string_decoder";
 
-import type { DriverHealthStatus } from "@portable-devshell/harness-driver-core";
+import type { DriverHealthStatus } from "./Driver.js";
 
-export interface SpawnedProcess {
+export interface ManagedChildProcess {
     readonly stdin: Writable | null;
     readonly stdout: Readable | null;
     readonly stderr: Readable | null;
@@ -37,19 +38,81 @@ export interface SpawnedProcess {
     off(event: "error", listener: (error: Error) => void): this;
 }
 
+export type SpawnedProcess = ManagedChildProcess;
+
 export type ProcessSpawner = (
     command: string,
     args: readonly string[],
     options: SpawnOptions,
-) => SpawnedProcess;
+) => ManagedChildProcess;
 
 export const defaultProcessSpawner: ProcessSpawner = (command, args, options) =>
     spawn(command, [...args], options);
+
+/**
+ * Gracefully terminates a child process by closing stdin, sending SIGTERM,
+ * and escalating to SIGKILL via an unref'd timer if the process does not exit
+ * within `graceMs`.
+ */
+export function terminateChildProcess(child: ManagedChildProcess, graceMs = 2_000): void {
+    try {
+        if (child.stdin && !child.stdin.destroyed && child.stdin.writable) {
+            child.stdin.end();
+        }
+    } catch {
+        // Ignore closed stdin errors.
+    }
+
+    if (child.exitCode !== null) {
+        return;
+    }
+
+    let exited = false;
+    let killTimer: ReturnType<typeof setTimeout> | undefined;
+
+    const cleanup = (): void => {
+        exited = true;
+        if (killTimer) {
+            clearTimeout(killTimer);
+            killTimer = undefined;
+        }
+        child.off("exit", cleanup);
+        child.off("close", cleanup);
+    };
+
+    child.once("exit", cleanup);
+    child.once("close", cleanup);
+
+    try {
+        child.kill("SIGTERM");
+    } catch {
+        cleanup();
+        return;
+    }
+
+    if (exited || child.exitCode !== null) {
+        cleanup();
+        return;
+    }
+
+    killTimer = setTimeout(() => {
+        if (!exited && child.exitCode === null) {
+            try {
+                child.kill("SIGKILL");
+            } catch {
+                // Ignore kill errors if process already exited.
+            }
+        }
+        cleanup();
+    }, graceMs);
+    killTimer.unref?.();
+}
 
 export interface ProbeBinaryOptions {
     timeoutMs: number;
     signal?: AbortSignal;
     models?: readonly string[];
+    graceMs?: number;
 }
 
 export async function probeCliBinary(
@@ -66,7 +129,9 @@ export async function probeCliBinary(
         let settled = false;
         let stdout = "";
         let stderr = "";
-        let child: SpawnedProcess;
+        const stdoutDecoder = new StringDecoder("utf8");
+        const stderrDecoder = new StringDecoder("utf8");
+        let child: ManagedChildProcess;
 
         const finish = (status: DriverHealthStatus): void => {
             if (settled) return;
@@ -77,11 +142,7 @@ export async function probeCliBinary(
         };
 
         const killChild = (): void => {
-            try {
-                child.kill("SIGTERM");
-            } catch {
-                // Ignore kill errors when process already exited.
-            }
+            terminateChildProcess(child, options.graceMs ?? 2_000);
         };
 
         const onAbort = (): void => {
@@ -112,16 +173,20 @@ export async function probeCliBinary(
         }
 
         options.signal?.addEventListener("abort", onAbort, { once: true });
+        if (options.signal?.aborted) {
+            onAbort();
+            return;
+        }
 
         child.stdout?.on("data", (chunk: Buffer | string) => {
             if (stdout.length < 4096) {
-                stdout += chunk.toString();
+                stdout += typeof chunk === "string" ? chunk : stdoutDecoder.write(chunk);
             }
         });
 
         child.stderr?.on("data", (chunk: Buffer | string) => {
             if (stderr.length < 4096) {
-                stderr += chunk.toString();
+                stderr += typeof chunk === "string" ? chunk : stderrDecoder.write(chunk);
             }
         });
 
@@ -133,6 +198,12 @@ export async function probeCliBinary(
         });
 
         child.once("close", (code, signal) => {
+            if (stdout.length < 4096) {
+                stdout += stdoutDecoder.end();
+            }
+            if (stderr.length < 4096) {
+                stderr += stderrDecoder.end();
+            }
             if (code === 0) {
                 const versionLine = (stdout.trim() || stderr.trim()).split(/\r?\n/u)[0]?.trim();
                 finish({
