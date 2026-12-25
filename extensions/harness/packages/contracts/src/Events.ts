@@ -2,15 +2,20 @@ import type {
     ApprovalRecord,
     BoardPostRecord,
     DiffCommentRecord,
+    DiffFileRecord,
+    DriverStatusEntry,
+    FavoriteModelRef,
     MemoryRecord,
     ProjectRecord,
     RunState,
+    ScheduleRecord,
     SessionRecord,
     StepItem,
     ThreadRecord,
     ToolCallStatus,
     TurnRecord,
 } from "./Domain.js";
+import type { ApprovalProfile, CapabilityBoundary, PermissionRule } from "./Permissions.js";
 
 export interface ReplayCursor {
     eventLogId: string;
@@ -51,8 +56,30 @@ export type HarnessEvent =
           reason?: string;
       }
     | {
+          readonly type: "thread.deleted";
+          readonly threadId: string;
+      }
+    | {
+          readonly type: "thread.rolled_back";
+          readonly threadId: string;
+          readonly targetTurnId: string;
+          readonly removedTurnIds: readonly string[];
+          readonly removedItemIds: readonly string[];
+      }
+    | {
           type: "turn.started";
           turn: TurnRecord;
+      }
+    | {
+          readonly type: "turn.queued";
+          readonly turn: TurnRecord;
+      }
+    | {
+          readonly type: "turn.dequeued";
+          readonly threadId: string;
+          readonly turnId: string;
+          readonly reason: "started" | "cancelled" | "edited";
+          readonly newInputText?: string;
       }
     | {
           type: "turn.state_changed";
@@ -108,8 +135,40 @@ export type HarnessEvent =
           checkpointRef: string;
       }
     | {
+          readonly type: "diff.updated";
+          readonly threadId: string;
+          readonly files: readonly DiffFileRecord[];
+      }
+    | {
           type: "diff.comment_added";
           comment: DiffCommentRecord;
+      }
+    | {
+          readonly type: "diff.comment_resolved";
+          readonly threadId: string;
+          readonly commentId: string;
+          readonly resolved: boolean;
+      }
+    | {
+          readonly type: "drivers.updated";
+          readonly drivers: readonly DriverStatusEntry[];
+      }
+    | {
+          readonly type: "schedules.updated";
+          readonly schedules: readonly ScheduleRecord[];
+      }
+    | {
+          readonly type: "permissions.updated";
+          readonly projectId?: string;
+          readonly sid?: string;
+          readonly threadId?: string;
+          readonly approvalProfile?: ApprovalProfile;
+          readonly boundary?: CapabilityBoundary;
+          readonly rules?: readonly PermissionRule[];
+      }
+    | {
+          readonly type: "favorites.updated";
+          readonly favoriteModels: readonly FavoriteModelRef[];
       };
 
 export interface StoredEventEnvelope {

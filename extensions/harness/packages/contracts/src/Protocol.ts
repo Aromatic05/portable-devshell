@@ -2,20 +2,26 @@ import type {
     AgentEventKind,
     ApprovalDecision,
     ApprovalRecord,
+    AttachmentRecord,
     AttachmentRef,
     ChannelAdapterStatus,
     DiffCommentRecord,
     DiffFileRecord,
-    DriverCapabilities,
     DriverInstanceConfig,
     DriverKind,
+    DriverStatusEntry,
     ExecutionMode,
+    FavoriteModelRef,
     InteractMode,
     JsonValue,
     MemoryScope,
     ProjectRecord,
+    ProjectScriptRecord,
+    ReasoningEffort,
     RunState,
+    ScheduleRecord,
     SessionRecord,
+    SlashCommandDescriptor,
     StepItem,
     TargetSpec,
     ThreadLifecycle,
@@ -24,15 +30,9 @@ import type {
     TurnRecord,
 } from "./Domain.js";
 import type { ReplayCursor, StoredEventEnvelope } from "./Events.js";
+import type { ApprovalProfile, CapabilityBoundary, PermissionRule } from "./Permissions.js";
 
 export const HARNESS_PROTOCOL_VERSION = "1.0.0" as const;
-
-export interface DriverStatusEntry {
-    config: DriverInstanceConfig;
-    capabilities: DriverCapabilities;
-    available: boolean;
-    detail?: string;
-}
 
 export interface InstanceStatusEntry {
     name: string;
@@ -51,6 +51,9 @@ export interface ShellSnapshot {
     instances: InstanceStatusEntry[];
     channels: ChannelAdapterStatus[];
     controlConnected: boolean;
+    readonly schedules?: readonly ScheduleRecord[];
+    readonly favoriteModels?: readonly FavoriteModelRef[];
+    readonly skills?: readonly SlashCommandDescriptor[];
 }
 
 export interface ThreadDetailSnapshot {
@@ -63,6 +66,9 @@ export interface ThreadDetailSnapshot {
     pendingApprovals: ApprovalRecord[];
     diff: DiffFileRecord[];
     diffComments: DiffCommentRecord[];
+    readonly queuedTurns?: readonly TurnRecord[];
+    readonly permissionRules?: readonly PermissionRule[];
+    readonly availableCommands?: readonly SlashCommandDescriptor[];
 }
 
 export type HarnessCommand =
@@ -73,15 +79,31 @@ export type HarnessCommand =
           defaultDriverInstanceId?: string;
           gitWorktreeDefault?: boolean;
           instructions?: string;
+          defaultModel?: string;
+          defaultExecutionMode?: ExecutionMode;
+          defaultApprovalProfile?: ApprovalProfile;
+          defaultReasoningEffort?: ReasoningEffort;
+          allowedInstances?: readonly string[];
+          worktreeBaseRef?: string;
+          approvalRules?: readonly PermissionRule[];
+          scripts?: readonly ProjectScriptRecord[];
       }
     | {
           type: "project.update";
           projectId: string;
           name?: string;
           target?: TargetSpec;
-          defaultDriverInstanceId?: string;
+          defaultDriverInstanceId?: string | null;
           gitWorktreeDefault?: boolean;
-          instructions?: string;
+          instructions?: string | null;
+          defaultModel?: string | null;
+          defaultExecutionMode?: ExecutionMode | null;
+          defaultApprovalProfile?: ApprovalProfile | null;
+          defaultReasoningEffort?: ReasoningEffort | null;
+          allowedInstances?: readonly string[] | null;
+          worktreeBaseRef?: string | null;
+          approvalRules?: readonly PermissionRule[] | null;
+          scripts?: readonly ProjectScriptRecord[] | null;
       }
     | {
           type: "project.delete";
@@ -98,8 +120,28 @@ export type HarnessCommand =
           driverInstanceId?: string;
           model?: string;
           executionMode?: ExecutionMode;
+          reasoningEffort?: ReasoningEffort;
+          approvalProfile?: ApprovalProfile;
+          capabilityBoundary?: Partial<CapabilityBoundary>;
           target?: TargetSpec;
           worktree?: boolean;
+      }
+    | {
+          type: "thread.update";
+          threadId: string;
+          title?: string;
+          pinned?: boolean;
+          unread?: boolean;
+          archived?: boolean;
+          approvalProfile?: ApprovalProfile;
+          executionMode?: ExecutionMode;
+          reasoningEffort?: ReasoningEffort;
+          capabilityBoundary?: Partial<CapabilityBoundary>;
+          propagateToChildren?: boolean;
+      }
+    | {
+          type: "thread.delete";
+          threadId: string;
       }
     | {
           type: "thread.send";
@@ -109,8 +151,25 @@ export type HarnessCommand =
           executionMode?: ExecutionMode;
           driverInstanceId?: string;
           model?: string;
-          attachments?: AttachmentRef[];
+          reasoningEffort?: ReasoningEffort;
+          approvalProfile?: ApprovalProfile;
+          attachments?: readonly (AttachmentRecord | AttachmentRef)[];
           idempotencyKey?: string;
+      }
+    | {
+          type: "thread.cancel_queued_turn";
+          threadId: string;
+          turnId: string;
+      }
+    | {
+          type: "thread.edit_queued_turn";
+          threadId: string;
+          turnId: string;
+          message: string;
+      }
+    | {
+          type: "thread.compact";
+          threadId: string;
       }
     | {
           type: "thread.abort";
@@ -137,6 +196,8 @@ export type HarnessCommand =
           approvalId: string;
           decision: ApprovalDecision;
           reason?: string;
+          rulePattern?: string;
+          ruleLabel?: string;
       }
     | {
           type: "memory.upsert";
@@ -155,6 +216,10 @@ export type HarnessCommand =
           memoryId: string;
       }
     | {
+          type: "diff.refresh";
+          threadId: string;
+      }
+    | {
           type: "diff.add_comment";
           threadId: string;
           filePath: string;
@@ -163,12 +228,37 @@ export type HarnessCommand =
           sendToAgent?: boolean;
       }
     | {
+          type: "diff.resolve_comment";
+          threadId: string;
+          commentId: string;
+          resolved: boolean;
+      }
+    | {
           type: "driver.upsert";
           config: DriverInstanceConfig;
       }
     | {
           type: "driver.delete";
           driverInstanceId: string;
+      }
+    | {
+          type: "driver.probe";
+          driverInstanceId?: string;
+      }
+    | {
+          type: "favorites.toggle";
+          driverInstanceId: string;
+          model: string;
+      }
+    | {
+          type: "permission.upsert_rule";
+          rule: Omit<PermissionRule, "id" | "createdAt"> & { readonly id?: string };
+      }
+    | {
+          type: "permission.delete_rule";
+          ruleId: string;
+          projectId?: string;
+          threadId?: string;
       }
     | {
           type: "schedule.upsert";
@@ -271,6 +361,8 @@ export interface AgentSpawnInput {
     model?: string;
     worktree?: boolean;
     executionMode?: ExecutionMode;
+    approvalProfile?: ApprovalProfile;
+    reasoningEffort?: ReasoningEffort;
 }
 
 export interface AgentSpawnResult {

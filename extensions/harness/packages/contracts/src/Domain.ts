@@ -1,3 +1,10 @@
+import type {
+    ApprovalProfile,
+    CapabilityBoundary,
+    PermissionRule,
+    SuggestedPermissionRule,
+} from "./Permissions.js";
+
 export type JsonPrimitive = string | number | boolean | null;
 export type JsonObject = { [key: string]: JsonValue };
 export type JsonValue = JsonPrimitive | JsonObject | JsonValue[];
@@ -7,6 +14,8 @@ export type DriverKind = "native" | "claude" | "codex" | "acp";
 export type ApiProtocol = "openai-responses" | "anthropic-messages" | "openai-chat" | "mock";
 
 export type ExecutionMode = "local-hybrid" | "devshell-strict";
+
+export type ReasoningEffort = "none" | "low" | "medium" | "high" | "xhigh";
 
 export type ThreadOrigin = "user" | "agent" | "bot" | "schedule";
 
@@ -28,7 +37,8 @@ export type InteractMode = "followUp" | "steer" | "interrupt";
 
 export type ApprovalSource = "driver" | "bridge";
 
-export type ApprovalDecision = "approve" | "approve_session" | "deny";
+export type ApprovalDecision =
+    "approve" | "approve_session" | "approve_rule" | "approve_project_rule" | "deny";
 
 export type ApprovalStatus = "pending" | "approved" | "denied" | "expired";
 
@@ -45,6 +55,44 @@ export type SystemNoticeLevel = "info" | "warning" | "error";
 export type DiffFileStatus = "added" | "modified" | "deleted" | "renamed";
 
 export type ChannelKind = "telegram" | "feishu" | "discord" | "qq" | "webhook" | "custom";
+
+export interface ModelDescriptor {
+    readonly id: string;
+    readonly label?: string;
+    readonly contextWindow?: number;
+    readonly reasoningLevels?: readonly ReasoningEffort[];
+    readonly defaultEffort?: ReasoningEffort;
+    readonly supportsVision?: boolean;
+}
+
+export interface SlashCommandDescriptor {
+    readonly name: string;
+    readonly description: string;
+    readonly source: "harness" | "provider" | "skill";
+    readonly argumentHint?: string;
+}
+
+export interface AttachmentRecord {
+    readonly id: string;
+    readonly name: string;
+    readonly mimeType: string;
+    readonly size: number;
+    readonly path?: string;
+    readonly url?: string;
+    readonly previewDataUrl?: string;
+}
+
+export interface ProjectScriptRecord {
+    readonly id: string;
+    readonly name: string;
+    readonly command: string;
+    readonly description?: string;
+}
+
+export interface FavoriteModelRef {
+    readonly driverInstanceId: string;
+    readonly model: string;
+}
 
 export interface WorktreeSpec {
     branch: string;
@@ -70,6 +118,11 @@ export interface DriverCapabilities {
     mcpInjection: boolean;
     disableBuiltinTools: boolean;
     modelSelection: boolean;
+    readonly reasoningEffort?: boolean;
+    readonly planMode?: boolean;
+    readonly availableCommands?: boolean;
+    readonly nativeSessions?: boolean;
+    readonly vision?: boolean;
 }
 
 export interface DriverInstanceConfig {
@@ -85,6 +138,24 @@ export interface DriverInstanceConfig {
     args?: string[];
     envKeys?: string[];
     defaultExecutionMode?: ExecutionMode;
+    readonly accountTag?: string;
+    readonly defaultApprovalProfile?: ApprovalProfile;
+    readonly defaultReasoningEffort?: ReasoningEffort;
+    readonly extraEnv?: Readonly<Record<string, string>>;
+}
+
+export interface DriverStatusEntry {
+    config: DriverInstanceConfig;
+    capabilities: DriverCapabilities;
+    available: boolean;
+    detail?: string;
+    readonly version?: string;
+    readonly models?: readonly ModelDescriptor[];
+    readonly modes?: readonly string[];
+    readonly reasoningLevels?: readonly ReasoningEffort[];
+    readonly commands?: readonly SlashCommandDescriptor[];
+    readonly accountLabel?: string;
+    readonly quotaSummary?: string;
 }
 
 export interface ProjectRecord {
@@ -94,6 +165,14 @@ export interface ProjectRecord {
     defaultDriverInstanceId?: string;
     gitWorktreeDefault?: boolean;
     instructions?: string;
+    readonly defaultModel?: string;
+    readonly defaultExecutionMode?: ExecutionMode;
+    readonly defaultApprovalProfile?: ApprovalProfile;
+    readonly defaultReasoningEffort?: ReasoningEffort;
+    readonly allowedInstances?: readonly string[];
+    readonly worktreeBaseRef?: string;
+    readonly approvalRules?: readonly PermissionRule[];
+    readonly scripts?: readonly ProjectScriptRecord[];
     createdAt: string;
     updatedAt: string;
 }
@@ -127,6 +206,13 @@ export interface ThreadRecord {
     lastTurnId?: string;
     pendingApprovalCount: number;
     lastActivity?: string;
+    readonly pinned?: boolean;
+    readonly unread?: boolean;
+    readonly reasoningEffort?: ReasoningEffort;
+    readonly approvalProfile?: ApprovalProfile;
+    readonly capabilityBoundary?: CapabilityBoundary;
+    readonly contextWindow?: number;
+    readonly totalTokens?: number;
     createdAt: string;
     updatedAt: string;
 }
@@ -143,6 +229,8 @@ export interface TurnRecord {
     state: RunState;
     inputText: string;
     mode: InteractMode;
+    readonly reasoningEffort?: ReasoningEffort;
+    readonly approvalProfile?: ApprovalProfile;
     checkpointRef?: string;
     error?: string;
     tokenUsage?: TokenUsage;
@@ -157,6 +245,7 @@ export interface AttachmentRef {
     path?: string;
     url?: string;
     size?: number;
+    previewDataUrl?: string;
 }
 
 export interface DiffSummaryFile {
@@ -173,7 +262,7 @@ export interface UserMessageStepItem {
     turnId: string;
     seq: number;
     text: string;
-    attachments?: AttachmentRef[];
+    attachments?: readonly (AttachmentRecord | AttachmentRef)[];
     createdAt: string;
 }
 
@@ -286,6 +375,7 @@ export interface ApprovalRecord {
     toolName: string;
     summary: string;
     input?: JsonValue;
+    readonly suggestedRule?: SuggestedPermissionRule;
     status: ApprovalStatus;
     decision?: ApprovalDecision;
     reason?: string;
