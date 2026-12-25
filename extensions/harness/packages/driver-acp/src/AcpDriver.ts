@@ -1,9 +1,15 @@
+import { basename } from "node:path";
 import { StringDecoder } from "node:string_decoder";
 
 import type {
     ApprovalDecision,
+    ApprovalProfile,
     DriverCapabilities,
     DriverInstanceConfig,
+    MemoryRecord,
+    ModelDescriptor,
+    ReasoningEffort,
+    SlashCommandDescriptor,
     TokenUsage,
     ToolCallSource,
 } from "@portable-devshell/harness-contracts";
@@ -11,7 +17,9 @@ import {
     asNumber,
     asString,
     defaultProcessSpawner,
+    isApprovalAllowed,
     isRecord,
+    isSessionScopeApproval,
     JsonRpcError,
     probeCliBinary,
     StdioJsonRpcClient,
@@ -40,7 +48,23 @@ export const ACP_DRIVER_CAPABILITIES: DriverCapabilities = {
     approvalInterception: true,
     mcpInjection: true,
     disableBuiltinTools: false,
-    modelSelection: false,
+    modelSelection: true,
+    reasoningEffort: true,
+    planMode: true,
+    availableCommands: true,
+};
+
+const AGY_DEFAULT_MODES: readonly string[] = ["plan", "accept-edits", "auto"];
+
+const ACP_REASONING_LEVELS: readonly ReasoningEffort[] = ["none", "low", "medium", "high", "xhigh"];
+
+const AGY_MODELS_PROBE_TIMEOUT_MS = 3_000;
+
+const APPROVAL_PROFILE_MODE_CANDIDATES: Readonly<Record<ApprovalProfile, readonly string[]>> = {
+    plan: ["plan"],
+    supervised: ["default", "ask"],
+    "workspace-auto": ["accept-edits", "acceptEdits", "accept_edits"],
+    "full-auto": ["auto", "yolo", "bypass-permissions", "bypassPermissions"],
 };
 
 export interface AcpDriverOptions {
@@ -71,6 +95,447 @@ interface AcpHttpMcpServer {
     name: string;
     url: string;
     headers: readonly AcpHttpHeader[];
+}
+
+interface AcpModelOption {
+    modelId: string;
+    name?: string;
+    description?: string;
+}
+
+interface AcpModeOption {
+    id: string;
+    name?: string;
+    description?: string;
+}
+
+interface AcpConfigOptionChoice {
+    value: string;
+    name?: string;
+    description?: string;
+}
+
+interface AcpConfigOption {
+    id: string;
+    name?: string;
+    category?: string;
+    currentValue?: string;
+    options: readonly AcpConfigOptionChoice[];
+}
+
+interface AcpSessionState {
+    currentModelId?: string;
+    availableModels: readonly AcpModelOption[];
+    hasModelsField: boolean;
+    currentModeId?: string;
+    availableModes: readonly AcpModeOption[];
+    hasModesField: boolean;
+    configOptions: readonly AcpConfigOption[];
+}
+
+function buildChildEnv(
+    baseEnv: Readonly<Record<string, string | undefined>>,
+    instance: DriverInstanceConfig,
+): Record<string, string> {
+    const env = stripAmbientCredentials(baseEnv, instance.envKeys);
+    if (instance.extraEnv) {
+        for (const [key, value] of Object.entries(instance.extraEnv)) {
+            env[key] = value;
+        }
+    }
+    return env;
+}
+
+function isAgyCommand(command: string): boolean {
+    const normalized = basename(command)
+        .replace(/\.(exe|cmd|bat)$/iu, "")
+        .toLowerCase();
+    return normalized === "agy";
+}
+
+function stripTerminalNoise(line: string): string {
+    const afterCarriage = line.includes("\r") ? line.slice(line.lastIndexOf("\r") + 1) : line;
+    // Strip ANSI CSI escape sequences without using control-char literals in regexes.
+    let result = "";
+    for (let i = 0; i < afterCarriage.length; i += 1) {
+        const code = afterCarriage.charCodeAt(i);
+        if (code === 0x1b && afterCarriage[i + 1] === "[") {
+            let j = i + 2;
+            while (j < afterCarriage.length) {
+                const c = afterCarriage.charCodeAt(j);
+                if (c >= 0x40 && c <= 0x7e) {
+                    break;
+                }
+                j += 1;
+            }
+            i = j;
+            continue;
+        }
+        result += afterCarriage[i];
+    }
+    return result.trim();
+}
+
+function inferEffortFromModelId(id: string): ReasoningEffort | undefined {
+    const lower = id.toLowerCase();
+    if (lower.endsWith("-xhigh") || lower.includes("(xhigh)")) return "xhigh";
+    if (lower.endsWith("-high") || lower.includes("(high)")) return "high";
+    if (lower.endsWith("-medium") || lower.includes("(medium)")) return "medium";
+    if (lower.endsWith("-low") || lower.includes("(low)")) return "low";
+    if (lower.endsWith("-none") || lower.includes("(none)")) return "none";
+    return undefined;
+}
+
+export function parseAgyModelsOutput(stdout: string): ModelDescriptor[] {
+    const descriptors: ModelDescriptor[] = [];
+    const seen = new Set<string>();
+    const modelIdPattern = /^[A-Za-z0-9][A-Za-z0-9._:/-]*$/u;
+
+    for (const rawLine of stdout.split("\n")) {
+        const line = stripTerminalNoise(rawLine);
+        if (!line) continue;
+        if (line.toLowerCase().startsWith("fetching ")) continue;
+
+        let id = "";
+        let label: string | undefined;
+
+        if (line.includes("\t")) {
+            const parts = line
+                .split("\t")
+                .map((part) => part.trim())
+                .filter((part) => part.length > 0);
+            id = parts[0] ?? "";
+            label = parts.length > 1 ? parts.slice(1).join(" ") : undefined;
+        } else {
+            const parts = line
+                .split(/\s{2,}/u)
+                .map((part) => part.trim())
+                .filter((part) => part.length > 0);
+            if (parts.length >= 2) {
+                id = parts[0] ?? "";
+                label = parts.slice(1).join(" ");
+            } else if (!line.includes(" ")) {
+                id = line;
+            }
+        }
+
+        if (!id || !modelIdPattern.test(id) || seen.has(id)) continue;
+        seen.add(id);
+
+        const defaultEffort = inferEffortFromModelId(id);
+        descriptors.push({
+            id,
+            ...(label ? { label } : {}),
+            ...(defaultEffort ? { defaultEffort } : {}),
+        });
+    }
+
+    return descriptors;
+}
+
+async function probeAgyModels(
+    spawner: ProcessSpawner,
+    command: string,
+    env: Record<string, string>,
+    options: {
+        timeoutMs: number;
+        signal?: AbortSignal;
+        graceMs: number;
+    },
+): Promise<ModelDescriptor[]> {
+    if (options.signal?.aborted) {
+        return [];
+    }
+
+    return new Promise<ModelDescriptor[]>((resolve) => {
+        let settled = false;
+        let stdout = "";
+        const stdoutDecoder = new StringDecoder("utf8");
+        let child: ManagedChildProcess;
+
+        const finish = (models: ModelDescriptor[]): void => {
+            if (settled) return;
+            settled = true;
+            clearTimeout(timer);
+            options.signal?.removeEventListener("abort", onAbort);
+            resolve(models);
+        };
+
+        const killChild = (): void => {
+            terminateChildProcess(child, options.graceMs);
+        };
+
+        const onAbort = (): void => {
+            killChild();
+            finish([]);
+        };
+
+        const timer = setTimeout(() => {
+            killChild();
+            finish([]);
+        }, options.timeoutMs);
+        timer.unref?.();
+
+        try {
+            child = spawner(command, ["models"], {
+                stdio: ["ignore", "pipe", "pipe"],
+                env,
+            });
+        } catch {
+            finish([]);
+            return;
+        }
+
+        options.signal?.addEventListener("abort", onAbort, { once: true });
+        if (options.signal?.aborted) {
+            onAbort();
+            return;
+        }
+
+        child.stdout?.on("data", (chunk: Buffer | string) => {
+            if (stdout.length < 65_536) {
+                stdout += typeof chunk === "string" ? chunk : stdoutDecoder.write(chunk);
+            }
+        });
+
+        // Drain stderr so the child cannot block on a full pipe.
+        child.stderr?.resume();
+
+        child.once("error", () => {
+            finish([]);
+        });
+
+        child.once("close", (code) => {
+            if (stdout.length < 65_536) {
+                stdout += stdoutDecoder.end();
+            }
+            if (code === 0) {
+                finish(parseAgyModelsOutput(stdout));
+                return;
+            }
+            finish([]);
+        });
+    });
+}
+
+function mergeModelDescriptors(
+    discovered: readonly ModelDescriptor[],
+    configuredModels?: readonly string[],
+): { models: string[]; modelDescriptors: ModelDescriptor[] } {
+    const modelDescriptors: ModelDescriptor[] = [];
+    const seen = new Set<string>();
+
+    for (const descriptor of discovered) {
+        if (!descriptor.id || seen.has(descriptor.id)) continue;
+        seen.add(descriptor.id);
+        modelDescriptors.push(descriptor);
+    }
+
+    if (configuredModels) {
+        for (const rawId of configuredModels) {
+            const id = rawId.trim();
+            if (!id || seen.has(id)) continue;
+            seen.add(id);
+            const defaultEffort = inferEffortFromModelId(id);
+            modelDescriptors.push({
+                id,
+                ...(defaultEffort ? { defaultEffort } : {}),
+            });
+        }
+    }
+
+    return {
+        models: modelDescriptors.map((item) => item.id),
+        modelDescriptors,
+    };
+}
+
+function parseConfigOptionChoices(rawOptions: unknown): AcpConfigOptionChoice[] {
+    if (!Array.isArray(rawOptions)) return [];
+    const choices: AcpConfigOptionChoice[] = [];
+    for (const entry of rawOptions) {
+        if (typeof entry === "string") {
+            if (entry) choices.push({ value: entry });
+            continue;
+        }
+        if (!isRecord(entry)) continue;
+        if (Array.isArray(entry.options)) {
+            choices.push(...parseConfigOptionChoices(entry.options));
+            continue;
+        }
+        const value = asString(entry.value) ?? asString(entry.id);
+        if (!value) continue;
+        choices.push({
+            value,
+            name: asString(entry.name),
+            description: asString(entry.description),
+        });
+    }
+    return choices;
+}
+
+function parseAcpSessionState(raw: unknown): AcpSessionState {
+    if (!isRecord(raw)) {
+        return {
+            availableModels: [],
+            hasModelsField: false,
+            availableModes: [],
+            hasModesField: false,
+            configOptions: [],
+        };
+    }
+
+    const availableModels: AcpModelOption[] = [];
+    let currentModelId: string | undefined;
+    let hasModelsField = false;
+
+    if (isRecord(raw.models)) {
+        hasModelsField = true;
+        currentModelId =
+            asString(raw.models.currentModelId) ?? asString(raw.models.current_model_id);
+        const rawModels = raw.models.availableModels ?? raw.models.available_models;
+        if (Array.isArray(rawModels)) {
+            for (const entry of rawModels) {
+                if (typeof entry === "string") {
+                    if (entry) availableModels.push({ modelId: entry });
+                    continue;
+                }
+                if (!isRecord(entry)) continue;
+                const modelId =
+                    asString(entry.modelId) ?? asString(entry.id) ?? asString(entry.model_id);
+                if (!modelId) continue;
+                availableModels.push({
+                    modelId,
+                    name: asString(entry.name),
+                    description: asString(entry.description),
+                });
+            }
+        }
+    }
+
+    const availableModes: AcpModeOption[] = [];
+    let currentModeId: string | undefined;
+    let hasModesField = false;
+
+    if (isRecord(raw.modes)) {
+        hasModesField = true;
+        currentModeId = asString(raw.modes.currentModeId) ?? asString(raw.modes.current_mode_id);
+        const rawModes = raw.modes.availableModes ?? raw.modes.available_modes;
+        if (Array.isArray(rawModes)) {
+            for (const entry of rawModes) {
+                if (typeof entry === "string") {
+                    if (entry) availableModes.push({ id: entry });
+                    continue;
+                }
+                if (!isRecord(entry)) continue;
+                const id = asString(entry.id) ?? asString(entry.modeId) ?? asString(entry.mode_id);
+                if (!id) continue;
+                availableModes.push({
+                    id,
+                    name: asString(entry.name),
+                    description: asString(entry.description),
+                });
+            }
+        }
+    }
+
+    const configOptions: AcpConfigOption[] = [];
+    const rawConfigOptions = raw.configOptions ?? raw.config_options;
+    if (Array.isArray(rawConfigOptions)) {
+        for (const entry of rawConfigOptions) {
+            if (!isRecord(entry)) continue;
+            const id = asString(entry.id);
+            if (!id) continue;
+            configOptions.push({
+                id,
+                name: asString(entry.name),
+                category: asString(entry.category),
+                currentValue: asString(entry.currentValue) ?? asString(entry.current_value),
+                options: parseConfigOptionChoices(entry.options),
+            });
+        }
+    }
+
+    return {
+        currentModelId,
+        availableModels,
+        hasModelsField,
+        currentModeId,
+        availableModes,
+        hasModesField,
+        configOptions,
+    };
+}
+
+function resolveModeIdForApprovalProfile(
+    profile: ApprovalProfile,
+    availableModeIds: readonly string[],
+): string | undefined {
+    const candidates = APPROVAL_PROFILE_MODE_CANDIDATES[profile];
+    for (const candidate of candidates) {
+        const exact = availableModeIds.find((id) => id === candidate);
+        if (exact) return exact;
+    }
+    for (const candidate of candidates) {
+        const lowerCandidate = candidate.toLowerCase();
+        const insensitive = availableModeIds.find((id) => id.toLowerCase() === lowerCandidate);
+        if (insensitive) return insensitive;
+    }
+    return undefined;
+}
+
+function parseAvailableCommands(raw: unknown): SlashCommandDescriptor[] {
+    if (!Array.isArray(raw)) return [];
+    const commands: SlashCommandDescriptor[] = [];
+    const seen = new Set<string>();
+
+    for (const item of raw) {
+        if (!isRecord(item)) continue;
+        const rawName = asString(item.name)?.trim();
+        if (!rawName) continue;
+        const name = rawName.startsWith("/") ? rawName.slice(1) : rawName;
+        if (!name || seen.has(name)) continue;
+        seen.add(name);
+
+        const description = asString(item.description)?.trim() ?? "";
+        const inputObj = isRecord(item.input) ? item.input : undefined;
+        const argumentHint =
+            (inputObj ? asString(inputObj.hint)?.trim() : undefined) ??
+            asString(item.argumentHint)?.trim() ??
+            asString(item.argument_hint)?.trim();
+
+        commands.push({
+            name,
+            description,
+            source: "provider",
+            ...(argumentHint ? { argumentHint } : {}),
+        });
+    }
+
+    return commands;
+}
+
+function buildNewSessionContextBlock(
+    projectInstructions?: string,
+    memorySnippets?: readonly MemoryRecord[],
+): string | undefined {
+    const sections: string[] = [];
+
+    const trimmedInstructions = projectInstructions?.trim();
+    if (trimmedInstructions) {
+        sections.push(`## Project Instructions\n${trimmedInstructions}`);
+    }
+
+    if (memorySnippets && memorySnippets.length > 0) {
+        const renderedMemories = memorySnippets.map((record) => {
+            const tagLine = record.tags.length > 0 ? ` [${record.tags.join(", ")}]` : "";
+            return `### [${record.scope}/${record.key}] ${record.title}${tagLine}\n${record.content.trim()}`;
+        });
+        sections.push(`## Shared Memory\n${renderedMemories.join("\n\n")}`);
+    }
+
+    if (sections.length === 0) return undefined;
+    return `<devshell_context>\n${sections.join("\n\n")}\n</devshell_context>`;
 }
 
 function extractContentText(content: unknown): string {
@@ -165,20 +630,12 @@ function selectPermissionOutcome(
         return undefined;
     };
 
-    if (decision === "approve") {
+    if (isApprovalAllowed(decision)) {
+        const preferredKinds = isSessionScopeApproval(decision)
+            ? ["allow_always", "allow_once"]
+            : ["allow_once", "allow_always"];
         const chosen =
-            findByKind(["allow_once", "allow_always"]) ??
-            options.find((opt) => !isRejectPermissionOption(opt));
-        if (chosen) {
-            return { outcome: { outcome: "selected", optionId: chosen.optionId } };
-        }
-        return { outcome: { outcome: "cancelled" } };
-    }
-
-    if (decision === "approve_session") {
-        const chosen =
-            findByKind(["allow_always", "allow_once"]) ??
-            options.find((opt) => !isRejectPermissionOption(opt));
+            findByKind(preferredKinds) ?? options.find((opt) => !isRejectPermissionOption(opt));
         if (chosen) {
             return { outcome: { outcome: "selected", optionId: chosen.optionId } };
         }
@@ -246,12 +703,46 @@ export class AcpDriver implements EngineDriver {
                 detail: "ACP driver instance requires command",
             };
         }
-        const env = stripAmbientCredentials(this.baseEnv, instance.envKeys);
-        return probeCliBinary(this.spawner, instance.command, env, {
+        const env = buildChildEnv(this.baseEnv, instance);
+        const health = await probeCliBinary(this.spawner, instance.command, env, {
             timeoutMs: this.probeTimeoutMs,
             signal,
             models: instance.models,
+            graceMs: this.abortGraceMs,
         });
+
+        if (!health.available) {
+            return health;
+        }
+
+        if (isAgyCommand(instance.command)) {
+            const discovered = await probeAgyModels(this.spawner, instance.command, env, {
+                timeoutMs: Math.min(this.probeTimeoutMs, AGY_MODELS_PROBE_TIMEOUT_MS),
+                signal,
+                graceMs: this.abortGraceMs,
+            });
+            const merged = mergeModelDescriptors(discovered, instance.models);
+            return {
+                ...health,
+                ...(merged.models.length > 0 ? { models: merged.models } : {}),
+                ...(merged.modelDescriptors.length > 0
+                    ? { modelDescriptors: merged.modelDescriptors }
+                    : {}),
+                modes: [...AGY_DEFAULT_MODES],
+                reasoningLevels: [...ACP_REASONING_LEVELS],
+            };
+        }
+
+        if (instance.models && instance.models.length > 0) {
+            const merged = mergeModelDescriptors([], instance.models);
+            return {
+                ...health,
+                models: merged.models,
+                modelDescriptors: merged.modelDescriptors,
+            };
+        }
+
+        return health;
     }
 
     async runTurn(
@@ -276,7 +767,7 @@ export class AcpDriver implements EngineDriver {
             };
         }
 
-        const env = stripAmbientCredentials(this.baseEnv, instance.envKeys);
+        const env = buildChildEnv(this.baseEnv, instance);
         const cwd = context.thread.target.worktree?.path ?? context.thread.target.path;
         const args = [...(instance.args ?? [])];
 
@@ -309,6 +800,7 @@ export class AcpDriver implements EngineDriver {
         const stderrDecoder = new StringDecoder("utf8");
         let stderrBuffer = "";
         let externalSessionId = context.thread.externalSessionId;
+        let currentModeId: string | undefined;
         let assistantText = "";
         let tokenUsage: TokenUsage | undefined;
         let aborted = false;
@@ -358,11 +850,44 @@ export class AcpDriver implements EngineDriver {
         });
 
         rpc.setNotificationHandler((method, params) => {
-            if (suppressUpdates) return;
             if (method !== "session/update" || !isRecord(params)) return;
             const update = isRecord(params.update) ? params.update : params;
-            const kind = asString(update.sessionUpdate);
+            const kind = asString(update.sessionUpdate) ?? asString(update.session_update);
             if (!kind) return;
+
+            if (kind === "available_commands_update") {
+                const rawCommands = update.availableCommands ?? update.available_commands;
+                if (Array.isArray(rawCommands)) {
+                    const commands = parseAvailableCommands(rawCommands);
+                    context.emit({
+                        type: "available_commands",
+                        commands,
+                    });
+                }
+                return;
+            }
+
+            if (kind === "current_mode_update") {
+                const nextModeId =
+                    asString(update.currentModeId) ??
+                    asString(update.current_mode_id) ??
+                    asString(update.modeId) ??
+                    asString(update.mode_id);
+                if (nextModeId) {
+                    const previousModeId = currentModeId;
+                    currentModeId = nextModeId;
+                    if (!suppressUpdates && previousModeId !== nextModeId) {
+                        context.emit({
+                            type: "notice",
+                            level: "info",
+                            text: `ACP session mode switched to "${nextModeId}".`,
+                        });
+                    }
+                }
+                return;
+            }
+
+            if (suppressUpdates) return;
 
             if (kind === "agent_message_chunk") {
                 const delta = extractContentText(update.content);
@@ -556,10 +1081,13 @@ export class AcpDriver implements EngineDriver {
                 isRecord(initResponse) && isRecord(initResponse.agentCapabilities)
                     ? initResponse.agentCapabilities
                     : {};
-            const supportsLoadSession = agentCapabilities.loadSession === true;
+            const supportsLoadSession =
+                agentCapabilities.loadSession === true || agentCapabilities.load_session === true;
             const mcpCapabilities = isRecord(agentCapabilities.mcpCapabilities)
                 ? agentCapabilities.mcpCapabilities
-                : undefined;
+                : isRecord(agentCapabilities.mcp_capabilities)
+                  ? agentCapabilities.mcp_capabilities
+                  : undefined;
             const supportsHttpMcp = mcpCapabilities?.http === true;
 
             let mcpServers: AcpHttpMcpServer[] = [];
@@ -576,30 +1104,33 @@ export class AcpDriver implements EngineDriver {
             }
 
             const sessionCwd = cwd || process.cwd();
+            let isNewSession = false;
+            let sessionResponse: unknown;
 
             if (context.thread.externalSessionId && supportsLoadSession) {
                 suppressUpdates = true;
                 try {
-                    const loadResponse = await rpc.request("session/load", {
+                    sessionResponse = await rpc.request("session/load", {
                         sessionId: context.thread.externalSessionId,
                         cwd: sessionCwd,
                         mcpServers,
                     });
                     const loadedId =
-                        isRecord(loadResponse) && asString(loadResponse.sessionId)
-                            ? asString(loadResponse.sessionId)
+                        isRecord(sessionResponse) && asString(sessionResponse.sessionId)
+                            ? asString(sessionResponse.sessionId)
                             : context.thread.externalSessionId;
                     externalSessionId = loadedId;
                 } finally {
                     suppressUpdates = false;
                 }
             } else {
-                const newResponse = await rpc.request("session/new", {
+                isNewSession = true;
+                sessionResponse = await rpc.request("session/new", {
                     cwd: sessionCwd,
                     mcpServers,
                 });
-                const createdId = isRecord(newResponse)
-                    ? asString(newResponse.sessionId)
+                const createdId = isRecord(sessionResponse)
+                    ? asString(sessionResponse.sessionId)
                     : undefined;
                 if (!createdId) {
                     return {
@@ -608,6 +1139,11 @@ export class AcpDriver implements EngineDriver {
                     };
                 }
                 externalSessionId = createdId;
+            }
+
+            const sessionState = parseAcpSessionState(sessionResponse);
+            if (currentModeId === undefined && sessionState.currentModeId !== undefined) {
+                currentModeId = sessionState.currentModeId;
             }
 
             if (externalSessionId) {
@@ -624,11 +1160,157 @@ export class AcpDriver implements EngineDriver {
                 };
             }
 
+            const runOptionalSessionMutation = async (
+                method: string,
+                params: Record<string, unknown>,
+                description: string,
+            ): Promise<boolean> => {
+                try {
+                    await rpc.request(method, params);
+                    return true;
+                } catch (error) {
+                    if (aborted || context.signal.aborted || exited) {
+                        throw error;
+                    }
+                    const unsupported = error instanceof JsonRpcError && error.code === -32601;
+                    const reason = error instanceof Error ? error.message : String(error);
+                    context.emit({
+                        type: "notice",
+                        level: "warning",
+                        text: unsupported
+                            ? `ACP agent does not support ${method} (${description}); continuing with agent defaults.`
+                            : `Failed to apply ${description} via ${method}: ${reason}`,
+                    });
+                    return false;
+                }
+            };
+
+            const desiredModel = context.thread.model ?? instance.model;
+            if (desiredModel && externalSessionId) {
+                if (sessionState.hasModelsField) {
+                    if (desiredModel !== sessionState.currentModelId) {
+                        await runOptionalSessionMutation(
+                            "session/set_model",
+                            { sessionId: externalSessionId, modelId: desiredModel },
+                            `model "${desiredModel}"`,
+                        );
+                    }
+                } else {
+                    const modelConfig = sessionState.configOptions.find(
+                        (opt) => opt.category === "model" || opt.id === "model",
+                    );
+                    if (modelConfig && desiredModel !== modelConfig.currentValue) {
+                        await runOptionalSessionMutation(
+                            "session/set_config_option",
+                            {
+                                sessionId: externalSessionId,
+                                configId: modelConfig.id,
+                                value: desiredModel,
+                            },
+                            `model "${desiredModel}"`,
+                        );
+                    }
+                }
+            }
+
+            const effectiveApprovalProfile =
+                context.approvalProfile ??
+                context.thread.approvalProfile ??
+                instance.defaultApprovalProfile;
+            if (effectiveApprovalProfile && externalSessionId) {
+                if (sessionState.availableModes.length > 0) {
+                    const matchedModeId = resolveModeIdForApprovalProfile(
+                        effectiveApprovalProfile,
+                        sessionState.availableModes.map((mode) => mode.id),
+                    );
+                    if (matchedModeId && matchedModeId !== currentModeId) {
+                        const applied = await runOptionalSessionMutation(
+                            "session/set_mode",
+                            { sessionId: externalSessionId, modeId: matchedModeId },
+                            `mode "${matchedModeId}" for approval profile "${effectiveApprovalProfile}"`,
+                        );
+                        if (applied) {
+                            currentModeId = matchedModeId;
+                        }
+                    }
+                } else {
+                    const modeConfig = sessionState.configOptions.find(
+                        (opt) => opt.category === "mode" || opt.id === "mode",
+                    );
+                    if (modeConfig && modeConfig.options.length > 0) {
+                        const matchedModeValue = resolveModeIdForApprovalProfile(
+                            effectiveApprovalProfile,
+                            modeConfig.options.map((choice) => choice.value),
+                        );
+                        if (matchedModeValue && matchedModeValue !== modeConfig.currentValue) {
+                            const applied = await runOptionalSessionMutation(
+                                "session/set_config_option",
+                                {
+                                    sessionId: externalSessionId,
+                                    configId: modeConfig.id,
+                                    value: matchedModeValue,
+                                },
+                                `mode "${matchedModeValue}" for approval profile "${effectiveApprovalProfile}"`,
+                            );
+                            if (applied) {
+                                currentModeId = matchedModeValue;
+                            }
+                        }
+                    }
+                }
+            }
+
+            const desiredEffort =
+                context.reasoningEffort ??
+                context.thread.reasoningEffort ??
+                instance.defaultReasoningEffort;
+            if (desiredEffort && externalSessionId) {
+                const effortConfig = sessionState.configOptions.find(
+                    (opt) =>
+                        opt.category === "thought_level" ||
+                        opt.category === "reasoning_effort" ||
+                        opt.id === "thought_level" ||
+                        opt.id === "reasoning_effort" ||
+                        opt.id === "reasoningEffort",
+                );
+                if (effortConfig && effortConfig.options.length > 0) {
+                    const lowerEffort = desiredEffort.toLowerCase();
+                    const matchedChoice = effortConfig.options.find(
+                        (choice) => choice.value.toLowerCase() === lowerEffort,
+                    );
+                    if (matchedChoice && matchedChoice.value !== effortConfig.currentValue) {
+                        await runOptionalSessionMutation(
+                            "session/set_config_option",
+                            {
+                                sessionId: externalSessionId,
+                                configId: effortConfig.id,
+                                value: matchedChoice.value,
+                            },
+                            `reasoning effort "${matchedChoice.value}"`,
+                        );
+                    }
+                }
+            }
+
+            if (aborted) {
+                return {
+                    status: "aborted",
+                    externalSessionId,
+                };
+            }
+
+            const contextBlock = isNewSession
+                ? buildNewSessionContextBlock(context.projectInstructions, context.memorySnippets)
+                : undefined;
+            const promptText = contextBlock
+                ? `${contextBlock}\n\n${context.inputText}`
+                : context.inputText;
+
             const promptResponse = await rpc.request(
                 "session/prompt",
                 {
                     sessionId: externalSessionId,
-                    prompt: [{ type: "text", text: context.inputText }],
+                    prompt: [{ type: "text", text: promptText }],
                 },
                 0,
             );
