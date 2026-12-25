@@ -968,3 +968,23 @@ test("Extension host snapshots public visibility atomically, ignores retirement 
     await host4.stop();
     assert.ok(objectRegistry4.revision > rev4);
 });
+
+test("Extension host schedules deferred recovery retry when recovery hits cooldown", async (t) => {
+    t.mock.method(console, "warn", () => undefined);
+    let currentGen: ExtensionGeneration | undefined;
+    let loads = 0;
+    const { host } = await startHost(t, {
+        extensions: { example: { enabled: true, selectedGeneration: "a" } },
+        load: async (id, name) => {
+            loads++;
+            return (currentGen = generation(id, name, () => `gen-${loads}`));
+        },
+    });
+    assert.equal(await invokeObj(host, "example", "init"), "gen-1");
+    // First fault recovers immediately (attempts = 1); second fault inside 250ms cooldown schedules deferred retry.
+    currentGen!.fault(new Error("first fault"));
+    await waitFor(() => loads === 2);
+    currentGen!.fault(new Error("second fault within cooldown"));
+    await waitFor(async () => loads === 3 && (await host.list())[0]?.state === "active");
+    assert.equal(await invokeObj(host, "example", "after-deferred"), "gen-3");
+});

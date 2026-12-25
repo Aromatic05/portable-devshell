@@ -30,6 +30,7 @@ export const resolveControlWebAssetsDirectory = (): string =>
     fileURLToPath(new URL("../../../../web/dist/", import.meta.url));
 
 import type { ExtensionRuntime } from "../../extension/Api.js";
+import type { ObjectRegistry } from "../../object/Api.js";
 import { toMcpOAuthApprovalConfig } from "../mcp/Runtime.js";
 import type { ControlTransportListener } from "../transport/channel/Listener.js";
 import { ControlWebSocketAccessService } from "./auth/Access.js";
@@ -64,6 +65,7 @@ interface ControlWebRuntimeOptions {
         ): McpOAuthProtectedResource;
     };
     oauthDirectory: string;
+    objectRegistry?: ObjectRegistry;
 }
 
 interface WebRuntimeGeneration {
@@ -71,6 +73,7 @@ interface WebRuntimeGeneration {
     host: HttpHost;
     listener: ControlWebSocketListener;
     sessions: ControlWebSessionService;
+    unsubscribeRevocations: () => void;
 }
 
 export class ControlWebRuntime {
@@ -83,6 +86,7 @@ export class ControlWebRuntime {
     #host?: HttpHost;
     #listener?: ControlWebSocketListener;
     #sessions?: ControlWebSessionService;
+    #unsubscribeRevocations?: () => void;
     #network?: ControlNetworkConfig;
     #publicBaseUrl?: string;
     #webConfig!: ControlConfig["web"];
@@ -97,6 +101,7 @@ export class ControlWebRuntime {
         this.#flow = runtime?.flow;
         this.#listener = runtime?.listener;
         this.#sessions = runtime?.sessions;
+        this.#unsubscribeRevocations = runtime?.unsubscribeRevocations;
     }
 
     get listener(): ControlWebSocketListener | undefined {
@@ -200,6 +205,8 @@ export class ControlWebRuntime {
         } catch (error) {
             failures.push(error);
         }
+        this.#unsubscribeRevocations?.();
+        this.#unsubscribeRevocations = undefined;
         this.#flow = undefined;
         this.#flowUninstall = undefined;
         if (failures.length > 0) throw new AggregateError(failures, "Web OAuth cleanup failed.");
@@ -214,6 +221,7 @@ export class ControlWebRuntime {
         const previousListener = this.#listener;
         const previousFlow = this.#flow;
         const previousFlowUninstall = this.#flowUninstall;
+        const previousUnsubscribeRevocations = this.#unsubscribeRevocations;
         let previousFlowRemoved = false;
         let nextRuntime: WebRuntimeGeneration | undefined;
         let nextFlowUninstall: (() => void) | undefined;
@@ -233,6 +241,8 @@ export class ControlWebRuntime {
             this.#sessions = nextRuntime.sessions;
             this.#flow = nextRuntime.flow;
             this.#flowUninstall = nextFlowUninstall;
+            this.#unsubscribeRevocations = nextRuntime.unsubscribeRevocations;
+            previousUnsubscribeRevocations?.();
             if (previousHost !== undefined && previousHost !== this.#host) {
                 await previousHost.dispose().catch(reportRetiredWebHostFailure);
             }
@@ -243,6 +253,11 @@ export class ControlWebRuntime {
             }
         } catch (error) {
             const rollbackFailures: unknown[] = [];
+            try {
+                nextRuntime?.unsubscribeRevocations();
+            } catch (rollbackError) {
+                rollbackFailures.push(rollbackError);
+            }
             try {
                 nextFlowUninstall?.();
             } catch (rollbackError) {
@@ -290,6 +305,27 @@ export class ControlWebRuntime {
             storageFile: join(this.#options.oauthDirectory, "web-sessions.json"),
         });
         const flow = this.#createOAuthFlow(http, basePath, secureCookie, sessions);
+        const registry = this.#options.objectRegistry;
+        const unsubscribeSessionRevoked =
+            registry === undefined
+                ? undefined
+                : sessions.onRevoked(() => {
+                      registry.bumpPolicyEpoch({
+                          kind: "policy",
+                          path: "/auth/web/sessions",
+                          removed: true,
+                      });
+                  });
+        const unsubscribeOAuthRevoked =
+            registry === undefined || flow === undefined
+                ? undefined
+                : flow.onAccessRevoked(() => {
+                      registry.bumpPolicyEpoch({
+                          kind: "policy",
+                          path: "/auth/oauth/grants",
+                          removed: true,
+                      });
+                  });
         const access = new ControlWebSocketAccessService({
             sessions,
             ...(flow === undefined
@@ -347,6 +383,10 @@ export class ControlWebRuntime {
                 },
             }),
             sessions,
+            unsubscribeRevocations: () => {
+                unsubscribeSessionRevoked?.();
+                unsubscribeOAuthRevoked?.();
+            },
         };
     }
 
