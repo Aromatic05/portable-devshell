@@ -42,6 +42,19 @@ export interface SendCommandOptions {
     timeoutMs?: number;
 }
 
+export interface HarnessTransportLike {
+    getState(): ConnectionState;
+    getLastError(): string | undefined;
+    getAttempt(): number;
+    connect(): void;
+    disconnect(code?: number, reason?: string): void;
+    probe(): Promise<boolean>;
+    resubscribeShell(cursor?: ReplayCursor): boolean;
+    subscribeThread(threadId: string, cursor?: ReplayCursor): boolean;
+    unsubscribeThread(threadId: string): boolean;
+    sendCommand(command: HarnessCommand, options?: SendCommandOptions): Promise<JsonValue>;
+}
+
 export class HarnessCommandError extends Error {
     readonly code: string;
     readonly requestId: string;
@@ -191,7 +204,7 @@ function isWsServerMessage(value: unknown): value is WsServerMessage {
     }
 }
 
-export class ConnectionSupervisor {
+export class ConnectionSupervisor implements HarnessTransportLike {
     private readonly options: ConnectionSupervisorOptions;
     private readonly webSocketFactory: WebSocketFactory;
     private readonly backoffBaseMs: number;
@@ -418,6 +431,7 @@ export class ConnectionSupervisor {
         this.teardownSocket(true, 1000, "Replacing socket");
         this.clearHandshakeTimer();
         this.clearHealthyTimer();
+        this.resolveProbe(false);
 
         const generation = ++this.generation;
         this.handshakeComplete = false;
@@ -591,7 +605,7 @@ export class ConnectionSupervisor {
         if (generation !== this.generation) {
             return;
         }
-        this.teardownSocket(true, 1006, reason);
+        this.teardownSocket(true, 4000, reason);
         this.handleSocketClose(generation, { reason });
     }
 
@@ -631,6 +645,7 @@ export class ConnectionSupervisor {
     private replaceDeadSocket(reason: string): void {
         this.clearHandshakeTimer();
         this.clearHealthyTimer();
+        this.resolveProbe(false);
         this.teardownSocket(true, 4000, reason);
         this.handshakeComplete = false;
         this.rejectAllPendingCommands(

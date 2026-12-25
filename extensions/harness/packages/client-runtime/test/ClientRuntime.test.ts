@@ -24,11 +24,14 @@ import {
     WS_READY_STATE_CONNECTING,
     WS_READY_STATE_OPEN,
     applyEventEnvelope,
+    applyMemoriesSnapshot,
     applyShellSnapshot,
     applyThreadSnapshot,
     computeReconnectDelayMs,
     createInitialHarnessClientState,
+    deriveRpcUrl,
     deriveWebSocketUrl,
+    setActiveThread,
     type FetchLike,
     type WebSocketLike,
 } from "../src/index.js";
@@ -1199,5 +1202,262 @@ describe("HarnessClient & ConnectionSupervisor", () => {
         assert.equal(state.threads.thr_1.runState, "failed");
         assert.equal(state.threadDetails.thr_1.turns[0].state, "failed");
         assert.equal(state.threadDetails.thr_1.turns[0].error, "provider crashed");
+    });
+
+    it("hydrates memories into state.memories and removes them cleanly on live memory.deleted (no zombies)", async () => {
+        const sockets: FakeWebSocket[] = [];
+        const mem1: MemoryRecord = {
+            id: "mem_1",
+            scope: "global",
+            key: "rule",
+            title: "Rule 1",
+            content: "Always check types",
+            tags: ["ts"],
+            createdAt: "2026-01-01T00:00:00.000Z",
+            updatedAt: "2026-01-01T00:00:00.000Z",
+        };
+        const mem2: MemoryRecord = {
+            id: "mem_2",
+            scope: "project",
+            projectId: "proj_1",
+            key: "build",
+            title: "Build cmd",
+            content: "pnpm build",
+            tags: [],
+            createdAt: "2026-01-01T00:00:00.000Z",
+            updatedAt: "2026-01-01T00:00:00.000Z",
+        };
+        const client = new HarnessClient({
+            baseUrl: "http://127.0.0.1:4310///",
+            webSocketFactory: (url) => {
+                const ws = new FakeWebSocket(url);
+                sockets.push(ws);
+                return ws;
+            },
+            fetch: async () => ({
+                ok: true,
+                status: 200,
+                statusText: "OK",
+                json: async () => ({ memories: [mem1, mem2] }),
+                text: async () => "",
+            }),
+        });
+
+        client.connect();
+        completeHandshake(sockets[0], "log_v1", 10);
+        sockets[0].receiveServer({
+            type: "shell_snapshot",
+            snapshot: makeShellSnapshot(),
+        });
+
+        await client.refreshMemories();
+        assert.equal(Object.keys(client.getSnapshot().memories).length, 2);
+        assert.equal(client.getSnapshot().memories.mem_1.title, "Rule 1");
+
+        // Live memory.deleted removes mem_1 directly from single source of truth
+        sockets[0].receiveServer({
+            type: "event_delta",
+            events: [
+                {
+                    seq: 11,
+                    eventLogId: "log_v1",
+                    timestamp: "2026-01-01T00:02:00.000Z",
+                    event: { type: "memory.deleted", memoryId: "mem_1" },
+                },
+            ],
+        });
+
+        assert.equal(client.getSnapshot().memories.mem_1, undefined);
+        assert.equal(client.getSnapshot().memories.mem_2.title, "Build cmd");
+
+        // Pure applyMemoriesSnapshot replaces memories cleanly
+        const replaced = applyMemoriesSnapshot(client.getSnapshot(), [mem1]);
+        assert.deepEqual(Object.keys(replaced.memories), ["mem_1"]);
+
+        client.disconnect();
+    });
+
+    it("does not lose messages when switching away from running Thread T1 and switching back", () => {
+        const sockets: FakeWebSocket[] = [];
+        const client = new HarnessClient({
+            baseUrl: "http://127.0.0.1:4310",
+            webSocketFactory: (url) => {
+                const ws = new FakeWebSocket(url);
+                sockets.push(ws);
+                return ws;
+            },
+        });
+
+        const thread1 = makeThread("thr_1");
+        const thread2 = makeThread("thr_2", { path: "/a7k2m9/main/worker", title: "Worker" });
+
+        client.connect();
+        completeHandshake(sockets[0], "log_v1", 10);
+        sockets[0].receiveServer({
+            type: "shell_snapshot",
+            snapshot: makeShellSnapshot({ threads: [thread1, thread2] }),
+        });
+
+        // Select Thread T1 and hydrate up to seq 11
+        client.selectThread("thr_1");
+        sockets[0].receiveServer({
+            type: "thread_snapshot",
+            snapshot: makeThreadSnapshot({
+                seq: 11,
+                thread: thread1,
+                turns: [makeTurn("turn_1", "thr_1", { state: "running" })],
+            }),
+        });
+        assert.equal(client.getSnapshot().threadDetails.thr_1.seq, 11);
+
+        // Switch away to Thread T2 -> unsubscribes T1 while T1 continues running in background
+        client.selectThread("thr_2");
+        sockets[0].receiveServer({
+            type: "thread_snapshot",
+            snapshot: makeThreadSnapshot({ seq: 11, thread: thread2 }),
+        });
+
+        // While on T2, T1 emits item.appended at seq 12..19 (NOT sent because T1 unsubscribed),
+        // then turn.completed at seq 20 (shell-relevant -> IS sent to client!)
+        sockets[0].receiveServer({
+            type: "event_delta",
+            events: [
+                {
+                    seq: 20,
+                    eventLogId: "log_v1",
+                    timestamp: "2026-01-01T00:05:00.000Z",
+                    threadId: "thr_1",
+                    event: {
+                        type: "turn.completed",
+                        turn: makeTurn("turn_1", "thr_1", {
+                            state: "completed",
+                            finishedAt: "2026-01-01T00:05:00.000Z",
+                        }),
+                    },
+                },
+            ],
+        });
+
+        // Shell thread status updates to completed, AND stale cached detail for T1 is evicted
+        // rather than advancing its seq to 20 (which would skip seq 12..19!)
+        assert.equal(client.getSnapshot().threads.thr_1.runState, "completed");
+        assert.equal(client.getSnapshot().threadDetails.thr_1, undefined);
+
+        // Switching back to T1 MUST subscribe WITHOUT cursor so server sends fresh snapshot with seq 12..20
+        const sentBeforeReturn = sockets[0].sent.length;
+        client.selectThread("thr_1");
+        assert.deepEqual(sockets[0].sent.slice(sentBeforeReturn), [
+            { type: "unsubscribe_thread", threadId: "thr_2" },
+            { type: "subscribe_thread", threadId: "thr_1" },
+        ]);
+
+        client.disconnect();
+    });
+
+    it("prevents ghost child threads on resync and guards shellHydrated against out-of-order thread_snapshot", () => {
+        const sockets: FakeWebSocket[] = [];
+        const client = new HarnessClient({
+            baseUrl: "http://127.0.0.1:4310",
+            backoffBaseMs: 15,
+            backoffMaxMs: 30,
+            webSocketFactory: (url) => {
+                const ws = new FakeWebSocket(url);
+                sockets.push(ws);
+                return ws;
+            },
+        });
+
+        // Cold-start ordering: thread_snapshot arrives BEFORE initial shell_snapshot
+        client.connect();
+        completeHandshake(sockets[0], "log_v1", 10);
+        client.selectThread("thr_1");
+
+        const ghostChild = makeThread("thr_ghost", {
+            path: "/a7k2m9/main/ghost",
+            parentThreadId: "thr_other",
+            parentPath: "/a7k2m9/other",
+            origin: "agent",
+        });
+
+        sockets[0].receiveServer({
+            type: "thread_snapshot",
+            snapshot: makeThreadSnapshot({
+                eventLogId: "log_v1",
+                seq: 10,
+                children: [ghostChild],
+            }),
+        });
+        assert.equal(client.getSnapshot().shellHydrated, false);
+
+        // If connection drops before initial shell_snapshot arrived, reconnect MUST still request full shell_snapshot (no cursor)
+        sockets[0].drop(1006, "drop before shell snapshot");
+        // Verify pure reducer drops non-active ghost children on applyShellSnapshot
+        let state = createInitialHarnessClientState();
+        state = setActiveThread(state, "thr_1");
+        state = applyThreadSnapshot(state, makeThreadSnapshot({ children: [ghostChild] }));
+        assert.ok(state.threads.thr_ghost);
+        assert.equal(state.shellHydrated, false);
+
+        state = applyShellSnapshot(state, makeShellSnapshot({ threads: [makeThread("thr_1")] }));
+        assert.equal(state.shellHydrated, true);
+        assert.equal(state.threads.thr_ghost, undefined);
+        assert.ok(state.threads.thr_1);
+
+        client.disconnect();
+    });
+
+    it("uses valid close code 4000 on handshake timeout, respects case-insensitive Authorization header, and refreshes dynamic token on reconnect", async () => {
+        const sockets: FakeWebSocket[] = [];
+        let currentToken = "tok_initial";
+        const seenHeaders: Array<Record<string, string> | undefined> = [];
+
+        const client = new HarnessClient({
+            baseUrl: "http://127.0.0.1:4310///",
+            getToken: () => currentToken,
+            headers: { Authorization: "Bearer custom-override" },
+            handshakeTimeoutMs: 30,
+            backoffBaseMs: 20,
+            backoffMaxMs: 40,
+            random: () => 0.5,
+            webSocketFactory: (url) => {
+                const ws = new FakeWebSocket(url);
+                sockets.push(ws);
+                return ws;
+            },
+            fetch: async (_input, init) => {
+                seenHeaders.push(init?.headers);
+                return {
+                    ok: true,
+                    status: 200,
+                    statusText: "OK",
+                    json: async () => ({ ok: true }),
+                    text: async () => "",
+                };
+            },
+        });
+
+        assert.equal(
+            deriveRpcUrl("https://dev.example.com/web/extensions/harness///", "abc"),
+            "wss://dev.example.com/web/extensions/harness/rpc?token=abc",
+        );
+
+        await client.getHealth();
+        assert.equal(seenHeaders[0]?.Authorization, "Bearer custom-override");
+        assert.equal(seenHeaders[0]?.authorization, undefined);
+
+        // Open socket, never send hello_ok -> handshake timeout closes with valid 4000 (not 1006!)
+        client.connect();
+        assert.equal(sockets[0].url, "ws://127.0.0.1:4310/ws?token=tok_initial");
+        sockets[0].open();
+
+        // Update dynamic token before reconnect fires
+        currentToken = "tok_refreshed";
+        await sleep(90);
+
+        assert.equal(sockets[0].closedWith?.code, 4000);
+        assert.ok(sockets.length >= 2);
+        assert.equal(sockets[1].url, "ws://127.0.0.1:4310/ws?token=tok_refreshed");
+
+        client.disconnect();
     });
 });

@@ -48,6 +48,9 @@ export {
 } from "./ScopedMcpBridge.js";
 export {
     DAEMON_SERVER_VERSION,
+    HARNESS_DEVSHELL_RPC_SUBPROTOCOL,
+    HARNESS_RPC_PORT,
+    HARNESS_RPC_SERVER_HOST,
     HarnessDaemonServer,
     type HarnessDaemonServerOptions,
     type StartedHarnessDaemonServer,

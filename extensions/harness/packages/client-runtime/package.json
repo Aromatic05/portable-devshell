@@ -15,7 +15,8 @@
         "dist"
     ],
     "dependencies": {
-        "@portable-devshell/harness-contracts": "workspace:*"
+        "@portable-devshell/harness-contracts": "workspace:*",
+        "@portable-devshell/shared": "workspace:*"
     },
     "scripts": {
         "build": "node -e \"require('node:fs').rmSync('dist',{recursive:true,force:true})\" && tsc -b",

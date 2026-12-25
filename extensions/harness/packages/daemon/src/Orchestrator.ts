@@ -117,11 +117,18 @@ export class ApprovalQueue {
         this.#sessionApproved.delete(threadId);
     }
 
-    async requestApproval(req: ApprovalRequestInput): Promise<ApprovalDecision> {
+    async requestApproval(
+        req: ApprovalRequestInput,
+        signal?: AbortSignal,
+    ): Promise<ApprovalDecision> {
         if (this.isSessionApproved(req.threadId, req.toolName)) {
             return "approve_session";
         }
-        if (req.signal?.aborted) {
+        const effectiveSignal =
+            req.signal !== undefined && signal !== undefined
+                ? AbortSignal.any([req.signal, signal])
+                : (signal ?? req.signal);
+        if (effectiveSignal?.aborted) {
             return "deny";
         }
 
@@ -197,13 +204,13 @@ export class ApprovalQueue {
                 resolveDecision("deny");
             };
 
-            req.signal?.addEventListener("abort", onAbort, { once: true });
+            effectiveSignal?.addEventListener("abort", onAbort, { once: true });
 
             this.#pending.set(approvalId, {
                 approval,
                 resolve: resolveDecision,
                 cleanup: () => {
-                    req.signal?.removeEventListener("abort", onAbort);
+                    effectiveSignal?.removeEventListener("abort", onAbort);
                 },
             });
         });
@@ -355,15 +362,24 @@ export class HarnessOrchestrator {
             upsertMemory: async (scope, input) => this.#bridgeUpsertMemory(scope, input),
             postBoard: async (scope, title, content) =>
                 this.#bridgePostBoard(scope, title, content),
-            requestBridgeApproval: async (scope, req) =>
-                await this.approvals.requestApproval({
-                    threadId: scope.threadId,
-                    threadPath: scope.selfPath,
-                    source: "bridge",
-                    toolName: req.toolName,
-                    summary: req.summary,
-                    input: req.input,
-                }),
+            requestBridgeApproval: async (scope, req) => {
+                const activeController = this.#activeTurnControllers.get(scope.threadId);
+                const activeThread = this.store.getThread(scope.threadId);
+                return await this.approvals.requestApproval(
+                    {
+                        threadId: scope.threadId,
+                        threadPath: scope.selfPath,
+                        ...(activeController !== undefined && activeThread?.lastTurnId !== undefined
+                            ? { turnId: activeThread.lastTurnId }
+                            : {}),
+                        source: "bridge",
+                        toolName: req.toolName,
+                        summary: req.summary,
+                        input: req.input,
+                    },
+                    activeController?.signal,
+                );
+            },
         });
 
         this.channels = new ChannelManager(
@@ -1583,6 +1599,9 @@ export class HarnessOrchestrator {
                 );
             }
         } finally {
+            if (!abortController.signal.aborted) {
+                abortController.abort();
+            }
             if (this.#activeTurnControllers.get(threadId) === abortController) {
                 this.#activeTurnControllers.delete(threadId);
             }

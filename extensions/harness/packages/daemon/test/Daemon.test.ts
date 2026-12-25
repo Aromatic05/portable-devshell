@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { describe, it } from "node:test";
 import { promisify } from "node:util";
 
+import { HarnessClient } from "@portable-devshell/harness-client-runtime";
 import type {
     DriverCapabilities,
     DriverInstanceConfig,
@@ -917,6 +918,224 @@ describe("@portable-devshell/harness-daemon", () => {
             await orchestrator.close();
             store.close();
             await rm(repoDir, { recursive: true, force: true });
+        }
+    });
+
+    it("connects HarnessClient(transportMode='devshell-rpc') over DevShell WebChannel + WebServerChannel + Endpoint /rpc stack and streams live event_delta", async () => {
+        const tempWebDir = await mkdtemp(join(tmpdir(), "harness-daemon-rpc-web-"));
+        await writeFile(
+            join(tempWebDir, "index.html"),
+            "<!doctype html><html><head><title>Harness</title></head><body>App</body></html>",
+        );
+
+        const store = new EventStore({ env: {} });
+        const registry = new DriverRegistry();
+        registry.register(
+            new NativeDriver({
+                channelFactory: () =>
+                    new ScriptedModelChannel([
+                        [
+                            { type: "text_delta", delta: "DevShell RPC " },
+                            { type: "text_delta", delta: "Reply!" },
+                            { type: "done" },
+                        ],
+                    ]),
+            }),
+        );
+
+        const orchestrator = new HarnessOrchestrator({ store, registry });
+        await orchestrator.start();
+
+        const gatewayToken = "rpc-secret-token-456";
+        const server = new HarnessDaemonServer({
+            orchestrator,
+            port: 0,
+            gatewayToken,
+            webDistDir: tempWebDir,
+        });
+        const started = await server.start();
+
+        const client = new HarnessClient({
+            baseUrl: started.url,
+            token: gatewayToken,
+            transportMode: "devshell-rpc",
+            clientKind: "web",
+        });
+
+        const badTokenClient = new HarnessClient({
+            baseUrl: started.url,
+            token: "wrong-token",
+            transportMode: "devshell-rpc",
+            clientKind: "web",
+            backoffBaseMs: 20,
+            backoffMaxMs: 40,
+        });
+
+        try {
+            // 1. Reverse-proxy trailing-slash asset 404 fix:
+            //    - Proxied GET / with x-forwarded-prefix injects <base href="/web/extensions/harness/" />
+            const proxiedHtmlRes = await fetch(`${started.url}/`, {
+                headers: { "x-forwarded-prefix": "/web/extensions/harness" },
+            });
+            assert.equal(proxiedHtmlRes.status, 200);
+            const proxiedHtml = await proxiedHtmlRes.text();
+            assert.ok(proxiedHtml.includes('<base href="/web/extensions/harness/" />'));
+
+            //    - Direct GET /web/extensions/harness without trailing slash redirects 302 -> /web/extensions/harness/
+            const bareRedirectRes = await fetch(`${started.url}/web/extensions/harness`, {
+                redirect: "manual",
+            });
+            assert.equal(bareRedirectRes.status, 302);
+            assert.equal(bareRedirectRes.headers.get("location"), "/web/extensions/harness/");
+
+            // 2. Unauthorized DevShell RPC client transitions to auth_failed cleanly
+            badTokenClient.connect();
+            await waitForCondition(
+                () => badTokenClient.getSnapshot().connectionState === "auth_failed",
+            );
+            assert.equal(badTokenClient.getSnapshot().connectionState, "auth_failed");
+            badTokenClient.disconnect();
+
+            // 3. Authorized HarnessClient connects via DevShell WebChannel -> WebServerChannel -> Endpoint /rpc
+            client.connect();
+            await waitForCondition(
+                () =>
+                    client.getSnapshot().connectionState === "connected" &&
+                    client.getSnapshot().shellHydrated,
+            );
+
+            // Ping RPC probe returns true
+            assert.equal(await client.probeConnection(), true);
+
+            // Execute commands over DevShell RPC
+            const createdProj = (await client.createProject({
+                name: "RpcProj",
+                target: { instance: "local", path: tmpdir() },
+            })) as { projectId: string };
+            assert.ok(createdProj.projectId);
+
+            const createdThread = (await client.createThread({
+                projectId: createdProj.projectId,
+                driverInstanceId: "native-default",
+            })) as { threadId: string };
+            assert.ok(createdThread.threadId);
+
+            // Verify GET /api/memories returns all scopes (global + project + thread) when scope omitted
+            await client.upsertMemory({
+                scope: "global",
+                key: "g1",
+                title: "Global Mem",
+                content: "global value",
+            });
+            await client.upsertMemory({
+                scope: "project",
+                projectId: createdProj.projectId,
+                key: "p1",
+                title: "Project Mem",
+                content: "project value",
+            });
+            await client.upsertMemory({
+                scope: "thread",
+                threadId: createdThread.threadId,
+                key: "t1",
+                title: "Thread Mem",
+                content: "thread value",
+            });
+
+            const allMemories = await client.listMemories();
+            assert.equal(allMemories.length, 3);
+            const scopedByProject = await client.listMemories({
+                projectId: createdProj.projectId,
+            });
+            assert.equal(scopedByProject.length, 3);
+
+            // Subscribe to thread and send message -> receive live event_delta over Endpoint Event port!
+            client.selectThread(createdThread.threadId);
+            await waitForCondition(
+                () => client.getSnapshot().threadDetails[createdThread.threadId] !== undefined,
+            );
+
+            await client.sendMessage({
+                threadId: createdThread.threadId,
+                message: "Hello over DevShell native RPC!",
+            });
+
+            await waitForCondition(() => {
+                const detail = client.getSnapshot().threadDetails[createdThread.threadId];
+                if (!detail) return false;
+                return (
+                    detail.turns.some((t) => t.state === "completed") &&
+                    detail.items.some(
+                        (i) =>
+                            i.kind === "assistant_message" &&
+                            i.text === "DevShell RPC Reply!" &&
+                            i.streaming === false,
+                    )
+                );
+            });
+
+            const finalDetail = client.getSnapshot().threadDetails[createdThread.threadId];
+            assert.ok(finalDetail);
+            assert.ok(
+                finalDetail.items.some(
+                    (i) =>
+                        i.kind === "assistant_message" &&
+                        i.text === "DevShell RPC Reply!" &&
+                        i.streaming === false,
+                ),
+            );
+        } finally {
+            client.disconnect();
+            badTokenClient.disconnect();
+            await started.close();
+            await orchestrator.close();
+            store.close();
+            await rm(tempWebDir, { recursive: true, force: true });
+        }
+    });
+
+    it("unblocks and expires pending ApprovalQueue request cleanly when AbortSignal aborts", async () => {
+        const store = new EventStore({ env: {} });
+        const orchestrator = new HarnessOrchestrator({ store });
+        await orchestrator.start();
+
+        try {
+            const { projectId } = (await orchestrator.handleCommand({
+                type: "project.create",
+                name: "AbortProj",
+                target: { instance: "local", path: tmpdir() },
+            })) as { projectId: string };
+            const { threadId } = (await orchestrator.handleCommand({
+                type: "thread.create",
+                projectId,
+                driverInstanceId: "native-default",
+            })) as { threadId: string };
+
+            const controller = new AbortController();
+            const approvalPromise = orchestrator.approvals.requestApproval(
+                {
+                    threadId,
+                    threadPath: store.getThread(threadId)!.path,
+                    source: "bridge",
+                    toolName: "ds_bash_run",
+                    summary: "Run command during abortable turn",
+                },
+                controller.signal,
+            );
+
+            assert.equal(store.listPendingApprovals(threadId).length, 1);
+            const pendingId = store.listPendingApprovals(threadId)[0].id;
+
+            // Abort signal (simulating CLI turn abort / crash)
+            controller.abort(new Error("Turn aborted"));
+
+            const decision = await approvalPromise;
+            assert.equal(decision, "deny");
+            assert.equal(store.listPendingApprovals(threadId).length, 0);
+            assert.equal(store.getApproval(pendingId)?.status, "expired");
+        } finally {
+            await orchestrator.close();
+            store.close();
         }
     });
 });

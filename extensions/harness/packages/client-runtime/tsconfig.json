@@ -7,9 +7,10 @@
         "rootDir": "src",
         "tsBuildInfoFile": "dist/.tsbuildinfo",
         "paths": {
-            "@portable-devshell/harness-contracts": ["../contracts/dist/index.d.ts"]
+            "@portable-devshell/harness-contracts": ["../contracts/dist/index.d.ts"],
+            "@portable-devshell/shared": ["../../../../packages/shared/dist/index.d.ts"]
         }
     },
-    "references": [{ "path": "../contracts" }],
+    "references": [{ "path": "../contracts" }, { "path": "../../../../packages/shared" }],
     "include": ["src/**/*.ts"]
 }

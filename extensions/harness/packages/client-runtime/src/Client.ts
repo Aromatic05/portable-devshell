@@ -14,6 +14,7 @@ import type {
 import {
     applyConnectionState,
     applyEventEnvelopes,
+    applyMemoriesSnapshot,
     applyShellSnapshot,
     applyThreadSnapshot,
     createInitialHarnessClientState,
@@ -22,13 +23,17 @@ import {
     setActiveThread,
     type HarnessClientState,
 } from "./Projection.js";
+import { DevShellTransport, type RpcWebSocketFactory } from "./DevShellTransport.js";
 import {
     ConnectionSupervisor,
     type ActiveThreadSubscription,
     type ConnectionState,
+    type HarnessTransportLike,
     type SendCommandOptions,
     type WebSocketFactory,
 } from "./Transport.js";
+
+export type HarnessTransportMode = "devshell-rpc" | "ws";
 
 export const DEFAULT_THREAD_CACHE_TTL_MS = 60_000;
 export const DEFAULT_MAX_CACHED_THREADS = 12;
@@ -93,12 +98,15 @@ export interface SearchThreadsQuery {
 export interface HarnessClientOptions {
     baseUrl: string;
     wsUrl?: string;
+    rpcUrl?: string;
+    transportMode?: HarnessTransportMode;
     token?: string;
     getToken?: () => string | undefined;
     headers?: Record<string, string>;
     clientKind?: WsClientKind;
     clientId?: string;
     webSocketFactory?: WebSocketFactory;
+    rpcWebSocketFactory?: RpcWebSocketFactory;
     fetch?: FetchLike;
     backoffBaseMs?: number;
     backoffMaxMs?: number;
@@ -120,22 +128,30 @@ type CommandPayload<T extends HarnessCommand["type"]> = Omit<
 type TimerHandle = ReturnType<typeof setTimeout>;
 
 function stripTrailingSlash(url: string): string {
-    return url.endsWith("/") ? url.slice(0, -1) : url;
+    return url.replace(/\/+$/u, "");
 }
 
-export function deriveWebSocketUrl(baseUrl: string, token?: string): string {
+function deriveEndpointWsUrl(baseUrl: string, suffix: string, token?: string): string {
     const parsed = new URL(stripTrailingSlash(baseUrl));
     if (parsed.protocol === "http:") {
         parsed.protocol = "ws:";
     } else if (parsed.protocol === "https:") {
         parsed.protocol = "wss:";
     }
-    const basePath = parsed.pathname.endsWith("/") ? parsed.pathname.slice(0, -1) : parsed.pathname;
-    parsed.pathname = `${basePath}/ws`;
+    const basePath = parsed.pathname.replace(/\/+$/u, "");
+    parsed.pathname = `${basePath}${suffix}`;
     if (token !== undefined && token.length > 0 && !parsed.searchParams.has("token")) {
         parsed.searchParams.set("token", token);
     }
     return parsed.toString();
+}
+
+export function deriveWebSocketUrl(baseUrl: string, token?: string): string {
+    return deriveEndpointWsUrl(baseUrl, "/ws", token);
+}
+
+export function deriveRpcUrl(baseUrl: string, token?: string): string {
+    return deriveEndpointWsUrl(baseUrl, "/rpc", token);
 }
 
 function appendTokenToWsUrl(wsUrl: string, token?: string): string {
@@ -164,11 +180,12 @@ function createDefaultFetch(): FetchLike {
 export class HarnessClient {
     private readonly baseUrl: string;
     private readonly explicitWsUrl?: string;
+    private readonly explicitRpcUrl?: string;
     private readonly options: HarnessClientOptions;
     private readonly fetchFn: FetchLike;
     private readonly threadCacheTtlMs: number;
     private readonly maxCachedThreads: number;
-    private readonly supervisor: ConnectionSupervisor;
+    private readonly supervisor: HarnessTransportLike;
 
     private state: HarnessClientState = createInitialHarnessClientState();
     private readonly listeners = new Set<StateListener>();
@@ -180,29 +197,54 @@ export class HarnessClient {
         this.options = options;
         this.baseUrl = stripTrailingSlash(options.baseUrl);
         this.explicitWsUrl = options.wsUrl;
+        this.explicitRpcUrl = options.rpcUrl;
         this.fetchFn = options.fetch ?? createDefaultFetch();
         this.threadCacheTtlMs = options.threadCacheTtlMs ?? DEFAULT_THREAD_CACHE_TTL_MS;
         this.maxCachedThreads = options.maxCachedThreads ?? DEFAULT_MAX_CACHED_THREADS;
 
-        this.supervisor = new ConnectionSupervisor({
-            url: () => this.resolveWebSocketUrl(),
-            clientKind: options.clientKind,
-            clientId: options.clientId,
-            webSocketFactory: options.webSocketFactory,
-            backoffBaseMs: options.backoffBaseMs,
-            backoffMaxMs: options.backoffMaxMs,
-            healthyResetMs: options.healthyResetMs,
-            handshakeTimeoutMs: options.handshakeTimeoutMs,
-            probeTimeoutMs: options.probeTimeoutMs,
-            commandTimeoutMs: options.commandTimeoutMs,
-            random: options.random,
-            now: options.now,
-            getShellCursor: () => this.getShellCursor(),
-            getActiveThreadSubscription: () => this.getActiveThreadSubscription(),
-            onStateChange: (nextState, error) => this.handleConnectionStateChange(nextState, error),
-            onHelloOk: (message) => this.handleHelloOk(message),
-            onMessage: (message) => this.handleServerMessage(message),
-        });
+        const transportMode: HarnessTransportMode = options.transportMode ?? "ws";
+        this.supervisor =
+            transportMode === "devshell-rpc"
+                ? new DevShellTransport({
+                      url: () => this.resolveRpcUrl(),
+                      clientKind: options.clientKind,
+                      clientId: options.clientId,
+                      webSocketFactory: options.rpcWebSocketFactory,
+                      backoffBaseMs: options.backoffBaseMs,
+                      backoffMaxMs: options.backoffMaxMs,
+                      healthyResetMs: options.healthyResetMs,
+                      handshakeTimeoutMs: options.handshakeTimeoutMs,
+                      probeTimeoutMs: options.probeTimeoutMs,
+                      commandTimeoutMs: options.commandTimeoutMs,
+                      random: options.random,
+                      now: options.now,
+                      getShellCursor: () => this.getShellCursor(),
+                      getActiveThreadSubscription: () => this.getActiveThreadSubscription(),
+                      onStateChange: (nextState, error) =>
+                          this.handleConnectionStateChange(nextState, error),
+                      onHelloOk: (message) => this.handleHelloOk(message),
+                      onMessage: (message) => this.handleServerMessage(message),
+                  })
+                : new ConnectionSupervisor({
+                      url: () => this.resolveWebSocketUrl(),
+                      clientKind: options.clientKind,
+                      clientId: options.clientId,
+                      webSocketFactory: options.webSocketFactory,
+                      backoffBaseMs: options.backoffBaseMs,
+                      backoffMaxMs: options.backoffMaxMs,
+                      healthyResetMs: options.healthyResetMs,
+                      handshakeTimeoutMs: options.handshakeTimeoutMs,
+                      probeTimeoutMs: options.probeTimeoutMs,
+                      commandTimeoutMs: options.commandTimeoutMs,
+                      random: options.random,
+                      now: options.now,
+                      getShellCursor: () => this.getShellCursor(),
+                      getActiveThreadSubscription: () => this.getActiveThreadSubscription(),
+                      onStateChange: (nextState, error) =>
+                          this.handleConnectionStateChange(nextState, error),
+                      onHelloOk: (message) => this.handleHelloOk(message),
+                      onMessage: (message) => this.handleServerMessage(message),
+                  });
     }
 
     /**
@@ -417,6 +459,16 @@ export class HarnessClient {
         )) as ThreadDetailSnapshot;
     }
 
+    hydrateMemories(memories: readonly MemoryRecord[]): void {
+        this.updateState(applyMemoriesSnapshot(this.state, memories));
+    }
+
+    async refreshMemories(query?: ListMemoriesQuery): Promise<MemoryRecord[]> {
+        const memories = await this.listMemories(query);
+        this.hydrateMemories(memories);
+        return memories;
+    }
+
     async listMemories(query?: ListMemoriesQuery): Promise<MemoryRecord[]> {
         const params = new URLSearchParams();
         if (query?.scope !== undefined) {
@@ -481,8 +533,20 @@ export class HarnessClient {
         return deriveWebSocketUrl(this.baseUrl, token);
     }
 
+    private resolveRpcUrl(): string {
+        const token = this.resolveToken();
+        if (this.explicitRpcUrl !== undefined) {
+            return appendTokenToWsUrl(this.explicitRpcUrl, token);
+        }
+        return deriveRpcUrl(this.baseUrl, token);
+    }
+
     private getShellCursor(): ReplayCursor | undefined {
-        if (this.state.needsResync || this.state.eventLogId === undefined) {
+        if (
+            !this.state.shellHydrated ||
+            this.state.needsResync ||
+            this.state.eventLogId === undefined
+        ) {
             return undefined;
         }
         return {
@@ -572,7 +636,10 @@ export class HarnessClient {
             ...this.options.headers,
         };
         const token = this.resolveToken();
-        if (token !== undefined && token.length > 0 && headers.authorization === undefined) {
+        const hasAuthorizationHeader = Object.keys(headers).some(
+            (key) => key.toLowerCase() === "authorization",
+        );
+        if (token !== undefined && token.length > 0 && !hasAuthorizationHeader) {
             headers.authorization = `Bearer ${token}`;
         }
 

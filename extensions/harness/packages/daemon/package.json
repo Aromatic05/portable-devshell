@@ -25,6 +25,7 @@
         "@portable-devshell/harness-driver-codex": "workspace:*",
         "@portable-devshell/harness-driver-core": "workspace:*",
         "@portable-devshell/harness-driver-native": "workspace:*",
+        "@portable-devshell/shared": "workspace:*",
         "ws": "8.21.3"
     },
     "devDependencies": {

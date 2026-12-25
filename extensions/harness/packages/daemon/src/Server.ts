@@ -9,17 +9,31 @@ import {
     HARNESS_PROTOCOL_VERSION,
     type HarnessCommand,
     type JsonValue,
+    type MemoryRecord,
     type MemoryScope,
+    type ReplayCursor,
     type StoredEventEnvelope,
     type WsClientMessage,
     type WsServerMessage,
 } from "@portable-devshell/harness-contracts";
 import { DriverCapabilityError } from "@portable-devshell/harness-driver-core";
+import {
+    Endpoint,
+    Event,
+    Rpc,
+    WebServerChannel,
+    type Host,
+    type Port,
+    type RpcContext,
+} from "@portable-devshell/shared";
 import { WebSocket, WebSocketServer, type RawData } from "ws";
 
 import { OrchestratorError, type HarnessOrchestrator } from "./Orchestrator.js";
 
 export const DAEMON_SERVER_VERSION = "0.1.0";
+export const HARNESS_DEVSHELL_RPC_SUBPROTOCOL = "portable-devshell-harness-v1" as const;
+export const HARNESS_RPC_PORT = "harness" as const;
+export const HARNESS_RPC_SERVER_HOST = "harness-daemon" as const;
 
 const MIME_TYPES: Readonly<Record<string, string>> = {
     ".html": "text/html; charset=utf-8",
@@ -53,6 +67,7 @@ export interface StartedHarnessDaemonServer {
     readonly port: number;
     readonly url: string;
     readonly wsUrl: string;
+    readonly rpcUrl: string;
     readonly mcpBridgeUrl: string;
     readonly gatewayToken?: string;
     close(): Promise<void>;
@@ -63,6 +78,20 @@ interface WsClientSession {
     helloDone: boolean;
     subscribedShell: boolean;
     readonly subscribedThreads: Set<string>;
+}
+
+interface RpcClientSession {
+    readonly channel: WebServerChannel;
+    readonly endpoint: Endpoint;
+    readonly port: Port;
+    readonly rpc: Rpc;
+    eventSender?: Event;
+    peerHost?: Host;
+    helloDone: boolean;
+    subscribedShell: boolean;
+    readonly subscribedThreads: Set<string>;
+    closed: boolean;
+    close(): void;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -148,6 +177,56 @@ function isShellRelevantEvent(envelope: StoredEventEnvelope): boolean {
     return type !== "item.appended" && type !== "item.delta";
 }
 
+function hasSubprotocol(req: IncomingMessage, expected: string): boolean {
+    const header = req.headers["sec-websocket-protocol"];
+    const value = Array.isArray(header) ? header.join(",") : header;
+    return value?.split(",").some((protocol) => protocol.trim() === expected) ?? false;
+}
+
+function readFirstHeader(req: IncomingMessage, name: string): string | undefined {
+    const raw = req.headers[name];
+    const value = Array.isArray(raw) ? raw[0] : raw;
+    if (typeof value !== "string") return undefined;
+    const trimmed = value.trim();
+    return trimmed.length > 0 ? trimmed : undefined;
+}
+
+function sanitizeForwardedPrefix(raw: string | undefined): string | undefined {
+    if (!raw) return undefined;
+    if (!raw.startsWith("/") || raw.startsWith("//")) return undefined;
+    if (/[\s<>"'`\\]/u.test(raw)) return undefined;
+    const normalized = raw.replace(/\/+$/u, "");
+    return normalized.length > 0 ? normalized : undefined;
+}
+
+function injectBaseHref(html: string, baseHref: string): string {
+    if (/<base\b/iu.test(html)) {
+        return html;
+    }
+    const baseTag = `<base href="${baseHref}" />`;
+    if (/<head\b[^>]*>/iu.test(html)) {
+        return html.replace(/<head\b[^>]*>/iu, (match) => `${match}${baseTag}`);
+    }
+    if (/<html\b[^>]*>/iu.test(html)) {
+        return html.replace(/<html\b[^>]*>/iu, (match) => `${match}<head>${baseTag}</head>`);
+    }
+    return `${baseTag}${html}`;
+}
+
+function parseReplayCursor(value: unknown): ReplayCursor | undefined {
+    if (!isRecord(value)) return undefined;
+    if (
+        typeof value.eventLogId === "string" &&
+        value.eventLogId.length > 0 &&
+        typeof value.seq === "number" &&
+        Number.isInteger(value.seq) &&
+        value.seq >= 0
+    ) {
+        return { eventLogId: value.eventLogId, seq: value.seq };
+    }
+    return undefined;
+}
+
 function extractErrorInfo(error: unknown): { code: string; message: string } {
     if (error instanceof OrchestratorError) {
         return { code: error.code, message: error.message };
@@ -172,7 +251,9 @@ export class HarnessDaemonServer {
 
     #httpServer?: Server;
     #wss?: WebSocketServer;
+    #rpcWss?: WebSocketServer;
     readonly #clients = new Set<WsClientSession>();
+    readonly #rpcClients = new Set<RpcClientSession>();
     #unsubscribeStore?: () => void;
 
     constructor(options: HarnessDaemonServerOptions) {
@@ -198,23 +279,56 @@ export class HarnessDaemonServer {
         });
 
         const wss = new WebSocketServer({ noServer: true });
+        const rpcWss = new WebSocketServer({
+            noServer: true,
+            handleProtocols: (protocols) =>
+                protocols.has(HARNESS_DEVSHELL_RPC_SUBPROTOCOL)
+                    ? HARNESS_DEVSHELL_RPC_SUBPROTOCOL
+                    : false,
+        });
+
         httpServer.on("upgrade", (req: IncomingMessage, socket: Duplex, head: Buffer) => {
             const url = this.#parseUrl(req);
             const routePath = stripBasePrefix(url.pathname, this.#basePath);
-            if (routePath !== "/ws") {
-                socket.write("HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n");
-                socket.destroy();
+            if (routePath === "/ws") {
+                const authorized = this.#isAuthorized(req, url);
+                wss.handleUpgrade(req, socket, head, (ws) => {
+                    if (!authorized) {
+                        ws.close(4401, "Unauthorized");
+                        return;
+                    }
+                    this.#attachWsClient(ws);
+                });
                 return;
             }
 
-            const authorized = this.#isAuthorized(req, url);
-            wss.handleUpgrade(req, socket, head, (ws) => {
-                if (!authorized) {
-                    ws.close(4401, "Unauthorized");
+            if (routePath === "/rpc") {
+                if (!hasSubprotocol(req, HARNESS_DEVSHELL_RPC_SUBPROTOCOL)) {
+                    socket.end(
+                        [
+                            "HTTP/1.1 426 Upgrade Required",
+                            "Connection: close",
+                            `Sec-WebSocket-Protocol: ${HARNESS_DEVSHELL_RPC_SUBPROTOCOL}`,
+                            "Content-Length: 0",
+                            "",
+                            "",
+                        ].join("\r\n"),
+                    );
                     return;
                 }
-                this.#attachWsClient(ws);
-            });
+                const authorized = this.#isAuthorized(req, url);
+                rpcWss.handleUpgrade(req, socket, head, (ws) => {
+                    if (!authorized) {
+                        ws.close(4401, "Unauthorized");
+                        return;
+                    }
+                    this.#attachRpcClient(ws);
+                });
+                return;
+            }
+
+            socket.write("HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n");
+            socket.destroy();
         });
 
         await new Promise<void>((resolveListen, rejectListen) => {
@@ -227,12 +341,14 @@ export class HarnessDaemonServer {
 
         this.#httpServer = httpServer;
         this.#wss = wss;
+        this.#rpcWss = rpcWss;
 
         const address = httpServer.address() as AddressInfo;
         const boundPort = address.port;
         const urlHost = this.#host.includes(":") ? `[${this.#host}]` : this.#host;
         const baseUrl = `http://${urlHost}:${boundPort}`;
         const wsUrl = `ws://${urlHost}:${boundPort}/ws`;
+        const rpcUrl = `ws://${urlHost}:${boundPort}/rpc`;
         const mcpBridgeUrl = `${baseUrl}/mcp/bridge`;
 
         this.#orchestrator.setBridgeEndpointUrl(mcpBridgeUrl);
@@ -246,6 +362,7 @@ export class HarnessDaemonServer {
             port: boundPort,
             url: baseUrl,
             wsUrl,
+            rpcUrl,
             mcpBridgeUrl,
             ...(this.#gatewayToken !== undefined ? { gatewayToken: this.#gatewayToken } : {}),
             close: async () => await this.close(),
@@ -265,11 +382,23 @@ export class HarnessDaemonServer {
         }
         this.#clients.clear();
 
+        for (const rpcClient of [...this.#rpcClients]) {
+            rpcClient.close();
+        }
+        this.#rpcClients.clear();
+
         if (this.#wss) {
             await new Promise<void>((resolveClose) => {
                 this.#wss?.close(() => resolveClose());
             });
             this.#wss = undefined;
+        }
+
+        if (this.#rpcWss) {
+            await new Promise<void>((resolveClose) => {
+                this.#rpcWss?.close(() => resolveClose());
+            });
+            this.#rpcWss = undefined;
         }
 
         if (this.#httpServer) {
@@ -401,13 +530,78 @@ export class HarnessDaemonServer {
                 const query = url.searchParams.get("q") ?? undefined;
                 const limitRaw = url.searchParams.get("limit");
                 const limit = limitRaw ? Number.parseInt(limitRaw, 10) : undefined;
-                const memories = this.#orchestrator.store.searchMemories({
-                    ...(scope ? { scope } : {}),
-                    ...(projectId ? { projectId } : {}),
-                    ...(threadId ? { threadId } : {}),
-                    ...(query ? { query } : {}),
-                    ...(limit !== undefined && Number.isFinite(limit) ? { limit } : {}),
-                });
+                const safeLimit =
+                    limit !== undefined && Number.isFinite(limit)
+                        ? Math.min(Math.max(1, limit), 200)
+                        : undefined;
+
+                let memories: MemoryRecord[];
+                if (scope === undefined && (projectId !== undefined || threadId !== undefined)) {
+                    // When scope is omitted alongside projectId/threadId, return global + project + thread
+                    // memories relevant to the context instead of filtering out global or thread scopes.
+                    const byId = new Map<string, MemoryRecord>();
+                    const addAll = (items: readonly MemoryRecord[]) => {
+                        for (const item of items) {
+                            byId.set(item.id, item);
+                        }
+                    };
+                    addAll(
+                        this.#orchestrator.store.searchMemories({
+                            scope: "global",
+                            ...(query ? { query } : {}),
+                            ...(safeLimit !== undefined ? { limit: safeLimit } : {}),
+                        }),
+                    );
+                    if (projectId !== undefined) {
+                        addAll(
+                            this.#orchestrator.store.searchMemories({
+                                scope: "project",
+                                projectId,
+                                ...(query ? { query } : {}),
+                                ...(safeLimit !== undefined ? { limit: safeLimit } : {}),
+                            }),
+                        );
+                        if (threadId === undefined) {
+                            const projectThreads = this.#orchestrator.store.listThreads({
+                                projectId,
+                            });
+                            for (const thread of projectThreads) {
+                                addAll(
+                                    this.#orchestrator.store.searchMemories({
+                                        scope: "thread",
+                                        threadId: thread.id,
+                                        ...(query ? { query } : {}),
+                                        ...(safeLimit !== undefined ? { limit: safeLimit } : {}),
+                                    }),
+                                );
+                            }
+                        }
+                    }
+                    if (threadId !== undefined) {
+                        addAll(
+                            this.#orchestrator.store.searchMemories({
+                                scope: "thread",
+                                threadId,
+                                ...(query ? { query } : {}),
+                                ...(safeLimit !== undefined ? { limit: safeLimit } : {}),
+                            }),
+                        );
+                    }
+                    memories = Array.from(byId.values()).sort((a, b) =>
+                        b.updatedAt.localeCompare(a.updatedAt),
+                    );
+                    if (safeLimit !== undefined && memories.length > safeLimit) {
+                        memories = memories.slice(0, safeLimit);
+                    }
+                } else {
+                    memories = this.#orchestrator.store.searchMemories({
+                        ...(scope ? { scope } : {}),
+                        ...(projectId ? { projectId } : {}),
+                        ...(threadId ? { threadId } : {}),
+                        ...(query ? { query } : {}),
+                        ...(safeLimit !== undefined ? { limit: safeLimit } : {}),
+                    });
+                }
                 writeJson(res, 200, { memories });
                 return;
             }
@@ -451,7 +645,48 @@ export class HarnessDaemonServer {
 
         // Static WebUI hosting (SPA fallback for non-API routes)
         if ((method === "GET" || method === "HEAD") && this.#webDistDir) {
-            const served = await this.#serveStaticFile(routePath, method === "HEAD", res);
+            const forwardedPrefix = sanitizeForwardedPrefix(
+                readFirstHeader(req, "x-forwarded-prefix"),
+            );
+
+            // Redirect direct non-trailing-slash mount requests (or proxies supplying x-forwarded-uri)
+            // so relative `./assets/*` URLs never resolve against the parent path and 404.
+            if (routePath === "/") {
+                const forwardedUri =
+                    readFirstHeader(req, "x-forwarded-uri") ??
+                    readFirstHeader(req, "x-original-url");
+                if (forwardedPrefix !== undefined && forwardedUri !== undefined) {
+                    const origPath = new URL(forwardedUri, "http://localhost").pathname;
+                    if (origPath === forwardedPrefix) {
+                        res.writeHead(302, {
+                            location: `${forwardedPrefix}/${url.search}`,
+                            "cache-control": "no-cache",
+                        });
+                        res.end();
+                        return;
+                    }
+                } else if (forwardedPrefix === undefined) {
+                    const barePrefixes = [
+                        ...(this.#basePath ? [this.#basePath.replace(/\/+$/u, "")] : []),
+                        "/web/extensions/harness",
+                    ];
+                    if (barePrefixes.some((prefix) => prefix && url.pathname === prefix)) {
+                        res.writeHead(302, {
+                            location: `${url.pathname}/${url.search}`,
+                            "cache-control": "no-cache",
+                        });
+                        res.end();
+                        return;
+                    }
+                }
+            }
+
+            const served = await this.#serveStaticFile(
+                routePath,
+                method === "HEAD",
+                res,
+                forwardedPrefix,
+            );
             if (served) return;
         }
 
@@ -462,6 +697,7 @@ export class HarnessDaemonServer {
         routePath: string,
         headOnly: boolean,
         res: ServerResponse,
+        forwardedPrefix?: string,
     ): Promise<boolean> {
         if (!this.#webDistDir) return false;
 
@@ -498,8 +734,12 @@ export class HarnessDaemonServer {
 
         if (!targetFile) return false;
 
-        const data = await readFile(targetFile);
+        let data: Buffer = await readFile(targetFile);
         const mime = MIME_TYPES[extname(targetFile).toLowerCase()] ?? "application/octet-stream";
+        if (forwardedPrefix !== undefined && extname(targetFile).toLowerCase() === ".html") {
+            const rewritten = injectBaseHref(data.toString("utf8"), `${forwardedPrefix}/`);
+            data = Buffer.from(rewritten, "utf8");
+        }
         const isHashedAsset = targetFile.includes("/assets/");
         res.writeHead(200, {
             "content-type": mime,
@@ -669,6 +909,185 @@ export class HarnessDaemonServer {
         }
     }
 
+    // ---- DevShell Native RPC Protocol Stack (/rpc) ----
+
+    #attachRpcClient(socket: WebSocket): void {
+        const channel = new WebServerChannel(socket as never);
+        const endpoint = new Endpoint({ host: HARNESS_RPC_SERVER_HOST });
+        const port = endpoint.bind(HARNESS_RPC_PORT);
+        const rpc = new Rpc(port);
+
+        const session: RpcClientSession = {
+            channel,
+            endpoint,
+            port,
+            rpc,
+            helloDone: false,
+            subscribedShell: false,
+            subscribedThreads: new Set(),
+            closed: false,
+            close: () => {
+                if (session.closed) return;
+                session.closed = true;
+                this.#rpcClients.delete(session);
+                try {
+                    session.eventSender?.close();
+                } catch {
+                    // ignore
+                }
+                try {
+                    session.rpc.close();
+                } catch {
+                    // ignore
+                }
+                try {
+                    session.port.close();
+                } catch {
+                    // ignore
+                }
+                try {
+                    session.endpoint.close();
+                } catch {
+                    // ignore
+                }
+                try {
+                    session.channel.close();
+                } catch {
+                    // ignore
+                }
+            },
+        };
+
+        const bindPeerEventSender = (ctx: RpcContext): void => {
+            if (session.peerHost === ctx.peer.host && session.eventSender !== undefined) {
+                return;
+            }
+            session.eventSender?.close();
+            session.peerHost = ctx.peer.host;
+            const conn =
+                ctx.incoming !== undefined
+                    ? session.port.connectIncoming(
+                          ctx.peer.host,
+                          HARNESS_RPC_PORT,
+                          session.port.local,
+                          ctx.incoming,
+                      )
+                    : session.port.connect(ctx.peer.host, HARNESS_RPC_PORT);
+            session.eventSender = new Event(conn);
+        };
+
+        rpc.handle("hello", (_payload, ctx) => {
+            bindPeerEventSender(ctx);
+            session.helloDone = true;
+            return {
+                protocolVersion: HARNESS_PROTOCOL_VERSION,
+                eventLogId: this.#orchestrator.store.eventLogId,
+                serverVersion: DAEMON_SERVER_VERSION,
+                latestSeq: this.#orchestrator.store.latestSeq,
+            };
+        });
+
+        rpc.handle("subscribeShell", async (payload, ctx) => {
+            bindPeerEventSender(ctx);
+            session.subscribedShell = true;
+            const cursor = isRecord(payload) ? parseReplayCursor(payload.cursor) : undefined;
+            if (cursor !== undefined) {
+                const replay = this.#orchestrator.store.listEventsAfter(
+                    cursor.eventLogId,
+                    cursor.seq,
+                );
+                if (replay.valid) {
+                    return { events: replay.events.filter(isShellRelevantEvent) };
+                }
+            }
+            const snapshot = await this.#orchestrator.getShellSnapshot();
+            return { snapshot };
+        });
+
+        rpc.handle("subscribeThread", async (payload, ctx) => {
+            bindPeerEventSender(ctx);
+            const threadId =
+                isRecord(payload) && typeof payload.threadId === "string"
+                    ? payload.threadId
+                    : undefined;
+            if (!threadId) {
+                throw Object.assign(new Error("Missing threadId."), { code: "invalid_request" });
+            }
+            session.subscribedThreads.add(threadId);
+            const cursor = isRecord(payload) ? parseReplayCursor(payload.cursor) : undefined;
+            if (cursor !== undefined) {
+                const replay = this.#orchestrator.store.listEventsAfter(
+                    cursor.eventLogId,
+                    cursor.seq,
+                    { threadId },
+                );
+                if (replay.valid) {
+                    return { events: replay.events };
+                }
+            }
+            const snapshot = await this.#orchestrator.getThreadDetail(threadId);
+            return snapshot ? { snapshot } : {};
+        });
+
+        rpc.handle("unsubscribeThread", (payload, ctx) => {
+            bindPeerEventSender(ctx);
+            if (isRecord(payload) && typeof payload.threadId === "string") {
+                session.subscribedThreads.delete(payload.threadId);
+            }
+            return { ok: true };
+        });
+
+        rpc.handle("command", async (payload, ctx) => {
+            bindPeerEventSender(ctx);
+            if (
+                !isRecord(payload) ||
+                !isRecord(payload.command) ||
+                typeof payload.command.type !== "string"
+            ) {
+                throw Object.assign(new Error("Invalid command payload."), {
+                    code: "invalid_command",
+                });
+            }
+            try {
+                const result = await this.#orchestrator.handleCommand(
+                    payload.command as unknown as HarnessCommand,
+                );
+                return { result };
+            } catch (error: unknown) {
+                const info = extractErrorInfo(error);
+                throw Object.assign(new Error(info.message), { code: info.code });
+            }
+        });
+
+        rpc.handle("ping", (_payload, ctx) => {
+            bindPeerEventSender(ctx);
+            return { ts: Date.now() };
+        });
+
+        this.#rpcClients.add(session);
+        channel.onClose(() => {
+            session.close();
+        });
+
+        void endpoint
+            .accept(channel, {
+                attached: (host) => {
+                    if (session.peerHost === undefined) {
+                        session.peerHost = host;
+                        session.eventSender = new Event(
+                            session.port.connect(host, HARNESS_RPC_PORT),
+                        );
+                    }
+                },
+                detached: () => {
+                    session.close();
+                },
+            })
+            .catch(() => {
+                session.close();
+            });
+    }
+
     #broadcastEnvelope(envelope: StoredEventEnvelope): void {
         const shellRelevant = isShellRelevantEvent(envelope);
         const threadId = envelope.threadId;
@@ -682,6 +1101,17 @@ export class HarnessDaemonServer {
                 type: "event_delta",
                 events: [envelope],
             });
+        }
+
+        for (const rpcClient of this.#rpcClients) {
+            if (rpcClient.closed || rpcClient.channel.closed || rpcClient.eventSender === undefined)
+                continue;
+            const wantsShell = shellRelevant && rpcClient.subscribedShell;
+            const wantsThread = threadId !== undefined && rpcClient.subscribedThreads.has(threadId);
+            if (!wantsShell && !wantsThread) continue;
+            void rpcClient.eventSender
+                .send("event_delta", { events: [envelope] })
+                .catch(() => undefined);
         }
     }
 

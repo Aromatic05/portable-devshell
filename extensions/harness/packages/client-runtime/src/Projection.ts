@@ -24,6 +24,7 @@ export interface ThreadDetailState {
     items: StepItem[];
     diff: DiffFileRecord[];
     diffComments: DiffCommentRecord[];
+    unsubscribed?: boolean;
 }
 
 export interface HarnessClientState {
@@ -31,6 +32,7 @@ export interface HarnessClientState {
     connectionError?: string;
     eventLogId?: string;
     shellSeq: number;
+    shellHydrated: boolean;
     needsResync: boolean;
     projects: Record<string, ProjectRecord>;
     sessions: Record<string, SessionRecord>;
@@ -50,6 +52,7 @@ export function createInitialHarnessClientState(): HarnessClientState {
     return {
         connectionState: "disconnected",
         shellSeq: 0,
+        shellHydrated: false,
         needsResync: false,
         projects: {},
         sessions: {},
@@ -87,9 +90,46 @@ export function setActiveThread(
     if (state.activeThreadId === threadId) {
         return state;
     }
+
+    let nextThreadDetails = state.threadDetails;
+    const prevId = state.activeThreadId;
+    if (prevId !== undefined && prevId in nextThreadDetails) {
+        const prevDetail = nextThreadDetails[prevId];
+        if (prevDetail.unsubscribed !== true) {
+            nextThreadDetails = {
+                ...nextThreadDetails,
+                [prevId]: {
+                    ...prevDetail,
+                    unsubscribed: true,
+                },
+            };
+        }
+    }
+    if (threadId !== undefined && threadId in nextThreadDetails) {
+        const nextDetail = nextThreadDetails[threadId];
+        if (nextDetail.unsubscribed === true) {
+            const { unsubscribed: _removed, ...rest } = nextDetail;
+            nextThreadDetails = {
+                ...nextThreadDetails,
+                [threadId]: rest,
+            };
+        }
+    }
+
     return {
         ...state,
         activeThreadId: threadId,
+        threadDetails: nextThreadDetails,
+    };
+}
+
+export function applyMemoriesSnapshot(
+    state: HarnessClientState,
+    memories: readonly MemoryRecord[],
+): HarnessClientState {
+    return {
+        ...state,
+        memories: indexById(memories),
     };
 }
 
@@ -161,11 +201,16 @@ export function applyShellSnapshot(
     }
 
     const nextThreads: Record<string, ThreadRecord> = {};
-    if (!logChanged) {
-        // Preserve previously loaded thread-family records whose detail cache is still active,
-        // then overlay authoritative partial shell snapshot records on top.
+    if (!logChanged && state.activeThreadId !== undefined) {
+        // Keep only the actively subscribed thread (if its detail cache is active)
+        // and its direct children; never blindly preserve stale non-active child threads.
+        const activeHasDetail = state.activeThreadId in nextThreadDetails;
         for (const [threadId, existing] of Object.entries(state.threads)) {
-            if (threadId in nextThreadDetails || existing.parentThreadId !== undefined) {
+            if (
+                activeHasDetail &&
+                (threadId === state.activeThreadId ||
+                    existing.parentThreadId === state.activeThreadId)
+            ) {
                 nextThreads[threadId] = existing;
             }
         }
@@ -178,6 +223,7 @@ export function applyShellSnapshot(
         ...state,
         eventLogId: snapshot.eventLogId,
         shellSeq: snapshot.seq,
+        shellHydrated: true,
         needsResync: false,
         projects: indexById(snapshot.projects),
         sessions: indexSessions(snapshot.sessions),
@@ -226,6 +272,9 @@ export function applyThreadSnapshot(
         items: [...snapshot.items],
         diff: [...snapshot.diff],
         diffComments: [...snapshot.diffComments],
+        ...(state.activeThreadId !== undefined && state.activeThreadId !== snapshot.thread.id
+            ? { unsubscribed: true }
+            : {}),
     };
 
     return {
@@ -745,14 +794,30 @@ export function applyEventEnvelope(
     }
 
     if (shouldApplyDetail && threadId !== undefined && existingDetail !== undefined) {
-        const updatedDetail = applyEventToThreadDetail(existingDetail, envelope);
-        nextState = {
-            ...nextState,
-            threadDetails: {
-                ...nextState.threadDetails,
-                [threadId]: updatedDetail,
-            },
-        };
+        const isUnsubscribedThread =
+            (state.activeThreadId !== undefined && threadId !== state.activeThreadId) ||
+            existingDetail.unsubscribed === true;
+        if (isUnsubscribedThread) {
+            // Do NOT advance cached detail seq on shell-only events for an unsubscribed thread,
+            // or thread-only events (item.appended / item.delta) between old seq and this seq
+            // would be permanently skipped upon re-selecting the thread. Evict so re-selection
+            // fetches a clean authoritative snapshot.
+            const nextDetails: Record<string, ThreadDetailState> = { ...nextState.threadDetails };
+            delete nextDetails[threadId];
+            nextState = {
+                ...nextState,
+                threadDetails: nextDetails,
+            };
+        } else {
+            const updatedDetail = applyEventToThreadDetail(existingDetail, envelope);
+            nextState = {
+                ...nextState,
+                threadDetails: {
+                    ...nextState.threadDetails,
+                    [threadId]: updatedDetail,
+                },
+            };
+        }
     }
 
     return nextState;
