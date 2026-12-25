@@ -129,19 +129,23 @@ export class AuditDatabase {
         this.#assertOpen();
         validateStateIdentifier("namespace", namespace);
         return {
-            put: async (key, value) => {
-                this.#assertAcceptingWrites();
-                this.#putState(namespace, key, value);
-                this.#scheduleWalCheckpoint();
-            },
+            put: async (key, value) =>
+                await this.#enqueueWrite(() => {
+                    this.#putState(namespace, key, value);
+                    this.#scheduleWalCheckpoint();
+                }),
             get: async (key) => {
                 validateStateIdentifier("key", key);
+                await this.#writeTail;
+                this.#assertOpen();
                 const row = this.#database
                     .prepare("SELECT payload FROM state_records WHERE namespace = ? AND key = ?")
                     .get(namespace, key) as { payload: string } | undefined;
                 return row === undefined ? undefined : (JSON.parse(row.payload) as TValue);
             },
             list: async () => {
+                await this.#writeTail;
+                this.#assertOpen();
                 const rows = this.#database
                     .prepare(
                         "SELECT payload FROM state_records WHERE namespace = ? ORDER BY key ASC",
@@ -149,17 +153,17 @@ export class AuditDatabase {
                     .all(namespace) as Array<{ payload: string }>;
                 return rows.map((row) => JSON.parse(row.payload) as TValue);
             },
-            delete: async (key) => {
-                this.#assertAcceptingWrites();
-                validateStateIdentifier("key", key);
-                const removed = this.#database
-                    .prepare("DELETE FROM state_records WHERE namespace = ? AND key = ?")
-                    .run(namespace, key);
-                if (removed.changes > 0) {
-                    this.#walPendingBytes += WAL_MINIMUM_WRITE_BYTES;
-                    this.#scheduleWalCheckpoint();
-                }
-            },
+            delete: async (key) =>
+                await this.#enqueueWrite(() => {
+                    validateStateIdentifier("key", key);
+                    const removed = this.#database
+                        .prepare("DELETE FROM state_records WHERE namespace = ? AND key = ?")
+                        .run(namespace, key);
+                    if (removed.changes > 0) {
+                        this.#walPendingBytes += WAL_MINIMUM_WRITE_BYTES;
+                        this.#scheduleWalCheckpoint();
+                    }
+                }),
         };
     }
 
@@ -243,8 +247,7 @@ export class AuditDatabase {
         record: TRecord,
         options: AuditStoreOptions<TRecord>,
     ): Promise<void> {
-        this.#assertAcceptingWrites();
-        const write = this.#writeTail.then(async () => {
+        return this.#enqueueWrite(async () => {
             if (options.maxRecords === undefined) this.#startPayloadBackfill();
             else this.#cancelPayloadBackfill();
             await this.#insertRecord(collection, record, options);
@@ -255,6 +258,11 @@ export class AuditDatabase {
             this.#evictForPayloadLimit();
             this.#scheduleWalCheckpoint();
         });
+    }
+
+    #enqueueWrite(operation: () => Promise<void> | void): Promise<void> {
+        this.#assertAcceptingWrites();
+        const write = this.#writeTail.then(operation);
         this.#writeTail = write.then(
             () => undefined,
             () => undefined,

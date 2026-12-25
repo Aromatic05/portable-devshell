@@ -62,7 +62,7 @@ export class ToolCallSecretRewrite {
                         const environment =
                             this.#config === undefined
                                 ? undefined
-                                : this.#environment(instanceName);
+                                : this.#environment(instanceName, input.direction === "outbound");
                         if (environment === undefined && this.#secrets === undefined) {
                             throw new Error("ToolCall Secret rewrite interface is unavailable.");
                         }
@@ -97,6 +97,7 @@ export class ToolCallSecretRewrite {
     ): ExtensionJsonValue {
         const selected = new Map<string, SecretRewriteValue>();
         const onceToConsume: string[] = [];
+        let hasUnresolved = false;
         for (const name of readRequestedNames(requestInput)) {
             if (!payloadContainsUnescapedReference(payload, name)) {
                 throw new TypeError(
@@ -114,11 +115,20 @@ export class ToolCallSecretRewrite {
                 });
                 used.set(name, { entry, fromContext: true });
                 selected.set(name, entry);
+                if (
+                    fromContext.utf8 === undefined &&
+                    payloadContainsUnescapedReference(payload, name, true)
+                ) {
+                    hasUnresolved = true;
+                }
                 if (fromContext.once) onceToConsume.push(name);
                 continue;
             }
             const fromEnv = environment?.[name];
-            if (fromEnv === undefined) continue;
+            if (fromEnv === undefined) {
+                hasUnresolved = true;
+                continue;
+            }
             const entry: SecretRewriteValue = Object.freeze({
                 base64: Buffer.from(fromEnv, "utf8").toString("base64"),
                 utf8: fromEnv,
@@ -126,7 +136,7 @@ export class ToolCallSecretRewrite {
             used.set(name, { entry, fromContext: false });
             selected.set(name, entry);
         }
-        if (ctxId !== undefined) {
+        if (ctxId !== undefined && !hasUnresolved) {
             for (const name of onceToConsume) this.#secrets?.consumeOnce(ctxId, name);
         }
         return formatSecretMap(selected, v2);
@@ -140,17 +150,25 @@ export class ToolCallSecretRewrite {
         v2: boolean,
     ): ExtensionJsonValue {
         const merged = new Map<string, SecretRewriteValue>();
+        let redactedIndex = 0;
+        const addRedacted = (entry: SecretRewriteValue): void => {
+            let maskName: string;
+            do {
+                maskName = `REDACTED_${redactedIndex++}`;
+            } while (merged.has(maskName));
+            merged.set(maskName, entry);
+        };
         for (const [name, record] of used) {
-            if (record.fromContext) {
-                merged.set(name, record.entry);
-            } else {
-                const liveEnv = environment?.[name];
-                if (liveEnv !== undefined) {
-                    merged.set(name, {
-                        base64: Buffer.from(liveEnv, "utf8").toString("base64"),
-                        utf8: liveEnv,
-                    });
-                }
+            merged.set(name, record.entry);
+        }
+        for (const [name, record] of used) {
+            if (record.fromContext) continue;
+            const liveEnv = environment?.[name];
+            if (liveEnv !== undefined && liveEnv !== record.entry.utf8) {
+                addRedacted({
+                    base64: Buffer.from(liveEnv, "utf8").toString("base64"),
+                    utf8: liveEnv,
+                });
             }
         }
         if (ctxId !== undefined && this.#secrets !== undefined) {
@@ -161,32 +179,28 @@ export class ToolCallSecretRewrite {
             }
         }
         if (this.#persistentSecrets !== undefined) {
-            let redactedIndex = 0;
             for (const entry of this.#persistentSecrets.listActiveForMasking()) {
                 const filtered = filterMaskEntry(entry);
                 if (filtered === undefined) continue;
                 // Never leak key names for model-hidden or user-only persistent secrets.
-                let maskName: string;
                 if (entry.metadata.visibility === "model-blind" && !merged.has(entry.key)) {
-                    maskName = entry.key;
+                    merged.set(entry.key, filtered);
                 } else {
-                    do {
-                        maskName = `REDACTED_${redactedIndex++}`;
-                    } while (merged.has(maskName));
+                    addRedacted(filtered);
                 }
-                merged.set(maskName, filtered);
             }
         }
         return formatSecretMap(merged, v2);
     }
 
-    #environment(instanceName: string): Readonly<Record<string, string>> {
+    #environment(instanceName: string, allowMissing = false): Readonly<Record<string, string>> {
         const config = this.#config?.();
         if (config === undefined) {
             throw new Error("ToolCall Secret rewrite interface is unavailable.");
         }
         const instance = config.instances.find((candidate) => candidate.name === instanceName);
         if (instance === undefined) {
+            if (allowMissing) return Object.freeze({});
             throw createRemoteError({
                 code: controlErrorCodes.instanceNotFound,
                 details: { instance: instanceName },
@@ -242,8 +256,14 @@ function isV2Request(input: ExtensionJsonValue | undefined): boolean {
     );
 }
 
-function payloadContainsUnescapedReference(value: ExtensionJsonValue, name: string): boolean {
-    const refs = [`${SECRET_PREFIX}${name}}`, `${SECRET_B64_PREFIX}${name}}`];
+function payloadContainsUnescapedReference(
+    value: ExtensionJsonValue,
+    name: string,
+    utf8Only = false,
+): boolean {
+    const refs = utf8Only
+        ? [`${SECRET_PREFIX}${name}}`]
+        : [`${SECRET_PREFIX}${name}}`, `${SECRET_B64_PREFIX}${name}}`];
     const stack: ExtensionJsonValue[] = [value];
     while (stack.length > 0) {
         const current = stack.pop()!;

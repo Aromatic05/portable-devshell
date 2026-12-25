@@ -57,3 +57,33 @@ test("WorkerInstanceToolAudit exposes ephemeral caller-recorded provenance only 
     audit.completeEphemeral("call-ephemeral-2");
     assert.deepEqual(await audit.read({ callIds: ["call-ephemeral-2"], includeOutput: true }), []);
 });
+
+test("WorkerInstanceToolAudit.failed persists SQLite failure before appendLogs and absorbs secondary log/event errors", async (t) => {
+    const warnings = t.mock.method(console, "warn", () => undefined);
+    const order: string[] = [];
+    const audit = new WorkerInstanceToolAudit({
+        appendEvent: async () => {
+            order.push("event");
+            throw new Error("event stream failed");
+        },
+        toolCallHistory: {
+            failed: async () => {
+                order.push("history.failed");
+            },
+        } as never,
+    });
+    const scope = audit.createScope(
+        "call-fail-1",
+        "bash_run",
+        { command: "false" },
+        { source: "mcp" },
+    );
+
+    await audit.failed(scope, audit.runningContext(scope), "bash.failed", undefined, async () => {
+        order.push("logs");
+        throw new Error("log append failed");
+    });
+
+    assert.deepEqual(order, ["history.failed", "logs", "event"]);
+    assert.equal(warnings.mock.callCount(), 2);
+});
