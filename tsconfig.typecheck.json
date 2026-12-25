@@ -59,7 +59,35 @@
             "@portable-devshell/cli": ["./packages/cli/src/index.ts"],
             "@portable-devshell/tui": ["./packages/tui/src/index.ts"],
             "@portable-devshell/tui/testing": ["./packages/tui/src/testing.ts"],
-            "@portable-devshell/mcp-extension": ["./extensions/mcp/src/index.ts"]
+            "@portable-devshell/mcp-extension": ["./extensions/mcp/src/index.ts"],
+            "@portable-devshell/harness-extension": ["./extensions/harness/src/index.ts"],
+            "@portable-devshell/harness-contracts": [
+                "./extensions/harness/packages/contracts/src/index.ts"
+            ],
+            "@portable-devshell/harness-driver-core": [
+                "./extensions/harness/packages/driver-core/src/index.ts"
+            ],
+            "@portable-devshell/harness-bridge-devshell": [
+                "./extensions/harness/packages/bridge-devshell/src/index.ts"
+            ],
+            "@portable-devshell/harness-driver-native": [
+                "./extensions/harness/packages/driver-native/src/index.ts"
+            ],
+            "@portable-devshell/harness-driver-claude": [
+                "./extensions/harness/packages/driver-claude/src/index.ts"
+            ],
+            "@portable-devshell/harness-driver-codex": [
+                "./extensions/harness/packages/driver-codex/src/index.ts"
+            ],
+            "@portable-devshell/harness-driver-acp": [
+                "./extensions/harness/packages/driver-acp/src/index.ts"
+            ],
+            "@portable-devshell/harness-daemon": [
+                "./extensions/harness/packages/daemon/src/index.ts"
+            ],
+            "@portable-devshell/harness-client-runtime": [
+                "./extensions/harness/packages/client-runtime/src/index.ts"
+            ]
         },
         "rootDir": "."
     },
@@ -67,6 +95,8 @@
         "packages/*/src/**/*.ts",
         "packages/*/src/**/*.tsx",
         "extensions/*/src/**/*.ts",
-        "extensions/*/src/**/*.tsx"
+        "extensions/*/src/**/*.tsx",
+        "extensions/harness/packages/*/src/**/*.ts",
+        "extensions/harness/packages/*/src/**/*.tsx"
     ]
 }

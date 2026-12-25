@@ -1,0 +1,357 @@
+export type JsonPrimitive = string | number | boolean | null;
+export type JsonObject = { [key: string]: JsonValue };
+export type JsonValue = JsonPrimitive | JsonObject | JsonValue[];
+
+export type DriverKind = "native" | "claude" | "codex" | "acp";
+
+export type ApiProtocol = "openai-responses" | "anthropic-messages" | "openai-chat" | "mock";
+
+export type ExecutionMode = "local-hybrid" | "devshell-strict";
+
+export type ThreadOrigin = "user" | "agent" | "bot" | "schedule";
+
+export type ThreadLifecycle = "alive" | "terminated" | "archived";
+
+export type RunState =
+    | "idle"
+    | "queued"
+    | "starting"
+    | "running"
+    | "waiting_approval"
+    | "settling"
+    | "completed"
+    | "failed"
+    | "aborted"
+    | "interrupted";
+
+export type InteractMode = "followUp" | "steer" | "interrupt";
+
+export type ApprovalSource = "driver" | "bridge";
+
+export type ApprovalDecision = "approve" | "approve_session" | "deny";
+
+export type ApprovalStatus = "pending" | "approved" | "denied" | "expired";
+
+export type MemoryScope = "global" | "project" | "thread";
+
+export type ToolCallSource = "builtin" | "bridge" | "mcp";
+
+export type ToolCallStatus = "running" | "completed" | "failed" | "cancelled";
+
+export type AgentEventKind = "spawned" | "completed" | "failed" | "interrupted" | "message";
+
+export type SystemNoticeLevel = "info" | "warning" | "error";
+
+export type DiffFileStatus = "added" | "modified" | "deleted" | "renamed";
+
+export type ChannelKind = "telegram" | "feishu" | "discord" | "qq" | "webhook" | "custom";
+
+export interface WorktreeSpec {
+    branch: string;
+    path: string;
+    baseRef?: string;
+}
+
+export interface TargetSpec {
+    instance: string;
+    path: string;
+    worktree?: WorktreeSpec;
+}
+
+export interface DriverCapabilities {
+    streaming: boolean;
+    thinking: boolean;
+    resume: boolean;
+    steer: boolean;
+    followUp: boolean;
+    fork: boolean;
+    rollbackConversation: boolean;
+    approvalInterception: boolean;
+    mcpInjection: boolean;
+    disableBuiltinTools: boolean;
+    modelSelection: boolean;
+}
+
+export interface DriverInstanceConfig {
+    id: string;
+    name: string;
+    driver: DriverKind;
+    enabled: boolean;
+    model?: string;
+    models?: string[];
+    apiBaseUrl?: string;
+    apiProtocol?: ApiProtocol;
+    command?: string;
+    args?: string[];
+    envKeys?: string[];
+    defaultExecutionMode?: ExecutionMode;
+}
+
+export interface ProjectRecord {
+    id: string;
+    name: string;
+    target: TargetSpec;
+    defaultDriverInstanceId?: string;
+    gitWorktreeDefault?: boolean;
+    instructions?: string;
+    createdAt: string;
+    updatedAt: string;
+}
+
+export interface SessionRecord {
+    sid: string;
+    projectId: string;
+    title: string;
+    createdAt: string;
+    updatedAt: string;
+    archived?: boolean;
+}
+
+export interface ThreadRecord {
+    id: string;
+    sid: string;
+    projectId: string;
+    path: string;
+    parentThreadId?: string;
+    parentPath?: string;
+    origin: ThreadOrigin;
+    lifecycle: ThreadLifecycle;
+    runState: RunState;
+    driverInstanceId: string;
+    driverKind: DriverKind;
+    model?: string;
+    executionMode: ExecutionMode;
+    target: TargetSpec;
+    title: string;
+    externalSessionId?: string;
+    lastTurnId?: string;
+    pendingApprovalCount: number;
+    lastActivity?: string;
+    createdAt: string;
+    updatedAt: string;
+}
+
+export interface TokenUsage {
+    inputTokens: number;
+    outputTokens: number;
+    cachedTokens?: number;
+}
+
+export interface TurnRecord {
+    id: string;
+    threadId: string;
+    state: RunState;
+    inputText: string;
+    mode: InteractMode;
+    checkpointRef?: string;
+    error?: string;
+    tokenUsage?: TokenUsage;
+    startedAt: string;
+    finishedAt?: string;
+}
+
+export interface AttachmentRef {
+    id?: string;
+    name: string;
+    mimeType?: string;
+    path?: string;
+    url?: string;
+    size?: number;
+}
+
+export interface DiffSummaryFile {
+    path: string;
+    additions: number;
+    deletions: number;
+    patch?: string;
+}
+
+export interface UserMessageStepItem {
+    kind: "user_message";
+    id: string;
+    threadId: string;
+    turnId: string;
+    seq: number;
+    text: string;
+    attachments?: AttachmentRef[];
+    createdAt: string;
+}
+
+export interface AssistantMessageStepItem {
+    kind: "assistant_message";
+    id: string;
+    threadId: string;
+    turnId: string;
+    seq: number;
+    text: string;
+    streaming?: boolean;
+    createdAt: string;
+}
+
+export interface ThinkingStepItem {
+    kind: "thinking";
+    id: string;
+    threadId: string;
+    turnId: string;
+    seq: number;
+    text: string;
+    streaming?: boolean;
+    createdAt: string;
+}
+
+export interface ToolCallStepItem {
+    kind: "tool_call";
+    id: string;
+    threadId: string;
+    turnId: string;
+    seq: number;
+    callId: string;
+    toolName: string;
+    source: ToolCallSource;
+    input: JsonValue;
+    status: ToolCallStatus;
+    output?: string;
+    error?: string;
+    durationMs?: number;
+    createdAt: string;
+}
+
+export interface DiffSummaryStepItem {
+    kind: "diff_summary";
+    id: string;
+    threadId: string;
+    turnId: string;
+    seq: number;
+    files: DiffSummaryFile[];
+    checkpointRef?: string;
+    createdAt: string;
+}
+
+export interface AgentEventStepItem {
+    kind: "agent_event";
+    id: string;
+    threadId: string;
+    turnId: string;
+    seq: number;
+    targetPath: string;
+    eventKind: AgentEventKind;
+    summary: string;
+    createdAt: string;
+}
+
+export interface ApprovalStepItem {
+    kind: "approval";
+    id: string;
+    threadId: string;
+    turnId: string;
+    seq: number;
+    approvalId: string;
+    source: ApprovalSource;
+    toolName: string;
+    summary: string;
+    input?: JsonValue;
+    status: ApprovalStatus;
+    decision?: ApprovalDecision;
+    createdAt: string;
+    resolvedAt?: string;
+}
+
+export interface SystemNoticeStepItem {
+    kind: "system_notice";
+    id: string;
+    threadId: string;
+    turnId?: string;
+    seq: number;
+    level: SystemNoticeLevel;
+    text: string;
+    createdAt: string;
+}
+
+export type StepItem =
+    | UserMessageStepItem
+    | AssistantMessageStepItem
+    | ThinkingStepItem
+    | ToolCallStepItem
+    | DiffSummaryStepItem
+    | AgentEventStepItem
+    | ApprovalStepItem
+    | SystemNoticeStepItem;
+
+export interface ApprovalRecord {
+    id: string;
+    threadId: string;
+    threadPath: string;
+    turnId?: string;
+    source: ApprovalSource;
+    toolName: string;
+    summary: string;
+    input?: JsonValue;
+    status: ApprovalStatus;
+    decision?: ApprovalDecision;
+    reason?: string;
+    createdAt: string;
+    resolvedAt?: string;
+}
+
+export interface MemoryRecord {
+    id: string;
+    scope: MemoryScope;
+    projectId?: string;
+    threadId?: string;
+    key: string;
+    title: string;
+    content: string;
+    tags: readonly string[];
+    sourceThreadPath?: string;
+    createdAt: string;
+    updatedAt: string;
+}
+
+export interface BoardPostRecord {
+    id: string;
+    sid: string;
+    authorPath: string;
+    title: string;
+    content: string;
+    createdAt: string;
+}
+
+export interface DiffFileRecord {
+    path: string;
+    status: DiffFileStatus;
+    additions: number;
+    deletions: number;
+    patch: string;
+}
+
+export interface DiffCommentRecord {
+    id: string;
+    threadId: string;
+    filePath: string;
+    line: number;
+    body: string;
+    resolved: boolean;
+    createdAt: string;
+}
+
+export interface ScheduleRecord {
+    id: string;
+    projectId: string;
+    name: string;
+    cronExpr: string;
+    prompt: string;
+    driverInstanceId?: string;
+    reuseThreadId?: string;
+    enabled: boolean;
+    maxSteps?: number;
+    lastRunAt?: string;
+    createdAt: string;
+}
+
+export interface ChannelAdapterStatus {
+    id: string;
+    kind: ChannelKind;
+    name: string;
+    connected: boolean;
+    detail?: string;
+}
