@@ -3,6 +3,7 @@
 
 #![allow(dead_code)]
 
+use std::collections::{HashMap, VecDeque};
 use std::io::Cursor;
 use std::time::Duration;
 
@@ -95,6 +96,78 @@ pub fn extract_observe_limits(obj: &Map<String, Value>) -> (usize, usize) {
         .unwrap_or(200)
         .min(1000) as usize;
     (max_depth, max_nodes)
+}
+
+pub fn extract_include_bounds(obj: &Map<String, Value>) -> bool {
+    obj.get("includeBounds")
+        .and_then(Value::as_bool)
+        .unwrap_or(true)
+}
+
+pub fn strip_observe_bounds(val: &mut Value) {
+    if let Some(obj) = val.as_object_mut() {
+        for key in ["accessibility_tree", "elements", "nodes"] {
+            if let Some(arr) = obj.get_mut(key).and_then(Value::as_array_mut) {
+                for item in arr {
+                    if let Some(node) = item.as_object_mut() {
+                        node.remove("bounds");
+                    }
+                }
+            }
+        }
+    }
+}
+
+const DEFAULT_WINDOW_CACHE_KEY: &str = "__default__";
+const MAX_CACHED_WINDOWS: usize = 16;
+
+/// Bounded per-window element cache so interleaved `observe()` calls across
+/// different windows do not overwrite each other's element refs.
+pub struct WindowElementCache<T> {
+    by_window: HashMap<String, Vec<T>>,
+    order: VecDeque<String>,
+    last_window: Option<String>,
+}
+
+impl<T> Default for WindowElementCache<T> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl<T> WindowElementCache<T> {
+    pub fn new() -> Self {
+        Self {
+            by_window: HashMap::new(),
+            order: VecDeque::new(),
+            last_window: None,
+        }
+    }
+
+    pub fn insert(&mut self, window_key: Option<String>, elements: Vec<T>) {
+        let key = window_key.unwrap_or_else(|| DEFAULT_WINDOW_CACHE_KEY.to_string());
+        if let Some(pos) = self.order.iter().position(|k| k == &key) {
+            self.order.remove(pos);
+        } else if self.by_window.len() >= MAX_CACHED_WINDOWS {
+            if let Some(oldest) = self.order.pop_front() {
+                self.by_window.remove(&oldest);
+            }
+        }
+        self.order.push_back(key.clone());
+        self.by_window.insert(key.clone(), elements);
+        self.last_window = Some(key);
+    }
+
+    pub fn find<F>(&self, window_key: Option<&str>, predicate: F) -> Option<&T>
+    where
+        F: Fn(&T) -> bool,
+    {
+        let key = match window_key {
+            Some(k) => k,
+            None => self.last_window.as_deref()?,
+        };
+        self.by_window.get(key)?.iter().find(|item| predicate(item))
+    }
 }
 
 pub fn bounds_to_json(bounds: Option<(f64, f64, f64, f64)>) -> Option<Value> {
@@ -260,7 +333,9 @@ where
     }
 }
 
-pub fn extract_drag_args(obj: &Map<String, Value>) -> Result<(i32, i32, i32, i32, String), String> {
+pub fn extract_drag_args(
+    obj: &Map<String, Value>,
+) -> Result<(i32, i32, i32, i32, String, usize), String> {
     let from = obj
         .get("from")
         .and_then(Value::as_object)
@@ -269,12 +344,18 @@ pub fn extract_drag_args(obj: &Map<String, Value>) -> Result<(i32, i32, i32, i32
         .get("to")
         .and_then(Value::as_object)
         .ok_or_else(|| "drag requires to".to_string())?;
+    let steps = obj
+        .get("steps")
+        .and_then(Value::as_u64)
+        .unwrap_or(12)
+        .clamp(1, 200) as usize;
     Ok((
         coord_i32(from.get("x")).unwrap_or(0),
         coord_i32(from.get("y")).unwrap_or(0),
         coord_i32(to.get("x")).unwrap_or(0),
         coord_i32(to.get("y")).unwrap_or(0),
         extract_button_arg(obj),
+        steps,
     ))
 }
 
@@ -539,5 +620,65 @@ mod tests {
         assert_eq!((w, h), (1280, 720));
         assert!((scale - 0.5).abs() < 0.01);
         assert!(jpeg.starts_with(&[0xFF, 0xD8]));
+    }
+
+    #[test]
+    fn honors_drag_steps_and_include_bounds() {
+        let base = json!({
+            "from": { "x": 10, "y": 20 },
+            "to": { "x": 110, "y": 220 },
+        });
+        assert_eq!(
+            extract_drag_args(base.as_object().unwrap()).unwrap(),
+            (10, 20, 110, 220, "left".to_string(), 12)
+        );
+        let custom = json!({
+            "from": { "x": 10, "y": 20 },
+            "to": { "x": 110, "y": 220 },
+            "steps": 5,
+            "button": "right",
+        });
+        assert_eq!(
+            extract_drag_args(custom.as_object().unwrap()).unwrap(),
+            (10, 20, 110, 220, "right".to_string(), 5)
+        );
+        let clamped = json!({
+            "from": { "x": 0, "y": 0 },
+            "to": { "x": 10, "y": 10 },
+            "steps": 9999,
+        });
+        assert_eq!(
+            extract_drag_args(clamped.as_object().unwrap()).unwrap().5,
+            200
+        );
+
+        assert!(extract_include_bounds(&Map::new()));
+        assert!(!extract_include_bounds(
+            json!({ "includeBounds": false }).as_object().unwrap()
+        ));
+        let mut snap = json!({
+            "elements": [{ "ref": "e1", "bounds": { "x": 1, "y": 2, "width": 3, "height": 4 } }],
+            "accessibility_tree": [{ "index": 1, "bounds": { "x": 5, "y": 6, "width": 7, "height": 8 } }],
+        });
+        strip_observe_bounds(&mut snap);
+        assert!(snap["elements"][0].get("bounds").is_none());
+        assert!(snap["accessibility_tree"][0].get("bounds").is_none());
+    }
+
+    #[test]
+    fn scopes_window_element_cache_by_window_id() {
+        let mut cache = WindowElementCache::new();
+        cache.insert(Some("win-a".to_string()), vec![(1u64, "Save")]);
+        cache.insert(Some("win-b".to_string()), vec![(1u64, "Delete")]);
+
+        assert_eq!(cache.find(Some("win-a"), |e| e.0 == 1), Some(&(1, "Save")));
+        assert_eq!(
+            cache.find(Some("win-b"), |e| e.0 == 1),
+            Some(&(1, "Delete"))
+        );
+        // Unscoped lookup uses the most recently observed window.
+        assert_eq!(cache.find(None, |e| e.0 == 1), Some(&(1, "Delete")));
+        // Explicit unobserved window must not fall back to another window's refs.
+        assert_eq!(cache.find(Some("win-c"), |e| e.0 == 1), None);
     }
 }

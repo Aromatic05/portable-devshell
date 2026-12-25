@@ -138,6 +138,98 @@ impl HelperState {
     }
 }
 
+fn field_contains_lc(value: Option<&Value>, needle: &str) -> bool {
+    value
+        .and_then(Value::as_str)
+        .is_some_and(|s| s.to_lowercase().contains(needle))
+}
+
+fn node_matches_wait_for(
+    node: &Map<String, Value>,
+    role: Option<&str>,
+    name: Option<&str>,
+    text: Option<&str>,
+) -> bool {
+    let role_ok = role.is_none_or(|r| {
+        field_contains_lc(node.get("role"), r) || field_contains_lc(node.get("rawRole"), r)
+    });
+    if !role_ok {
+        return false;
+    }
+    let name_ok = name.is_none_or(|n| {
+        field_contains_lc(node.get("name"), n)
+            || field_contains_lc(node.get("title"), n)
+            || field_contains_lc(node.get("label"), n)
+    });
+    if !name_ok {
+        return false;
+    }
+    let text_ok = text.is_none_or(|t| {
+        let text_field = match node.get("text") {
+            Some(Value::String(s)) => s.to_lowercase().contains(t),
+            Some(Value::Object(m)) => field_contains_lc(m.get("content"), t),
+            _ => false,
+        };
+        let value_field = match node.get("value") {
+            Some(Value::String(s)) => s.to_lowercase().contains(t),
+            Some(Value::Object(m)) => field_contains_lc(m.get("text"), t),
+            _ => false,
+        };
+        text_field
+            || value_field
+            || field_contains_lc(node.get("name"), t)
+            || field_contains_lc(node.get("description"), t)
+            || field_contains_lc(node.get("placeholder"), t)
+    });
+    text_ok
+}
+
+fn slice_matches_wait_for(
+    nodes: &[Value],
+    role: Option<&str>,
+    name: Option<&str>,
+    text: Option<&str>,
+) -> bool {
+    for item in nodes {
+        let Some(node) = item.as_object() else {
+            continue;
+        };
+        if node_matches_wait_for(node, role, name, text) {
+            return true;
+        }
+        if let Some(children) = node.get("children").and_then(Value::as_array) {
+            if slice_matches_wait_for(children, role, name, text) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn state_matches_wait_for(
+    state_val: &Value,
+    role: Option<&str>,
+    name: Option<&str>,
+    text: Option<&str>,
+) -> bool {
+    if role.is_none() && name.is_none() && text.is_none() {
+        return true;
+    }
+    if let Some(arr) = state_val.as_array() {
+        return slice_matches_wait_for(arr, role, name, text);
+    }
+    if let Some(obj) = state_val.as_object() {
+        for key in ["elements", "accessibility_tree", "nodes"] {
+            if let Some(arr) = obj.get(key).and_then(Value::as_array) {
+                if slice_matches_wait_for(arr, role, name, text) {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
 async fn dispatch_op(
     state: &Arc<HelperState>,
     writer: &Arc<Mutex<Stdout>>,
@@ -203,23 +295,28 @@ async fn dispatch_op(
                 .map(str::to_lowercase);
             let deadline = Instant::now() + Duration::from_millis(timeout_ms);
             loop {
+                if state.closing.load(Ordering::SeqCst) {
+                    return Err("computer helper is closing".to_string());
+                }
                 let mut params = Map::new();
                 if let Some(wid) = extract_window_id(obj) {
                     params.insert("windowId".to_string(), json!(wid));
                 }
                 if let Ok(state_val) = state.backend.observe(&params).await {
-                    let serialized = state_val.to_string().to_lowercase();
-                    let role_ok = needle_role.as_ref().is_none_or(|r| serialized.contains(r));
-                    let name_ok = needle_name.as_ref().is_none_or(|n| serialized.contains(n));
-                    let text_ok = needle_text.as_ref().is_none_or(|t| serialized.contains(t));
-                    if role_ok && name_ok && text_ok {
+                    if state_matches_wait_for(
+                        &state_val,
+                        needle_role.as_deref(),
+                        needle_name.as_deref(),
+                        needle_text.as_deref(),
+                    ) {
                         return Ok(json!({ "matched": true }));
                     }
                 }
-                if Instant::now() >= deadline {
+                let remaining = deadline.saturating_duration_since(Instant::now());
+                if remaining.is_zero() {
                     return Ok(json!({ "matched": false }));
                 }
-                tokio::time::sleep(Duration::from_millis(250)).await;
+                tokio::time::sleep(Duration::from_millis(250).min(remaining)).await;
             }
         }
         "screenshot" => {
@@ -475,9 +572,9 @@ async fn main() -> Result<()> {
             state.grant_cast_credit();
             continue;
         }
-        if req.op == "webrtcOffer" {
-            // Run WebRTC offer/STUN negotiation asynchronously so DNS/UDP
-            // timeouts never block castAck, viewer input, or desktop ops.
+        if matches!(req.op.as_str(), "webrtcOffer" | "waitFor") {
+            // Run long-lived WebRTC negotiation and waitFor polling off the
+            // stdin loop so castAck, viewer input, cast, and close stay responsive.
             let state = Arc::clone(&state);
             let writer = Arc::clone(&writer);
             tokio::spawn(async move {
@@ -520,6 +617,7 @@ async fn main() -> Result<()> {
 
 #[cfg(test)]
 mod tests {
+    use super::state_matches_wait_for;
     #[cfg(unix)]
     use super::{create_restricted_artifact_dir, MAX_RETAINED_SCREENSHOTS};
     use crate::backend::{
@@ -594,6 +692,86 @@ mod tests {
         );
         let oob_rect = extract_region(&oob).unwrap().unwrap();
         assert!(crop_screenshot_region(raw, oob_rect, 1.0).is_err());
+    }
+
+    #[test]
+    fn matches_wait_for_structurally_on_same_node() {
+        let mac_snap = json!({
+            "backend": "macos-axuielement",
+            "elements": [
+                { "ref": "e1", "role": "button", "name": "Cancel", "value": null },
+                { "ref": "e2", "role": "static_text", "name": "Save", "value": null },
+                { "ref": "e3", "role": "text_field", "name": "Query", "value": "hello world" }
+            ]
+        });
+        // Must NOT match across two different nodes (e1 has role=button, e2 has name=Save).
+        assert!(!state_matches_wait_for(
+            &mac_snap,
+            Some("button"),
+            Some("save"),
+            None
+        ));
+        // Must NOT match JSON structural keys like "elements" or "macos-axuielement".
+        assert!(!state_matches_wait_for(
+            &mac_snap,
+            None,
+            Some("elements"),
+            None
+        ));
+        assert!(!state_matches_wait_for(
+            &mac_snap,
+            None,
+            None,
+            Some("axuielement")
+        ));
+        // Matches when role, name, and text/value belong to the same node.
+        assert!(state_matches_wait_for(
+            &mac_snap,
+            Some("text_field"),
+            Some("query"),
+            Some("hello")
+        ));
+        assert!(state_matches_wait_for(
+            &mac_snap,
+            Some("button"),
+            Some("cancel"),
+            None
+        ));
+
+        let linux_snap = json!({
+            "accessibility_tree": [
+                {
+                    "index": 1,
+                    "role": "push button",
+                    "name": "Submit",
+                    "text": { "character_count": 6, "content": "Submit form" }
+                },
+                {
+                    "index": 2,
+                    "role": "slider",
+                    "name": "Volume",
+                    "value": { "current": 75.0, "text": "75%" }
+                }
+            ]
+        });
+        assert!(state_matches_wait_for(
+            &linux_snap,
+            Some("button"),
+            Some("submit"),
+            Some("submit form")
+        ));
+        assert!(state_matches_wait_for(
+            &linux_snap,
+            Some("slider"),
+            Some("volume"),
+            Some("75%")
+        ));
+        assert!(!state_matches_wait_for(
+            &linux_snap,
+            Some("text"),
+            Some("submit"),
+            None
+        ));
     }
 
     #[cfg(unix)]
