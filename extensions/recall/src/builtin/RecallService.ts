@@ -16,6 +16,7 @@ const CONTEXT_SCAN_MAX_BYTES = 512 * 1024;
 const CALL_READ_MAX_BYTES = 8 * 1024 * 1024;
 
 export interface RecallCallQuery {
+    readonly before?: string;
     readonly ctxId?: string;
     readonly full?: boolean;
     readonly instance?: string;
@@ -140,6 +141,7 @@ export class RecallService {
             query.instance,
             async (instance) =>
                 await this.#history.read(instance, {
+                    ...(query.before === undefined ? {} : { before: query.before }),
                     ...(query.ctxId === undefined ? {} : { ctxId: query.ctxId }),
                     includeInput: query.full === true,
                     includeOutput: query.full === true,
