@@ -930,6 +930,36 @@ test("instance description and tags parse, normalize, clear via patch, and valid
     );
 });
 
+test("ApprovalPolicyRuleSchema accepts web and extension sources matching Policy.ts", () => {
+    const parsed = normalizeConfigDraft(
+        parseConfigDraft({
+            instances: [
+                {
+                    approvalPolicy: {
+                        mode: "ask",
+                        rules: [
+                            {
+                                decision: "allow",
+                                match: "exact",
+                                source: "web",
+                                toolName: "file_read",
+                            },
+                            { decision: "deny", match: "exact", source: "extension" },
+                        ],
+                    },
+                    name: "local-one",
+                    provider: "local",
+                },
+            ],
+        }),
+    );
+    validateConfigSemantics(parsed);
+    assert.deepEqual(
+        parsed.instances[0]?.approvalPolicy?.rules?.map((rule) => rule.source),
+        ["web", "extension"],
+    );
+});
+
 test("Zod config schema emits Draft 2020-12 JSON Schema for core and individual sections", () => {
     assert.equal(CONTROL_CONFIG_CORE_JSON_SCHEMA.type, "object");
     assert.equal(CONTROL_CONFIG_CORE_JSON_SCHEMA.additionalProperties, false);

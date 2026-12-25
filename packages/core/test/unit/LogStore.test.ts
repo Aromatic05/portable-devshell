@@ -468,6 +468,25 @@ test("StateStore does not interpret malformed legacy JSONL as state", async (t) 
     assert.equal(await readFile(legacyFile, "utf8"), '{"id":"first"}\n{"id":null}\n');
 });
 
+test("StateStore serializes mutations with AuditDatabase writeTail so close() drains cleanly", async (t) => {
+    const { db, file } = await setupDb(t, "sqlite-state-drain");
+    const store = db.stateStore<{ step: number }>("drain");
+    const audit = db.store<{ at: number; message: string }>("logs", {
+        timestamp: (record) => record.at,
+    });
+    const largeLog = audit.append({ at: Date.now(), message: "x".repeat(300 * 1024) });
+    const put1 = store.put("a", { step: 1 });
+    const put2 = store.put("b", { step: 2 });
+    const del1 = store.delete("a");
+    const closing = db.close();
+    await Promise.all([largeLog, put1, put2, del1, closing]);
+
+    const reopened = new AuditDatabase(file, { maxBytes: 8 * MIB, retentionDays: 7 });
+    t.after(async () => await reopened.close());
+    assert.equal(await reopened.stateStore("drain").get("a"), undefined);
+    assert.deepEqual(await reopened.stateStore("drain").get("b"), { step: 2 });
+});
+
 test("ToolCallHistory requests only the unfiltered limited history window", async () => {
     const instanceName = asInstanceName("bounded-history");
     const record = makeToolRecord(instanceName, { callId: "call-tail", source: "cli" });
