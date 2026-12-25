@@ -7,7 +7,13 @@ import { attachBrowser } from "./Attached.mjs";
 import { assertSafeUrl, assertSafeUrlSync, assertSafeWebSocketUrl } from "./UrlGuard.mjs";
 
 const MAX_REDIRECT_HOPS = 8;
-const SENSITIVE_REDIRECT_HEADERS = new Set(["authorization", "cookie", "proxy-authorization"]);
+const SENSITIVE_REDIRECT_HEADERS = new Set([
+    "authorization",
+    "cookie",
+    "proxy-authorization",
+    "x-api-key",
+    "x-subscription-token",
+]);
 
 function stripSensitiveHeaders(headers) {
     const out = {};
@@ -131,7 +137,11 @@ export class Browser {
     #page;
     #casting = false;
     #castPage;
+    #castSize;
+    #viewport = { width: 1280, height: 800 };
     #attached = false;
+    #inCli = 0;
+    #syncSeq = 0;
     #view = Promise.resolve();
     #name = "devshell-browser-" + randomUUID();
     #closing = false;
@@ -238,17 +248,16 @@ export class Browser {
             if (!this.#closing) this.output.disconnected();
         });
         const observePage = (page) => {
-            if (!this.#page)
+            if (!this.#page || this.#page.isClosed())
                 void this.#select(page).catch((error) =>
                     console.error("Browser tab: " + error.message),
                 );
             page.on("close", () => {
-                if (!this.#closing && this.#page === page)
-                    void this.#select(
-                        this.#context
-                            .pages()
-                            .find((candidate) => candidate !== page && !candidate.isClosed()),
-                    ).catch((error) => console.error("Browser tab: " + error.message));
+                if (this.#closing || !this.#context || this.#page !== page) return;
+                if (this.#inCli > 0) return;
+                void this.#syncActivePage(page).catch((error) =>
+                    console.error("Browser tab: " + error.message),
+                );
             });
             page.on("download", (download) => {
                 void (async () => {
@@ -329,15 +338,58 @@ export class Browser {
                 });
             }
         }
-        const before = this.#context.pages().length;
-        const result = await this.#cli(argv);
-        if (before === this.#context.pages().length && !argv[0]?.startsWith("tab-")) return result;
-        // The Playwright CLI owns tab selection; use the corresponding tab for the Viewer.
-        const selected = await this.#cli(["tab-list"]);
-        const match = selected.match(/^\s*-\s*(\d+):\s*\(current\)/m);
-        const page = this.#context.pages()[Number(match?.[1] ?? 0)];
-        if (page !== this.#page) await this.#select(page);
+        const beforePages = [...this.#context.pages()];
+        this.#inCli += 1;
+        let result;
+        try {
+            result = await this.#cli(argv);
+        } catch (error) {
+            this.#inCli -= 1;
+            if (this.#page?.isClosed()) {
+                await this.#syncActivePage(this.#page).catch(() => {});
+            }
+            throw error;
+        }
+        this.#inCli -= 1;
+        if (this.#closing || !this.#context) return result;
+        const afterPages = this.#context.pages();
+        const pagesChanged =
+            beforePages.length !== afterPages.length ||
+            beforePages.some((p, i) => afterPages[i] !== p);
+        if (pagesChanged || argv[0]?.startsWith("tab-") || this.#page?.isClosed()) {
+            // The Playwright CLI owns tab selection; use the corresponding tab for the Viewer.
+            await this.#syncActivePage();
+        }
         return result;
+    }
+
+    async #syncActivePage(closedPage) {
+        if (this.#closing || !this.#context) return;
+        const seq = ++this.#syncSeq;
+        const openPages = () =>
+            (this.#context?.pages() ?? []).filter(
+                (candidate) => candidate !== closedPage && !candidate.isClosed(),
+            );
+        let page;
+        try {
+            const selected = await this.#cli(["tab-list"]);
+            if (this.#closing || !this.#context || seq !== this.#syncSeq) return;
+            const match = selected.match(/^\s*-\s*(\d+):\s*\(current\)/m);
+            if (match) {
+                const candidate = this.#context.pages()[Number(match[1])];
+                if (candidate && candidate !== closedPage && !candidate.isClosed()) {
+                    page = candidate;
+                }
+            }
+        } catch {
+            if (this.#closing || !this.#context || seq !== this.#syncSeq) return;
+            // Fall back to the first remaining open page if tab-list fails.
+        }
+        if (closedPage && this.#page !== closedPage && this.#page && !this.#page.isClosed()) {
+            return;
+        }
+        page ??= openPages()[0];
+        if (page !== this.#page) await this.#select(page);
     }
 
     async state() {
@@ -371,15 +423,25 @@ export class Browser {
             ? Math.max(0, Math.min(30000, args.waitMs))
             : 1200;
 
-        process.env.PLAYWRIGHT_BROWSERS_PATH = join(this.root, "browsers");
-        const chromium = await this.#loadChromium();
-        const ephemeralBrowser = await chromium.launch({ headless: true });
+        const canReuseManagedBrowser =
+            !this.#attached &&
+            this.#browser &&
+            typeof this.#browser.newContext === "function" &&
+            (typeof this.#browser.isConnected !== "function" || this.#browser.isConnected());
+        let ephemeralBrowser;
         let ephemeralContext;
         let page;
         let blockedNavError;
         let resolvedNavUrl;
         try {
-            ephemeralContext = await ephemeralBrowser.newContext({
+            let targetBrowser = this.#browser;
+            if (!canReuseManagedBrowser) {
+                process.env.PLAYWRIGHT_BROWSERS_PATH = join(this.root, "browsers");
+                const chromium = await this.#loadChromium();
+                ephemeralBrowser = await chromium.launch({ headless: true });
+                targetBrowser = ephemeralBrowser;
+            }
+            ephemeralContext = await targetBrowser.newContext({
                 acceptDownloads: false,
                 viewport: { width: 1280, height: 800 },
             });
@@ -427,7 +489,7 @@ export class Browser {
         } finally {
             await page?.close().catch(() => {});
             await ephemeralContext?.close().catch(() => {});
-            await ephemeralBrowser.close().catch(() => {});
+            await ephemeralBrowser?.close().catch(() => {});
         }
     }
 
@@ -579,6 +641,7 @@ export class Browser {
     }
 
     #select(page) {
+        this.#syncSeq += 1;
         return this.#changeView(async () => {
             this.#page = page && !page.isClosed() ? page : undefined;
             await this.#setCast(this.#casting);
@@ -592,17 +655,30 @@ export class Browser {
     async #setCast(enabled) {
         this.#casting = enabled;
         const page = enabled && this.#page && !this.#page.isClosed() ? this.#page : undefined;
-        if (page === this.#castPage) return null;
+        const vp = page?.viewportSize?.();
+        const size =
+            vp && vp.width > 0 && vp.height > 0
+                ? { width: Math.round(vp.width), height: Math.round(vp.height) }
+                : { ...this.#viewport };
+        if (
+            page === this.#castPage &&
+            (!page ||
+                (this.#castSize?.width === size.width && this.#castSize?.height === size.height))
+        ) {
+            return null;
+        }
         const previous = this.#castPage;
         this.#castPage = undefined;
+        this.#castSize = undefined;
         if (previous && !previous.isClosed()) await previous.screencast.stop();
         if (page) {
             await page.screencast.start({
                 quality: 75,
-                size: { width: 1280, height: 800 },
+                size,
                 onFrame: (frame) => this.output.frame(frame),
             });
             this.#castPage = page;
+            this.#castSize = size;
         }
         return null;
     }
@@ -649,11 +725,28 @@ export class Browser {
                 await this.cli(["tab-close", String(index)]);
                 break;
             }
-            case "resize":
+            case "resize": {
                 if (this.#attached)
                     throw new Error("Resize the attached browser in its own window.");
-                await page.setViewportSize({ width: args.width, height: args.height });
+                if (
+                    typeof args.width !== "number" ||
+                    typeof args.height !== "number" ||
+                    !Number.isFinite(args.width) ||
+                    !Number.isFinite(args.height)
+                ) {
+                    throw new Error("Resize requires finite width and height.");
+                }
+                const width = Math.max(320, Math.min(3840, Math.round(args.width)));
+                const height = Math.max(240, Math.min(2160, Math.round(args.height)));
+                this.#viewport = { width, height };
+                await page.setViewportSize({ width, height });
+                if (this.#casting) {
+                    await this.#changeView(() =>
+                        this.#casting && !this.#closing ? this.#setCast(true) : null,
+                    );
+                }
                 break;
+            }
             default:
                 throw new Error("Unknown browser input.");
         }
