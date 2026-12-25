@@ -33,9 +33,18 @@ export class McpHttpClientFactory implements McpClientFactory {
             name: "portable-devshell",
             version: this.#version,
         });
-        const transport = new StreamableHTTPClientTransport(new URL(profile.url));
+        const transport = new StreamableHTTPClientTransport(
+            new URL(profile.url),
+            profile.headers === undefined
+                ? undefined
+                : { requestInit: { headers: { ...profile.headers } } },
+        );
+        const requestOptions = (requestSignal: AbortSignal) => ({
+            signal: requestSignal,
+            ...(profile.timeoutMs === undefined ? {} : { timeout: profile.timeoutMs }),
+        });
         try {
-            await client.connect(transport, { signal });
+            await client.connect(transport, requestOptions(signal));
         } catch (error) {
             await client.close().catch(() => undefined);
             throw error;
@@ -43,15 +52,14 @@ export class McpHttpClientFactory implements McpClientFactory {
         return {
             callTool: async (name, input, requestSignal) =>
                 toJson(
-                    await client.callTool({ arguments: input, name }, { signal: requestSignal }),
+                    await client.callTool(
+                        { arguments: input, name },
+                        requestOptions(requestSignal),
+                    ),
                 ),
             close: async () => await client.close(),
             listTools: async (requestSignal) =>
-                toJson(
-                    await client.listTools(undefined, {
-                        signal: requestSignal,
-                    }),
-                ),
+                toJson(await client.listTools(undefined, requestOptions(requestSignal))),
         };
     }
 }

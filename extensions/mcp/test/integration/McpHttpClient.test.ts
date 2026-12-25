@@ -54,10 +54,13 @@ test("MCP HTTP client remains usable after a tool reports an error", async (t) =
     });
 });
 
-async function startEchoServer(stall?: {
-    entered(): void;
-    release: Promise<void>;
-}): Promise<TestServer> {
+async function startEchoServer(
+    stall?: {
+        entered(): void;
+        release: Promise<void>;
+    },
+    onHeaders?: (headers: Record<string, string | string[] | undefined>) => void,
+): Promise<TestServer> {
     const mcp = new McpServer({ name: "mcp-extension-test", version: "1.0.0" });
     mcp.registerTool(
         "echo",
@@ -91,6 +94,7 @@ async function startEchoServer(stall?: {
             response.writeHead(404).end();
             return;
         }
+        onHeaders?.(request.headers);
         void transport.handleRequest(request, response).catch((error) => {
             if (!response.headersSent) response.writeHead(500, { "content-type": "text/plain" });
             response.end(error instanceof Error ? error.message : String(error));
@@ -199,6 +203,44 @@ test(
             {
                 content: [{ text: "independent", type: "text" }],
             },
+        );
+        release.resolve();
+    },
+);
+
+test(
+    "MCP HTTP client forwards custom profile headers and enforces profile timeoutMs",
+    { timeout: 8_000 },
+    async (t) => {
+        const seenAuth: Array<string | string[] | undefined> = [];
+        const entered = deferred();
+        const release = deferred();
+        const server = await startEchoServer(
+            { entered: () => entered.resolve(), release: release.promise },
+            (headers) => seenAuth.push(headers.authorization),
+        );
+        t.after(async () => {
+            release.resolve();
+            await server.close();
+        });
+        const client = await new McpHttpClientFactory("0.1.0").connect(
+            {
+                headers: { Authorization: "Bearer custom-mcp-token" },
+                name: "auth-echo",
+                timeoutMs: 150,
+                url: server.url,
+            },
+            new AbortController().signal,
+        );
+        t.after(async () => await client.close());
+        assert.deepEqual(
+            await client.callTool("echo", { text: "hi" }, new AbortController().signal),
+            { content: [{ text: "hi", type: "text" }] },
+        );
+        assert.ok(seenAuth.includes("Bearer custom-mcp-token"));
+        await assert.rejects(
+            client.callTool("stall", {}, new AbortController().signal),
+            /timed out|timeout/i,
         );
         release.resolve();
     },

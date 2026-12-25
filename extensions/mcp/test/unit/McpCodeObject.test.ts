@@ -181,9 +181,9 @@ test("MCP manifest declares only unified capability.objects matching McpCapabili
     assert.equal(mcpCapabilityDescriptor.callable, true);
     assert.deepEqual(
         mcpCapabilityDescriptor.methods.map((m) => m.name),
-        ["list", "get", "add", "remove", "tools", "call"],
+        ["list", "get", "add", "update", "remove", "tools", "call"],
     );
-    for (const name of ["add", "remove"]) {
+    for (const name of ["add", "update", "remove"]) {
         const method = mcpCapabilityDescriptor.methods.find((m) => m.name === name)!;
         assert.equal(method.visibility, "owner");
         assert.deepEqual(method.audiences, ["native"]);
@@ -606,4 +606,52 @@ test("MCP capability retires context/instance handles and blocks native non-owne
     // Exported lifecycle hooks are callable cleanly even with no open handles
     await contextEnvironmentRetired({ ctxId: "ctx-a", instance: "inst-1", reason: "expired" });
     await instanceGenerationRetired({ instance: "inst-1" });
+});
+
+test("McpCapability supports profile update, optional headers/timeoutMs, and redacts header values for model callers", async (t) => {
+    const root = await createTestTempDirectory("mcp-cap-update");
+    t.after(async () => await rm(root, { force: true, recursive: true }));
+    const { factory } = createFakeClientFactory();
+    const { binding } = createMcpCapabilityBinding({
+        clients: factory,
+        profiles: new McpProfileStore(root),
+    });
+
+    const added = await binding.invoke(
+        "add",
+        {
+            headers: { Authorization: "Bearer secret" },
+            name: "ops",
+            timeoutMs: 10_000,
+            url: "https://example.com/mcp",
+        },
+        codeCtx(),
+    );
+    assert.deepEqual(added, {
+        headers: { Authorization: "Bearer secret" },
+        name: "ops",
+        timeoutMs: 10_000,
+        url: "https://example.com/mcp",
+    });
+
+    const modelCtx = codeCtx({ audience: "model", localOwner: false });
+    assert.deepEqual(await binding.invoke("get", { name: "ops" }, modelCtx), {
+        headers: { Authorization: "<redacted>" },
+        name: "ops",
+        timeoutMs: 10_000,
+        url: "https://example.com/mcp",
+    });
+    await assert.rejects(
+        async () => await binding.invoke("update", { name: "ops", timeoutMs: 2_000 }, modelCtx),
+        /native local owner/u,
+    );
+
+    assert.deepEqual(
+        await binding.invoke(
+            "update",
+            { headers: {}, name: "ops", timeoutMs: 2_000, url: "https://v2.example/mcp" },
+            codeCtx(),
+        ),
+        { name: "ops", timeoutMs: 2_000, url: "https://v2.example/mcp" },
+    );
 });

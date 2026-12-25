@@ -249,3 +249,82 @@ test("Comment Extension rejects activation when artifacts capability is missing"
 
     await assert.rejects(() => activate(context), /requires the artifacts capability/u);
 });
+
+test("Comment Extension caches known instances across repeated ToolCalls and skips refresh in tool-advice", async (t) => {
+    const registrations = new Map<string, unknown>();
+    let lists = 0;
+    const context = {
+        capabilities: {
+            artifacts: {
+                async retainText() {
+                    return { expiresAtMs: Date.now() + 60_000, path: "/tmp/c", sourceBytes: 1 };
+                },
+            },
+            database: {
+                async open() {
+                    throw new Error("unused database");
+                },
+            },
+            instanceObserve: {
+                async list() {
+                    lists += 1;
+                    return [{ enabled: true, name: "demo" }];
+                },
+                async readLogs() {
+                    return [];
+                },
+                async refresh() {},
+                async snapshot() {
+                    throw new Error("unused");
+                },
+                async watchEvents() {},
+            },
+            instanceEventPublish: {
+                async appendEvent() {},
+            },
+            contextObserve: {
+                async list() {
+                    return [];
+                },
+            },
+            workerExecute: {
+                async openSession() {
+                    throw new Error("unused Worker");
+                },
+            },
+        },
+        paths: {
+            codeDirectory: "/comment/code",
+            dataDirectory: "/tmp/comment-cache-test/data",
+            runtimeDirectory: "/comment/runtime",
+            stateDirectory: "/tmp/comment-cache-test/state",
+        },
+        logger: { error() {}, warn() {}, info() {}, debug() {} },
+        register(_point: { id: string }, id: string, binding: unknown) {
+            registrations.set(id, binding);
+        },
+    } as unknown as ExtensionContext;
+    t.after(async () => await deactivate());
+
+    await activate(context);
+    assert.equal(lists, 1);
+
+    const gate = registrations.get("toolcall-gate") as (i: unknown, c: unknown) => Promise<unknown>;
+    const advice = registrations.get("tool-advice") as (i: unknown, c: unknown) => Promise<unknown>;
+    const call = {
+        callId: "call-1",
+        direction: "inbound",
+        value: {
+            context: { ctxId: "ctx-1", instance: "demo", source: "cli" },
+            kind: "call",
+            payload: {},
+            toolName: "bash_run",
+        },
+    };
+    const inv = { signal: new AbortController().signal, async requestInterface() {} };
+    for (let i = 0; i < 5; i += 1) {
+        await gate(call, inv);
+        await advice(call, inv);
+    }
+    assert.equal(lists, 1);
+});

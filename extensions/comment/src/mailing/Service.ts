@@ -247,20 +247,32 @@ export class MailingService {
         // Context attachments persist across Control restarts, unlike #scopes.
         // Reconcile from the owning Context registry so shell-written mail can
         // be discovered without a new memory status call or file_edit hook.
+        const activeKeys = new Set<string>();
+        let listed = false;
         try {
             const contexts = await this.#contexts.list({ status: "active" });
+            listed = true;
             for (const context of contexts) {
                 for (const environment of context.environments) {
-                    if (environment.workspace !== undefined)
-                        this.#remember({
+                    if (environment.workspace !== undefined) {
+                        const target = {
                             instance: environment.instance,
                             workspace: environment.workspace,
-                        });
+                        };
+                        activeKeys.add(this.#key(target));
+                        this.#remember(target);
+                    }
                 }
             }
         } catch (error) {
             this.#onError(error);
         }
+        if (listed) {
+            for (const key of [...this.#scopes.keys()]) {
+                if (!activeKeys.has(key)) this.#scopes.delete(key);
+            }
+        }
+        if (this.#scopes.size === 0) return;
         await Promise.all(
             [...this.#scopes.values()].map(async (scope) => {
                 try {

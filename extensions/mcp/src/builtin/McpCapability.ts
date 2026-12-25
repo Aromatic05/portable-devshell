@@ -46,6 +46,8 @@ const CALLABLE_INTERFACE = [
 const nonEmpty = Type.String({ minLength: 1 });
 const obj = (props: Record<string, TSchema>) => Type.Object(props, { additionalProperties: false });
 const freeObj = Type.Object({}, { additionalProperties: true });
+const headersSchema = Type.Record(nonEmpty, Type.String());
+const optTimeoutMs = Type.Optional(Type.Integer({ maximum: 600_000, minimum: 1 }));
 const nameSchema = obj({ name: nonEmpty });
 
 export const mcpCapability = defineCapabilityObject({
@@ -76,10 +78,31 @@ export const mcpCapability = defineCapabilityObject({
             audiences: ["native"],
             cli: { optionalInstance: true, positionals: ["name", "url"] },
             example: "await devshell.mcp.add({ name: 'github', url: 'https://example.com/mcp' })",
-            input: obj({ name: nonEmpty, url: nonEmpty }),
+            input: obj({
+                headers: Type.Optional(headersSchema),
+                name: nonEmpty,
+                timeoutMs: optTimeoutMs,
+                url: nonEmpty,
+            }),
             mutating: true,
             name: "add",
             summary: "Add a Streamable HTTP MCP server profile (native local owner only).",
+            visibility: "owner",
+        },
+        {
+            audiences: ["native"],
+            cli: { optionalInstance: true, positionals: ["name"] },
+            example:
+                "await devshell.mcp.update({ name: 'github', url: 'https://example.com/mcp', timeoutMs: 30000 })",
+            input: obj({
+                headers: Type.Optional(headersSchema),
+                name: nonEmpty,
+                timeoutMs: optTimeoutMs,
+                url: Type.Optional(nonEmpty),
+            }),
+            mutating: true,
+            name: "update",
+            summary: "Update a configured MCP server profile (native local owner only).",
             visibility: "owner",
         },
         {
@@ -171,10 +194,20 @@ export function createMcpCapabilityBinding(runtime: McpCapabilityRuntime): McpCa
             add: async (args, ctx) => {
                 ctx.signal.throwIfAborted();
                 requireNativeLocalOwner(ctx);
-                return toJson(
+                const headers = readOptionalHeaders(args.headers);
+                const timeoutMs = readOptionalTimeoutMs(args.timeoutMs);
+                return presentProfile(
                     await runtime.profiles.add(
-                        validateMcpProfile(requireString(args, "name"), requireString(args, "url")),
+                        validateMcpProfile(
+                            requireString(args, "name"),
+                            requireString(args, "url"),
+                            {
+                                ...(headers === undefined ? {} : { headers }),
+                                ...(timeoutMs === undefined ? {} : { timeoutMs }),
+                            },
+                        ),
                     ),
+                    ctx,
                 );
             },
             call: async (args, ctx) => {
@@ -197,16 +230,24 @@ export function createMcpCapabilityBinding(runtime: McpCapabilityRuntime): McpCa
             },
             get: async (args, ctx) => {
                 ctx.signal.throwIfAborted();
-                return toJson(await requireProfile(runtime.profiles, requireString(args, "name")));
+                return presentProfile(
+                    await requireProfile(runtime.profiles, requireString(args, "name")),
+                    ctx,
+                );
             },
             list: async (_args, ctx) => {
                 ctx.signal.throwIfAborted();
-                return toJson(await runtime.profiles.list());
+                return (await runtime.profiles.list()).map((profile) =>
+                    presentProfile(profile, ctx),
+                );
             },
             remove: async (args, ctx) => {
                 ctx.signal.throwIfAborted();
                 requireNativeLocalOwner(ctx);
-                return toJson(await runtime.profiles.remove(requireString(args, "name")));
+                return presentProfile(
+                    await runtime.profiles.remove(requireString(args, "name")),
+                    ctx,
+                );
             },
             tools: async (args, ctx) => {
                 ctx.signal.throwIfAborted();
@@ -217,6 +258,21 @@ export function createMcpCapabilityBinding(runtime: McpCapabilityRuntime): McpCa
                     withClient(runtime.clients, profile, signal, (client) =>
                         client.listTools(signal),
                     ),
+                );
+            },
+            update: async (args, ctx) => {
+                ctx.signal.throwIfAborted();
+                requireNativeLocalOwner(ctx);
+                const headers = readOptionalHeaders(args.headers);
+                const timeoutMs = readOptionalTimeoutMs(args.timeoutMs);
+                const url = typeof args.url === "string" ? args.url : undefined;
+                return presentProfile(
+                    await runtime.profiles.update(requireString(args, "name"), {
+                        ...(headers === undefined ? {} : { headers }),
+                        ...(timeoutMs === undefined ? {} : { timeoutMs }),
+                        ...(url === undefined ? {} : { url }),
+                    }),
+                    ctx,
                 );
             },
         },
@@ -487,6 +543,35 @@ const isRecord = (v: ExtensionJsonValue | undefined): v is Record<string, Extens
     typeof v === "object" && v !== null && !Array.isArray(v);
 const toJson = (v: unknown): ExtensionJsonValue =>
     JSON.parse(JSON.stringify(v)) as ExtensionJsonValue;
+
+function presentProfile(profile: McpProfile, ctx: CodeObjectInvocationContext): ExtensionJsonValue {
+    if (profile.headers === undefined || (ctx.audience === "native" && ctx.localOwner)) {
+        return toJson(profile);
+    }
+    return toJson({
+        ...profile,
+        headers: Object.fromEntries(Object.keys(profile.headers).map((key) => [key, "<redacted>"])),
+    });
+}
+
+function readOptionalHeaders(
+    value: ExtensionJsonValue | undefined,
+): Record<string, string> | undefined {
+    if (value === undefined) return undefined;
+    if (!isRecord(value)) throw new TypeError("headers must be a JSON object of strings.");
+    const headers: Record<string, string> = {};
+    for (const [key, entry] of Object.entries(value)) {
+        if (typeof entry !== "string") throw new TypeError(`header "${key}" must be a string.`);
+        headers[key] = entry;
+    }
+    return headers;
+}
+
+function readOptionalTimeoutMs(value: ExtensionJsonValue | undefined): number | undefined {
+    if (value === undefined) return undefined;
+    if (typeof value !== "number") throw new TypeError("timeoutMs must be an integer.");
+    return value;
+}
 
 function requireString(record: Record<string, ExtensionJsonValue>, key: string): string {
     const value = record[key];
