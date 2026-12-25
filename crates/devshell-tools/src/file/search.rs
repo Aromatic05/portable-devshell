@@ -50,7 +50,14 @@ struct WalkState {
     hidden: bool,
     gitignore: bool,
     max_depth: Option<usize>,
-    frames: VecDeque<WalkFrame>,
+    current: Option<WalkFrame>,
+    pending_dirs: VecDeque<PendingFrame>,
+}
+
+#[derive(Clone)]
+struct PendingFrame {
+    relative_directory: PathBuf,
+    ignore_stack: Vec<ScopedGitignore>,
 }
 
 #[derive(Clone)]
@@ -267,15 +274,14 @@ impl WalkState {
         gitignore: bool,
         max_depth: Option<usize>,
     ) -> Result<Self, ToolError> {
-        let directory = root
-            .open_directory()
-            .map_err(|error| ToolError::new("file.readFailed", error.to_string()))?;
         let initial_ignores = if gitignore {
+            let directory = root
+                .open_directory()
+                .map_err(|error| ToolError::new("file.readFailed", error.to_string()))?;
             load_ancestor_ignore_rules(call, &root.canonical, &directory)?
         } else {
             Vec::new()
         };
-        let frame = build_frame(&directory, PathBuf::new(), initial_ignores, gitignore)?;
         Ok(Self {
             root,
             display_root,
@@ -283,18 +289,52 @@ impl WalkState {
             hidden,
             gitignore,
             max_depth,
-            frames: VecDeque::from([frame]),
+            current: None,
+            pending_dirs: VecDeque::from([PendingFrame {
+                relative_directory: PathBuf::new(),
+                ignore_stack: initial_ignores,
+            }]),
         })
     }
 
     fn next(&mut self, call: &ToolCall) -> Result<Option<DiscoveredEntry>, ToolError> {
         loop {
             call.check_cancelled()?;
-            let Some(frame) = self.frames.front_mut() else {
-                return Ok(None);
-            };
+            if self
+                .current
+                .as_ref()
+                .is_none_or(|frame| frame.index >= frame.names.len())
+            {
+                self.current = None;
+                let Some(pending) = self.pending_dirs.pop_front() else {
+                    return Ok(None);
+                };
+                let opened = if pending.relative_directory.as_os_str().is_empty() {
+                    self.root.open_directory()
+                } else {
+                    self.root.join(&pending.relative_directory).open_directory()
+                };
+                let directory = match opened {
+                    Ok(directory) => directory,
+                    Err(error)
+                        if matches!(
+                            error.kind(),
+                            std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+                        ) =>
+                    {
+                        continue;
+                    }
+                    Err(error) => return Err(ToolError::new("file.readFailed", error.to_string())),
+                };
+                self.current = Some(build_frame(
+                    &directory,
+                    pending.relative_directory,
+                    pending.ignore_stack,
+                    self.gitignore,
+                )?);
+            }
+            let frame = self.current.as_mut().expect("active walk frame");
             if frame.index >= frame.names.len() {
-                self.frames.pop_front();
                 continue;
             }
             let name = frame.names[frame.index].clone();
@@ -335,15 +375,10 @@ impl WalkState {
                     .max_depth
                     .is_none_or(|depth| relative.components().count() < depth)
             {
-                let child = directory
-                    .open_directory(Path::new(&name))
-                    .map_err(|error| ToolError::new("file.readFailed", error.to_string()))?;
-                self.frames.push_back(build_frame(
-                    &child,
-                    relative.clone(),
+                self.pending_dirs.push_back(PendingFrame {
+                    relative_directory: relative.clone(),
                     ignore_stack,
-                    self.gitignore,
-                )?);
+                });
             }
 
             if self
