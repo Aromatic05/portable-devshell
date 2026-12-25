@@ -75,6 +75,7 @@ const VALID_REASONING_EFFORTS: ReadonlySet<string> = new Set([
     "medium",
     "high",
     "xhigh",
+    "max",
 ]);
 
 export interface BridgeScopeGrant {
@@ -89,6 +90,7 @@ export interface BridgeScopeGrant {
     readonly policy?: EffectivePermissionPolicy;
     readonly workspacePath?: string;
     readonly primaryInstance?: string;
+    readonly isLocalHost?: boolean;
     readonly allowedInstances?: readonly string[];
     readonly allowedSessions: readonly string[];
     readonly maxDepth: number;
@@ -126,6 +128,7 @@ export interface ScopedBridgeHost {
     ): Promise<AgentManageResult>;
     upsertMemory(scope: BridgeScopeGrant, input: BridgeMemoryUpsertInput): Promise<MemoryRecord>;
     postBoard(scope: BridgeScopeGrant, title: string, content: string): Promise<BoardPostRecord>;
+    isLocalInstance?(instanceName: string): Promise<boolean> | boolean;
     getEffectivePolicy?(scope: BridgeScopeGrant): EffectivePermissionPolicy;
     requestBridgeApproval?(
         scope: BridgeScopeGrant,
@@ -856,8 +859,19 @@ export class ScopedMcpBridge {
             return "Unknown or unavailable instance.";
         }
 
-        const isRemoteTarget =
-            requestedInstance !== undefined && requestedInstance !== primaryInstance;
+        const effectiveTargetInstance = requestedInstance ?? primaryInstance;
+        let isRemoteTarget: boolean;
+        if (this.#host.isLocalInstance) {
+            isRemoteTarget = !(await this.#host.isLocalInstance(effectiveTargetInstance));
+        } else if (
+            scope.isLocalHost !== undefined &&
+            (requestedInstance === undefined || requestedInstance === primaryInstance)
+        ) {
+            isRemoteTarget = !scope.isLocalHost;
+        } else {
+            isRemoteTarget =
+                requestedInstance !== undefined && requestedInstance !== primaryInstance;
+        }
         const mutating = isMutatingBridgeTool(toolName);
 
         // Enforce workspaceScope confinement for local paths

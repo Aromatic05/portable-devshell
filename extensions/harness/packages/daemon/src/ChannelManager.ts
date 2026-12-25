@@ -371,6 +371,10 @@ export class ScheduleRunner {
         }
 
         this.#store.updateScheduleLastRun(schedule.id, new Date().toISOString());
+        this.#store.appendEvent({
+            type: "schedules.updated",
+            schedules: this.#store.listSchedules(),
+        });
         const sendResult = await this.#dispatchCommand({
             type: "thread.send",
             threadId,

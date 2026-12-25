@@ -206,6 +206,58 @@ function applyItemDelta(
     }
 }
 
+function getDriverCanonicalRank(config: DriverInstanceConfig): number {
+    switch (config.driver) {
+        case "native":
+            return 0;
+        case "codex":
+            return 1;
+        case "claude":
+            return 2;
+        case "acp": {
+            const lowerId = config.id.toLowerCase();
+            const lowerName = config.name.toLowerCase();
+            const lowerCmd = (config.command ?? "").toLowerCase();
+            if (
+                lowerId.includes("agy") ||
+                lowerCmd === "agy" ||
+                lowerName.includes("agy") ||
+                lowerName.includes("antigravity")
+            ) {
+                return 3;
+            }
+            return 4;
+        }
+        default:
+            return 5;
+    }
+}
+
+export function compareDriverConfigs(a: DriverInstanceConfig, b: DriverInstanceConfig): number {
+    if (a.enabled !== b.enabled) {
+        return a.enabled ? -1 : 1;
+    }
+    const rankDiff = getDriverCanonicalRank(a) - getDriverCanonicalRank(b);
+    if (rankDiff !== 0) {
+        return rankDiff;
+    }
+    const nameDiff = a.name.localeCompare(b.name);
+    if (nameDiff !== 0) {
+        return nameDiff;
+    }
+    return a.id.localeCompare(b.id);
+}
+
+export function orderDriverConfigs(
+    configs: readonly DriverInstanceConfig[],
+): DriverInstanceConfig[] {
+    return [...configs].sort(compareDriverConfigs);
+}
+
+export function orderDriverStatuses(entries: readonly DriverStatusEntry[]): DriverStatusEntry[] {
+    return [...entries].sort((a, b) => compareDriverConfigs(a.config, b.config));
+}
+
 export function buildDefaultDriverConfigs(
     env: Readonly<Record<string, string | undefined>>,
 ): DriverInstanceConfig[] {
@@ -589,8 +641,16 @@ export class EventStore {
             diff,
             diffComments: this.listDiffComments(threadId),
             permissionRules: this.listEffectivePermissionRules(thread.projectId, thread.id),
-            availableCommands: extras.availableCommands ?? [],
+            availableCommands:
+                extras.availableCommands ?? this.getThreadAvailableCommands(threadId),
         };
+    }
+
+    getThreadAvailableCommands(threadId: string): SlashCommandDescriptor[] {
+        const row = this.#db
+            .prepare("SELECT available_commands_json FROM threads WHERE id = ?")
+            .get(threadId) as DbRow | undefined;
+        return parseOptionalJson<SlashCommandDescriptor[]>(row?.available_commands_json) ?? [];
     }
 
     // ---- Projects ----
@@ -1117,7 +1177,9 @@ export class EventStore {
         const rows = this.#db
             .prepare("SELECT config_json FROM drivers ORDER BY id ASC")
             .all() as DbRow[];
-        return rows.map((row) => parseJson<DriverInstanceConfig>(row.config_json));
+        return orderDriverConfigs(
+            rows.map((row) => parseJson<DriverInstanceConfig>(row.config_json)),
+        );
     }
 
     getDriverConfig(driverInstanceId: string): DriverInstanceConfig | undefined {
@@ -1388,6 +1450,7 @@ export class EventStore {
                 default_driver_instance_id TEXT,
                 git_worktree_default INTEGER,
                 instructions TEXT,
+                is_scratch INTEGER NOT NULL DEFAULT 0,
                 default_model TEXT,
                 default_execution_mode TEXT,
                 default_approval_profile TEXT,
@@ -1436,6 +1499,10 @@ export class EventStore {
                 capability_boundary_json TEXT,
                 context_window INTEGER,
                 total_tokens INTEGER,
+                latest_input_tokens INTEGER,
+                latest_cached_tokens INTEGER,
+                latest_output_tokens INTEGER,
+                available_commands_json TEXT,
                 created_at TEXT NOT NULL,
                 updated_at TEXT NOT NULL
             );
@@ -1586,6 +1653,7 @@ export class EventStore {
         `);
 
         // Additive migrations for databases created by earlier versions
+        this.#ensureColumn("projects", "is_scratch", "INTEGER NOT NULL DEFAULT 0");
         this.#ensureColumn("projects", "default_model", "TEXT");
         this.#ensureColumn("projects", "default_execution_mode", "TEXT");
         this.#ensureColumn("projects", "default_approval_profile", "TEXT");
@@ -1602,6 +1670,10 @@ export class EventStore {
         this.#ensureColumn("threads", "capability_boundary_json", "TEXT");
         this.#ensureColumn("threads", "context_window", "INTEGER");
         this.#ensureColumn("threads", "total_tokens", "INTEGER");
+        this.#ensureColumn("threads", "latest_input_tokens", "INTEGER");
+        this.#ensureColumn("threads", "latest_cached_tokens", "INTEGER");
+        this.#ensureColumn("threads", "latest_output_tokens", "INTEGER");
+        this.#ensureColumn("threads", "available_commands_json", "TEXT");
 
         this.#ensureColumn("turns", "reasoning_effort", "TEXT");
         this.#ensureColumn("turns", "approval_profile", "TEXT");
@@ -1687,7 +1759,26 @@ export class EventStore {
         const now = new Date().toISOString();
 
         for (const config of defaults) {
-            if (existingIds.has(config.id) || deletedBuiltins.has(config.id)) {
+            if (deletedBuiltins.has(config.id)) {
+                continue;
+            }
+            if (existingIds.has(config.id)) {
+                if (config.id === "native-default" && config.apiProtocol !== "mock") {
+                    const stored = this.getDriverConfig("native-default");
+                    if (
+                        stored !== undefined &&
+                        stored.apiProtocol === "mock" &&
+                        !stored.apiBaseUrl &&
+                        (stored.model === "native-mock" || !stored.model) &&
+                        stored.name === "Native Agent (Default)"
+                    ) {
+                        this.#db
+                            .prepare(
+                                "UPDATE drivers SET config_json = ?, updated_at = ? WHERE id = ?",
+                            )
+                            .run(JSON.stringify(config), now, config.id);
+                    }
+                }
                 continue;
             }
             this.#db
@@ -1722,6 +1813,8 @@ export class EventStore {
             case "thread.terminated":
             case "thread.deleted":
             case "thread.rolled_back":
+            case "thread.commands_updated":
+            case "thread.usage_updated":
                 threadId ??= event.threadId;
                 break;
             case "turn.started":
@@ -1763,6 +1856,7 @@ export class EventStore {
             case "drivers.updated":
             case "schedules.updated":
             case "favorites.updated":
+            case "instances.updated":
                 break;
         }
         return { projectId, sid, threadId };
@@ -1827,18 +1921,19 @@ export class EventStore {
                     .prepare(
                         `INSERT INTO projects (
                             id, name, target_json, default_driver_instance_id,
-                            git_worktree_default, instructions,
+                            git_worktree_default, instructions, is_scratch,
                             default_model, default_execution_mode, default_approval_profile,
                             default_reasoning_effort, allowed_instances_json, worktree_base_ref,
                             approval_rules_json, scripts_json,
                             created_at, updated_at
-                         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                          ON CONFLICT(id) DO UPDATE SET
                             name = excluded.name,
                             target_json = excluded.target_json,
                             default_driver_instance_id = excluded.default_driver_instance_id,
                             git_worktree_default = excluded.git_worktree_default,
                             instructions = excluded.instructions,
+                            is_scratch = excluded.is_scratch,
                             default_model = excluded.default_model,
                             default_execution_mode = excluded.default_execution_mode,
                             default_approval_profile = excluded.default_approval_profile,
@@ -1856,6 +1951,7 @@ export class EventStore {
                         p.defaultDriverInstanceId ?? null,
                         p.gitWorktreeDefault === undefined ? null : p.gitWorktreeDefault ? 1 : 0,
                         p.instructions ?? null,
+                        p.isScratch ? 1 : 0,
                         p.defaultModel ?? null,
                         p.defaultExecutionMode ?? null,
                         p.defaultApprovalProfile ?? null,
@@ -1937,9 +2033,11 @@ export class EventStore {
                             last_turn_id, pending_approval_count, last_activity,
                             pinned, unread, reasoning_effort, approval_profile,
                             capability_boundary_json, context_window, total_tokens,
+                            latest_input_tokens, latest_cached_tokens, latest_output_tokens,
                             created_at, updated_at
-                         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                          ON CONFLICT(id) DO UPDATE SET
+                            project_id = excluded.project_id,
                             lifecycle = excluded.lifecycle,
                             run_state = excluded.run_state,
                             driver_instance_id = excluded.driver_instance_id,
@@ -1959,6 +2057,9 @@ export class EventStore {
                             capability_boundary_json = excluded.capability_boundary_json,
                             context_window = excluded.context_window,
                             total_tokens = excluded.total_tokens,
+                            latest_input_tokens = excluded.latest_input_tokens,
+                            latest_cached_tokens = excluded.latest_cached_tokens,
+                            latest_output_tokens = excluded.latest_output_tokens,
                             updated_at = excluded.updated_at`,
                     )
                     .run(
@@ -1990,6 +2091,9 @@ export class EventStore {
                             : null,
                         t.contextWindow ?? null,
                         t.totalTokens ?? null,
+                        t.latestInputTokens ?? null,
+                        t.latestCachedTokens ?? null,
+                        t.latestOutputTokens ?? null,
                         t.createdAt,
                         t.updatedAt,
                     );
@@ -2078,7 +2182,9 @@ export class EventStore {
 
             case "turn.started": {
                 const turn = event.turn;
-                this.#db.prepare("DELETE FROM queued_turns WHERE id = ?").run(turn.id);
+                this.#db
+                    .prepare("DELETE FROM queued_turns WHERE id = ? AND thread_id = ?")
+                    .run(turn.id, turn.threadId);
                 this.#db
                     .prepare(
                         `INSERT INTO turns (
@@ -2167,7 +2273,9 @@ export class EventStore {
                         turn.id,
                     );
                 const turnTokenDelta = turn.tokenUsage
-                    ? turn.tokenUsage.inputTokens + turn.tokenUsage.outputTokens
+                    ? turn.tokenUsage.inputTokens +
+                      turn.tokenUsage.outputTokens +
+                      (turn.tokenUsage.cachedTokens ?? 0)
                     : 0;
                 this.#db
                     .prepare(
@@ -2179,6 +2287,9 @@ export class EventStore {
                                  WHEN ? > 0 THEN COALESCE(total_tokens, 0) + ?
                                  ELSE total_tokens
                              END,
+                             latest_input_tokens = COALESCE(?, latest_input_tokens),
+                             latest_cached_tokens = COALESCE(?, latest_cached_tokens),
+                             latest_output_tokens = COALESCE(?, latest_output_tokens),
                              updated_at = ?
                          WHERE id = ?`,
                     )
@@ -2188,6 +2299,9 @@ export class EventStore {
                         turn.finishedAt ?? envelope.timestamp,
                         turnTokenDelta,
                         turnTokenDelta,
+                        turn.tokenUsage?.inputTokens ?? null,
+                        turn.tokenUsage?.cachedTokens ?? null,
+                        turn.tokenUsage?.outputTokens ?? null,
                         envelope.timestamp,
                         turn.threadId,
                     );
@@ -2433,10 +2547,46 @@ export class EventStore {
                 return;
             }
 
+            case "thread.commands_updated": {
+                this.#db
+                    .prepare(
+                        `UPDATE threads
+                         SET available_commands_json = ?, updated_at = ?
+                         WHERE id = ?`,
+                    )
+                    .run(JSON.stringify(event.commands), envelope.timestamp, event.threadId);
+                return;
+            }
+
+            case "thread.usage_updated": {
+                this.#db
+                    .prepare(
+                        `UPDATE threads
+                         SET context_window = COALESCE(?, context_window),
+                             total_tokens = COALESCE(?, total_tokens),
+                             latest_input_tokens = COALESCE(?, latest_input_tokens),
+                             latest_cached_tokens = COALESCE(?, latest_cached_tokens),
+                             latest_output_tokens = COALESCE(?, latest_output_tokens),
+                             updated_at = ?
+                         WHERE id = ?`,
+                    )
+                    .run(
+                        event.contextWindow ?? null,
+                        event.totalTokens ?? null,
+                        event.latestInputTokens ?? null,
+                        event.latestCachedTokens ?? null,
+                        event.latestOutputTokens ?? null,
+                        envelope.timestamp,
+                        event.threadId,
+                    );
+                return;
+            }
+
             case "diff.updated":
             case "drivers.updated":
             case "schedules.updated":
             case "favorites.updated":
+            case "instances.updated":
                 return;
         }
     }
@@ -2484,6 +2634,8 @@ export class EventStore {
         const approvalRules = parseOptionalJson<PermissionRule[]>(row.approval_rules_json);
         const scripts = parseOptionalJson<ProjectScriptRecord[]>(row.scripts_json);
 
+        const isScratch = asNumber(row.is_scratch, 0) !== 0;
+
         return {
             id: asString(row.id),
             name: asString(row.name),
@@ -2493,6 +2645,7 @@ export class EventStore {
                 ? { gitWorktreeDefault: asNumber(gitWorktreeRaw) !== 0 }
                 : {}),
             ...(instructions !== undefined ? { instructions } : {}),
+            ...(isScratch ? { isScratch: true } : {}),
             ...(defaultModel !== undefined ? { defaultModel } : {}),
             ...(defaultExecutionMode !== undefined ? { defaultExecutionMode } : {}),
             ...(defaultApprovalProfile !== undefined ? { defaultApprovalProfile } : {}),
@@ -2535,6 +2688,9 @@ export class EventStore {
         );
         const contextWindow = asOptionalNumber(row.context_window);
         const totalTokens = asOptionalNumber(row.total_tokens);
+        const latestInputTokens = asOptionalNumber(row.latest_input_tokens);
+        const latestCachedTokens = asOptionalNumber(row.latest_cached_tokens);
+        const latestOutputTokens = asOptionalNumber(row.latest_output_tokens);
 
         return {
             id: asString(row.id),
@@ -2563,6 +2719,9 @@ export class EventStore {
             ...(capabilityBoundary !== undefined ? { capabilityBoundary } : {}),
             ...(contextWindow !== undefined ? { contextWindow } : {}),
             ...(totalTokens !== undefined ? { totalTokens } : {}),
+            ...(latestInputTokens !== undefined ? { latestInputTokens } : {}),
+            ...(latestCachedTokens !== undefined ? { latestCachedTokens } : {}),
+            ...(latestOutputTokens !== undefined ? { latestOutputTokens } : {}),
             createdAt: asString(row.created_at),
             updatedAt: asString(row.updated_at),
         };

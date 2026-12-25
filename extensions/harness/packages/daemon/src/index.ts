@@ -10,18 +10,24 @@ export {
 } from "./ChannelManager.js";
 export {
     DEFAULT_HARNESS_PORT,
+    discoverRunningRuntimeState,
     parseDaemonCliArgs,
+    resolveRuntimeStateDiscoveryDirs,
     runCli,
     startHarnessDaemon,
     type DaemonCliOptions,
     type DaemonCliSubcommand,
     type RunningHarnessDaemon,
 } from "./Cli.js";
+export { normalizeApprovalDecision, validateHarnessCommand } from "./CommandValidation.js";
 export { seedDemoWorkspace, type DemoSeedSummary } from "./DemoSeed.js";
 export { EffectWorker, type EffectLane, type EffectWorkerOptions } from "./EffectWorker.js";
 export {
     EventStore,
     buildDefaultDriverConfigs,
+    compareDriverConfigs,
+    orderDriverConfigs,
+    orderDriverStatuses,
     type EventScope,
     type EventStoreListener,
     type EventStoreOptions,
@@ -42,6 +48,7 @@ export {
     type ApprovalRequestInput,
     type ApprovalResolveRuleOptions,
     type HarnessOrchestratorOptions,
+    type ResolvedInstanceLocality,
 } from "./Orchestrator.js";
 export {
     getRuntimeStatePath,
@@ -69,4 +76,15 @@ export {
     type HarnessDaemonServerOptions,
     type StartedHarnessDaemonServer,
 } from "./Server.js";
-export { VcsService, type VcsServiceOptions } from "./VcsService.js";
+export {
+    TERMINAL_SCROLLBACK_MAX_BYTES,
+    TerminalSessionManager,
+    type TerminalClientMessage,
+} from "./TerminalSessionManager.js";
+export {
+    VcsService,
+    parseGitDiffPatches,
+    validateGitCloneUrl,
+    validateGitRefName,
+    type VcsServiceOptions,
+} from "./VcsService.js";

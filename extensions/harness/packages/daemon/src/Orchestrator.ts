@@ -1,13 +1,16 @@
+import { execFile, spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { readdir, readFile } from "node:fs/promises";
+import { lstat, mkdir, open, readdir, readFile, realpath, stat } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, isAbsolute, join, posix, relative, resolve } from "node:path";
+import { promisify } from "node:util";
 
 import {
     BridgeToolSurface,
     isControlOfflineError,
     type ControlBridgeSession,
     type ControlClientLike,
+    type ControlInstanceInfo,
 } from "@portable-devshell/harness-bridge-devshell";
 import {
     attenuatePermissionPolicy,
@@ -34,6 +37,8 @@ import {
     type CapabilityBoundary,
     type DiffCommentRecord,
     type DiffFileRecord,
+    type DirectoryBrowseResponse,
+    type DirectoryEntry,
     type DriverInstanceConfig,
     type DriverStatusEntry,
     type EffectivePermissionPolicy,
@@ -58,6 +63,8 @@ import {
     type ThreadRecord,
     type ToolCallStepItem,
     type TurnRecord,
+    type VcsBranchInfo,
+    type VcsStatusResponse,
 } from "@portable-devshell/harness-contracts";
 import { AcpDriver } from "@portable-devshell/harness-driver-acp";
 import { ClaudeCodeDriver } from "@portable-devshell/harness-driver-claude";
@@ -73,19 +80,97 @@ import {
 import { NativeDriver } from "@portable-devshell/harness-driver-native";
 
 import { ChannelManager, WebhookChannelAdapter } from "./ChannelManager.js";
+import { normalizeApprovalDecision, validateHarnessCommand } from "./CommandValidation.js";
 import { EffectWorker } from "./EffectWorker.js";
-import { EventStore } from "./EventStore.js";
+import { EventStore, orderDriverConfigs, orderDriverStatuses } from "./EventStore.js";
 import {
     ScopedMcpBridge,
     type BridgeMemoryUpsertInput,
     type BridgeScopeGrant,
 } from "./ScopedMcpBridge.js";
-import { VcsService } from "./VcsService.js";
+import {
+    VcsService,
+    parseGitDiffPatches,
+    validateGitCloneUrl,
+    validateGitRefName,
+} from "./VcsService.js";
+
+const execFileAsync = promisify(execFile);
 
 export const DEFAULT_MAX_AGENT_DEPTH = 2;
 export const DEFAULT_MAX_AUTO_WAKEUPS = 6;
 const DRIVER_STATUS_CACHE_TTL_MS = 30_000;
 const SKILLS_CACHE_TTL_MS = 60_000;
+const INSTANCE_CACHE_TTL_MS = 15_000;
+const MAX_WORKSPACE_FILE_READ_BYTES = 256 * 1024;
+const MAX_WORKSPACE_BFS_ENTRIES = 20_000;
+const TERMINAL_EXEC_TIMEOUT_MS = 30_000;
+const TERMINAL_EXEC_MAX_BUFFER = 2 * 1024 * 1024;
+
+const IGNORED_WORKSPACE_DIRS: ReadonlySet<string> = new Set([
+    ".git",
+    "node_modules",
+    "dist",
+    ".next",
+    "target",
+    ".harness-worktrees",
+]);
+
+export interface ResolvedInstanceLocality {
+    readonly isLocalHost: boolean;
+    readonly resolvedName: string;
+    readonly kind?: string;
+    readonly homeDirectory?: string;
+}
+
+function shellSingleQuote(value: string): string {
+    return `'${value.replace(/'/gu, "'\\''")}'`;
+}
+
+function isPathInsideDirectory(rootDir: string, candidatePath: string): boolean {
+    const rel = relative(rootDir, candidatePath);
+    return rel === "" || (!rel.startsWith("..") && !isAbsolute(rel));
+}
+
+function isSafeRepoDirName(name: string): boolean {
+    const trimmed = name.trim();
+    return (
+        trimmed.length > 0 &&
+        trimmed !== "." &&
+        trimmed !== ".." &&
+        !trimmed.includes("/") &&
+        !trimmed.includes("\\") &&
+        !trimmed.includes("\0")
+    );
+}
+
+function deriveRepoNameFromUrl(url: string): string {
+    const cleaned = url.trim().replace(/\/+$/u, "");
+    const slashIdx = Math.max(cleaned.lastIndexOf("/"), cleaned.lastIndexOf(":"));
+    const lastSeg = slashIdx >= 0 ? cleaned.slice(slashIdx + 1) : cleaned;
+    const stripped = lastSeg.replace(/\.git$/iu, "").trim();
+    return isSafeRepoDirName(stripped) ? stripped : "repo";
+}
+
+function expandTildePath(
+    rawPath: string | undefined,
+    homePath: string,
+    isPosixRemote: boolean,
+): string {
+    const trimmed = rawPath?.trim() ?? "";
+    if (trimmed === "" || trimmed === "~") {
+        return homePath;
+    }
+    if (trimmed.startsWith("~/")) {
+        const rest = trimmed.slice(2);
+        return isPosixRemote ? posix.join(homePath, rest) : join(homePath, rest);
+    }
+    return trimmed;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+    return typeof value === "object" && value !== null && !Array.isArray(value);
+}
 
 export class OrchestratorError extends Error {
     readonly code: string;
@@ -341,10 +426,11 @@ export class ApprovalQueue {
 
     resolveApproval(
         approvalId: string,
-        decision: ApprovalDecision,
+        rawDecision: ApprovalDecision,
         reason?: string,
         ruleOptions?: ApprovalResolveRuleOptions,
     ): ApprovalRecord {
+        const decision = normalizeApprovalDecision(rawDecision);
         const stored = this.#store.getApproval(approvalId);
         if (!stored) {
             throw new OrchestratorError(
@@ -485,12 +571,20 @@ export class HarnessOrchestrator {
     readonly #maxAutoWakeups: number;
     readonly #activeTurnControllers = new Map<string, AbortController>();
     readonly #busyThreads = new Set<string>();
+    readonly #pendingDriverTurns = new Map<string, number>();
+    readonly #activeExecThreads = new Set<string>();
     readonly #abortEpochs = new Map<string, number>();
     readonly #queuedTurnsByThread = new Map<string, QueuedTurnEntry[]>();
     readonly #autoWakeupCounts = new Map<string, number>();
     readonly #threadAvailableCommands = new Map<string, readonly SlashCommandDescriptor[]>();
     #driverStatusCache?: { expiresAt: number; entries: DriverStatusEntry[] };
     #skillsCache?: { expiresAt: number; skills: SlashCommandDescriptor[] };
+    #instanceCache?: {
+        expiresAt: number;
+        entries: ControlInstanceInfo[];
+        controlConnected: boolean;
+    };
+    #lastBroadcastInstancesKey?: string;
     #bridgeEndpointUrl?: string;
 
     constructor(options: HarnessOrchestratorOptions) {
@@ -529,6 +623,8 @@ export class HarnessOrchestrator {
             upsertMemory: async (scope, input) => this.#bridgeUpsertMemory(scope, input),
             postBoard: async (scope, title, content) =>
                 this.#bridgePostBoard(scope, title, content),
+            isLocalInstance: async (instanceName) =>
+                (await this.resolveInstanceLocality(instanceName)).isLocalHost,
             getEffectivePolicy: (scope) => {
                 const thread = this.store.getThread(scope.threadId);
                 if (thread) {
@@ -625,6 +721,7 @@ export class HarnessOrchestrator {
         }
         this.#activeTurnControllers.clear();
         this.#busyThreads.clear();
+        this.#pendingDriverTurns.clear();
         this.#queuedTurnsByThread.clear();
         await this.effects.close();
         await this.registry.disposeAll();
@@ -695,12 +792,10 @@ export class HarnessOrchestrator {
     async getThreadDetail(threadId: string): Promise<ThreadDetailSnapshot | undefined> {
         const thread = this.store.getThread(threadId);
         if (!thread) return undefined;
-        let diff: DiffFileRecord[] = [];
-        const workPath = thread.target.worktree?.path ?? thread.target.path;
-        if (workPath && (thread.target.instance === "local" || thread.target.instance === "")) {
-            diff = await this.vcs.getWorkingDiff(workPath).catch(() => []);
-        }
-        const availableCommands = this.#threadAvailableCommands.get(threadId) ?? [];
+        const diff = await this.getThreadDiff(threadId).catch(() => []);
+        const availableCommands =
+            this.#threadAvailableCommands.get(threadId) ??
+            this.store.getThreadAvailableCommands(threadId);
         return this.store.getThreadDetail(threadId, diff, { availableCommands });
     }
 
@@ -782,11 +877,12 @@ export class HarnessOrchestrator {
                 }
             }),
         );
+        const ordered = orderDriverStatuses(entries);
         this.#driverStatusCache = {
             expiresAt: Date.now() + DRIVER_STATUS_CACHE_TTL_MS,
-            entries,
+            entries: ordered,
         };
-        return entries;
+        return ordered;
     }
 
     async getDiscoveredSkills(): Promise<SlashCommandDescriptor[]> {
@@ -815,27 +911,892 @@ export class HarnessOrchestrator {
         return skills;
     }
 
-    async getInstanceStatuses(): Promise<InstanceStatusEntry[]> {
-        if (this.#controlClient && this.#controlClient.isConnected()) {
-            try {
-                const list = await this.#controlClient.listInstances();
-                return list.map((item) => ({
-                    name: item.name,
-                    ready: item.ready,
-                    ...(item.kind !== undefined ? { kind: item.kind } : {}),
-                }));
-            } catch (error) {
-                if (!isControlOfflineError(error)) {
-                    throw error;
+    async #fetchControlInstances(
+        forceRefresh = false,
+    ): Promise<{ entries: ControlInstanceInfo[]; controlConnected: boolean }> {
+        const now = Date.now();
+        if (!forceRefresh && this.#instanceCache && now < this.#instanceCache.expiresAt) {
+            return {
+                entries: this.#instanceCache.entries,
+                controlConnected: this.#instanceCache.controlConnected,
+            };
+        }
+
+        if (this.#controlClient) {
+            if (!this.#controlClient.isConnected()) {
+                await this.#controlClient.reprobeIfDisconnected?.().catch(() => false);
+            }
+            if (this.#controlClient.isConnected()) {
+                try {
+                    const list = await this.#controlClient.listInstances();
+                    const entries = [...list];
+                    this.#instanceCache = {
+                        expiresAt: Date.now() + INSTANCE_CACHE_TTL_MS,
+                        entries,
+                        controlConnected: true,
+                    };
+                    return { entries, controlConnected: true };
+                } catch (error) {
+                    if (!isControlOfflineError(error)) {
+                        throw error;
+                    }
                 }
             }
         }
-        return [{ name: "local", ready: true, kind: "local" }];
+
+        this.#instanceCache = {
+            expiresAt: Date.now() + INSTANCE_CACHE_TTL_MS,
+            entries: [],
+            controlConnected: false,
+        };
+        return { entries: [], controlConnected: false };
+    }
+
+    async resolveInstanceLocality(instanceName: string): Promise<ResolvedInstanceLocality> {
+        const trimmed = instanceName.trim();
+        let snapshot = await this.#fetchControlInstances(false);
+
+        if (snapshot.controlConnected) {
+            if (trimmed === "" || trimmed === "local") {
+                const localEntry = snapshot.entries.find((entry) => entry.kind === "local");
+                if (localEntry) {
+                    return {
+                        isLocalHost: true,
+                        resolvedName: localEntry.name,
+                        kind: localEntry.kind,
+                        ...(localEntry.homeDirectory !== undefined
+                            ? { homeDirectory: localEntry.homeDirectory }
+                            : { homeDirectory: homedir() }),
+                    };
+                }
+                return {
+                    isLocalHost: true,
+                    resolvedName: "local",
+                    kind: "local",
+                    homeDirectory: homedir(),
+                };
+            }
+
+            let entry = snapshot.entries.find((item) => item.name === trimmed);
+            if (!entry) {
+                snapshot = await this.#fetchControlInstances(true);
+                entry = snapshot.entries.find((item) => item.name === trimmed);
+            }
+            const isLocalHost = entry?.kind === "local";
+            return {
+                isLocalHost,
+                resolvedName: entry?.name ?? trimmed,
+                ...(entry?.kind !== undefined ? { kind: entry.kind } : {}),
+                ...(entry?.homeDirectory !== undefined
+                    ? { homeDirectory: entry.homeDirectory }
+                    : isLocalHost
+                      ? { homeDirectory: homedir() }
+                      : {}),
+            };
+        }
+
+        const isLocalHost = trimmed === "" || trimmed === "local";
+        return {
+            isLocalHost,
+            resolvedName: isLocalHost ? "local" : trimmed,
+            ...(isLocalHost ? { kind: "local", homeDirectory: homedir() } : {}),
+        };
+    }
+
+    async getInstanceStatuses(): Promise<InstanceStatusEntry[]> {
+        const { entries, controlConnected } = await this.#fetchControlInstances(true);
+        const statuses: InstanceStatusEntry[] =
+            controlConnected && entries.length > 0
+                ? entries.map((item) => ({
+                      name: item.name,
+                      ready: item.ready,
+                      ...(item.kind !== undefined ? { kind: item.kind } : {}),
+                      ...(item.homeDirectory !== undefined
+                          ? { homeDirectory: item.homeDirectory }
+                          : {}),
+                      ...(item.remoteAllowed !== undefined
+                          ? { remoteAllowed: item.remoteAllowed }
+                          : {}),
+                  }))
+                : [{ name: "local", ready: true, kind: "local", homeDirectory: homedir() }];
+
+        const nextKey = JSON.stringify({ controlConnected, statuses });
+        if (
+            this.#lastBroadcastInstancesKey !== undefined &&
+            this.#lastBroadcastInstancesKey !== nextKey
+        ) {
+            this.#lastBroadcastInstancesKey = nextKey;
+            this.store.appendEvent({
+                type: "instances.updated",
+                instances: statuses,
+                controlConnected,
+            });
+        } else {
+            this.#lastBroadcastInstancesKey = nextKey;
+        }
+        return statuses;
+    }
+
+    // ---- Workspace & Remote DevShell IPC Helpers ----
+
+    async #withRemoteSession<T>(
+        instanceName: string,
+        workspace: string,
+        fn: (session: ControlBridgeSession) => Promise<T>,
+        signal?: AbortSignal,
+    ): Promise<T> {
+        if (this.#controlClient && !this.#controlClient.isConnected()) {
+            await this.#controlClient.reprobeIfDisconnected?.(signal).catch(() => false);
+        }
+        if (!this.#controlClient || !this.#controlClient.isConnected()) {
+            throw new OrchestratorError(
+                "control.offline",
+                `DevShell Control is offline; cannot access remote instance "${instanceName}".`,
+            );
+        }
+        const session = await this.#controlClient.openWorkspaceSession({
+            instance: instanceName,
+            workspace,
+            remoteManagement: false,
+            ...(signal !== undefined ? { signal } : {}),
+        });
+        try {
+            return await fn(session);
+        } finally {
+            await session.close().catch(() => undefined);
+        }
+    }
+
+    async #resolveThreadWorkspace(
+        threadId: string,
+    ): Promise<{ thread: ThreadRecord; workPath: string; locality: ResolvedInstanceLocality }> {
+        const thread = this.store.getThread(threadId);
+        if (!thread) {
+            throw new OrchestratorError("thread.not_found", `Thread "${threadId}" not found.`);
+        }
+        const locality = await this.resolveInstanceLocality(thread.target.instance);
+        const worktreePath = thread.target.worktree?.path;
+        let workPath: string;
+        if (locality.isLocalHost && worktreePath !== undefined) {
+            workPath = await stat(worktreePath).then(
+                () => worktreePath,
+                () => thread.target.path,
+            );
+        } else {
+            workPath = worktreePath ?? thread.target.path;
+        }
+        if (!workPath || workPath.trim().length === 0) {
+            throw new OrchestratorError(
+                "workspace.unavailable",
+                `Thread "${threadId}" does not have a valid workspace path.`,
+            );
+        }
+        return { thread, workPath, locality };
+    }
+
+    async resolveThreadLocalWorkPath(
+        threadId: string,
+    ): Promise<{ thread: ThreadRecord; workPath: string; locality: ResolvedInstanceLocality }> {
+        const { thread, workPath, locality } = await this.#resolveThreadWorkspace(threadId);
+        if (!locality.isLocalHost) {
+            throw new OrchestratorError(
+                "workspace.remote_unsupported",
+                `Interactive PTY terminal is only available for local host instances (got "${locality.resolvedName}").`,
+            );
+        }
+        return { thread, workPath, locality };
+    }
+
+    async listThreadFiles(
+        threadId: string,
+        query = "",
+        limit = 100,
+        options?: { includeDirs?: boolean },
+    ): Promise<string[]> {
+        const { workPath, locality } = await this.#resolveThreadWorkspace(threadId);
+        const clampedLimit = Math.min(Math.max(1, Number.isFinite(limit) ? limit : 100), 500);
+        const normalizedQuery = query.trim().toLowerCase();
+        const includeDirs = options?.includeDirs === true;
+
+        if (locality.isLocalHost) {
+            const resolvedRoot = resolve(workPath);
+            // Fast path: git ls-files when inside a Git repository
+            if (await this.vcs.isGitRepo(resolvedRoot)) {
+                try {
+                    const { stdout } = await execFileAsync(
+                        "git",
+                        [
+                            "-c",
+                            "core.quotepath=false",
+                            "ls-files",
+                            "--cached",
+                            "--others",
+                            "--exclude-standard",
+                            "-z",
+                        ],
+                        {
+                            cwd: resolvedRoot,
+                            timeout: 10_000,
+                            maxBuffer: 8 * 1024 * 1024,
+                        },
+                    );
+                    const rawFiles = stdout
+                        .split("\0")
+                        .map((entry) => entry.replace(/\\/gu, "/"))
+                        .filter((entry) => entry.length > 0);
+                    const candidates = includeDirs
+                        ? (() => {
+                              const set = new Set<string>(rawFiles);
+                              for (const file of rawFiles) {
+                                  let dir = posix.dirname(file);
+                                  while (dir && dir !== "." && !set.has(`${dir}/`)) {
+                                      set.add(`${dir}/`);
+                                      dir = posix.dirname(dir);
+                                  }
+                              }
+                              return [...set].sort((a, b) => a.localeCompare(b));
+                          })()
+                        : rawFiles.sort((a, b) => a.localeCompare(b));
+                    const matched: string[] = [];
+                    for (const relPath of candidates) {
+                        if (
+                            normalizedQuery.length === 0 ||
+                            relPath.toLowerCase().includes(normalizedQuery)
+                        ) {
+                            matched.push(relPath);
+                            if (matched.length >= clampedLimit) break;
+                        }
+                    }
+                    return matched;
+                } catch {
+                    // Fall through to BFS fallback
+                }
+            }
+
+            // Fallback BFS up to MAX_WORKSPACE_BFS_ENTRIES (20_000)
+            const results: string[] = [];
+            const queue: Array<{ dir: string; depth: number }> = [{ dir: resolvedRoot, depth: 0 }];
+            const maxDepth = 12;
+            let visited = 0;
+
+            while (
+                queue.length > 0 &&
+                visited < MAX_WORKSPACE_BFS_ENTRIES &&
+                results.length < clampedLimit
+            ) {
+                const current = queue.shift()!;
+                if (current.depth > maxDepth) continue;
+                let entries;
+                try {
+                    entries = await readdir(current.dir, { withFileTypes: true });
+                } catch {
+                    continue;
+                }
+                entries.sort((a, b) => a.name.localeCompare(b.name));
+                for (const entry of entries) {
+                    if (visited >= MAX_WORKSPACE_BFS_ENTRIES || results.length >= clampedLimit) {
+                        break;
+                    }
+                    visited += 1;
+                    if (entry.isSymbolicLink()) continue;
+                    const fullPath = join(current.dir, entry.name);
+                    if (entry.isDirectory()) {
+                        if (IGNORED_WORKSPACE_DIRS.has(entry.name)) continue;
+                        if (includeDirs) {
+                            const relDir = `${relative(resolvedRoot, fullPath).replace(/\\/gu, "/")}/`;
+                            if (
+                                normalizedQuery.length === 0 ||
+                                relDir.toLowerCase().includes(normalizedQuery)
+                            ) {
+                                results.push(relDir);
+                                if (results.length >= clampedLimit) break;
+                            }
+                        }
+                        queue.push({ dir: fullPath, depth: current.depth + 1 });
+                    } else if (entry.isFile()) {
+                        const relPath = relative(resolvedRoot, fullPath).replace(/\\/gu, "/");
+                        if (
+                            normalizedQuery.length === 0 ||
+                            relPath.toLowerCase().includes(normalizedQuery)
+                        ) {
+                            results.push(relPath);
+                        }
+                    }
+                }
+            }
+            return results;
+        }
+
+        // Remote DevShell IPC via ds_file_glob
+        return await this.#withRemoteSession(locality.resolvedName, workPath, async (session) => {
+            const res = await session.callTool({
+                toolName: "ds_file_glob",
+                input: { pattern: "**/*" },
+            });
+            const rawPaths: string[] = [];
+            if (isRecord(res.structured)) {
+                const list =
+                    (Array.isArray(res.structured.files) && res.structured.files) ||
+                    (Array.isArray(res.structured.matches) && res.structured.matches) ||
+                    (Array.isArray(res.structured.paths) && res.structured.paths);
+                if (list) {
+                    for (const item of list) {
+                        if (typeof item === "string") rawPaths.push(item);
+                    }
+                }
+            }
+            if (rawPaths.length === 0 && res.text.trim().length > 0 && !res.isError) {
+                for (const line of res.text.split(/\r?\n/u)) {
+                    const cleaned = line.trim();
+                    if (cleaned.length > 0) rawPaths.push(cleaned);
+                }
+            }
+            const prefix = workPath.endsWith("/") ? workPath : `${workPath}/`;
+            const results: string[] = [];
+            for (const item of rawPaths) {
+                let rel = item.replace(/\\/gu, "/");
+                if (rel.startsWith(prefix)) rel = rel.slice(prefix.length);
+                if (rel.startsWith("./")) rel = rel.slice(2);
+                if (!rel) continue;
+                if (normalizedQuery.length === 0 || rel.toLowerCase().includes(normalizedQuery)) {
+                    results.push(rel);
+                    if (results.length >= clampedLimit) break;
+                }
+            }
+            return results;
+        });
+    }
+
+    async readThreadFile(
+        threadId: string,
+        relPath: string,
+    ): Promise<{ path: string; content: string; truncated: boolean }> {
+        const { workPath, locality } = await this.#resolveThreadWorkspace(threadId);
+        const trimmedPath = relPath.trim();
+        if (trimmedPath.length === 0) {
+            throw new OrchestratorError("invalid_request", "File path must not be empty.");
+        }
+
+        if (locality.isLocalHost) {
+            const resolvedRoot = resolve(workPath);
+            const candidate = resolve(resolvedRoot, trimmedPath);
+            if (!isPathInsideDirectory(resolvedRoot, candidate)) {
+                throw new OrchestratorError(
+                    "workspace.path_forbidden",
+                    `Path "${relPath}" escapes the thread workspace.`,
+                );
+            }
+
+            const linkStat = await lstat(candidate).catch(() => undefined);
+            if (!linkStat) {
+                throw new OrchestratorError(
+                    "workspace.file_not_found",
+                    `File "${relPath}" not found.`,
+                );
+            }
+            if (linkStat.isSymbolicLink()) {
+                throw new OrchestratorError(
+                    "workspace.symlink_forbidden",
+                    `Symlink "${relPath}" is not permitted.`,
+                );
+            }
+            if (!linkStat.isFile()) {
+                throw new OrchestratorError(
+                    "workspace.not_a_file",
+                    `Path "${relPath}" is not a regular file.`,
+                );
+            }
+
+            const [realRoot, realCandidate] = await Promise.all([
+                realpath(resolvedRoot),
+                realpath(candidate),
+            ]);
+            if (!isPathInsideDirectory(realRoot, realCandidate)) {
+                throw new OrchestratorError(
+                    "workspace.path_forbidden",
+                    `Path "${relPath}" escapes the thread workspace.`,
+                );
+            }
+
+            const truncated = linkStat.size > MAX_WORKSPACE_FILE_READ_BYTES;
+            const bytesToRead = Math.min(linkStat.size, MAX_WORKSPACE_FILE_READ_BYTES);
+            const handle = await open(realCandidate, "r");
+            try {
+                const buffer = Buffer.alloc(bytesToRead);
+                if (bytesToRead > 0) {
+                    const { bytesRead } = await handle.read(buffer, 0, bytesToRead, 0);
+                    return {
+                        path: relative(resolvedRoot, candidate).replace(/\\/gu, "/"),
+                        content: buffer.subarray(0, bytesRead).toString("utf8"),
+                        truncated,
+                    };
+                }
+                return {
+                    path: relative(resolvedRoot, candidate).replace(/\\/gu, "/"),
+                    content: "",
+                    truncated: false,
+                };
+            } finally {
+                await handle.close();
+            }
+        }
+
+        // Remote path confinement check before forwarding to ds_file_read
+        const normalizedRemote = posix.normalize(trimmedPath);
+        if (
+            posix.isAbsolute(normalizedRemote) ||
+            normalizedRemote === ".." ||
+            normalizedRemote.startsWith("../")
+        ) {
+            throw new OrchestratorError(
+                "workspace.path_forbidden",
+                `Path "${relPath}" escapes the thread workspace.`,
+            );
+        }
+
+        return await this.#withRemoteSession(locality.resolvedName, workPath, async (session) => {
+            const res = await session.callTool({
+                toolName: "ds_file_read",
+                input: { path: normalizedRemote },
+            });
+            if (res.isError) {
+                throw new OrchestratorError(
+                    "workspace.file_not_found",
+                    res.text || `Failed to read remote file "${relPath}".`,
+                );
+            }
+            const rawContent =
+                isRecord(res.structured) && typeof res.structured.content === "string"
+                    ? res.structured.content
+                    : res.text;
+            const buf = Buffer.from(rawContent, "utf8");
+            const truncated = buf.byteLength > MAX_WORKSPACE_FILE_READ_BYTES;
+            const content = truncated
+                ? buf.subarray(0, MAX_WORKSPACE_FILE_READ_BYTES).toString("utf8")
+                : rawContent;
+            return {
+                path: normalizedRemote,
+                content,
+                truncated,
+            };
+        });
+    }
+
+    async execThreadCommand(
+        threadId: string,
+        command: string,
+        signal?: AbortSignal,
+    ): Promise<{ stdout: string; stderr: string; exitCode: number }> {
+        if (this.#activeExecThreads.has(threadId)) {
+            throw new OrchestratorError(
+                "exec.busy",
+                `A command is already running on thread "${threadId}".`,
+            );
+        }
+        const { workPath, locality } = await this.#resolveThreadWorkspace(threadId);
+        this.#activeExecThreads.add(threadId);
+        try {
+            if (locality.isLocalHost) {
+                return await this.#execLocalCommand(workPath, command, signal);
+            }
+            return await this.#withRemoteSession(
+                locality.resolvedName,
+                workPath,
+                async (session) => {
+                    const res = await session.callTool({
+                        toolName: "ds_bash_run",
+                        input: { command },
+                        ...(signal !== undefined ? { signal } : {}),
+                    });
+                    if (isRecord(res.structured)) {
+                        const stdout =
+                            typeof res.structured.stdout === "string"
+                                ? res.structured.stdout
+                                : !res.isError
+                                  ? res.text
+                                  : "";
+                        const stderr =
+                            typeof res.structured.stderr === "string"
+                                ? res.structured.stderr
+                                : res.isError
+                                  ? res.text
+                                  : "";
+                        const exitCode =
+                            typeof res.structured.exitCode === "number"
+                                ? res.structured.exitCode
+                                : typeof res.structured.exit_code === "number"
+                                  ? res.structured.exit_code
+                                  : res.isError
+                                    ? 1
+                                    : 0;
+                        return { stdout, stderr, exitCode };
+                    }
+                    return {
+                        stdout: res.isError ? "" : res.text,
+                        stderr: res.isError ? res.text : "",
+                        exitCode: res.isError ? 1 : 0,
+                    };
+                },
+                signal,
+            );
+        } finally {
+            this.#activeExecThreads.delete(threadId);
+        }
+    }
+
+    async #execLocalCommand(
+        cwd: string,
+        command: string,
+        signal?: AbortSignal,
+    ): Promise<{ stdout: string; stderr: string; exitCode: number }> {
+        const shell = process.platform === "win32" ? "cmd.exe" : process.env.SHELL || "/bin/sh";
+        const shellArgs = process.platform === "win32" ? ["/c", command] : ["-lc", command];
+
+        return await new Promise((resolveExec) => {
+            const child = spawn(shell, shellArgs, {
+                cwd,
+                detached: process.platform !== "win32",
+                stdio: ["ignore", "pipe", "pipe"],
+                env: process.env,
+            });
+
+            const stdoutChunks: Buffer[] = [];
+            const stderrChunks: Buffer[] = [];
+            let stdoutBytes = 0;
+            let stderrBytes = 0;
+            let settled = false;
+            let terminatedReason: string | undefined;
+
+            const killGroup = (sig: NodeJS.Signals): void => {
+                const pid = child.pid;
+                if (pid !== undefined && pid > 0 && process.platform !== "win32") {
+                    try {
+                        process.kill(-pid, sig);
+                        return;
+                    } catch {
+                        // Fallback to child.kill
+                    }
+                }
+                try {
+                    child.kill(sig);
+                } catch {
+                    // Already exited
+                }
+            };
+
+            const triggerTermination = (reason: string): void => {
+                if (terminatedReason !== undefined) return;
+                terminatedReason = reason;
+                killGroup("SIGTERM");
+                const forceTimer = setTimeout(() => {
+                    if (!settled) {
+                        killGroup("SIGKILL");
+                    }
+                }, 250);
+                forceTimer.unref();
+            };
+
+            const timeoutTimer = setTimeout(() => {
+                triggerTermination(`Command timed out after ${TERMINAL_EXEC_TIMEOUT_MS}ms.`);
+            }, TERMINAL_EXEC_TIMEOUT_MS);
+            timeoutTimer.unref();
+
+            const onAbort = (): void => {
+                triggerTermination("Command aborted.");
+            };
+            if (signal?.aborted) {
+                onAbort();
+            } else {
+                signal?.addEventListener("abort", onAbort, { once: true });
+            }
+
+            child.stdout?.on("data", (chunk: Buffer) => {
+                stdoutBytes += chunk.byteLength;
+                if (stdoutBytes <= TERMINAL_EXEC_MAX_BUFFER) {
+                    stdoutChunks.push(chunk);
+                } else {
+                    triggerTermination("Command stdout exceeded maximum buffer size.");
+                }
+            });
+
+            child.stderr?.on("data", (chunk: Buffer) => {
+                stderrBytes += chunk.byteLength;
+                if (stderrBytes <= TERMINAL_EXEC_MAX_BUFFER) {
+                    stderrChunks.push(chunk);
+                } else {
+                    triggerTermination("Command stderr exceeded maximum buffer size.");
+                }
+            });
+
+            const finish = (exitCode: number, extraError?: string): void => {
+                if (settled) return;
+                settled = true;
+                clearTimeout(timeoutTimer);
+                signal?.removeEventListener("abort", onAbort);
+                const stdout = Buffer.concat(stdoutChunks).toString("utf8");
+                const rawStderr = Buffer.concat(stderrChunks).toString("utf8");
+                const suffix = extraError ?? terminatedReason;
+                const stderr =
+                    suffix && !rawStderr.includes(suffix)
+                        ? rawStderr.length > 0
+                            ? `${rawStderr}\n${suffix}`
+                            : suffix
+                        : rawStderr;
+                resolveExec({ stdout, stderr, exitCode });
+            };
+
+            child.on("error", (error) => {
+                finish(1, error.message);
+            });
+
+            child.on("close", (code) => {
+                finish(terminatedReason !== undefined ? 124 : (code ?? 1));
+            });
+        });
+    }
+
+    async getThreadDiff(threadId: string, baseRef?: string): Promise<DiffFileRecord[]> {
+        let safeBaseRef: string | undefined;
+        if (baseRef !== undefined && baseRef.trim().length > 0) {
+            try {
+                safeBaseRef = validateGitRefName("baseRef", baseRef);
+            } catch (error: unknown) {
+                throw new OrchestratorError(
+                    "invalid_request",
+                    error instanceof Error ? error.message : String(error),
+                );
+            }
+        }
+
+        const { workPath, locality } = await this.#resolveThreadWorkspace(threadId);
+        if (locality.isLocalHost) {
+            return await this.vcs.getWorkingDiff(workPath, safeBaseRef).catch(() => []);
+        }
+
+        try {
+            return await this.#withRemoteSession(
+                locality.resolvedName,
+                workPath,
+                async (session) => {
+                    const targetArg =
+                        safeBaseRef !== undefined ? shellSingleQuote(safeBaseRef) : "HEAD";
+                    const res = await session.callTool({
+                        toolName: "ds_bash_run",
+                        input: {
+                            command: `git -c core.quotepath=false diff --no-color ${targetArg}`,
+                        },
+                    });
+                    if (res.isError) {
+                        return [];
+                    }
+                    const stdout =
+                        isRecord(res.structured) && typeof res.structured.stdout === "string"
+                            ? res.structured.stdout
+                            : res.text;
+                    return parseGitDiffPatches(stdout);
+                },
+            );
+        } catch {
+            return [];
+        }
+    }
+
+    async getThreadVcsStatus(threadId: string): Promise<VcsStatusResponse> {
+        const { workPath, locality } = await this.#resolveThreadWorkspace(threadId);
+        if (locality.isLocalHost) {
+            return await this.vcs.getStatus(workPath);
+        }
+
+        try {
+            return await this.#withRemoteSession(
+                locality.resolvedName,
+                workPath,
+                async (session) => {
+                    const cmd = [
+                        "git rev-parse --is-inside-work-tree >/dev/null 2>&1 || exit 2",
+                        'printf "CURRENT\\t%s\\n" "$(git symbolic-ref --short HEAD 2>/dev/null || git rev-parse --short HEAD 2>/dev/null || true)"',
+                        'git for-each-ref --format="LOCAL\t%(refname:short)\t%(HEAD)" refs/heads 2>/dev/null || true',
+                        'git for-each-ref --format="REMOTE\t%(refname:short)" refs/remotes 2>/dev/null || true',
+                    ].join("; ");
+                    const res = await session.callTool({
+                        toolName: "ds_bash_run",
+                        input: { command: cmd },
+                    });
+                    if (res.isError) {
+                        return { isGitRepo: false, branches: [] };
+                    }
+                    const stdout =
+                        isRecord(res.structured) && typeof res.structured.stdout === "string"
+                            ? res.structured.stdout
+                            : res.text;
+                    let currentBranch: string | undefined;
+                    const branches: VcsBranchInfo[] = [];
+                    for (const line of stdout.split(/\r?\n/u)) {
+                        const parts = line.split("\t");
+                        if (parts[0] === "CURRENT" && parts[1]?.trim()) {
+                            currentBranch = parts[1].trim();
+                        } else if (parts[0] === "LOCAL" && parts[1]?.trim()) {
+                            branches.push({
+                                name: parts[1].trim(),
+                                current: parts[2]?.trim() === "*",
+                                remote: false,
+                            });
+                        } else if (
+                            parts[0] === "REMOTE" &&
+                            parts[1]?.trim() &&
+                            !parts[1].trim().endsWith("/HEAD")
+                        ) {
+                            branches.push({
+                                name: parts[1].trim(),
+                                current: false,
+                                remote: true,
+                            });
+                        }
+                    }
+                    return {
+                        isGitRepo: true,
+                        ...(currentBranch !== undefined ? { currentBranch } : {}),
+                        branches,
+                    };
+                },
+            );
+        } catch {
+            return { isGitRepo: false, branches: [] };
+        }
+    }
+
+    async browseDirectory(
+        input: { instance?: string; path?: string; includeHidden?: boolean } = {},
+    ): Promise<DirectoryBrowseResponse> {
+        const locality = await this.resolveInstanceLocality(input.instance ?? "");
+        const homePath = locality.isLocalHost ? homedir() : (locality.homeDirectory ?? "/");
+        const includeHidden = input.includeHidden === true;
+
+        if (locality.isLocalHost) {
+            const expanded = expandTildePath(input.path, homePath, false);
+            const targetPath = resolve(expanded);
+            const parent = dirname(targetPath);
+            const parentPath = parent !== targetPath ? parent : undefined;
+
+            const dirStat = await stat(targetPath).catch(() => undefined);
+            if (!dirStat || !dirStat.isDirectory()) {
+                return {
+                    instance: locality.resolvedName,
+                    path: targetPath,
+                    ...(parentPath !== undefined ? { parentPath } : {}),
+                    homePath,
+                    entries: [],
+                    exists: false,
+                };
+            }
+
+            const dirents = await readdir(targetPath, { withFileTypes: true }).catch(() => []);
+            const entries: DirectoryEntry[] = [];
+            for (const entry of dirents) {
+                if (!includeHidden && entry.name.startsWith(".")) continue;
+                const fullPath = join(targetPath, entry.name);
+                let kind: "directory" | "file" | undefined;
+                if (entry.isDirectory()) {
+                    kind = "directory";
+                } else if (entry.isFile()) {
+                    kind = "file";
+                } else if (entry.isSymbolicLink()) {
+                    const targetStat = await stat(fullPath).catch(() => undefined);
+                    if (targetStat?.isDirectory()) kind = "directory";
+                    else if (targetStat?.isFile()) kind = "file";
+                }
+                if (kind) {
+                    entries.push({ name: entry.name, path: fullPath, kind });
+                }
+            }
+            entries.sort((a, b) => {
+                if (a.kind !== b.kind) return a.kind === "directory" ? -1 : 1;
+                return a.name.localeCompare(b.name, undefined, { sensitivity: "base" });
+            });
+            return {
+                instance: locality.resolvedName,
+                path: targetPath,
+                ...(parentPath !== undefined ? { parentPath } : {}),
+                homePath,
+                entries,
+                exists: true,
+            };
+        }
+
+        // Remote DevShell instance browse via Control IPC
+        const expandedRemote = expandTildePath(input.path, homePath, true);
+        const targetPath = posix.resolve(homePath, expandedRemote);
+        const parent = posix.dirname(targetPath);
+        const parentPath = parent !== targetPath ? parent : undefined;
+        const quotedTarget = shellSingleQuote(targetPath);
+        const showHiddenFlag = includeHidden ? "1" : "0";
+
+        return await this.#withRemoteSession(locality.resolvedName, homePath, async (session) => {
+            const script = [
+                `TARGET=${quotedTarget}`,
+                'if [ ! -d "$TARGET" ]; then printf "MISSING\\n"; exit 0; fi',
+                'printf "EXISTS\\n"',
+                `SHOW_HIDDEN=${showHiddenFlag}`,
+                'for entry in "$TARGET"/* "$TARGET"/.[!.]* "$TARGET"/..?*; do',
+                '  [ -e "$entry" ] || continue',
+                '  base=$(basename "$entry")',
+                '  if [ "$SHOW_HIDDEN" = "0" ] && [ "${base#.}" != "$base" ]; then continue; fi',
+                '  if [ -d "$entry" ]; then printf "D\\t%s\\n" "$base"; elif [ -f "$entry" ]; then printf "F\\t%s\\n" "$base"; fi',
+                "done",
+            ].join("\n");
+
+            const res = await session.callTool({
+                toolName: "ds_bash_run",
+                input: { command: script },
+            });
+            const stdout =
+                isRecord(res.structured) && typeof res.structured.stdout === "string"
+                    ? res.structured.stdout
+                    : res.text;
+            const lines = stdout.split(/\r?\n/u).filter((line) => line.length > 0);
+            if (lines[0] !== "EXISTS") {
+                return {
+                    instance: locality.resolvedName,
+                    path: targetPath,
+                    ...(parentPath !== undefined ? { parentPath } : {}),
+                    homePath,
+                    entries: [],
+                    exists: false,
+                };
+            }
+            const entries: DirectoryEntry[] = [];
+            for (const line of lines.slice(1)) {
+                const tab = line.indexOf("\t");
+                if (tab === -1) continue;
+                const tag = line.slice(0, tab);
+                const name = line.slice(tab + 1);
+                if (!name) continue;
+                const kind: "directory" | "file" = tag === "D" ? "directory" : "file";
+                entries.push({
+                    name,
+                    path: posix.join(targetPath, name),
+                    kind,
+                });
+            }
+            entries.sort((a, b) => {
+                if (a.kind !== b.kind) return a.kind === "directory" ? -1 : 1;
+                return a.name.localeCompare(b.name, undefined, { sensitivity: "base" });
+            });
+            return {
+                instance: locality.resolvedName,
+                path: targetPath,
+                ...(parentPath !== undefined ? { parentPath } : {}),
+                homePath,
+                entries,
+                exists: true,
+            };
+        });
     }
 
     // ---- Command Processor ----
 
-    async handleCommand(command: HarnessCommand): Promise<JsonValue> {
+    async handleCommand(rawCommand: HarnessCommand): Promise<JsonValue> {
+        const command = validateHarnessCommand(rawCommand);
         switch (command.type) {
             case "project.create":
                 return this.#handleProjectCreate(command);
@@ -843,6 +1804,12 @@ export class HarnessOrchestrator {
                 return this.#handleProjectUpdate(command);
             case "project.delete":
                 return await this.#handleProjectDelete(command.projectId);
+            case "project.open_scratch":
+                return await this.#handleProjectOpenScratch(command.instance);
+            case "project.init_git":
+                return await this.#handleProjectInitGit(command);
+            case "project.clone_git":
+                return await this.#handleProjectCloneGit(command);
             case "thread.create":
                 return await this.#handleThreadCreate(command);
             case "thread.update":
@@ -873,6 +1840,14 @@ export class HarnessOrchestrator {
                     command.driverInstanceId,
                     command.model,
                 );
+            case "thread.move_project":
+                return this.#handleThreadMoveProject(command.threadId, command.projectId);
+            case "thread.fork":
+                return await this.#handleThreadFork(command.threadId, command.title);
+            case "thread.clear":
+                return await this.#handleThreadClear(command.threadId);
+            case "vcs.switch_branch":
+                return await this.#handleVcsSwitchBranch(command);
             case "approval.resolve": {
                 const resolved = this.approvals.resolveApproval(
                     command.approvalId,
@@ -927,6 +1902,36 @@ export class HarnessOrchestrator {
                 return {
                     probed: matched.length,
                     available: matched.filter((d) => d.available).length,
+                };
+            }
+            case "driver.refresh_usage": {
+                const existing = this.store.getDriverConfig(command.driverInstanceId);
+                if (!existing) {
+                    throw new OrchestratorError(
+                        "driver.not_found",
+                        `Driver instance "${command.driverInstanceId}" not found.`,
+                    );
+                }
+                this.invalidateDriverStatusCache();
+                const drivers = await this.getDriverStatuses(true);
+                this.store.appendEvent({ type: "drivers.updated", drivers });
+                return { driverInstanceId: command.driverInstanceId, refreshed: true };
+            }
+            case "driver.refresh_models": {
+                const existing = this.store.getDriverConfig(command.driverInstanceId);
+                if (!existing) {
+                    throw new OrchestratorError(
+                        "driver.not_found",
+                        `Driver instance "${command.driverInstanceId}" not found.`,
+                    );
+                }
+                this.invalidateDriverStatusCache();
+                const drivers = await this.getDriverStatuses(true);
+                this.store.appendEvent({ type: "drivers.updated", drivers });
+                const matched = drivers.find((d) => d.config.id === command.driverInstanceId);
+                return {
+                    driverInstanceId: command.driverInstanceId,
+                    modelCount: matched?.models?.length ?? 0,
                 };
             }
             case "favorites.toggle": {
@@ -1014,6 +2019,13 @@ export class HarnessOrchestrator {
             }
             case "schedule.trigger":
                 return await this.channels.triggerSchedule(command.scheduleId);
+            default: {
+                const exhaustiveCheck: never = command;
+                throw new OrchestratorError(
+                    "invalid_command",
+                    `Unknown command type: ${String((exhaustiveCheck as { type?: unknown })?.type)}`,
+                );
+            }
         }
     }
 
@@ -1182,11 +2194,176 @@ export class HarnessOrchestrator {
             this.bridge.revokeThreadScopes(thread.id);
             this.approvals.clearThreadSessionApprovals(thread.id);
             this.#autoWakeupCounts.delete(thread.id);
+            this.#abortEpochs.delete(thread.id);
             this.#threadAvailableCommands.delete(thread.id);
             await this.#cleanupThreadWorktree(thread);
         }
         this.store.appendEvent({ type: "project.deleted", projectId }, { projectId });
         return { projectId, deleted: true };
+    }
+
+    async #handleProjectOpenScratch(instance?: string): Promise<JsonValue> {
+        const locality = await this.resolveInstanceLocality(instance ?? "");
+        const existing = this.store.listProjects().find((project) => {
+            if (!project.isScratch) return false;
+            if (project.target.instance === locality.resolvedName) return true;
+            if (
+                locality.isLocalHost &&
+                (project.target.instance === "local" || project.target.instance === "")
+            ) {
+                return true;
+            }
+            return false;
+        });
+
+        if (existing) {
+            if (locality.isLocalHost) {
+                await mkdir(existing.target.path, { recursive: true });
+            }
+            return { projectId: existing.id, path: existing.target.path, created: false };
+        }
+
+        let scratchPath: string;
+        if (locality.isLocalHost) {
+            scratchPath = resolve(this.#dataDir, "scratch");
+            await mkdir(scratchPath, { recursive: true });
+        } else {
+            const remoteHome = locality.homeDirectory ?? "/tmp";
+            scratchPath = posix.join(remoteHome, ".devshell-harness-scratch");
+            await this.#withRemoteSession(locality.resolvedName, remoteHome, async (session) => {
+                await session.callTool({
+                    toolName: "ds_bash_run",
+                    input: { command: `mkdir -p ${shellSingleQuote(scratchPath)}` },
+                });
+            }).catch(() => undefined);
+        }
+
+        const now = new Date().toISOString();
+        const project: ProjectRecord = {
+            id: randomUUID(),
+            name: locality.isLocalHost ? "Scratch" : `Scratch (${locality.resolvedName})`,
+            isScratch: true,
+            target: {
+                instance: locality.resolvedName,
+                path: scratchPath,
+            },
+            createdAt: now,
+            updatedAt: now,
+        };
+        this.store.appendEvent({ type: "project.upserted", project }, { projectId: project.id });
+        return { projectId: project.id, path: scratchPath, created: true };
+    }
+
+    async #handleProjectInitGit(
+        cmd: Extract<HarnessCommand, { type: "project.init_git" }>,
+    ): Promise<JsonValue> {
+        const repoName = cmd.name.trim();
+        if (!isSafeRepoDirName(repoName)) {
+            throw new OrchestratorError(
+                "invalid_command",
+                `Invalid repository name "${cmd.name}".`,
+            );
+        }
+        const locality = await this.resolveInstanceLocality(cmd.instance ?? "");
+        const homePath = locality.isLocalHost ? homedir() : (locality.homeDirectory ?? "/");
+
+        let targetDir: string;
+        if (locality.isLocalHost) {
+            const parentDir = resolve(expandTildePath(cmd.parentDir, homePath, false));
+            targetDir = resolve(parentDir, repoName);
+            await this.vcs.initRepo(targetDir);
+        } else {
+            const parentDir = posix.resolve(
+                homePath,
+                expandTildePath(cmd.parentDir, homePath, true),
+            );
+            targetDir = posix.join(parentDir, repoName);
+            await this.#withRemoteSession(locality.resolvedName, homePath, async (session) => {
+                const res = await session.callTool({
+                    toolName: "ds_bash_run",
+                    input: {
+                        command: `mkdir -p ${shellSingleQuote(targetDir)} && git -C ${shellSingleQuote(targetDir)} init`,
+                    },
+                });
+                if (res.isError) {
+                    throw new OrchestratorError(
+                        "vcs.init_failed",
+                        res.text || `Failed to initialize remote repository at ${targetDir}.`,
+                    );
+                }
+            });
+        }
+
+        const created = this.#handleProjectCreate({
+            type: "project.create",
+            name: repoName,
+            target: {
+                instance: locality.resolvedName,
+                path: targetDir,
+            },
+        }) as { projectId: string };
+        return { projectId: created.projectId, path: targetDir };
+    }
+
+    async #handleProjectCloneGit(
+        cmd: Extract<HarnessCommand, { type: "project.clone_git" }>,
+    ): Promise<JsonValue> {
+        let safeUrl: string;
+        try {
+            safeUrl = validateGitCloneUrl(cmd.url);
+        } catch (error: unknown) {
+            throw new OrchestratorError(
+                "invalid_command",
+                error instanceof Error ? error.message : String(error),
+            );
+        }
+        const repoName = cmd.name?.trim() || deriveRepoNameFromUrl(safeUrl);
+        if (!isSafeRepoDirName(repoName)) {
+            throw new OrchestratorError(
+                "invalid_command",
+                `Invalid repository directory name "${repoName}".`,
+            );
+        }
+
+        const locality = await this.resolveInstanceLocality(cmd.instance ?? "");
+        const homePath = locality.isLocalHost ? homedir() : (locality.homeDirectory ?? "/");
+
+        let targetDir: string;
+        if (locality.isLocalHost) {
+            const parentDir = resolve(expandTildePath(cmd.parentDir, homePath, false));
+            targetDir = resolve(parentDir, repoName);
+            await this.vcs.cloneRepo(safeUrl, targetDir);
+        } else {
+            const parentDir = posix.resolve(
+                homePath,
+                expandTildePath(cmd.parentDir, homePath, true),
+            );
+            targetDir = posix.join(parentDir, repoName);
+            await this.#withRemoteSession(locality.resolvedName, homePath, async (session) => {
+                const res = await session.callTool({
+                    toolName: "ds_bash_run",
+                    input: {
+                        command: `mkdir -p ${shellSingleQuote(parentDir)} && git clone -- ${shellSingleQuote(safeUrl)} ${shellSingleQuote(targetDir)}`,
+                    },
+                });
+                if (res.isError) {
+                    throw new OrchestratorError(
+                        "vcs.clone_failed",
+                        res.text || `Failed to clone ${safeUrl} into ${targetDir}.`,
+                    );
+                }
+            });
+        }
+
+        const created = this.#handleProjectCreate({
+            type: "project.create",
+            name: repoName,
+            target: {
+                instance: locality.resolvedName,
+                path: targetDir,
+            },
+        }) as { projectId: string };
+        return { projectId: created.projectId, path: targetDir, url: safeUrl };
     }
 
     async #handleThreadCreate(
@@ -1262,6 +2439,7 @@ export class HarnessOrchestrator {
 
         const baseTarget = cmd.target ?? project.target;
         let target = { ...baseTarget };
+        const locality = await this.resolveInstanceLocality(target.instance);
         const shouldCreateWorktree =
             cmd.worktree === true ||
             (cmd.worktree === undefined &&
@@ -1271,7 +2449,7 @@ export class HarnessOrchestrator {
         if (
             shouldCreateWorktree &&
             !target.worktree &&
-            (target.instance === "local" || target.instance === "") &&
+            locality.isLocalHost &&
             (await this.vcs.isGitRepo(target.path))
         ) {
             const parsed = parseAgentPath(path);
@@ -1297,11 +2475,15 @@ export class HarnessOrchestrator {
             };
         }
 
+        const driver = this.registry.get(driverConfig.driver);
+        const remoteDefaultStrict =
+            !locality.isLocalHost && driver?.capabilities.disableBuiltinTools === true;
         const executionMode: ExecutionMode =
             cmd.executionMode ??
             project.defaultExecutionMode ??
-            driverConfig.defaultExecutionMode ??
-            "local-hybrid";
+            (remoteDefaultStrict
+                ? "devshell-strict"
+                : (driverConfig.defaultExecutionMode ?? "local-hybrid"));
         const approvalProfile: ApprovalProfile =
             cmd.approvalProfile ??
             project.defaultApprovalProfile ??
@@ -1521,6 +2703,7 @@ export class HarnessOrchestrator {
         this.bridge.revokeThreadScopes(threadId);
         this.approvals.clearThreadSessionApprovals(threadId);
         this.#autoWakeupCounts.delete(threadId);
+        this.#abortEpochs.delete(threadId);
         this.#threadAvailableCommands.delete(threadId);
         await this.#cleanupThreadWorktree(thread);
         this.store.appendEvent(
@@ -1528,6 +2711,207 @@ export class HarnessOrchestrator {
             { projectId: thread.projectId, sid: thread.sid, threadId: thread.id },
         );
         return { threadId: thread.id, deleted: true };
+    }
+
+    #handleThreadMoveProject(threadId: string, projectId: string): JsonValue {
+        const thread = this.store.getThread(threadId);
+        if (!thread) {
+            throw new OrchestratorError("thread.not_found", `Thread "${threadId}" not found.`);
+        }
+        const project = this.store.getProject(projectId);
+        if (!project) {
+            throw new OrchestratorError("project.not_found", `Project "${projectId}" not found.`);
+        }
+        if (thread.projectId === project.id) {
+            return { threadId: thread.id, projectId: project.id };
+        }
+        const updated: ThreadRecord = {
+            ...thread,
+            projectId: project.id,
+            target: { ...project.target },
+            updatedAt: new Date().toISOString(),
+        };
+        this.store.appendEvent(
+            { type: "thread.updated", thread: updated },
+            { projectId: updated.projectId, sid: updated.sid, threadId: updated.id },
+        );
+        return { threadId: updated.id, projectId: project.id };
+    }
+
+    async #handleThreadFork(threadId: string, title?: string): Promise<JsonValue> {
+        const source = this.store.getThread(threadId);
+        if (!source) {
+            throw new OrchestratorError("thread.not_found", `Thread "${threadId}" not found.`);
+        }
+        const createdRaw = await this.#handleThreadCreate({
+            type: "thread.create",
+            projectId: source.projectId,
+            title: title?.trim() || `${source.title} (fork)`,
+            origin: source.origin,
+            driverInstanceId: source.driverInstanceId,
+            ...(source.model !== undefined ? { model: source.model } : {}),
+            executionMode: source.executionMode,
+            ...(source.reasoningEffort !== undefined
+                ? { reasoningEffort: source.reasoningEffort }
+                : {}),
+            ...(source.approvalProfile !== undefined
+                ? { approvalProfile: source.approvalProfile }
+                : {}),
+            ...(source.capabilityBoundary !== undefined
+                ? { capabilityBoundary: source.capabilityBoundary }
+                : {}),
+            target: {
+                instance: source.target.instance,
+                path: source.target.path,
+            },
+        });
+        const created = createdRaw as { threadId: string; sid: string; path: string };
+        const forked = this.store.getThread(created.threadId);
+        if (!forked) {
+            throw new OrchestratorError(
+                "thread.not_found",
+                `Forked thread "${created.threadId}" could not be loaded.`,
+            );
+        }
+
+        const sourceItems = this.store.listItems(source.id);
+        const now = new Date().toISOString();
+        const scope = { projectId: forked.projectId, sid: forked.sid, threadId: forked.id };
+        for (const item of sourceItems) {
+            if (item.kind === "approval") continue;
+            const cloned: StepItem = {
+                ...item,
+                id: `fork:${randomUUID()}`,
+                threadId: forked.id,
+                seq: this.store.nextItemSeq(forked.id),
+                createdAt: now,
+            };
+            this.store.appendEvent({ type: "item.appended", item: cloned }, scope);
+        }
+
+        return {
+            threadId: forked.id,
+            sid: forked.sid,
+            path: forked.path,
+            sourceThreadId: source.id,
+        };
+    }
+
+    async #handleThreadClear(threadId: string): Promise<JsonValue> {
+        const thread = this.store.getThread(threadId);
+        if (!thread) {
+            throw new OrchestratorError("thread.not_found", `Thread "${threadId}" not found.`);
+        }
+        if (
+            this.#busyThreads.has(threadId) ||
+            this.#activeTurnControllers.has(threadId) ||
+            (this.#queuedTurnsByThread.get(threadId)?.length ?? 0) > 0
+        ) {
+            await this.#handleThreadAbort(threadId);
+            await this.effects.drain("driver", threadId);
+        }
+
+        const removedTurnIds = [
+            ...this.store.listTurns(threadId).map((t) => t.id),
+            ...this.store.listQueuedTurns(threadId).map((t) => t.id),
+        ];
+        const removedItemIds = this.store.listItems(threadId).map((item) => item.id);
+        const scope = { projectId: thread.projectId, sid: thread.sid, threadId };
+
+        this.store.appendEvent(
+            {
+                type: "thread.rolled_back",
+                threadId,
+                targetTurnId: "",
+                removedTurnIds,
+                removedItemIds,
+            },
+            scope,
+        );
+
+        this.approvals.clearThreadSessionApprovals(threadId);
+        const refreshed = this.store.getThread(threadId) ?? thread;
+        const {
+            externalSessionId: _ext,
+            totalTokens: _total,
+            latestInputTokens: _in,
+            latestCachedTokens: _cached,
+            latestOutputTokens: _out,
+            lastTurnId: _lastTurn,
+            ...rest
+        } = refreshed;
+        const clearedThread: ThreadRecord = {
+            ...rest,
+            runState: "idle",
+            updatedAt: new Date().toISOString(),
+        };
+        this.store.appendEvent({ type: "thread.updated", thread: clearedThread }, scope);
+
+        return {
+            threadId,
+            cleared: true,
+            removedTurnIds,
+            removedItemIds,
+        };
+    }
+
+    async #handleVcsSwitchBranch(
+        cmd: Extract<HarnessCommand, { type: "vcs.switch_branch" }>,
+    ): Promise<JsonValue> {
+        const { thread, workPath, locality } = await this.#resolveThreadWorkspace(cmd.threadId);
+        let safeBranch: string;
+        let safeBaseRef: string | undefined;
+        try {
+            safeBranch = validateGitRefName("branch", cmd.branch);
+            safeBaseRef =
+                cmd.baseRef !== undefined && cmd.baseRef.trim().length > 0
+                    ? validateGitRefName("baseRef", cmd.baseRef)
+                    : undefined;
+        } catch (error: unknown) {
+            throw new OrchestratorError(
+                "invalid_command",
+                error instanceof Error ? error.message : String(error),
+            );
+        }
+
+        let result: { branch: string; created: boolean };
+        if (locality.isLocalHost) {
+            result = await this.vcs.switchBranch(workPath, safeBranch, {
+                ...(cmd.create !== undefined ? { create: cmd.create } : {}),
+                ...(safeBaseRef !== undefined ? { baseRef: safeBaseRef } : {}),
+            });
+        } else {
+            const gitCmd =
+                cmd.create === true
+                    ? safeBaseRef !== undefined
+                        ? `git checkout -b ${shellSingleQuote(safeBranch)} ${shellSingleQuote(safeBaseRef)}`
+                        : `git checkout -b ${shellSingleQuote(safeBranch)}`
+                    : `git checkout ${shellSingleQuote(safeBranch)}`;
+            await this.#withRemoteSession(locality.resolvedName, workPath, async (session) => {
+                const res = await session.callTool({
+                    toolName: "ds_bash_run",
+                    input: { command: gitCmd },
+                });
+                if (res.isError) {
+                    throw new OrchestratorError(
+                        "vcs.switch_failed",
+                        res.text || `Failed to switch branch to "${safeBranch}".`,
+                    );
+                }
+            });
+            result = { branch: safeBranch, created: cmd.create === true };
+        }
+
+        const files = await this.getThreadDiff(thread.id).catch(() => []);
+        this.store.appendEvent(
+            { type: "diff.updated", threadId: thread.id, files },
+            { projectId: thread.projectId, sid: thread.sid, threadId: thread.id },
+        );
+        return {
+            threadId: thread.id,
+            branch: result.branch,
+            created: result.created,
+        };
     }
 
     #handleThreadCompact(threadId: string): JsonValue {
@@ -1619,8 +3003,6 @@ export class HarnessOrchestrator {
                   }
                 : undefined;
 
-        const isBusy =
-            this.#busyThreads.has(thread.id) || this.#activeTurnControllers.has(thread.id);
         const driverConfig = this.#resolveDriverConfig(
             overrides?.driverInstanceId ?? thread.driverInstanceId,
         );
@@ -1665,6 +3047,13 @@ export class HarnessOrchestrator {
             }
         }
 
+        // P0-2: Recompute busy state AFTER awaiting driver.steer() so Turn 2 is never orphaned
+        // if Turn 1 finished while steer() was in flight.
+        const stillBusy =
+            this.#busyThreads.has(thread.id) ||
+            this.#activeTurnControllers.has(thread.id) ||
+            (this.#pendingDriverTurns.get(thread.id) ?? 0) > 0;
+
         const now = new Date().toISOString();
         const turnId = randomUUID();
         const scope = {
@@ -1674,7 +3063,7 @@ export class HarnessOrchestrator {
         };
 
         // B-4: If busy and NOT interrupting, enqueue into queuedTurns WITHOUT overwriting active runState/lastTurnId
-        if (isBusy && mode !== "interrupt") {
+        if (stillBusy && mode !== "interrupt") {
             const queuedTurn: TurnRecord = {
                 id: turnId,
                 threadId: thread.id,
@@ -1715,7 +3104,7 @@ export class HarnessOrchestrator {
             return result;
         }
 
-        if (isBusy && mode === "interrupt") {
+        if (stillBusy && mode === "interrupt") {
             await this.#handleThreadAbort(thread.id);
         }
 
@@ -1725,7 +3114,7 @@ export class HarnessOrchestrator {
         }
 
         const epoch = this.#getAbortEpoch(thread.id);
-        this.#busyThreads.add(thread.id);
+        this.#markDriverTurnScheduled(thread.id);
 
         const turn: TurnRecord = {
             id: turnId,
@@ -1874,6 +3263,8 @@ export class HarnessOrchestrator {
         this.bridge.revokeThreadScopes(threadId);
         this.approvals.clearThreadSessionApprovals(threadId);
         this.#autoWakeupCounts.delete(threadId);
+        this.#abortEpochs.delete(threadId);
+        this.#threadAvailableCommands.delete(threadId);
         await this.#cleanupThreadWorktree(thread);
         this.store.appendEvent(
             {
@@ -1928,9 +3319,10 @@ export class HarnessOrchestrator {
         }
 
         let vcsRestored = false;
+        const locality = await this.resolveInstanceLocality(thread.target.instance);
         const workPath = thread.target.worktree?.path ?? thread.target.path;
         if (targetTurn.checkpointRef) {
-            if (workPath && (thread.target.instance === "local" || thread.target.instance === "")) {
+            if (workPath && locality.isLocalHost) {
                 vcsRestored = await this.vcs.restoreCheckpoint(workPath, targetTurn.checkpointRef);
             }
         }
@@ -1961,8 +3353,8 @@ export class HarnessOrchestrator {
             this.store.appendEvent({ type: "thread.updated", thread: refreshed }, scope);
         }
 
-        if (workPath && (thread.target.instance === "local" || thread.target.instance === "")) {
-            const files = await this.vcs.getWorkingDiff(workPath).catch(() => []);
+        if (workPath) {
+            const files = await this.getThreadDiff(threadId).catch(() => []);
             this.store.appendEvent({ type: "diff.updated", threadId, files }, scope);
         }
 
@@ -2005,9 +3397,12 @@ export class HarnessOrchestrator {
             ...(kindChanged ? { externalSessionId: undefined } : {}),
             updatedAt: new Date().toISOString(),
         };
+        this.#threadAvailableCommands.delete(updated.id);
+        const scope = { projectId: updated.projectId, sid: updated.sid, threadId: updated.id };
+        this.store.appendEvent({ type: "thread.updated", thread: updated }, scope);
         this.store.appendEvent(
-            { type: "thread.updated", thread: updated },
-            { projectId: updated.projectId, sid: updated.sid, threadId: updated.id },
+            { type: "thread.commands_updated", threadId: updated.id, commands: [] },
+            scope,
         );
         return {
             threadId: updated.id,
@@ -2021,11 +3416,7 @@ export class HarnessOrchestrator {
         if (!thread) {
             throw new OrchestratorError("thread.not_found", `Thread "${threadId}" not found.`);
         }
-        const workPath = thread.target.worktree?.path ?? thread.target.path;
-        const files =
-            workPath && (thread.target.instance === "local" || thread.target.instance === "")
-                ? await this.vcs.getWorkingDiff(workPath).catch(() => [])
-                : [];
+        const files = await this.getThreadDiff(threadId).catch(() => []);
         this.store.appendEvent(
             { type: "diff.updated", threadId: thread.id, files },
             { projectId: thread.projectId, sid: thread.sid, threadId: thread.id },
@@ -2146,11 +3537,42 @@ export class HarnessOrchestrator {
         return updated;
     }
 
+    #markDriverTurnScheduled(threadId: string): void {
+        this.#busyThreads.add(threadId);
+        this.#pendingDriverTurns.set(threadId, (this.#pendingDriverTurns.get(threadId) ?? 0) + 1);
+    }
+
+    #markDriverTurnFinished(threadId: string): number {
+        const next = Math.max(0, (this.#pendingDriverTurns.get(threadId) ?? 1) - 1);
+        if (next === 0) {
+            this.#pendingDriverTurns.delete(threadId);
+        } else {
+            this.#pendingDriverTurns.set(threadId, next);
+        }
+        return next;
+    }
+
+    #resolveModelContextWindow(thread: ThreadRecord): number | undefined {
+        if (thread.contextWindow !== undefined) {
+            return thread.contextWindow;
+        }
+        const entries = this.#driverStatusCache?.entries;
+        if (!entries) return undefined;
+        const driverStatus = entries.find((entry) => entry.config.id === thread.driverInstanceId);
+        const models = driverStatus?.models;
+        if (!models || models.length === 0) return undefined;
+        if (thread.model) {
+            const matched = models.find((m) => m.id === thread.model);
+            if (matched?.contextWindow !== undefined) return matched.contextWindow;
+        }
+        const fallback = models.find((m) => m.isDefault) ?? models[0];
+        return fallback?.contextWindow;
+    }
+
     async #cleanupThreadWorktree(thread: ThreadRecord): Promise<void> {
-        if (
-            thread.target.worktree &&
-            (thread.target.instance === "local" || thread.target.instance === "")
-        ) {
+        if (!thread.target.worktree) return;
+        const locality = await this.resolveInstanceLocality(thread.target.instance);
+        if (locality.isLocalHost) {
             await this.vcs
                 .removeWorktree(
                     thread.target.path,
@@ -2171,13 +3593,17 @@ export class HarnessOrchestrator {
     ): Promise<void> {
         // B-4: abortEpoch guard before starting
         if (this.#getAbortEpoch(threadId) !== epoch) {
-            this.#drainNextQueuedTurnOrIdle(threadId, epoch);
+            const remaining = this.#markDriverTurnFinished(threadId);
+            this.#drainNextQueuedTurnOrIdle(threadId, epoch, remaining);
             return;
         }
 
         const thread = this.store.getThread(threadId);
         if (!thread || thread.lifecycle !== "alive") {
-            this.#busyThreads.delete(threadId);
+            const remaining = this.#markDriverTurnFinished(threadId);
+            if (remaining === 0) {
+                this.#busyThreads.delete(threadId);
+            }
             return;
         }
 
@@ -2216,17 +3642,16 @@ export class HarnessOrchestrator {
             );
 
             const effectivePolicy = this.getEffectivePermissionPolicy(thread);
+            const locality = await this.resolveInstanceLocality(thread.target.instance);
             const workPath = thread.target.worktree?.path ?? thread.target.path;
-            const primaryInstance =
-                thread.target.instance === "" ? "local" : thread.target.instance;
+            const primaryInstance = locality.resolvedName;
 
             // Optional Control IPC workspace session for DevShell Bridge tools
             let toolSurface: BridgeToolSurface | undefined;
             if (this.#controlClient && this.#controlClient.isConnected()) {
                 try {
                     controlSession = await this.#controlClient.openWorkspaceSession({
-                        instance:
-                            thread.target.instance === "local" ? undefined : thread.target.instance,
+                        instance: locality.resolvedName,
                         workspace: workPath,
                         signal: abortController.signal,
                     });
@@ -2266,6 +3691,7 @@ export class HarnessOrchestrator {
                 policy: effectivePolicy,
                 workspacePath: workPath,
                 primaryInstance,
+                isLocalHost: locality.isLocalHost,
                 ...(effectivePolicy.boundary.allowedInstances !== undefined
                     ? { allowedInstances: effectivePolicy.boundary.allowedInstances }
                     : {}),
@@ -2320,7 +3746,21 @@ export class HarnessOrchestrator {
                         return;
 
                     case "available_commands": {
-                        this.#threadAvailableCommands.set(threadId, [...ev.commands]);
+                        const nextCommands = [...ev.commands];
+                        const prevCommands =
+                            this.#threadAvailableCommands.get(threadId) ??
+                            this.store.getThreadAvailableCommands(threadId);
+                        if (JSON.stringify(prevCommands) !== JSON.stringify(nextCommands)) {
+                            this.#threadAvailableCommands.set(threadId, nextCommands);
+                            this.store.appendEvent(
+                                {
+                                    type: "thread.commands_updated",
+                                    threadId,
+                                    commands: nextCommands,
+                                },
+                                eventScope,
+                            );
+                        }
                         return;
                     }
 
@@ -2476,8 +3916,29 @@ export class HarnessOrchestrator {
                         return;
                     }
 
-                    case "token_usage":
+                    case "token_usage": {
+                        const latest = this.store.getThread(threadId) ?? thread;
+                        const eventContextWindow =
+                            "contextWindow" in ev && typeof ev.contextWindow === "number"
+                                ? ev.contextWindow
+                                : undefined;
+                        const contextWindow =
+                            eventContextWindow ?? this.#resolveModelContextWindow(latest);
+                        this.store.appendEvent(
+                            {
+                                type: "thread.usage_updated",
+                                threadId,
+                                latestInputTokens: ev.inputTokens,
+                                ...(ev.cachedTokens !== undefined
+                                    ? { latestCachedTokens: ev.cachedTokens }
+                                    : {}),
+                                latestOutputTokens: ev.outputTokens,
+                                ...(contextWindow !== undefined ? { contextWindow } : {}),
+                            },
+                            eventScope,
+                        );
                         return;
+                    }
 
                     case "notice": {
                         this.store.appendEvent(
@@ -2600,31 +4061,56 @@ export class HarnessOrchestrator {
             };
             this.store.appendEvent({ type: "turn.completed", turn: completedTurn }, eventScope);
 
+            if (result.tokenUsage !== undefined) {
+                const currentForUsage = this.store.getThread(threadId) ?? latestThread;
+                const contextWindow = this.#resolveModelContextWindow(currentForUsage);
+                if (
+                    contextWindow !== undefined &&
+                    currentForUsage.contextWindow !== contextWindow
+                ) {
+                    this.store.appendEvent(
+                        {
+                            type: "thread.usage_updated",
+                            threadId,
+                            contextWindow,
+                            latestInputTokens: result.tokenUsage.inputTokens,
+                            ...(result.tokenUsage.cachedTokens !== undefined
+                                ? { latestCachedTokens: result.tokenUsage.cachedTokens }
+                                : {}),
+                            latestOutputTokens: result.tokenUsage.outputTokens,
+                        },
+                        eventScope,
+                    );
+                }
+            }
+
             // Enqueue VCS hidden ref checkpoint + diff.updated asynchronously (INV-4)
-            if (
-                finalState === "completed" &&
-                workPath &&
-                (latestThread.target.instance === "local" || latestThread.target.instance === "")
-            ) {
+            if (finalState === "completed" && workPath) {
                 void this.effects
                     .enqueue("vcs", threadId, async () => {
-                        const checkpointRef = await this.vcs.captureCheckpoint(
-                            workPath,
-                            threadId,
-                            turnId,
-                        );
-                        if (checkpointRef) {
-                            this.store.appendEvent(
-                                {
-                                    type: "checkpoint.recorded",
-                                    threadId,
-                                    turnId,
-                                    checkpointRef,
-                                },
-                                eventScope,
+                        let checkpointRef: string | undefined;
+                        let diff: DiffFileRecord[];
+                        if (locality.isLocalHost) {
+                            checkpointRef = await this.vcs.captureCheckpoint(
+                                workPath,
+                                threadId,
+                                turnId,
                             );
+                            if (checkpointRef) {
+                                this.store.appendEvent(
+                                    {
+                                        type: "checkpoint.recorded",
+                                        threadId,
+                                        turnId,
+                                        checkpointRef,
+                                    },
+                                    eventScope,
+                                );
+                            }
+                            diff = await this.vcs.getWorkingDiff(workPath);
+                        } else {
+                            diff = await this.getThreadDiff(threadId).catch(() => []);
                         }
-                        const diff = await this.vcs.getWorkingDiff(workPath);
                         this.store.appendEvent(
                             { type: "diff.updated", threadId, files: diff },
                             eventScope,
@@ -2726,11 +4212,16 @@ export class HarnessOrchestrator {
             if (controlSession) {
                 await controlSession.close().catch(() => undefined);
             }
-            this.#drainNextQueuedTurnOrIdle(threadId, epoch);
+            const remaining = this.#markDriverTurnFinished(threadId);
+            this.#drainNextQueuedTurnOrIdle(threadId, epoch, remaining);
         }
     }
 
-    #drainNextQueuedTurnOrIdle(threadId: string, finishedEpoch: number): void {
+    #drainNextQueuedTurnOrIdle(
+        threadId: string,
+        finishedEpoch: number,
+        remainingPendingTurns = this.#pendingDriverTurns.get(threadId) ?? 0,
+    ): void {
         const thread = this.store.getThread(threadId);
         const queue = this.#queuedTurnsByThread.get(threadId);
         if (
@@ -2740,7 +4231,9 @@ export class HarnessOrchestrator {
             !queue ||
             queue.length === 0
         ) {
-            this.#busyThreads.delete(threadId);
+            if (remainingPendingTurns === 0) {
+                this.#busyThreads.delete(threadId);
+            }
             return;
         }
 
@@ -2750,64 +4243,84 @@ export class HarnessOrchestrator {
         }
 
         const scope = { projectId: thread.projectId, sid: thread.sid, threadId: thread.id };
-        this.store.appendEvent(
-            {
-                type: "turn.dequeued",
-                threadId: thread.id,
-                turnId: next.turn.id,
-                reason: "started",
-            },
-            scope,
-        );
 
-        let updatedThread = thread;
-        if (next.overrides !== undefined) {
-            updatedThread = this.#applyThreadSendOverrides(thread, next.overrides);
-        }
+        try {
+            let updatedThread = thread;
+            if (next.overrides !== undefined) {
+                updatedThread = this.#applyThreadSendOverrides(thread, next.overrides);
+            }
 
-        const now = new Date().toISOString();
-        const startedTurn: TurnRecord = {
-            ...next.turn,
-            state: "queued",
-            ...(updatedThread.reasoningEffort !== undefined
-                ? { reasoningEffort: updatedThread.reasoningEffort }
-                : {}),
-            ...(updatedThread.approvalProfile !== undefined
-                ? { approvalProfile: updatedThread.approvalProfile }
-                : {}),
-            startedAt: now,
-        };
+            const now = new Date().toISOString();
+            const startedTurn: TurnRecord = {
+                ...next.turn,
+                state: "queued",
+                ...(updatedThread.reasoningEffort !== undefined
+                    ? { reasoningEffort: updatedThread.reasoningEffort }
+                    : {}),
+                ...(updatedThread.approvalProfile !== undefined
+                    ? { approvalProfile: updatedThread.approvalProfile }
+                    : {}),
+                startedAt: now,
+            };
 
-        this.store.appendEvent({ type: "turn.started", turn: startedTurn }, scope);
-        this.store.appendEvent(
-            {
-                type: "item.appended",
-                item: {
-                    kind: "user_message",
-                    id: `user:${startedTurn.id}`,
-                    threadId: updatedThread.id,
-                    turnId: startedTurn.id,
-                    seq: this.store.nextItemSeq(updatedThread.id),
-                    text: startedTurn.inputText,
-                    ...(next.attachments ? { attachments: next.attachments } : {}),
-                    createdAt: now,
+            this.#markDriverTurnScheduled(updatedThread.id);
+
+            // P0-2: Emit turn.started directly (atomically deletes matching row from queued_turns)
+            this.store.appendEvent({ type: "turn.started", turn: startedTurn }, scope);
+            this.store.appendEvent(
+                {
+                    type: "item.appended",
+                    item: {
+                        kind: "user_message",
+                        id: `user:${startedTurn.id}`,
+                        threadId: updatedThread.id,
+                        turnId: startedTurn.id,
+                        seq: this.store.nextItemSeq(updatedThread.id),
+                        text: startedTurn.inputText,
+                        ...(next.attachments ? { attachments: next.attachments } : {}),
+                        createdAt: now,
+                    },
                 },
-            },
-            scope,
-        );
+                scope,
+            );
 
-        void this.effects
-            .enqueue("driver", updatedThread.id, async () => {
-                await this.#executeTurn(
-                    updatedThread.id,
-                    startedTurn.id,
-                    startedTurn.inputText,
-                    startedTurn.mode,
-                    next.abortEpoch,
-                    next.attachments,
+            void this.effects
+                .enqueue("driver", updatedThread.id, async () => {
+                    await this.#executeTurn(
+                        updatedThread.id,
+                        startedTurn.id,
+                        startedTurn.inputText,
+                        startedTurn.mode,
+                        next.abortEpoch,
+                        next.attachments,
+                    );
+                })
+                .catch(() => undefined);
+        } catch (error: unknown) {
+            const message = error instanceof Error ? error.message : String(error);
+            const now = new Date().toISOString();
+            const failedTurn: TurnRecord = {
+                ...next.turn,
+                state: "failed",
+                error: message,
+                startedAt: next.turn.startedAt || now,
+                finishedAt: now,
+            };
+            this.store.appendEvent(
+                { type: "turn.started", turn: { ...next.turn, state: "queued" } },
+                scope,
+            );
+            this.store.appendEvent({ type: "turn.completed", turn: failedTurn }, scope);
+            if ((this.#queuedTurnsByThread.get(threadId)?.length ?? 0) > 0) {
+                this.#drainNextQueuedTurnOrIdle(
+                    threadId,
+                    finishedEpoch,
+                    this.#pendingDriverTurns.get(threadId) ?? 0,
                 );
-            })
-            .catch(() => undefined);
+            } else if ((this.#pendingDriverTurns.get(threadId) ?? 0) === 0) {
+                this.#busyThreads.delete(threadId);
+            }
+        }
     }
 
     // ---- Reactive Wakeup ----
@@ -2931,13 +4444,10 @@ export class HarnessOrchestrator {
 
         let driverInstanceId = input.driverInstanceId;
         if (!driverInstanceId && input.driver) {
-            const matching = this.store
-                .listDriverConfigs()
-                .find((cfg) => cfg.driver === input.driver && cfg.enabled);
-            const fallback = this.store
-                .listDriverConfigs()
-                .find((cfg) => cfg.driver === input.driver);
-            driverInstanceId = matching?.id ?? fallback?.id;
+            const matching = orderDriverConfigs(this.store.listDriverConfigs()).find(
+                (cfg) => cfg.driver === input.driver && cfg.enabled,
+            );
+            driverInstanceId = matching?.id;
         }
 
         const resolvedDriver = this.#resolveDriverConfig(
@@ -3196,12 +4706,38 @@ export class HarnessOrchestrator {
     #resolveDriverConfig(driverInstanceId?: string): DriverInstanceConfig {
         if (driverInstanceId) {
             const explicit = this.store.getDriverConfig(driverInstanceId);
-            if (explicit) return explicit;
+            if (!explicit) {
+                throw new OrchestratorError(
+                    "driver.not_found",
+                    `Driver instance "${driverInstanceId}" not found.`,
+                );
+            }
+            if (!explicit.enabled) {
+                throw new OrchestratorError(
+                    "driver.disabled",
+                    `Driver instance "${explicit.id}" is disabled.`,
+                );
+            }
+            return explicit;
         }
-        const all = this.store.listDriverConfigs();
-        const enabled = all.find((cfg) => cfg.enabled);
-        if (enabled) return enabled;
-        if (all[0]) return all[0];
-        throw new OrchestratorError("driver.none_configured", "No driver instances configured.");
+        const ordered = orderDriverConfigs(this.store.listDriverConfigs());
+        const enabledConfigs = ordered.filter((cfg) => cfg.enabled);
+        if (enabledConfigs.length === 0) {
+            throw new OrchestratorError(
+                "driver.none_configured",
+                "No enabled driver instances configured.",
+            );
+        }
+        const cached = this.#driverStatusCache?.entries;
+        if (cached && cached.length > 0) {
+            const availableIds = new Set(
+                cached.filter((entry) => entry.available).map((entry) => entry.config.id),
+            );
+            const availableFirst = enabledConfigs.find((cfg) => availableIds.has(cfg.id));
+            if (availableFirst) {
+                return availableFirst;
+            }
+        }
+        return enabledConfigs[0]!;
     }
 }

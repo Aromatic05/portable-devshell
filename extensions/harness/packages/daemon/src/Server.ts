@@ -1,6 +1,5 @@
-import { execFile } from "node:child_process";
 import { randomUUID, timingSafeEqual } from "node:crypto";
-import { lstat, mkdir, open, readdir, readFile, realpath, stat, writeFile } from "node:fs/promises";
+import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import { extname, isAbsolute, join, relative, resolve } from "node:path";
@@ -31,6 +30,7 @@ import {
 import { WebSocket, WebSocketServer, type RawData } from "ws";
 
 import { OrchestratorError, type HarnessOrchestrator } from "./Orchestrator.js";
+import { TerminalSessionManager } from "./TerminalSessionManager.js";
 
 export const DAEMON_SERVER_VERSION = "0.1.0";
 export const HARNESS_DEVSHELL_RPC_SUBPROTOCOL = "portable-devshell-harness-v1" as const;
@@ -38,22 +38,12 @@ export const HARNESS_RPC_PORT = "harness" as const;
 export const HARNESS_RPC_SERVER_HOST = "harness-daemon" as const;
 
 const WS_MAX_PAYLOAD_BYTES = 4 * 1024 * 1024;
-const MAX_WORKSPACE_FILE_READ_BYTES = 256 * 1024;
+const WS_HEARTBEAT_INTERVAL_MS = 30_000;
+const REQUEST_BODY_READ_TIMEOUT_MS = 15_000;
 const MAX_ATTACHMENT_BYTES = 8 * 1024 * 1024;
 const MAX_ATTACHMENT_REQUEST_BYTES = 12 * 1024 * 1024;
 const MAX_INLINE_PREVIEW_BYTES = 512 * 1024;
-const TERMINAL_EXEC_TIMEOUT_MS = 30_000;
-const TERMINAL_EXEC_MAX_BUFFER = 2 * 1024 * 1024;
 const SAFE_ATTACHMENT_ID_PATTERN = /^[A-Za-z0-9-]+$/u;
-
-const IGNORED_WORKSPACE_DIRS: ReadonlySet<string> = new Set([
-    ".git",
-    "node_modules",
-    "dist",
-    ".next",
-    "target",
-    ".harness-worktrees",
-]);
 
 const MIME_TYPES: Readonly<Record<string, string>> = {
     ".html": "text/html; charset=utf-8",
@@ -89,6 +79,7 @@ export interface StartedHarnessDaemonServer {
     readonly url: string;
     readonly wsUrl: string;
     readonly rpcUrl: string;
+    readonly terminalUrl: string;
     readonly mcpBridgeUrl: string;
     readonly gatewayToken?: string;
     close(): Promise<void>;
@@ -96,12 +87,15 @@ export interface StartedHarnessDaemonServer {
 
 interface WsClientSession {
     readonly socket: WebSocket;
+    alive: boolean;
     helloDone: boolean;
     subscribedShell: boolean;
     readonly subscribedThreads: Set<string>;
 }
 
 interface RpcClientSession {
+    readonly socket: WebSocket;
+    alive: boolean;
     readonly channel: WebServerChannel;
     readonly endpoint: Endpoint;
     readonly port: Port;
@@ -218,20 +212,70 @@ function writeJson(res: ServerResponse, statusCode: number, payload: unknown): v
     res.end(body);
 }
 
-async function readJsonBody(req: IncomingMessage, maxBytes = 4 * 1024 * 1024): Promise<unknown> {
-    const chunks: Buffer[] = [];
-    let total = 0;
-    for await (const chunk of req) {
-        const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
-        total += buf.length;
-        if (total > maxBytes) {
-            throw new Error("Request body exceeds maximum size.");
-        }
-        chunks.push(buf);
-    }
-    const text = Buffer.concat(chunks).toString("utf8").trim();
-    if (!text) return {};
-    return JSON.parse(text) as unknown;
+async function readJsonBody(
+    req: IncomingMessage,
+    maxBytes = 4 * 1024 * 1024,
+    timeoutMs = REQUEST_BODY_READ_TIMEOUT_MS,
+): Promise<unknown> {
+    const raw = await new Promise<string>((resolveBody, rejectBody) => {
+        const chunks: Buffer[] = [];
+        let total = 0;
+        let settled = false;
+
+        const finish = (error?: Error, text?: string): void => {
+            if (settled) return;
+            settled = true;
+            clearTimeout(timer);
+            req.off("data", onData);
+            req.off("end", onEnd);
+            req.off("error", onError);
+            req.off("aborted", onAborted);
+            if (error) {
+                rejectBody(error);
+            } else {
+                resolveBody(text ?? "");
+            }
+        };
+
+        const timer = setTimeout(() => {
+            const err = new Error("Request body read timed out.");
+            req.destroy();
+            finish(err);
+        }, timeoutMs);
+        timer.unref();
+
+        const onData = (chunk: Buffer | string): void => {
+            const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+            total += buf.length;
+            if (total > maxBytes) {
+                const err = new Error("Request body exceeds maximum size.");
+                req.destroy();
+                finish(err);
+                return;
+            }
+            chunks.push(buf);
+        };
+
+        const onEnd = (): void => {
+            finish(undefined, Buffer.concat(chunks).toString("utf8").trim());
+        };
+
+        const onError = (err: Error): void => {
+            finish(err);
+        };
+
+        const onAborted = (): void => {
+            finish(new Error("Request stream aborted."));
+        };
+
+        req.on("data", onData);
+        req.on("end", onEnd);
+        req.on("error", onError);
+        req.on("aborted", onAborted);
+    });
+
+    if (!raw) return {};
+    return JSON.parse(raw) as unknown;
 }
 
 function rawDataToString(data: RawData): string {
@@ -309,161 +353,22 @@ function extractErrorInfo(error: unknown): { code: string; message: string } {
     return { code: "command.failed", message: String(error) };
 }
 
-async function walkWorkspaceFiles(
-    workspaceRoot: string,
-    query: string,
-    limit: number,
-): Promise<string[]> {
-    const resolvedRoot = resolve(workspaceRoot);
-    const results: string[] = [];
-    const normalizedQuery = query.trim().toLowerCase();
-    const maxEntriesVisited = 2_000;
-    const maxDepth = 8;
-    let visited = 0;
-
-    const visit = async (dir: string, depth: number): Promise<void> => {
-        if (depth > maxDepth || visited >= maxEntriesVisited || results.length >= limit) {
-            return;
-        }
-        let entries;
-        try {
-            entries = await readdir(dir, { withFileTypes: true });
-        } catch {
-            return;
-        }
-        entries.sort((a, b) => a.name.localeCompare(b.name));
-        for (const entry of entries) {
-            if (visited >= maxEntriesVisited || results.length >= limit) {
-                return;
-            }
-            visited += 1;
-            if (entry.isSymbolicLink()) {
-                continue;
-            }
-            const fullPath = join(dir, entry.name);
-            if (entry.isDirectory()) {
-                if (IGNORED_WORKSPACE_DIRS.has(entry.name)) {
-                    continue;
-                }
-                await visit(fullPath, depth + 1);
-            } else if (entry.isFile()) {
-                const relPath = relative(resolvedRoot, fullPath).replace(/\\/gu, "/");
-                if (
-                    normalizedQuery.length === 0 ||
-                    relPath.toLowerCase().includes(normalizedQuery)
-                ) {
-                    results.push(relPath);
-                }
-            }
-        }
-    };
-
-    await visit(resolvedRoot, 0);
-    return results;
-}
-
-async function readBoundedWorkspaceFile(
-    workspaceRoot: string,
-    requestedPath: string,
-): Promise<{ path: string; content: string; truncated: boolean }> {
-    const resolvedRoot = resolve(workspaceRoot);
-    const candidate = resolve(resolvedRoot, requestedPath);
-    if (!isPathInsideDirectory(resolvedRoot, candidate)) {
-        throw new OrchestratorError(
-            "workspace.path_forbidden",
-            `Path "${requestedPath}" escapes the thread workspace.`,
-        );
+function mapOrchestratorErrorToHttpStatus(code: string): number {
+    switch (code) {
+        case "thread.not_found":
+        case "project.not_found":
+        case "workspace.file_not_found":
+            return 404;
+        case "workspace.path_forbidden":
+        case "workspace.symlink_forbidden":
+            return 403;
+        case "exec.busy":
+            return 409;
+        case "control.offline":
+            return 503;
+        default:
+            return 400;
     }
-
-    const linkStat = await lstat(candidate).catch(() => undefined);
-    if (!linkStat) {
-        throw new OrchestratorError(
-            "workspace.file_not_found",
-            `File "${requestedPath}" not found.`,
-        );
-    }
-    if (linkStat.isSymbolicLink()) {
-        throw new OrchestratorError(
-            "workspace.symlink_forbidden",
-            `Symlink "${requestedPath}" is not permitted.`,
-        );
-    }
-    if (!linkStat.isFile()) {
-        throw new OrchestratorError(
-            "workspace.not_a_file",
-            `Path "${requestedPath}" is not a regular file.`,
-        );
-    }
-
-    const [realRoot, realCandidate] = await Promise.all([
-        realpath(resolvedRoot),
-        realpath(candidate),
-    ]);
-    if (!isPathInsideDirectory(realRoot, realCandidate)) {
-        throw new OrchestratorError(
-            "workspace.path_forbidden",
-            `Path "${requestedPath}" escapes the thread workspace.`,
-        );
-    }
-
-    const truncated = linkStat.size > MAX_WORKSPACE_FILE_READ_BYTES;
-    const bytesToRead = Math.min(linkStat.size, MAX_WORKSPACE_FILE_READ_BYTES);
-    const handle = await open(realCandidate, "r");
-    try {
-        const buffer = Buffer.alloc(bytesToRead);
-        if (bytesToRead > 0) {
-            const { bytesRead } = await handle.read(buffer, 0, bytesToRead, 0);
-            return {
-                path: relative(resolvedRoot, candidate).replace(/\\/gu, "/"),
-                content: buffer.subarray(0, bytesRead).toString("utf8"),
-                truncated,
-            };
-        }
-        return {
-            path: relative(resolvedRoot, candidate).replace(/\\/gu, "/"),
-            content: "",
-            truncated: false,
-        };
-    } finally {
-        await handle.close();
-    }
-}
-
-async function execWorkspaceTerminalCommand(
-    cwd: string,
-    command: string,
-): Promise<{ stdout: string; stderr: string; exitCode: number }> {
-    const shell = process.platform === "win32" ? "cmd.exe" : process.env.SHELL || "/bin/sh";
-    const shellArgs = process.platform === "win32" ? ["/c", command] : ["-lc", command];
-    return await new Promise((resolveExec) => {
-        execFile(
-            shell,
-            shellArgs,
-            {
-                cwd,
-                timeout: TERMINAL_EXEC_TIMEOUT_MS,
-                maxBuffer: TERMINAL_EXEC_MAX_BUFFER,
-                env: process.env,
-            },
-            (error, stdout, stderr) => {
-                if (!error) {
-                    resolveExec({
-                        stdout: String(stdout ?? ""),
-                        stderr: String(stderr ?? ""),
-                        exitCode: 0,
-                    });
-                    return;
-                }
-                const errObj = error as NodeJS.ErrnoException & { code?: number | string };
-                const exitCode = typeof errObj.code === "number" ? errObj.code : 1;
-                resolveExec({
-                    stdout: String(stdout ?? ""),
-                    stderr: String(stderr ?? "") || error.message,
-                    exitCode,
-                });
-            },
-        );
-    });
 }
 
 export class HarnessDaemonServer {
@@ -475,10 +380,13 @@ export class HarnessDaemonServer {
     readonly #basePath?: string;
     readonly #dataDir: string;
     readonly #startedAt = Date.now();
+    readonly #terminals = new TerminalSessionManager();
 
     #httpServer?: Server;
     #wss?: WebSocketServer;
     #rpcWss?: WebSocketServer;
+    #terminalWss?: WebSocketServer;
+    #heartbeatTimer?: ReturnType<typeof setInterval>;
     readonly #clients = new Set<WsClientSession>();
     readonly #rpcClients = new Set<RpcClientSession>();
     #unsubscribeStore?: () => void;
@@ -517,6 +425,10 @@ export class HarnessDaemonServer {
                 protocols.has(HARNESS_DEVSHELL_RPC_SUBPROTOCOL)
                     ? HARNESS_DEVSHELL_RPC_SUBPROTOCOL
                     : false,
+        });
+        const terminalWss = new WebSocketServer({
+            noServer: true,
+            maxPayload: WS_MAX_PAYLOAD_BYTES,
         });
 
         httpServer.on("upgrade", (req: IncomingMessage, socket: Duplex, head: Buffer) => {
@@ -565,6 +477,23 @@ export class HarnessDaemonServer {
                 return;
             }
 
+            if (routePath === "/terminal") {
+                const authorized = this.#isAuthorized(req, url);
+                const threadId = url.searchParams.get("threadId")?.trim() ?? "";
+                terminalWss.handleUpgrade(req, socket, head, (ws) => {
+                    if (!authorized) {
+                        ws.close(4401, "Unauthorized");
+                        return;
+                    }
+                    if (!threadId) {
+                        ws.close(4400, "Missing threadId");
+                        return;
+                    }
+                    void this.#attachTerminalClient(threadId, ws);
+                });
+                return;
+            }
+
             socket.write("HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n");
             socket.destroy();
         });
@@ -580,6 +509,7 @@ export class HarnessDaemonServer {
         this.#httpServer = httpServer;
         this.#wss = wss;
         this.#rpcWss = rpcWss;
+        this.#terminalWss = terminalWss;
 
         const address = httpServer.address() as AddressInfo;
         const boundPort = address.port;
@@ -587,13 +517,27 @@ export class HarnessDaemonServer {
         const baseUrl = `http://${urlHost}:${boundPort}`;
         const wsUrl = `ws://${urlHost}:${boundPort}/ws`;
         const rpcUrl = `ws://${urlHost}:${boundPort}/rpc`;
+        const terminalUrl = `ws://${urlHost}:${boundPort}/terminal`;
         const mcpBridgeUrl = `${baseUrl}/mcp/bridge`;
 
         this.#orchestrator.setBridgeEndpointUrl(mcpBridgeUrl);
 
         this.#unsubscribeStore = this.#orchestrator.store.subscribe((envelope) => {
+            if (
+                envelope.event.type === "thread.deleted" ||
+                envelope.event.type === "thread.terminated"
+            ) {
+                this.#terminals.closeThread(envelope.event.threadId);
+            } else if (envelope.event.type === "project.deleted") {
+                this.#terminals.closeProject(envelope.event.projectId);
+            }
             this.#broadcastEnvelope(envelope);
         });
+
+        this.#heartbeatTimer = setInterval(() => {
+            this.#reapDeadWsClients();
+        }, WS_HEARTBEAT_INTERVAL_MS);
+        this.#heartbeatTimer.unref();
 
         return {
             host: this.#host,
@@ -601,6 +545,7 @@ export class HarnessDaemonServer {
             url: baseUrl,
             wsUrl,
             rpcUrl,
+            terminalUrl,
             mcpBridgeUrl,
             ...(this.#gatewayToken !== undefined ? { gatewayToken: this.#gatewayToken } : {}),
             close: async () => await this.close(),
@@ -608,8 +553,14 @@ export class HarnessDaemonServer {
     }
 
     async close(): Promise<void> {
+        if (this.#heartbeatTimer) {
+            clearInterval(this.#heartbeatTimer);
+            this.#heartbeatTimer = undefined;
+        }
         this.#unsubscribeStore?.();
         this.#unsubscribeStore = undefined;
+
+        this.#terminals.closeAll();
 
         for (const client of this.#clients) {
             try {
@@ -637,6 +588,13 @@ export class HarnessDaemonServer {
                 this.#rpcWss?.close(() => resolveClose());
             });
             this.#rpcWss = undefined;
+        }
+
+        if (this.#terminalWss) {
+            await new Promise<void>((resolveClose) => {
+                this.#terminalWss?.close(() => resolveClose());
+            });
+            this.#terminalWss = undefined;
         }
 
         if (this.#httpServer) {
@@ -758,6 +716,29 @@ export class HarnessDaemonServer {
                 return;
             }
 
+            if (method === "GET" && routePath === "/api/fs/dirs") {
+                const instance = url.searchParams.get("instance") ?? undefined;
+                const dirPath = url.searchParams.get("path") ?? undefined;
+                const includeHiddenRaw = url.searchParams.get("includeHidden");
+                const includeHidden = includeHiddenRaw === "true" || includeHiddenRaw === "1";
+                try {
+                    const result = await this.#orchestrator.browseDirectory({
+                        ...(instance !== undefined ? { instance } : {}),
+                        ...(dirPath !== undefined ? { path: dirPath } : {}),
+                        includeHidden,
+                    });
+                    writeJson(res, 200, result);
+                } catch (error: unknown) {
+                    const info = extractErrorInfo(error);
+                    writeJson(res, mapOrchestratorErrorToHttpStatus(info.code), {
+                        ok: false,
+                        code: info.code,
+                        message: info.message,
+                    });
+                }
+                return;
+            }
+
             if (method === "GET" && routePath === "/api/threads/search") {
                 const q = url.searchParams.get("q") ?? "";
                 const projectId = url.searchParams.get("projectId") ?? undefined;
@@ -773,39 +754,13 @@ export class HarnessDaemonServer {
                 return;
             }
 
-            // Thread sub-routes: /api/threads/:id/files, /api/threads/:id/file, /api/threads/:id/exec
-            const threadSubMatch = /^\/api\/threads\/([^/]+)\/(files|file|exec)$/u.exec(routePath);
+            // Thread sub-routes: /api/threads/:id/(files|file|exec|vcs|diff)
+            const threadSubMatch = /^\/api\/threads\/([^/]+)\/(files|file|exec|vcs|diff)$/u.exec(
+                routePath,
+            );
             if (threadSubMatch) {
                 const threadId = decodeURIComponent(threadSubMatch[1]);
                 const subAction = threadSubMatch[2];
-                const thread = this.#orchestrator.store.getThread(threadId);
-                if (!thread) {
-                    writeJson(res, 404, {
-                        ok: false,
-                        code: "thread.not_found",
-                        message: `Thread "${threadId}" not found.`,
-                    });
-                    return;
-                }
-                const worktreePath = thread.target.worktree?.path;
-                const workPath =
-                    worktreePath !== undefined
-                        ? await stat(worktreePath).then(
-                              () => worktreePath,
-                              () => thread.target.path,
-                          )
-                        : thread.target.path;
-                if (
-                    !workPath ||
-                    (thread.target.instance !== "local" && thread.target.instance !== "")
-                ) {
-                    writeJson(res, 400, {
-                        ok: false,
-                        code: "workspace.unavailable",
-                        message: "Thread workspace is not locally accessible.",
-                    });
-                    return;
-                }
 
                 if (method === "GET" && subAction === "files") {
                     const q = url.searchParams.get("q") ?? "";
@@ -815,8 +770,22 @@ export class HarnessDaemonServer {
                         Math.max(1, Number.isFinite(parsedLimit) ? parsedLimit : 100),
                         500,
                     );
-                    const files = await walkWorkspaceFiles(workPath, q, limit);
-                    writeJson(res, 200, { files });
+                    const includeDirs =
+                        url.searchParams.get("includeDirs") === "true" ||
+                        url.searchParams.get("includeDirs") === "1";
+                    try {
+                        const files = await this.#orchestrator.listThreadFiles(threadId, q, limit, {
+                            includeDirs,
+                        });
+                        writeJson(res, 200, { files });
+                    } catch (error: unknown) {
+                        const info = extractErrorInfo(error);
+                        writeJson(res, mapOrchestratorErrorToHttpStatus(info.code), {
+                            ok: false,
+                            code: info.code,
+                            message: info.message,
+                        });
+                    }
                     return;
                 }
 
@@ -831,18 +800,11 @@ export class HarnessDaemonServer {
                         return;
                     }
                     try {
-                        const result = await readBoundedWorkspaceFile(workPath, relPath);
+                        const result = await this.#orchestrator.readThreadFile(threadId, relPath);
                         writeJson(res, 200, result);
                     } catch (error: unknown) {
                         const info = extractErrorInfo(error);
-                        const status =
-                            info.code === "workspace.path_forbidden" ||
-                            info.code === "workspace.symlink_forbidden"
-                                ? 403
-                                : info.code === "workspace.file_not_found"
-                                  ? 404
-                                  : 400;
-                        writeJson(res, status, {
+                        writeJson(res, mapOrchestratorErrorToHttpStatus(info.code), {
                             ok: false,
                             code: info.code,
                             message: info.message,
@@ -876,8 +838,65 @@ export class HarnessDaemonServer {
                         });
                         return;
                     }
-                    const execResult = await execWorkspaceTerminalCommand(workPath, body.command);
-                    writeJson(res, 200, execResult);
+                    const abortController = new AbortController();
+                    const onResClose = (): void => {
+                        if (!res.writableEnded) {
+                            abortController.abort();
+                        }
+                    };
+                    res.on("close", onResClose);
+                    try {
+                        const execResult = await this.#orchestrator.execThreadCommand(
+                            threadId,
+                            body.command,
+                            abortController.signal,
+                        );
+                        if (!res.headersSent) {
+                            writeJson(res, 200, execResult);
+                        }
+                    } catch (error: unknown) {
+                        if (!res.headersSent) {
+                            const info = extractErrorInfo(error);
+                            writeJson(res, mapOrchestratorErrorToHttpStatus(info.code), {
+                                ok: false,
+                                code: info.code,
+                                message: info.message,
+                            });
+                        }
+                    } finally {
+                        res.off("close", onResClose);
+                    }
+                    return;
+                }
+
+                if (method === "GET" && subAction === "vcs") {
+                    try {
+                        const status = await this.#orchestrator.getThreadVcsStatus(threadId);
+                        writeJson(res, 200, status);
+                    } catch (error: unknown) {
+                        const info = extractErrorInfo(error);
+                        writeJson(res, mapOrchestratorErrorToHttpStatus(info.code), {
+                            ok: false,
+                            code: info.code,
+                            message: info.message,
+                        });
+                    }
+                    return;
+                }
+
+                if (method === "GET" && subAction === "diff") {
+                    const baseRef = url.searchParams.get("baseRef") ?? undefined;
+                    try {
+                        const files = await this.#orchestrator.getThreadDiff(threadId, baseRef);
+                        writeJson(res, 200, { files });
+                    } catch (error: unknown) {
+                        const info = extractErrorInfo(error);
+                        writeJson(res, mapOrchestratorErrorToHttpStatus(info.code), {
+                            ok: false,
+                            code: info.code,
+                            message: info.message,
+                        });
+                    }
                     return;
                 }
             }
@@ -944,13 +963,15 @@ export class HarnessDaemonServer {
                 await writeFile(binPath, buffer, { mode: 0o600 });
                 await writeFile(metaPath, JSON.stringify(meta), { encoding: "utf8", mode: 0o600 });
 
+                const forwardedPrefix =
+                    sanitizeForwardedPrefix(readFirstHeader(req, "x-forwarded-prefix")) ?? "";
                 const record: AttachmentRecord = {
                     id: meta.id,
                     name: meta.name,
                     mimeType: meta.mimeType,
                     size: meta.size,
                     path: binPath,
-                    url: `/api/attachments/${id}`,
+                    url: `${forwardedPrefix}/api/attachments/${id}`,
                     ...(meta.mimeType.startsWith("image/") && meta.size <= MAX_INLINE_PREVIEW_BYTES
                         ? { previewDataUrl: `data:${meta.mimeType};base64,${body.dataBase64}` }
                         : {}),
@@ -1233,13 +1254,19 @@ export class HarnessDaemonServer {
     #attachWsClient(socket: WebSocket): void {
         const session: WsClientSession = {
             socket,
+            alive: true,
             helloDone: false,
             subscribedShell: false,
             subscribedThreads: new Set(),
         };
         this.#clients.add(session);
 
+        socket.on("pong", () => {
+            session.alive = true;
+        });
+
         socket.on("message", (raw: RawData) => {
+            session.alive = true;
             void this.#handleWsMessage(session, raw).catch((error: unknown) => {
                 const info = extractErrorInfo(error);
                 this.#sendWs(session, {
@@ -1258,6 +1285,69 @@ export class HarnessDaemonServer {
         socket.on("error", () => {
             this.#clients.delete(session);
         });
+    }
+
+    async #attachTerminalClient(threadId: string, socket: WebSocket): Promise<void> {
+        try {
+            const { thread, workPath } =
+                await this.#orchestrator.resolveThreadLocalWorkPath(threadId);
+            if (socket.readyState !== WebSocket.OPEN) return;
+            this.#terminals.attachClient(threadId, thread.projectId, workPath, socket);
+        } catch (error: unknown) {
+            const info = extractErrorInfo(error);
+            const code = info.code === "thread.not_found" ? 4404 : 4400;
+            try {
+                socket.close(code, info.message.slice(0, 120));
+            } catch {
+                // ignore
+            }
+        }
+    }
+
+    #reapDeadWsClients(): void {
+        for (const client of [...this.#clients]) {
+            if (client.socket.readyState !== WebSocket.OPEN) {
+                this.#clients.delete(client);
+                continue;
+            }
+            if (!client.alive) {
+                this.#clients.delete(client);
+                try {
+                    client.socket.terminate();
+                } catch {
+                    // ignore
+                }
+                continue;
+            }
+            client.alive = false;
+            try {
+                client.socket.ping();
+            } catch {
+                this.#clients.delete(client);
+            }
+        }
+
+        for (const rpcClient of [...this.#rpcClients]) {
+            if (rpcClient.closed || rpcClient.socket.readyState !== WebSocket.OPEN) {
+                rpcClient.close();
+                continue;
+            }
+            if (!rpcClient.alive) {
+                try {
+                    rpcClient.socket.terminate();
+                } catch {
+                    // ignore
+                }
+                rpcClient.close();
+                continue;
+            }
+            rpcClient.alive = false;
+            try {
+                rpcClient.socket.ping();
+            } catch {
+                rpcClient.close();
+            }
+        }
     }
 
     async #handleWsMessage(session: WsClientSession, raw: RawData): Promise<void> {
@@ -1418,6 +1508,8 @@ export class HarnessDaemonServer {
         const rpc = new Rpc(port);
 
         const session: RpcClientSession = {
+            socket,
+            alive: true,
             channel,
             endpoint,
             port,
@@ -1457,6 +1549,13 @@ export class HarnessDaemonServer {
                 }
             },
         };
+
+        socket.on("pong", () => {
+            session.alive = true;
+        });
+        socket.on("message", () => {
+            session.alive = true;
+        });
 
         const bindPeerEventSender = (ctx: RpcContext): void => {
             if (session.peerHost === ctx.peer.host && session.eventSender !== undefined) {
@@ -1500,10 +1599,21 @@ export class HarnessDaemonServer {
                     return { events: replay.events.filter(isShellRelevantEvent) };
                 }
             }
-            // B-8: Subscribe AFTER snapshot capture
+            // P0-2: Subscribe AFTER snapshot capture and return catch-up events (seq > snapshot.seq)
             const snapshot = await this.#orchestrator.getShellSnapshot();
             session.subscribedShell = true;
-            return { snapshot };
+            let events: StoredEventEnvelope[] | undefined;
+            if (this.#orchestrator.store.latestSeq > snapshot.seq) {
+                const catchup = this.#orchestrator.store.listEventsAfter(
+                    snapshot.eventLogId,
+                    snapshot.seq,
+                );
+                const delta = catchup.valid ? catchup.events.filter(isShellRelevantEvent) : [];
+                if (delta.length > 0) {
+                    events = delta;
+                }
+            }
+            return events !== undefined ? { snapshot, events } : { snapshot };
         });
 
         rpc.handle("subscribeThread", async (payload, ctx) => {
@@ -1527,10 +1637,22 @@ export class HarnessDaemonServer {
                     return { events: replay.events };
                 }
             }
+            // P0-2: Subscribe AFTER snapshot capture and return catch-up events (seq > snapshot.seq)
             const snapshot = await this.#orchestrator.getThreadDetail(threadId);
             if (snapshot) {
                 session.subscribedThreads.add(threadId);
-                return { snapshot };
+                let events: StoredEventEnvelope[] | undefined;
+                if (this.#orchestrator.store.latestSeq > snapshot.seq) {
+                    const catchup = this.#orchestrator.store.listEventsAfter(
+                        snapshot.eventLogId,
+                        snapshot.seq,
+                        { threadId },
+                    );
+                    if (catchup.valid && catchup.events.length > 0) {
+                        events = catchup.events;
+                    }
+                }
+                return events !== undefined ? { snapshot, events } : { snapshot };
             }
             return {};
         });

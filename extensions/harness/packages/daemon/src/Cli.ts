@@ -18,6 +18,7 @@ import {
     readRuntimeState,
     removeRuntimeState,
     writeRuntimeState,
+    type HarnessRuntimeState,
 } from "./RuntimeState.js";
 import { HarnessDaemonServer, type StartedHarnessDaemonServer } from "./Server.js";
 
@@ -34,6 +35,7 @@ export interface DaemonCliOptions {
     readonly port: number;
     readonly portExplicit: boolean;
     readonly dataDir: string;
+    readonly dataDirExplicit: boolean;
     readonly webDistDir?: string;
     readonly gatewayToken?: string;
     readonly tokenFromEnv: boolean;
@@ -80,6 +82,9 @@ export function parseDaemonCliArgs(
     let portExplicit = Boolean(env.DEVSHELL_HARNESS_PORT);
     let dataDir =
         env.DEVSHELL_HARNESS_HOME ?? join(homedir(), ".devshell", "extensions", "harness");
+    let dataDirExplicit = Boolean(
+        env.DEVSHELL_HARNESS_HOME && env.DEVSHELL_HARNESS_HOME.trim().length > 0,
+    );
     let webDistDir = env.DEVSHELL_HARNESS_WEB_DIST ?? resolveDefaultWebDistDir();
     let gatewayToken = env.DEVSHELL_HARNESS_GATEWAY_TOKEN;
     let tokenFromEnv =
@@ -116,6 +121,7 @@ export function parseDaemonCliArgs(
             case "--data-dir":
                 if (next !== undefined) {
                     dataDir = next;
+                    dataDirExplicit = true;
                     i += 1;
                 }
                 break;
@@ -172,6 +178,7 @@ export function parseDaemonCliArgs(
         port,
         portExplicit,
         dataDir: resolve(dataDir),
+        dataDirExplicit,
         ...(webDistDir ? { webDistDir: resolve(webDistDir) } : {}),
         ...(gatewayToken !== undefined ? { gatewayToken } : {}),
         tokenFromEnv,
@@ -318,8 +325,41 @@ function formatDriverLine(entry: DriverStatusEntry): string {
     return `    ${entry.config.id.padEnd(16)} ${status}${version}${detail}`;
 }
 
+export function resolveRuntimeStateDiscoveryDirs(
+    options: Pick<DaemonCliOptions, "dataDir" | "dataDirExplicit">,
+    env: NodeJS.ProcessEnv = process.env,
+): string[] {
+    if (options.dataDirExplicit) {
+        return [resolve(options.dataDir)];
+    }
+    const portableHome =
+        env.PORTABLE_DEVSHELL_HOME && env.PORTABLE_DEVSHELL_HOME.trim().length > 0
+            ? env.PORTABLE_DEVSHELL_HOME.trim()
+            : join(homedir(), ".devshell");
+    const controlExtStateDir = resolve(portableHome, "control", "extensions", "state", "harness");
+    const defaultDataDir = resolve(options.dataDir);
+    if (controlExtStateDir === defaultDataDir) {
+        return [controlExtStateDir];
+    }
+    return [controlExtStateDir, defaultDataDir];
+}
+
+export async function discoverRunningRuntimeState(
+    options: Pick<DaemonCliOptions, "dataDir" | "dataDirExplicit">,
+    env: NodeJS.ProcessEnv = process.env,
+): Promise<{ state: HarnessRuntimeState; dataDir: string } | undefined> {
+    for (const dir of resolveRuntimeStateDiscoveryDirs(options, env)) {
+        const state = await readRuntimeState(dir);
+        if (state) {
+            return { state, dataDir: dir };
+        }
+    }
+    return undefined;
+}
+
 async function runStatusSubcommand(options: DaemonCliOptions): Promise<void> {
-    const state = await readRuntimeState(options.dataDir);
+    const found = await discoverRunningRuntimeState(options);
+    const state = found?.state;
     if (!state) {
         if (options.jsonReady) {
             process.stdout.write(
@@ -366,7 +406,8 @@ async function runStatusSubcommand(options: DaemonCliOptions): Promise<void> {
 }
 
 async function runOpenSubcommand(options: DaemonCliOptions): Promise<void> {
-    const state = await readRuntimeState(options.dataDir);
+    const found = await discoverRunningRuntimeState(options);
+    const state = found?.state;
     if (!state) {
         process.stderr.write(`DevShell Harness is not running. Start it with: pnpm harness up\n`);
         process.exitCode = 1;
@@ -382,7 +423,8 @@ async function runOpenSubcommand(options: DaemonCliOptions): Promise<void> {
 }
 
 async function runStopSubcommand(options: DaemonCliOptions): Promise<void> {
-    const state = await readRuntimeState(options.dataDir);
+    const found = await discoverRunningRuntimeState(options);
+    const state = found?.state;
     if (!state) {
         if (options.jsonReady) {
             process.stdout.write(`${JSON.stringify({ stopped: false, reason: "not_running" })}\n`);
@@ -405,7 +447,7 @@ async function runStopSubcommand(options: DaemonCliOptions): Promise<void> {
 
     const stopped = !isProcessAlive(state.pid);
     if (stopped) {
-        await removeRuntimeState(options.dataDir, state.pid).catch(() => undefined);
+        await removeRuntimeState(found.dataDir, state.pid).catch(() => undefined);
     }
 
     if (options.jsonReady) {

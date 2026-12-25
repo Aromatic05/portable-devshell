@@ -1,13 +1,15 @@
 import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { lstat, mkdtemp, readFile, rm } from "node:fs/promises";
+import { lstat, mkdir, mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { promisify } from "node:util";
 
 import type {
     DiffFileRecord,
     DiffFileStatus,
+    VcsBranchInfo,
+    VcsStatusResponse,
     WorktreeSpec,
 } from "@portable-devshell/harness-contracts";
 
@@ -43,7 +45,7 @@ function sanitizeRefSegment(value: string): string {
     return cleaned.length > 0 ? cleaned : "ref";
 }
 
-function validateGitRefName(label: string, ref: string): string {
+export function validateGitRefName(label: string, ref: string): string {
     const trimmed = ref.trim();
     if (trimmed.length === 0) {
         throw new Error(`Invalid ${label}: must not be empty.`);
@@ -62,6 +64,97 @@ function validateGitRefName(label: string, ref: string): string {
         throw new Error(`Invalid ${label}: "${ref}" contains forbidden Git ref characters.`);
     }
     return trimmed;
+}
+
+export function validateGitCloneUrl(url: string): string {
+    const trimmed = url.trim();
+    if (trimmed.length === 0) {
+        throw new Error("Invalid git clone URL: must not be empty.");
+    }
+    if (trimmed.startsWith("-")) {
+        throw new Error(`Invalid git clone URL "${url}": must not start with '-'.`);
+    }
+    if (hasControlChar(trimmed) || /\s/u.test(trimmed)) {
+        throw new Error(`Invalid git clone URL "${url}": contains whitespace or control chars.`);
+    }
+    if (/^(?:ext|fd)::/iu.test(trimmed)) {
+        throw new Error(`Invalid git clone URL "${url}": forbidden Git remote helper protocol.`);
+    }
+    return trimmed;
+}
+
+export function parseGitDiffPatches(
+    rawDiff: string,
+    rawNumstat?: string,
+    rawNameStatus?: string,
+): DiffFileRecord[] {
+    const patchByPath = parsePerFilePatches(rawDiff);
+    const statByPath = rawNumstat ? parseNumstatZ(rawNumstat) : new Map();
+    const statusByPath = new Map<string, DiffFileStatus>();
+
+    if (rawNameStatus && rawNameStatus.length > 0) {
+        const tokens = rawNameStatus.split("\0");
+        for (let i = 0; i < tokens.length; i += 1) {
+            const statusToken = tokens[i];
+            if (!statusToken) continue;
+            const code = statusToken[0];
+            if (code === "R" || code === "C") {
+                const destPath = tokens[i + 2];
+                i += 2;
+                if (destPath) {
+                    statusByPath.set(destPath, "renamed");
+                }
+            } else {
+                const filePath = tokens[i + 1];
+                i += 1;
+                if (filePath) {
+                    statusByPath.set(filePath, parseStatusChar(code));
+                }
+            }
+        }
+    }
+
+    const orderedPaths = new Set<string>([
+        ...statusByPath.keys(),
+        ...statByPath.keys(),
+        ...patchByPath.keys(),
+    ]);
+    const files: DiffFileRecord[] = [];
+    for (const filePath of orderedPaths) {
+        const patch = patchByPath.get(filePath) ?? "";
+        let status = statusByPath.get(filePath);
+        if (!status) {
+            if (patch.includes("\nnew file mode ")) {
+                status = "added";
+            } else if (patch.includes("\ndeleted file mode ")) {
+                status = "deleted";
+            } else if (patch.includes("\nrename from ")) {
+                status = "renamed";
+            } else {
+                status = "modified";
+            }
+        }
+        const counts = statByPath.get(filePath);
+        let additions = counts?.additions ?? 0;
+        let deletions = counts?.deletions ?? 0;
+        if (!counts && patch.length > 0) {
+            for (const line of patch.split(/\r?\n/u)) {
+                if (line.startsWith("+") && !line.startsWith("+++")) {
+                    additions += 1;
+                } else if (line.startsWith("-") && !line.startsWith("---")) {
+                    deletions += 1;
+                }
+            }
+        }
+        files.push({
+            path: filePath,
+            status,
+            additions,
+            deletions,
+            patch,
+        });
+    }
+    return files;
 }
 
 function validateCheckpointRef(checkpointRef: string): string {
@@ -375,9 +468,234 @@ export class VcsService {
         }
     }
 
-    async getWorkingDiff(repoPath: string): Promise<DiffFileRecord[]> {
+    async getStatus(workPath: string): Promise<VcsStatusResponse> {
+        if (!(await this.isGitRepo(workPath))) {
+            return { isGitRepo: false, branches: [] };
+        }
+
+        let currentBranch: string | undefined;
+        try {
+            const res = await this.#git(workPath, ["symbolic-ref", "--short", "HEAD"]);
+            currentBranch = res.stdout.trim() || undefined;
+        } catch {
+            try {
+                const detached = await this.#git(workPath, ["rev-parse", "--short", "HEAD"]);
+                currentBranch = detached.stdout.trim() || undefined;
+            } catch {
+                currentBranch = undefined;
+            }
+        }
+
+        const worktrees: Array<{ path: string; branch?: string; head?: string }> = [];
+        const branchWorktreeMap = new Map<string, string>();
+        try {
+            const wtRes = await this.#git(workPath, ["worktree", "list", "--porcelain"]);
+            let current: { path: string; branch?: string; head?: string } | undefined;
+            const flush = (): void => {
+                if (!current) return;
+                worktrees.push(current);
+                if (current.branch) {
+                    branchWorktreeMap.set(current.branch, current.path);
+                }
+                current = undefined;
+            };
+            for (const rawLine of wtRes.stdout.split(/\r?\n/u)) {
+                const line = rawLine.trim();
+                if (!line) {
+                    flush();
+                    continue;
+                }
+                if (line.startsWith("worktree ")) {
+                    flush();
+                    current = { path: line.slice("worktree ".length).trim() };
+                } else if (current && line.startsWith("HEAD ")) {
+                    current.head = line.slice("HEAD ".length).trim();
+                } else if (current && line.startsWith("branch ")) {
+                    const ref = line.slice("branch ".length).trim();
+                    current.branch = ref.startsWith("refs/heads/")
+                        ? ref.slice("refs/heads/".length)
+                        : ref;
+                }
+            }
+            flush();
+        } catch {
+            // Best-effort worktree listing
+        }
+
+        const branches: VcsBranchInfo[] = [];
+        const seenLocal = new Set<string>();
+        try {
+            const localRes = await this.#git(workPath, [
+                "for-each-ref",
+                "--format=%(refname:short)\t%(HEAD)",
+                "refs/heads",
+            ]);
+            for (const line of localRes.stdout.split(/\r?\n/u)) {
+                if (!line.trim()) continue;
+                const [name, headFlag] = line.split("\t");
+                if (!name) continue;
+                seenLocal.add(name);
+                const wtPath = branchWorktreeMap.get(name);
+                branches.push({
+                    name,
+                    current: headFlag?.trim() === "*",
+                    remote: false,
+                    ...(wtPath !== undefined ? { worktreePath: wtPath } : {}),
+                });
+            }
+        } catch {
+            // ignore
+        }
+
+        if (currentBranch !== undefined && !seenLocal.has(currentBranch)) {
+            branches.unshift({
+                name: currentBranch,
+                current: true,
+                remote: false,
+            });
+        }
+
+        try {
+            const remoteRes = await this.#git(workPath, [
+                "for-each-ref",
+                "--format=%(refname:short)",
+                "refs/remotes",
+            ]);
+            for (const line of remoteRes.stdout.split(/\r?\n/u)) {
+                const name = line.trim();
+                if (!name || name.endsWith("/HEAD")) continue;
+                branches.push({
+                    name,
+                    current: false,
+                    remote: true,
+                });
+            }
+        } catch {
+            // ignore
+        }
+
+        return {
+            isGitRepo: true,
+            ...(currentBranch !== undefined ? { currentBranch } : {}),
+            branches,
+            ...(worktrees.length > 0 ? { worktrees } : {}),
+        };
+    }
+
+    async switchBranch(
+        workPath: string,
+        branch: string,
+        options?: { create?: boolean; baseRef?: string },
+    ): Promise<{ branch: string; created: boolean }> {
+        const safeBranch = validateGitRefName("branch", branch);
+        const safeBaseRef =
+            options?.baseRef !== undefined && options.baseRef.trim().length > 0
+                ? validateGitRefName("baseRef", options.baseRef)
+                : undefined;
+
+        if (!(await this.isGitRepo(workPath))) {
+            throw new Error(`Path "${workPath}" is not a Git repository.`);
+        }
+
+        if (options?.create === true) {
+            const args =
+                safeBaseRef !== undefined
+                    ? ["checkout", "-b", safeBranch, safeBaseRef]
+                    : ["checkout", "-b", safeBranch];
+            await this.#git(workPath, args);
+            return { branch: safeBranch, created: true };
+        }
+
+        await this.#git(workPath, ["checkout", safeBranch]);
+        return { branch: safeBranch, created: false };
+    }
+
+    async initRepo(targetDir: string): Promise<{ path: string; initialized: boolean }> {
+        const resolved = resolve(targetDir);
+        await mkdir(resolved, { recursive: true });
+        await this.#git(resolved, ["init"]);
+        return { path: resolved, initialized: true };
+    }
+
+    async cloneRepo(url: string, targetDir: string): Promise<{ path: string; url: string }> {
+        const safeUrl = validateGitCloneUrl(url);
+        const resolved = resolve(targetDir);
+        const parent = dirname(resolved);
+        await mkdir(parent, { recursive: true });
+        await execFileAsync(this.#gitBin, ["clone", "--", safeUrl, resolved], {
+            cwd: parent,
+            env: process.env,
+            timeout: Math.max(this.#timeoutMs, 120_000),
+            maxBuffer: MAX_GIT_BUFFER_BYTES,
+        });
+        return { path: resolved, url: safeUrl };
+    }
+
+    async getWorkingDiff(repoPath: string, baseRef?: string): Promise<DiffFileRecord[]> {
+        const safeBaseRef =
+            baseRef !== undefined && baseRef.trim().length > 0
+                ? validateGitRefName("baseRef", baseRef)
+                : undefined;
+
         if (!(await this.isGitRepo(repoPath))) {
             return [];
+        }
+
+        if (safeBaseRef !== undefined) {
+            const [diffRes, numstatRes, nameStatusRes, statusRes] = await Promise.all([
+                this.#git(repoPath, [
+                    "-c",
+                    "core.quotepath=false",
+                    "diff",
+                    "--no-color",
+                    safeBaseRef,
+                ]).catch(() => ({ stdout: "", stderr: "" })),
+                this.#git(repoPath, [
+                    "-c",
+                    "core.quotepath=false",
+                    "diff",
+                    "--numstat",
+                    "-z",
+                    safeBaseRef,
+                ]).catch(() => ({ stdout: "", stderr: "" })),
+                this.#git(repoPath, [
+                    "-c",
+                    "core.quotepath=false",
+                    "diff",
+                    "--name-status",
+                    "-z",
+                    safeBaseRef,
+                ]).catch(() => ({ stdout: "", stderr: "" })),
+                this.#git(repoPath, [
+                    "-c",
+                    "core.quotepath=false",
+                    "status",
+                    "--porcelain=v1",
+                    "-z",
+                ]).catch(() => ({ stdout: "", stderr: "" })),
+            ]);
+
+            const files = parseGitDiffPatches(
+                diffRes.stdout,
+                numstatRes.stdout,
+                nameStatusRes.stdout,
+            );
+            const seen = new Set(files.map((f) => f.path));
+            const rawTokens = statusRes.stdout.split("\0").filter((entry) => entry.length > 0);
+            for (let i = 0; i < rawTokens.length; i += 1) {
+                const entry = rawTokens[i];
+                if (entry.length < 4) continue;
+                const x = entry[0];
+                const y = entry[1];
+                const filePath = entry.slice(3);
+                if (x === "R" || x === "C" || y === "R" || y === "C") {
+                    i += 1;
+                }
+                if (!(x === "?" && y === "?") || !filePath || seen.has(filePath)) continue;
+                seen.add(filePath);
+                files.push(await this.#buildUntrackedDiffRecord(repoPath, filePath));
+            }
+            return files;
         }
 
         const statusRes = await this.#git(repoPath, [
@@ -448,32 +766,7 @@ export class VcsService {
             const status = isUntracked ? "added" : parseStatusChar(x !== " " ? x : y);
 
             if (isUntracked) {
-                const absPath = join(repoPath, filePath);
-                let additions = 0;
-                let patch = `diff --git a/${filePath} b/${filePath}\nnew file mode 100644`;
-                try {
-                    // Use lstat so symlinks are never dereferenced outside the workspace
-                    const info = await lstat(absPath);
-                    if (
-                        !info.isSymbolicLink() &&
-                        info.isFile() &&
-                        info.size <= MAX_UNTRACKED_PATCH_BYTES
-                    ) {
-                        const content = await readFile(absPath, "utf8");
-                        const formatted = formatUntrackedPatch(filePath, content);
-                        additions = formatted.additions;
-                        patch = formatted.patch;
-                    }
-                } catch {
-                    // Best-effort patch for unreadable/directory untracked entries.
-                }
-                files.push({
-                    path: filePath,
-                    status,
-                    additions,
-                    deletions: 0,
-                    patch,
-                });
+                files.push(await this.#buildUntrackedDiffRecord(repoPath, filePath));
                 continue;
             }
 
@@ -488,6 +781,31 @@ export class VcsService {
         }
 
         return files;
+    }
+
+    async #buildUntrackedDiffRecord(repoPath: string, filePath: string): Promise<DiffFileRecord> {
+        const absPath = join(repoPath, filePath);
+        let additions = 0;
+        let patch = `diff --git a/${filePath} b/${filePath}\nnew file mode 100644`;
+        try {
+            // Use lstat so symlinks are never dereferenced outside the workspace
+            const info = await lstat(absPath);
+            if (!info.isSymbolicLink() && info.isFile() && info.size <= MAX_UNTRACKED_PATCH_BYTES) {
+                const content = await readFile(absPath, "utf8");
+                const formatted = formatUntrackedPatch(filePath, content);
+                additions = formatted.additions;
+                patch = formatted.patch;
+            }
+        } catch {
+            // Best-effort patch for unreadable/directory untracked entries.
+        }
+        return {
+            path: filePath,
+            status: "added",
+            additions,
+            deletions: 0,
+            patch,
+        };
     }
 
     async #git(
