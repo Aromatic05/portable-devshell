@@ -32,7 +32,7 @@ export async function seedDemoWorkspace(
     store: EventStore = orchestrator.store,
 ): Promise<DemoSeedSummary> {
     const now = new Date().toISOString();
-    const sid = "demo7k2m";
+    const sid = "dm7k2m9p";
 
     // Ensure agy-acp preset is enabled and ready in the demo workspace
     const existingAgy = store.getDriverConfig("agy-acp");

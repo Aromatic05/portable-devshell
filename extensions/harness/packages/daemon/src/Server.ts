@@ -778,7 +778,14 @@ export class HarnessDaemonServer {
                     });
                     return;
                 }
-                const workPath = thread.target.worktree?.path ?? thread.target.path;
+                const worktreePath = thread.target.worktree?.path;
+                const workPath =
+                    worktreePath !== undefined
+                        ? await stat(worktreePath).then(
+                              () => worktreePath,
+                              () => thread.target.path,
+                          )
+                        : thread.target.path;
                 if (
                     !workPath ||
                     (thread.target.instance !== "local" && thread.target.instance !== "")

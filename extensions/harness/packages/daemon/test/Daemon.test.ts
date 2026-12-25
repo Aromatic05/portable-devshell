@@ -924,8 +924,8 @@ describe("@portable-devshell/harness-daemon", () => {
 
             // Opt-in DemoSeed sanity check
             const seed = await seedDemoWorkspace(orchestrator, store);
-            assert.equal(seed.sid, "demo7k2m");
-            assert.ok(store.resolveActiveThreadByPath("/demo7k2m/main/claude-impl"));
+            assert.equal(seed.sid, "dm7k2m9p");
+            assert.ok(store.resolveActiveThreadByPath("/dm7k2m9p/main/claude-impl"));
         } finally {
             await orchestrator.close();
             store.close();

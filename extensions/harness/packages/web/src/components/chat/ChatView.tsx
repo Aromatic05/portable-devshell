@@ -722,7 +722,7 @@ export function ChatView({
                 </div>
             </header>
 
-            <div className="chat-stage">
+            <div className={`chat-stage${detailsOpen ? " chat-stage--details-open" : ""}`}>
                 <FindBar
                     open={findOpen}
                     query={findQuery}

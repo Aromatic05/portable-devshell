@@ -1696,6 +1696,21 @@ a:hover {
     flex-shrink: 0;
 }
 
+@media (max-width: 780px) {
+    .topbar-project-btn {
+        max-width: 116px;
+        min-width: 0;
+        flex-shrink: 1;
+    }
+
+    .topbar-project-name {
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+        flex-shrink: 1;
+    }
+}
+
 .topbar-sep {
     color: var(--text-muted);
     opacity: 0.55;
@@ -2038,6 +2053,13 @@ a:hover {
     flex: 1;
     overflow-y: auto;
     padding: 24px 20px 32px;
+    transition: padding-right 140ms ease;
+}
+
+@media (min-width: 1181px) {
+    .chat-stage--details-open .chat-transcript {
+        padding-right: 308px;
+    }
 }
 
 .chat-transcript-inner {

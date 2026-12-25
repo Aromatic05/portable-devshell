@@ -309,7 +309,11 @@ function openExternalUrl(targetUrl: string): void {
 
 function formatDriverLine(entry: DriverStatusEntry): string {
     const status = entry.available ? "ready" : "unavailable";
-    const version = entry.version ? ` v${entry.version}` : "";
+    const version = entry.version
+        ? /^\d/u.test(entry.version)
+            ? ` v${entry.version}`
+            : ` ${entry.version}`
+        : "";
     const detail = !entry.available && entry.detail ? ` (${entry.detail})` : "";
     return `    ${entry.config.id.padEnd(16)} ${status}${version}${detail}`;
 }
