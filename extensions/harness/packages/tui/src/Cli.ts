@@ -1,6 +1,7 @@
 #!/usr/bin/env node
-import { realpathSync } from "node:fs";
-import { resolve } from "node:path";
+import { readFileSync, realpathSync } from "node:fs";
+import { homedir } from "node:os";
+import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import React from "react";
 import { render } from "ink";
@@ -9,12 +10,128 @@ import { HarnessTuiApp } from "./App.js";
 import { createNodeWebSocketFactory } from "./NodeSocketAdapter.js";
 
 export const DEFAULT_HARNESS_URL = "http://127.0.0.1:17920";
+export const NO_RUNNING_DAEMON_MESSAGE =
+    "No running harness-daemon found. Start one with: pnpm harness:demo";
 
 export interface HarnessTuiCliOptions {
     readonly url: string;
     readonly token?: string;
     readonly thread?: string;
     readonly help: boolean;
+}
+
+export interface DiscoveredLocalRuntime {
+    readonly url: string;
+    readonly wsUrl: string;
+    readonly token?: string;
+}
+
+export type ResolvedCliConnection =
+    | {
+          readonly ok: true;
+          readonly options: HarnessTuiCliOptions;
+          readonly discovered: boolean;
+      }
+    | {
+          readonly ok: false;
+          readonly error: string;
+      };
+
+function asNonEmptyString(value: unknown): string | undefined {
+    if (typeof value !== "string") {
+        return undefined;
+    }
+    const trimmed = value.trim();
+    return trimmed.length > 0 ? trimmed : undefined;
+}
+
+function isProcessAlive(pid: number): boolean {
+    if (!Number.isInteger(pid) || pid <= 0) {
+        return false;
+    }
+    try {
+        process.kill(pid, 0);
+        return true;
+    } catch (error: unknown) {
+        if (
+            typeof error === "object" &&
+            error !== null &&
+            "code" in error &&
+            (error as { readonly code?: unknown }).code === "EPERM"
+        ) {
+            return true;
+        }
+        return false;
+    }
+}
+
+function deriveWsUrl(httpUrl: string): string {
+    const trimmed = httpUrl.replace(/\/+$/u, "");
+    if (trimmed.startsWith("https://")) {
+        return `wss://${trimmed.slice("https://".length)}/ws`;
+    }
+    if (trimmed.startsWith("http://")) {
+        return `ws://${trimmed.slice("http://".length)}/ws`;
+    }
+    if (trimmed.startsWith("ws://") || trimmed.startsWith("wss://")) {
+        return trimmed.endsWith("/ws") ? trimmed : `${trimmed}/ws`;
+    }
+    return `${trimmed}/ws`;
+}
+
+function resolveDefaultDataDir(env: NodeJS.ProcessEnv = process.env): string {
+    const configured =
+        asNonEmptyString(env.DEVSHELL_HARNESS_DATA_DIR) ??
+        asNonEmptyString(env.DEVSHELL_HARNESS_HOME);
+    if (configured !== undefined) {
+        return resolve(configured);
+    }
+    return join(homedir(), ".devshell", "extensions", "harness");
+}
+
+export function discoverLocalRuntime(
+    dataDir?: string,
+    env: NodeJS.ProcessEnv = process.env,
+): DiscoveredLocalRuntime | undefined {
+    const resolvedDir =
+        dataDir !== undefined && dataDir.trim().length > 0
+            ? resolve(dataDir.trim())
+            : resolveDefaultDataDir(env);
+    const runtimeFilePath = join(resolvedDir, "runtime.json");
+
+    let raw: string;
+    try {
+        raw = readFileSync(runtimeFilePath, "utf8");
+    } catch {
+        return undefined;
+    }
+
+    let parsed: unknown;
+    try {
+        parsed = JSON.parse(raw);
+    } catch {
+        return undefined;
+    }
+
+    if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+        return undefined;
+    }
+
+    const record = parsed as Record<string, unknown>;
+    const pid = record.pid;
+    if (typeof pid !== "number" || !isProcessAlive(pid)) {
+        return undefined;
+    }
+
+    const url = asNonEmptyString(record.url);
+    if (url === undefined) {
+        return undefined;
+    }
+
+    const wsUrl = asNonEmptyString(record.wsUrl) ?? deriveWsUrl(url);
+    const token = asNonEmptyString(record.token) ?? asNonEmptyString(record.gatewayToken);
+
+    return { url, wsUrl, token };
 }
 
 function readOptionValue(
@@ -32,6 +149,39 @@ function readOptionValue(
         throw new Error(`Option ${flag} requires a value.`);
     }
     return { value: next, nextIndex: index + 1 };
+}
+
+function detectExplicitConnectionArgs(
+    argv: readonly string[],
+    env: NodeJS.ProcessEnv,
+): { readonly hasExplicitUrl: boolean; readonly hasExplicitToken: boolean } {
+    let hasExplicitUrl = asNonEmptyString(env.DEVSHELL_HARNESS_URL) !== undefined;
+    let hasExplicitToken =
+        asNonEmptyString(env.DEVSHELL_HARNESS_TOKEN) !== undefined ||
+        asNonEmptyString(env.DEVSHELL_GATEWAY_TOKEN) !== undefined;
+
+    for (let i = 0; i < argv.length; i += 1) {
+        const arg = argv[i];
+        if (arg === "--url" || arg.startsWith("--url=")) {
+            hasExplicitUrl = true;
+            if (arg === "--url") {
+                i += 1;
+            }
+            continue;
+        }
+        if (arg === "--token" || arg.startsWith("--token=")) {
+            hasExplicitToken = true;
+            if (arg === "--token") {
+                i += 1;
+            }
+            continue;
+        }
+        if (arg === "--thread") {
+            i += 1;
+        }
+    }
+
+    return { hasExplicitUrl, hasExplicitToken };
 }
 
 export function parseCliArgs(
@@ -74,15 +224,62 @@ export function parseCliArgs(
     return { url, token, thread, help };
 }
 
+export function resolveCliConnection(
+    argv: readonly string[],
+    env: NodeJS.ProcessEnv = process.env,
+    dataDir?: string,
+): ResolvedCliConnection {
+    const options = parseCliArgs(argv, env);
+    if (options.help) {
+        return { ok: true, options, discovered: false };
+    }
+
+    const { hasExplicitUrl, hasExplicitToken } = detectExplicitConnectionArgs(argv, env);
+    if (!hasExplicitUrl && !hasExplicitToken) {
+        const discovered = discoverLocalRuntime(dataDir, env);
+        if (discovered === undefined) {
+            return { ok: false, error: NO_RUNNING_DAEMON_MESSAGE };
+        }
+        return {
+            ok: true,
+            options: {
+                ...options,
+                url: discovered.url,
+                token: discovered.token,
+            },
+            discovered: true,
+        };
+    }
+
+    if (!hasExplicitUrl && hasExplicitToken) {
+        const discovered = discoverLocalRuntime(dataDir, env);
+        if (discovered !== undefined) {
+            return {
+                ok: true,
+                options: {
+                    ...options,
+                    url: discovered.url,
+                },
+                discovered: true,
+            };
+        }
+    }
+
+    return { ok: true, options, discovered: false };
+}
+
 export function formatCliUsage(): string {
     return [
         "Usage: devshell-harness-tui [options]",
         "",
         "Options:",
-        `  --url <url>        Harness daemon base URL (default: $DEVSHELL_HARNESS_URL or ${DEFAULT_HARNESS_URL})`,
-        "  --token <token>    Loopback/gateway bearer token (default: $DEVSHELL_HARNESS_TOKEN)",
+        `  --url <url>        Harness daemon base URL (default: auto-discover runtime.json, $DEVSHELL_HARNESS_URL, or ${DEFAULT_HARNESS_URL})`,
+        "  --token <token>    Loopback/gateway bearer token (default: auto-discover runtime.json or $DEVSHELL_HARNESS_TOKEN)",
         "  --thread <target>  Initial thread ID or canonical /<sid>/... path",
         "  -h, --help         Show this help message",
+        "",
+        "Environment:",
+        "  DEVSHELL_HARNESS_DATA_DIR  Directory containing runtime.json (default: ~/.devshell/extensions/harness)",
     ].join("\n");
 }
 
@@ -90,7 +287,14 @@ export async function runHarnessTuiCli(
     argv: readonly string[] = process.argv.slice(2),
     env: NodeJS.ProcessEnv = process.env,
 ): Promise<void> {
-    const options = parseCliArgs(argv, env);
+    const resolved = resolveCliConnection(argv, env);
+    if (!resolved.ok) {
+        process.stderr.write(`${resolved.error}\n`);
+        process.exitCode = 1;
+        return;
+    }
+
+    const { options } = resolved;
     if (options.help) {
         process.stdout.write(`${formatCliUsage()}\n`);
         return;

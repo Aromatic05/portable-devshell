@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState, useSyncExternalStore } fro
 import { Box, Text, useApp, useInput, useStdout } from "ink";
 import stringWidth from "string-width";
 import type {
+    ApprovalProfile,
     ApprovalRecord,
     DiffFileRecord,
     InteractMode,
@@ -113,6 +114,19 @@ function formatComposeInputLine(sendMode: InteractMode, draft: string, maxWidth:
     return `${prefix}${truncateHeadToWidth(draft, draftBudget)}${suffix}`;
 }
 
+function approvalProfileColor(profile: ApprovalProfile): string {
+    switch (profile) {
+        case "plan":
+            return "blue";
+        case "supervised":
+            return "yellow";
+        case "workspace-auto":
+            return "green";
+        case "full-auto":
+            return "red";
+    }
+}
+
 function renderTreeRow(row: TreeRow, width: number): React.ReactElement {
     if (row.kind === "project") {
         const badge = row.pendingApprovalCount > 0 ? ` [!${row.pendingApprovalCount}]` : "";
@@ -126,9 +140,11 @@ function renderTreeRow(row: TreeRow, width: number): React.ReactElement {
 
     const indent = "  ".repeat(row.depth);
     const cursor = row.selected ? ">" : " ";
+    const foldIndicator =
+        row.childCount > 0 ? ` [${row.collapsed ? "▸" : "▾"} ${row.childCount}]` : "";
     const approvalSuffix = row.pendingApprovalCount > 0 ? ` [!${row.pendingApprovalCount}]` : "";
     const text = truncateToWidth(
-        `${cursor}${indent}${row.statusGlyph} ${row.label} ${row.driverTag}${approvalSuffix}`,
+        `${cursor}${indent}${row.statusGlyph} ${row.label}${foldIndicator} ${row.driverTag}${approvalSuffix}`,
         width,
     );
     const color = row.selected
@@ -483,6 +499,9 @@ export function HarnessTuiApp({
     const [detailTab, setDetailTab] = useState<DetailTab>("transcript");
     const [draft, setDraft] = useState("");
     const [scrollOffset, setScrollOffset] = useState(0);
+    const [collapsedThreadIds, setCollapsedThreadIds] = useState<ReadonlySet<string>>(
+        () => new Set(),
+    );
     const [statusNotice, setStatusNotice] = useState<string | undefined>(undefined);
     const [loadingMemories, setLoadingMemories] = useState(false);
 
@@ -511,7 +530,10 @@ export function HarnessTuiApp({
     const approvalInnerWidth = Math.max(12, rightInnerWidth - 4);
     const bodyHeight = Math.max(6, rows - 9);
 
-    const treeRows = useMemo(() => buildTreeRows(state), [state]);
+    const treeRows = useMemo(
+        () => buildTreeRows(state, collapsedThreadIds),
+        [state, collapsedThreadIds],
+    );
     const selectableThreads = useMemo(() => getSelectableThreadRows(treeRows), [treeRows]);
 
     const activeThread =
@@ -519,6 +541,10 @@ export function HarnessTuiApp({
     const activeDetail =
         activeThread !== undefined ? state.threadDetails[activeThread.id] : undefined;
     const activeProjectId = activeThread?.projectId;
+    const activeProject =
+        activeProjectId !== undefined ? state.projects[activeProjectId] : undefined;
+    const activeApprovalProfile =
+        activeThread?.approvalProfile ?? activeProject?.defaultApprovalProfile;
 
     const activePendingApprovals = useMemo(
         () => getPendingApprovalsForThread(state, state.activeThreadId),
@@ -733,13 +759,25 @@ export function HarnessTuiApp({
                 delete: key.delete,
             },
             mode,
-            { client: state, detailTab },
+            { client: state, detailTab, collapsedThreadIds },
         );
 
         switch (action.type) {
             case "select_thread": {
                 setStatusNotice(undefined);
                 client.selectThread(action.threadId);
+                return;
+            }
+            case "set_thread_collapsed": {
+                setCollapsedThreadIds((prev) => {
+                    const next = new Set(prev);
+                    if (action.collapsed) {
+                        next.add(action.threadId);
+                    } else {
+                        next.delete(action.threadId);
+                    }
+                    return next;
+                });
                 return;
             }
             case "set_mode": {
@@ -774,8 +812,19 @@ export function HarnessTuiApp({
             }
             case "resolve_approval": {
                 setStatusNotice(`Resolving approval (${action.decision})…`);
+                const resolveOptions =
+                    action.rulePattern !== undefined || action.ruleLabel !== undefined
+                        ? {
+                              ...(action.rulePattern !== undefined
+                                  ? { rulePattern: action.rulePattern }
+                                  : {}),
+                              ...(action.ruleLabel !== undefined
+                                  ? { ruleLabel: action.ruleLabel }
+                                  : {}),
+                          }
+                        : undefined;
                 void client
-                    .resolveApproval(action.approvalId, action.decision)
+                    .resolveApproval(action.approvalId, action.decision, undefined, resolveOptions)
                     .then(() => {
                         setStatusNotice(
                             `Approval ${APPROVAL_DECISION_PAST_TENSE[action.decision]}.`,
@@ -834,13 +883,22 @@ export function HarnessTuiApp({
         activeThread !== undefined
             ? `${activeThread.driverKind}${activeThread.model ? `/${activeThread.model}` : ""} · ${activeThread.executionMode}`
             : "no driver";
-
-    const showDriverInHeader = !isCompactHeader && rightHeaderBudget >= 24;
-    const pathHeaderBudget = showDriverInHeader
-        ? Math.floor((rightHeaderBudget - headerGap) * 0.52)
+    const approvalProfileText =
+        activeApprovalProfile !== undefined ? `[${activeApprovalProfile}]` : "";
+    const approvalProfileWidth = stringWidth(approvalProfileText);
+    const showApprovalProfileInHeader =
+        approvalProfileText.length > 0 &&
+        rightHeaderBudget >= approvalProfileWidth + headerGap + 12;
+    const remainingAfterProfile = showApprovalProfileInHeader
+        ? rightHeaderBudget - approvalProfileWidth - headerGap
         : rightHeaderBudget;
+
+    const showDriverInHeader = !isCompactHeader && remainingAfterProfile >= 24;
+    const pathHeaderBudget = showDriverInHeader
+        ? Math.floor((remainingAfterProfile - headerGap) * 0.52)
+        : remainingAfterProfile;
     const driverHeaderBudget = showDriverInHeader
-        ? Math.max(0, rightHeaderBudget - headerGap - pathHeaderBudget)
+        ? Math.max(0, remainingAfterProfile - headerGap - pathHeaderBudget)
         : 0;
 
     const sendModeHint = resolveSendMode(state, activeThread);
@@ -901,6 +959,14 @@ export function HarnessTuiApp({
                         <Text bold wrap="truncate">
                             {truncateToWidth(activePathLabel, pathHeaderBudget)}
                         </Text>
+                        {showApprovalProfileInHeader && activeApprovalProfile !== undefined ? (
+                            <Text
+                                color={approvalProfileColor(activeApprovalProfile)}
+                                wrap="truncate"
+                            >
+                                {approvalProfileText}
+                            </Text>
+                        ) : null}
                         {showDriverInHeader && driverHeaderBudget > 0 ? (
                             <Text color="magenta" wrap="truncate">
                                 {truncateToWidth(activeDriverLabel, driverHeaderBudget)}
@@ -1001,9 +1067,15 @@ export function HarnessTuiApp({
                             </Text>
                             <Text color="yellow" wrap="truncate">
                                 {truncateToWidth(
-                                    approvalInnerWidth >= 42
-                                        ? "[a] Approve  [s] Approve Session  [d] Deny"
-                                        : "[a] Approve  [s] Session  [d] Deny",
+                                    topApproval.suggestedRule !== undefined
+                                        ? approvalInnerWidth >= 66
+                                            ? `[a] Approve  [r] ${topApproval.suggestedRule.label}  [s] Session  [d] Deny`
+                                            : approvalInnerWidth >= 46
+                                              ? "[a] Approve  [r] Allow Rule  [s] Session  [d] Deny"
+                                              : "[a] Ok [r] Rule [s] Sess [d] Deny"
+                                        : approvalInnerWidth >= 42
+                                          ? "[a] Approve  [s] Approve Session  [d] Deny"
+                                          : "[a] Approve  [s] Session  [d] Deny",
                                     approvalInnerWidth,
                                 )}
                             </Text>
@@ -1035,7 +1107,7 @@ export function HarnessTuiApp({
                     {truncateToWidth(
                         mode === "compose"
                             ? "COMPOSE: Enter submit · Esc cancel · Backspace delete · Ctrl+C quit"
-                            : "BROWSE: j/k ↑/↓ nav · PgUp/PgDn scroll · i compose · a/s/d approval · x abort · Tab view · q quit",
+                            : "BROWSE: j/k nav · Space/h/l fold · PgUp/Dn scroll · i compose · a/r/s/d approve · x abort · Tab view · q quit",
                         columns - 4,
                     )}
                 </Text>

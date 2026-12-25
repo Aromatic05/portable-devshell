@@ -1,5 +1,8 @@
 import assert from "node:assert/strict";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import net from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, it } from "node:test";
 import stringWidth from "string-width";
 import WebSocket from "ws";
@@ -30,7 +33,13 @@ import {
     type TuiMode,
 } from "../src/ViewModel.js";
 import { NodeWebSocketAdapter, buildAuthHeaders } from "../src/NodeSocketAdapter.js";
-import { DEFAULT_HARNESS_URL, parseCliArgs } from "../src/Cli.js";
+import {
+    DEFAULT_HARNESS_URL,
+    NO_RUNNING_DAEMON_MESSAGE,
+    discoverLocalRuntime,
+    parseCliArgs,
+    resolveCliConnection,
+} from "../src/Cli.js";
 
 function makeProject(id: string, name: string, path = "/workspace/repo"): ProjectRecord {
     return {
@@ -268,6 +277,110 @@ describe("buildTreeRows", () => {
         if (rows[1].kind === "thread") {
             assert.equal(rows[1].statusGlyph, "⊘");
         }
+    });
+
+    it("computes childCount and filters collapsed subagents (including nested descendants)", () => {
+        const project = makeProject("proj-a", "Alpha");
+        const main1 = makeThread({
+            id: "t-main-1",
+            sid: "a7k2m9",
+            projectId: "proj-a",
+            path: "/a7k2m9/main",
+            createdAt: "2026-01-01T00:00:01.000Z",
+        });
+        const sub1 = makeThread({
+            id: "t-sub-1",
+            sid: "a7k2m9",
+            projectId: "proj-a",
+            path: "/a7k2m9/main/worker-a",
+            parentThreadId: "t-main-1",
+            createdAt: "2026-01-01T00:00:02.000Z",
+        });
+        const grandSub1 = makeThread({
+            id: "t-grand-1",
+            sid: "a7k2m9",
+            projectId: "proj-a",
+            path: "/a7k2m9/main/worker-a/review",
+            parentThreadId: "t-sub-1",
+            createdAt: "2026-01-01T00:00:03.000Z",
+        });
+        const sub2 = makeThread({
+            id: "t-sub-2",
+            sid: "a7k2m9",
+            projectId: "proj-a",
+            path: "/a7k2m9/main/worker-b",
+            parentThreadId: "t-main-1",
+            createdAt: "2026-01-01T00:00:04.000Z",
+        });
+        const main2 = makeThread({
+            id: "t-main-2",
+            sid: "b3x9q1",
+            projectId: "proj-a",
+            path: "/b3x9q1/main",
+            createdAt: "2026-01-01T00:00:05.000Z",
+        });
+
+        const state = makeState({
+            activeThreadId: "t-main-1",
+            projects: { [project.id]: project },
+            threads: {
+                [main1.id]: main1,
+                [sub1.id]: sub1,
+                [grandSub1.id]: grandSub1,
+                [sub2.id]: sub2,
+                [main2.id]: main2,
+            },
+        });
+
+        const expandedThreads = getSelectableThreadRows(buildTreeRows(state));
+        assert.deepEqual(
+            expandedThreads.map((row) => ({
+                id: row.threadId,
+                childCount: row.childCount,
+                collapsed: row.collapsed,
+            })),
+            [
+                { id: "t-main-1", childCount: 3, collapsed: false },
+                { id: "t-sub-1", childCount: 1, collapsed: false },
+                { id: "t-grand-1", childCount: 0, collapsed: false },
+                { id: "t-sub-2", childCount: 0, collapsed: false },
+                { id: "t-main-2", childCount: 0, collapsed: false },
+            ],
+        );
+
+        // Collapsing t-main-1 hides sub-1, grand-1, and sub-2 while keeping t-main-2 visible.
+        const collapsedMainThreads = getSelectableThreadRows(
+            buildTreeRows(state, new Set(["t-main-1"])),
+        );
+        assert.deepEqual(
+            collapsedMainThreads.map((row) => ({
+                id: row.threadId,
+                childCount: row.childCount,
+                collapsed: row.collapsed,
+            })),
+            [
+                { id: "t-main-1", childCount: 3, collapsed: true },
+                { id: "t-main-2", childCount: 0, collapsed: false },
+            ],
+        );
+
+        // Collapsing an intermediate subagent hides only its subtree.
+        const collapsedSubThreads = getSelectableThreadRows(
+            buildTreeRows(state, new Set(["t-sub-1"])),
+        );
+        assert.deepEqual(
+            collapsedSubThreads.map((row) => ({
+                id: row.threadId,
+                childCount: row.childCount,
+                collapsed: row.collapsed,
+            })),
+            [
+                { id: "t-main-1", childCount: 3, collapsed: false },
+                { id: "t-sub-1", childCount: 1, collapsed: true },
+                { id: "t-sub-2", childCount: 0, collapsed: false },
+                { id: "t-main-2", childCount: 0, collapsed: false },
+            ],
+        );
     });
 });
 
@@ -553,6 +666,8 @@ describe("resolveKeyAction", () => {
         assert.deepEqual(APPROVAL_DECISION_PAST_TENSE, {
             approve: "approved",
             approve_session: "approved for session",
+            approve_rule: "approved with rule",
+            approve_project_rule: "approved with project rule",
             deny: "denied",
         });
 
@@ -566,6 +681,147 @@ describe("resolveKeyAction", () => {
             resolveKeyAction({ input: "s" }, "browse", { client: onT2, detailTab: "transcript" }),
             { type: "noop" },
         );
+        // Without suggestedRule on top approval, [r] is a noop.
+        assert.deepEqual(
+            resolveKeyAction({ input: "r" }, "browse", { client, detailTab: "transcript" }),
+            { type: "noop" },
+        );
+    });
+
+    it("resolves pending approval with approve_rule on [r] when suggestedRule is present", () => {
+        const project = makeProject("p-1", "Workspace");
+        const mainThread = makeThread({
+            id: "t-1",
+            sid: "a7k2m9",
+            projectId: "p-1",
+            path: "/a7k2m9/main",
+            approvalProfile: "supervised",
+            runState: "waiting_approval",
+        });
+        const approvalWithRule = makeApproval({
+            id: "apr-rule",
+            threadId: "t-1",
+            threadPath: "/a7k2m9/main",
+            toolName: "ds_bash_run",
+            input: { command: "pnpm test" },
+            suggestedRule: {
+                toolName: "ds_bash_run",
+                pattern: "pnpm *",
+                label: "Allow `pnpm *` commands",
+            },
+        });
+        const client = makeState({
+            activeThreadId: "t-1",
+            projects: { [project.id]: project },
+            threads: { [mainThread.id]: mainThread },
+            pendingApprovals: { [approvalWithRule.id]: approvalWithRule },
+        });
+
+        assert.deepEqual(
+            resolveKeyAction({ input: "r" }, "browse", { client, detailTab: "transcript" }),
+            {
+                type: "resolve_approval",
+                approvalId: "apr-rule",
+                decision: "approve_rule",
+                rulePattern: "pnpm *",
+                ruleLabel: "Allow `pnpm *` commands",
+            },
+        );
+
+        // Compose mode ignores [r].
+        assert.deepEqual(
+            resolveKeyAction({ input: "r" }, "compose", { client, detailTab: "transcript" }),
+            { type: "noop" },
+        );
+    });
+
+    it("supports Space, h, and l to collapse/expand subagent trees and skips hidden rows during navigation", () => {
+        const project = makeProject("p-1", "Workspace");
+        const main1 = makeThread({
+            id: "t-1",
+            sid: "a7k2m9",
+            projectId: "p-1",
+            path: "/a7k2m9/main",
+            createdAt: "2026-01-01T00:00:01.000Z",
+        });
+        const sub1 = makeThread({
+            id: "t-2",
+            sid: "a7k2m9",
+            projectId: "p-1",
+            path: "/a7k2m9/main/sub",
+            parentThreadId: "t-1",
+            createdAt: "2026-01-01T00:00:02.000Z",
+        });
+        const main2 = makeThread({
+            id: "t-3",
+            sid: "b3x9q1",
+            projectId: "p-1",
+            path: "/b3x9q1/main",
+            createdAt: "2026-01-01T00:00:03.000Z",
+        });
+        const client = makeState({
+            activeThreadId: "t-1",
+            projects: { [project.id]: project },
+            threads: { [main1.id]: main1, [sub1.id]: sub1, [main2.id]: main2 },
+        });
+
+        // Expanded main1: Space & h collapse, l is noop.
+        assert.deepEqual(
+            resolveKeyAction({ input: " " }, "browse", { client, detailTab: "transcript" }),
+            { type: "set_thread_collapsed", threadId: "t-1", collapsed: true },
+        );
+        assert.deepEqual(
+            resolveKeyAction({ input: "h" }, "browse", { client, detailTab: "transcript" }),
+            { type: "set_thread_collapsed", threadId: "t-1", collapsed: true },
+        );
+        assert.deepEqual(
+            resolveKeyAction({ input: "l" }, "browse", { client, detailTab: "transcript" }),
+            { type: "noop" },
+        );
+
+        // Collapsed main1: Space & l expand, h is noop, j skips hidden sub1 directly to main2.
+        const collapsed = new Set(["t-1"]);
+        assert.deepEqual(
+            resolveKeyAction({ input: " " }, "browse", {
+                client,
+                detailTab: "transcript",
+                collapsedThreadIds: collapsed,
+            }),
+            { type: "set_thread_collapsed", threadId: "t-1", collapsed: false },
+        );
+        assert.deepEqual(
+            resolveKeyAction({ input: "l" }, "browse", {
+                client,
+                detailTab: "transcript",
+                collapsedThreadIds: collapsed,
+            }),
+            { type: "set_thread_collapsed", threadId: "t-1", collapsed: false },
+        );
+        assert.deepEqual(
+            resolveKeyAction({ input: "h" }, "browse", {
+                client,
+                detailTab: "transcript",
+                collapsedThreadIds: collapsed,
+            }),
+            { type: "noop" },
+        );
+        assert.deepEqual(
+            resolveKeyAction({ input: "j" }, "browse", {
+                client,
+                detailTab: "transcript",
+                collapsedThreadIds: collapsed,
+            }),
+            { type: "select_thread", threadId: "t-3" },
+        );
+
+        // Leaf thread t-3: Space/h/l are all noop.
+        const onLeaf = { ...client, activeThreadId: "t-3" };
+        for (const input of [" ", "h", "l"]) {
+            assert.deepEqual(
+                resolveKeyAction({ input }, "browse", { client: onLeaf, detailTab: "transcript" }),
+                { type: "noop" },
+            );
+        }
     });
 
     it("blocks entering compose mode on terminated and archived threads", () => {
@@ -735,6 +991,110 @@ describe("NodeSocketAdapter auth headers and CLI args", () => {
                 help: false,
             },
         );
+    });
+
+    it("discovers live runtime.json and falls back cleanly on missing or stale PID", () => {
+        const tempDir = mkdtempSync(join(tmpdir(), "harness-tui-runtime-"));
+        try {
+            // Missing runtime.json -> undefined
+            assert.equal(discoverLocalRuntime(tempDir), undefined);
+            assert.deepEqual(resolveCliConnection([], { DEVSHELL_HARNESS_DATA_DIR: tempDir }), {
+                ok: false,
+                error: NO_RUNNING_DAEMON_MESSAGE,
+            });
+
+            // Live PID runtime.json with explicit wsUrl and token
+            writeFileSync(
+                join(tempDir, "runtime.json"),
+                JSON.stringify({
+                    pid: process.pid,
+                    url: "http://127.0.0.1:4588",
+                    wsUrl: "ws://127.0.0.1:4588/ws",
+                    token: "tok-live",
+                }),
+                "utf8",
+            );
+            assert.deepEqual(discoverLocalRuntime(tempDir), {
+                url: "http://127.0.0.1:4588",
+                wsUrl: "ws://127.0.0.1:4588/ws",
+                token: "tok-live",
+            });
+            // Auto-discovery via DEVSHELL_HARNESS_DATA_DIR with zero CLI args
+            assert.deepEqual(
+                discoverLocalRuntime(undefined, { DEVSHELL_HARNESS_DATA_DIR: tempDir }),
+                {
+                    url: "http://127.0.0.1:4588",
+                    wsUrl: "ws://127.0.0.1:4588/ws",
+                    token: "tok-live",
+                },
+            );
+            assert.deepEqual(resolveCliConnection([], { DEVSHELL_HARNESS_DATA_DIR: tempDir }), {
+                ok: true,
+                discovered: true,
+                options: {
+                    url: "http://127.0.0.1:4588",
+                    token: "tok-live",
+                    thread: undefined,
+                    help: false,
+                },
+            });
+
+            // Explicit --url bypasses runtime.json auto-discovery
+            assert.deepEqual(
+                resolveCliConnection(["--url", "http://127.0.0.1:19000"], {
+                    DEVSHELL_HARNESS_DATA_DIR: tempDir,
+                }),
+                {
+                    ok: true,
+                    discovered: false,
+                    options: {
+                        url: "http://127.0.0.1:19000",
+                        token: undefined,
+                        thread: undefined,
+                        help: false,
+                    },
+                },
+            );
+
+            // Live PID with gatewayToken fallback and derived wsUrl
+            writeFileSync(
+                join(tempDir, "runtime.json"),
+                JSON.stringify({
+                    pid: process.pid,
+                    url: "http://127.0.0.1:5000",
+                    gatewayToken: "gw-live",
+                }),
+                "utf8",
+            );
+            assert.deepEqual(discoverLocalRuntime(tempDir), {
+                url: "http://127.0.0.1:5000",
+                wsUrl: "ws://127.0.0.1:5000/ws",
+                token: "gw-live",
+            });
+
+            // Stale / non-existent PID -> undefined
+            writeFileSync(
+                join(tempDir, "runtime.json"),
+                JSON.stringify({
+                    pid: 999_999_999,
+                    url: "http://127.0.0.1:4588",
+                    wsUrl: "ws://127.0.0.1:4588/ws",
+                    token: "tok-stale",
+                }),
+                "utf8",
+            );
+            assert.equal(discoverLocalRuntime(tempDir), undefined);
+            assert.deepEqual(resolveCliConnection([], { DEVSHELL_HARNESS_DATA_DIR: tempDir }), {
+                ok: false,
+                error: NO_RUNNING_DAEMON_MESSAGE,
+            });
+
+            // Corrupt JSON -> undefined
+            writeFileSync(join(tempDir, "runtime.json"), "{not-json", "utf8");
+            assert.equal(discoverLocalRuntime(tempDir), undefined);
+        } finally {
+            rmSync(tempDir, { recursive: true, force: true });
+        }
     });
 
     it("safely terminates a CONNECTING NodeWebSocketAdapter without crashing on detached error listeners", async () => {

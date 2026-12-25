@@ -54,6 +54,8 @@ export interface TreeThreadRow {
     readonly lifecycle: ThreadLifecycle;
     readonly statusGlyph: string;
     readonly pendingApprovalCount: number;
+    readonly childCount: number;
+    readonly collapsed: boolean;
     readonly selected: boolean;
 }
 
@@ -80,6 +82,8 @@ export interface ScrollWindow<T> {
 export const APPROVAL_DECISION_PAST_TENSE: Readonly<Record<ApprovalDecision, string>> = {
     approve: "approved",
     approve_session: "approved for session",
+    approve_rule: "approved with rule",
+    approve_project_rule: "approved with project rule",
     deny: "denied",
 };
 
@@ -114,11 +118,17 @@ export interface KeyEventInput {
 export interface TuiViewState {
     readonly client: HarnessClientState;
     readonly detailTab: DetailTab;
+    readonly collapsedThreadIds?: ReadonlySet<string>;
 }
 
 export type KeyAction =
     | { readonly type: "noop" }
     | { readonly type: "select_thread"; readonly threadId: string }
+    | {
+          readonly type: "set_thread_collapsed";
+          readonly threadId: string;
+          readonly collapsed: boolean;
+      }
     | { readonly type: "set_mode"; readonly mode: TuiMode }
     | { readonly type: "notify"; readonly message: string }
     | { readonly type: "scroll_detail"; readonly direction: "up" | "down" }
@@ -126,6 +136,8 @@ export type KeyAction =
           readonly type: "resolve_approval";
           readonly approvalId: string;
           readonly decision: ApprovalDecision;
+          readonly rulePattern?: string;
+          readonly ruleLabel?: string;
       }
     | { readonly type: "abort_thread"; readonly threadId: string }
     | { readonly type: "set_detail_tab"; readonly tab: DetailTab }
@@ -266,7 +278,10 @@ function countThreadPendingApprovals(state: HarnessClientState, thread: ThreadRe
     return Math.max(liveCount, thread.pendingApprovalCount);
 }
 
-export function buildTreeRows(state: HarnessClientState): TreeRow[] {
+export function buildTreeRows(
+    state: HarnessClientState,
+    collapsedThreadIds?: ReadonlySet<string>,
+): TreeRow[] {
     const threadsByProject = new Map<string, ThreadRecord[]>();
     for (const thread of Object.values(state.threads)) {
         let list = threadsByProject.get(thread.projectId);
@@ -362,13 +377,45 @@ export function buildTreeRows(state: HarnessClientState): TreeRow[] {
             children.sort(compareChildThreads);
         }
 
+        const countDescendants = (threadId: string, seen: Set<string>): number => {
+            const children = childrenByParent.get(threadId);
+            if (children === undefined || children.length === 0) {
+                return 0;
+            }
+            let total = 0;
+            for (const child of children) {
+                if (seen.has(child.id)) {
+                    continue;
+                }
+                seen.add(child.id);
+                total += 1 + countDescendants(child.id, seen);
+            }
+            return total;
+        };
+
         const visited = new Set<string>();
+        const markDescendantsVisited = (threadId: string): void => {
+            const children = childrenByParent.get(threadId);
+            if (children === undefined) {
+                return;
+            }
+            for (const child of children) {
+                if (visited.has(child.id)) {
+                    continue;
+                }
+                visited.add(child.id);
+                markDescendantsVisited(child.id);
+            }
+        };
+
         const visit = (thread: ThreadRecord, depth: number): void => {
             if (visited.has(thread.id)) {
                 return;
             }
             visited.add(thread.id);
             const pendingApprovalCount = countThreadPendingApprovals(state, thread);
+            const childCount = countDescendants(thread.id, new Set([thread.id]));
+            const collapsed = childCount > 0 && (collapsedThreadIds?.has(thread.id) ?? false);
             rows.push({
                 kind: "thread",
                 key: `thread:${thread.id}`,
@@ -391,8 +438,14 @@ export function buildTreeRows(state: HarnessClientState): TreeRow[] {
                     pendingApprovalCount,
                 ),
                 pendingApprovalCount,
+                childCount,
+                collapsed,
                 selected: state.activeThreadId === thread.id,
             });
+            if (collapsed) {
+                markDescendantsVisited(thread.id);
+                return;
+            }
             const children = childrenByParent.get(thread.id);
             if (children !== undefined) {
                 for (const child of children) {
@@ -781,7 +834,9 @@ export function resolveKeyAction(
     }
 
     if (key.input === "j" || key.downArrow) {
-        const threads = getSelectableThreadRows(buildTreeRows(state.client));
+        const threads = getSelectableThreadRows(
+            buildTreeRows(state.client, state.collapsedThreadIds),
+        );
         if (threads.length === 0) {
             return { type: "noop" };
         }
@@ -798,7 +853,9 @@ export function resolveKeyAction(
     }
 
     if (key.input === "k" || key.upArrow) {
-        const threads = getSelectableThreadRows(buildTreeRows(state.client));
+        const threads = getSelectableThreadRows(
+            buildTreeRows(state.client, state.collapsedThreadIds),
+        );
         if (threads.length === 0) {
             return { type: "noop" };
         }
@@ -809,6 +866,64 @@ export function resolveKeyAction(
             return { type: "noop" };
         }
         return { type: "select_thread", threadId: nextRow.threadId };
+    }
+
+    if (key.input === " " || key.input === "h" || key.input === "l") {
+        const activeId = state.client.activeThreadId;
+        if (activeId === undefined) {
+            return { type: "noop" };
+        }
+        const threads = getSelectableThreadRows(
+            buildTreeRows(state.client, state.collapsedThreadIds),
+        );
+        const activeRow = threads.find((row) => row.threadId === activeId);
+        if (activeRow === undefined || activeRow.childCount === 0) {
+            return { type: "noop" };
+        }
+        if (key.input === " ") {
+            return {
+                type: "set_thread_collapsed",
+                threadId: activeRow.threadId,
+                collapsed: !activeRow.collapsed,
+            };
+        }
+        if (key.input === "h") {
+            if (activeRow.collapsed) {
+                return { type: "noop" };
+            }
+            return {
+                type: "set_thread_collapsed",
+                threadId: activeRow.threadId,
+                collapsed: true,
+            };
+        }
+        if (!activeRow.collapsed) {
+            return { type: "noop" };
+        }
+        return {
+            type: "set_thread_collapsed",
+            threadId: activeRow.threadId,
+            collapsed: false,
+        };
+    }
+
+    if (key.input === "r") {
+        const pending = getPendingApprovalsForThread(state.client, state.client.activeThreadId);
+        const top = pending[0];
+        if (top === undefined || top.suggestedRule === undefined) {
+            return { type: "noop" };
+        }
+        return {
+            type: "resolve_approval",
+            approvalId: top.id,
+            decision: "approve_rule",
+            ...(top.suggestedRule.pattern !== undefined
+                ? { rulePattern: top.suggestedRule.pattern }
+                : {}),
+            ...(top.suggestedRule.label !== undefined
+                ? { ruleLabel: top.suggestedRule.label }
+                : {}),
+        };
     }
 
     if (key.input === "a" || key.input === "s" || key.input === "d") {
