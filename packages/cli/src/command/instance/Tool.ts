@@ -3,7 +3,7 @@ export function renderToolCall(instance: string, toolName: string): string {
 }
 
 import { CliArgs } from "../Args.js";
-import type { JsonValue } from "@portable-devshell/shared";
+import type { ApprovalRequest, JsonValue, ToolCallRecord } from "@portable-devshell/shared";
 
 interface CommandResultLike {
     exitCode: number | null;
@@ -170,8 +170,10 @@ function parseApprovalOptions(argv: readonly string[]): {
     };
 }
 function expectApprovalInstance(argv: readonly string[], kind: "approval.list"): CliParsedCommand {
-    if (argv.length !== 2) throw CliRenderError.usage("list requires <instance>");
-    return { instance: CliArgs.required(argv[1], "instance name is required"), kind };
+    if (argv.length > 2) throw CliRenderError.usage("approval list accepts at most one <instance>");
+    return argv[1] === undefined
+        ? { kind }
+        : { instance: CliArgs.required(argv[1], "instance name is required"), kind };
 }
 import type { CliDispatchContext } from "../Dispatch.js";
 export async function executeToolCommand(
@@ -179,43 +181,47 @@ export async function executeToolCommand(
     context: CliDispatchContext,
 ): Promise<boolean> {
     switch (command.kind) {
-        case "approval.list":
-            context.writeJson(await context.clients.approval(command.instance).list());
+        case "approval.list": {
+            const approvals =
+                command.instance === undefined
+                    ? await listAllApprovals(context)
+                    : await context.clients.approval(command.instance).list();
+            context.writeRecords(approvals, renderApprovalList(approvals));
             return true;
-        case "approval.show":
-            context.writeJson(
-                await context.clients.approval(command.instance).get(command.approvalId),
-            );
+        }
+        case "approval.show": {
+            const result = await context.clients.approval(command.instance).get(command.approvalId);
+            context.writeValue(result, renderApprovalDetail(result));
             return true;
+        }
         case "approval.decide": {
             const policyPatch =
                 command.policyPatchSource === undefined
                     ? undefined
                     : await context.readJson(command.policyPatchSource, "approval policy patch");
-            context.writeJson(
-                await context.clients
-                    .approval(command.instance)
-                    .decide(command.approvalId, command.decision, {
-                        ...(policyPatch === undefined ? {} : { policyPatch }),
-                        ...(command.reason === undefined ? {} : { reason: command.reason }),
-                        ...(command.remember === undefined ? {} : { remember: command.remember }),
-                    }),
-            );
+            const result = await context.clients
+                .approval(command.instance)
+                .decide(command.approvalId, command.decision, {
+                    ...(policyPatch === undefined ? {} : { policyPatch }),
+                    ...(command.reason === undefined ? {} : { reason: command.reason }),
+                    ...(command.remember === undefined ? {} : { remember: command.remember }),
+                });
+            context.writeValue(result, renderApprovalDetail(result));
             return true;
         }
-        case "tool.calls":
-            context.writeJson(
-                await context.clients.tool(command.instance).listCalls(
-                    command.callId === undefined
-                        ? {
-                              ...(command.after === undefined ? {} : { after: command.after }),
-                              ...(command.before === undefined ? {} : { before: command.before }),
-                              limit: command.limit ?? 200,
-                          }
-                        : { callIds: [command.callId], limit: 1 },
-                ),
+        case "tool.calls": {
+            const calls = await context.clients.tool(command.instance).listCalls(
+                command.callId === undefined
+                    ? {
+                          ...(command.after === undefined ? {} : { after: command.after }),
+                          ...(command.before === undefined ? {} : { before: command.before }),
+                          limit: command.limit ?? 200,
+                      }
+                    : { callIds: [command.callId], limit: 1 },
             );
+            context.writeRecords(calls, renderToolCallList(calls));
             return true;
+        }
         case "instance.call": {
             const input = await context.readJson(command.inputSource, "tool input");
             const result = await context.clients
@@ -230,4 +236,86 @@ export async function executeToolCommand(
         default:
             return false;
     }
+}
+
+async function listAllApprovals(context: CliDispatchContext): Promise<ApprovalRequest[]> {
+    const instances = await context.clients.instance.list();
+    const settled = await Promise.allSettled(
+        instances.map((entry) => context.clients.approval(entry.name).list()),
+    );
+    const approvals: ApprovalRequest[] = [];
+    const failed: Array<{ error: unknown; name: string }> = [];
+    for (let i = 0; i < settled.length; i += 1) {
+        const result = settled[i]!;
+        if (result.status === "fulfilled") approvals.push(...result.value);
+        else failed.push({ error: result.reason, name: instances[i]!.name });
+    }
+    if (instances.length > 0 && failed.length === instances.length) throw failed[0]!.error;
+    if (failed.length > 0) {
+        context.stderr.write(
+            `warning: failed to list approvals for ${failed.map((f) => f.name).join(", ")}\n`,
+        );
+    }
+    return approvals;
+}
+
+function renderApprovalList(approvals: readonly ApprovalRequest[]): string {
+    return approvals.length === 0
+        ? "no approvals\n"
+        : `${approvals
+              .map((a) =>
+                  [
+                      a.approvalId,
+                      a.instance ?? "-",
+                      a.status ?? "-",
+                      a.riskLevel ?? "-",
+                      a.toolName ?? "-",
+                      a.reason ?? "",
+                  ]
+                      .join("\t")
+                      .trimEnd(),
+              )
+              .join("\n")}\n`;
+}
+
+function renderApprovalDetail(a: ApprovalRequest): string {
+    const decision =
+        a.decision === undefined
+            ? undefined
+            : `${a.decision.decision} (${a.decision.decidedBy}, ${a.decision.decidedAt})`;
+    const pairs: ReadonlyArray<readonly [string, string | undefined]> = [
+        ["approvalId", a.approvalId],
+        ["instance", a.instance],
+        ["callId", a.callId],
+        ["tool", a.toolName],
+        ["status", a.status],
+        ["risk", a.riskLevel],
+        ["source", a.source],
+        ["workspace", a.workspace],
+        ["reason", a.reason],
+        ["createdAt", a.createdAt],
+        ["expiresAt", a.expiresAt],
+        ["input", a.inputSummary],
+        ["decision", decision],
+        ["decisionReason", a.decision?.reason],
+    ];
+    return `${pairs.flatMap(([k, v]) => (v === undefined ? [] : [`${k}: ${v}`])).join("\n")}\n`;
+}
+
+function renderToolCallList(calls: readonly ToolCallRecord[]): string {
+    return calls.length === 0
+        ? "no tool calls\n"
+        : `${calls
+              .map((c) =>
+                  [
+                      c.callId,
+                      c.toolName ?? "-",
+                      c.status ?? "-",
+                      c.startedAt ?? "-",
+                      c.workspace ?? "",
+                  ]
+                      .join("\t")
+                      .trimEnd(),
+              )
+              .join("\n")}\n`;
 }

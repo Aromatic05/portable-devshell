@@ -64,7 +64,7 @@ export function renderCliUsage(commands: readonly CliCommandDescriptor[] = []): 
         "  help [command]                 Show this help or help for a command",
         "",
         "Run `devshell <command> --help` or `devshell help <command>` for related usage.",
-        "@<instance> applies to code, doctor, extension install/update, instance env (except list), and instance-scoped extension commands.",
+        "@<instance> applies to approval, code, doctor, extension install/update, instance (subcommands and instance env (except list)), terminal, tool, and instance-scoped extension commands.",
     ];
     if (commands.length > 0) {
         lines.push("", "Installed commands:");
@@ -124,7 +124,7 @@ export function renderCliTopicUsage(topic: CliHelpTopic, command?: string): stri
             case "approval":
                 return [
                     "Usage:",
-                    "  devshell approval list <instance>",
+                    "  devshell approval list [instance]",
                     "  devshell approval show <instance> <approvalId>",
                     "  devshell approval approve <instance> <approvalId> [--reason <text>] [--remember] [--policy-patch <json|@file|->]",
                     "  devshell approval deny <instance> <approvalId> [--reason <text>] [--remember] [--policy-patch <json|@file|->]",
@@ -164,12 +164,12 @@ export function renderCliTopicUsage(topic: CliHelpTopic, command?: string): stri
             case "init":
                 return [
                     "Usage:",
-                    "  devshell init [--preset <local-coding|remote-mcp|minimal>] [--sandbox <auto|off>] [--client <claude|cursor|codex|gemini|openai>] [--yes] [--no-doctor]",
+                    "  devshell init [--preset <local-coding|remote-mcp|minimal>] [--sandbox <auto|off>] [--client <agy|claude|cursor|codex|gemini|openai>] [--yes] [--no-doctor]",
                     "",
                     "Options:",
                     "  --preset <name>    Setup preset: local-coding, remote-mcp, or minimal (keeps sandbox off by default)",
                     "  --sandbox <mode>   Opt-in OS process sandbox on newly created local-pc: auto or off (default: off)",
-                    "  --client <name>    Print ready-to-paste MCP setup snippet for claude, cursor, codex, gemini, or openai",
+                    "  --client <name>    Print ready-to-paste MCP setup snippet for agy, claude, cursor, codex, gemini, or openai",
                     "  --yes, -y          Skip interactive prompts",
                     "  --no-doctor        Skip the post-init quick self-check",
                 ].join("\n");

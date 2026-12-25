@@ -19,6 +19,26 @@ export function buildClientSnippet(
         ? "Using local MCP listener (set mcp.publicBaseUrl for remote access). "
         : "";
     switch (client) {
+        case "agy": {
+            const agyEndpoint = `${baseInstanceEndpoint}/agy-session`;
+            return {
+                client,
+                endpoint: agyEndpoint,
+                note: `${fallbackPrefix}Add to Antigravity MCP config (uses /agy-session).`,
+                snippet: JSON.stringify(
+                    {
+                        mcpServers: {
+                            [`devshell-${instanceName}`]: {
+                                serverUrl: agyEndpoint,
+                            },
+                        },
+                    },
+                    null,
+                    2,
+                ),
+                title: "Antigravity (agy)",
+            };
+        }
         case "claude":
             return {
                 client,

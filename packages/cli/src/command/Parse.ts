@@ -58,7 +58,7 @@ export type CliParsedCommand =
               | { kind: "control" | "mcp" | "network" | "web"; source: string };
           kind: "config.update";
       }
-    | { kind: "approval.list"; instance: string }
+    | { kind: "approval.list"; instance?: string }
     | {
           approvalId: string;
           decision: "approve" | "deny";
@@ -160,17 +160,59 @@ export type CliParsedCommand =
     | CliTerminalCommand;
 
 const INSTANCE_PREFIX_KINDS = new Set<string>([
+    "approval.list",
+    "approval.show",
+    "approval.decide",
     "code.describe",
     "code.eval",
     "doctor",
     "extension.install",
     "extension.updateAll",
+    "instance.call",
+    "instance.cleanup.retry",
+    "instance.delete",
+    "instance.deviceCode",
+    "instance.disable",
+    "instance.enable",
     "instance.env.show",
     "instance.env.set",
     "instance.env.unset",
     "instance.env.delete",
     "instance.env.validate",
+    "instance.logs",
+    "instance.revokeToken",
+    "instance.rotateToken",
+    "instance.start",
+    "instance.status",
+    "instance.stop",
+    "terminal.attach",
+    "terminal.close",
+    "terminal.create",
+    "terminal.inspect",
+    "terminal.list",
+    "tool.calls",
 ]);
+const INSTANCE_PREFIX_HELP_TOPICS = new Set<CliHelpTopic>([
+    "approval",
+    "code",
+    "doctor",
+    "terminal",
+    "tool",
+]);
+const POSITIONAL_INSTANCE_VERBS = new Set([
+    "call",
+    "delete",
+    "device-code",
+    "disable",
+    "enable",
+    "logs",
+    "revoke-token",
+    "rotate-token",
+    "start",
+    "status",
+    "stop",
+]);
+const POSITIONAL_TERMINAL_VERBS = new Set(["attach", "close", "create", "inspect", "list"]);
 const AS_SPACE_KINDS = new Set<string>([
     "auth.explain",
     "cli.command",
@@ -239,8 +281,10 @@ export function applyCommandPrefixes(
     let resolved = command;
     if (instance !== undefined) {
         if (resolved.kind === "help") {
-            if (resolved.topic !== "code" && resolved.topic !== "doctor")
+            if (resolved.topic === undefined || !INSTANCE_PREFIX_HELP_TOPICS.has(resolved.topic))
                 throw CliRenderError.usage(`Cannot use @${instance} prefix with this command`);
+        } else if (resolved.kind === "instance.help") {
+            // Allow `devshell @<instance> instance --help`.
         } else if (INSTANCE_PREFIX_KINDS.has(resolved.kind)) {
             if ((resolved as { instance?: string }).instance !== undefined)
                 throw CliRenderError.usage("Cannot combine @<instance> prefix with -i/--instance");
@@ -356,6 +400,11 @@ export class CliParser {
         asSpace?: string,
     ): CliParsedCommand {
         if (argv.length === 0) return { kind: "control.status" };
+        const injected =
+            instance === undefined ? undefined : injectPositionalInstance(argv, instance);
+        if (injected !== undefined) {
+            return applyCommandPrefixes(this.#parseCommand(injected), undefined, asSpace);
+        }
         return applyCommandPrefixes(this.#parseCommand(argv), instance, asSpace);
     }
 
@@ -382,6 +431,31 @@ export class CliParser {
         if (head === "update") return parseUpdateCommand(argv);
         return parseExtensionCliCommand(argv);
     }
+}
+
+function injectPositionalInstance(
+    argv: readonly string[],
+    instance: string,
+): readonly string[] | undefined {
+    const last = argv.at(-1);
+    if (argv.length >= 2 && (last === "--help" || last === "-h")) return undefined;
+    const [head, sub, third] = argv;
+    if (head === "approval" && (sub === "show" || sub === "approve" || sub === "deny")) {
+        return [head, sub, instance, ...argv.slice(2)];
+    }
+    if (head === "tool" && sub === "calls") {
+        return [head, sub, instance, ...argv.slice(2)];
+    }
+    if (head === "terminal" && sub !== undefined && POSITIONAL_TERMINAL_VERBS.has(sub)) {
+        return [head, sub, instance, ...argv.slice(2)];
+    }
+    if (head === "instance" && sub !== undefined && POSITIONAL_INSTANCE_VERBS.has(sub)) {
+        return [head, sub, instance, ...argv.slice(2)];
+    }
+    if (head === "instance" && sub === "cleanup" && third === "retry") {
+        return [head, sub, third, instance, ...argv.slice(3)];
+    }
+    return undefined;
 }
 
 function parseHelpCommand(rest: readonly string[]): CliParsedCommand {
