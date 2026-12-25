@@ -76,6 +76,6 @@ export class DriverRegistry {
     async disposeAll(): Promise<void> {
         const drivers = [...this.drivers.values()];
         this.drivers.clear();
-        await Promise.all(drivers.map(async (driver) => driver.dispose?.()));
+        await Promise.allSettled(drivers.map(async (driver) => driver.dispose?.()));
     }
 }

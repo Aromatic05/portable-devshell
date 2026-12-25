@@ -36,10 +36,13 @@ function isJsonRpcId(value: unknown): value is JsonRpcId {
     return typeof value === "string" || typeof value === "number";
 }
 
+export const DEFAULT_JSON_RPC_MAX_BUFFER_BYTES = 16 * 1024 * 1024;
+
 export class StdioJsonRpcClient {
     private readonly stdin: Writable;
     private readonly stdout: Readable;
     private readonly defaultTimeoutMs: number;
+    private readonly maxBufferBytes: number;
     private readonly pending = new Map<JsonRpcId, PendingRequest>();
     private readonly inFlightServerRequests = new Set<Promise<void>>();
     private readonly decoder = new StringDecoder("utf8");
@@ -50,19 +53,48 @@ export class StdioJsonRpcClient {
     private closed = false;
 
     private readonly onStdoutData = (chunk: Buffer | string): void => {
+        if (this.closed) return;
         this.buffer += typeof chunk === "string" ? chunk : this.decoder.write(chunk);
+        if (this.buffer.length > this.maxBufferBytes && !this.buffer.includes("\n")) {
+            this.buffer = "";
+            this.close(
+                new Error(
+                    `JSON-RPC stdout buffer exceeded maximum size of ${this.maxBufferBytes} bytes`,
+                ),
+            );
+            return;
+        }
         this.drainLines();
+        if (!this.closed && this.buffer.length > this.maxBufferBytes) {
+            this.buffer = "";
+            this.close(
+                new Error(
+                    `JSON-RPC stdout buffer exceeded maximum size of ${this.maxBufferBytes} bytes`,
+                ),
+            );
+        }
+    };
+
+    private readonly onStdoutError = (error: Error): void => {
+        this.close(error);
     };
 
     private readonly onStdinError = (): void => {
         // Handled through process exit / explicit close.
     };
 
-    constructor(stdin: Writable, stdout: Readable, defaultTimeoutMs = 30_000) {
+    constructor(
+        stdin: Writable,
+        stdout: Readable,
+        defaultTimeoutMs = 30_000,
+        maxBufferBytes = DEFAULT_JSON_RPC_MAX_BUFFER_BYTES,
+    ) {
         this.stdin = stdin;
         this.stdout = stdout;
         this.defaultTimeoutMs = defaultTimeoutMs;
+        this.maxBufferBytes = maxBufferBytes;
         this.stdout.on("data", this.onStdoutData);
+        this.stdout.on("error", this.onStdoutError);
         this.stdin.on("error", this.onStdinError);
     }
 
@@ -146,6 +178,7 @@ export class StdioJsonRpcClient {
         this.closed = true;
 
         this.stdout.off("data", this.onStdoutData);
+        this.stdout.off("error", this.onStdoutError);
         this.stdin.off("error", this.onStdinError);
 
         this.buffer += this.decoder.end();
@@ -207,7 +240,11 @@ export class StdioJsonRpcClient {
         }
 
         if (hasMethod && !hasId) {
-            this.notificationHandler?.(parsed.method as string, parsed.params);
+            try {
+                this.notificationHandler?.(parsed.method as string, parsed.params);
+            } catch {
+                // Never crash daemon on notification handler exceptions.
+            }
             return;
         }
 

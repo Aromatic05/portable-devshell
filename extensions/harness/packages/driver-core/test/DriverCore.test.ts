@@ -105,6 +105,26 @@ describe("DriverRegistry", () => {
         assert.equal(registry.list().length, 0);
     });
 
+    it("uses Promise.allSettled in disposeAll so one failing driver does not block others", async () => {
+        const registry = new DriverRegistry();
+        let secondDisposed = false;
+        registry
+            .register(
+                createFakeDriver("claude", {}, () => {
+                    throw new Error("boom");
+                }),
+            )
+            .register(
+                createFakeDriver("codex", {}, () => {
+                    secondDisposed = true;
+                }),
+            );
+
+        await assert.doesNotReject(async () => registry.disposeAll());
+        assert.equal(secondDisposed, true);
+        assert.equal(registry.list().length, 0);
+    });
+
     it("enforces required driver capabilities via array or partial object", () => {
         const driver = createFakeDriver("codex", {
             streaming: true,
@@ -159,6 +179,25 @@ describe("stripAmbientCredentials", () => {
             GOOGLE_API_KEY: "google-secret",
             OPENROUTER_API_KEY: "or-secret",
             DEEPSEEK_API_KEY: "ds-secret",
+            DEVSHELL_CONTROL_TOKEN: "ctrl-tok",
+            DEVSHELL_HARNESS_MCP_TOKEN: "mcp-tok",
+            CLAUDECODE: "1",
+            CLAUDE_CODE_SESSION_ID: "sess-1",
+            CLAUDE_CODE_HOST_SESSION_ID: "host-1",
+            CLAUDE_CODE_CHILD_SESSION: "child-1",
+            CLAUDE_CODE_MESSAGING_SOCKET: "/tmp/msg.sock",
+            CLAUDE_CODE_MESSAGING_TOKEN: "msg-tok",
+            CLAUDE_EFFORT: "high",
+            CLAUDE_PID: "1234",
+            CLAUDE_AGENT_SDK_VERSION: "0.1.0",
+            CLAUDE_CODE_ENTRYPOINT: "cli",
+            CLAUDE_CODE_SSE_PORT: "9999",
+            ELECTRON_RUN_AS_NODE: "1",
+            AWS_SECRET_ACCESS_KEY: "aws-secret",
+            AWS_SESSION_TOKEN: "aws-session",
+            GH_TOKEN: "gh-tok",
+            GITHUB_TOKEN: "github-tok",
+            GOOGLE_APPLICATION_CREDENTIALS: "/tmp/gcp.json",
             UNDEFINED_VAR: undefined,
         };
 
@@ -198,6 +237,7 @@ class MockChildProcess extends EventEmitter implements ManagedChildProcess {
     readonly pid = 9999;
     killed = false;
     exitCode: number | null = null;
+    signalCode: NodeJS.Signals | null = null;
     readonly signals: Array<NodeJS.Signals | number | undefined> = [];
     private readonly exitOnTerm: boolean;
 
@@ -217,6 +257,7 @@ class MockChildProcess extends EventEmitter implements ManagedChildProcess {
 
     finish(code: number | null = 0, signal: NodeJS.Signals | null = null): void {
         this.exitCode = code;
+        this.signalCode = signal;
         this.stdout.end();
         this.stderr.end();
         this.emit("exit", code, signal);
@@ -231,6 +272,19 @@ describe("Process utilities", () => {
         assert.deepEqual(stubborn.signals, ["SIGTERM"]);
         await new Promise((r) => setTimeout(r, 40));
         assert.deepEqual(stubborn.signals, ["SIGTERM", "SIGKILL"]);
+    });
+
+    it("does not send signals when child already terminated by signalCode", () => {
+        const signaled = new MockChildProcess(false);
+        signaled.signalCode = "SIGTERM";
+        terminateChildProcess(signaled, 20);
+        assert.deepEqual(signaled.signals, []);
+    });
+
+    it("falls back to child.kill when detached process-group kill fails", () => {
+        const proc = new MockChildProcess(true);
+        terminateChildProcess(proc, { graceMs: 20, detached: true });
+        assert.deepEqual(proc.signals, ["SIGTERM"]);
     });
 
     it("does not send SIGKILL when child exits on SIGTERM", async () => {
@@ -312,6 +366,38 @@ describe("StdioJsonRpcClient & JsonUtils", () => {
         const errObj = errReply.error as { code: number; message: string };
         assert.equal(errObj.code, -32601);
         assert.match(errObj.message, /unknown\/method/);
+    });
+
+    it("isolates throwing notificationHandler, caps stdout buffer, and handles stdout error events", async () => {
+        // 1) Notification handler throws -> does not crash transport
+        const stdin1 = new PassThrough();
+        const stdout1 = new PassThrough();
+        const rpc1 = new StdioJsonRpcClient(stdin1, stdout1, 1_000);
+        let calls = 0;
+        rpc1.setNotificationHandler(() => {
+            calls += 1;
+            throw new Error("handler boom");
+        });
+        stdout1.write(`${JSON.stringify({ jsonrpc: "2.0", method: "boom/1" })}\n`);
+        stdout1.write(`${JSON.stringify({ jsonrpc: "2.0", method: "boom/2" })}\n`);
+        assert.equal(calls, 2);
+        rpc1.close();
+
+        // 2) Buffer cap overflow closes transport and rejects pending requests
+        const stdin2 = new PassThrough();
+        const stdout2 = new PassThrough();
+        const rpc2 = new StdioJsonRpcClient(stdin2, stdout2, 1_000, 64);
+        const pending2 = rpc2.request("slow/op");
+        stdout2.write("x".repeat(128));
+        await assert.rejects(pending2, /exceeded maximum size/i);
+
+        // 3) stdout error closes transport cleanly instead of uncaught error
+        const stdin3 = new PassThrough();
+        const stdout3 = new PassThrough();
+        const rpc3 = new StdioJsonRpcClient(stdin3, stdout3, 1_000);
+        const pending3 = rpc3.request("err/op");
+        stdout3.emit("error", new Error("broken stdout pipe"));
+        await assert.rejects(pending3, /broken stdout pipe/);
     });
 
     it("provides shared JSON type guards and conversion helpers", () => {

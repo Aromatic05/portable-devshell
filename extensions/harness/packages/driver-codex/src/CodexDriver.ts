@@ -1,6 +1,3 @@
-import { readFile } from "node:fs/promises";
-import { homedir } from "node:os";
-import { isAbsolute, join, resolve } from "node:path";
 import { StringDecoder } from "node:string_decoder";
 
 import type {
@@ -11,8 +8,10 @@ import type {
     DriverCapabilities,
     DriverInstanceConfig,
     DriverUsageLimits,
+    ExecutionMode,
     JsonObject,
     JsonValue,
+    MemoryRecord,
     ModelDescriptor,
     ReasoningEffort,
     SlashCommandDescriptor,
@@ -21,6 +20,7 @@ import type {
     UsageQuotaWindow,
 } from "@portable-devshell/harness-contracts";
 import {
+    asBoolean,
     asNumber,
     asString,
     defaultProcessSpawner,
@@ -28,7 +28,6 @@ import {
     isRecord,
     isSessionScopeApproval,
     JsonRpcError,
-    probeCliBinary,
     StdioJsonRpcClient,
     stripAmbientCredentials,
     terminateChildProcess,
@@ -56,6 +55,7 @@ export const CODEX_REASONING_LEVELS: readonly ReasoningEffort[] = [
     "medium",
     "high",
     "xhigh",
+    "max",
 ];
 
 export const CODEX_DEFAULT_SLASH_COMMANDS: readonly SlashCommandDescriptor[] = [
@@ -112,7 +112,7 @@ export const CODEX_DRIVER_CAPABILITIES: DriverCapabilities = {
     streaming: true,
     thinking: true,
     resume: true,
-    steer: false,
+    steer: true,
     followUp: true,
     fork: false,
     rollbackConversation: false,
@@ -133,11 +133,43 @@ export interface CodexDriverOptions {
     rpcTimeoutMs?: number;
     refreshTimeoutMs?: number;
     abortGraceMs?: number;
+    workspaceCwd?: string;
 }
 
 interface ActiveCodexTurn {
     abort: () => Promise<void>;
+    steer?: (message: string) => Promise<boolean>;
 }
+
+interface CodexTurnPolicy {
+    readonly sandboxMode: "read-only" | "workspace-write" | "danger-full-access";
+    readonly sandboxPolicy:
+        | { readonly type: "readOnly" }
+        | { readonly type: "workspaceWrite" }
+        | { readonly type: "dangerFullAccess" };
+    readonly approvalPolicy: "untrusted" | "on-request" | "never";
+    readonly interactionMode: "plan" | "default";
+}
+
+interface ParsedCodexTokenUsagePayload {
+    readonly total?: TokenUsage;
+    readonly last?: TokenUsage;
+    readonly modelContextWindow?: number;
+}
+
+const CODEX_CLIENT_INFO = {
+    name: "portable-devshell-harness",
+    version: "0.1.0",
+} as const;
+
+const CODEX_INITIALIZE_PARAMS = {
+    clientInfo: CODEX_CLIENT_INFO,
+    capabilities: {
+        experimentalApi: true,
+    },
+} as const;
+
+const MAX_MODEL_LIST_PAGES = 20;
 
 function formatTomlKeySegment(segment: string): string {
     return /^[A-Za-z0-9_-]+$/u.test(segment) ? segment : JSON.stringify(segment);
@@ -152,39 +184,122 @@ export function mapApprovalDecisionToCodex(
     return isSessionScopeApproval(decision) ? "acceptForSession" : "accept";
 }
 
-function parseTokenUsage(raw: unknown): TokenUsage | undefined {
+function parseSingleTokenBreakdown(raw: unknown): TokenUsage | undefined {
     if (!isRecord(raw)) return undefined;
-    const target = isRecord(raw.total)
-        ? raw.total
-        : isRecord(raw.tokenUsage)
-          ? raw.tokenUsage
-          : isRecord(raw.usage)
-            ? raw.usage
-            : raw;
-    if (!isRecord(target)) return undefined;
-
     const inputTokens =
-        asNumber(target.inputTokens) ??
-        asNumber(target.input_tokens) ??
-        asNumber(target.promptTokens) ??
-        asNumber(target.prompt_tokens);
+        asNumber(raw.inputTokens) ??
+        asNumber(raw.input_tokens) ??
+        asNumber(raw.promptTokens) ??
+        asNumber(raw.prompt_tokens);
     const outputTokens =
-        asNumber(target.outputTokens) ??
-        asNumber(target.output_tokens) ??
-        asNumber(target.completionTokens) ??
-        asNumber(target.completion_tokens);
+        asNumber(raw.outputTokens) ??
+        asNumber(raw.output_tokens) ??
+        asNumber(raw.completionTokens) ??
+        asNumber(raw.completion_tokens);
 
     if (inputTokens === undefined && outputTokens === undefined) return undefined;
 
     const cachedTokens =
-        asNumber(target.cachedInputTokens) ??
-        asNumber(target.cached_input_tokens) ??
-        asNumber(target.cachedTokens) ??
-        asNumber(target.cached_tokens);
+        asNumber(raw.cachedInputTokens) ??
+        asNumber(raw.cached_input_tokens) ??
+        asNumber(raw.cachedTokens) ??
+        asNumber(raw.cached_tokens);
 
     return {
         inputTokens: inputTokens ?? 0,
         outputTokens: outputTokens ?? 0,
+        ...(cachedTokens !== undefined ? { cachedTokens } : {}),
+    };
+}
+
+export function parseCodexTokenUsagePayload(
+    raw: unknown,
+): ParsedCodexTokenUsagePayload | undefined {
+    if (!isRecord(raw)) return undefined;
+    const container = isRecord(raw.tokenUsage)
+        ? raw.tokenUsage
+        : isRecord(raw.token_usage)
+          ? raw.token_usage
+          : raw;
+
+    const modelContextWindow =
+        asNumber(container.modelContextWindow) ??
+        asNumber(container.model_context_window) ??
+        asNumber(raw.modelContextWindow) ??
+        asNumber(raw.model_context_window);
+
+    const total = isRecord(container.total)
+        ? parseSingleTokenBreakdown(container.total)
+        : isRecord(container.usage)
+          ? parseSingleTokenBreakdown(container.usage)
+          : parseSingleTokenBreakdown(container);
+
+    const last = isRecord(container.last) ? parseSingleTokenBreakdown(container.last) : undefined;
+
+    if (
+        total === undefined &&
+        last === undefined &&
+        (modelContextWindow === undefined || modelContextWindow <= 0)
+    ) {
+        return undefined;
+    }
+
+    return {
+        ...(total ? { total } : {}),
+        ...(last ? { last } : {}),
+        ...(modelContextWindow !== undefined && modelContextWindow > 0
+            ? { modelContextWindow: Math.floor(modelContextWindow) }
+            : {}),
+    };
+}
+
+function parseTokenUsage(raw: unknown): TokenUsage | undefined {
+    const parsed = parseCodexTokenUsagePayload(raw);
+    return parsed?.last ?? parsed?.total;
+}
+
+function tokenCountersRegressed(previous: TokenUsage, current: TokenUsage): boolean {
+    return (
+        current.inputTokens < previous.inputTokens ||
+        current.outputTokens < previous.outputTokens ||
+        (previous.cachedTokens !== undefined &&
+            current.cachedTokens !== undefined &&
+            current.cachedTokens < previous.cachedTokens)
+    );
+}
+
+function computeTokenUsageDelta(
+    previous: TokenUsage | undefined,
+    current: TokenUsage,
+    last: TokenUsage | undefined,
+): TokenUsage {
+    if (previous === undefined || tokenCountersRegressed(previous, current)) {
+        return last ?? current;
+    }
+    const inputTokens = Math.max(0, current.inputTokens - previous.inputTokens);
+    const outputTokens = Math.max(0, current.outputTokens - previous.outputTokens);
+    const cachedTokens =
+        current.cachedTokens !== undefined
+            ? Math.max(0, current.cachedTokens - (previous.cachedTokens ?? 0))
+            : undefined;
+    return {
+        inputTokens,
+        outputTokens,
+        ...(cachedTokens !== undefined ? { cachedTokens } : {}),
+    };
+}
+
+function addTokenUsage(base: TokenUsage | undefined, delta: TokenUsage): TokenUsage {
+    if (!base) {
+        return { ...delta };
+    }
+    const cachedTokens =
+        base.cachedTokens !== undefined || delta.cachedTokens !== undefined
+            ? (base.cachedTokens ?? 0) + (delta.cachedTokens ?? 0)
+            : undefined;
+    return {
+        inputTokens: base.inputTokens + delta.inputTokens,
+        outputTokens: base.outputTokens + delta.outputTokens,
         ...(cachedTokens !== undefined ? { cachedTokens } : {}),
     };
 }
@@ -337,20 +452,72 @@ function hasConfigOverride(args: readonly string[] | undefined, key: string): bo
     return false;
 }
 
-function mapApprovalProfileToCodexPolicy(profile: ApprovalProfile): {
-    sandboxMode: "read-only" | "workspace-write";
-    approvalPolicy: "untrusted" | "on-request" | "never";
-} {
+function mapApprovalProfileToCodexPolicy(
+    profile: ApprovalProfile,
+    executionMode: ExecutionMode,
+): CodexTurnPolicy {
     switch (profile) {
         case "plan":
-            return { sandboxMode: "read-only", approvalPolicy: "untrusted" };
+            return {
+                sandboxMode: "read-only",
+                sandboxPolicy: { type: "readOnly" },
+                approvalPolicy: "untrusted",
+                interactionMode: "plan",
+            };
         case "supervised":
-            return { sandboxMode: "workspace-write", approvalPolicy: "untrusted" };
+            return {
+                sandboxMode: "read-only",
+                sandboxPolicy: { type: "readOnly" },
+                approvalPolicy: "untrusted",
+                interactionMode: "default",
+            };
         case "workspace-auto":
-            return { sandboxMode: "workspace-write", approvalPolicy: "on-request" };
+            return {
+                sandboxMode: "workspace-write",
+                sandboxPolicy: { type: "workspaceWrite" },
+                approvalPolicy: "on-request",
+                interactionMode: "default",
+            };
         case "full-auto":
-            return { sandboxMode: "workspace-write", approvalPolicy: "never" };
+            return executionMode === "local-hybrid"
+                ? {
+                      sandboxMode: "danger-full-access",
+                      sandboxPolicy: { type: "dangerFullAccess" },
+                      approvalPolicy: "never",
+                      interactionMode: "default",
+                  }
+                : {
+                      sandboxMode: "workspace-write",
+                      sandboxPolicy: { type: "workspaceWrite" },
+                      approvalPolicy: "never",
+                      interactionMode: "default",
+                  };
     }
+}
+
+function buildCodexDeveloperInstructions(
+    projectInstructions?: string,
+    memorySnippets?: readonly MemoryRecord[],
+): string | undefined {
+    const sections: string[] = [];
+    const trimmedInstructions = projectInstructions?.trim();
+    if (trimmedInstructions) {
+        sections.push(trimmedInstructions);
+    }
+
+    if (memorySnippets && memorySnippets.length > 0) {
+        const lines: string[] = [];
+        for (const snippet of memorySnippets) {
+            const content = snippet.content.trim();
+            if (!content) continue;
+            lines.push(`- [${snippet.scope}] ${content}`);
+        }
+        if (lines.length > 0) {
+            sections.push(`## Relevant Memory\n${lines.join("\n")}`);
+        }
+    }
+
+    return sections.length > 0 ? sections.join("\n\n") : undefined;
 }
 
 function buildChildEnv(
@@ -381,267 +548,192 @@ function normalizeReasoningEffort(value: unknown): ReasoningEffort | undefined {
     return VALID_REASONING_EFFORTS.has(lower) ? lower : undefined;
 }
 
-function stripTomlComment(line: string): string {
-    let inDouble = false;
-    let inSingle = false;
-    let escaped = false;
-    for (let i = 0; i < line.length; i += 1) {
-        const ch = line[i];
-        if (escaped) {
-            escaped = false;
-            continue;
-        }
-        if (inDouble && ch === "\\") {
-            escaped = true;
-            continue;
-        }
-        if (!inSingle && ch === '"') {
-            inDouble = !inDouble;
-            continue;
-        }
-        if (!inDouble && ch === "'") {
-            inSingle = !inSingle;
-            continue;
-        }
-        if (!inDouble && !inSingle && ch === "#") {
-            return line.slice(0, i);
-        }
+function codexPlanLabel(planType: string | undefined): string | undefined {
+    switch (planType) {
+        case "free":
+            return "ChatGPT Free Subscription";
+        case "go":
+            return "ChatGPT Go Subscription";
+        case "plus":
+            return "ChatGPT Plus Subscription";
+        case "pro":
+            return "ChatGPT Pro 200 Subscription";
+        case "prolite":
+            return "ChatGPT Pro 100 Subscription";
+        case "promax":
+            return "ChatGPT Pro 500 Subscription";
+        case "self_serve_business_prolite":
+            return "ChatGPT Business Premium Subscription";
+        case "team":
+        case "self_serve_business_usage_based":
+        case "business":
+            return "ChatGPT Business Subscription";
+        case "ent26":
+        case "enterprise_cbp_automation":
+        case "enterprise_cbp_usage_based":
+        case "enterprise":
+            return "ChatGPT Enterprise Subscription";
+        case "edu":
+        case "edu_plus":
+        case "edu_pro":
+            return "ChatGPT Edu Subscription";
+        case "unknown":
+            return "ChatGPT Subscription";
+        default:
+            return undefined;
     }
-    return line;
 }
 
-function parseTomlHeaderPath(headerContent: string): string[] {
-    const segments: string[] = [];
-    let current = "";
-    let inDouble = false;
-    let inSingle = false;
-    let escaped = false;
-
-    const pushCurrent = (): void => {
-        const trimmed = current.trim();
-        if (trimmed.length > 0) {
-            segments.push(trimmed);
-        }
-        current = "";
-    };
-
-    for (let i = 0; i < headerContent.length; i += 1) {
-        const ch = headerContent[i];
-        if (escaped) {
-            current += ch;
-            escaped = false;
-            continue;
-        }
-        if (inDouble && ch === "\\") {
-            escaped = true;
-            continue;
-        }
-        if (!inSingle && ch === '"') {
-            inDouble = !inDouble;
-            continue;
-        }
-        if (!inDouble && ch === "'") {
-            inSingle = !inSingle;
-            continue;
-        }
-        if (!inDouble && !inSingle && ch === ".") {
-            pushCurrent();
-            continue;
-        }
-        current += ch;
-    }
-    pushCurrent();
-    return segments;
-}
-
-function parseTomlStringValue(rawValue: string): string | undefined {
-    const trimmed = rawValue.trim();
-    if (!trimmed) return undefined;
-    if (trimmed.startsWith('"') && trimmed.endsWith('"') && trimmed.length >= 2) {
-        try {
-            const parsed: unknown = JSON.parse(trimmed);
-            return typeof parsed === "string" ? parsed : undefined;
-        } catch {
-            return trimmed.slice(1, -1);
-        }
-    }
-    if (trimmed.startsWith("'") && trimmed.endsWith("'") && trimmed.length >= 2) {
-        return trimmed.slice(1, -1);
-    }
-    return trimmed;
-}
-
-export interface ParsedCodexConfig {
-    readonly model?: string;
-    readonly modelProvider?: string;
-    readonly modelCatalogJson?: string;
+interface CodexRoutingInfo {
+    readonly providerId: string;
     readonly providerName?: string;
-    readonly baseUrl?: string;
+    readonly baseUrl: string | null | undefined;
+    readonly configuredModel?: string;
 }
 
-export function parseCodexConfigToml(content: string): ParsedCodexConfig {
-    let model: string | undefined;
-    let modelProvider: string | undefined;
-    let modelCatalogJson: string | undefined;
-    const providers = new Map<string, { name?: string; baseUrl?: string }>();
-
-    let currentSection: string[] = [];
-
-    for (const rawLine of content.split(/\r?\n/u)) {
-        const cleaned = stripTomlComment(rawLine).trim();
-        if (!cleaned) continue;
-
-        if (cleaned.startsWith("[") && cleaned.endsWith("]")) {
-            if (cleaned.startsWith("[[") && cleaned.endsWith("]]")) {
-                currentSection = parseTomlHeaderPath(cleaned.slice(2, -2).trim());
-            } else {
-                currentSection = parseTomlHeaderPath(cleaned.slice(1, -1).trim());
-            }
-            continue;
-        }
-
-        const eqIdx = cleaned.indexOf("=");
-        if (eqIdx === -1) continue;
-        const key = cleaned
-            .slice(0, eqIdx)
-            .trim()
-            .replace(/^["']|["']$/gu, "");
-        const value = parseTomlStringValue(cleaned.slice(eqIdx + 1));
-        if (value === undefined) continue;
-
-        if (currentSection.length === 0) {
-            if (key === "model") {
-                model = value;
-            } else if (key === "model_provider") {
-                modelProvider = value;
-            } else if (key === "model_catalog_json") {
-                modelCatalogJson = value;
-            }
-        } else if (currentSection.length === 2 && currentSection[0] === "model_providers") {
-            const providerKey = currentSection[1];
-            const entry = providers.get(providerKey) ?? {};
-            if (key === "base_url") {
-                entry.baseUrl = value;
-            } else if (key === "name") {
-                entry.name = value;
-            }
-            providers.set(providerKey, entry);
-        }
+function extractCodexRoutingInfo(config: unknown): CodexRoutingInfo {
+    if (!isRecord(config)) {
+        return { providerId: "openai", baseUrl: undefined };
+    }
+    const providerId = asString(config.model_provider)?.trim() || "openai";
+    const configuredModel = asString(config.model)?.trim() || undefined;
+    if (providerId === "openai") {
+        const openaiBase = asString(config.openai_base_url)?.trim() || null;
+        return {
+            providerId,
+            baseUrl: openaiBase,
+            ...(configuredModel ? { configuredModel } : {}),
+        };
     }
 
-    const activeProvider = modelProvider ? providers.get(modelProvider) : undefined;
+    const providers = isRecord(config.model_providers) ? config.model_providers : undefined;
+    const entry = providers && isRecord(providers[providerId]) ? providers[providerId] : undefined;
+    if (!entry) {
+        return {
+            providerId,
+            baseUrl: undefined,
+            ...(configuredModel ? { configuredModel } : {}),
+        };
+    }
+
+    const providerName = asString(entry.name)?.trim() || undefined;
+    const baseUrl = asString(entry.base_url)?.trim() ?? null;
     return {
-        ...(model ? { model } : {}),
-        ...(modelProvider ? { modelProvider } : {}),
-        ...(modelCatalogJson ? { modelCatalogJson } : {}),
-        ...(activeProvider?.name ? { providerName: activeProvider.name } : {}),
-        ...(activeProvider?.baseUrl ? { baseUrl: activeProvider.baseUrl } : {}),
+        providerId,
+        ...(providerName ? { providerName } : {}),
+        baseUrl,
+        ...(configuredModel ? { configuredModel } : {}),
     };
 }
 
-function resolveCodexHome(
-    instance: DriverInstanceConfig,
-    baseEnv: Readonly<Record<string, string | undefined>>,
-): string {
-    return instance.extraEnv?.CODEX_HOME ?? baseEnv.CODEX_HOME ?? join(homedir(), ".codex");
-}
-
-function expandConfigPath(filePath: string, codexHome: string): string {
-    if (filePath.startsWith("~/")) {
-        return join(homedir(), filePath.slice(2));
-    }
-    return isAbsolute(filePath) ? filePath : resolve(codexHome, filePath);
-}
-
-async function readCodexConfig(
-    instance: DriverInstanceConfig,
-    baseEnv: Readonly<Record<string, string | undefined>>,
-): Promise<{ codexHome: string; config?: ParsedCodexConfig }> {
-    const codexHome = resolveCodexHome(instance, baseEnv);
-    const configPath = join(codexHome, "config.toml");
+function routesToNativeOpenai(config: unknown): boolean {
+    const routing = extractCodexRoutingInfo(config);
+    if (routing.baseUrl === undefined) return false;
+    if (routing.baseUrl === null) return routing.providerId === "openai";
     try {
-        const raw = await readFile(configPath, "utf8");
-        return { codexHome, config: parseCodexConfigToml(raw) };
+        const parsed = new URL(routing.baseUrl);
+        return (
+            parsed.protocol === "https:" &&
+            (parsed.hostname === "api.openai.com" || parsed.hostname === "chatgpt.com")
+        );
     } catch {
-        return { codexHome };
+        return false;
     }
 }
 
-export function parseCodexModelCatalog(raw: unknown, defaultModelId?: string): ModelDescriptor[] {
-    if (!isRecord(raw) || !Array.isArray(raw.models)) return [];
-    const descriptors: ModelDescriptor[] = [];
+function extractCodexCustomEndpoint(config: unknown): string | undefined {
+    const routing = extractCodexRoutingInfo(config);
+    if (!routing.baseUrl || routesToNativeOpenai(config)) return undefined;
+    try {
+        const parsed = new URL(routing.baseUrl);
+        return /^https?:$/u.test(parsed.protocol) ? parsed.origin : undefined;
+    } catch {
+        return undefined;
+    }
+}
+
+function parseCodexSupportedModes(requirementsResponse: unknown): readonly ApprovalProfile[] {
+    if (!isRecord(requirementsResponse)) return [...CODEX_MODES];
+    const reqs = isRecord(requirementsResponse.requirements)
+        ? requirementsResponse.requirements
+        : undefined;
+    if (!reqs || !Array.isArray(reqs.allowedSandboxModes)) return [...CODEX_MODES];
+
+    const allowed = new Set(
+        reqs.allowedSandboxModes.filter((entry): entry is string => typeof entry === "string"),
+    );
+    if (allowed.size === 0) return [...CODEX_MODES];
+
+    const modeSandboxMap: Readonly<Record<ApprovalProfile, string>> = {
+        plan: "read-only",
+        supervised: "read-only",
+        "workspace-auto": "workspace-write",
+        "full-auto": "danger-full-access",
+    };
+
+    const filtered = CODEX_MODES.filter((mode) => allowed.has(modeSandboxMap[mode]));
+    return filtered.length > 0 ? filtered : [...CODEX_MODES];
+}
+
+function mapSkillScope(rawScope: string | undefined): SlashCommandDescriptor["scope"] | undefined {
+    switch (rawScope) {
+        case "repo":
+            return "repo";
+        case "project":
+            return "project";
+        case "user":
+        case "personal":
+            return "personal";
+        case "system":
+            return "system";
+        case "plugin":
+            return "plugin";
+        default:
+            return undefined;
+    }
+}
+
+function parseCodexSkillsList(response: unknown, cwd?: string): readonly SlashCommandDescriptor[] {
+    if (!isRecord(response) || !Array.isArray(response.data)) return [];
+    const entries = response.data.filter((entry): entry is Record<string, unknown> =>
+        isRecord(entry),
+    );
+    const matching = cwd ? entries.find((entry) => asString(entry.cwd) === cwd) : undefined;
+    const rawSkills = matching
+        ? Array.isArray(matching.skills)
+            ? matching.skills
+            : []
+        : entries.flatMap((entry) => (Array.isArray(entry.skills) ? entry.skills : []));
+
+    const skills: SlashCommandDescriptor[] = [];
     const seen = new Set<string>();
 
-    for (const entry of raw.models) {
-        if (!isRecord(entry)) continue;
-        const id = (asString(entry.slug) ?? asString(entry.id))?.trim();
-        if (!id || seen.has(id)) continue;
-        seen.add(id);
+    for (const rawSkill of rawSkills) {
+        if (!isRecord(rawSkill)) continue;
+        if (asBoolean(rawSkill.enabled) === false) continue;
+        const name = asString(rawSkill.name)?.trim();
+        if (!name || seen.has(name.toLowerCase())) continue;
+        seen.add(name.toLowerCase());
 
-        const label =
-            (
-                asString(entry.display_name) ??
-                asString(entry.displayName) ??
-                asString(entry.label) ??
-                asString(entry.name)
-            )?.trim() || undefined;
-        const description = asString(entry.description)?.trim() || undefined;
-        const contextWindow = asNumber(entry.context_window) ?? asNumber(entry.contextWindow);
-        const defaultEffort = normalizeReasoningEffort(
-            entry.default_reasoning_level ?? entry.defaultReasoningLevel,
-        );
+        const iface = isRecord(rawSkill.interface) ? rawSkill.interface : undefined;
+        const description =
+            asString(rawSkill.shortDescription)?.trim() ||
+            (iface ? asString(iface.shortDescription)?.trim() : undefined) ||
+            asString(rawSkill.description)?.trim() ||
+            `Codex skill $${name}`;
+        const scope = mapSkillScope(asString(rawSkill.scope)?.trim());
+        const skillPath = asString(rawSkill.path)?.trim() || undefined;
 
-        const reasoningLevels: ReasoningEffort[] = [];
-        const rawLevels = entry.supported_reasoning_levels ?? entry.supportedReasoningLevels;
-        if (Array.isArray(rawLevels)) {
-            for (const lvl of rawLevels) {
-                const eff =
-                    typeof lvl === "string"
-                        ? normalizeReasoningEffort(lvl)
-                        : isRecord(lvl)
-                          ? normalizeReasoningEffort(lvl.effort)
-                          : undefined;
-                if (eff && !reasoningLevels.includes(eff)) {
-                    reasoningLevels.push(eff);
-                }
-            }
-        }
-
-        const rawModalities = entry.input_modalities ?? entry.inputModalities;
-        const supportsVision = Array.isArray(rawModalities)
-            ? rawModalities.some((m) => typeof m === "string" && m.toLowerCase() === "image")
-            : true;
-
-        descriptors.push({
-            id,
-            ...(label ? { label } : {}),
-            ...(description ? { description } : {}),
-            ...(defaultModelId && id === defaultModelId ? { isDefault: true } : {}),
-            ...(contextWindow !== undefined && contextWindow > 0
-                ? { contextWindow: Math.floor(contextWindow) }
-                : {}),
-            reasoningLevels: reasoningLevels.length > 0 ? reasoningLevels : CODEX_REASONING_LEVELS,
-            ...(defaultEffort ? { defaultEffort } : {}),
-            supportsVision,
+        skills.push({
+            name,
+            description,
+            source: "skill",
+            ...(scope ? { scope } : {}),
+            ...(skillPath ? { skillPath } : {}),
         });
     }
 
-    return descriptors;
-}
-
-async function readCodexCatalogModels(
-    codexHome: string,
-    config?: ParsedCodexConfig,
-): Promise<ModelDescriptor[]> {
-    if (!config?.modelCatalogJson) return [];
-    const catalogPath = expandConfigPath(config.modelCatalogJson, codexHome);
-    try {
-        const rawText = await readFile(catalogPath, "utf8");
-        const parsed: unknown = JSON.parse(rawText);
-        return parseCodexModelCatalog(parsed, config.model);
-    } catch {
-        return [];
-    }
+    return skills;
 }
 
 function normalizeResetTimestamp(raw: unknown): string | undefined {
@@ -720,11 +812,33 @@ export function parseCodexRateLimits(
     source: DriverUsageLimits["source"],
 ): DriverUsageLimits | undefined {
     if (!isRecord(raw)) return undefined;
-    const container = isRecord(raw.rateLimits)
-        ? raw.rateLimits
-        : isRecord(raw.rate_limits)
-          ? raw.rate_limits
-          : raw;
+
+    // Prefer `rateLimitsByLimitId.codex` so model-specific buckets never clobber main allowance.
+    const byLimitId = isRecord(raw.rateLimitsByLimitId)
+        ? raw.rateLimitsByLimitId
+        : isRecord(raw.rate_limits_by_limit_id)
+          ? raw.rate_limits_by_limit_id
+          : undefined;
+    const codexBucket = byLimitId && isRecord(byLimitId.codex) ? byLimitId.codex : undefined;
+
+    const container =
+        codexBucket ??
+        (isRecord(raw.rateLimits)
+            ? raw.rateLimits
+            : isRecord(raw.rate_limits)
+              ? raw.rate_limits
+              : raw);
+
+    // Ignore non-`codex` model-specific limit snapshots so they don't overwrite main allowance.
+    const limitId =
+        asString(container.limitId)?.trim() ??
+        asString(container.limit_id)?.trim() ??
+        (codexBucket
+            ? undefined
+            : (asString(raw.limitId)?.trim() ?? asString(raw.limit_id)?.trim()));
+    if (limitId && limitId !== "codex") {
+        return undefined;
+    }
 
     const windows: UsageQuotaWindow[] = [];
     const primary = parseSingleCodexRateWindow(
@@ -742,6 +856,21 @@ export function parseCodexRateLimits(
         "7-Day Weekly",
     );
     if (secondary) windows.push(secondary);
+
+    const individual = isRecord(container.individualLimit)
+        ? container.individualLimit
+        : isRecord(container.individual_limit)
+          ? container.individual_limit
+          : undefined;
+    if (individual) {
+        const parsedIndividual = parseSingleCodexRateWindow(
+            individual,
+            "individual",
+            "monthly",
+            "Monthly Credit Limit",
+        );
+        if (parsedIndividual) windows.push(parsedIndividual);
+    }
 
     const rawList = Array.isArray(container.windows)
         ? container.windows
@@ -826,52 +955,29 @@ function buildCodexExecPrompt(
 }
 
 function buildCodexModelDescriptors(
+    discoveredModels: readonly ModelDescriptor[],
     configuredModels?: readonly string[],
-    catalogModels?: readonly ModelDescriptor[],
-    rpcModels?: readonly ModelDescriptor[],
+    configuredDefaultModel?: string,
 ): readonly ModelDescriptor[] {
     const descriptors: ModelDescriptor[] = [];
     const seen = new Set<string>();
-    const catalogById = new Map<string, ModelDescriptor>();
-
-    if (catalogModels) {
-        for (const item of catalogModels) {
-            catalogById.set(item.id, item);
-        }
-    }
+    const hasExplicitDefault = discoveredModels.some((item) => item.isDefault === true);
 
     const append = (item: ModelDescriptor): void => {
         if (!item.id || seen.has(item.id)) return;
         seen.add(item.id);
-        descriptors.push(item);
+        const shouldMarkDefault =
+            !hasExplicitDefault &&
+            configuredDefaultModel !== undefined &&
+            item.id === configuredDefaultModel;
+        descriptors.push(shouldMarkDefault ? { ...item, isDefault: true } : item);
     };
 
-    if (rpcModels && rpcModels.length > 0) {
-        for (const rpcModel of rpcModels) {
-            const enriched = catalogById.get(rpcModel.id);
-            if (enriched) {
-                append({
-                    ...enriched,
-                    ...rpcModel,
-                    label: rpcModel.label ?? enriched.label,
-                    contextWindow: rpcModel.contextWindow ?? enriched.contextWindow,
-                    reasoningLevels: rpcModel.reasoningLevels ?? enriched.reasoningLevels,
-                    defaultEffort: rpcModel.defaultEffort ?? enriched.defaultEffort,
-                    supportsVision: rpcModel.supportsVision ?? enriched.supportsVision,
-                });
-            } else {
-                append(rpcModel);
-            }
-        }
-    }
-
-    if (catalogModels && catalogModels.length > 0) {
-        for (const item of catalogModels) {
+    if (discoveredModels.length > 0) {
+        for (const item of discoveredModels) {
             append(item);
         }
-    }
-
-    if (descriptors.length === 0) {
+    } else {
         for (const builtin of CODEX_DEFAULT_MODEL_DESCRIPTORS) {
             append(builtin);
         }
@@ -911,7 +1017,7 @@ function collectReasoningLevels(
     return order.filter((level) => found.has(level));
 }
 
-function parseCodexRpcModelList(raw: unknown): ModelDescriptor[] {
+export function parseCodexRpcModelList(raw: unknown): ModelDescriptor[] {
     if (!isRecord(raw)) return [];
     const items = Array.isArray(raw.data) ? raw.data : Array.isArray(raw.models) ? raw.models : [];
     const descriptors: ModelDescriptor[] = [];
@@ -930,6 +1036,8 @@ function parseCodexRpcModelList(raw: unknown): ModelDescriptor[] {
             continue;
         }
         if (!isRecord(entry)) continue;
+        if (asBoolean(entry.hidden) === true) continue;
+
         const id = (asString(entry.model) ?? asString(entry.slug) ?? asString(entry.id))?.trim();
         if (!id || seen.has(id)) continue;
         seen.add(id);
@@ -943,6 +1051,7 @@ function parseCodexRpcModelList(raw: unknown): ModelDescriptor[] {
             )?.trim() || undefined;
         const description = asString(entry.description)?.trim() || undefined;
         const contextWindow = asNumber(entry.contextWindow) ?? asNumber(entry.context_window);
+        const isDefault = asBoolean(entry.isDefault) === true;
         const defaultEffort = normalizeReasoningEffort(
             entry.defaultReasoningEffort ??
                 entry.default_reasoning_level ??
@@ -977,6 +1086,7 @@ function parseCodexRpcModelList(raw: unknown): ModelDescriptor[] {
             id,
             ...(label ? { label } : {}),
             ...(description ? { description } : {}),
+            ...(isDefault ? { isDefault: true } : {}),
             ...(contextWindow !== undefined && contextWindow > 0
                 ? { contextWindow: Math.floor(contextWindow) }
                 : {}),
@@ -989,6 +1099,22 @@ function parseCodexRpcModelList(raw: unknown): ModelDescriptor[] {
     return descriptors;
 }
 
+function parseCodexVersionFromInit(initResponse: unknown): string | undefined {
+    if (!isRecord(initResponse)) return undefined;
+    const userAgent = asString(initResponse.userAgent);
+    if (!userAgent) return undefined;
+    const match = /\/([^\s]+)/u.exec(userAgent);
+    return match?.[1]?.trim() || undefined;
+}
+
+function isUnsupportedRpcError(error: unknown): boolean {
+    if (error instanceof JsonRpcError && error.code === -32601) {
+        return true;
+    }
+    const msg = error instanceof Error ? error.message : String(error);
+    return /method not found|unknown variant|unsupported|not supported/iu.test(msg);
+}
+
 function buildConfigArgs(instance: DriverInstanceConfig, context: DriverTurnContext): string[] {
     const configArgs: string[] = [];
 
@@ -997,17 +1123,17 @@ function buildConfigArgs(instance: DriverInstanceConfig, context: DriverTurnCont
         context.thread.approvalProfile ??
         instance.defaultApprovalProfile ??
         "supervised";
-    const { sandboxMode, approvalPolicy } = mapApprovalProfileToCodexPolicy(approvalProfile);
+    const policy = mapApprovalProfileToCodexPolicy(approvalProfile, context.thread.executionMode);
 
     if (
         resolveRequestedSandbox(instance.args) === undefined &&
         !hasConfigOverride(instance.args, "sandbox_mode")
     ) {
-        configArgs.push("-c", `sandbox_mode=${JSON.stringify(sandboxMode)}`);
+        configArgs.push("-c", `sandbox_mode=${JSON.stringify(policy.sandboxMode)}`);
     }
 
     if (!hasConfigOverride(instance.args, "approval_policy")) {
-        configArgs.push("-c", `approval_policy=${JSON.stringify(approvalPolicy)}`);
+        configArgs.push("-c", `approval_policy=${JSON.stringify(policy.approvalPolicy)}`);
     }
 
     const reasoningEffort =
@@ -1057,60 +1183,186 @@ export class CodexDriver implements EngineDriver {
     private readonly rpcTimeoutMs: number;
     private readonly refreshTimeoutMs: number;
     private readonly abortGraceMs: number;
+    private readonly workspaceCwd?: string;
     private readonly activeTurns = new Map<string, ActiveCodexTurn>();
 
     constructor(options: CodexDriverOptions = {}) {
         this.spawner = options.spawner ?? defaultProcessSpawner;
         this.baseEnv = options.baseEnv ?? process.env;
-        this.probeTimeoutMs = options.probeTimeoutMs ?? 5_000;
+        this.probeTimeoutMs = options.probeTimeoutMs ?? 15_000;
         this.rpcTimeoutMs = options.rpcTimeoutMs ?? 30_000;
         this.refreshTimeoutMs = options.refreshTimeoutMs ?? 10_000;
         this.abortGraceMs = options.abortGraceMs ?? 2_000;
+        this.workspaceCwd = options.workspaceCwd;
     }
 
     async probe(instance: DriverInstanceConfig, signal?: AbortSignal): Promise<DriverHealthStatus> {
-        const command = instance.command ?? "codex";
-        const env = buildChildEnv(this.baseEnv, instance);
-        const [health, configResult] = await Promise.all([
-            probeCliBinary(this.spawner, command, env, {
-                timeoutMs: this.probeTimeoutMs,
-                signal,
-                models: instance.models,
-            }),
-            readCodexConfig(instance, this.baseEnv),
-        ]);
+        if (signal?.aborted) {
+            return {
+                available: false,
+                installed: true,
+                status: "error",
+                detail: "Probe aborted",
+            };
+        }
 
-        const catalogModels = await readCodexCatalogModels(
-            configResult.codexHome,
-            configResult.config,
+        const sessionResult = await this.withAppServerSession(
+            instance,
+            this.probeTimeoutMs,
+            signal,
+            async (rpc, initResponse) => {
+                const version = parseCodexVersionFromInit(initResponse);
+                const accountResponse = await rpc.request("account/read", {}, this.probeTimeoutMs);
+                const accountObj =
+                    isRecord(accountResponse) && isRecord(accountResponse.account)
+                        ? accountResponse.account
+                        : null;
+                const requiresOpenaiAuth = isRecord(accountResponse)
+                    ? (asBoolean(accountResponse.requiresOpenaiAuth) ?? false)
+                    : false;
+
+                if (accountObj === null && requiresOpenaiAuth) {
+                    return {
+                        unauthenticated: true as const,
+                        version,
+                    };
+                }
+
+                const cwd = this.workspaceCwd;
+                const [modelsSettled, configSettled, requirementsSettled, skillsSettled] =
+                    await Promise.allSettled([
+                        this.fetchAllModels(rpc, this.probeTimeoutMs),
+                        rpc.request("config/read", { includeLayers: false }, this.probeTimeoutMs),
+                        rpc.request("configRequirements/read", {}, this.probeTimeoutMs),
+                        cwd
+                            ? rpc.request("skills/list", { cwds: [cwd] }, this.probeTimeoutMs)
+                            : Promise.resolve(undefined),
+                    ]);
+
+                const discoveredModels =
+                    modelsSettled.status === "fulfilled" ? modelsSettled.value : [];
+                const configPayload =
+                    configSettled.status === "fulfilled" &&
+                    isRecord(configSettled.value) &&
+                    isRecord(configSettled.value.config)
+                        ? configSettled.value.config
+                        : configSettled.status === "fulfilled"
+                          ? configSettled.value
+                          : undefined;
+                const requirementsPayload =
+                    requirementsSettled.status === "fulfilled"
+                        ? requirementsSettled.value
+                        : undefined;
+                const skills =
+                    skillsSettled.status === "fulfilled"
+                        ? parseCodexSkillsList(skillsSettled.value, cwd)
+                        : [];
+
+                return {
+                    unauthenticated: false as const,
+                    version,
+                    accountObj,
+                    requiresOpenaiAuth,
+                    discoveredModels,
+                    configPayload,
+                    requirementsPayload,
+                    skills,
+                };
+            },
         );
-        const modelDescriptors = buildCodexModelDescriptors(instance.models, catalogModels);
+
+        if (!sessionResult.ok) {
+            return {
+                available: false,
+                installed: sessionResult.installed,
+                status: "error",
+                detail: sessionResult.error,
+                modelDescriptors: buildCodexModelDescriptors([], instance.models),
+                modes: [...CODEX_MODES],
+                reasoningLevels: [...CODEX_REASONING_LEVELS],
+                commands: [...CODEX_DEFAULT_SLASH_COMMANDS],
+            };
+        }
+
+        const data = sessionResult.value;
+        if (data.unauthenticated) {
+            return {
+                available: false,
+                installed: true,
+                status: "error",
+                detail: "Codex is not signed in. Run `codex login` or configure an API key.",
+                ...(data.version ? { version: data.version } : {}),
+                models: [],
+                modelDescriptors: [],
+                modes: [...CODEX_MODES],
+                reasoningLevels: [...CODEX_REASONING_LEVELS],
+                commands: [...CODEX_DEFAULT_SLASH_COMMANDS],
+                auth: {
+                    status: "unauthenticated",
+                    label: "Codex",
+                },
+            };
+        }
+
+        const routing = extractCodexRoutingInfo(data.configPayload);
+        const customEndpoint = extractCodexCustomEndpoint(data.configPayload);
+        const modelDescriptors = buildCodexModelDescriptors(
+            data.discoveredModels,
+            instance.models,
+            routing.configuredModel,
+        );
         const reasoningLevels = collectReasoningLevels(modelDescriptors);
-        const config = configResult.config;
+        const modes = parseCodexSupportedModes(data.requirementsPayload);
 
-        const auth: DriverAuthStatus | undefined = health.available
-            ? {
-                  status: "authenticated",
-                  label: config?.providerName || config?.modelProvider || "Codex",
-                  ...(config?.baseUrl ? { endpoint: config.baseUrl } : {}),
-              }
-            : undefined;
+        let auth: DriverAuthStatus;
+        if (data.accountObj) {
+            const accountType = asString(data.accountObj.type);
+            const email =
+                accountType === "chatgpt"
+                    ? asString(data.accountObj.email)?.trim() || undefined
+                    : undefined;
+            let label = "Codex";
+            if (accountType === "apiKey") {
+                label = "OpenAI API Key";
+            } else if (accountType === "amazonBedrock") {
+                label = "Amazon Bedrock";
+            } else if (accountType === "gcp") {
+                label = "Google Cloud Vertex AI";
+            } else if (accountType === "chatgpt") {
+                label =
+                    codexPlanLabel(asString(data.accountObj.planType)) ?? "ChatGPT Subscription";
+            }
+            auth = {
+                status: "authenticated",
+                label,
+                ...(email ? { email } : {}),
+                ...(customEndpoint ? { endpoint: customEndpoint } : {}),
+            };
+        } else {
+            auth = {
+                status: "authenticated",
+                label:
+                    routing.providerName ||
+                    (routing.providerId !== "openai" ? routing.providerId : undefined) ||
+                    (customEndpoint ? "Custom API endpoint" : "Codex"),
+                ...(customEndpoint ? { endpoint: customEndpoint } : {}),
+            };
+        }
 
-        const models =
-            catalogModels.length > 0
-                ? modelDescriptors.map((descriptor) => descriptor.id)
-                : health.models;
+        const models = modelDescriptors.map((descriptor) => descriptor.id);
 
         return {
-            ...health,
-            installed: health.available,
-            status: health.available ? "ready" : "error",
-            ...(models ? { models } : {}),
+            available: true,
+            installed: true,
+            status: "ready",
+            ...(data.version ? { version: data.version } : {}),
+            models,
             modelDescriptors,
-            modes: [...CODEX_MODES],
+            modes,
             reasoningLevels,
             commands: [...CODEX_DEFAULT_SLASH_COMMANDS],
-            ...(auth ? { auth } : {}),
+            ...(data.skills.length > 0 ? { skills: data.skills } : {}),
+            auth,
         };
     }
 
@@ -1118,15 +1370,41 @@ export class CodexDriver implements EngineDriver {
         instance: DriverInstanceConfig,
         signal?: AbortSignal,
     ): Promise<readonly ModelDescriptor[]> {
-        const { codexHome, config } = await readCodexConfig(instance, this.baseEnv);
-        const catalogModels = await readCodexCatalogModels(codexHome, config);
-
         if (signal?.aborted) {
-            return buildCodexModelDescriptors(instance.models, catalogModels);
+            return buildCodexModelDescriptors([], instance.models);
         }
 
-        const rpcModels = await this.queryAppServerModels(instance, signal);
-        return buildCodexModelDescriptors(instance.models, catalogModels, rpcModels);
+        const timeoutMs = Math.min(this.rpcTimeoutMs, this.refreshTimeoutMs);
+        const sessionResult = await this.withAppServerSession(
+            instance,
+            timeoutMs,
+            signal,
+            async (rpc) => {
+                const [models, configSettled] = await Promise.all([
+                    this.fetchAllModels(rpc, timeoutMs),
+                    rpc
+                        .request("config/read", { includeLayers: false }, timeoutMs)
+                        .then((res) => res)
+                        .catch(() => undefined),
+                ]);
+                const configPayload =
+                    isRecord(configSettled) && isRecord(configSettled.config)
+                        ? configSettled.config
+                        : configSettled;
+                const configuredModel = extractCodexRoutingInfo(configPayload).configuredModel;
+                return { models, configuredModel };
+            },
+        );
+
+        if (!sessionResult.ok) {
+            return buildCodexModelDescriptors([], instance.models);
+        }
+
+        return buildCodexModelDescriptors(
+            sessionResult.value.models,
+            instance.models,
+            sessionResult.value.configuredModel,
+        );
     }
 
     async probeUsage(
@@ -1134,21 +1412,6 @@ export class CodexDriver implements EngineDriver {
         signal?: AbortSignal,
     ): Promise<DriverUsageLimits> {
         const checkedAt = new Date().toISOString();
-        const { config } = await readCodexConfig(instance, this.baseEnv);
-
-        if (
-            (config?.modelProvider && config.modelProvider !== "openai") ||
-            Boolean(config?.baseUrl)
-        ) {
-            return {
-                checkedAt,
-                windows: [],
-                source: "active_probe",
-                unsupported: true,
-                message: "Custom Codex provider does not report OpenAI subscription quota.",
-            };
-        }
-
         if (signal?.aborted) {
             return {
                 checkedAt,
@@ -1158,24 +1421,108 @@ export class CodexDriver implements EngineDriver {
             };
         }
 
-        const response = await this.queryAppServerSingleRpc(
+        const timeoutMs = Math.min(this.rpcTimeoutMs, this.refreshTimeoutMs);
+        const sessionResult = await this.withAppServerSession(
             instance,
-            "account/rateLimits/read",
-            {},
+            timeoutMs,
             signal,
+            async (rpc) => {
+                const [accountResponse, configResponse] = await Promise.all([
+                    rpc.request("account/read", {}, timeoutMs),
+                    rpc
+                        .request("config/read", { includeLayers: false }, timeoutMs)
+                        .catch(() => undefined),
+                ]);
+
+                const accountObj =
+                    isRecord(accountResponse) && isRecord(accountResponse.account)
+                        ? accountResponse.account
+                        : null;
+                const requiresOpenaiAuth = isRecord(accountResponse)
+                    ? (asBoolean(accountResponse.requiresOpenaiAuth) ?? false)
+                    : false;
+
+                if (accountObj === null && requiresOpenaiAuth) {
+                    return {
+                        checkedAt,
+                        windows: [],
+                        source: "active_probe" as const,
+                        message: "Codex is not signed in.",
+                    };
+                }
+
+                const configPayload =
+                    isRecord(configResponse) && isRecord(configResponse.config)
+                        ? configResponse.config
+                        : configResponse;
+
+                if (
+                    accountObj?.type === "apiKey" ||
+                    !requiresOpenaiAuth ||
+                    (configPayload !== undefined && !routesToNativeOpenai(configPayload))
+                ) {
+                    return {
+                        checkedAt,
+                        windows: [],
+                        source: "active_probe" as const,
+                        unsupported: true,
+                        message: "Custom Codex provider does not report OpenAI subscription quota.",
+                    };
+                }
+
+                try {
+                    const response = await rpc.request("account/rateLimits/read", {}, timeoutMs);
+                    const parsed = parseCodexRateLimits(response, "active_probe");
+                    if (parsed) {
+                        const accountEmail =
+                            parsed.accountEmail ??
+                            (accountObj?.type === "chatgpt"
+                                ? asString(accountObj.email)?.trim() || undefined
+                                : undefined);
+                        return {
+                            ...parsed,
+                            ...(accountEmail ? { accountEmail } : {}),
+                        };
+                    }
+                    return {
+                        checkedAt,
+                        windows: [],
+                        source: "active_probe" as const,
+                        unsupported: true,
+                        message: "Codex app-server did not return rate limit windows.",
+                    };
+                } catch (error) {
+                    const message = error instanceof Error ? error.message : String(error);
+                    if (isUnsupportedRpcError(error)) {
+                        return {
+                            checkedAt,
+                            windows: [],
+                            source: "active_probe" as const,
+                            unsupported: true,
+                            message,
+                        };
+                    }
+                    // Propagate 429 / rate-limit / network / transient RPC errors without masking as unsupported.
+                    return {
+                        checkedAt,
+                        windows: [],
+                        source: "active_probe" as const,
+                        message,
+                    };
+                }
+            },
         );
-        const parsed = parseCodexRateLimits(response, "active_probe");
-        if (parsed) {
-            return parsed;
+
+        if (!sessionResult.ok) {
+            return {
+                checkedAt,
+                windows: [],
+                source: "active_probe",
+                message: sessionResult.error,
+            };
         }
 
-        return {
-            checkedAt,
-            windows: [],
-            source: "active_probe",
-            unsupported: true,
-            message: "Codex app-server did not return rate limit windows.",
-        };
+        return sessionResult.value;
     }
 
     async runTurn(
@@ -1212,6 +1559,12 @@ export class CodexDriver implements EngineDriver {
         return this.runAppServerTurn(command, instance, context, configArgs, env, cwd);
     }
 
+    async steer(threadId: string, message: string): Promise<boolean> {
+        const active = this.activeTurns.get(threadId);
+        if (!active?.steer) return false;
+        return active.steer(message);
+    }
+
     async abort(threadId: string): Promise<void> {
         const active = this.activeTurns.get(threadId);
         if (!active) return;
@@ -1219,7 +1572,137 @@ export class CodexDriver implements EngineDriver {
     }
 
     async dispose(): Promise<void> {
-        await Promise.all([...this.activeTurns.values()].map(async (active) => active.abort()));
+        await Promise.allSettled(
+            [...this.activeTurns.values()].map(async (active) => active.abort()),
+        );
+    }
+
+    private async fetchAllModels(
+        rpc: StdioJsonRpcClient,
+        timeoutMs: number,
+    ): Promise<ModelDescriptor[]> {
+        const models: ModelDescriptor[] = [];
+        const seen = new Set<string>();
+        let cursor: string | undefined;
+
+        for (let page = 0; page < MAX_MODEL_LIST_PAGES; page += 1) {
+            const response = await rpc.request("model/list", cursor ? { cursor } : {}, timeoutMs);
+            for (const descriptor of parseCodexRpcModelList(response)) {
+                if (!seen.has(descriptor.id)) {
+                    seen.add(descriptor.id);
+                    models.push(descriptor);
+                }
+            }
+            const nextCursor = isRecord(response)
+                ? asString(response.nextCursor)?.trim()
+                : undefined;
+            if (!nextCursor) break;
+            cursor = nextCursor;
+        }
+
+        return models;
+    }
+
+    private async withAppServerSession<T>(
+        instance: DriverInstanceConfig,
+        timeoutMs: number,
+        signal: AbortSignal | undefined,
+        run: (rpc: StdioJsonRpcClient, initResponse: unknown) => Promise<T>,
+    ): Promise<
+        | { readonly ok: true; readonly value: T }
+        | { readonly ok: false; readonly installed: boolean; readonly error: string }
+    > {
+        if (signal?.aborted) {
+            return { ok: false, installed: true, error: "Operation aborted" };
+        }
+
+        const command = instance.command ?? "codex";
+        const env = buildChildEnv(this.baseEnv, instance);
+
+        let child: ManagedChildProcess;
+        try {
+            child = this.spawner(command, ["app-server"], {
+                env,
+                stdio: ["pipe", "pipe", "pipe"],
+            });
+        } catch (error) {
+            const errCode = (error as NodeJS.ErrnoException).code;
+            return {
+                ok: false,
+                installed: errCode !== "ENOENT",
+                error: error instanceof Error ? error.message : String(error),
+            };
+        }
+
+        if (!child.stdin || !child.stdout) {
+            terminateChildProcess(child, this.abortGraceMs);
+            return {
+                ok: false,
+                installed: true,
+                error: "Codex app-server stdio streams are unavailable",
+            };
+        }
+
+        const stderrDecoder = new StringDecoder("utf8");
+        let stderrBuffer = "";
+        child.stderr?.on("data", (chunk: Buffer | string) => {
+            if (stderrBuffer.length < 8_192) {
+                stderrBuffer += typeof chunk === "string" ? chunk : stderrDecoder.write(chunk);
+            }
+        });
+
+        const rpc = new StdioJsonRpcClient(child.stdin, child.stdout, timeoutMs);
+        let exited = false;
+        let spawnErrCode: string | undefined;
+
+        child.once("error", (error) => {
+            exited = true;
+            spawnErrCode = (error as NodeJS.ErrnoException).code;
+            rpc.close(error);
+        });
+        child.once("close", (code, sig) => {
+            exited = true;
+            if (stderrBuffer.length < 8_192) {
+                stderrBuffer += stderrDecoder.end();
+            }
+            const detail =
+                stderrBuffer.trim() ||
+                (sig
+                    ? `Codex app-server terminated by signal ${sig}`
+                    : `Codex app-server exited with code ${code ?? -1}`);
+            rpc.close(new Error(detail));
+        });
+
+        const onAbort = (): void => {
+            rpc.close(new Error("Operation aborted"));
+            if (!exited) {
+                terminateChildProcess(child, this.abortGraceMs);
+            }
+        };
+        signal?.addEventListener("abort", onAbort, { once: true });
+
+        try {
+            const initResponse = await rpc.request(
+                "initialize",
+                CODEX_INITIALIZE_PARAMS,
+                timeoutMs,
+            );
+            rpc.notify("initialized", {});
+            const value = await run(rpc, initResponse);
+            return { ok: true, value };
+        } catch (error) {
+            return {
+                ok: false,
+                installed: spawnErrCode !== "ENOENT",
+                error: error instanceof Error ? error.message : String(error),
+            };
+        } finally {
+            signal?.removeEventListener("abort", onAbort);
+            rpc.close();
+            if (!exited) {
+                terminateChildProcess(child, this.abortGraceMs);
+            }
+        }
     }
 
     private async runAppServerTurn(
@@ -1263,6 +1746,8 @@ export class CodexDriver implements EngineDriver {
         let activeCodexTurnId: string | undefined;
         let assistantText = "";
         let tokenUsage: TokenUsage | undefined;
+        let baselineTotalUsage: TokenUsage | undefined;
+        let emittedContextWindow: number | undefined;
         let aborted = false;
         let interruptSentForTurnId: string | undefined;
         let interruptSentWithoutTurnId = false;
@@ -1331,8 +1816,52 @@ export class CodexDriver implements EngineDriver {
             });
         });
 
+        const recordTokenUsageUpdate = (payload: unknown): void => {
+            const parsed = parseCodexTokenUsagePayload(payload);
+            if (!parsed) return;
+
+            if (
+                parsed.modelContextWindow !== undefined &&
+                parsed.modelContextWindow !== emittedContextWindow
+            ) {
+                emittedContextWindow = parsed.modelContextWindow;
+                context.emit({
+                    type: "driver_metadata_discovered",
+                    contextWindow: parsed.modelContextWindow,
+                });
+            }
+
+            let delta: TokenUsage | undefined;
+            if (parsed.total) {
+                delta = computeTokenUsageDelta(baselineTotalUsage, parsed.total, parsed.last);
+                baselineTotalUsage = parsed.total;
+            } else if (parsed.last) {
+                delta = parsed.last;
+            }
+
+            if (delta) {
+                tokenUsage = addTokenUsage(tokenUsage, delta);
+                context.emit({
+                    type: "token_usage",
+                    inputTokens: tokenUsage.inputTokens,
+                    outputTokens: tokenUsage.outputTokens,
+                    ...(tokenUsage.cachedTokens !== undefined
+                        ? { cachedTokens: tokenUsage.cachedTokens }
+                        : {}),
+                });
+            }
+        };
+
         rpc.setNotificationHandler((method, params) => {
             const payload = isRecord(params) ? params : {};
+
+            if (method === "turn/started") {
+                const startedTurnId = this.extractTurnId(payload);
+                if (startedTurnId && !activeCodexTurnId) {
+                    activeCodexTurnId = startedTurnId;
+                }
+                return;
+            }
 
             if (method === "item/agentMessage/delta") {
                 const delta = asString(payload.delta) ?? asString(payload.text);
@@ -1467,34 +1996,16 @@ export class CodexDriver implements EngineDriver {
             }
 
             if (method === "thread/tokenUsage/updated" || method === "turn/tokenUsage") {
-                const parsedUsage = parseTokenUsage(payload);
-                if (parsedUsage) {
-                    tokenUsage = parsedUsage;
-                    context.emit({
-                        type: "token_usage",
-                        inputTokens: parsedUsage.inputTokens,
-                        outputTokens: parsedUsage.outputTokens,
-                        ...(parsedUsage.cachedTokens !== undefined
-                            ? { cachedTokens: parsedUsage.cachedTokens }
-                            : {}),
-                    });
-                }
+                recordTokenUsageUpdate(payload);
                 return;
             }
 
             if (method === "turn/completed") {
                 const turnObj = isRecord(payload.turn) ? payload.turn : payload;
-                const parsedUsage = parseTokenUsage(turnObj) ?? parseTokenUsage(payload);
-                if (parsedUsage) {
-                    tokenUsage = parsedUsage;
-                    context.emit({
-                        type: "token_usage",
-                        inputTokens: parsedUsage.inputTokens,
-                        outputTokens: parsedUsage.outputTokens,
-                        ...(parsedUsage.cachedTokens !== undefined
-                            ? { cachedTokens: parsedUsage.cachedTokens }
-                            : {}),
-                    });
+                if (parseCodexTokenUsagePayload(turnObj)) {
+                    recordTokenUsageUpdate(turnObj);
+                } else if (parseCodexTokenUsagePayload(payload)) {
+                    recordTokenUsageUpdate(payload);
                 }
 
                 const status = asString(turnObj.status) ?? "completed";
@@ -1612,8 +2123,7 @@ export class CodexDriver implements EngineDriver {
                 approvalController.abort(context.signal.reason);
             }
 
-            await sendTurnInterrupt();
-
+            // Start hard-kill timer concurrently with turn/interrupt so abort never stalls sequentially.
             if (firstAbort && !exited && !turnSettled && !killTimer) {
                 killTimer = setTimeout(() => {
                     if (!exited) {
@@ -1622,10 +2132,33 @@ export class CodexDriver implements EngineDriver {
                 }, this.abortGraceMs);
                 killTimer.unref?.();
             }
+
+            await sendTurnInterrupt();
+        };
+
+        const performSteer = async (message: string): Promise<boolean> => {
+            if (aborted || exited || turnSettled || !externalSessionId || !activeCodexTurnId) {
+                return false;
+            }
+            try {
+                await rpc.request(
+                    "turn/steer",
+                    {
+                        threadId: externalSessionId,
+                        expectedTurnId: activeCodexTurnId,
+                        input: [{ type: "text", text: message }],
+                    },
+                    this.rpcTimeoutMs,
+                );
+                return true;
+            } catch {
+                return false;
+            }
         };
 
         const activeTurn: ActiveCodexTurn = {
             abort: performAbort,
+            steer: performSteer,
         };
         const threadId = context.thread.id;
         this.activeTurns.set(threadId, activeTurn);
@@ -1640,30 +2173,47 @@ export class CodexDriver implements EngineDriver {
 
         try {
             context.emit({ type: "startup_phase", phase: "initializing_codex" });
-            await rpc.request("initialize", {
-                clientInfo: {
-                    name: "portable-devshell-harness",
-                    version: "0.1.0",
-                },
-            });
+            await rpc.request("initialize", CODEX_INITIALIZE_PARAMS);
             rpc.notify("initialized", {});
 
             const model = context.thread.model ?? instance.model;
+            const approvalProfile: ApprovalProfile =
+                context.approvalProfile ??
+                context.thread.approvalProfile ??
+                instance.defaultApprovalProfile ??
+                "supervised";
+            const policy = mapApprovalProfileToCodexPolicy(
+                approvalProfile,
+                context.thread.executionMode,
+            );
             const requestedSandbox = resolveRequestedSandbox(instance.args);
+            const effectiveSandbox = requestedSandbox ?? policy.sandboxMode;
+            const reasoningEffort =
+                context.reasoningEffort ??
+                context.thread.reasoningEffort ??
+                instance.defaultReasoningEffort;
+            const effectiveEffort =
+                reasoningEffort && reasoningEffort !== "none" ? reasoningEffort : undefined;
+            const developerInstructions = buildCodexDeveloperInstructions(
+                context.projectInstructions,
+                context.memorySnippets,
+            );
+
             const threadResponse = context.thread.externalSessionId
                 ? await rpc.request("thread/resume", {
                       threadId: context.thread.externalSessionId,
                       ...(cwd ? { cwd } : {}),
                       ...(model ? { model } : {}),
-                      ...(requestedSandbox ? { sandbox: requestedSandbox } : {}),
+                      sandbox: effectiveSandbox,
+                      approvalPolicy: policy.approvalPolicy,
+                      ...(developerInstructions ? { developerInstructions } : {}),
                   })
                 : await rpc.request("thread/start", {
                       ...(cwd ? { cwd } : {}),
                       ...(model ? { model } : {}),
-                      ...(requestedSandbox ? { sandbox: requestedSandbox } : {}),
-                      ...(context.projectInstructions
-                          ? { baseInstructions: context.projectInstructions }
-                          : {}),
+                      sandbox: effectiveSandbox,
+                      approvalPolicy: policy.approvalPolicy,
+                      ...(developerInstructions ? { developerInstructions } : {}),
                   });
 
             const resolvedThreadId = this.extractThreadId(threadResponse) ?? externalSessionId;
@@ -1682,13 +2232,26 @@ export class CodexDriver implements EngineDriver {
                 };
             }
 
-            const turnResponse = await rpc.request("turn/start", {
+            const turnStartParams: Record<string, unknown> = {
                 threadId: externalSessionId,
                 input: buildCodexTurnInput(context.inputText, context.attachments),
+                summary: "auto",
+                approvalPolicy: policy.approvalPolicy,
+                sandboxPolicy: policy.sandboxPolicy,
+                collaborationMode: {
+                    mode: policy.interactionMode,
+                    settings: {
+                        ...(model ? { model } : {}),
+                        ...(effectiveEffort ? { reasoning_effort: effectiveEffort } : {}),
+                    },
+                },
                 ...(cwd ? { cwd } : {}),
                 ...(model ? { model } : {}),
-            });
-            activeCodexTurnId = this.extractTurnId(turnResponse);
+                ...(effectiveEffort ? { effort: effectiveEffort } : {}),
+            };
+
+            const turnResponse = await rpc.request("turn/start", turnStartParams);
+            activeCodexTurnId = this.extractTurnId(turnResponse) ?? activeCodexTurnId;
 
             if (aborted && !turnSettled) {
                 await sendTurnInterrupt();
@@ -1959,86 +2522,6 @@ export class CodexDriver implements EngineDriver {
                 void activeTurn.abort();
             }
         });
-    }
-
-    private async queryAppServerModels(
-        instance: DriverInstanceConfig,
-        signal?: AbortSignal,
-    ): Promise<ModelDescriptor[]> {
-        const response = await this.queryAppServerSingleRpc(instance, "model/list", {}, signal);
-        return parseCodexRpcModelList(response);
-    }
-
-    private async queryAppServerSingleRpc(
-        instance: DriverInstanceConfig,
-        method: string,
-        params: Record<string, unknown>,
-        signal?: AbortSignal,
-    ): Promise<unknown> {
-        if (signal?.aborted) return undefined;
-        const command = instance.command ?? "codex";
-        const env = buildChildEnv(this.baseEnv, instance);
-        const timeoutMs = Math.min(this.rpcTimeoutMs, this.refreshTimeoutMs);
-
-        let child: ManagedChildProcess;
-        try {
-            child = this.spawner(command, ["app-server"], {
-                env,
-                stdio: ["pipe", "pipe", "pipe"],
-            });
-        } catch {
-            return undefined;
-        }
-
-        if (!child.stdin || !child.stdout) {
-            terminateChildProcess(child, this.abortGraceMs);
-            return undefined;
-        }
-
-        // Drain stderr so child does not block on full pipe.
-        child.stderr?.resume();
-
-        const rpc = new StdioJsonRpcClient(child.stdin, child.stdout, timeoutMs);
-        let exited = false;
-        child.once("error", () => {
-            exited = true;
-            rpc.close();
-        });
-        child.once("close", () => {
-            exited = true;
-            rpc.close();
-        });
-
-        const onAbort = (): void => {
-            rpc.close(new Error("Aborted"));
-            if (!exited) {
-                terminateChildProcess(child, this.abortGraceMs);
-            }
-        };
-        signal?.addEventListener("abort", onAbort, { once: true });
-
-        try {
-            await rpc.request(
-                "initialize",
-                {
-                    clientInfo: {
-                        name: "portable-devshell-harness",
-                        version: "0.1.0",
-                    },
-                },
-                timeoutMs,
-            );
-            rpc.notify("initialized", {});
-            return await rpc.request(method, params, timeoutMs);
-        } catch {
-            return undefined;
-        } finally {
-            signal?.removeEventListener("abort", onAbort);
-            rpc.close();
-            if (!exited) {
-                terminateChildProcess(child, this.abortGraceMs);
-            }
-        }
     }
 
     private extractThreadId(response: unknown): string | undefined {

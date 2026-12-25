@@ -22,6 +22,8 @@ const KNOWN_TOOL_PAIRS: readonly (readonly [devshellName: string, bridgeName: st
     ["task_inspect", "ds_task_inspect"],
     ["task_manage", "ds_task_manage"],
     ["code_eval", "ds_code_eval"],
+    ["environ_info", "ds_environ_info"],
+    ["environ_remote", "ds_environ_remote"],
 ];
 
 export const DEVSHELL_TO_BRIDGE_TOOL_NAMES: ReadonlyMap<string, string> = new Map(KNOWN_TOOL_PAIRS);
@@ -55,6 +57,8 @@ export interface ToolProjectionOptions {
     readonly excludeLocalBuiltins?: boolean;
     /** Whether remote instance routing is enabled (defaults to true). */
     readonly remoteManagement?: boolean;
+    /** Whether `ds_code_eval` is permitted by policy (defaults to true). */
+    readonly codeMode?: boolean;
     /** Whether to include the synthetic `ds_instance_list` tool (defaults to true). */
     readonly includeInstanceList?: boolean;
     /** Optional allowlist of instance names accessible to this thread/session. */
@@ -73,6 +77,7 @@ export interface BridgeToolSurfaceOptions {
     readonly session: ControlBridgeSession;
     readonly executionMode: ExecutionMode;
     readonly excludeLocalBuiltins?: boolean;
+    readonly codeMode?: boolean;
     readonly includeInstanceList?: boolean;
     readonly allowedInstances?: readonly string[];
 }
@@ -194,7 +199,12 @@ export function projectBridgeTools(
         const bridgeName = toBridgeToolName(tool.name);
         if (seen.has(bridgeName)) continue;
 
-        const effectiveSupportsRemote = remoteEnabled && tool.supportsRemote;
+        if (options.codeMode === false && bridgeName === "ds_code_eval") {
+            continue;
+        }
+
+        const effectiveSupportsRemote =
+            remoteEnabled && (tool.supportsRemote || bridgeName === "ds_environ_remote");
         if (
             excludeLocalOnly &&
             LOCAL_BUILTIN_BRIDGE_TOOLS.has(bridgeName) &&
@@ -229,56 +239,108 @@ export function projectBridgeTools(
     return projected;
 }
 
-export function extractRequestedInstance(
-    request: Pick<BridgeToolCallRequest, "input" | "instance"> & { readonly toolName?: string },
-): string | undefined {
-    let explicitInstance: string | undefined;
-    if (request.instance !== undefined) {
-        const trimmed = request.instance.trim();
-        if (trimmed.length === 0) {
-            throw new InstanceAccessDeniedError();
+function extractFileEditChangesInstances(changes: string): string[] {
+    const instances: string[] = [];
+    let inHunk = false;
+    for (const line of changes.split(/\r?\n/u)) {
+        if (/^\*{3}\s/u.test(line)) {
+            inHunk = false;
+            const directiveMatch = /^\*{3}\s*instance\s*:\s*(.*)$/iu.exec(line);
+            if (directiveMatch) {
+                const parsed = directiveMatch[1].trim();
+                if (parsed.length === 0) {
+                    throw new InstanceAccessDeniedError();
+                }
+                instances.push(parsed);
+            }
+            continue;
         }
-        explicitInstance = trimmed;
-    }
-
-    let inputInstance: string | undefined;
-    if (
-        typeof request.input === "object" &&
-        request.input !== null &&
-        !Array.isArray(request.input) &&
-        "instance" in request.input &&
-        request.input.instance !== undefined
-    ) {
-        const raw = request.input.instance;
-        if (typeof raw !== "string" || raw.trim().length === 0) {
-            throw new InstanceAccessDeniedError();
+        if (line.startsWith("@@")) {
+            inHunk = true;
+            continue;
         }
-        inputInstance = raw.trim();
-    }
-
-    // Defense-in-depth: also inspect optional first-line `instance: <name>` header in file_edit `changes`.
-    let changesInstance: string | undefined;
-    if (
-        (request.toolName === undefined || toDevshellToolName(request.toolName) === "file_edit") &&
-        typeof request.input === "object" &&
-        request.input !== null &&
-        !Array.isArray(request.input) &&
-        typeof request.input.changes === "string"
-    ) {
-        const firstLine = request.input.changes.split(/\r?\n/u, 1)[0] ?? "";
-        const headerMatch = /^\s*instance\s*:\s*(.*)$/iu.exec(firstLine);
+        if (inHunk) {
+            // Diff body lines inside an active hunk start with '+', '-', or ' '.
+            if (line.startsWith("+") || line.startsWith("-") || line.startsWith(" ")) {
+                continue;
+            }
+            const col0Match = /^instance\s*:\s*(.*)$/iu.exec(line);
+            if (col0Match) {
+                const parsed = col0Match[1].trim();
+                if (parsed.length === 0) {
+                    throw new InstanceAccessDeniedError();
+                }
+                instances.push(parsed);
+            }
+            continue;
+        }
+        const headerMatch = /^\s*instance\s*:\s*(.*)$/iu.exec(line);
         if (headerMatch) {
             const parsed = headerMatch[1].trim();
             if (parsed.length === 0) {
                 throw new InstanceAccessDeniedError();
             }
-            changesInstance = parsed;
+            instances.push(parsed);
+        }
+    }
+    return instances;
+}
+
+export function extractRequestedInstance(
+    request: Pick<BridgeToolCallRequest, "input" | "instance"> & { readonly toolName?: string },
+): string | undefined {
+    const candidates: string[] = [];
+
+    if (request.instance !== undefined) {
+        const trimmed = request.instance.trim();
+        if (trimmed.length === 0) {
+            throw new InstanceAccessDeniedError();
+        }
+        candidates.push(trimmed);
+    }
+
+    const inputRecord =
+        typeof request.input === "object" && request.input !== null && !Array.isArray(request.input)
+            ? request.input
+            : undefined;
+
+    if (
+        inputRecord !== undefined &&
+        "instance" in inputRecord &&
+        inputRecord.instance !== undefined
+    ) {
+        const raw = inputRecord.instance;
+        if (typeof raw !== "string" || raw.trim().length === 0) {
+            throw new InstanceAccessDeniedError();
+        }
+        candidates.push(raw.trim());
+    }
+
+    const resolvedDevshellName =
+        request.toolName === undefined ? undefined : toDevshellToolName(request.toolName);
+
+    // Inspect remote target fields on `ds_environ_remote` (`handle`, `target`, `targetInstance`).
+    if (resolvedDevshellName === "environ_remote" && inputRecord !== undefined) {
+        for (const key of ["handle", "target", "targetInstance"] as const) {
+            if (key in inputRecord && inputRecord[key] !== undefined) {
+                const raw = inputRecord[key];
+                if (typeof raw !== "string" || raw.trim().length === 0) {
+                    throw new InstanceAccessDeniedError();
+                }
+                candidates.push(raw.trim());
+            }
         }
     }
 
-    const candidates = [explicitInstance, inputInstance, changesInstance].filter(
-        (value): value is string => value !== undefined,
-    );
+    // Defense-in-depth: inspect `instance: <name>` headers across ALL lines/hunks of file_edit `changes`.
+    if (
+        (resolvedDevshellName === undefined || resolvedDevshellName === "file_edit") &&
+        inputRecord !== undefined &&
+        typeof inputRecord.changes === "string"
+    ) {
+        candidates.push(...extractFileEditChangesInstances(inputRecord.changes));
+    }
+
     if (candidates.length === 0) {
         return undefined;
     }
@@ -336,6 +398,7 @@ export class BridgeToolSurface {
             ...(options.excludeLocalBuiltins === undefined
                 ? {}
                 : { excludeLocalBuiltins: options.excludeLocalBuiltins }),
+            ...(options.codeMode === undefined ? {} : { codeMode: options.codeMode }),
             remoteManagement: options.session.remoteManagement,
             ...(options.includeInstanceList === undefined
                 ? {}
@@ -345,13 +408,7 @@ export class BridgeToolSurface {
                 : { allowedInstances: options.allowedInstances }),
             primaryInstance: options.session.instance,
         });
-        // Prevent `devshell.remote(...)` inside `ds_code_eval` from bypassing `allowedInstances`
-        // when the underlying Control session has remoteManagement enabled.
-        const hideCodeEval =
-            options.session.remoteManagement === true && options.allowedInstances !== undefined;
-        this.#tools = hideCodeEval
-            ? projected.filter((tool) => tool.name !== "ds_code_eval")
-            : projected;
+        this.#tools = projected;
         this.#toolsByName = new Map(this.#tools.map((tool) => [tool.name, tool] as const));
     }
 
@@ -379,6 +436,25 @@ export class BridgeToolSurface {
             input: request.input,
             ...(request.instance === undefined ? {} : { instance: request.instance }),
         });
+
+        if (tool.devshellName === "environ_remote") {
+            const command =
+                typeof request.input === "object" &&
+                request.input !== null &&
+                !Array.isArray(request.input) &&
+                typeof request.input.command === "string"
+                    ? request.input.command.trim().toLowerCase()
+                    : "";
+            if (command !== "help") {
+                if (!this.#session.remoteManagement) {
+                    throw new InstanceAccessDeniedError();
+                }
+                if (this.#allowedInstances !== undefined && requestedInstance === undefined) {
+                    throw new InstanceAccessDeniedError();
+                }
+            }
+        }
+
         assertInstanceAllowed(requestedInstance, {
             ...(this.#allowedInstances === undefined
                 ? {}
@@ -397,7 +473,9 @@ export class BridgeToolSurface {
         return await this.#session.callTool({
             ...request,
             toolName: tool.name,
-            ...(requestedInstance === undefined ? {} : { instance: requestedInstance }),
+            ...(requestedInstance === undefined || tool.devshellName === "environ_remote"
+                ? {}
+                : { instance: requestedInstance }),
         });
     }
 

@@ -33,6 +33,7 @@ import {
     ACP_PROTOCOL_VERSION,
     AcpDriver,
     parseAgyModelsOutput,
+    parseAgyUsageJsonOutput,
     parseAgyUsageOutput,
 } from "../src/AcpDriver.js";
 
@@ -798,7 +799,12 @@ test("AcpDriver maps approvalProfile to availableModes (workspace-auto, full-aut
                         p.sendJson({
                             jsonrpc: "2.0",
                             id: msg.id,
-                            result: { protocolVersion: 1, agentCapabilities: {} },
+                            result: {
+                                protocolVersion: 1,
+                                agentCapabilities: {
+                                    promptCapabilities: { image: true },
+                                },
+                            },
                         });
                     } else if (msg.method === "session/new") {
                         p.sendJson({
@@ -1144,6 +1150,9 @@ test("AcpDriver passive probe is fast (--version only, never calls agy models/us
                     ].join("\n") + "\n",
                 );
                 proc.finish(0);
+            } else if (args[0] === "usage" && args[1] === "--json") {
+                proc.stderr.write("error: unknown flag --json\n");
+                proc.finish(2);
             } else if (args[0] === "usage") {
                 proc.stdout.write(
                     [
@@ -1178,7 +1187,7 @@ test("AcpDriver passive probe is fast (--version only, never calls agy models/us
     assert.equal(health.installed, true);
     assert.equal(health.status, "ready");
     assert.equal(health.version, "1.6.3");
-    assert.deepEqual(health.modes, ["plan", "accept-edits", "auto"]);
+    assert.deepEqual(health.modes, ["default", "plan", "auto_edit", "auto"]);
     assert.deepEqual(health.reasoningLevels, ["none", "low", "medium", "high", "xhigh", "max"]);
     assert.deepEqual(health.models, ["custom-fallback-low"]);
     assert.deepEqual(health.modelDescriptors, [
@@ -1218,10 +1227,11 @@ test("AcpDriver passive probe is fast (--version only, never calls agy models/us
         },
     ]);
 
-    // probeUsage() runs `agy usage` and parses TSV rows, skipping disabled
+    // probeUsage() tries `agy usage --json` first and falls back to `agy usage` TSV when --json is unsupported
     const usage = await driver.probeUsage(agyInstance);
-    assert.equal(calls.length, 3);
-    assert.deepEqual(calls[2]?.args, ["usage"]);
+    assert.equal(calls.length, 4);
+    assert.deepEqual(calls[2]?.args, ["usage", "--json"]);
+    assert.deepEqual(calls[3]?.args, ["usage"]);
     assert.equal(usage.source, "active_probe");
     assert.equal(usage.windows.length, 3);
     assert.equal(usage.windows[0]?.kind, "weekly");
@@ -1238,7 +1248,7 @@ test("AcpDriver passive probe is fast (--version only, never calls agy models/us
 
     // Non-agy ACP driver returns unsupported with zero extra spawns
     const genericUsage = await driver.probeUsage(createInstance({ command: "opencode" }));
-    assert.equal(calls.length, 3);
+    assert.equal(calls.length, 4);
     assert.equal(genericUsage.unsupported, true);
 
     // Verify parseAgyModelsOutput tolerates spinner carriage returns and space padding
@@ -1282,7 +1292,12 @@ test("AcpDriver emits driver_metadata_discovered on session/new, config_option_u
                         p.sendJson({
                             jsonrpc: "2.0",
                             id: msg.id,
-                            result: { protocolVersion: 1, agentCapabilities: {} },
+                            result: {
+                                protocolVersion: 1,
+                                agentCapabilities: {
+                                    promptCapabilities: { image: true },
+                                },
+                            },
                         });
                     } else if (msg.method === "session/new") {
                         p.sendJson({
@@ -1514,7 +1529,685 @@ test("Real agy acp initialize smoke test (skipped if agy is not on PATH)", async
     );
     assert.equal(health.available, true);
     assert.ok(health.version && health.version.length > 0);
-    assert.deepEqual(health.modes, ["plan", "accept-edits", "auto"]);
+    assert.deepEqual(health.modes, ["default", "plan", "auto_edit", "auto"]);
     assert.deepEqual(health.reasoningLevels, ["none", "low", "medium", "high", "xhigh", "max"]);
     assert.ok(health.modelDescriptors && health.modelDescriptors.length > 0);
+});
+
+test("AcpDriver auto-prepends acp arg for agy, sends unadvertised HTTP MCP + _meta.antigravity on session/new and session/resume, and enforces capabilityBoundary devshell-strict", async () => {
+    const spawnedArgs: Array<readonly string[]> = [];
+    const sessionCalls: Array<{ method: string; params: Record<string, unknown> }> = [];
+    const promptTexts: string[] = [];
+
+    const spawner: ProcessSpawner = (_cmd, args) => {
+        spawnedArgs.push([...args]);
+        return new FakeProcess({
+            onMessage: (msg, p) => {
+                if (typeof msg.method !== "string") return;
+                if (msg.method === "initialize") {
+                    p.sendJson({
+                        jsonrpc: "2.0",
+                        id: msg.id,
+                        result: {
+                            protocolVersion: 1,
+                            agentInfo: { name: "antigravity", version: "1.5.30" },
+                            agentCapabilities: {
+                                loadSession: true,
+                                sessionCapabilities: { resume: {} },
+                                // Intentionally NO mcpCapabilities.http: true (agy 1.5.22+ behavior)
+                                _meta: {
+                                    antigravity: {
+                                        systemPrompt: { append: true },
+                                    },
+                                },
+                            },
+                        },
+                    });
+                } else if (msg.method === "session/new" || msg.method === "session/resume") {
+                    sessionCalls.push({
+                        method: msg.method,
+                        params: msg.params as Record<string, unknown>,
+                    });
+                    p.sendJson({
+                        jsonrpc: "2.0",
+                        id: msg.id,
+                        result: {
+                            sessionId: "agy-sess-1",
+                            configOptions: [
+                                {
+                                    id: "model",
+                                    category: "model",
+                                    currentValue: "gemini-4-neon",
+                                    options: [
+                                        { value: "gemini-4-neon", name: "Gemini Neon" },
+                                        {
+                                            value: "gemini-4-neon-xhigh",
+                                            name: "Gemini Neon (XHigh)",
+                                        },
+                                    ],
+                                },
+                            ],
+                        },
+                    });
+                } else if (msg.method === "session/set_config_option") {
+                    sessionCalls.push({
+                        method: msg.method,
+                        params: msg.params as Record<string, unknown>,
+                    });
+                    p.sendJson({ jsonrpc: "2.0", id: msg.id, result: {} });
+                } else if (msg.method === "session/prompt") {
+                    const params = msg.params as { prompt?: Array<{ text?: string }> };
+                    promptTexts.push(params.prompt?.[0]?.text ?? "");
+                    p.sendJson({
+                        jsonrpc: "2.0",
+                        id: msg.id,
+                        result: { stopReason: "end_turn" },
+                    });
+                }
+            },
+        });
+    };
+
+    const driver = new AcpDriver({ spawner, baseEnv: { PATH: "/usr/bin" } });
+    const agyInstance = createInstance({
+        command: "/usr/local/bin/agy",
+        args: ["--log-file", "/tmp/agy.log"], // missing "acp"!
+    });
+
+    // capabilityBoundary.executionMode === "devshell-strict" must be rejected even if thread.executionMode is local-hybrid
+    const strictCtx = createContext({
+        thread: createThread({ executionMode: "local-hybrid" }),
+        capabilityBoundary: {
+            executionMode: "devshell-strict",
+            workspaceScope: "project-root",
+            canSpawn: false,
+            maxDepth: 0,
+        },
+    });
+    const strictResult = await driver.runTurn(agyInstance, strictCtx.context);
+    assert.equal(strictResult.status, "failed");
+    assert.match(strictResult.error ?? "", /devshell-strict/u);
+    assert.equal(spawnedArgs.length, 0);
+
+    const mcpBridge: DriverMcpInjection = {
+        endpointUrl: "http://127.0.0.1:4555/mcp",
+        bearerToken: "agy-tok",
+        serverName: "devshell",
+    };
+
+    // Turn 1: session/new with base model + desiredEffort ("xhigh") where both base & suffixed exist
+    const turn1 = createContext({
+        thread: createThread({ model: "gemini-4-neon" }),
+        reasoningEffort: "xhigh",
+        projectInstructions: "Use strict types.",
+        mcpBridge,
+    });
+    const r1 = await driver.runTurn(agyInstance, turn1.context);
+    assert.equal(r1.status, "completed");
+    assert.deepEqual(spawnedArgs[0], ["acp", "--log-file", "/tmp/agy.log"]);
+    assert.equal(
+        turn1.events.some((e) => e.type === "notice" && e.text.includes("mcpCapabilities.http")),
+        false,
+    );
+    assert.equal(sessionCalls[0]?.method, "session/new");
+    assert.equal((sessionCalls[0]?.params.mcpServers as unknown[])?.length, 1);
+    const meta1 = sessionCalls[0]?.params._meta as {
+        antigravity?: { eagerMcpServers?: string[]; systemPrompt?: { append?: string } };
+    };
+    assert.deepEqual(meta1?.antigravity?.eagerMcpServers, ["devshell"]);
+    assert.match(meta1?.antigravity?.systemPrompt?.append ?? "", /Use strict types\./u);
+    // Because agent advertised systemPrompt.append === true, context must NOT be duplicated in prompt text
+    assert.equal(promptTexts[0], "Inspect project files");
+    // resolveConcreteAcpModelId must prefer "gemini-4-neon-xhigh" over base "gemini-4-neon"
+    assert.equal(sessionCalls[1]?.method, "session/set_config_option");
+    assert.deepEqual(sessionCalls[1]?.params, {
+        sessionId: "agy-sess-1",
+        configId: "model",
+        value: "gemini-4-neon-xhigh",
+    });
+
+    // Turn 2: session/resume with model matching currentValue ("gemini-4-neon") must STILL resend set_config_option
+    const turn2 = createContext({
+        thread: createThread({
+            externalSessionId: "agy-sess-1",
+            model: "gemini-4-neon",
+        }),
+        projectInstructions: "Use strict types.",
+        mcpBridge,
+    });
+    const r2 = await driver.runTurn(agyInstance, turn2.context);
+    assert.equal(r2.status, "completed");
+    assert.equal(sessionCalls[2]?.method, "session/resume");
+    assert.equal((sessionCalls[2]?.params.mcpServers as unknown[])?.length, 1);
+    const meta2 = sessionCalls[2]?.params._meta as {
+        antigravity?: { eagerMcpServers?: string[]; systemPrompt?: { append?: string } };
+    };
+    assert.deepEqual(meta2?.antigravity?.eagerMcpServers, ["devshell"]);
+    assert.match(meta2?.antigravity?.systemPrompt?.append ?? "", /Use strict types\./u);
+    // resendCurrentValue: true behavior even when currentValue already matches "gemini-4-neon"
+    assert.equal(sessionCalls[3]?.method, "session/set_config_option");
+    assert.deepEqual(sessionCalls[3]?.params, {
+        sessionId: "agy-sess-1",
+        configId: "model",
+        value: "gemini-4-neon",
+    });
+});
+
+test("AcpDriver enforces agy client-side permission policy (default mode, Harness MCP auto-allow, workspace-auto containment) and handles authenticate, steer, interaction_*, elicitation/create, item rotation, and unknown-kind options", async () => {
+    const workspaceDir = await mkdtemp(join(tmpdir(), "devshell-agy-policy-"));
+    const outsideDir = await mkdtemp(join(tmpdir(), "devshell-agy-outside-"));
+    try {
+        const rpcMethods: string[] = [];
+        const permOutcomes = new Map<string, Record<string, unknown>>();
+        let elicitationOutcome: Record<string, unknown> | undefined;
+        let primaryPromptId: string | number | undefined;
+        let steerPromptReceived = false;
+
+        const spawner: ProcessSpawner = () =>
+            new FakeProcess({
+                onMessage: (msg, p) => {
+                    if (typeof msg.method === "string") {
+                        rpcMethods.push(msg.method);
+                        if (msg.method === "initialize") {
+                            p.sendJson({
+                                jsonrpc: "2.0",
+                                id: msg.id,
+                                result: {
+                                    protocolVersion: 1,
+                                    agentInfo: { name: "antigravity", version: "1.5.30" },
+                                    authMethods: [{ id: "oauth-personal", type: "agent" }],
+                                    agentCapabilities: { loadSession: true },
+                                },
+                            });
+                        } else if (msg.method === "authenticate") {
+                            p.sendJson({ jsonrpc: "2.0", id: msg.id, result: {} });
+                        } else if (msg.method === "session/new") {
+                            p.sendJson({
+                                jsonrpc: "2.0",
+                                id: msg.id,
+                                result: {
+                                    sessionId: "agy-pol-1",
+                                    modes: {
+                                        currentModeId: "default",
+                                        availableModes: [
+                                            { id: "default" },
+                                            { id: "plan" },
+                                            { id: "auto" },
+                                        ],
+                                    },
+                                },
+                            });
+                        } else if (msg.method === "session/prompt") {
+                            if (primaryPromptId === undefined) {
+                                primaryPromptId = msg.id as string | number;
+                                // Pre-tool text
+                                p.sendJson({
+                                    jsonrpc: "2.0",
+                                    method: "session/update",
+                                    params: {
+                                        sessionId: "agy-pol-1",
+                                        update: {
+                                            sessionUpdate: "agent_message_chunk",
+                                            content: { type: "text", text: "Before tool. " },
+                                        },
+                                    },
+                                });
+                                // Real agy MCP tool call title -> must preserve machine tool name & source="bridge"
+                                p.sendJson({
+                                    jsonrpc: "2.0",
+                                    method: "session/update",
+                                    params: {
+                                        sessionId: "agy-pol-1",
+                                        update: {
+                                            sessionUpdate: "tool_call",
+                                            toolCallId: "tc-mcp-1",
+                                            title: "Run mcp_devshell_ds_bash_run?",
+                                            kind: "other",
+                                            rawInput: { command: "ls" },
+                                        },
+                                    },
+                                });
+                                // 1. Harness MCP permission -> auto-allowed under workspace-auto!
+                                p.sendJson({
+                                    jsonrpc: "2.0",
+                                    id: "perm-mcp",
+                                    method: "session/request_permission",
+                                    params: {
+                                        sessionId: "agy-pol-1",
+                                        toolCall: {
+                                            toolCallId: "tc-mcp-1",
+                                            title: "Run mcp_devshell_ds_bash_run?",
+                                            kind: "other",
+                                            rawInput: { command: "ls" },
+                                        },
+                                        options: [
+                                            { optionId: "allow-mcp", kind: "allow_once" },
+                                            { optionId: "deny-mcp", kind: "reject_once" },
+                                        ],
+                                    },
+                                });
+                            } else {
+                                // Steer follow-up prompt!
+                                steerPromptReceived = true;
+                                p.sendJson({
+                                    jsonrpc: "2.0",
+                                    method: "session/update",
+                                    params: {
+                                        sessionId: "agy-pol-1",
+                                        update: {
+                                            sessionUpdate: "agent_message_chunk",
+                                            content: { type: "text", text: "After steer." },
+                                        },
+                                    },
+                                });
+                                p.sendJson({
+                                    jsonrpc: "2.0",
+                                    id: msg.id,
+                                    result: { stopReason: "end_turn" },
+                                });
+                                p.sendJson({
+                                    jsonrpc: "2.0",
+                                    id: primaryPromptId,
+                                    result: { stopReason: "end_turn" },
+                                });
+                            }
+                        }
+                    } else if (msg.id === "perm-mcp") {
+                        permOutcomes.set("perm-mcp", msg.result as Record<string, unknown>);
+                        // 2. In-workspace edit -> auto-allowed under workspace-auto!
+                        p.sendJson({
+                            jsonrpc: "2.0",
+                            id: "perm-edit-in",
+                            method: "session/request_permission",
+                            params: {
+                                sessionId: "agy-pol-1",
+                                toolCall: {
+                                    toolCallId: "tc-edit-in",
+                                    title: "Run edit_file?",
+                                    kind: "edit",
+                                    rawInput: { path: join(workspaceDir, "a.ts") },
+                                },
+                                options: [{ optionId: "allow-edit-in", kind: "allow_once" }],
+                            },
+                        });
+                    } else if (msg.id === "perm-edit-in") {
+                        permOutcomes.set("perm-edit-in", msg.result as Record<string, unknown>);
+                        // 3. Out-of-workspace edit -> MUST ask requestApproval!
+                        p.sendJson({
+                            jsonrpc: "2.0",
+                            id: "perm-edit-out",
+                            method: "session/request_permission",
+                            params: {
+                                sessionId: "agy-pol-1",
+                                toolCall: {
+                                    toolCallId: "tc-edit-out",
+                                    title: "Run edit_file?",
+                                    kind: "edit",
+                                    rawInput: { path: join(outsideDir, "secret.txt") },
+                                },
+                                options: [
+                                    { optionId: "allow-edit-out", kind: "allow_once" },
+                                    { optionId: "deny-edit-out", kind: "reject_once" },
+                                ],
+                            },
+                        });
+                    } else if (msg.id === "perm-edit-out") {
+                        permOutcomes.set("perm-edit-out", msg.result as Record<string, unknown>);
+                        // 4. Unknown-kind-only option on approve -> MUST cancel, NOT select unknown option!
+                        p.sendJson({
+                            jsonrpc: "2.0",
+                            id: "perm-unknown-kind",
+                            method: "session/request_permission",
+                            params: {
+                                sessionId: "agy-pol-1",
+                                toolCall: {
+                                    toolCallId: "tc-exec",
+                                    title: "Running run_command",
+                                    kind: "execute",
+                                    rawInput: { CommandLine: "echo hi" },
+                                },
+                                options: [{ optionId: "mystery-deny", name: "Deny" }],
+                            },
+                        });
+                    } else if (msg.id === "perm-unknown-kind") {
+                        permOutcomes.set(
+                            "perm-unknown-kind",
+                            msg.result as Record<string, unknown>,
+                        );
+                        // 5. interaction_* user question -> cancel cleanly, NOT requestApproval!
+                        p.sendJson({
+                            jsonrpc: "2.0",
+                            id: "perm-interaction",
+                            method: "session/request_permission",
+                            params: {
+                                sessionId: "agy-pol-1",
+                                toolCall: {
+                                    toolCallId: "interaction_42",
+                                    title: "Which framework?",
+                                },
+                                options: [
+                                    { optionId: "opt-1", name: "React" },
+                                    { optionId: "opt-2", name: "Vue" },
+                                ],
+                            },
+                        });
+                    } else if (msg.id === "perm-interaction") {
+                        permOutcomes.set("perm-interaction", msg.result as Record<string, unknown>);
+                        // 6. elicitation/create (ask_question) -> return { action: "cancel" } cleanly
+                        p.sendJson({
+                            jsonrpc: "2.0",
+                            id: "elicit-1",
+                            method: "elicitation/create",
+                            params: {
+                                mode: "form",
+                                message: "Answer 1 question",
+                                requestedSchema: {
+                                    properties: {
+                                        q1: { title: "Target environment?" },
+                                    },
+                                },
+                            },
+                        });
+                    } else if (msg.id === "elicit-1") {
+                        elicitationOutcome = msg.result as Record<string, unknown>;
+                        p.sendJson({
+                            jsonrpc: "2.0",
+                            method: "session/update",
+                            params: {
+                                sessionId: "agy-pol-1",
+                                update: {
+                                    sessionUpdate: "tool_call_update",
+                                    toolCallId: "tc-mcp-1",
+                                    status: "completed",
+                                    rawOutput: "ok",
+                                },
+                            },
+                        });
+                    }
+                },
+            });
+
+        const driver = new AcpDriver({ spawner, baseEnv: { PATH: "/usr/bin" } });
+        const { context, events, approvals } = createContext({
+            thread: createThread({
+                target: { instance: "local", path: workspaceDir },
+            }),
+            approvalProfile: "workspace-auto",
+            mcpBridge: {
+                endpointUrl: "http://127.0.0.1:4555/mcp",
+                bearerToken: "tok",
+                serverName: "devshell",
+            },
+            requestApproval: async (req) => {
+                approvals.push(req);
+                return "approve";
+            },
+        });
+
+        const runPromise = driver.runTurn(
+            createInstance({ command: "agy", args: ["acp"] }),
+            context,
+        );
+
+        // Wait until elicitation finishes, then steer the active agy >= 1.5.0 turn!
+        for (let i = 0; i < 40 && elicitationOutcome === undefined; i += 1) {
+            await new Promise((r) => setTimeout(r, 10));
+        }
+        assert.deepEqual(elicitationOutcome, { action: "cancel" });
+        const steered = await driver.steer(context.thread.id, "Please also summarize.");
+        assert.equal(steered, true);
+
+        const result = await runPromise;
+        assert.equal(result.status, "completed");
+        assert.equal(steerPromptReceived, true);
+
+        // Must have called authenticate eagerly, and must NEVER send session/set_mode auto_edit to agy!
+        assert.ok(rpcMethods.includes("authenticate"));
+        assert.equal(rpcMethods.includes("session/set_mode"), false);
+
+        // Harness MCP + in-workspace edit were auto-allowed without prompting
+        assert.deepEqual(permOutcomes.get("perm-mcp"), {
+            outcome: { outcome: "selected", optionId: "allow-mcp" },
+        });
+        assert.deepEqual(permOutcomes.get("perm-edit-in"), {
+            outcome: { outcome: "selected", optionId: "allow-edit-in" },
+        });
+        // Out-of-workspace edit + execute prompted with preserved machine tool names!
+        assert.deepEqual(
+            approvals.map((a) => a.toolName),
+            ["edit_file", "run_command"],
+        );
+        // Unknown-kind option was NOT picked as fallback on approve
+        assert.deepEqual(permOutcomes.get("perm-unknown-kind"), {
+            outcome: { outcome: "cancelled" },
+        });
+        // interaction_* cancelled cleanly without prompting
+        assert.deepEqual(permOutcomes.get("perm-interaction"), {
+            outcome: { outcome: "cancelled" },
+        });
+
+        // Tool start preserved machine tool name and source="bridge"
+        const toolStart = events.find((e) => e.type === "tool_start" && e.callId === "tc-mcp-1");
+        assert.ok(toolStart && toolStart.type === "tool_start");
+        assert.equal(toolStart.toolName, "mcp__devshell__ds_bash_run");
+        assert.equal(toolStart.source, "bridge");
+
+        // Pre-tool and post-tool assistant deltas have rotated itemIds!
+        const assistantDeltas = events.filter(
+            (e): e is Extract<DriverTurnEvent, { type: "assistant_delta" }> =>
+                e.type === "assistant_delta",
+        );
+        assert.equal(assistantDeltas.length, 2);
+        assert.equal(assistantDeltas[0]?.itemId, "turn-acp-1:assistant");
+        assert.equal(assistantDeltas[1]?.itemId, "turn-acp-1:assistant:1");
+    } finally {
+        await rm(workspaceDir, { recursive: true, force: true });
+        await rm(outsideDir, { recursive: true, force: true });
+    }
+});
+
+test("AcpDriver probeUsage parses agy usage --json (filters epoch-0, detects managed account, extracts email, surfaces HTTP 429 backoff)", async () => {
+    const checkedAt = "2026-12-25T18:00:00.000Z";
+
+    // 1. Direct JSON parsing: active window kept, epoch-0 untouched window filtered out, email extracted
+    const parsed = parseAgyUsageJsonOutput(
+        JSON.stringify({
+            status: "SUCCESS",
+            command: {
+                name: "usage",
+                data: {
+                    email: "dev@example.com",
+                    groups: [
+                        {
+                            name: "Gemini Models",
+                            buckets: [
+                                {
+                                    id: "gemini-5h",
+                                    window: "5h",
+                                    remaining_fraction: 0.6,
+                                    reset_time: "2026-12-25T22:00:00Z",
+                                },
+                                {
+                                    id: "gemini-weekly-untouched",
+                                    window: "weekly",
+                                    remaining_fraction: 1.0,
+                                    reset_time: "1970-01-01T00:00:00Z",
+                                },
+                            ],
+                        },
+                        {
+                            name: "Claude and GPT models",
+                            buckets: [
+                                {
+                                    id: "3p-weekly",
+                                    window: "weekly",
+                                    remaining_fraction: 0.25,
+                                    reset_time: "2026-12-30T00:00:00Z",
+                                },
+                            ],
+                        },
+                    ],
+                },
+            },
+        }),
+        checkedAt,
+    );
+    assert.ok(parsed);
+    assert.equal(parsed.accountEmail, "dev@example.com");
+    assert.equal(parsed.windows.length, 2);
+    assert.equal(parsed.windows[0]?.id, "gemini-5h");
+    assert.equal(parsed.windows[0]?.kind, "session");
+    assert.equal(parsed.windows[0]?.usedPercent, 40);
+    assert.equal(parsed.windows[0]?.remainingPercent, 60);
+    assert.equal(parsed.windows[1]?.id, "3p-weekly");
+    assert.equal(parsed.windows[1]?.kind, "weekly");
+    assert.equal(parsed.windows[1]?.usedPercent, 75);
+
+    // 2. Managed account "contact your administrator" -> unsupported: true
+    const managed = parseAgyUsageJsonOutput(
+        JSON.stringify({
+            status: "SUCCESS",
+            command: {
+                name: "usage",
+                data: {
+                    groups: [
+                        {
+                            name: "Workspace",
+                            description: "Please contact your administrator for usage details.",
+                            buckets: [],
+                        },
+                    ],
+                },
+            },
+        }),
+        checkedAt,
+    );
+    assert.ok(managed);
+    assert.equal(managed.unsupported, true);
+    assert.equal(managed.windows.length, 0);
+
+    // 3. HTTP 429 rate-limit stderr surfaced cleanly with backoffUntil and NOT swallowed or retried as TSV
+    const calls: Array<readonly string[]> = [];
+    const driver = new AcpDriver({
+        spawner: (_cmd, args) => {
+            calls.push([...args]);
+            const proc = new FakeProcess();
+            queueMicrotask(() => {
+                proc.stderr.write("HTTP 429 Too Many Requests; Retry-After: 120\n");
+                proc.finish(1);
+            });
+            return proc;
+        },
+        baseEnv: { PATH: "/usr/bin" },
+    });
+    const rateLimited = await driver.probeUsage(createInstance({ command: "agy" }));
+    assert.equal(calls.length, 1);
+    assert.deepEqual(calls[0], ["usage", "--json"]);
+    assert.equal(rateLimited.unsupported, undefined);
+    assert.match(rateLimited.message ?? "", /429/u);
+    assert.ok(rateLimited.backoffUntil);
+    const backoffDeltaMs = Date.parse(rateLimited.backoffUntil) - Date.parse(rateLimited.checkedAt);
+    assert.equal(backoffDeltaMs, 120_000);
+});
+
+test("AcpDriver falls back to text attachment refs when promptCapabilities.image is false and enforces resetting prompt idle timeout", async () => {
+    let capturedPromptBlocks: unknown;
+    const spawnerNoImage: ProcessSpawner = () =>
+        new FakeProcess({
+            onMessage: (msg, p) => {
+                if (typeof msg.method !== "string") return;
+                if (msg.method === "initialize") {
+                    p.sendJson({
+                        jsonrpc: "2.0",
+                        id: msg.id,
+                        result: {
+                            protocolVersion: 1,
+                            agentCapabilities: { promptCapabilities: { image: false } },
+                        },
+                    });
+                } else if (msg.method === "session/new") {
+                    p.sendJson({ jsonrpc: "2.0", id: msg.id, result: { sessionId: "no-img-1" } });
+                } else if (msg.method === "session/prompt") {
+                    capturedPromptBlocks = (msg.params as { prompt?: unknown })?.prompt;
+                    p.sendJson({ jsonrpc: "2.0", id: msg.id, result: { stopReason: "end_turn" } });
+                }
+            },
+        });
+
+    const driverNoImage = new AcpDriver({ spawner: spawnerNoImage, baseEnv: { PATH: "/usr/bin" } });
+    const noImgCtx = createContext({
+        attachments: [
+            {
+                id: "img-1",
+                name: "diagram.png",
+                mimeType: "image/png",
+                size: 16,
+                path: "/tmp/diagram.png",
+                previewDataUrl: "data:image/png;base64,aGVsbG8=",
+            },
+        ],
+    });
+    const noImgRes = await driverNoImage.runTurn(createInstance(), noImgCtx.context);
+    assert.equal(noImgRes.status, "completed");
+    const blocks = capturedPromptBlocks as Array<Record<string, unknown>>;
+    assert.equal(blocks[1]?.type, "text");
+    assert.match(String(blocks[1]?.text ?? ""), /path=\/tmp\/diagram\.png/u);
+
+    // Idle timeout resets on active notifications, then fails if truly idle
+    const spawnerSlow: ProcessSpawner = () =>
+        new FakeProcess({
+            onMessage: (msg, p) => {
+                if (typeof msg.method !== "string") return;
+                if (msg.method === "initialize") {
+                    p.sendJson({
+                        jsonrpc: "2.0",
+                        id: msg.id,
+                        result: { protocolVersion: 1, agentCapabilities: {} },
+                    });
+                } else if (msg.method === "session/new") {
+                    p.sendJson({ jsonrpc: "2.0", id: msg.id, result: { sessionId: "slow-1" } });
+                } else if (msg.method === "session/prompt") {
+                    // Emit 2 active chunks 30ms apart (exceeding 50ms total), then stall forever
+                    setTimeout(() => {
+                        p.sendJson({
+                            jsonrpc: "2.0",
+                            method: "session/update",
+                            params: {
+                                sessionId: "slow-1",
+                                update: {
+                                    sessionUpdate: "agent_message_chunk",
+                                    content: { type: "text", text: "tick1" },
+                                },
+                            },
+                        });
+                    }, 30);
+                    setTimeout(() => {
+                        p.sendJson({
+                            jsonrpc: "2.0",
+                            method: "session/update",
+                            params: {
+                                sessionId: "slow-1",
+                                update: {
+                                    sessionUpdate: "agent_message_chunk",
+                                    content: { type: "text", text: "tick2" },
+                                },
+                            },
+                        });
+                    }, 60);
+                }
+            },
+        });
+
+    const driverTimeout = new AcpDriver({
+        spawner: spawnerSlow,
+        baseEnv: { PATH: "/usr/bin" },
+        promptIdleTimeoutMs: 55,
+        abortGraceMs: 15,
+    });
+    const slowCtx = createContext();
+    const slowRes = await driverTimeout.runTurn(createInstance(), slowCtx.context);
+    assert.equal(slowRes.status, "failed");
+    assert.match(slowRes.error ?? "", /idle timed out/u);
+    // Proves the idle timer actually reset on notifications before timing out!
+    assert.equal(slowRes.assistantText, "tick1tick2");
 });

@@ -53,6 +53,7 @@ export interface DriverToolExecutor {
         name: string,
         input: JsonValue,
         signal: AbortSignal,
+        onProgress?: (chunk: string) => void,
     ): Promise<DriverToolExecutionResult>;
 }
 
@@ -199,6 +200,11 @@ export interface EngineDriver {
         instance: DriverInstanceConfig,
         thread: ThreadRecord,
         targetTurnId: string,
+    ): Promise<boolean>;
+    compactConversation?(
+        instance: DriverInstanceConfig,
+        thread: ThreadRecord,
+        signal?: AbortSignal,
     ): Promise<boolean>;
     dispose?(): Promise<void>;
 }

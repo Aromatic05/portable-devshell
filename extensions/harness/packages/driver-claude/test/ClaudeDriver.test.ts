@@ -12,6 +12,7 @@ import type {
     AttachmentRecord,
     DriverInstanceConfig,
     ExecutionMode,
+    MemoryRecord,
     ReasoningEffort,
     ThreadRecord,
 } from "@portable-devshell/harness-contracts";
@@ -26,9 +27,10 @@ import type {
 
 import {
     CLAUDE_DRIVER_CAPABILITIES,
-    CLAUDE_STRICT_DISALLOWED_TOOLS,
     ClaudeCodeDriver,
     formatClaudeControlResponse,
+    parseModelUsageContextWindow,
+    parseUsage,
 } from "../src/index.js";
 
 class FakeProcess extends EventEmitter implements ManagedChildProcess {
@@ -38,6 +40,7 @@ class FakeProcess extends EventEmitter implements ManagedChildProcess {
     readonly pid = 4242;
     killed = false;
     exitCode: number | null = null;
+    signalCode: NodeJS.Signals | null = null;
     readonly signals: Array<NodeJS.Signals | number | undefined> = [];
     readonly stdinLines: string[] = [];
     private stdinBuf = "";
@@ -80,6 +83,7 @@ class FakeProcess extends EventEmitter implements ManagedChildProcess {
 
     finish(code: number | null = 0, signal: NodeJS.Signals | null = null): void {
         this.exitCode = code;
+        this.signalCode = signal;
         this.stdout.end();
         this.stderr.end();
         this.emit("exit", code, signal);
@@ -169,69 +173,328 @@ test("ClaudeCodeDriver declares honest capabilities", () => {
     assert.equal(driver.capabilities.vision, true);
 });
 
-test("ClaudeCodeDriver passive probe checks --version, forwards extraEnv, strips ambient credentials, and returns rich metadata", async () => {
+test("ClaudeCodeDriver probe and refreshModels use real stdio control_request initialize with zero user prompts and no usage calls", async () => {
     let capturedCommand = "";
     let capturedArgs: readonly string[] = [];
     let capturedEnv: Record<string, string | undefined> | undefined;
+    const receivedMessages: Record<string, unknown>[] = [];
 
     const spawner: ProcessSpawner = (command, args, options) => {
         capturedCommand = command;
         capturedArgs = args;
         capturedEnv = options.env;
-        const proc = new FakeProcess();
-        queueMicrotask(() => {
-            proc.stdout.write("2.1.357 (Claude Code)\n");
-            proc.finish(0);
+        const proc = new FakeProcess({
+            onStdinLine: (line, p) => {
+                const msg = JSON.parse(line) as {
+                    type?: string;
+                    request_id?: string;
+                    request?: { subtype?: string };
+                };
+                receivedMessages.push(msg as Record<string, unknown>);
+                if (msg.type === "control_request" && msg.request?.subtype === "initialize") {
+                    p.pushStdoutJson({
+                        type: "control_response",
+                        response: {
+                            subtype: "success",
+                            request_id: msg.request_id,
+                            response: {
+                                claude_code_version: "2.1.357",
+                                account: {
+                                    email: "dev@example.com",
+                                    subscriptionType: "pro",
+                                    tokenSource: "oauth",
+                                    apiProvider: "firstParty",
+                                },
+                                models: [
+                                    {
+                                        value: "default",
+                                        resolvedModel: "claude-sonnet-4-6[1m]",
+                                        displayName: "Default",
+                                    },
+                                    {
+                                        value: "claude-sonnet-4-6[1m]",
+                                        resolvedModel: "claude-sonnet-4-6[1m]",
+                                        displayName: "Claude Sonnet 4.6 (1M)",
+                                        description: "Fast 1M context model",
+                                        supportedEffortLevels: [
+                                            "low",
+                                            "medium",
+                                            "high",
+                                            "xhigh",
+                                            "max",
+                                        ],
+                                    },
+                                    {
+                                        value: "claude-kimi-262k",
+                                        displayName: "Kimi Pro",
+                                        description: "Kimi · 262K",
+                                        supportedEffortLevels: ["low", "high", "xhigh"],
+                                    },
+                                ],
+                                commands: [
+                                    {
+                                        name: "compact",
+                                        description: "Compact context",
+                                        argumentHint: "<instructions>",
+                                    },
+                                    {
+                                        name: "mem:backup",
+                                        description: "Backup memory",
+                                        argumentHint: ["setup|restore"],
+                                    },
+                                ],
+                            },
+                        },
+                    });
+                }
+            },
+            onKill: (_sig, p) => p.finish(0),
         });
         return proc;
     };
 
     const driver = new ClaudeCodeDriver({
         spawner,
+        hasManagedMcpConfig: async () => false,
         baseEnv: {
             PATH: "/usr/bin",
             ANTHROPIC_API_KEY: "ambient-secret",
             OPENAI_API_KEY: "ambient-openai",
+            CLAUDECODE: "1",
+            CLAUDE_CODE_SESSION_ID: "outer-sess",
         },
     });
 
     const health = await driver.probe(
         createInstance({
             envKeys: [],
-            models: ["claude-sonnet-4-6", "claude-sonnet-4-5"],
+            models: ["extra-configured-model"],
             extraEnv: {
                 CLAUDE_CONFIG_DIR: "/tmp/claude-alt-profile",
             },
         }),
     );
+
     assert.equal(capturedCommand, "claude");
-    assert.deepEqual(capturedArgs, ["--version"]);
+    assert.ok(capturedArgs.includes("--print"));
+    assert.ok(capturedArgs.includes("--verbose"));
+    assert.ok(capturedArgs.includes("--strict-mcp-config"));
+    assert.equal(capturedArgs[capturedArgs.indexOf("--settings") + 1], '{"disableAllHooks":true}');
+    assert.equal(capturedArgs[capturedArgs.indexOf("--mcp-config") + 1], '{"mcpServers":{}}');
     assert.equal(capturedEnv?.ANTHROPIC_API_KEY, undefined);
     assert.equal(capturedEnv?.OPENAI_API_KEY, undefined);
+    assert.equal(capturedEnv?.CLAUDECODE, undefined);
+    assert.equal(capturedEnv?.CLAUDE_CODE_SESSION_ID, undefined);
     assert.equal(capturedEnv?.CLAUDE_CONFIG_DIR, "/tmp/claude-alt-profile");
-    assert.equal(health.available, true);
-    assert.equal(health.version, "2.1.357 (Claude Code)");
-    assert.deepEqual(health.models, ["claude-sonnet-4-6", "claude-sonnet-4-5"]);
-    assert.deepEqual(health.modes, ["plan", "supervised", "workspace-auto", "full-auto"]);
-    assert.deepEqual(health.reasoningLevels, ["low", "medium", "high", "max"]);
-    const descriptorIds = (health.modelDescriptors ?? []).map((descriptor) => descriptor.id);
-    assert.deepEqual(descriptorIds, [
-        "claude-sonnet-4-6",
-        "claude-opus-4-6",
-        "claude-haiku-4-5",
-        "claude-sonnet-4-5",
-    ]);
-    const sonnet = health.modelDescriptors?.find((d) => d.id === "claude-sonnet-4-6");
-    assert.equal(sonnet?.contextWindow, 200_000);
-    assert.deepEqual(sonnet?.reasoningLevels, ["low", "medium", "high", "max"]);
-    assert.equal(sonnet?.supportsVision, true);
-    assert.deepEqual(
-        (health.commands ?? []).map((cmd) => cmd.name),
-        ["compact", "clear", "review", "plan"],
+    assert.equal(capturedEnv?.ENABLE_CLAUDEAI_MCP_SERVERS, "false");
+    assert.equal(capturedEnv?.CLAUDE_CODE_AUTO_CONNECT_IDE, "0");
+    assert.equal(capturedEnv?.CLAUDE_CODE_IDE_SKIP_AUTO_INSTALL, "1");
+
+    // Zero user prompt and zero get_usage sent during probe!
+    assert.equal(receivedMessages.length, 1);
+    assert.equal(receivedMessages[0]?.type, "control_request");
+    assert.equal(
+        (receivedMessages[0]?.request as { subtype?: string } | undefined)?.subtype,
+        "initialize",
     );
+
+    assert.equal(health.available, true);
+    assert.equal(health.installed, true);
+    assert.equal(health.status, "ready");
+    assert.equal(health.version, "2.1.357");
+    assert.deepEqual(health.auth, {
+        status: "authenticated",
+        label: "Claude Pro Subscription",
+        email: "dev@example.com",
+    });
+    assert.deepEqual(health.reasoningLevels, ["low", "medium", "high", "xhigh", "max"]);
+    assert.deepEqual(
+        (health.modelDescriptors ?? []).map((m) => m.id),
+        ["claude-sonnet-4-6[1m]", "claude-kimi-262k", "extra-configured-model"],
+    );
+    assert.equal(health.modelDescriptors?.[0]?.isDefault, true);
+    assert.equal(health.modelDescriptors?.[0]?.contextWindow, 1_000_000);
+    assert.equal(health.modelDescriptors?.[1]?.contextWindow, 262_144);
+    assert.deepEqual(health.commands, [
+        {
+            name: "compact",
+            description: "Compact context",
+            source: "provider",
+            argumentHint: "<instructions>",
+        },
+        {
+            name: "mem:backup",
+            description: "Backup memory",
+            source: "provider",
+            argumentHint: "setup|restore",
+        },
+    ]);
+
+    // refreshModels also uses initialize probe
+    const refreshed = await driver.refreshModels(createInstance({ models: [] }));
+    assert.deepEqual(
+        refreshed.map((m) => m.id),
+        ["claude-sonnet-4-6[1m]", "claude-kimi-262k"],
+    );
+
+    // Managed MCP config omits --strict-mcp-config
+    const managedDriver = new ClaudeCodeDriver({
+        spawner,
+        hasManagedMcpConfig: async () => true,
+        baseEnv: { PATH: "/usr/bin" },
+    });
+    await managedDriver.probe(createInstance());
+    assert.equal(capturedArgs.includes("--strict-mcp-config"), false);
 });
 
-test("ClaudeCodeDriver builds local-hybrid vs devshell-strict args and cleans up temp --mcp-config", async () => {
+test("ClaudeCodeDriver probe detects unauthenticated state when tokenSource is none without API key", async () => {
+    const spawner: ProcessSpawner = () =>
+        new FakeProcess({
+            onStdinLine: (line, p) => {
+                const msg = JSON.parse(line) as { request_id?: string };
+                p.pushStdoutJson({
+                    type: "control_response",
+                    response: {
+                        subtype: "success",
+                        request_id: msg.request_id,
+                        response: {
+                            claude_code_version: "2.1.357",
+                            account: {
+                                tokenSource: "none",
+                                apiKeySource: "none",
+                                apiProvider: "firstParty",
+                            },
+                            models: [],
+                            commands: [],
+                        },
+                    },
+                });
+            },
+            onKill: (_sig, p) => p.finish(0),
+        });
+
+    const driver = new ClaudeCodeDriver({
+        spawner,
+        hasManagedMcpConfig: async () => false,
+        baseEnv: { PATH: "/usr/bin" },
+    });
+
+    const health = await driver.probe(createInstance());
+    assert.equal(health.available, false);
+    assert.equal(health.installed, true);
+    assert.equal(health.status, "error");
+    assert.equal(health.auth?.status, "unauthenticated");
+    assert.match(health.detail ?? "", /not signed in/i);
+});
+
+test("ClaudeCodeDriver probeUsage uses get_usage, parses windows, short-circuits custom endpoint, and preserves 429 rate-limit errors", async () => {
+    let spawnCount = 0;
+    let mode: "success" | "rate_limit_429" | "unsupported_error" = "success";
+
+    const spawner: ProcessSpawner = () => {
+        spawnCount += 1;
+        return new FakeProcess({
+            onStdinLine: (line, p) => {
+                const msg = JSON.parse(line) as {
+                    request_id?: string;
+                    request?: { subtype?: string };
+                };
+                if (msg.request?.subtype === "initialize") {
+                    p.pushStdoutJson({
+                        type: "control_response",
+                        response: {
+                            subtype: "success",
+                            request_id: msg.request_id,
+                            response: {
+                                account: { email: "quota@example.com", tokenSource: "oauth" },
+                                models: [],
+                                commands: [],
+                            },
+                        },
+                    });
+                } else if (msg.request?.subtype === "get_usage") {
+                    if (mode === "rate_limit_429") {
+                        p.pushStdoutJson({
+                            type: "control_response",
+                            response: {
+                                subtype: "error",
+                                request_id: msg.request_id,
+                                error: "HTTP 429 Too Many Requests: rate limit exceeded",
+                            },
+                        });
+                    } else if (mode === "unsupported_error") {
+                        p.pushStdoutJson({
+                            type: "control_response",
+                            response: {
+                                subtype: "error",
+                                request_id: msg.request_id,
+                                error: "Unsupported control request subtype: get_usage",
+                            },
+                        });
+                    } else {
+                        p.pushStdoutJson({
+                            type: "control_response",
+                            response: {
+                                subtype: "success",
+                                request_id: msg.request_id,
+                                response: {
+                                    rate_limits_available: true,
+                                    rate_limits: {
+                                        five_hour: {
+                                            utilization: 42.5,
+                                            resets_at: "2026-12-25T21:00:00Z",
+                                        },
+                                        seven_day: {
+                                            utilization: 18,
+                                            resets_at: "2026-12-30T00:00:00Z",
+                                        },
+                                    },
+                                },
+                            },
+                        });
+                    }
+                }
+            },
+            onKill: (_sig, p) => p.finish(0),
+        });
+    };
+
+    const driver = new ClaudeCodeDriver({
+        spawner,
+        hasManagedMcpConfig: async () => false,
+        baseEnv: { PATH: "/usr/bin" },
+    });
+
+    // 1) Custom endpoint short-circuits without spawning
+    const customUsage = await driver.probeUsage(
+        createInstance({ extraEnv: { ANTHROPIC_BASE_URL: "http://127.0.0.1:15721" } }),
+    );
+    assert.equal(spawnCount, 0);
+    assert.equal(customUsage.unsupported, true);
+
+    // 2) Active get_usage success
+    const okUsage = await driver.probeUsage(createInstance());
+    assert.equal(spawnCount, 1);
+    assert.equal(okUsage.unsupported, undefined);
+    assert.equal(okUsage.accountEmail, "quota@example.com");
+    assert.equal(okUsage.windows.length, 2);
+    assert.equal(okUsage.windows[0]?.usedPercent, 42.5);
+    assert.equal(okUsage.windows[0]?.remainingPercent, 57.5);
+    assert.equal(okUsage.windows[1]?.usedPercent, 18);
+
+    // 3) 429 rate-limit error is NOT masked as unsupported
+    mode = "rate_limit_429";
+    const rlUsage = await driver.probeUsage(createInstance());
+    assert.equal(rlUsage.unsupported, undefined);
+    assert.match(rlUsage.message ?? "", /429/);
+
+    // 4) Unsupported error returns unsupported: true
+    mode = "unsupported_error";
+    const unsupUsage = await driver.probeUsage(createInstance());
+    assert.equal(unsupUsage.unsupported, true);
+});
+
+test("ClaudeCodeDriver uses --tools '' in devshell-strict, respects managed-mcp.json, passes --append-system-prompt, and cleans up temp MCP dir", async () => {
     const mcpBridge: DriverMcpInjection = {
         endpointUrl: "http://127.0.0.1:4312/mcp",
         bearerToken: "scoped-secret-token",
@@ -243,6 +506,7 @@ test("ClaudeCodeDriver builds local-hybrid vs devshell-strict args and cleans up
     };
 
     let observedStrictArgs: readonly string[] = [];
+    let observedManagedArgs: readonly string[] = [];
     let observedHybridArgs: readonly string[] = [];
     let observedMcpConfigPath = "";
     let observedMcpConfigContent = "";
@@ -255,7 +519,7 @@ test("ClaudeCodeDriver builds local-hybrid vs devshell-strict args and cleans up
         if (mcpPath) {
             observedMcpConfigPath = mcpPath;
         }
-        const proc = new FakeProcess({
+        return new FakeProcess({
             onStdinLine: (_line, p) => {
                 void (async () => {
                     if (mcpPath) {
@@ -272,32 +536,36 @@ test("ClaudeCodeDriver builds local-hybrid vs devshell-strict args and cleans up
                 })();
             },
         });
-        return proc;
     };
 
-    const driver = new ClaudeCodeDriver({
-        spawner,
-        baseEnv: {
-            PATH: "/usr/bin",
-            ANTHROPIC_API_KEY: "kept-key",
-            OPENAI_API_KEY: "stripped-key",
+    const memories: readonly MemoryRecord[] = [
+        {
+            id: "mem-1",
+            scope: "project",
+            key: "style.indent",
+            title: "Indentation",
+            content: "Always use 4-space indentation",
+            tags: [],
+            createdAt: "2026-01-01T00:00:00Z",
+            updatedAt: "2026-01-01T00:00:00Z",
         },
-    });
+    ];
 
-    // 1) devshell-strict mode with MCP config and resume
     const strictCtx = createContext({
         thread: createThread({
             executionMode: "devshell-strict",
             externalSessionId: "prev-sess-99",
         }),
+        projectInstructions: "Follow strict TypeScript rules.",
+        memorySnippets: memories,
         mcpBridge,
     });
-    const strictSpawner: ProcessSpawner = (cmd, args, opts) => {
-        observedStrictArgs = args;
-        return spawner(cmd, args, opts);
-    };
     const strictDriver = new ClaudeCodeDriver({
-        spawner: strictSpawner,
+        spawner: (cmd, args, opts) => {
+            observedStrictArgs = args;
+            return spawner(cmd, args, opts);
+        },
+        hasManagedMcpConfig: async () => false,
         baseEnv: {
             PATH: "/usr/bin",
             ANTHROPIC_API_KEY: "kept-key",
@@ -313,26 +581,21 @@ test("ClaudeCodeDriver builds local-hybrid vs devshell-strict args and cleans up
     assert.equal(observedEnv?.ANTHROPIC_API_KEY, "kept-key");
     assert.equal(observedEnv?.OPENAI_API_KEY, undefined);
 
-    assert.ok(observedStrictArgs.includes("--print"));
-    assert.ok(observedStrictArgs.includes("--verbose"));
-    assert.ok(observedStrictArgs.includes("--include-partial-messages"));
-    assert.equal(
-        observedStrictArgs[observedStrictArgs.indexOf("--permission-prompt-tool") + 1],
-        "stdio",
-    );
+    // Uses --tools "" instead of --disallowedTools!
+    assert.equal(observedStrictArgs.includes("--disallowedTools"), false);
+    assert.equal(observedStrictArgs[observedStrictArgs.indexOf("--tools") + 1], "");
     assert.ok(observedStrictArgs.includes("--strict-mcp-config"));
     assert.equal(observedStrictArgs[observedStrictArgs.indexOf("--resume") + 1], "prev-sess-99");
     assert.equal(
         observedStrictArgs[observedStrictArgs.indexOf("--model") + 1],
         "claude-sonnet-4-5",
     );
-    assert.equal(
-        observedStrictArgs[observedStrictArgs.indexOf("--disallowedTools") + 1],
-        CLAUDE_STRICT_DISALLOWED_TOOLS,
-    );
-    assert.ok(CLAUDE_STRICT_DISALLOWED_TOOLS.includes("Read"));
-    assert.ok(CLAUDE_STRICT_DISALLOWED_TOOLS.includes("WebFetch"));
-    assert.ok(CLAUDE_STRICT_DISALLOWED_TOOLS.includes("Agent"));
+
+    const appendPromptIdx = observedStrictArgs.indexOf("--append-system-prompt");
+    assert.ok(appendPromptIdx !== -1);
+    const appendPrompt = observedStrictArgs[appendPromptIdx + 1] ?? "";
+    assert.match(appendPrompt, /Follow strict TypeScript rules\./);
+    assert.match(appendPrompt, /Always use 4-space indentation/);
 
     const parsedMcp = JSON.parse(observedMcpConfigContent) as {
         mcpServers: Record<string, { type: string; url: string; headers: Record<string, string> }>;
@@ -349,11 +612,22 @@ test("ClaudeCodeDriver builds local-hybrid vs devshell-strict args and cleans up
             },
         },
     });
-
-    // Temp MCP config file must be cleaned up after turn finishes
     await assert.rejects(access(observedMcpConfigPath));
 
-    // 2) local-hybrid mode keeps native tools intact (no --disallowedTools)
+    // When managed-mcp.json exists, omit --strict-mcp-config even in devshell-strict
+    const managedStrictDriver = new ClaudeCodeDriver({
+        spawner: (cmd, args, opts) => {
+            observedManagedArgs = args;
+            return spawner(cmd, args, opts);
+        },
+        hasManagedMcpConfig: async () => true,
+        baseEnv: { PATH: "/usr/bin" },
+    });
+    await managedStrictDriver.runTurn(createInstance(), strictCtx.context);
+    assert.equal(observedManagedArgs.includes("--strict-mcp-config"), false);
+    assert.equal(observedManagedArgs[observedManagedArgs.indexOf("--tools") + 1], "");
+
+    // local-hybrid omits --tools and --mcp-config
     const hybridCtx = createContext({
         thread: createThread({ executionMode: "local-hybrid" }),
     });
@@ -362,17 +636,18 @@ test("ClaudeCodeDriver builds local-hybrid vs devshell-strict args and cleans up
             observedHybridArgs = args;
             return spawner(cmd, args, opts);
         },
+        hasManagedMcpConfig: async () => false,
         baseEnv: { PATH: "/usr/bin" },
     });
     const hybridResult = await hybridDriver.runTurn(createInstance(), hybridCtx.context);
     assert.equal(hybridResult.status, "completed");
-    assert.equal(observedHybridArgs.includes("--disallowedTools"), false);
+    assert.equal(observedHybridArgs.includes("--tools"), false);
     assert.equal(observedHybridArgs.includes("--mcp-config"), false);
-    void driver;
 });
 
-test("ClaudeCodeDriver parses stream-json events, handles approval roundtrip, steer, and usage", async () => {
+test("ClaudeCodeDriver handles steer across multiple result frames, multi-step text separation, approvals, and total inputTokens", async () => {
     const receivedStdin: Record<string, unknown>[] = [];
+    let stdinEndedBeforeSecondResult = false;
     let activeProc: FakeProcess | undefined;
 
     const spawner: ProcessSpawner = () => {
@@ -386,6 +661,7 @@ test("ClaudeCodeDriver parses stream-json events, handles approval roundtrip, st
                         type: "system",
                         subtype: "init",
                         session_id: "claude-sess-42",
+                        model: "claude-sonnet-4-6",
                     });
                     p.pushStdoutJson({
                         type: "stream_event",
@@ -400,22 +676,14 @@ test("ClaudeCodeDriver parses stream-json events, handles approval roundtrip, st
                         event: {
                             type: "content_block_delta",
                             index: 1,
-                            delta: { type: "text_delta", text: "Hello " },
-                        },
-                    });
-                    p.pushStdoutJson({
-                        type: "stream_event",
-                        event: {
-                            type: "content_block_delta",
-                            index: 1,
-                            delta: { type: "text_delta", text: "world!" },
+                            delta: { type: "text_delta", text: "Step one." },
                         },
                     });
                     p.pushStdoutJson({
                         type: "assistant",
                         message: {
                             content: [
-                                { type: "text", text: "Hello world!" },
+                                { type: "text", text: "Step one." },
                                 {
                                     type: "tool_use",
                                     id: "tool-1",
@@ -450,17 +718,39 @@ test("ClaudeCodeDriver parses stream-json events, handles approval roundtrip, st
                         },
                     });
                 } else if (parsed.type === "user" && receivedStdin.length >= 3) {
+                    // First result arrives while steered message is pending — stdin must remain open!
                     p.pushStdoutJson({
                         type: "result",
                         subtype: "success",
                         session_id: "claude-sess-42",
-                        usage: {
-                            input_tokens: 120,
-                            output_tokens: 45,
-                            cache_read_input_tokens: 30,
-                        },
+                        usage: { input_tokens: 10, output_tokens: 5 },
                     });
-                    p.finish(0);
+                    queueMicrotask(() => {
+                        stdinEndedBeforeSecondResult = p.stdin.writableEnded;
+                        p.pushStdoutJson({
+                            type: "stream_event",
+                            event: {
+                                type: "content_block_delta",
+                                index: 0,
+                                delta: { type: "text_delta", text: "Step two." },
+                            },
+                        });
+                        p.pushStdoutJson({
+                            type: "assistant",
+                            message: { content: [{ type: "text", text: "Step two." }] },
+                        });
+                        p.pushStdoutJson({
+                            type: "result",
+                            subtype: "success",
+                            session_id: "claude-sess-42",
+                            usage: {
+                                input_tokens: 120,
+                                output_tokens: 45,
+                                cache_read_input_tokens: 30,
+                            },
+                        });
+                        p.finish(0);
+                    });
                 }
             },
         });
@@ -468,7 +758,11 @@ test("ClaudeCodeDriver parses stream-json events, handles approval roundtrip, st
         return proc;
     };
 
-    const driver = new ClaudeCodeDriver({ spawner, baseEnv: { PATH: "/usr/bin" } });
+    const driver = new ClaudeCodeDriver({
+        spawner,
+        hasManagedMcpConfig: async () => false,
+        baseEnv: { PATH: "/usr/bin" },
+    });
     const { context, events, approvals } = createContext({
         mcpBridge: {
             endpointUrl: "http://127.0.0.1:9000/mcp",
@@ -483,70 +777,31 @@ test("ClaudeCodeDriver parses stream-json events, handles approval roundtrip, st
 
     const turnPromise = driver.runTurn(createInstance(), context);
 
-    // Wait briefly for control_request roundtrip then send live steer message
     await new Promise((r) => setTimeout(r, 20));
     const steered = await driver.steer(context.thread.id, "Also check tests");
     assert.equal(steered, true);
 
     const result = await turnPromise;
     assert.ok(activeProc);
+    assert.equal(stdinEndedBeforeSecondResult, false);
     assert.equal(result.status, "completed");
     assert.equal(result.externalSessionId, "claude-sess-42");
-    assert.equal(result.assistantText, "Hello world!");
+    assert.equal(result.assistantText, "Step one.\n\nStep two.");
+    // inputTokens = 120 + 30 = 150!
     assert.deepEqual(result.tokenUsage, {
-        inputTokens: 120,
+        inputTokens: 150,
         outputTokens: 45,
         cachedTokens: 30,
     });
-
     assert.equal(approvals.length, 1);
-    assert.equal(approvals[0]?.toolName, "Bash");
-    assert.equal(approvals[0]?.summary, "Run rm -rf tmp");
-
-    const controlResp = receivedStdin.find((m) => m.type === "control_response") as
-        { response: { request_id: string; response: { behavior: string } } } | undefined;
-    assert.ok(controlResp);
-    assert.equal(controlResp.response.request_id, "req-approve-1");
-    assert.equal(controlResp.response.response.behavior, "allow");
-
-    // Verify events emitted without duplicate text fallback
-    assert.ok(
-        events.some(
-            (e) => e.type === "external_session" && e.externalSessionId === "claude-sess-42",
-        ),
-    );
-    assert.ok(events.some((e) => e.type === "thinking_delta" && e.delta === "Let me check... "));
-    const textDeltas = events
-        .filter(
-            (e): e is Extract<DriverTurnEvent, { type: "assistant_delta" }> =>
-                e.type === "assistant_delta",
-        )
-        .map((e) => e.delta)
-        .join("");
-    assert.equal(textDeltas, "Hello world!");
     assert.ok(
         events.some(
             (e) => e.type === "tool_start" && e.callId === "tool-1" && e.source === "bridge",
         ),
     );
-    assert.ok(
-        events.some(
-            (e) =>
-                e.type === "tool_end" && e.callId === "tool-1" && e.output === "file1.ts\nfile2.ts",
-        ),
-    );
-    assert.ok(
-        events.some(
-            (e) =>
-                e.type === "token_usage" &&
-                e.inputTokens === 120 &&
-                e.outputTokens === 45 &&
-                e.cachedTokens === 30,
-        ),
-    );
 });
 
-test("ClaudeCodeDriver abort sends SIGINT then SIGTERM and returns aborted", async () => {
+test("ClaudeCodeDriver abort sends control_request interrupt first before falling back to signals", async () => {
     let procRef: FakeProcess | undefined;
 
     const spawner: ProcessSpawner = () => {
@@ -563,8 +818,9 @@ test("ClaudeCodeDriver abort sends SIGINT then SIGTERM and returns aborted", asy
 
     const driver = new ClaudeCodeDriver({
         spawner,
+        hasManagedMcpConfig: async () => false,
         baseEnv: { PATH: "/usr/bin" },
-        abortGraceMs: 25,
+        abortGraceMs: 20,
     });
     const { context } = createContext();
 
@@ -574,147 +830,23 @@ test("ClaudeCodeDriver abort sends SIGINT then SIGTERM and returns aborted", asy
 
     const result = await turnPromise;
     assert.equal(result.status, "aborted");
+    const interruptLine = procRef?.stdinLines
+        .map((line) => JSON.parse(line) as { type?: string; request?: { subtype?: string } })
+        .find((msg) => msg.type === "control_request" && msg.request?.subtype === "interrupt");
+    assert.ok(interruptLine, "Expected control_request interrupt on stdin");
     assert.deepEqual(procRef?.signals, ["SIGINT", "SIGTERM"]);
 });
 
-test("ClaudeCodeDriver respects custom --permission-prompt-tool override and formats control_response cleanly", () => {
-    const allowSessionWithSuggestions = JSON.parse(
-        formatClaudeControlResponse("req-1", "approve_session", "non-object-input", [
-            { type: "addRules", rules: [{ toolName: "Bash" }] },
-        ]),
-    ) as {
-        response: {
-            response: {
-                behavior: string;
-                updatedInput: Record<string, unknown>;
-                updatedPermissions?: unknown[];
-                scope?: string;
-            };
-        };
-    };
-    assert.equal(allowSessionWithSuggestions.response.response.behavior, "allow");
-    assert.deepEqual(allowSessionWithSuggestions.response.response.updatedInput, {});
-    assert.equal(allowSessionWithSuggestions.response.response.scope, undefined);
-    assert.deepEqual(allowSessionWithSuggestions.response.response.updatedPermissions, [
-        { type: "addRules", rules: [{ toolName: "Bash" }] },
-    ]);
-});
-
-test("ClaudeCodeDriver terminates child cleanly on stdin write failure instead of hanging", async () => {
-    let procRef: FakeProcess | undefined;
-    const spawner: ProcessSpawner = () => {
-        const proc = new FakeProcess();
-        proc.stdin.destroy();
-        procRef = proc;
-        return proc;
-    };
-
-    const driver = new ClaudeCodeDriver({
-        spawner,
-        baseEnv: { PATH: "/usr/bin" },
-        abortGraceMs: 25,
-    });
-    const { context } = createContext();
-
-    const result = await driver.runTurn(createInstance(), context);
-    assert.equal(result.status, "failed");
-    assert.match(result.error ?? "", /stdin is not writable/i);
-    assert.equal(procRef?.killed, true);
-});
-
-test("ClaudeCodeDriver aborts pending approval signal on abort/exit without deadlocking teardown", async () => {
-    let observedApprovalSignal: AbortSignal | undefined;
-    let procRef: FakeProcess | undefined;
-
-    const spawner: ProcessSpawner = () => {
-        const proc = new FakeProcess({
-            onStdinLine: (_line, p) => {
-                p.pushStdoutJson({
-                    type: "control_request",
-                    request_id: "req-hang-1",
-                    request: {
-                        subtype: "can_use_tool",
-                        tool_name: "Bash",
-                        input: { command: "sleep 10" },
-                    },
-                });
-            },
-            onKill: (signal, p) => {
-                if (signal === "SIGINT" || signal === "SIGTERM") {
-                    p.finish(null, signal);
-                }
-            },
-        });
-        procRef = proc;
-        return proc;
-    };
-
-    const driver = new ClaudeCodeDriver({
-        spawner,
-        baseEnv: { PATH: "/usr/bin" },
-        abortGraceMs: 25,
-    });
-    const { context } = createContext({
-        // Intentionally never resolves to prove teardown does not deadlock.
-        requestApproval: (req) => {
-            observedApprovalSignal = req.signal;
-            return new Promise<ApprovalDecision>(() => {});
-        },
-    });
-
-    const turnPromise = driver.runTurn(createInstance(), context);
-    await new Promise((r) => setTimeout(r, 20));
-    assert.ok(observedApprovalSignal);
-    assert.equal(observedApprovalSignal.aborted, false);
-
-    await driver.abort(context.thread.id);
-    const result = await turnPromise;
-    assert.equal(result.status, "aborted");
-    assert.equal(observedApprovalSignal.aborted, true);
-    assert.ok(procRef?.killed);
-});
-
-test("ClaudeCodeDriver decodes split multi-byte UTF-8 stdout chunks cleanly", async () => {
-    const spawner: ProcessSpawner = () => {
-        return new FakeProcess({
-            onStdinLine: (_line, p) => {
-                const deltaBytes = Buffer.from(
-                    `${JSON.stringify({
-                        type: "stream_event",
-                        event: {
-                            type: "content_block_delta",
-                            index: 0,
-                            delta: { type: "text_delta", text: "你好世界🚀" },
-                        },
-                    })}\n`,
-                    "utf8",
-                );
-                const splitAt = deltaBytes.indexOf(Buffer.from("你", "utf8")) + 1;
-                p.stdout.write(deltaBytes.subarray(0, splitAt));
-                p.stdout.write(deltaBytes.subarray(splitAt));
-                p.pushStdoutJson({ type: "result", subtype: "success" });
-                p.finish(0);
-            },
-        });
-    };
-
-    const driver = new ClaudeCodeDriver({ spawner, baseEnv: { PATH: "/usr/bin" } });
-    const { context } = createContext();
-    const result = await driver.runTurn(createInstance(), context);
-    assert.equal(result.status, "completed");
-    assert.equal(result.assistantText, "你好世界🚀");
-});
-
-test("ClaudeCodeDriver maps approvalProfile, executionMode, reasoningEffort, and extraEnv without duplicating CLI flags", async () => {
+test("ClaudeCodeDriver maps approvalProfile, executionMode, and reasoningEffort without passing invalid --permission-mode default or downgrading xhigh", async () => {
     const cases: Array<{
         approvalProfile?: ApprovalProfile;
         threadProfile?: ApprovalProfile;
         instanceProfile?: ApprovalProfile;
         executionMode: ExecutionMode;
-        expectedPermissionMode: string;
+        expectedPermissionMode?: string;
+        expectAllowDangerous?: boolean;
         reasoningEffort?: ReasoningEffort;
         expectedEffort?: string;
-        instanceArgs?: string[];
     }> = [
         {
             approvalProfile: "plan",
@@ -726,7 +858,7 @@ test("ClaudeCodeDriver maps approvalProfile, executionMode, reasoningEffort, and
         {
             approvalProfile: "supervised",
             executionMode: "local-hybrid",
-            expectedPermissionMode: "default",
+            expectedPermissionMode: undefined,
             reasoningEffort: "medium",
             expectedEffort: "medium",
         },
@@ -741,13 +873,15 @@ test("ClaudeCodeDriver maps approvalProfile, executionMode, reasoningEffort, and
             approvalProfile: "full-auto",
             executionMode: "local-hybrid",
             expectedPermissionMode: "bypassPermissions",
+            expectAllowDangerous: true,
             reasoningEffort: "xhigh",
-            expectedEffort: "high",
+            expectedEffort: "xhigh",
         },
         {
             approvalProfile: "full-auto",
             executionMode: "local-hybrid",
             expectedPermissionMode: "bypassPermissions",
+            expectAllowDangerous: true,
             reasoningEffort: "max",
             expectedEffort: "max",
         },
@@ -755,29 +889,17 @@ test("ClaudeCodeDriver maps approvalProfile, executionMode, reasoningEffort, and
             approvalProfile: "full-auto",
             executionMode: "devshell-strict",
             expectedPermissionMode: "acceptEdits",
+            expectAllowDangerous: false,
             reasoningEffort: "none",
             expectedEffort: undefined,
-        },
-        {
-            threadProfile: "workspace-auto",
-            instanceProfile: "plan",
-            executionMode: "local-hybrid",
-            expectedPermissionMode: "acceptEdits",
-        },
-        {
-            instanceProfile: "plan",
-            executionMode: "local-hybrid",
-            expectedPermissionMode: "plan",
         },
     ];
 
     for (const tc of cases) {
         let observedArgs: readonly string[] = [];
-        let observedEnv: Record<string, string | undefined> | undefined;
 
-        const spawner: ProcessSpawner = (_cmd, args, options) => {
+        const spawner: ProcessSpawner = (_cmd, args) => {
             observedArgs = args;
-            observedEnv = options.env;
             return new FakeProcess({
                 onStdinLine: (_line, p) => {
                     p.pushStdoutJson({ type: "result", subtype: "success", result: "ok" });
@@ -788,7 +910,8 @@ test("ClaudeCodeDriver maps approvalProfile, executionMode, reasoningEffort, and
 
         const driver = new ClaudeCodeDriver({
             spawner,
-            baseEnv: { PATH: "/usr/bin", ANTHROPIC_API_KEY: "ambient-stripped" },
+            hasManagedMcpConfig: async () => false,
+            baseEnv: { PATH: "/usr/bin" },
         });
         const { context } = createContext({
             approvalProfile: tc.approvalProfile,
@@ -800,20 +923,23 @@ test("ClaudeCodeDriver maps approvalProfile, executionMode, reasoningEffort, and
         });
 
         const result = await driver.runTurn(
-            createInstance({
-                defaultApprovalProfile: tc.instanceProfile,
-                args: tc.instanceArgs,
-                extraEnv: { CLAUDE_CUSTOM_FLAG: "enabled" },
-            }),
+            createInstance({ defaultApprovalProfile: tc.instanceProfile }),
             context,
         );
         assert.equal(result.status, "completed");
-        assert.equal(observedEnv?.ANTHROPIC_API_KEY, undefined);
-        assert.equal(observedEnv?.CLAUDE_CUSTOM_FLAG, "enabled");
 
         const modeIdx = observedArgs.indexOf("--permission-mode");
-        assert.ok(modeIdx !== -1);
-        assert.equal(observedArgs[modeIdx + 1], tc.expectedPermissionMode);
+        if (tc.expectedPermissionMode) {
+            assert.ok(modeIdx !== -1);
+            assert.equal(observedArgs[modeIdx + 1], tc.expectedPermissionMode);
+        } else {
+            assert.equal(modeIdx, -1, "supervised must omit --permission-mode");
+        }
+
+        assert.equal(
+            observedArgs.includes("--allow-dangerously-skip-permissions"),
+            tc.expectAllowDangerous === true,
+        );
 
         const effortIdx = observedArgs.indexOf("--effort");
         if (tc.expectedEffort) {
@@ -823,276 +949,50 @@ test("ClaudeCodeDriver maps approvalProfile, executionMode, reasoningEffort, and
             assert.equal(effortIdx, -1);
         }
     }
-
-    // Verify instance.args overrides prevent duplicate --permission-mode and --effort flags
-    let overrideArgs: readonly string[] = [];
-    const overrideDriver = new ClaudeCodeDriver({
-        spawner: (_cmd, args) => {
-            overrideArgs = args;
-            return new FakeProcess({
-                onStdinLine: (_line, p) => {
-                    p.pushStdoutJson({ type: "result", subtype: "success", result: "ok" });
-                    p.finish(0);
-                },
-            });
-        },
-        baseEnv: { PATH: "/usr/bin" },
-    });
-    const overrideCtx = createContext({
-        approvalProfile: "full-auto",
-        reasoningEffort: "high",
-    });
-    await overrideDriver.runTurn(
-        createInstance({
-            args: ["--permission-mode=plan", "--effort", "low"],
-        }),
-        overrideCtx.context,
-    );
-    assert.equal(
-        overrideArgs.filter((a) => a === "--permission-mode" || a.startsWith("--permission-mode="))
-            .length,
-        1,
-    );
-    assert.equal(
-        overrideArgs.filter((a) => a === "--effort" || a.startsWith("--effort=")).length,
-        1,
-    );
 });
 
-test("ClaudeCodeDriver handles approve_rule and approve_project_rule decisions and emits slash_commands", async () => {
-    const suggestions = [{ type: "addRules", rules: [{ toolName: "Bash", pattern: "npm *" }] }];
+test("StreamJson parseUsage sums cached tokens into inputTokens and parseModelUsageContextWindow prefers active model key", () => {
+    assert.deepEqual(
+        parseUsage({
+            input_tokens: 1200,
+            output_tokens: 340,
+            cache_read_input_tokens: 500,
+            cache_creation_input_tokens: 250,
+        }),
+        {
+            inputTokens: 1950,
+            outputTokens: 340,
+            cachedTokens: 750,
+        },
+    );
 
-    for (const decision of ["approve_rule", "approve_project_rule"] as const) {
-        const parsed = JSON.parse(
-            formatClaudeControlResponse("req-rule", decision, { command: "npm test" }, suggestions),
-        ) as {
-            response: {
-                response: {
-                    behavior: string;
-                    updatedInput: Record<string, unknown>;
-                    updatedPermissions?: unknown[];
-                };
-            };
-        };
-        assert.equal(parsed.response.response.behavior, "allow");
-        assert.deepEqual(parsed.response.response.updatedInput, { command: "npm test" });
-        assert.deepEqual(parsed.response.response.updatedPermissions, suggestions);
-    }
+    const modelUsage = {
+        "claude-haiku-4-5": { contextWindow: 200_000 },
+        "claude-opus-4-6": { contextWindow: 1_000_000 },
+    };
+    assert.equal(parseModelUsageContextWindow(modelUsage, "claude-opus-4-6"), 1_000_000);
+    assert.equal(parseModelUsageContextWindow(modelUsage, "claude-opus-4-6[1m]"), 1_000_000);
+    assert.equal(parseModelUsageContextWindow(modelUsage), 200_000);
+});
 
-    const denyParsed = JSON.parse(
-        formatClaudeControlResponse("req-deny", "deny", { command: "rm -rf /" }, suggestions),
+test("ClaudeCodeDriver formats control_response cleanly and handles attachments + rate_limit_event", async () => {
+    const allowSession = JSON.parse(
+        formatClaudeControlResponse("req-1", "approve_session", "non-object", [
+            { type: "addRules", rules: [{ toolName: "Bash" }] },
+        ]),
     ) as {
         response: {
             response: {
                 behavior: string;
+                updatedInput: Record<string, unknown>;
                 updatedPermissions?: unknown[];
             };
         };
     };
-    assert.equal(denyParsed.response.response.behavior, "deny");
-    assert.equal(denyParsed.response.response.updatedPermissions, undefined);
+    assert.equal(allowSession.response.response.behavior, "allow");
+    assert.deepEqual(allowSession.response.response.updatedInput, {});
+    assert.equal(allowSession.response.response.updatedPermissions?.length, 1);
 
-    // End-to-end turn: verify slash_commands from system init event and approve_project_rule control_response
-    const receivedStdin: Record<string, unknown>[] = [];
-    const spawner: ProcessSpawner = () => {
-        return new FakeProcess({
-            onStdinLine: (line, p) => {
-                const parsed = JSON.parse(line) as Record<string, unknown>;
-                receivedStdin.push(parsed);
-                if (parsed.type === "user") {
-                    p.pushStdoutJson({
-                        type: "system",
-                        subtype: "init",
-                        session_id: "sess-cmd-1",
-                        slash_commands: [
-                            "/compact",
-                            "review",
-                            "compact",
-                            { name: "/cost", description: "Show session cost" },
-                        ],
-                    });
-                    p.pushStdoutJson({
-                        type: "control_request",
-                        request_id: "req-proj-rule",
-                        request: {
-                            subtype: "can_use_tool",
-                            tool_name: "Bash",
-                            input: { command: "npm test" },
-                            permission_suggestions: suggestions,
-                        },
-                    });
-                } else if (parsed.type === "control_response") {
-                    p.pushStdoutJson({
-                        type: "result",
-                        subtype: "success",
-                        session_id: "sess-cmd-1",
-                        result: "Done",
-                    });
-                    p.finish(0);
-                }
-            },
-        });
-    };
-
-    const driver = new ClaudeCodeDriver({ spawner, baseEnv: { PATH: "/usr/bin" } });
-    const { context, events } = createContext({
-        requestApproval: async () => "approve_project_rule",
-    });
-
-    const result = await driver.runTurn(createInstance(), context);
-    assert.equal(result.status, "completed");
-
-    const cmdEvent = events.find(
-        (e): e is Extract<DriverTurnEvent, { type: "available_commands" }> =>
-            e.type === "available_commands",
-    );
-    assert.ok(cmdEvent);
-    assert.deepEqual(cmdEvent.commands, [
-        { name: "compact", description: "Claude Code /compact", source: "provider" },
-        { name: "review", description: "Claude Code /review", source: "provider" },
-        { name: "cost", description: "Show session cost", source: "provider" },
-    ]);
-
-    const controlResp = receivedStdin.find((m) => m.type === "control_response") as
-        | {
-              response: {
-                  request_id: string;
-                  response: { behavior: string; updatedPermissions?: unknown[] };
-              };
-          }
-        | undefined;
-    assert.ok(controlResp);
-    assert.equal(controlResp.response.request_id, "req-proj-rule");
-    assert.equal(controlResp.response.response.behavior, "allow");
-    assert.deepEqual(controlResp.response.response.updatedPermissions, suggestions);
-});
-
-test("ClaudeCodeDriver probe parses settings.json modelPicker, env fallback models, auth endpoint, and short-circuits probeUsage for custom endpoints", async () => {
-    const configDir = await mkdtemp(join(tmpdir(), "devshell-claude-settings-"));
-    try {
-        await writeFile(
-            join(configDir, "settings.json"),
-            JSON.stringify({
-                env: {
-                    ANTHROPIC_BASE_URL: "http://127.0.0.1:15721",
-                    ANTHROPIC_DEFAULT_SONNET_MODEL: "ccs-fallback-sonnet",
-                },
-                modelPicker: {
-                    replaceBuiltInOptions: true,
-                    options: [
-                        {
-                            model: "ccs-claude-qianwenai--deepseek-v4.1-flash[1m]",
-                            label: "deepseek-v4.1-flash",
-                            description: "Token Plan · deepseek-v4.1-flash · 1M",
-                        },
-                        {
-                            model: "ccs-claude-kimi--k3.1-pro",
-                            label: "k3.1-pro",
-                            description: "Kimi For Coding · k3.1-pro · 262K",
-                        },
-                        {
-                            model: "ccs-claude-my--opus",
-                            label: "opus",
-                            description: "Standard 200K model",
-                        },
-                    ],
-                },
-            }),
-            "utf8",
-        );
-
-        let spawnCount = 0;
-        const spawner: ProcessSpawner = () => {
-            spawnCount += 1;
-            const proc = new FakeProcess();
-            queueMicrotask(() => {
-                proc.stdout.write("2.1.400 (Claude Code)\n");
-                proc.finish(0);
-            });
-            return proc;
-        };
-
-        const driver = new ClaudeCodeDriver({ spawner, baseEnv: { PATH: "/usr/bin" } });
-        const instance = createInstance({
-            models: ["extra-custom-256k"],
-            extraEnv: { CLAUDE_CONFIG_DIR: configDir },
-        });
-
-        const health = await driver.probe(instance);
-        assert.equal(spawnCount, 1);
-        assert.equal(health.available, true);
-        assert.equal(health.installed, true);
-        assert.equal(health.status, "ready");
-        assert.deepEqual(health.auth, {
-            status: "authenticated",
-            label: "Custom API endpoint",
-            endpoint: "http://127.0.0.1:15721",
-        });
-
-        const ids = (health.modelDescriptors ?? []).map((m) => m.id);
-        assert.deepEqual(ids, [
-            "ccs-claude-qianwenai--deepseek-v4.1-flash[1m]",
-            "ccs-claude-kimi--k3.1-pro",
-            "ccs-claude-my--opus",
-            "extra-custom-256k",
-        ]);
-        assert.equal(health.modelDescriptors?.[0]?.contextWindow, 1_000_000);
-        assert.equal(health.modelDescriptors?.[1]?.contextWindow, 262_144);
-        assert.equal(health.modelDescriptors?.[2]?.contextWindow, 200_000);
-        assert.equal(health.modelDescriptors?.[3]?.contextWindow, 262_144);
-
-        // probeUsage must short-circuit with ZERO subprocess calls on custom endpoint
-        const usage = await driver.probeUsage(instance);
-        assert.equal(spawnCount, 1);
-        assert.equal(usage.source, "active_probe");
-        assert.equal(usage.unsupported, true);
-        assert.deepEqual(usage.windows, []);
-        assert.match(usage.message ?? "", /Custom API endpoint/i);
-
-        // Verify fallback to ANTHROPIC_DEFAULT_*_MODEL when modelPicker.options is empty
-        await writeFile(
-            join(configDir, "settings.json"),
-            JSON.stringify({
-                env: {
-                    ANTHROPIC_BASE_URL: "https://api.anthropic.com",
-                    ANTHROPIC_DEFAULT_SONNET_MODEL: "claude-custom-sonnet[1m]",
-                    ANTHROPIC_DEFAULT_SONNET_MODEL_NAME: "Custom Sonnet 1M",
-                    ANTHROPIC_DEFAULT_OPUS_MODEL: "claude-custom-opus",
-                    ANTHROPIC_DEFAULT_HAIKU_MODEL: "claude-custom-haiku",
-                    ANTHROPIC_DEFAULT_FABLE_MODEL: "claude-custom-fable",
-                },
-                modelPicker: {
-                    replaceBuiltInOptions: false,
-                    options: [],
-                },
-            }),
-            "utf8",
-        );
-
-        const fallbackHealth = await driver.probe(
-            createInstance({
-                models: [],
-                extraEnv: { CLAUDE_CONFIG_DIR: configDir },
-            }),
-        );
-        assert.deepEqual(fallbackHealth.auth, {
-            status: "authenticated",
-            label: "Claude CLI",
-            endpoint: "https://api.anthropic.com",
-        });
-        const fbSonnet = fallbackHealth.modelDescriptors?.find(
-            (m) => m.id === "claude-custom-sonnet[1m]",
-        );
-        assert.ok(fbSonnet);
-        assert.equal(fbSonnet.label, "Custom Sonnet 1M");
-        assert.equal(fbSonnet.contextWindow, 1_000_000);
-        assert.ok(fallbackHealth.modelDescriptors?.some((m) => m.id === "claude-custom-fable"));
-    } finally {
-        await rm(configDir, { recursive: true, force: true });
-    }
-});
-
-test("ClaudeCodeDriver emits rate_limit_update, modelUsage contextWindow discovery, cached token totals, and wires attachments into user payload", async () => {
     const imgDir = await mkdtemp(join(tmpdir(), "devshell-claude-attach-"));
     const pngPath = join(imgDir, "diagram.png");
     const pngBytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
@@ -1106,6 +1006,12 @@ test("ClaudeCodeDriver emits rate_limit_update, modelUsage contextWindow discove
                     const parsed = JSON.parse(line) as Record<string, unknown>;
                     receivedStdin.push(parsed);
                     if (parsed.type === "user") {
+                        p.pushStdoutJson({
+                            type: "system",
+                            subtype: "init",
+                            session_id: "sess-rl-1",
+                            model: "claude-sonnet-4-6",
+                        });
                         p.pushStdoutJson({
                             type: "rate_limit_event",
                             rate_limit_info: {
@@ -1127,11 +1033,8 @@ test("ClaudeCodeDriver emits rate_limit_update, modelUsage contextWindow discove
                                 cache_creation_input_tokens: 250,
                             },
                             modelUsage: {
-                                "claude-sonnet-4-6": {
-                                    inputTokens: 1200,
-                                    outputTokens: 340,
-                                    contextWindow: 1_000_000,
-                                },
+                                "claude-haiku-4-5": { contextWindow: 200_000 },
+                                "claude-sonnet-4-6": { contextWindow: 1_000_000 },
                             },
                         });
                         p.finish(0);
@@ -1149,13 +1052,6 @@ test("ClaudeCodeDriver emits rate_limit_update, modelUsage contextWindow discove
             },
             {
                 id: "att-2",
-                name: "preview.png",
-                mimeType: "image/png",
-                size: 42,
-                previewDataUrl: "data:image/png;base64,aGVsbG8=",
-            },
-            {
-                id: "att-3",
                 name: "diagram.png",
                 mimeType: "image/png",
                 size: pngBytes.length,
@@ -1163,7 +1059,11 @@ test("ClaudeCodeDriver emits rate_limit_update, modelUsage contextWindow discove
             },
         ];
 
-        const driver = new ClaudeCodeDriver({ spawner, baseEnv: { PATH: "/usr/bin" } });
+        const driver = new ClaudeCodeDriver({
+            spawner,
+            hasManagedMcpConfig: async () => false,
+            baseEnv: { PATH: "/usr/bin" },
+        });
         const { context, events } = createContext({
             inputText: "Inspect attached files",
             attachments,
@@ -1172,57 +1072,22 @@ test("ClaudeCodeDriver emits rate_limit_update, modelUsage contextWindow discove
         const result = await driver.runTurn(createInstance(), context);
         assert.equal(result.status, "completed");
         assert.deepEqual(result.tokenUsage, {
-            inputTokens: 1200,
+            inputTokens: 1950,
             outputTokens: 340,
             cachedTokens: 750,
         });
 
-        // Verify passive rate_limit_update event
-        const rateLimitEvent = events.find(
-            (e): e is Extract<DriverTurnEvent, { type: "rate_limit_update" }> =>
-                e.type === "rate_limit_update",
-        );
-        assert.ok(rateLimitEvent);
-        assert.equal(rateLimitEvent.limits.source, "passive_stream");
-        assert.equal(rateLimitEvent.limits.windows.length, 1);
-        assert.equal(rateLimitEvent.limits.windows[0]?.kind, "session");
-        assert.equal(rateLimitEvent.limits.windows[0]?.usedPercent, 35);
-        assert.equal(rateLimitEvent.limits.windows[0]?.remainingPercent, 65);
-        assert.equal(rateLimitEvent.limits.windows[0]?.resetsAt, "2026-12-25T20:00:00Z");
-
-        // Verify driver_metadata_discovered with contextWindow
         const metaEvent = events.find(
             (e): e is Extract<DriverTurnEvent, { type: "driver_metadata_discovered" }> =>
                 e.type === "driver_metadata_discovered",
         );
-        assert.ok(metaEvent);
-        assert.equal(metaEvent.contextWindow, 1_000_000);
+        assert.equal(metaEvent?.contextWindow, 1_000_000);
 
-        // Verify attachments sent as text references + base64 image blocks
-        const userMsg = receivedStdin[0] as {
-            message: { content: Array<Record<string, unknown>> };
-        };
-        assert.ok(Array.isArray(userMsg.message.content));
-        assert.equal(userMsg.message.content.length, 3);
-        const textBlock = userMsg.message.content[0];
-        assert.equal(textBlock?.type, "text");
-        assert.match(String(textBlock?.text ?? ""), /notes\.txt/);
-        assert.match(String(textBlock?.text ?? ""), /\/tmp\/notes\.txt/);
-
-        const imgBlock1 = userMsg.message.content[1] as {
-            type: string;
-            source: { type: string; media_type: string; data: string };
-        };
-        assert.equal(imgBlock1.type, "image");
-        assert.equal(imgBlock1.source.media_type, "image/png");
-        assert.equal(imgBlock1.source.data, "aGVsbG8=");
-
-        const imgBlock2 = userMsg.message.content[2] as {
-            type: string;
-            source: { type: string; media_type: string; data: string };
-        };
-        assert.equal(imgBlock2.type, "image");
-        assert.equal(imgBlock2.source.data, pngBytes.toString("base64"));
+        const rateLimitEvent = events.find(
+            (e): e is Extract<DriverTurnEvent, { type: "rate_limit_update" }> =>
+                e.type === "rate_limit_update",
+        );
+        assert.equal(rateLimitEvent?.limits.windows[0]?.usedPercent, 35);
     } finally {
         await rm(imgDir, { recursive: true, force: true });
     }

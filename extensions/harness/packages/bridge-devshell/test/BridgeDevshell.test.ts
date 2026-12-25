@@ -173,6 +173,8 @@ describe("ToolProjection name mapping", () => {
             ["task_inspect", "ds_task_inspect"],
             ["task_manage", "ds_task_manage"],
             ["code_eval", "ds_code_eval"],
+            ["environ_info", "ds_environ_info"],
+            ["environ_remote", "ds_environ_remote"],
         ];
 
         for (const [devshellName, bridgeName] of expected) {
@@ -431,22 +433,44 @@ describe("allowedInstances ACL enforcement", () => {
             verifyNoLeak,
         );
 
-        // When remoteManagement === true and allowedInstances is set, ds_code_eval is hidden/denied
-        // to prevent devshell.remote(...) bypass inside the VM.
+        // ds_code_eval is retained unless explicitly disallowed by policy (`codeMode: false`),
+        // and still enforces allowedInstances + non-remote execution.
         assert.equal(
             surface.tools.some((tool) => tool.name === "ds_code_eval"),
-            false,
+            true,
         );
         await assert.rejects(
             () =>
                 surface.callTool({
                     toolName: "ds_code_eval",
                     input: { source: "1 + 1" },
+                    instance: "gpu-box",
+                }),
+            verifyNoLeak,
+        );
+
+        // When policy explicitly sets codeMode: false, ds_code_eval is hidden and unavailable.
+        const noCodeSurface = new BridgeToolSurface({
+            client,
+            session,
+            executionMode: "devshell-strict",
+            allowedInstances: ["local", "gpu-box"],
+            codeMode: false,
+        });
+        assert.equal(
+            noCodeSurface.tools.some((tool) => tool.name === "ds_code_eval"),
+            false,
+        );
+        await assert.rejects(
+            () =>
+                noCodeSurface.callTool({
+                    toolName: "ds_code_eval",
+                    input: { source: "1 + 1" },
                 }),
             ToolUnavailableError,
         );
 
-        // Unauthorized remote instance embedded in file_edit changes header is rejected
+        // Unauthorized remote instance embedded in file_edit changes header (first line OR multi-hunk later lines) is rejected
         await assert.rejects(
             () =>
                 surface.callTool({
@@ -457,6 +481,54 @@ describe("allowedInstances ACL enforcement", () => {
                 }),
             verifyNoLeak,
         );
+        await assert.rejects(
+            () =>
+                surface.callTool({
+                    toolName: "ds_file_edit",
+                    input: {
+                        changes:
+                            "*** Begin Patch\n*** Update File: a.ts\n@@\n-a\n+b\n*** End Patch\ninstance: prod-secret\n*** Begin Patch\n*** End Patch",
+                    },
+                }),
+            verifyNoLeak,
+        );
+
+        // ds_environ_remote enforces allowedInstances on handle/instance and blocks unauthorized targets
+        const envRemoteTool: BridgeToolDefinition = {
+            name: "ds_environ_remote",
+            devshellName: "environ_remote",
+            description: "Manage remote environment",
+            inputSchema: {
+                type: "object",
+                properties: { command: { type: "string" }, handle: { type: "string" } },
+            },
+            supportsRemote: true,
+        };
+        const envRemoteSession = new FakeControlSession({
+            instance: "local",
+            workspace: "/repo",
+            remoteManagement: true,
+            extraTools: [envRemoteTool],
+        });
+        const envRemoteSurface = new BridgeToolSurface({
+            client,
+            session: envRemoteSession,
+            executionMode: "devshell-strict",
+            allowedInstances: ["local", "gpu-box"],
+        });
+        await assert.rejects(
+            () =>
+                envRemoteSurface.callTool({
+                    toolName: "ds_environ_remote",
+                    input: { command: "attach", handle: "prod-secret", workspace: "/app" },
+                }),
+            verifyNoLeak,
+        );
+        const allowedRemoteEnv = await envRemoteSurface.callTool({
+            toolName: "ds_environ_remote",
+            input: { command: "attach", handle: "gpu-box", workspace: "/app" },
+        });
+        assert.equal(allowedRemoteEnv.text, "ok:ds_environ_remote@local");
 
         // Local-only session with allowedInstances still exposes ds_code_eval, and rejects remote instance on it
         const localOnlySession = new FakeControlSession({
@@ -562,6 +634,35 @@ describe("allowedInstances ACL enforcement", () => {
                     input: { changes: "instance: prod-secret\n*** Begin Patch" },
                 }),
             InstanceAccessDeniedError,
+        );
+        // Multi-hunk file_edit scans later lines, ignores diff body lines (+/-/space), rejects conflicts
+        assert.equal(
+            extractRequestedInstance({
+                toolName: "ds_file_edit",
+                input: {
+                    changes:
+                        "*** Begin Patch\n*** Update File: a.ts\n@@\n+instance: prod-secret\n*** End Patch\ninstance: gpu-box\n*** Begin Patch\n*** End Patch",
+                },
+            }),
+            "gpu-box",
+        );
+        assert.throws(
+            () =>
+                extractRequestedInstance({
+                    toolName: "ds_file_edit",
+                    input: {
+                        changes:
+                            "instance: gpu-box\n*** Begin Patch\n*** End Patch\ninstance: prod-secret\n*** Begin Patch\n*** End Patch",
+                    },
+                }),
+            InstanceAccessDeniedError,
+        );
+        assert.equal(
+            extractRequestedInstance({
+                toolName: "ds_environ_remote",
+                input: { command: "attach", handle: "gpu-box" },
+            }),
+            "gpu-box",
         );
     });
 });
@@ -829,5 +930,264 @@ describe("Graceful offline Control IPC behavior", () => {
             serverRpc.close();
             serverEndpoint.close();
         }
+    });
+
+    it("starts unready remote targetInstance, honors AbortSignal without poisoning shared reprobe/connect, closes leaked mid-open sessions, resyncs dirty rebind rollback, and detects string structured errors", async () => {
+        class MemoryChannel extends ChannelBase {
+            #peer?: MemoryChannel;
+
+            link(peer: MemoryChannel): void {
+                this.#peer = peer;
+            }
+
+            async write(data: Uint8Array): Promise<void> {
+                if (this.closed) {
+                    throw new Error("Channel closed");
+                }
+                const copy = Uint8Array.from(data);
+                queueMicrotask(() => {
+                    this.#peer?.emitData(copy);
+                });
+            }
+
+            close(error?: Error): void {
+                if (this.closed) return;
+                this.finish(error);
+                this.#peer?.finish(error);
+            }
+        }
+
+        const serverEndpoint = new Endpoint({ host: TEST_CONTROL_HOST });
+        let delayHello = false;
+        let releaseHello: (() => void) | undefined;
+        const serverRpc = new Rpc(serverEndpoint.bind("server"));
+        serverRpc.handle("hello", async () => {
+            if (delayHello) {
+                await new Promise<void>((resolve) => {
+                    releaseHello = resolve;
+                });
+            }
+            return {
+                protocolVersion: CONTROL_PROTOCOL_VERSION,
+                serverVersion: "0.1.0",
+            };
+        });
+
+        let gpuReady = false;
+        let gpuStartCalls = 0;
+        const openSessionCalls: string[] = [];
+        let failRollbackWorkspace = false;
+        let failNextContextEnsure = false;
+        let openSessionPause: (() => void) | undefined;
+        let pauseNextOpenSession = false;
+
+        const objectRpc = new Rpc(serverEndpoint.bind("object"));
+        objectRpc.handle("invoke", async (req) => {
+            const payload = req as {
+                path?: string;
+                method?: string;
+                input?: Record<string, unknown>;
+            };
+            if (payload.path === "/instances" && payload.method === "list") {
+                return [
+                    {
+                        name: "local",
+                        provider: "local",
+                        homeDirectory: "/home/dev",
+                        snapshot: { ready: true },
+                    },
+                    {
+                        name: "gpu-box",
+                        provider: "ssh",
+                        homeDirectory: "/home/gpu",
+                        snapshot: { ready: gpuReady },
+                    },
+                ];
+            }
+            if (payload.path === "/config" && payload.method === "get") {
+                return {
+                    instances: [
+                        { name: "local", provider: "local", security: { remote: "allow" } },
+                        { name: "gpu-box", provider: "ssh", security: { remote: "allow" } },
+                    ],
+                };
+            }
+            if (payload.path === "/contexts" && payload.method === "ensureAutoSession") {
+                if (failNextContextEnsure) {
+                    failNextContextEnsure = false;
+                    throw new Error("context ensure failed");
+                }
+                return { ctxId: "ctx-1" };
+            }
+            if (payload.path === "/contexts" && payload.method === "resolve") {
+                return {
+                    environments: [{ instance: "gpu-box", workspace: "/home/gpu/work" }],
+                };
+            }
+            return {};
+        });
+
+        const { Stream } = await import("@portable-devshell/shared");
+        const gpuProcessPort = serverEndpoint.bind("process", "gpu-box");
+        const gpuProcessRpc = new Rpc(gpuProcessPort);
+        gpuProcessRpc.handle("snapshot", async () => ({
+            instance: "gpu-box",
+            snapshot: {
+                name: "gpu-box",
+                lastSeq: 1,
+                ready: gpuReady,
+                connectionState: gpuReady ? "connected" : "disconnected",
+                daemonState: gpuReady ? "running" : "stopped",
+                status: gpuReady ? "ready" : "stopped",
+            },
+        }));
+        const gpuProcessStream = new Stream(gpuProcessPort);
+        gpuProcessStream.onOpen(async (stream, name) => {
+            if (name !== "start") return;
+            gpuStartCalls += 1;
+            gpuReady = true;
+            await stream.close({
+                name: "gpu-box",
+                lastSeq: 2,
+                ready: true,
+                connectionState: "connected",
+                daemonState: "running",
+                status: "ready",
+            });
+        });
+
+        const localToolPort = serverEndpoint.bind("tool", "local");
+        const localToolRpc = new Rpc(localToolPort);
+        localToolRpc.handle("openSession", async (req) => {
+            const workspace = (req as { workspace: string }).workspace;
+            openSessionCalls.push(workspace);
+            if (pauseNextOpenSession) {
+                pauseNextOpenSession = false;
+                await new Promise<void>((resolve) => {
+                    openSessionPause = resolve;
+                });
+            }
+            if (failRollbackWorkspace && workspace === "/repo") {
+                failRollbackWorkspace = false;
+                throw new Error("rollback failed");
+            }
+            return {
+                workspace,
+                tools: [
+                    {
+                        name: "bash_run",
+                        description: "Run bash",
+                        inputSchema: {
+                            type: "object",
+                            properties: { command: { type: "string" } },
+                        },
+                    },
+                ],
+            };
+        });
+        localToolRpc.handle("closeSession", async () => ({}));
+
+        const localToolStream = new Stream(localToolPort);
+        localToolStream.onOpen(async (stream, name) => {
+            if (name !== "callStream") return;
+            await stream.close({ error: "string error message" });
+        });
+        const gpuToolStream = new Stream(serverEndpoint.bind("tool", "gpu-box"));
+        gpuToolStream.onOpen(async (stream, name) => {
+            if (name !== "callStream") return;
+            assert.equal(gpuReady, true, "remote gpu-box must be started before callStream");
+            await stream.close({ exitCode: 0, stdout: "gpu-ok" });
+        });
+
+        const openChannels: MemoryChannel[] = [];
+        const makeConnector = (): ControlIpcConnector =>
+            new ControlIpcConnector({
+                reprobeIntervalMs: 5_000,
+                sessionCloseTimeoutMs: 50,
+                connectChannel: async () => {
+                    const a = new MemoryChannel();
+                    const b = new MemoryChannel();
+                    a.link(b);
+                    b.link(a);
+                    openChannels.push(a);
+                    void serverEndpoint.accept(b);
+                    return a;
+                },
+            });
+
+        const connector = makeConnector();
+        try {
+            // 1. Shared reprobe: aborting Caller 1 does NOT poison Caller 2 or trigger false 5s lockout!
+            delayHello = true;
+            const c1 = new AbortController();
+            const p1 = connector.reprobeIfDisconnected(c1.signal);
+            const p2 = connector.reprobeIfDisconnected();
+            await new Promise((r) => setTimeout(r, 10));
+            c1.abort(new Error("caller1 aborted"));
+            await assert.rejects(() => p1, /caller1 aborted/u);
+            delayHello = false;
+            releaseHello?.();
+            assert.equal(await p2, true);
+            assert.equal(connector.isConnected(), true);
+
+            // 2. Remote unready targetInstance is started before callStreaming + string error detection
+            const session = await connector.openWorkspaceSession({
+                instance: "local",
+                workspace: "/repo",
+            });
+            const remoteRes = await session.callTool({
+                toolName: "ds_bash_run",
+                input: { command: "nvidia-smi" },
+                instance: "gpu-box",
+            });
+            assert.equal(gpuStartCalls, 1);
+            assert.match(remoteRes.text, /gpu-ok/u);
+
+            // String `error` field in structured result sets isError: true
+            const errRes = await session.callTool({
+                toolName: "ds_bash_run",
+                input: { command: "fail" },
+            });
+            assert.equal(errRes.isError, true);
+
+            // 3. rebindWorkspace rollback failure marks session dirty -> next callTool resyncs via openSession!
+            failNextContextEnsure = true;
+            failRollbackWorkspace = true;
+            await assert.rejects(() => session.rebindWorkspace("/other"), /context ensure failed/u);
+            const countBeforeResync = openSessionCalls.length;
+            await session.callTool({ toolName: "ds_bash_run", input: { command: "pwd" } });
+            assert.equal(openSessionCalls.length, countBeforeResync + 1);
+            assert.equal(openSessionCalls[openSessionCalls.length - 1], "/repo");
+
+            await session.close();
+        } finally {
+            await connector.close();
+        }
+
+        // 4. Closing connector mid-openWorkspaceSession closes endpoint immediately (zero socket leak)
+        const closingConnector = makeConnector();
+        pauseNextOpenSession = true;
+        const channelsBefore = openChannels.length;
+        const openPromise = closingConnector.openWorkspaceSession({
+            instance: "local",
+            workspace: "/repo",
+        });
+        for (let i = 0; i < 30 && openSessionPause === undefined; i += 1) {
+            await new Promise((r) => setTimeout(r, 5));
+        }
+        const closePromise = closingConnector.close();
+        openSessionPause?.();
+        await assert.rejects(() => openPromise, /closed/u);
+        await closePromise;
+        assert.equal(openChannels[channelsBefore]?.closed, true);
+
+        gpuToolStream.close();
+        localToolStream.close();
+        localToolRpc.close();
+        gpuProcessStream.close();
+        gpuProcessRpc.close();
+        objectRpc.close();
+        serverRpc.close();
+        serverEndpoint.close();
     });
 });

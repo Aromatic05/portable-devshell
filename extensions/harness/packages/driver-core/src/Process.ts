@@ -11,6 +11,7 @@ export interface ManagedChildProcess {
     readonly pid?: number;
     readonly killed: boolean;
     readonly exitCode: number | null;
+    readonly signalCode?: NodeJS.Signals | null;
     kill(signal?: NodeJS.Signals | number): boolean;
     on(event: "exit", listener: (code: number | null, signal: NodeJS.Signals | null) => void): this;
     on(
@@ -49,12 +50,52 @@ export type ProcessSpawner = (
 export const defaultProcessSpawner: ProcessSpawner = (command, args, options) =>
     spawn(command, [...args], options);
 
+export interface TerminateChildProcessOptions {
+    graceMs?: number;
+    detached?: boolean;
+}
+
+function hasChildExited(child: ManagedChildProcess): boolean {
+    return child.exitCode !== null || (child.signalCode !== undefined && child.signalCode !== null);
+}
+
+function sendTerminationSignal(
+    child: ManagedChildProcess,
+    signal: NodeJS.Signals,
+    detached: boolean,
+): void {
+    if (
+        detached &&
+        process.platform !== "win32" &&
+        typeof child.pid === "number" &&
+        child.pid > 0
+    ) {
+        try {
+            process.kill(-child.pid, signal);
+            return;
+        } catch {
+            // Fall back to direct child.kill when process group kill fails (e.g. ESRCH/EPERM).
+        }
+    }
+    child.kill(signal);
+}
+
 /**
- * Gracefully terminates a child process by closing stdin, sending SIGTERM,
- * and escalating to SIGKILL via an unref'd timer if the process does not exit
- * within `graceMs`.
+ * Gracefully terminates a child process (or its process group when `detached` is true)
+ * by closing stdin, sending SIGTERM, and escalating to SIGKILL via an unref'd timer
+ * if the process does not exit within `graceMs`.
  */
-export function terminateChildProcess(child: ManagedChildProcess, graceMs = 2_000): void {
+export function terminateChildProcess(
+    child: ManagedChildProcess,
+    graceMsOrOptions: number | TerminateChildProcessOptions = 2_000,
+): void {
+    const graceMs =
+        typeof graceMsOrOptions === "number"
+            ? graceMsOrOptions
+            : (graceMsOrOptions.graceMs ?? 2_000);
+    const detached =
+        typeof graceMsOrOptions === "number" ? false : (graceMsOrOptions.detached ?? false);
+
     try {
         if (child.stdin && !child.stdin.destroyed && child.stdin.writable) {
             child.stdin.end();
@@ -63,7 +104,7 @@ export function terminateChildProcess(child: ManagedChildProcess, graceMs = 2_00
         // Ignore closed stdin errors.
     }
 
-    if (child.exitCode !== null) {
+    if (hasChildExited(child)) {
         return;
     }
 
@@ -84,21 +125,21 @@ export function terminateChildProcess(child: ManagedChildProcess, graceMs = 2_00
     child.once("close", cleanup);
 
     try {
-        child.kill("SIGTERM");
+        sendTerminationSignal(child, "SIGTERM", detached);
     } catch {
         cleanup();
         return;
     }
 
-    if (exited || child.exitCode !== null) {
+    if (exited || hasChildExited(child)) {
         cleanup();
         return;
     }
 
     killTimer = setTimeout(() => {
-        if (!exited && child.exitCode === null) {
+        if (!exited && !hasChildExited(child)) {
             try {
-                child.kill("SIGKILL");
+                sendTerminationSignal(child, "SIGKILL", detached);
             } catch {
                 // Ignore kill errors if process already exited.
             }

@@ -1,5 +1,6 @@
+import { lstatSync, realpathSync } from "node:fs";
 import { readFile, stat } from "node:fs/promises";
-import { basename } from "node:path";
+import { basename, dirname, isAbsolute, relative, resolve, sep } from "node:path";
 import { StringDecoder } from "node:string_decoder";
 
 import type {
@@ -46,7 +47,7 @@ export const ACP_DRIVER_CAPABILITIES: DriverCapabilities = {
     streaming: true,
     thinking: true,
     resume: true,
-    steer: false,
+    steer: true,
     followUp: true,
     fork: false,
     rollbackConversation: false,
@@ -60,7 +61,14 @@ export const ACP_DRIVER_CAPABILITIES: DriverCapabilities = {
     vision: true,
 };
 
-const AGY_DEFAULT_MODES: readonly string[] = ["plan", "accept-edits", "auto"];
+const AGY_DEFAULT_MODES: readonly string[] = ["default", "plan", "auto_edit", "auto"];
+
+const PROMPT_STEERING_RELEASE: readonly [number, number, number] = [1, 5, 0];
+const EAGER_MCP_SERVERS_RELEASE: readonly [number, number, number] = [1, 5, 26];
+const AGY_USAGE_MIN_VERSION = "1.5.22";
+const DEFAULT_PROMPT_IDLE_TIMEOUT_MS = 300_000;
+const DEFAULT_PROMPT_MAX_TIMEOUT_MS = 3_600_000;
+const DEFAULT_RATE_LIMIT_BACKOFF_MS = 300_000;
 
 const ACP_REASONING_LEVELS: readonly ReasoningEffort[] = [
     "none",
@@ -88,7 +96,7 @@ const DATA_URL_BASE64_REGEX = /^data:([^;,]+);base64,([A-Za-z0-9+/=\s]+)$/u;
 const APPROVAL_PROFILE_MODE_CANDIDATES: Readonly<Record<ApprovalProfile, readonly string[]>> = {
     plan: ["plan"],
     supervised: ["default", "ask"],
-    "workspace-auto": ["accept-edits", "acceptEdits", "accept_edits"],
+    "workspace-auto": ["auto_edit", "accept-edits", "acceptEdits", "accept_edits"],
     "full-auto": ["auto", "yolo", "bypass-permissions", "bypassPermissions"],
 };
 
@@ -99,11 +107,14 @@ export interface AcpDriverOptions {
     modelsRefreshTimeoutMs?: number;
     usageProbeTimeoutMs?: number;
     rpcTimeoutMs?: number;
+    promptIdleTimeoutMs?: number;
+    promptMaxTimeoutMs?: number;
     abortGraceMs?: number;
 }
 
 interface ActiveAcpTurn {
     abort: () => void;
+    steer?: (message: string) => Promise<boolean>;
 }
 
 interface AcpPermissionOption {
@@ -178,6 +189,66 @@ function isAgyCommand(command: string): boolean {
         .replace(/\.(exe|cmd|bat)$/iu, "")
         .toLowerCase();
     return normalized === "agy";
+}
+
+function isAgyAgentName(name: string | undefined): boolean {
+    if (!name) return false;
+    return /antigravity|^agy(?:\b|_|-)/iu.test(name.trim());
+}
+
+export function parseAntigravityVersion(
+    version: string | null | undefined,
+): readonly [number, number, number] | undefined {
+    const match = /^(?:v|agy_acp_server_)?(\d+)\.(\d+)\.(\d+)/u.exec(version?.trim() ?? "");
+    if (match === null) return undefined;
+    return [Number(match[1]), Number(match[2]), Number(match[3])];
+}
+
+function compareAntigravityVersions(
+    left: readonly [number, number, number],
+    right: readonly [number, number, number],
+): number {
+    for (let index = 0; index < 3; index += 1) {
+        const diff = (left[index] ?? 0) - (right[index] ?? 0);
+        if (diff !== 0) return diff;
+    }
+    return 0;
+}
+
+function antigravitySteersWithPrompt(agentVersion: string | undefined): boolean {
+    const parsed = parseAntigravityVersion(agentVersion);
+    return parsed !== undefined && compareAntigravityVersions(parsed, PROMPT_STEERING_RELEASE) >= 0;
+}
+
+function antigravityAppendsSystemPrompt(agentCapabilities: Record<string, unknown>): boolean {
+    const meta = isRecord(agentCapabilities._meta) ? agentCapabilities._meta : undefined;
+    const agy = meta && isRecord(meta.antigravity) ? meta.antigravity : undefined;
+    const systemPrompt = agy && isRecord(agy.systemPrompt) ? agy.systemPrompt : undefined;
+    return systemPrompt?.append === true;
+}
+
+function isSystemPromptAppendExplicitlyDisabled(
+    agentCapabilities: Record<string, unknown>,
+): boolean {
+    const meta = isRecord(agentCapabilities._meta) ? agentCapabilities._meta : undefined;
+    const agy = meta && isRecord(meta.antigravity) ? meta.antigravity : undefined;
+    const systemPrompt = agy && isRecord(agy.systemPrompt) ? agy.systemPrompt : undefined;
+    return systemPrompt?.append === false;
+}
+
+export function resolveAntigravitySessionMode(
+    profile: ApprovalProfile,
+    availableModeIds: readonly string[],
+): string {
+    if (profile === "plan") {
+        return availableModeIds.includes("plan") ? "plan" : "default";
+    }
+    if (profile === "full-auto") {
+        return availableModeIds.includes("auto") ? "auto" : "default";
+    }
+    // agy CLI rejects `yolo` and `auto_edit`; keep `workspace-auto` and `supervised` in `default`
+    // and enforce client-side policy inside `session/request_permission`.
+    return "default";
 }
 
 function stripTerminalNoise(line: string): string {
@@ -354,6 +425,204 @@ export function parseAgyModelsOutput(stdout: string): ModelDescriptor[] {
     }
 
     return groupEffortSuffixedModels(rawEntries);
+}
+
+const AGY_USAGE_WINDOWS: Readonly<
+    Record<string, { kind: UsageQuotaWindow["kind"]; label: string; mins: number }>
+> = {
+    "5h": { kind: "session", label: "Session", mins: 5 * 60 },
+    weekly: { kind: "weekly", label: "Weekly", mins: 7 * 24 * 60 },
+    monthly: { kind: "monthly", label: "Monthly", mins: 30 * 24 * 60 },
+};
+
+function extractAccountEmailFromUsageData(
+    parsed: Record<string, unknown>,
+    data: Record<string, unknown>,
+): string | undefined {
+    const account = isRecord(parsed.account)
+        ? parsed.account
+        : isRecord(data.account)
+          ? data.account
+          : undefined;
+    const candidates: readonly (string | undefined)[] = [
+        asString(data.email),
+        asString(data.accountEmail),
+        asString(data.account_email),
+        asString(data.id_token_email),
+        account ? asString(account.email) : undefined,
+        asString(parsed.email),
+        asString(parsed.accountEmail),
+        asString(parsed.account_email),
+    ];
+    for (const candidate of candidates) {
+        const trimmed = candidate?.trim();
+        if (trimmed && trimmed.includes("@")) {
+            return trimmed;
+        }
+    }
+    return undefined;
+}
+
+export function parseAgyUsageJsonOutput(
+    stdout: string,
+    checkedAt = new Date().toISOString(),
+): DriverUsageLimits | undefined {
+    const trimmed = stdout.trim();
+    if (!trimmed.startsWith("{")) {
+        return undefined;
+    }
+
+    let raw: unknown;
+    try {
+        raw = JSON.parse(trimmed);
+    } catch {
+        return undefined;
+    }
+
+    if (!isRecord(raw)) return undefined;
+    const status = asString(raw.status);
+    const command = isRecord(raw.command) ? raw.command : undefined;
+    if (status !== "SUCCESS" || !command || asString(command.name) !== "usage") {
+        return {
+            checkedAt,
+            windows: [],
+            source: "active_probe",
+            message: "Failed to read Antigravity usage limits.",
+        };
+    }
+
+    const data = isRecord(command.data) ? command.data : undefined;
+    const groups = data && Array.isArray(data.groups) ? data.groups : undefined;
+    if (!data || !groups) {
+        return {
+            checkedAt,
+            windows: [],
+            source: "active_probe",
+            message: "Failed to read Antigravity usage limits.",
+        };
+    }
+
+    const accountEmail = extractAccountEmailFromUsageData(raw, data);
+    const groupRecords = groups.filter(isRecord);
+
+    const allBucketsEmpty = groupRecords.every((group) => {
+        const buckets = Array.isArray(group.buckets) ? group.buckets : [];
+        return buckets.length === 0;
+    });
+    const hasManagedAdminNote = groupRecords.some((group) => {
+        const description = asString(group.description);
+        return description !== undefined && /contact your administrator/iu.test(description);
+    });
+    if (allBucketsEmpty && hasManagedAdminNote) {
+        return {
+            checkedAt,
+            windows: [],
+            source: "active_probe",
+            unsupported: true,
+            message:
+                "Google does not report remaining quota for this account. Ask your administrator for usage details.",
+            ...(accountEmail ? { accountEmail } : {}),
+        };
+    }
+
+    const windows: UsageQuotaWindow[] = [];
+    for (const group of groupRecords) {
+        const rawGroupName = asString(group.name)
+            ?.trim()
+            .replace(/^(gemini|claude and gpt)\s+models$/iu, "$1");
+        const buckets = Array.isArray(group.buckets) ? group.buckets : [];
+        for (const rawBucket of buckets) {
+            if (!isRecord(rawBucket)) continue;
+            const id = asString(rawBucket.id)?.trim();
+            const fraction = asNumber(rawBucket.remaining_fraction);
+            if (!id || fraction === undefined || !Number.isFinite(fraction)) {
+                continue;
+            }
+
+            const resetTimeRaw = asString(rawBucket.reset_time)?.trim();
+            let resetsAt: string | undefined;
+            if (resetTimeRaw) {
+                const parsedResetMs = Date.parse(resetTimeRaw);
+                // An untouched bucket reports Unix epoch 0 (1970-01-01T00:00:00Z): filter it out.
+                if (Number.isFinite(parsedResetMs) && parsedResetMs <= 0) {
+                    continue;
+                }
+                if (Number.isFinite(parsedResetMs)) {
+                    resetsAt = new Date(parsedResetMs).toISOString();
+                } else {
+                    resetsAt = resetTimeRaw;
+                }
+            }
+
+            const windowKey = asString(rawBucket.window)?.trim() ?? "";
+            const windowMeta = AGY_USAGE_WINDOWS[windowKey];
+            const family =
+                rawGroupName ||
+                (id.startsWith("gemini-")
+                    ? "Gemini"
+                    : id.startsWith("3p-")
+                      ? "Claude and GPT"
+                      : "Antigravity");
+
+            const remainingPercent =
+                Math.round(Math.min(100, Math.max(0, fraction * 100)) * 10) / 10;
+            const usedPercent = Math.max(0, Math.round((100 - remainingPercent) * 10) / 10);
+            const bucketName = asString(rawBucket.name)?.trim();
+            const label =
+                windowMeta && family.toLowerCase() === "gemini"
+                    ? windowMeta.label
+                    : `${family} ${windowMeta?.kind ?? (bucketName || "quota")}`;
+
+            windows.push({
+                id,
+                kind: windowMeta?.kind ?? "other",
+                label,
+                usedPercent,
+                remainingPercent,
+                ...(resetsAt ? { resetsAt } : {}),
+                ...(windowMeta ? { windowDurationMins: windowMeta.mins } : {}),
+            });
+        }
+    }
+
+    if (windows.length === 0) {
+        return {
+            checkedAt,
+            windows: [],
+            source: "active_probe",
+            message: "Failed to read Antigravity usage: no active quota windows returned.",
+            ...(accountEmail ? { accountEmail } : {}),
+        };
+    }
+
+    return {
+        checkedAt,
+        windows,
+        source: "active_probe",
+        ...(accountEmail ? { accountEmail } : {}),
+    };
+}
+
+function isUnsupportedJsonFlagError(stderr: string, errorText: string): boolean {
+    const combined = `${stderr}\n${errorText}`;
+    return /unknown flag[^\n]*--json|unexpected argument[^\n]*--json|flag provided but not defined[^\n]*json|unrecognized option[^\n]*--json/iu.test(
+        combined,
+    );
+}
+
+function isRateLimitStderr(stderr: string, errorText: string): boolean {
+    const combined = `${stderr}\n${errorText}`;
+    return /\b429\b|too many requests|rate[- ]?limit|resource_exhausted|quota exceeded/iu.test(
+        combined,
+    );
+}
+
+function parseRetryAfterMs(text: string): number | undefined {
+    const match = /retry[- ]?after\s*[:=]\s*(\d+)/iu.exec(text);
+    if (!match?.[1]) return undefined;
+    const seconds = Number.parseInt(match[1], 10);
+    if (!Number.isFinite(seconds) || seconds <= 0) return undefined;
+    return Math.min(seconds * 1_000, 3_600_000);
 }
 
 export function parseAgyUsageOutput(
@@ -648,13 +917,18 @@ function resolveConcreteAcpModelId(
     desiredEffort: ReasoningEffort | undefined,
     availableIds: readonly string[],
 ): string {
-    if (availableIds.length === 0 || availableIds.includes(desiredModel)) {
+    if (availableIds.length === 0) {
         return desiredModel;
     }
-    if (desiredEffort) {
+    // Check effort-suffixed variant FIRST when desiredEffort is requested and desiredModel
+    // is a base stem, so desiredEffort is not silently ignored when both base and suffixed IDs exist.
+    if (desiredEffort && !EFFORT_SUFFIX_REGEX.test(desiredModel)) {
         const exactVariant = `${desiredModel}-${desiredEffort}`;
         const matched = availableIds.find((id) => id.toLowerCase() === exactVariant.toLowerCase());
         if (matched) return matched;
+    }
+    if (availableIds.includes(desiredModel)) {
+        return desiredModel;
     }
     for (const fallbackEffort of ["high", "medium", "low"] as const) {
         const candidate = `${desiredModel}-${fallbackEffort}`;
@@ -681,15 +955,18 @@ function formatAttachmentRef(attachment: AttachmentRecord): string {
 async function buildAcpPromptBlocks(
     promptText: string,
     attachments?: readonly AttachmentRecord[],
+    options: { readonly supportsImage?: boolean } = {},
 ): Promise<JsonObject[]> {
     const blocks: JsonObject[] = [{ type: "text", text: promptText }];
     if (!attachments || attachments.length === 0) {
         return blocks;
     }
 
+    const supportsImage = options.supportsImage === true;
+
     for (const attachment of attachments) {
         const isImage = attachment.mimeType.toLowerCase().startsWith("image/");
-        if (isImage) {
+        if (isImage && supportsImage) {
             if (attachment.previewDataUrl) {
                 const match = DATA_URL_BASE64_REGEX.exec(attachment.previewDataUrl.trim());
                 if (match?.[1] && match[2]) {
@@ -1027,8 +1304,8 @@ function parsePermissionOptions(rawOptions: unknown): AcpPermissionOption[] {
     return options;
 }
 
-function isRejectPermissionOption(option: AcpPermissionOption): boolean {
-    return option.kind !== undefined && option.kind.startsWith("reject_");
+function isAllowPermissionOption(option: AcpPermissionOption): boolean {
+    return option.kind !== undefined && option.kind.startsWith("allow_");
 }
 
 function selectPermissionOutcome(
@@ -1047,8 +1324,9 @@ function selectPermissionOutcome(
         const preferredKinds = isSessionScopeApproval(decision)
             ? ["allow_always", "allow_once"]
             : ["allow_once", "allow_always"];
+        // NEVER fall back to an unknown-kind option (which could be a deny/cancel button).
         const chosen =
-            findByKind(preferredKinds) ?? options.find((opt) => !isRejectPermissionOption(opt));
+            findByKind(preferredKinds) ?? options.find((opt) => isAllowPermissionOption(opt));
         if (chosen) {
             return { outcome: { outcome: "selected", optionId: chosen.optionId } };
         }
@@ -1078,16 +1356,424 @@ function parseTokenUsage(raw: unknown): TokenUsage | undefined {
 }
 
 function resolveToolSource(toolName: string, mcpBridge?: DriverMcpInjection): ToolCallSource {
-    if (mcpBridge && toolName.startsWith(`${mcpBridge.serverName}:`)) {
-        return "bridge";
+    if (mcpBridge) {
+        if (
+            toolName.startsWith(`${mcpBridge.serverName}:`) ||
+            toolName.startsWith(`mcp__${mcpBridge.serverName}__`) ||
+            toolName.startsWith(`mcp_${mcpBridge.serverName}_`)
+        ) {
+            return "bridge";
+        }
     }
-    if (mcpBridge && toolName.startsWith(`mcp__${mcpBridge.serverName}__`)) {
-        return "bridge";
-    }
-    if (toolName.startsWith("mcp__")) {
+    if (toolName.startsWith("mcp__") || toolName.startsWith("mcp_")) {
         return "mcp";
     }
     return "builtin";
+}
+
+const AGY_DIRECT_MCP_TITLE_REGEX = /^(?:Run|Running)\s+mcp_([A-Za-z0-9_-]+)\??$/u;
+const AGY_NATIVE_TOOL_TITLE_REGEX = /^(?:Run|Running)\s+([a-z][a-z0-9_]*)\??$/u;
+
+function extractAcpToolIdentity(
+    toolCall: Record<string, unknown>,
+    mcpBridge?: DriverMcpInjection,
+    fallbackName = "tool_call",
+): { readonly toolName: string; readonly source: ToolCallSource; readonly summary: string } {
+    const title = asString(toolCall.title)?.trim();
+    const kind = asString(toolCall.kind)?.trim();
+    const rawInput = isRecord(toolCall.rawInput) ? toolCall.rawInput : undefined;
+    const meta = isRecord(toolCall._meta) ? toolCall._meta : undefined;
+
+    // 1. Proxied MCP tool call (`call_mcp_tool` / `MCP Tool <name>?`) carries ServerName + ToolName
+    if (
+        rawInput &&
+        typeof rawInput.ServerName === "string" &&
+        rawInput.ServerName.trim().length > 0 &&
+        typeof rawInput.ToolName === "string" &&
+        rawInput.ToolName.trim().length > 0
+    ) {
+        const server = rawInput.ServerName.trim();
+        const tool = rawInput.ToolName.trim();
+        const toolName = `mcp__${server}__${tool}`;
+        return {
+            toolName,
+            source: resolveToolSource(toolName, mcpBridge),
+            summary: title ?? `Call ${toolName}`,
+        };
+    }
+
+    // 2. Explicit machine tool name in payload or _meta
+    const metaMcp = meta && isRecord(meta.mcp) ? meta.mcp : undefined;
+    const metaMcpServer = metaMcp ? asString(metaMcp.server)?.trim() : undefined;
+    const metaMcpTool = metaMcp ? asString(metaMcp.tool)?.trim() : undefined;
+    if (metaMcpServer && metaMcpTool) {
+        const toolName = `mcp__${metaMcpServer}__${metaMcpTool}`;
+        return {
+            toolName,
+            source: resolveToolSource(toolName, mcpBridge),
+            summary: title ?? `Call ${toolName}`,
+        };
+    }
+
+    const metaClaude = meta && isRecord(meta.claudeCode) ? meta.claudeCode : undefined;
+    const explicitName =
+        asString(toolCall.toolName)?.trim() ??
+        asString(toolCall.name)?.trim() ??
+        (meta
+            ? (asString(meta.toolName)?.trim() ?? asString(meta.tool_name)?.trim())
+            : undefined) ??
+        (metaClaude ? asString(metaClaude.toolName)?.trim() : undefined);
+    if (explicitName) {
+        return {
+            toolName: explicitName,
+            source: resolveToolSource(explicitName, mcpBridge),
+            summary: title ?? `Approve ACP permission for "${explicitName}"`,
+        };
+    }
+
+    // 3. Antigravity direct MCP title (`Run mcp_<server>_<tool>?` / `Running mcp_<server>_<tool>`)
+    if (title && typeof rawInput?.CommandLine !== "string") {
+        const directMcpMatch = AGY_DIRECT_MCP_TITLE_REGEX.exec(title);
+        if (directMcpMatch?.[1]) {
+            const rest = directMcpMatch[1];
+            if (mcpBridge && rest.startsWith(`${mcpBridge.serverName}_`)) {
+                const tool = rest.slice(mcpBridge.serverName.length + 1);
+                if (tool.length > 0) {
+                    const toolName = `mcp__${mcpBridge.serverName}__${tool}`;
+                    return {
+                        toolName,
+                        source: "bridge",
+                        summary: title,
+                    };
+                }
+            }
+            const toolName = `mcp_${rest}`;
+            return {
+                toolName,
+                source: resolveToolSource(toolName, mcpBridge),
+                summary: title,
+            };
+        }
+    }
+
+    // 4. Antigravity native tool title (`Run <snake_case>?` / `Running <snake_case>`)
+    if (title) {
+        const nativeMatch = AGY_NATIVE_TOOL_TITLE_REGEX.exec(title);
+        if (nativeMatch?.[1]) {
+            const toolName = nativeMatch[1];
+            return {
+                toolName,
+                source: resolveToolSource(toolName, mcpBridge),
+                summary: title,
+            };
+        }
+    }
+
+    const toolName = title || kind || fallbackName;
+    return {
+        toolName,
+        source: resolveToolSource(toolName, mcpBridge),
+        summary: title ?? `Approve ACP permission for "${toolName}"`,
+    };
+}
+
+function isInteractionQuestionRequest(
+    toolCall: Record<string, unknown>,
+    toolName: string,
+): boolean {
+    const toolCallId = asString(toolCall.toolCallId)?.trim() ?? "";
+    if (toolCallId.startsWith("interaction_")) {
+        return true;
+    }
+    return toolName === "ask_question";
+}
+
+function isHarnessMcpPermissionRequest(
+    toolCall: Record<string, unknown>,
+    toolName: string,
+    mcpBridge?: DriverMcpInjection,
+): boolean {
+    if (!mcpBridge) return false;
+    const rawInput = isRecord(toolCall.rawInput) ? toolCall.rawInput : undefined;
+    if (typeof rawInput?.CommandLine === "string") {
+        return false;
+    }
+    return resolveToolSource(toolName, mcpBridge) === "bridge";
+}
+
+const ACP_RAW_INPUT_PATH_KEYS: readonly string[] = [
+    "path",
+    "filePath",
+    "file_path",
+    "TargetFile",
+    "AbsolutePath",
+    "target_file",
+];
+
+function isCheckableAcpPath(value: unknown): value is string {
+    if (typeof value !== "string" || value.trim().length === 0 || value.includes("\0")) {
+        return false;
+    }
+    if (isAbsolute(value)) return true;
+    if (value.startsWith("~") || /^[A-Za-z][A-Za-z0-9+.-]*:/u.test(value)) return false;
+    if (sep === "/" && value.includes("\\")) return false;
+    return true;
+}
+
+function extractAcpChangedPaths(toolCall: Record<string, unknown>): readonly string[] | "unknown" {
+    const paths = new Set<string>();
+    let complete = true;
+    const recordPath = (value: unknown): void => {
+        if (!isCheckableAcpPath(value)) {
+            complete = false;
+            return;
+        }
+        paths.add(value);
+    };
+
+    const locations = toolCall.locations;
+    if (Array.isArray(locations)) {
+        for (const loc of locations) {
+            recordPath(isRecord(loc) ? loc.path : undefined);
+        }
+    } else if (locations !== undefined && locations !== null) {
+        complete = false;
+    }
+
+    const content = toolCall.content;
+    if (Array.isArray(content)) {
+        for (const entry of content) {
+            if (!isRecord(entry)) {
+                complete = false;
+                continue;
+            }
+            if (entry.type === "content" || entry.type === "terminal") continue;
+            if (entry.type !== "diff") {
+                complete = false;
+                continue;
+            }
+            if (entry.changes === undefined || entry.changes === null) {
+                recordPath(entry.path);
+                continue;
+            }
+            if (!Array.isArray(entry.changes)) {
+                complete = false;
+                continue;
+            }
+            if (entry.path !== undefined && entry.path !== null) {
+                recordPath(entry.path);
+            }
+            for (const change of entry.changes) {
+                if (!isRecord(change)) {
+                    complete = false;
+                    continue;
+                }
+                if (change.operation === "move") {
+                    recordPath(change.oldPath);
+                    recordPath(change.path);
+                } else if (
+                    change.operation === "add" ||
+                    change.operation === "delete" ||
+                    change.operation === "modify" ||
+                    change.operation === "copy"
+                ) {
+                    recordPath(change.path);
+                } else {
+                    complete = false;
+                }
+            }
+        }
+    } else if (content !== undefined && content !== null) {
+        complete = false;
+    }
+
+    const rawInput = isRecord(toolCall.rawInput) ? toolCall.rawInput : undefined;
+    if (rawInput) {
+        for (const key of ACP_RAW_INPUT_PATH_KEYS) {
+            const val = rawInput[key];
+            if (val !== undefined && val !== null) {
+                recordPath(val);
+            }
+        }
+    }
+
+    return complete && paths.size <= 256 ? [...paths] : "unknown";
+}
+
+function canonicalizePathForContainment(targetPath: string): string | undefined {
+    let candidate = targetPath;
+    const missingSuffix: string[] = [];
+
+    while (true) {
+        try {
+            return resolve(realpathSync.native(candidate), ...missingSuffix);
+        } catch (error) {
+            const code =
+                typeof error === "object" && error !== null && "code" in error
+                    ? (error as { code?: unknown }).code
+                    : undefined;
+            if (code !== "ENOENT") {
+                return undefined;
+            }
+        }
+
+        try {
+            lstatSync(candidate);
+            return undefined;
+        } catch (error) {
+            const code =
+                typeof error === "object" && error !== null && "code" in error
+                    ? (error as { code?: unknown }).code
+                    : undefined;
+            if (code !== "ENOENT") {
+                return undefined;
+            }
+        }
+
+        const parent = dirname(candidate);
+        if (parent === candidate) return undefined;
+        missingSuffix.unshift(basename(candidate));
+        candidate = parent;
+    }
+}
+
+function isPathWithinRoot(candidatePath: string, rootPath: string): boolean {
+    const rel = relative(rootPath, candidatePath);
+    return rel === "" || (rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel));
+}
+
+function isAcpMutationWithinWorkspace(
+    toolCall: Record<string, unknown>,
+    workspaceRoot: string,
+    unrestricted: boolean,
+): boolean {
+    const changedPaths = extractAcpChangedPaths(toolCall);
+    if (changedPaths === "unknown" || changedPaths.length === 0) {
+        return false;
+    }
+    if (unrestricted) {
+        return true;
+    }
+    const canonicalRoot = canonicalizePathForContainment(resolve(workspaceRoot));
+    if (!canonicalRoot) return false;
+
+    for (const changedPath of changedPaths) {
+        const resolvedPath = isAbsolute(changedPath)
+            ? changedPath
+            : resolve(workspaceRoot, changedPath);
+        const canonicalPath = canonicalizePathForContainment(resolvedPath);
+        if (!canonicalPath || !isPathWithinRoot(canonicalPath, canonicalRoot)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+function evaluateAntigravityPermissionDisposition(params: {
+    readonly profile: ApprovalProfile | undefined;
+    readonly currentModeId: string | undefined;
+    readonly toolCall: Record<string, unknown>;
+    readonly toolName: string;
+    readonly workspaceRoot: string;
+    readonly workspaceScope?: "worktree-only" | "project-root" | "unrestricted";
+    readonly mcpBridge?: DriverMcpInjection;
+}): "allow" | "ask" {
+    const { profile, currentModeId, toolCall, toolName, workspaceRoot, workspaceScope, mcpBridge } =
+        params;
+
+    // 1. Harness MCP bridge tools enforce their own policy inside ScopedMcpBridge;
+    // auto-allow in workspace-auto / full-auto so the user is not double-prompted.
+    if (
+        (profile === "workspace-auto" || profile === "full-auto") &&
+        isHarnessMcpPermissionRequest(toolCall, toolName, mcpBridge)
+    ) {
+        return "allow";
+    }
+
+    // 2. full-auto: if agy native Auto is active it already reviewed the action and escalated;
+    // otherwise agy stayed in `default` and we enforce full-auto client-side.
+    if (profile === "full-auto") {
+        return currentModeId === "auto" ? "ask" : "allow";
+    }
+
+    // 3. workspace-auto: agy stays in `default`; auto-allow reads and in-workspace file edits.
+    if (profile === "workspace-auto") {
+        const kind = asString(toolCall.kind)?.trim().toLowerCase() ?? "";
+        if (kind === "read" || kind === "search" || kind === "think") {
+            return "allow";
+        }
+        if (kind === "edit" || kind === "delete" || kind === "move") {
+            return isAcpMutationWithinWorkspace(
+                toolCall,
+                workspaceRoot,
+                workspaceScope === "unrestricted",
+            )
+                ? "allow"
+                : "ask";
+        }
+        return "ask";
+    }
+
+    return "ask";
+}
+
+interface AcpAuthMethod {
+    readonly id: string;
+    readonly type?: string;
+}
+
+function parseAcpAuthMethods(raw: unknown): AcpAuthMethod[] {
+    if (!Array.isArray(raw)) return [];
+    const methods: AcpAuthMethod[] = [];
+    for (const item of raw) {
+        if (!isRecord(item)) continue;
+        const id = asString(item.id)?.trim();
+        if (!id) continue;
+        methods.push({
+            id,
+            type: asString(item.type)?.trim(),
+        });
+    }
+    return methods;
+}
+
+function selectAcpAuthMethodId(
+    authMethods: readonly AcpAuthMethod[],
+    isAgySession: boolean,
+): string | undefined {
+    if (isAgySession) {
+        const personal = authMethods.find((m) => m.id === "oauth-personal");
+        if (personal) return personal.id;
+    }
+    const agentMethod = authMethods.find((m) => m.type === undefined || m.type === "agent");
+    if (agentMethod) return agentMethod.id;
+    return isAgySession ? "oauth-personal" : undefined;
+}
+
+function formatElicitationNotice(params: unknown): string {
+    if (!isRecord(params)) {
+        return "ACP agent requested interactive user input (elicitation cancelled).";
+    }
+    const message = asString(params.message)?.trim();
+    const schema = isRecord(params.requestedSchema) ? params.requestedSchema : undefined;
+    const properties = schema && isRecord(schema.properties) ? schema.properties : undefined;
+    const titles: string[] = [];
+    if (properties) {
+        for (const [key, field] of Object.entries(properties)) {
+            if (key.endsWith("_other")) continue;
+            if (isRecord(field)) {
+                const title = asString(field.title)?.trim();
+                if (title) titles.push(title);
+            }
+        }
+    }
+    if (titles.length > 0) {
+        return `ACP agent asked: ${titles.join(" / ")} (interactive elicitation is not supported in this turn).`;
+    }
+    if (message) {
+        return `ACP agent requested input: ${message} (interactive elicitation is not supported in this turn).`;
+    }
+    return "ACP agent requested interactive user input (elicitation cancelled).";
 }
 
 export class AcpDriver implements EngineDriver {
@@ -1100,6 +1786,8 @@ export class AcpDriver implements EngineDriver {
     private readonly modelsRefreshTimeoutMs: number;
     private readonly usageProbeTimeoutMs: number;
     private readonly rpcTimeoutMs: number;
+    private readonly promptIdleTimeoutMs: number;
+    private readonly promptMaxTimeoutMs: number;
     private readonly abortGraceMs: number;
     private readonly activeTurns = new Map<string, ActiveAcpTurn>();
 
@@ -1111,6 +1799,8 @@ export class AcpDriver implements EngineDriver {
             options.modelsRefreshTimeoutMs ?? AGY_MODELS_REFRESH_TIMEOUT_MS;
         this.usageProbeTimeoutMs = options.usageProbeTimeoutMs ?? AGY_USAGE_PROBE_TIMEOUT_MS;
         this.rpcTimeoutMs = options.rpcTimeoutMs ?? 30_000;
+        this.promptIdleTimeoutMs = options.promptIdleTimeoutMs ?? DEFAULT_PROMPT_IDLE_TIMEOUT_MS;
+        this.promptMaxTimeoutMs = options.promptMaxTimeoutMs ?? DEFAULT_PROMPT_MAX_TIMEOUT_MS;
         this.abortGraceMs = options.abortGraceMs ?? 2_000;
     }
 
@@ -1199,21 +1889,97 @@ export class AcpDriver implements EngineDriver {
         }
 
         const env = buildChildEnv(this.baseEnv, instance);
-        const capture = await runCliCaptureStdout(this.spawner, instance.command, ["usage"], env, {
-            timeoutMs: this.usageProbeTimeoutMs,
-            signal,
-            graceMs: this.abortGraceMs,
-        });
-        if (!capture.ok) {
+        const jsonCapture = await runCliCaptureStdout(
+            this.spawner,
+            instance.command,
+            ["usage", "--json"],
+            env,
+            {
+                timeoutMs: this.usageProbeTimeoutMs,
+                signal,
+                graceMs: this.abortGraceMs,
+            },
+        );
+
+        if (jsonCapture.ok) {
+            const parsedJson = parseAgyUsageJsonOutput(jsonCapture.stdout, checkedAt);
+            if (parsedJson !== undefined) {
+                return parsedJson;
+            }
+            return parseAgyUsageOutput(jsonCapture.stdout, checkedAt);
+        }
+
+        // Fall back to legacy TSV output ONLY when `--json` flag is rejected as unsupported.
+        if (isUnsupportedJsonFlagError(jsonCapture.stderr, jsonCapture.error ?? "")) {
+            const tsvCapture = await runCliCaptureStdout(
+                this.spawner,
+                instance.command,
+                ["usage"],
+                env,
+                {
+                    timeoutMs: this.usageProbeTimeoutMs,
+                    signal,
+                    graceMs: this.abortGraceMs,
+                },
+            );
+            if (tsvCapture.ok) {
+                return parseAgyUsageOutput(tsvCapture.stdout, checkedAt);
+            }
+            return this.formatAgyUsageProbeFailure(tsvCapture.stderr, tsvCapture.error, checkedAt);
+        }
+
+        return this.formatAgyUsageProbeFailure(jsonCapture.stderr, jsonCapture.error, checkedAt);
+    }
+
+    private formatAgyUsageProbeFailure(
+        stderr: string,
+        errorText: string | undefined,
+        checkedAt: string,
+    ): DriverUsageLimits {
+        const combined = `${stderr}\n${errorText ?? ""}`.trim();
+        const detail = stderr.trim() || errorText?.trim() || "Failed to probe agy usage";
+
+        if (/please sign in|not signed in|unauthenticated/iu.test(combined)) {
             return {
                 checkedAt,
                 windows: [],
                 source: "active_probe",
-                message: capture.error ?? "Failed to probe agy usage",
+                unsupported: true,
+                message: "Sign in with Google to see Antigravity limits.",
             };
         }
 
-        return parseAgyUsageOutput(capture.stdout, checkedAt);
+        if (/unexpected argument "usage"|unknown command "usage"/iu.test(combined)) {
+            return {
+                checkedAt,
+                windows: [],
+                source: "active_probe",
+                unsupported: true,
+                message: `Update Antigravity to ${AGY_USAGE_MIN_VERSION} or newer to see limits.`,
+            };
+        }
+
+        if (isRateLimitStderr(stderr, errorText ?? "")) {
+            const checkedAtMs = Date.parse(checkedAt);
+            const retryAfterMs = parseRetryAfterMs(combined) ?? DEFAULT_RATE_LIMIT_BACKOFF_MS;
+            const backoffUntil = Number.isFinite(checkedAtMs)
+                ? new Date(checkedAtMs + retryAfterMs).toISOString()
+                : undefined;
+            return {
+                checkedAt,
+                ...(backoffUntil !== undefined ? { backoffUntil } : {}),
+                windows: [],
+                source: "active_probe",
+                message: detail,
+            };
+        }
+
+        return {
+            checkedAt,
+            windows: [],
+            source: "active_probe",
+            message: detail,
+        };
     }
 
     async runTurn(
@@ -1231,7 +1997,11 @@ export class AcpDriver implements EngineDriver {
             };
         }
 
-        if (context.thread.executionMode === "devshell-strict") {
+        if (
+            context.thread.executionMode === "devshell-strict" ||
+            context.capabilityBoundary?.executionMode === "devshell-strict" ||
+            context.thread.capabilityBoundary?.executionMode === "devshell-strict"
+        ) {
             return {
                 status: "failed",
                 error: 'Driver "acp" does not support disabling built-in tools required for "devshell-strict" mode',
@@ -1240,7 +2010,18 @@ export class AcpDriver implements EngineDriver {
 
         const env = buildChildEnv(this.baseEnv, instance);
         const cwd = context.thread.target.worktree?.path ?? context.thread.target.path;
-        const args = [...(instance.args ?? [])];
+        const sessionCwd = cwd || process.cwd();
+        const rawArgs = [...(instance.args ?? [])];
+        const isAgyCmd = isAgyCommand(instance.command);
+        const args = isAgyCmd && !rawArgs.includes("acp") ? ["acp", ...rawArgs] : rawArgs;
+
+        const effectiveApprovalProfile =
+            context.approvalProfile ??
+            context.thread.approvalProfile ??
+            instance.defaultApprovalProfile;
+        const effectiveWorkspaceScope =
+            context.capabilityBoundary?.workspaceScope ??
+            context.thread.capabilityBoundary?.workspaceScope;
 
         context.emit({ type: "startup_phase", phase: "spawning_acp" });
 
@@ -1270,6 +2051,9 @@ export class AcpDriver implements EngineDriver {
         const approvalController = new AbortController();
         const stderrDecoder = new StringDecoder("utf8");
         let stderrBuffer = "";
+        let isAgySession = isAgyCmd;
+        let canSteer = false;
+        let promptInFlight = false;
         let externalSessionId = context.thread.externalSessionId;
         let currentModeId: string | undefined;
         let assistantText = "";
@@ -1278,13 +2062,38 @@ export class AcpDriver implements EngineDriver {
         let exited = false;
         let suppressUpdates = false;
         let killTimer: ReturnType<typeof setTimeout> | undefined;
+        let onPromptActivity: (() => void) | undefined;
+        let pendingApprovalCount = 0;
+        let pausePromptIdleTimer: (() => void) | undefined;
+        let resumePromptIdleTimer: (() => void) | undefined;
+        const inFlightSteerPrompts: Array<Promise<unknown>> = [];
 
         const startedTools = new Set<string>();
         const endedTools = new Set<string>();
         const toolStartTimes = new Map<string, number>();
 
-        const assistantItemId = `${context.turnId}:assistant`;
-        const thinkingItemId = `${context.turnId}:thinking`;
+        let assistantSegment = 0;
+        let thinkingSegment = 0;
+        let hasAssistantContentInSegment = false;
+        let hasThinkingContentInSegment = false;
+        const currentAssistantItemId = (): string =>
+            assistantSegment === 0
+                ? `${context.turnId}:assistant`
+                : `${context.turnId}:assistant:${assistantSegment}`;
+        const currentThinkingItemId = (): string =>
+            thinkingSegment === 0
+                ? `${context.turnId}:thinking`
+                : `${context.turnId}:thinking:${thinkingSegment}`;
+        const rotateMessageSegments = (): void => {
+            if (hasAssistantContentInSegment) {
+                assistantSegment += 1;
+                hasAssistantContentInSegment = false;
+            }
+            if (hasThinkingContentInSegment) {
+                thinkingSegment += 1;
+                hasThinkingContentInSegment = false;
+            }
+        };
 
         child.stderr?.on("data", (chunk: Buffer | string) => {
             if (stderrBuffer.length < 16_384) {
@@ -1321,6 +2130,7 @@ export class AcpDriver implements EngineDriver {
         });
 
         rpc.setNotificationHandler((method, params) => {
+            onPromptActivity?.();
             if (method !== "session/update" || !isRecord(params)) return;
             const update = isRecord(params.update) ? params.update : params;
             const kind = asString(update.sessionUpdate) ?? asString(update.session_update);
@@ -1391,10 +2201,11 @@ export class AcpDriver implements EngineDriver {
             if (kind === "agent_message_chunk") {
                 const delta = extractContentText(update.content);
                 if (delta) {
+                    hasAssistantContentInSegment = true;
                     assistantText += delta;
                     context.emit({
                         type: "assistant_delta",
-                        itemId: assistantItemId,
+                        itemId: currentAssistantItemId(),
                         delta,
                     });
                 }
@@ -1404,9 +2215,10 @@ export class AcpDriver implements EngineDriver {
             if (kind === "agent_thought_chunk") {
                 const delta = extractContentText(update.content);
                 if (delta) {
+                    hasThinkingContentInSegment = true;
                     context.emit({
                         type: "thinking_delta",
-                        itemId: thinkingItemId,
+                        itemId: currentThinkingItemId(),
                         delta,
                     });
                 }
@@ -1416,17 +2228,18 @@ export class AcpDriver implements EngineDriver {
             if (kind === "tool_call") {
                 const callId = asString(update.toolCallId);
                 if (!callId) return;
-                const toolName = asString(update.title) ?? asString(update.kind) ?? "tool_call";
+                const identity = extractAcpToolIdentity(update, context.mcpBridge);
                 const input = update.rawInput !== undefined ? toJsonValue(update.rawInput) : {};
 
                 if (!startedTools.has(callId)) {
+                    rotateMessageSegments();
                     startedTools.add(callId);
                     toolStartTimes.set(callId, Date.now());
                     context.emit({
                         type: "tool_start",
                         callId,
-                        toolName,
-                        source: resolveToolSource(toolName, context.mcpBridge),
+                        toolName: identity.toolName,
+                        source: identity.source,
                         input,
                     });
                 }
@@ -1441,16 +2254,16 @@ export class AcpDriver implements EngineDriver {
                 if (status === "completed" || status === "failed" || status === "cancelled") {
                     if (endedTools.has(callId)) return;
                     if (!startedTools.has(callId)) {
+                        rotateMessageSegments();
                         startedTools.add(callId);
-                        const toolName =
-                            asString(update.title) ?? asString(update.kind) ?? "tool_call";
+                        const identity = extractAcpToolIdentity(update, context.mcpBridge);
                         const input =
                             update.rawInput !== undefined ? toJsonValue(update.rawInput) : {};
                         context.emit({
                             type: "tool_start",
                             callId,
-                            toolName,
-                            source: resolveToolSource(toolName, context.mcpBridge),
+                            toolName: identity.toolName,
+                            source: identity.source,
                             input,
                         });
                     }
@@ -1493,6 +2306,17 @@ export class AcpDriver implements EngineDriver {
         });
 
         rpc.setRequestHandler(async (method, params) => {
+            onPromptActivity?.();
+
+            if (method === "elicitation/create") {
+                context.emit({
+                    type: "notice",
+                    level: "info",
+                    text: formatElicitationNotice(params),
+                });
+                return { action: "cancel" };
+            }
+
             if (method === "session/request_permission") {
                 if (aborted || exited || approvalController.signal.aborted) {
                     return { outcome: { outcome: "cancelled" } };
@@ -1500,27 +2324,64 @@ export class AcpDriver implements EngineDriver {
 
                 const payload = isRecord(params) ? params : {};
                 const toolCall = isRecord(payload.toolCall) ? payload.toolCall : {};
-                const toolName =
-                    asString(toolCall.title) ?? asString(toolCall.kind) ?? "permission";
-                const summary =
-                    asString(toolCall.title) ?? `Approve ACP permission for "${toolName}"`;
+                const identity = extractAcpToolIdentity(toolCall, context.mcpBridge, "permission");
+                const options = parsePermissionOptions(payload.options);
+
+                // Native interactive questions (`interaction_*` / `ask_question`) share the
+                // permission method but are user choices, NOT tool permission approvals.
+                if (isInteractionQuestionRequest(toolCall, identity.toolName)) {
+                    const questionText = asString(toolCall.title)?.trim() || identity.summary;
+                    const optionLabels = options
+                        .map((opt) => opt.name?.trim() || opt.optionId)
+                        .filter((label) => label.length > 0);
+                    const optionSuffix =
+                        optionLabels.length > 0 ? ` Options: ${optionLabels.join(", ")}.` : "";
+                    context.emit({
+                        type: "notice",
+                        level: "info",
+                        text: `ACP agent asked: ${questionText}.${optionSuffix} (interactive prompts are not supported in this turn).`,
+                    });
+                    return { outcome: { outcome: "cancelled" } };
+                }
+
+                if (isAgySession) {
+                    const disposition = evaluateAntigravityPermissionDisposition({
+                        profile: effectiveApprovalProfile,
+                        currentModeId,
+                        toolCall,
+                        toolName: identity.toolName,
+                        workspaceRoot: sessionCwd,
+                        workspaceScope: effectiveWorkspaceScope,
+                        mcpBridge: context.mcpBridge,
+                    });
+                    if (disposition === "allow") {
+                        return selectPermissionOutcome("approve", options);
+                    }
+                }
+
                 const input =
                     toolCall.rawInput !== undefined
                         ? toJsonValue(toolCall.rawInput)
                         : toJsonValue(toolCall);
-                const options = parsePermissionOptions(payload.options);
 
                 let decision: ApprovalDecision = "deny";
+                pendingApprovalCount += 1;
+                pausePromptIdleTimer?.();
                 try {
                     decision = await context.requestApproval({
                         source: "driver",
-                        toolName,
-                        summary,
+                        toolName: identity.toolName,
+                        summary: identity.summary,
                         input,
                         signal: approvalController.signal,
                     });
                 } catch {
                     decision = "deny";
+                } finally {
+                    pendingApprovalCount = Math.max(0, pendingApprovalCount - 1);
+                    if (pendingApprovalCount === 0) {
+                        resumePromptIdleTimer?.();
+                    }
                 }
 
                 return selectPermissionOutcome(decision, options);
@@ -1552,6 +2413,36 @@ export class AcpDriver implements EngineDriver {
 
         const activeTurn: ActiveAcpTurn = {
             abort: performAbort,
+            steer: async (message: string): Promise<boolean> => {
+                const trimmed = message.trim();
+                if (
+                    !trimmed ||
+                    !canSteer ||
+                    !promptInFlight ||
+                    aborted ||
+                    exited ||
+                    !externalSessionId
+                ) {
+                    return false;
+                }
+                onPromptActivity?.();
+                try {
+                    const steerPromise = rpc
+                        .request(
+                            "session/prompt",
+                            {
+                                sessionId: externalSessionId,
+                                prompt: [{ type: "text", text: trimmed }],
+                            },
+                            0,
+                        )
+                        .catch(() => undefined);
+                    inFlightSteerPrompts.push(steerPromise);
+                    return true;
+                } catch {
+                    return false;
+                }
+            },
         };
         const threadId = context.thread.id;
         this.activeTurns.set(threadId, activeTurn);
@@ -1576,22 +2467,52 @@ export class AcpDriver implements EngineDriver {
                 },
             });
 
+            const agentInfo =
+                isRecord(initResponse) && isRecord(initResponse.agentInfo)
+                    ? initResponse.agentInfo
+                    : undefined;
+            const agentName = agentInfo ? asString(agentInfo.name) : undefined;
+            const agentVersion = agentInfo ? asString(agentInfo.version) : undefined;
+            if (isAgyAgentName(agentName)) {
+                isAgySession = true;
+            }
+            canSteer = isAgySession && antigravitySteersWithPrompt(agentVersion);
+
             const agentCapabilities =
                 isRecord(initResponse) && isRecord(initResponse.agentCapabilities)
                     ? initResponse.agentCapabilities
                     : {};
             const supportsLoadSession =
                 agentCapabilities.loadSession === true || agentCapabilities.load_session === true;
+            const sessionCapabilities = isRecord(agentCapabilities.sessionCapabilities)
+                ? agentCapabilities.sessionCapabilities
+                : isRecord(agentCapabilities.session_capabilities)
+                  ? agentCapabilities.session_capabilities
+                  : undefined;
+            const supportsResumeSession =
+                (sessionCapabilities !== undefined &&
+                    sessionCapabilities.resume !== undefined &&
+                    sessionCapabilities.resume !== null &&
+                    sessionCapabilities.resume !== false) ||
+                agentCapabilities.resumeSession === true ||
+                agentCapabilities.resume_session === true;
             const mcpCapabilities = isRecord(agentCapabilities.mcpCapabilities)
                 ? agentCapabilities.mcpCapabilities
                 : isRecord(agentCapabilities.mcp_capabilities)
                   ? agentCapabilities.mcp_capabilities
                   : undefined;
             const supportsHttpMcp = mcpCapabilities?.http === true;
+            const promptCapabilities = isRecord(agentCapabilities.promptCapabilities)
+                ? agentCapabilities.promptCapabilities
+                : isRecord(agentCapabilities.prompt_capabilities)
+                  ? agentCapabilities.prompt_capabilities
+                  : undefined;
+            const supportsImagePrompt = promptCapabilities?.image === true;
 
             let mcpServers: AcpHttpMcpServer[] = [];
             if (context.mcpBridge) {
-                if (supportsHttpMcp) {
+                // agy 1.5.22+ does not advertise mcpCapabilities.http: true, yet accepts HTTP MCP servers.
+                if (supportsHttpMcp || isAgySession) {
                     mcpServers = buildAcpMcpServers(context.mcpBridge);
                 } else {
                     context.emit({
@@ -1602,42 +2523,156 @@ export class AcpDriver implements EngineDriver {
                 }
             }
 
-            const sessionCwd = cwd || process.cwd();
-            let isNewSession = false;
-            let sessionResponse: unknown;
+            const systemAppend = buildNewSessionContextBlock(
+                context.projectInstructions,
+                context.memorySnippets,
+            );
+            let sessionMeta: Record<string, unknown> | undefined;
+            let systemPromptSentViaMeta = false;
+            if (isAgySession) {
+                const parsedAgentVersion = parseAntigravityVersion(agentVersion);
+                const antigravityMeta: Record<string, unknown> = {};
+                if (
+                    context.mcpBridge &&
+                    mcpServers.length > 0 &&
+                    (parsedAgentVersion === undefined ||
+                        compareAntigravityVersions(parsedAgentVersion, EAGER_MCP_SERVERS_RELEASE) >=
+                            0)
+                ) {
+                    antigravityMeta.eagerMcpServers = [context.mcpBridge.serverName];
+                }
+                if (
+                    systemAppend !== undefined &&
+                    !isSystemPromptAppendExplicitlyDisabled(agentCapabilities)
+                ) {
+                    antigravityMeta.systemPrompt = { append: systemAppend };
+                    systemPromptSentViaMeta = true;
+                }
+                if (Object.keys(antigravityMeta).length > 0) {
+                    sessionMeta = { antigravity: antigravityMeta };
+                }
+            }
 
-            if (context.thread.externalSessionId && supportsLoadSession) {
-                suppressUpdates = true;
+            const authMethods = parseAcpAuthMethods(
+                isRecord(initResponse) ? initResponse.authMethods : undefined,
+            );
+            let authenticated = false;
+
+            const tryAuthenticate = async (ignoreMethodNotFound: boolean): Promise<boolean> => {
+                const methodId = selectAcpAuthMethodId(authMethods, isAgySession);
+                if (!methodId) return false;
                 try {
-                    sessionResponse = await rpc.request("session/load", {
-                        sessionId: context.thread.externalSessionId,
+                    await rpc.request("authenticate", { methodId });
+                    authenticated = true;
+                    return true;
+                } catch (error) {
+                    if (
+                        ignoreMethodNotFound &&
+                        error instanceof JsonRpcError &&
+                        error.code === -32601
+                    ) {
+                        return false;
+                    }
+                    throw error;
+                }
+            };
+
+            if (isAgySession && authMethods.length > 0) {
+                await tryAuthenticate(true);
+            }
+
+            let isNewSession = false;
+            const setupSession = async (): Promise<unknown> => {
+                const existingSessionId = context.thread.externalSessionId;
+                const metaField = sessionMeta !== undefined ? { _meta: sessionMeta } : {};
+
+                const runResume = async (): Promise<unknown> => {
+                    const response = await rpc.request("session/resume", {
+                        sessionId: existingSessionId,
                         cwd: sessionCwd,
                         mcpServers,
+                        ...metaField,
                     });
-                    const loadedId =
-                        isRecord(sessionResponse) && asString(sessionResponse.sessionId)
-                            ? asString(sessionResponse.sessionId)
-                            : context.thread.externalSessionId;
-                    externalSessionId = loadedId;
-                } finally {
-                    suppressUpdates = false;
+                    const resumedId =
+                        isRecord(response) && asString(response.sessionId)
+                            ? asString(response.sessionId)
+                            : existingSessionId;
+                    externalSessionId = resumedId;
+                    return response;
+                };
+
+                const runLoad = async (): Promise<unknown> => {
+                    suppressUpdates = true;
+                    try {
+                        const response = await rpc.request("session/load", {
+                            sessionId: existingSessionId,
+                            cwd: sessionCwd,
+                            mcpServers,
+                            ...metaField,
+                        });
+                        const loadedId =
+                            isRecord(response) && asString(response.sessionId)
+                                ? asString(response.sessionId)
+                                : existingSessionId;
+                        externalSessionId = loadedId;
+                        return response;
+                    } finally {
+                        suppressUpdates = false;
+                    }
+                };
+
+                if (existingSessionId) {
+                    if (isAgySession && supportsResumeSession) {
+                        try {
+                            return await runResume();
+                        } catch (error) {
+                            if (
+                                error instanceof JsonRpcError &&
+                                error.code === -32601 &&
+                                supportsLoadSession
+                            ) {
+                                return await runLoad();
+                            }
+                            throw error;
+                        }
+                    }
+                    if (supportsLoadSession) {
+                        return await runLoad();
+                    }
+                    if (supportsResumeSession) {
+                        return await runResume();
+                    }
                 }
-            } else {
+
                 isNewSession = true;
-                sessionResponse = await rpc.request("session/new", {
+                const created = await rpc.request("session/new", {
                     cwd: sessionCwd,
                     mcpServers,
+                    ...metaField,
                 });
-                const createdId = isRecord(sessionResponse)
-                    ? asString(sessionResponse.sessionId)
-                    : undefined;
+                const createdId = isRecord(created) ? asString(created.sessionId) : undefined;
                 if (!createdId) {
-                    return {
-                        status: "failed",
-                        error: "ACP session/new response did not include sessionId",
-                    };
+                    throw new Error("ACP session/new response did not include sessionId");
                 }
                 externalSessionId = createdId;
+                return created;
+            };
+
+            let sessionResponse: unknown;
+            try {
+                sessionResponse = await setupSession();
+            } catch (error) {
+                if (
+                    !authenticated &&
+                    error instanceof JsonRpcError &&
+                    error.code === -32000 &&
+                    (await tryAuthenticate(false))
+                ) {
+                    isNewSession = false;
+                    sessionResponse = await setupSession();
+                } else {
+                    throw error;
+                }
             }
 
             const sessionState = parseAcpSessionState(sessionResponse);
@@ -1702,31 +2737,21 @@ export class AcpDriver implements EngineDriver {
                 context.thread.reasoningEffort ??
                 instance.defaultReasoningEffort;
             const desiredModel = context.thread.model ?? instance.model;
-            if (desiredModel && externalSessionId) {
-                if (sessionState.hasModelsField) {
-                    const concreteModelId = resolveConcreteAcpModelId(
-                        desiredModel,
-                        desiredEffort,
-                        sessionState.availableModels.map((m) => m.modelId),
-                    );
-                    if (concreteModelId !== sessionState.currentModelId) {
-                        await runOptionalSessionMutation(
-                            "session/set_model",
-                            { sessionId: externalSessionId, modelId: concreteModelId },
-                            `model "${concreteModelId}"`,
-                        );
-                    }
-                } else {
-                    const modelConfig = sessionState.configOptions.find(
-                        (opt) => opt.category === "model" || opt.id === "model",
-                    );
-                    if (modelConfig) {
+            if (externalSessionId) {
+                const modelConfig = sessionState.configOptions.find(
+                    (opt) => opt.category === "model" || opt.id === "model",
+                );
+                if (modelConfig) {
+                    const targetModel =
+                        desiredModel ?? (isAgySession ? modelConfig.currentValue : undefined);
+                    if (targetModel) {
                         const concreteModelValue = resolveConcreteAcpModelId(
-                            desiredModel,
+                            targetModel,
                             desiredEffort,
                             modelConfig.options.map((choice) => choice.value),
                         );
-                        if (concreteModelValue !== modelConfig.currentValue) {
+                        // agy can advertise a current model it has not bound yet; always resend!
+                        if (isAgySession || concreteModelValue !== modelConfig.currentValue) {
                             await runOptionalSessionMutation(
                                 "session/set_config_option",
                                 {
@@ -1738,20 +2763,34 @@ export class AcpDriver implements EngineDriver {
                             );
                         }
                     }
+                } else if (sessionState.hasModelsField && desiredModel) {
+                    const concreteModelId = resolveConcreteAcpModelId(
+                        desiredModel,
+                        desiredEffort,
+                        sessionState.availableModels.map((m) => m.modelId),
+                    );
+                    if (isAgySession || concreteModelId !== sessionState.currentModelId) {
+                        await runOptionalSessionMutation(
+                            "session/set_model",
+                            { sessionId: externalSessionId, modelId: concreteModelId },
+                            `model "${concreteModelId}"`,
+                        );
+                    }
                 }
             }
 
-            const effectiveApprovalProfile =
-                context.approvalProfile ??
-                context.thread.approvalProfile ??
-                instance.defaultApprovalProfile;
             if (effectiveApprovalProfile && externalSessionId) {
                 if (sessionState.availableModes.length > 0) {
-                    const matchedModeId = resolveModeIdForApprovalProfile(
-                        effectiveApprovalProfile,
-                        sessionState.availableModes.map((mode) => mode.id),
-                    );
-                    if (matchedModeId && matchedModeId !== currentModeId) {
+                    const availableModeIds = sessionState.availableModes.map((mode) => mode.id);
+                    const matchedModeId = isAgySession
+                        ? resolveAntigravitySessionMode(effectiveApprovalProfile, availableModeIds)
+                        : resolveModeIdForApprovalProfile(
+                              effectiveApprovalProfile,
+                              availableModeIds,
+                          );
+                    const modeIsAvailable =
+                        matchedModeId !== undefined && availableModeIds.includes(matchedModeId);
+                    if (modeIsAvailable && matchedModeId !== currentModeId) {
                         const applied = await runOptionalSessionMutation(
                             "session/set_mode",
                             { sessionId: externalSessionId, modeId: matchedModeId },
@@ -1766,11 +2805,20 @@ export class AcpDriver implements EngineDriver {
                         (opt) => opt.category === "mode" || opt.id === "mode",
                     );
                     if (modeConfig && modeConfig.options.length > 0) {
-                        const matchedModeValue = resolveModeIdForApprovalProfile(
-                            effectiveApprovalProfile,
-                            modeConfig.options.map((choice) => choice.value),
-                        );
-                        if (matchedModeValue && matchedModeValue !== modeConfig.currentValue) {
+                        const availableModeIds = modeConfig.options.map((choice) => choice.value);
+                        const matchedModeValue = isAgySession
+                            ? resolveAntigravitySessionMode(
+                                  effectiveApprovalProfile,
+                                  availableModeIds,
+                              )
+                            : resolveModeIdForApprovalProfile(
+                                  effectiveApprovalProfile,
+                                  availableModeIds,
+                              );
+                        const modeIsAvailable =
+                            matchedModeValue !== undefined &&
+                            availableModeIds.includes(matchedModeValue);
+                        if (modeIsAvailable && matchedModeValue !== modeConfig.currentValue) {
                             const applied = await runOptionalSessionMutation(
                                 "session/set_config_option",
                                 {
@@ -1823,22 +2871,121 @@ export class AcpDriver implements EngineDriver {
                 };
             }
 
-            const contextBlock = isNewSession
-                ? buildNewSessionContextBlock(context.projectInstructions, context.memorySnippets)
-                : undefined;
-            const promptText = contextBlock
-                ? `${contextBlock}\n\n${context.inputText}`
+            const shouldPrependContext =
+                isNewSession &&
+                systemAppend !== undefined &&
+                !(systemPromptSentViaMeta && antigravityAppendsSystemPrompt(agentCapabilities));
+            const promptText = shouldPrependContext
+                ? `${systemAppend}\n\n${context.inputText}`
                 : context.inputText;
-            const promptBlocks = await buildAcpPromptBlocks(promptText, context.attachments);
+            const promptBlocks = await buildAcpPromptBlocks(promptText, context.attachments, {
+                supportsImage: supportsImagePrompt,
+            });
 
-            const promptResponse = await rpc.request(
-                "session/prompt",
-                {
-                    sessionId: externalSessionId,
-                    prompt: promptBlocks,
-                },
-                0,
-            );
+            const runGuardedPrompt = async (): Promise<unknown> => {
+                promptInFlight = true;
+                let idleTimer: ReturnType<typeof setTimeout> | undefined;
+                let maxTimer: ReturnType<typeof setTimeout> | undefined;
+                let timedOut = false;
+
+                const clearWatchdogs = (): void => {
+                    if (idleTimer !== undefined) {
+                        clearTimeout(idleTimer);
+                        idleTimer = undefined;
+                    }
+                    if (maxTimer !== undefined) {
+                        clearTimeout(maxTimer);
+                        maxTimer = undefined;
+                    }
+                    onPromptActivity = undefined;
+                    pausePromptIdleTimer = undefined;
+                    resumePromptIdleTimer = undefined;
+                };
+
+                const timeoutPromise = new Promise<never>((_resolve, reject) => {
+                    const triggerTimeout = (label: string, ms: number): void => {
+                        if (timedOut) return;
+                        timedOut = true;
+                        clearWatchdogs();
+                        reject(new Error(`ACP session/prompt ${label} timed out after ${ms}ms`));
+                        if (!exited && externalSessionId) {
+                            rpc.notify("session/cancel", { sessionId: externalSessionId });
+                        }
+                        if (!exited) {
+                            terminateChildProcess(child, this.abortGraceMs);
+                        }
+                    };
+
+                    const armIdleTimer = (): void => {
+                        if (idleTimer !== undefined) {
+                            clearTimeout(idleTimer);
+                            idleTimer = undefined;
+                        }
+                        if (this.promptIdleTimeoutMs > 0 && pendingApprovalCount === 0) {
+                            idleTimer = setTimeout(
+                                () => triggerTimeout("idle", this.promptIdleTimeoutMs),
+                                this.promptIdleTimeoutMs,
+                            );
+                            idleTimer.unref?.();
+                        }
+                    };
+
+                    onPromptActivity = (): void => {
+                        if (!timedOut && pendingApprovalCount === 0) {
+                            armIdleTimer();
+                        }
+                    };
+
+                    pausePromptIdleTimer = (): void => {
+                        if (idleTimer !== undefined) {
+                            clearTimeout(idleTimer);
+                            idleTimer = undefined;
+                        }
+                    };
+
+                    resumePromptIdleTimer = (): void => {
+                        if (!timedOut) {
+                            armIdleTimer();
+                        }
+                    };
+
+                    armIdleTimer();
+                    if (this.promptMaxTimeoutMs > 0) {
+                        maxTimer = setTimeout(
+                            () => triggerTimeout("max", this.promptMaxTimeoutMs),
+                            this.promptMaxTimeoutMs,
+                        );
+                        maxTimer.unref?.();
+                    }
+                });
+
+                const primaryPromise = rpc.request(
+                    "session/prompt",
+                    {
+                        sessionId: externalSessionId,
+                        prompt: promptBlocks,
+                    },
+                    0,
+                );
+                // Prevent unhandled rejection if timeoutPromise wins first.
+                primaryPromise.catch(() => undefined);
+
+                try {
+                    const response = await Promise.race([primaryPromise, timeoutPromise]);
+                    // If steering prompts were dispatched mid-turn, wait for them to finish too
+                    // (bounded by the same watchdogs).
+                    while (inFlightSteerPrompts.length > 0 && !aborted && !exited && !timedOut) {
+                        const pending = inFlightSteerPrompts.splice(0);
+                        await Promise.race([Promise.allSettled(pending), timeoutPromise]);
+                    }
+                    return response;
+                } finally {
+                    promptInFlight = false;
+                    clearWatchdogs();
+                }
+            };
+
+            const promptResponse = await runGuardedPrompt();
 
             const parsedUsage = parseTokenUsage(promptResponse);
             if (parsedUsage) {
@@ -1905,6 +3052,12 @@ export class AcpDriver implements EngineDriver {
                 terminateChildProcess(child, this.abortGraceMs);
             }
         }
+    }
+
+    async steer(threadId: string, message: string): Promise<boolean> {
+        const active = this.activeTurns.get(threadId);
+        if (!active?.steer) return false;
+        return await active.steer(message);
     }
 
     async abort(threadId: string): Promise<void> {

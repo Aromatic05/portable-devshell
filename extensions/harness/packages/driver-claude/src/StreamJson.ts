@@ -47,6 +47,7 @@ export function extractTextContent(content: unknown): string {
 export interface ClaudeInitEvent {
     kind: "init";
     sessionId?: string;
+    model?: string;
     slashCommands?: readonly SlashCommandDescriptor[];
 }
 
@@ -119,6 +120,14 @@ export interface ClaudeControlRequestEvent {
     permissionSuggestions?: readonly JsonValue[];
 }
 
+export interface ClaudeControlResponseEvent {
+    kind: "control_response";
+    requestId: string;
+    subtype: "success" | "error";
+    response?: Record<string, unknown>;
+    error?: string;
+}
+
 export type ParsedClaudeEvent =
     | ClaudeInitEvent
     | ClaudeStreamDeltaEvent
@@ -126,7 +135,8 @@ export type ParsedClaudeEvent =
     | ClaudeUserEvent
     | ClaudeResultEvent
     | ClaudeRateLimitEvent
-    | ClaudeControlRequestEvent;
+    | ClaudeControlRequestEvent
+    | ClaudeControlResponseEvent;
 
 export interface ClaudeUserImageBlock {
     readonly mediaType: string;
@@ -197,14 +207,48 @@ function classifyRateLimitWindow(rateLimitType: string): {
     };
 }
 
-function parseModelUsageContextWindow(raw: unknown): number | undefined {
+function extractEntryContextWindow(entry: unknown): number | undefined {
+    if (!isRecord(entry)) return undefined;
+    const cw = asNumber(entry.contextWindow) ?? asNumber(entry.context_window);
+    if (cw !== undefined && cw > 0) {
+        return Math.floor(cw);
+    }
+    return undefined;
+}
+
+export function parseModelUsageContextWindow(
+    raw: unknown,
+    activeModel?: string,
+): number | undefined {
     if (!isRecord(raw)) return undefined;
-    for (const entry of Object.values(raw)) {
-        if (!isRecord(entry)) continue;
-        const cw = asNumber(entry.contextWindow) ?? asNumber(entry.context_window);
-        if (cw !== undefined && cw > 0) {
-            return Math.floor(cw);
+
+    const trimmedActive = activeModel?.trim();
+    if (trimmedActive) {
+        // 1. Exact key match
+        const exact = extractEntryContextWindow(raw[trimmedActive]);
+        if (exact !== undefined) return exact;
+
+        // 2. Case-insensitive / stripped-[1m] / prefix match
+        const activeLower = trimmedActive.toLowerCase();
+        const activeBase = activeLower.replace(/\[\s*1m\s*\]$/u, "");
+        for (const [key, entry] of Object.entries(raw)) {
+            const keyLower = key.trim().toLowerCase();
+            const keyBase = keyLower.replace(/\[\s*1m\s*\]$/u, "");
+            if (
+                keyLower === activeLower ||
+                keyBase === activeBase ||
+                keyLower.startsWith(activeBase) ||
+                activeBase.startsWith(keyBase)
+            ) {
+                const cw = extractEntryContextWindow(entry);
+                if (cw !== undefined) return cw;
+            }
         }
+    }
+
+    for (const entry of Object.values(raw)) {
+        const cw = extractEntryContextWindow(entry);
+        if (cw !== undefined) return cw;
     }
     return undefined;
 }
@@ -238,12 +282,10 @@ function parseModelUsageFallbackTokens(raw: unknown): TokenUsage | undefined {
     };
 }
 
-function parseUsage(raw: unknown): TokenUsage | undefined {
+export function parseUsage(raw: unknown): TokenUsage | undefined {
     if (!isRecord(raw)) return undefined;
-    const inputTokens = asNumber(raw.input_tokens) ?? asNumber(raw.inputTokens);
+    const baseInput = asNumber(raw.input_tokens) ?? asNumber(raw.inputTokens);
     const outputTokens = asNumber(raw.output_tokens) ?? asNumber(raw.outputTokens);
-    if (inputTokens === undefined && outputTokens === undefined) return undefined;
-
     const cacheRead =
         asNumber(raw.cache_read_input_tokens) ??
         asNumber(raw.cacheReadInputTokens) ??
@@ -251,13 +293,24 @@ function parseUsage(raw: unknown): TokenUsage | undefined {
         asNumber(raw.cachedTokens);
     const cacheCreation =
         asNumber(raw.cache_creation_input_tokens) ?? asNumber(raw.cacheCreationInputTokens);
+
+    if (
+        baseInput === undefined &&
+        outputTokens === undefined &&
+        cacheRead === undefined &&
+        cacheCreation === undefined
+    ) {
+        return undefined;
+    }
+
     const cachedTokens =
         cacheRead !== undefined || cacheCreation !== undefined
             ? (cacheRead ?? 0) + (cacheCreation ?? 0)
             : undefined;
+    const totalInputTokens = (baseInput ?? 0) + (cacheRead ?? 0) + (cacheCreation ?? 0);
 
     return {
-        inputTokens: inputTokens ?? 0,
+        inputTokens: totalInputTokens,
         outputTokens: outputTokens ?? 0,
         ...(cachedTokens !== undefined ? { cachedTokens } : {}),
     };
@@ -316,7 +369,22 @@ function parseToolResults(rawContent: unknown): ClaudeToolResultBlock[] {
     return results;
 }
 
-function parseSlashCommands(raw: unknown): readonly SlashCommandDescriptor[] | undefined {
+function normalizeArgumentHint(raw: unknown): string | undefined {
+    if (typeof raw === "string") {
+        const trimmed = raw.trim();
+        return trimmed.length > 0 ? trimmed : undefined;
+    }
+    if (Array.isArray(raw)) {
+        const parts = raw
+            .filter((item): item is string => typeof item === "string")
+            .map((item) => item.trim())
+            .filter((item) => item.length > 0);
+        return parts.length > 0 ? parts.join(" ") : undefined;
+    }
+    return undefined;
+}
+
+export function parseSlashCommands(raw: unknown): readonly SlashCommandDescriptor[] | undefined {
     if (!Array.isArray(raw)) return undefined;
     const seen = new Set<string>();
     const commands: SlashCommandDescriptor[] = [];
@@ -324,8 +392,9 @@ function parseSlashCommands(raw: unknown): readonly SlashCommandDescriptor[] | u
     for (const entry of raw) {
         if (typeof entry === "string") {
             const name = entry.trim().replace(/^\/+/u, "");
-            if (!name || seen.has(name)) continue;
-            seen.add(name);
+            const key = name.toLowerCase();
+            if (!name || seen.has(key)) continue;
+            seen.add(key);
             commands.push({
                 name,
                 description: `Claude Code /${name}`,
@@ -334,10 +403,14 @@ function parseSlashCommands(raw: unknown): readonly SlashCommandDescriptor[] | u
         } else if (isRecord(entry)) {
             const rawName = asString(entry.name) ?? asString(entry.command);
             const name = rawName?.trim().replace(/^\/+/u, "");
-            if (!name || seen.has(name)) continue;
-            seen.add(name);
-            const description = asString(entry.description)?.trim() || `Claude Code /${name}`;
-            const argumentHint = asString(entry.argumentHint) ?? asString(entry.argument_hint);
+            const key = name?.toLowerCase();
+            if (!name || !key || seen.has(key)) continue;
+            seen.add(key);
+            const description =
+                asString(entry.menuDescription)?.trim() ||
+                asString(entry.description)?.trim() ||
+                `Claude Code /${name}`;
+            const argumentHint = normalizeArgumentHint(entry.argumentHint ?? entry.argument_hint);
             commands.push({
                 name,
                 description,
@@ -350,7 +423,10 @@ function parseSlashCommands(raw: unknown): readonly SlashCommandDescriptor[] | u
     return commands.length > 0 ? commands : undefined;
 }
 
-export function parseClaudeStreamLine(line: string): ParsedClaudeEvent | null {
+export function parseClaudeStreamLine(
+    line: string,
+    activeModel?: string,
+): ParsedClaudeEvent | null {
     const trimmed = line.trim();
     if (!trimmed) return null;
 
@@ -367,9 +443,11 @@ export function parseClaudeStreamLine(line: string): ParsedClaudeEvent | null {
     if (type === "system") {
         if (asString(raw.subtype) === "init") {
             const slashCommands = parseSlashCommands(raw.slash_commands);
+            const model = asString(raw.model)?.trim() || undefined;
             return {
                 kind: "init",
                 sessionId: asString(raw.session_id),
+                ...(model ? { model } : {}),
                 ...(slashCommands ? { slashCommands } : {}),
             };
         }
@@ -489,7 +567,7 @@ export function parseClaudeStreamLine(line: string): ParsedClaudeEvent | null {
             : undefined;
         const rawModelUsage = raw.modelUsage ?? raw.model_usage;
         const usage = parseUsage(raw.usage) ?? parseModelUsageFallbackTokens(rawModelUsage);
-        const contextWindow = parseModelUsageContextWindow(rawModelUsage);
+        const contextWindow = parseModelUsageContextWindow(rawModelUsage, activeModel);
 
         return {
             kind: "result",
@@ -528,6 +606,29 @@ export function parseClaudeStreamLine(line: string): ParsedClaudeEvent | null {
             ...(permissionSuggestions && permissionSuggestions.length > 0
                 ? { permissionSuggestions }
                 : {}),
+        };
+    }
+
+    if (type === "control_response") {
+        const resp = isRecord(raw.response) ? raw.response : undefined;
+        if (!resp) return null;
+        const requestId = asString(resp.request_id) ?? asString(resp.requestId);
+        if (!requestId) return null;
+        const subtype = asString(resp.subtype) === "error" ? "error" : "success";
+        const payload = isRecord(resp.response) ? resp.response : undefined;
+        const error =
+            subtype === "error"
+                ? (asString(resp.error) ??
+                  (isRecord(resp.error) ? asString(resp.error.message) : undefined) ??
+                  "Control request failed")
+                : undefined;
+
+        return {
+            kind: "control_response",
+            requestId,
+            subtype,
+            ...(payload ? { response: payload } : {}),
+            ...(error ? { error } : {}),
         };
     }
 
@@ -572,6 +673,17 @@ export function formatClaudeUserMessage(
             role: "user",
             content: contentBlocks,
         },
+    })}\n`;
+}
+
+export function formatClaudeControlRequest(
+    requestId: string,
+    request: Record<string, unknown>,
+): string {
+    return `${JSON.stringify({
+        type: "control_request",
+        request_id: requestId,
+        request,
     })}\n`;
 }
 

@@ -148,10 +148,9 @@ export function isControlOfflineError(error: unknown): boolean {
     return false;
 }
 
-async function waitForPromiseOrAbort(promise: Promise<void>, signal?: AbortSignal): Promise<void> {
+async function waitForValueOrAbort<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
     if (!signal) {
-        await promise;
-        return;
+        return await promise;
     }
     signal.throwIfAborted();
     let onAbort: (() => void) | undefined;
@@ -162,7 +161,7 @@ async function waitForPromiseOrAbort(promise: Promise<void>, signal?: AbortSigna
         signal.addEventListener("abort", onAbort, { once: true });
     });
     try {
-        await Promise.race([promise, abortPromise]);
+        return await Promise.race([promise, abortPromise]);
     } finally {
         if (onAbort) {
             signal.removeEventListener("abort", onAbort);
@@ -170,14 +169,15 @@ async function waitForPromiseOrAbort(promise: Promise<void>, signal?: AbortSigna
     }
 }
 
+async function waitForPromiseOrAbort(promise: Promise<void>, signal?: AbortSignal): Promise<void> {
+    await waitForValueOrAbort(promise, signal);
+}
+
 async function waitWithTimeout(promise: Promise<unknown>, timeoutMs: number): Promise<void> {
-    const signal = AbortSignal.timeout(timeoutMs);
-    let onAbort: (() => void) | undefined;
+    let timer: ReturnType<typeof setTimeout> | undefined;
     const timeoutPromise = new Promise<void>((resolve) => {
-        onAbort = () => {
-            resolve();
-        };
-        signal.addEventListener("abort", onAbort, { once: true });
+        timer = setTimeout(resolve, timeoutMs);
+        timer.unref?.();
     });
     try {
         await Promise.race([
@@ -188,10 +188,23 @@ async function waitWithTimeout(promise: Promise<unknown>, timeoutMs: number): Pr
             timeoutPromise,
         ]);
     } finally {
-        if (onAbort !== undefined) {
-            signal.removeEventListener("abort", onAbort);
+        if (timer !== undefined) {
+            clearTimeout(timer);
         }
     }
+}
+
+function isAbortError(error: unknown, signal?: AbortSignal): boolean {
+    if (signal?.aborted) {
+        return true;
+    }
+    return error instanceof Error && (error.name === "AbortError" || error.message === "Aborted");
+}
+
+function isInstanceNotReadyError(error: unknown): boolean {
+    if (typeof error !== "object" || error === null) return false;
+    const code = "code" in error ? (error as { code?: unknown }).code : undefined;
+    return code === "core.instanceNotReady" || code === "mcp.instanceNotReady";
 }
 
 export class ControlIpcConnector implements ControlClientLike {
@@ -201,6 +214,7 @@ export class ControlIpcConnector implements ControlClientLike {
     readonly #now: () => number;
     readonly #sessions = new Set<ControlBridgeSession>();
     readonly #sessionEndpoints = new Map<ControlBridgeSession, Endpoint>();
+    readonly #closeController = new AbortController();
     #endpoint?: Endpoint;
     #connectPromise?: Promise<Endpoint>;
     #reprobePromise?: Promise<boolean>;
@@ -232,6 +246,7 @@ export class ControlIpcConnector implements ControlClientLike {
      * (such as `harness-daemon`) can smoothly run in standalone mode.
      */
     async probe(signal?: AbortSignal): Promise<boolean> {
+        signal?.throwIfAborted();
         if (this.#closed) return false;
         try {
             await this.#ensureEndpoint(signal);
@@ -243,6 +258,9 @@ export class ControlIpcConnector implements ControlClientLike {
             }
             return connected;
         } catch (error) {
+            if (isAbortError(error, signal)) {
+                throw error;
+            }
             if (isControlOfflineError(error)) {
                 this.#lastFailedProbeAt = this.#now();
                 return false;
@@ -257,10 +275,11 @@ export class ControlIpcConnector implements ControlClientLike {
      * recover automatically after Control restarts without spamming failed connects.
      */
     async reprobeIfDisconnected(signal?: AbortSignal): Promise<boolean> {
+        signal?.throwIfAborted();
         if (this.#closed) return false;
         if (this.isConnected()) return true;
         if (this.#reprobePromise !== undefined) {
-            return await this.#reprobePromise;
+            return await waitForValueOrAbort(this.#reprobePromise, signal);
         }
         const now = this.#now();
         if (
@@ -269,9 +288,13 @@ export class ControlIpcConnector implements ControlClientLike {
         ) {
             return false;
         }
-        const promise = this.probe(signal)
+        // Bind the shared reprobe to the connector's lifetime signal, NEVER to one caller's signal,
+        // so aborting one caller neither poisons sibling callers nor triggers a false cooldown lockout.
+        const promise = this.probe(this.#closeController.signal)
             .catch(() => {
-                this.#lastFailedProbeAt = this.#now();
+                if (!this.#closed) {
+                    this.#lastFailedProbeAt = this.#now();
+                }
                 return false;
             })
             .finally(() => {
@@ -280,19 +303,22 @@ export class ControlIpcConnector implements ControlClientLike {
                 }
             });
         this.#reprobePromise = promise;
-        return await promise;
+        return await waitForValueOrAbort(promise, signal);
     }
 
     async listInstances(signal?: AbortSignal): Promise<readonly ControlInstanceInfo[]> {
         signal?.throwIfAborted();
         const endpoint = await this.#ensureEndpoint(signal);
         try {
-            const [instances, configView] = await Promise.all([
-                createInstanceTransport(endpoint).list(),
-                createConfigTransport(endpoint)
-                    .get()
-                    .catch(() => undefined),
-            ]);
+            const [instances, configView] = await waitForValueOrAbort(
+                Promise.all([
+                    createInstanceTransport(endpoint).list(),
+                    createConfigTransport(endpoint)
+                        .get()
+                        .catch(() => undefined),
+                ]),
+                signal,
+            );
             signal?.throwIfAborted();
             const configByName = new Map(
                 (configView?.instances ?? []).map((entry) => [entry.name, entry] as const),
@@ -337,14 +363,23 @@ export class ControlIpcConnector implements ControlClientLike {
         let sessionClosed = false;
         let detachTransportClose: (() => void) | undefined;
 
+        let sessionOpened = false;
+        let primaryToolRef: ReturnType<typeof createToolTransport> | undefined;
+
         try {
-            const [instances, configView] = await Promise.all([
-                createInstanceTransport(endpoint).list(),
-                createConfigTransport(endpoint)
-                    .get()
-                    .catch(() => undefined),
-            ]);
+            const [instances, configView] = await waitForValueOrAbort(
+                Promise.all([
+                    createInstanceTransport(endpoint).list(),
+                    createConfigTransport(endpoint)
+                        .get()
+                        .catch(() => undefined),
+                ]),
+                options.signal,
+            );
             options.signal?.throwIfAborted();
+            if (this.#closed) {
+                throw new Error("ControlIpcConnector has been closed.");
+            }
             const selectedInstance = selectDefaultInstanceName(
                 instances,
                 configView?.instances,
@@ -375,15 +410,28 @@ export class ControlIpcConnector implements ControlClientLike {
 
             const runtime = createProcessTransport(endpoint, selectedInstance);
             if (!selected.snapshot.ready) {
-                await (
-                    await runtime.start()
-                ).snapshot;
+                const startHandle = await waitForValueOrAbort(
+                    runtime.start(options.signal === undefined ? {} : { signal: options.signal }),
+                    options.signal,
+                );
+                await waitForValueOrAbort(startHandle.snapshot, options.signal);
             }
             options.signal?.throwIfAborted();
+            if (this.#closed) {
+                throw new Error("ControlIpcConnector has been closed.");
+            }
 
             const primaryTool = createToolTransport(endpoint, selectedInstance);
-            const opened = await primaryTool.openSession(options.workspace);
+            primaryToolRef = primaryTool;
+            const opened = await waitForValueOrAbort(
+                primaryTool.openSession(options.workspace),
+                options.signal,
+            );
+            sessionOpened = true;
             options.signal?.throwIfAborted();
+            if (this.#closed) {
+                throw new Error("ControlIpcConnector has been closed.");
+            }
 
             const rawTools: AgentToolDefinitionLike[] = opened.tools.map((tool) => ({
                 ...(tool._meta === undefined ? {} : { _meta: tool._meta }),
@@ -443,8 +491,53 @@ export class ControlIpcConnector implements ControlClientLike {
 
             let currentWorkspace = opened.workspace;
             let currentAutoSession = createAutoSession(currentWorkspace);
+            let workspaceDirty = false;
             let rebindChain: Promise<void> = Promise.resolve();
             const inFlightCalls = new Set<Promise<unknown>>();
+
+            const readyInstances = new Set<string>([selectedInstance]);
+            for (const entry of instances) {
+                if (entry.snapshot.ready) {
+                    readyInstances.add(entry.name);
+                }
+            }
+            const startingInstances = new Map<string, Promise<void>>();
+
+            const ensureRemoteInstanceReady = async (
+                targetInstance: string,
+                signal?: AbortSignal,
+            ): Promise<void> => {
+                signal?.throwIfAborted();
+                if (readyInstances.has(targetInstance)) {
+                    return;
+                }
+                const existing = startingInstances.get(targetInstance);
+                if (existing !== undefined) {
+                    await waitForValueOrAbort(existing, signal);
+                    return;
+                }
+                const startPromise = (async (): Promise<void> => {
+                    const remoteRuntime = createProcessTransport(endpoint, targetInstance);
+                    const snapshotEnvelope = await remoteRuntime
+                        .snapshot(this.#closeController.signal)
+                        .catch(() => undefined);
+                    if (snapshotEnvelope?.snapshot.ready === true) {
+                        readyInstances.add(targetInstance);
+                        return;
+                    }
+                    const handle = await remoteRuntime.start({
+                        signal: this.#closeController.signal,
+                    });
+                    await handle.snapshot;
+                    readyInstances.add(targetInstance);
+                })().finally(() => {
+                    if (startingInstances.get(targetInstance) === startPromise) {
+                        startingInstances.delete(targetInstance);
+                    }
+                });
+                startingInstances.set(targetInstance, startPromise);
+                await waitForValueOrAbort(startPromise, signal);
+            };
 
             const teardownDeadSession = (): void => {
                 if (sessionClosed) return;
@@ -472,6 +565,27 @@ export class ControlIpcConnector implements ControlClientLike {
                     request.signal?.throwIfAborted();
                     if (sessionClosed) {
                         throw new Error("ControlBridgeSession has been closed.");
+                    }
+
+                    if (workspaceDirty) {
+                        const resync = rebindChain.then(async () => {
+                            if (!workspaceDirty || sessionClosed) return;
+                            const reopened = await waitForValueOrAbort(
+                                primaryTool.openSession(currentWorkspace),
+                                request.signal,
+                            );
+                            currentWorkspace = reopened.workspace;
+                            currentAutoSession = createAutoSession(currentWorkspace);
+                            workspaceDirty = false;
+                        });
+                        rebindChain = resync.then(
+                            () => undefined,
+                            () => undefined,
+                        );
+                        await waitForPromiseOrAbort(resync, request.signal);
+                        if (sessionClosed) {
+                            throw new Error("ControlBridgeSession has been closed.");
+                        }
                     }
 
                     const devshellName = toDevshellToolName(request.toolName);
@@ -526,47 +640,67 @@ export class ControlIpcConnector implements ControlClientLike {
                                             : { allowedInstances }),
                                         primaryInstance: selectedInstance,
                                     });
+                                    if (isRemote) {
+                                        await ensureRemoteInstanceReady(
+                                            targetInstance,
+                                            request.signal,
+                                        );
+                                    }
                                     const transport = isRemote
                                         ? createToolTransport(endpoint, targetInstance)
                                         : primaryTool;
-                                    const rawResult = await transport.callStreaming(
-                                        devshellName,
-                                        payload,
-                                        workspace,
-                                        {
-                                            ...(ctxId === undefined
-                                                ? {}
-                                                : { ctxId, source: "mcp" as const }),
-                                            operationId: request.operationId ?? randomUUID(),
-                                            recording: "caller",
-                                            ...(request.signal === undefined
-                                                ? {}
-                                                : { signal: request.signal }),
-                                            ...(request.onProgress === undefined
-                                                ? {}
-                                                : {
-                                                      onProgress: (progress) => {
-                                                          const chunk = projectAgentModelToolResult(
-                                                              devshellName,
-                                                              progress,
-                                                              {
-                                                                  defaultInstance: selectedInstance,
-                                                                  ...(isRemote
-                                                                      ? { instance: targetInstance }
-                                                                      : {}),
-                                                                  ...(taskHandles === undefined
-                                                                      ? {}
-                                                                      : { taskHandles }),
-                                                                  updateCursor: false,
-                                                              },
-                                                          );
-                                                          if (chunk.length > 0) {
-                                                              request.onProgress?.(chunk);
-                                                          }
-                                                      },
-                                                  }),
-                                        },
-                                    );
+                                    let rawResult: JsonValue;
+                                    try {
+                                        rawResult = await transport.callStreaming(
+                                            devshellName,
+                                            payload,
+                                            workspace,
+                                            {
+                                                ...(ctxId === undefined
+                                                    ? {}
+                                                    : { ctxId, source: "mcp" as const }),
+                                                operationId: request.operationId ?? randomUUID(),
+                                                recording: "caller",
+                                                ...(request.signal === undefined
+                                                    ? {}
+                                                    : { signal: request.signal }),
+                                                ...(request.onProgress === undefined
+                                                    ? {}
+                                                    : {
+                                                          onProgress: (progress) => {
+                                                              const chunk =
+                                                                  projectAgentModelToolResult(
+                                                                      devshellName,
+                                                                      progress,
+                                                                      {
+                                                                          defaultInstance:
+                                                                              selectedInstance,
+                                                                          ...(isRemote
+                                                                              ? {
+                                                                                    instance:
+                                                                                        targetInstance,
+                                                                                }
+                                                                              : {}),
+                                                                          ...(taskHandles ===
+                                                                          undefined
+                                                                              ? {}
+                                                                              : { taskHandles }),
+                                                                          updateCursor: false,
+                                                                      },
+                                                                  );
+                                                              if (chunk.length > 0) {
+                                                                  request.onProgress?.(chunk);
+                                                              }
+                                                          },
+                                                      }),
+                                            },
+                                        );
+                                    } catch (callError) {
+                                        if (isRemote && isInstanceNotReadyError(callError)) {
+                                            readyInstances.delete(targetInstance);
+                                        }
+                                        throw callError;
+                                    }
                                     const extracted = extractToolResultPresentation(rawResult);
                                     const projectedText = projectAgentModelToolResult(
                                         devshellName,
@@ -634,26 +768,35 @@ export class ControlIpcConnector implements ControlClientLike {
                         if (sessionClosed) {
                             throw new Error("ControlBridgeSession has been closed.");
                         }
-                        if (nextWorkspace === currentWorkspace) {
+                        if (nextWorkspace === currentWorkspace && !workspaceDirty) {
                             return currentWorkspace;
                         }
                         const previousWorkspace = currentWorkspace;
                         try {
-                            const reopened = await primaryTool.openSession(nextWorkspace);
+                            const reopened = await waitForValueOrAbort(
+                                primaryTool.openSession(nextWorkspace),
+                                signal,
+                            );
                             const nextAutoSession = createAutoSession(reopened.workspace);
                             try {
                                 await nextAutoSession.ensureContext(signal);
                                 signal?.throwIfAborted();
                             } catch (error) {
                                 if (reopened.workspace !== previousWorkspace) {
-                                    await primaryTool
-                                        .openSession(previousWorkspace)
-                                        .catch(() => undefined);
+                                    try {
+                                        await primaryTool.openSession(previousWorkspace);
+                                    } catch {
+                                        // Rollback failed: worker session may remain bound to `reopened.workspace`.
+                                        // Mark dirty so the next call or rebind resynchronizes cleanly.
+                                        workspaceDirty = true;
+                                        currentAutoSession.invalidate();
+                                    }
                                 }
                                 throw error;
                             }
                             currentWorkspace = reopened.workspace;
                             currentAutoSession = nextAutoSession;
+                            workspaceDirty = false;
                             return currentWorkspace;
                         } catch (error) {
                             if (isControlOfflineError(error)) {
@@ -691,6 +834,11 @@ export class ControlIpcConnector implements ControlClientLike {
                 },
             };
 
+            // Re-check #closed right before registering so close() mid-open leaks zero sockets.
+            if (this.#closed) {
+                throw new Error("ControlIpcConnector has been closed.");
+            }
+
             detachTransportClose = endpoint.onTransportClose(() => {
                 sessionClosed = true;
                 this.#sessions.delete(session);
@@ -705,6 +853,12 @@ export class ControlIpcConnector implements ControlClientLike {
                 sessionClosed = true;
                 detachTransportClose?.();
                 detachTransportClose = undefined;
+                if (sessionOpened && primaryToolRef !== undefined) {
+                    await waitWithTimeout(
+                        primaryToolRef.closeSession(),
+                        this.#sessionCloseTimeoutMs,
+                    );
+                }
                 endpoint.close();
             }
             if (isControlOfflineError(error)) {
@@ -721,6 +875,9 @@ export class ControlIpcConnector implements ControlClientLike {
     async close(): Promise<void> {
         if (this.#closed) return;
         this.#closed = true;
+        if (!this.#closeController.signal.aborted) {
+            this.#closeController.abort(new Error("ControlIpcConnector has been closed."));
+        }
         const openSessions = [...this.#sessions];
         this.#sessions.clear();
         this.#sessionEndpoints.clear();
@@ -728,6 +885,7 @@ export class ControlIpcConnector implements ControlClientLike {
         this.#endpoint?.close();
         this.#endpoint = undefined;
         this.#connectPromise = undefined;
+        this.#reprobePromise = undefined;
     }
 
     async #ensureEndpoint(signal?: AbortSignal): Promise<Endpoint> {
@@ -743,9 +901,11 @@ export class ControlIpcConnector implements ControlClientLike {
             this.#endpoint = undefined;
         }
         if (this.#connectPromise !== undefined) {
-            return await this.#connectPromise;
+            return await waitForValueOrAbort(this.#connectPromise, signal);
         }
-        const promise = this.#connectNegotiatedEndpoint(signal)
+        // Bind the shared connection attempt to #closeController.signal, not one caller's signal,
+        // so aborting one caller cannot poison concurrent callers sharing #connectPromise.
+        const promise = this.#connectNegotiatedEndpoint(this.#closeController.signal)
             .then((endpoint) => {
                 if (this.#closed) {
                     endpoint.close();
@@ -765,18 +925,27 @@ export class ControlIpcConnector implements ControlClientLike {
                     this.#connectPromise = undefined;
                 }
             });
+        // Prevent unhandled rejection if every caller aborts before the shared connect fails.
+        promise.catch(() => undefined);
         this.#connectPromise = promise;
-        return await promise;
+        return await waitForValueOrAbort(promise, signal);
     }
 
     async #connectNegotiatedEndpoint(signal?: AbortSignal): Promise<Endpoint> {
         signal?.throwIfAborted();
         const endpoint = createControlEndpoint(this.#config);
         try {
-            await negotiateControlProtocol(createServerTransport(endpoint, { clientKind: "cli" }));
+            await negotiateControlProtocol(
+                createServerTransport(endpoint, { clientKind: "cli" }),
+                signal,
+            );
+            signal?.throwIfAborted();
             return endpoint;
         } catch (error) {
             endpoint.close();
+            if (isAbortError(error, signal)) {
+                throw error;
+            }
             if (isControlOfflineError(error)) {
                 throw new ControlOfflineError(
                     "DevShell Control is offline or unreachable; harness-daemon can continue in standalone mode.",
@@ -821,8 +990,11 @@ function createControlEndpoint(config: ControlConnectionConfig): Endpoint {
     });
 }
 
-async function negotiateControlProtocol(service: ServerTransport): Promise<void> {
-    const hello = await service.hello();
+async function negotiateControlProtocol(
+    service: ServerTransport,
+    signal?: AbortSignal,
+): Promise<void> {
+    const hello = await waitForValueOrAbort(service.hello(), signal);
     if (hello.protocolVersion !== CONTROL_PROTOCOL_VERSION) {
         throw new Error(
             `Incompatible devshell Control protocol version: ${hello.protocolVersion}.`,
@@ -850,12 +1022,11 @@ function mergeRequestedInstance(input: JsonValue, requestedInstance?: string): J
 }
 
 function hasStructuredErrorField(value: JsonValue): boolean {
-    return (
-        typeof value === "object" &&
-        value !== null &&
-        !Array.isArray(value) &&
-        typeof value.error === "object" &&
-        value.error !== null &&
-        !Array.isArray(value.error)
-    );
+    if (typeof value !== "object" || value === null || Array.isArray(value)) {
+        return false;
+    }
+    if (typeof value.error === "string") {
+        return value.error.trim().length > 0;
+    }
+    return typeof value.error === "object" && value.error !== null && !Array.isArray(value.error);
 }
