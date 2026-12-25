@@ -30,9 +30,23 @@ import {
     type McpModelOutputBudget,
 } from "./call/ModelOutput.js";
 
-function requiresStreamingResponse(body: JsonValue): boolean {
-    if (body === null || typeof body !== "object" || Array.isArray(body)) return false;
+function requiresStreamingResponse(
+    body: JsonValue | undefined,
+    request?: IncomingMessage,
+): boolean {
+    if (body === undefined || body === null || typeof body !== "object" || Array.isArray(body))
+        return false;
     if (body.method !== "tools/call") return false;
+    const accept = request?.headers.accept;
+    const acceptText = Array.isArray(accept) ? accept.join(",") : accept;
+    if (
+        typeof acceptText === "string" &&
+        acceptText.trim().length > 0 &&
+        !acceptText.toLowerCase().includes("text/event-stream") &&
+        !acceptText.includes("*/*")
+    ) {
+        return false;
+    }
     const params = body.params;
     if (params === null || typeof params !== "object" || Array.isArray(params)) return true;
     // Bootstrap is inexpensive. Every other ToolCall may block on Worker,
@@ -90,13 +104,11 @@ export class McpEndpointBinding {
     async handleRequest(
         request: IncomingMessage,
         response: ServerResponse,
-        body: JsonValue,
+        body?: JsonValue,
     ): Promise<void> {
-        await (requiresStreamingResponse(body) ? this.#streamNodeHandler : this.#nodeHandler)(
-            request,
-            response,
-            body,
-        );
+        await (
+            requiresStreamingResponse(body, request) ? this.#streamNodeHandler : this.#nodeHandler
+        )(request, response, body);
     }
 
     #createServer(): Server {
@@ -295,9 +307,24 @@ function toLightweightCallToolResult(
             !Array.isArray(structured.error));
     const nativeContent = result instanceof McpNativeToolResult ? result.content : [];
     const nonTextContent = nativeContent.filter((item) => item.type !== "text");
-    const { maxBytes: maxCharacters } = resolveToolOutputBudget(toolName, policy);
-    const options = { maxCharacters };
-    const projected = projectAgentModelToolResult(toolName, structured, options);
+    const { maxBytes } = resolveToolOutputBudget(toolName, policy);
+    const projectBounded = (value: JsonValue): string => {
+        let charLimit = maxBytes;
+        let rendered = "";
+        for (let attempt = 0; attempt < 4; attempt++) {
+            rendered = projectAgentModelToolResult(toolName, value, { maxCharacters: charLimit });
+            const renderedBytes = Buffer.byteLength(rendered, "utf8");
+            if (renderedBytes <= maxBytes) return rendered;
+            const nextLimit = Math.max(
+                1,
+                Math.min(charLimit - 1, Math.floor((maxBytes * rendered.length) / renderedBytes)),
+            );
+            if (nextLimit >= charLimit) break;
+            charLimit = nextLimit;
+        }
+        return trimUtf8Bytes(rendered, maxBytes);
+    };
+    const projected = projectBounded(structured);
     // Native presentation is authoritative after outbound Rewrite. Retain
     // distinct text alongside the compact structured projection, without
     // restoring structuredContent or duplicating an exact JSON mirror.
@@ -309,15 +336,27 @@ function toLightweightCallToolResult(
     const text =
         nativeText.length === 0
             ? projected
-            : projectAgentModelToolResult(
-                  toolName,
+            : projectBounded(
                   [structured === null ? "" : projected, ...nativeText].filter(Boolean).join("\n"),
-                  options,
               );
     return {
         content: [...(text.length > 0 ? [{ type: "text" as const, text }] : []), ...nonTextContent],
         isError,
     };
+}
+
+function trimUtf8Bytes(text: string, maxBytes: number): string {
+    const data = Buffer.from(text, "utf8");
+    if (data.length <= maxBytes) return text;
+    const decoder = new TextDecoder("utf-8", { fatal: true });
+    for (let removed = 0; removed <= 4 && removed <= maxBytes; removed++) {
+        try {
+            return decoder.decode(data.subarray(0, maxBytes - removed));
+        } catch {
+            /* partial UTF-8 sequence */
+        }
+    }
+    return "";
 }
 
 function toCallToolResult(result: McpEndpointResult, mirrorStructuredText: boolean) {

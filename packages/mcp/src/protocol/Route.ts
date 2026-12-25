@@ -411,10 +411,17 @@ export class McpProtocolRoute {
         response: ServerResponse,
         recordMethod: (method: string) => void,
     ): Promise<void> {
-        const body = await readJsonBody(request);
+        const method = (request.method ?? "GET").toUpperCase();
+        const body =
+            method === "GET" || method === "HEAD"
+                ? undefined
+                : await readJsonBody(request, method === "POST");
         recordMethod(
             traceField(
-                body !== null && typeof body === "object" && !Array.isArray(body)
+                body !== undefined &&
+                    body !== null &&
+                    typeof body === "object" &&
+                    !Array.isArray(body)
                     ? body.method
                     : undefined,
             ),
@@ -472,7 +479,10 @@ class McpHttpInputError extends Error {
     }
 }
 
-async function readJsonBody(request: IncomingMessage): Promise<JsonValue> {
+async function readJsonBody(
+    request: IncomingMessage,
+    coerceEmptyToObject: boolean,
+): Promise<JsonValue | undefined> {
     const header = request.headers["content-length"];
     const encoded = Array.isArray(header) ? header[0] : header;
     if (encoded !== undefined && /^\d+$/u.test(encoded) && Number(encoded) > MAX_BODY_BYTES) {
@@ -490,7 +500,7 @@ async function readJsonBody(request: IncomingMessage): Promise<JsonValue> {
         }
         chunks.push(bytes);
     }
-    if (chunks.length === 0) return {};
+    if (chunks.length === 0) return coerceEmptyToObject ? {} : undefined;
     try {
         const body: unknown = JSON.parse(Buffer.concat(chunks, length).toString("utf8"));
         return body !== null && typeof body === "object" && !Array.isArray(body)
