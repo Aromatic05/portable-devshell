@@ -13,10 +13,11 @@ use tokio::sync::Notify;
 use crate::backend::common::{
     build_observe_element_json, build_observe_snapshot_json, build_window_record_json,
     drag_interpolation_points, extract_act_args, extract_button_arg,
-    extract_click_button_and_count, extract_combo_arg, extract_drag_args, extract_observe_limits,
-    extract_scroll_args, extract_type_args, extract_viewer_key_candidates,
+    extract_click_button_and_count, extract_combo_arg, extract_drag_args, extract_include_bounds,
+    extract_observe_limits, extract_scroll_args, extract_type_args, extract_viewer_key_candidates,
     extract_viewer_mouse_pos, is_interactive_role, resolve_click_target, run_clipboard_get_cmd,
-    run_clipboard_set_cmd, scroll_notches, split_type_segments, strip_dom_key_prefix, TypeSegment,
+    run_clipboard_set_cmd, scroll_notches, split_type_segments, strip_dom_key_prefix,
+    strip_observe_bounds, TypeSegment, WindowElementCache,
 };
 use crate::backend::{
     as_obj, crop_screenshot_region, extract_region, extract_window_id, filter_windows,
@@ -613,7 +614,7 @@ pub(crate) fn modifier_mask_for_keycode(keycode: u16) -> u64 {
 }
 
 pub struct MacosDesktopBackend {
-    cached_elements: StdMutex<Vec<CachedAxElement>>,
+    cached_elements: StdMutex<WindowElementCache<CachedAxElement>>,
     viewer_input: StdMutex<MacViewerInput>,
     cast_seq: AtomicU64,
     sck_slot: Arc<SckFrameSlot>,
@@ -1014,12 +1015,19 @@ fn send_click_native(x: f64, y: f64, button: &str, count: u64) -> Result<(), Str
     Ok(())
 }
 
-fn send_drag_native(sx: f64, sy: f64, ex: f64, ey: f64, button: &str) -> Result<(), String> {
+fn send_drag_native(
+    sx: f64,
+    sy: f64,
+    ex: f64,
+    ey: f64,
+    button: &str,
+    steps: usize,
+) -> Result<(), String> {
     let (cg_btn, down_ty, up_ty, drag_ty) = button_spec(button);
     post_mouse_event(K_CG_EVENT_MOUSE_MOVED, cg_btn, sx, sy, 0)?;
     std::thread::sleep(Duration::from_millis(10));
     post_mouse_event(down_ty, cg_btn, sx, sy, 1)?;
-    for (cx, cy) in drag_interpolation_points(sx, sy, ex, ey, 12) {
+    for (cx, cy) in drag_interpolation_points(sx, sy, ex, ey, steps) {
         std::thread::sleep(Duration::from_millis(10));
         post_mouse_event(drag_ty, cg_btn, cx, cy, 0)?;
     }
@@ -1279,17 +1287,21 @@ impl MacosDesktopBackend {
         ))
     }
 
-    fn resolve_cached_element(&self, raw_ref: &str) -> Option<CachedAxElement> {
+    fn resolve_cached_element(
+        &self,
+        window_id: Option<&str>,
+        raw_ref: &str,
+    ) -> Option<CachedAxElement> {
         let idx = parse_ref_index(raw_ref)?;
         let guard = self.cached_elements.lock().ok()?;
-        guard.iter().find(|e| e.index == idx).cloned()
+        guard.find(window_id, |e| e.index == idx).cloned()
     }
 }
 
 impl DesktopBackend for MacosDesktopBackend {
     fn new() -> Self {
         Self {
-            cached_elements: StdMutex::new(Vec::new()),
+            cached_elements: StdMutex::new(WindowElementCache::new()),
             viewer_input: StdMutex::new(MacViewerInput::default()),
             cast_seq: AtomicU64::new(1),
             sck_slot: Arc::new(SckFrameSlot {
@@ -1559,33 +1571,39 @@ impl DesktopBackend for MacosDesktopBackend {
     async fn observe(&self, obj: &Map<String, Value>) -> Result<Value, String> {
         let wid_filter = extract_window_id(obj);
         let (max_depth, max_nodes) = extract_observe_limits(obj);
+        let include_bounds = extract_include_bounds(obj);
 
-        let (result_json, cached) = tokio::task::spawn_blocking(move || {
+        let (mut result_json, cache_key, cached) = tokio::task::spawn_blocking(move || {
             let (root, wid, app, title) = find_ax_window(wid_filter.as_deref())?;
             let (elements, cached) = walk_ax_tree(&root, max_depth, max_nodes);
+            let cache_key = wid.map(|v| v.to_string()).or(wid_filter);
             let snapshot = build_observe_snapshot_json(
                 "macos-axuielement",
-                wid.map(|v| v.to_string()),
+                cache_key.clone(),
                 app,
                 title,
                 elements,
             );
-            Ok::<_, String>((snapshot, cached))
+            Ok::<_, String>((snapshot, cache_key, cached))
         })
         .await
         .map_err(|e| format!("observe task failed: {e}"))??;
 
+        if !include_bounds {
+            strip_observe_bounds(&mut result_json);
+        }
         if let Ok(mut guard) = self.cached_elements.lock() {
-            *guard = cached;
+            guard.insert(cache_key, cached);
         }
         Ok(result_json)
     }
 
     async fn act(&self, obj: &Map<String, Value>) -> Result<Value, String> {
         let (raw_ref, action, value) = extract_act_args(obj)?;
+        let wid = extract_window_id(obj);
 
         let entry = self
-            .resolve_cached_element(raw_ref)
+            .resolve_cached_element(wid.as_deref(), raw_ref)
             .ok_or_else(|| format!("element ref '{raw_ref}' not found; call observe() first"))?;
 
         let action_owned = action.to_string();
@@ -1649,8 +1667,10 @@ impl DesktopBackend for MacosDesktopBackend {
 
     async fn click(&self, obj: &Map<String, Value>) -> Result<Value, String> {
         let (button, count) = extract_click_button_and_count(obj);
+        let wid = extract_window_id(obj);
         let (x, y) = resolve_click_target(obj, |raw_ref| {
-            self.resolve_cached_element(raw_ref).map(|e| e.bounds)
+            self.resolve_cached_element(wid.as_deref(), raw_ref)
+                .map(|e| e.bounds)
         })?;
 
         tokio::task::spawn_blocking(move || send_click_native(x, y, &button, count))
@@ -1661,9 +1681,9 @@ impl DesktopBackend for MacosDesktopBackend {
     }
 
     async fn drag(&self, obj: &Map<String, Value>) -> Result<Value, String> {
-        let (sx, sy, ex, ey, button) = extract_drag_args(obj)?;
+        let (sx, sy, ex, ey, button, steps) = extract_drag_args(obj)?;
         tokio::task::spawn_blocking(move || {
-            send_drag_native(sx as f64, sy as f64, ex as f64, ey as f64, &button)
+            send_drag_native(sx as f64, sy as f64, ex as f64, ey as f64, &button, steps)
         })
         .await
         .map_err(|e| format!("drag task failed: {e}"))??;
@@ -1686,7 +1706,8 @@ impl DesktopBackend for MacosDesktopBackend {
         let (text, submit) = extract_type_args(obj)?;
 
         if let Some(raw_ref) = obj.get("ref").and_then(Value::as_str) {
-            if let Some(entry) = self.resolve_cached_element(raw_ref) {
+            let wid = extract_window_id(obj);
+            if let Some(entry) = self.resolve_cached_element(wid.as_deref(), raw_ref) {
                 if let Some((x, y, w, h)) = entry.bounds {
                     let _ = tokio::task::spawn_blocking(move || {
                         send_click_native(x + w / 2.0, y + h / 2.0, "left", 1)

@@ -297,6 +297,43 @@ pub fn build_xkb_keymap(keysyms: &[String]) -> Result<(String, HashMap<String, u
     Ok((keymap, map))
 }
 
+fn create_keymap_file(keymap_bytes: &[u8]) -> Result<std::fs::File> {
+    use std::ffi::CStr;
+    use std::os::fd::FromRawFd;
+    use std::os::unix::fs::OpenOptionsExt;
+
+    let mut file = {
+        let name = CStr::from_bytes_with_nul(b"devshell-vkbd\0").expect("valid CStr");
+        // SAFETY: valid NUL-terminated static name and standard MFD_CLOEXEC flag.
+        let fd = unsafe { libc::memfd_create(name.as_ptr(), libc::MFD_CLOEXEC) };
+        if fd >= 0 {
+            // SAFETY: fd is a freshly created owned file descriptor.
+            unsafe { std::fs::File::from_raw_fd(fd) }
+        } else {
+            let tmp_path = std::env::temp_dir().join(format!(
+                "devshell-vkbd-{}-{}.xkb",
+                std::process::id(),
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_nanos())
+                    .unwrap_or(0)
+            ));
+            let f = std::fs::OpenOptions::new()
+                .create_new(true)
+                .read(true)
+                .write(true)
+                .mode(0o600)
+                .open(&tmp_path)
+                .context("create temporary keymap file")?;
+            let _ = std::fs::remove_file(&tmp_path);
+            f
+        }
+    };
+    file.write_all(keymap_bytes)?;
+    file.seek(SeekFrom::Start(0))?;
+    Ok(file)
+}
+
 fn send_sequence(events: &[(u32, String)]) -> Result<()> {
     let conn = Connection::connect_to_env().context("connect Wayland display")?;
     let mut queue = conn.new_event_queue();
@@ -320,24 +357,7 @@ fn send_sequence(events: &[(u32, String)]) -> Result<()> {
     let mut keymap_bytes = keymap_str.into_bytes();
     keymap_bytes.push(0); // NUL terminator required by libxkbcommon.
 
-    let tmp_path = std::env::temp_dir().join(format!(
-        "devshell-vkbd-{}-{}.xkb",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_nanos())
-            .unwrap_or(0)
-    ));
-    let mut file = std::fs::OpenOptions::new()
-        .create(true)
-        .truncate(true)
-        .read(true)
-        .write(true)
-        .open(&tmp_path)
-        .context("create temporary keymap file")?;
-    let _ = std::fs::remove_file(&tmp_path);
-    file.write_all(&keymap_bytes)?;
-    file.seek(SeekFrom::Start(0))?;
+    let file = create_keymap_file(&keymap_bytes)?;
 
     let vkbd = manager.create_virtual_keyboard(seat, &qh, ());
     vkbd.keymap(
@@ -425,5 +445,15 @@ mod tests {
         let overflow: Vec<String> = (0..239).map(|i| format!("U{:04X}", 0x4E00 + i)).collect();
         let err = build_xkb_keymap(&overflow).unwrap_err().to_string();
         assert!(err.contains("238"), "unexpected error: {err}");
+    }
+
+    #[test]
+    fn creates_private_keymap_file_readable_from_start() {
+        use std::io::Read;
+        let payload = b"xkb_keymap { test };\0";
+        let mut file = create_keymap_file(payload).unwrap();
+        let mut read_back = Vec::new();
+        file.read_to_end(&mut read_back).unwrap();
+        assert_eq!(read_back, payload);
     }
 }

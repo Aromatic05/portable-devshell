@@ -62,10 +62,11 @@ use crate::backend::common::{
     bounds_center_i32, build_observe_element_json, build_observe_snapshot_json,
     build_window_record_json, clamp_capture_region, downscale_cast_rgba_to_jpeg,
     drag_interpolation_points, encode_rgba_png, extract_act_args, extract_button_arg,
-    extract_click_button_and_count, extract_combo_arg, extract_drag_args, extract_observe_limits,
-    extract_scroll_args, extract_type_args, extract_viewer_key_candidates,
+    extract_click_button_and_count, extract_combo_arg, extract_drag_args, extract_include_bounds,
+    extract_observe_limits, extract_scroll_args, extract_type_args, extract_viewer_key_candidates,
     extract_viewer_mouse_pos, is_interactive_role, resolve_click_target, scroll_notches,
-    split_type_segments, strip_dom_key_prefix, TypeSegment,
+    split_type_segments, strip_dom_key_prefix, strip_observe_bounds, TypeSegment,
+    WindowElementCache,
 };
 use crate::backend::{
     as_obj, extract_region, extract_window_id, filter_windows, parse_ref_index, DesktopBackend,
@@ -123,7 +124,7 @@ impl WinViewerInput {
 }
 
 pub struct WindowsDesktopBackend {
-    cached_elements: StdMutex<Vec<CachedUiaElement>>,
+    cached_elements: StdMutex<WindowElementCache<CachedUiaElement>>,
     viewer_input: StdMutex<WinViewerInput>,
 }
 
@@ -488,7 +489,7 @@ fn observe_uia_native(
     window_id_filter: Option<&str>,
     max_depth: usize,
     max_nodes: usize,
-) -> Result<(Value, Vec<CachedUiaElement>), String> {
+) -> Result<(Value, String, Vec<CachedUiaElement>), String> {
     let _com = ComGuard::init();
     let uia = create_uia()?;
 
@@ -610,14 +611,15 @@ fn observe_uia_native(
         }
     }
 
+    let hwnd_key = (target_hwnd.0 as isize).to_string();
     let snapshot = build_observe_snapshot_json(
         "windows-uia",
-        Some((target_hwnd.0 as isize).to_string()),
+        Some(hwnd_key.clone()),
         app,
         win_title,
         json_nodes,
     );
-    Ok((snapshot, cached))
+    Ok((snapshot, hwnd_key, cached))
 }
 
 fn find_uia_element_for_cached(
@@ -776,7 +778,14 @@ fn send_click_native(x: i32, y: i32, button: &str, count: u64) -> Result<(), Str
     Ok(())
 }
 
-fn send_drag_native(sx: i32, sy: i32, ex: i32, ey: i32, button: &str) -> Result<(), String> {
+fn send_drag_native(
+    sx: i32,
+    sy: i32,
+    ex: i32,
+    ey: i32,
+    button: &str,
+    steps: usize,
+) -> Result<(), String> {
     let (down_f, up_f) = button_flags(button);
     let (nsx, nsy) = to_virtual_desktop_coords(sx, sy);
     let (nex, ney) = to_virtual_desktop_coords(ex, ey);
@@ -788,7 +797,7 @@ fn send_drag_native(sx: i32, sy: i32, ex: i32, ey: i32, button: &str) -> Result<
         0,
         down_f | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK,
     )])?;
-    for (cx, cy) in drag_interpolation_points(sx as f64, sy as f64, ex as f64, ey as f64, 12) {
+    for (cx, cy) in drag_interpolation_points(sx as f64, sy as f64, ex as f64, ey as f64, steps) {
         std::thread::sleep(Duration::from_millis(10));
         send_mouse_move(cx.round() as i32, cy.round() as i32)?;
     }
@@ -1138,17 +1147,28 @@ fn clipboard_set_native(text: &str) -> Result<(), String> {
 // ---------------------------------------------------------------------------
 
 impl WindowsDesktopBackend {
-    fn resolve_cached_element(&self, raw_ref: &str) -> Option<CachedUiaElement> {
+    fn resolve_cached_element(
+        &self,
+        window_id: Option<&str>,
+        raw_ref: &str,
+    ) -> Option<CachedUiaElement> {
         let idx = parse_ref_index(raw_ref)?;
+        let normalized = window_id.map(|raw| {
+            parse_hwnd(raw)
+                .map(|h| (h.0 as isize).to_string())
+                .unwrap_or_else(|_| raw.to_string())
+        });
         let guard = self.cached_elements.lock().ok()?;
-        guard.iter().find(|e| e.index == idx).cloned()
+        guard
+            .find(normalized.as_deref(), |e| e.index == idx)
+            .cloned()
     }
 }
 
 impl DesktopBackend for WindowsDesktopBackend {
     fn new() -> Self {
         Self {
-            cached_elements: StdMutex::new(Vec::new()),
+            cached_elements: StdMutex::new(WindowElementCache::new()),
             viewer_input: StdMutex::new(WinViewerInput::default()),
         }
     }
@@ -1354,15 +1374,19 @@ impl DesktopBackend for WindowsDesktopBackend {
     async fn observe(&self, obj: &Map<String, Value>) -> Result<Value, String> {
         let wid_filter = extract_window_id(obj);
         let (max_depth, max_nodes) = extract_observe_limits(obj);
+        let include_bounds = extract_include_bounds(obj);
 
-        let (snapshot, cached) = tokio::task::spawn_blocking(move || {
+        let (mut snapshot, hwnd_key, cached) = tokio::task::spawn_blocking(move || {
             observe_uia_native(wid_filter.as_deref(), max_depth, max_nodes)
         })
         .await
         .map_err(|e| format!("observe task failed: {e}"))??;
 
+        if !include_bounds {
+            strip_observe_bounds(&mut snapshot);
+        }
         if let Ok(mut guard) = self.cached_elements.lock() {
-            *guard = cached;
+            guard.insert(Some(hwnd_key), cached);
         }
         Ok(snapshot)
     }
@@ -1370,9 +1394,10 @@ impl DesktopBackend for WindowsDesktopBackend {
     async fn act(&self, obj: &Map<String, Value>) -> Result<Value, String> {
         let (raw_ref, action, value) = extract_act_args(obj)?;
         let action = action.to_string();
+        let wid = extract_window_id(obj);
 
         let entry = self
-            .resolve_cached_element(raw_ref)
+            .resolve_cached_element(wid.as_deref(), raw_ref)
             .ok_or_else(|| format!("element ref '{raw_ref}' not found; call observe() first"))?;
 
         tokio::task::spawn_blocking(move || {
@@ -1458,8 +1483,10 @@ impl DesktopBackend for WindowsDesktopBackend {
 
     async fn click(&self, obj: &Map<String, Value>) -> Result<Value, String> {
         let (button, count) = extract_click_button_and_count(obj);
+        let wid = extract_window_id(obj);
         let (fx, fy) = resolve_click_target(obj, |raw_ref| {
-            self.resolve_cached_element(raw_ref).map(|e| e.bounds)
+            self.resolve_cached_element(wid.as_deref(), raw_ref)
+                .map(|e| e.bounds)
         })?;
         let (x, y) = (fx.round() as i32, fy.round() as i32);
 
@@ -1470,8 +1497,8 @@ impl DesktopBackend for WindowsDesktopBackend {
     }
 
     async fn drag(&self, obj: &Map<String, Value>) -> Result<Value, String> {
-        let (sx, sy, ex, ey, button) = extract_drag_args(obj)?;
-        tokio::task::spawn_blocking(move || send_drag_native(sx, sy, ex, ey, &button))
+        let (sx, sy, ex, ey, button, steps) = extract_drag_args(obj)?;
+        tokio::task::spawn_blocking(move || send_drag_native(sx, sy, ex, ey, &button, steps))
             .await
             .map_err(|e| format!("drag task failed: {e}"))??;
         Ok(json!({ "ok": true }))
@@ -1489,7 +1516,8 @@ impl DesktopBackend for WindowsDesktopBackend {
         let (text, submit) = extract_type_args(obj)?;
 
         if let Some(raw_ref) = obj.get("ref").and_then(Value::as_str) {
-            if let Some(entry) = self.resolve_cached_element(raw_ref) {
+            let wid = extract_window_id(obj);
+            if let Some(entry) = self.resolve_cached_element(wid.as_deref(), raw_ref) {
                 if let Some(bounds) = entry.bounds {
                     let (cx, cy) = bounds_center_i32(bounds);
                     let _ =

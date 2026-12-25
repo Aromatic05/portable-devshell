@@ -1113,4 +1113,30 @@ describe("Computer extension capability.objects and CLI run JS sandbox", () => {
         await deactivate();
         assert.equal(dbClosed, true);
     });
+
+    it("normalizes observe and click arguments inside computer.run scripts", async () => {
+        const received: HelperReq[] = [];
+        const helper = new FakeHelperProcess((req, push) => {
+            received.push(req);
+            push(encodeMessage({ id: req.id, result: { ok: true } }));
+        });
+        const { getBinding } = await setupComputerEnv({ startWorker: async () => helper });
+        const binding = getBinding<CodeObjectBinding>(capabilityObjects, "computer");
+        const signal = new AbortController().signal;
+
+        await binding.invoke(
+            "run",
+            { source: "await computer.observe(); return true;" },
+            codeCtx(signal),
+        );
+        const obs = received.find((r) => r.op === "observe");
+        assert.deepEqual(obs?.args, { focused: true });
+
+        await assert.rejects(
+            Promise.resolve(
+                binding.invoke("run", { source: "await computer.click({});" }, codeCtx(signal)),
+            ),
+            /Usage: devshell computer click/u,
+        );
+    });
 });
