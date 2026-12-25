@@ -73,7 +73,7 @@ export class TuiKeyDispatcher {
                 return this.#forReverseMigrationForm(press);
             case "approvalDetail":
             case "denyConfirm":
-                return this.#forApprovalDetail(press);
+                return this.#forApprovalDetail(press, mode);
             case "search":
                 return this.#forSearch(press);
             case "toolForm":
@@ -299,17 +299,26 @@ export class TuiKeyDispatcher {
         return [];
     }
 
-    #forApprovalDetail(press: TuiKeyPress): TuiUiIntent[] {
+    #forApprovalDetail(press: TuiKeyPress, mode: "approvalDetail" | "denyConfirm"): TuiUiIntent[] {
         const scroll = overlayScroll(press);
         if (scroll !== undefined) return [scroll];
-        if ((press.key.tab && press.key.shift) || press.key.upArrow) {
+        if ((press.key.tab && press.key.shift) || press.key.upArrow || press.key.leftArrow) {
             return [{ direction: "previous", type: "focus.move" }];
         }
-        if (press.key.tab || press.key.downArrow) {
+        if (press.key.tab || press.key.downArrow || press.key.rightArrow) {
             return [{ direction: "next", type: "focus.move" }];
         }
         if (press.key.return) {
             return [{ type: "focus.activate" }];
+        }
+        if (mode === "approvalDetail" && (press.input === "y" || press.input === "Y")) {
+            return [{ action: "approve", type: "approval.activateAction" }];
+        }
+        if (press.input === "n" || press.input === "N") {
+            return [{ action: "deny", type: "approval.activateAction" }];
+        }
+        if (mode === "approvalDetail" && (press.input === "i" || press.input === "I")) {
+            return [{ action: "input", type: "approval.activateAction" }];
         }
         return [];
     }
@@ -431,10 +440,10 @@ export class TuiKeyDispatcher {
         if (press.key.tab) {
             return [{ direction: "next", type: "focus.move" }];
         }
-        if (press.key.upArrow) {
+        if (press.key.upArrow || (!press.key.ctrl && press.input === "k")) {
             return [{ direction: "up", type: "focus.move" }];
         }
-        if (press.key.downArrow) {
+        if (press.key.downArrow || (!press.key.ctrl && press.input === "j")) {
             return [{ direction: "down", type: "focus.move" }];
         }
         if (press.key.leftArrow) {
@@ -493,6 +502,9 @@ export class TuiKeyDispatcher {
         }
         if (press.input === "g" || press.input === "G") {
             return [{ type: "reverseMigration.open" }];
+        }
+        if (!press.key.ctrl && (press.input === "a" || press.input === "A")) {
+            return [{ type: "approval.jumpPending" }];
         }
         if (press.input === "q") {
             return [{ type: "app.requestQuit" }];

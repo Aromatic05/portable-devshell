@@ -122,7 +122,7 @@ export class TuiCommandDispatcherAudit {
         return true;
     }
 
-    async activate(): Promise<boolean> {
+    async activate(overrideAction?: "back" | "input" | "deny" | "approve"): Promise<boolean> {
         const state = this.#store.getState();
         const overlay = topTuiOverlay(state.interaction.overlays);
         if (overlay?.kind !== "approval") return false;
@@ -131,7 +131,12 @@ export class TuiCommandDispatcherAudit {
         );
         if (approval === undefined) return this.returnToPage();
 
-        switch (overlay.selectedAction) {
+        const selectedAction = overrideAction ?? overlay.selectedAction;
+        if (overrideAction !== undefined && overrideAction !== overlay.selectedAction) {
+            this.#store.replaceTopOverlay({ ...overlay, selectedAction: overrideAction });
+        }
+
+        switch (selectedAction) {
             case "back":
                 return this.returnToPage();
             case "input": {
