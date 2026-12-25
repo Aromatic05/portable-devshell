@@ -850,4 +850,33 @@ describe("Browser extension capability and index.ts handlers", () => {
         // Nothing should have spawned a helper process yet because all above failed validation!
         assert.equal(receivedOps.length, 0);
     });
+
+    it("allows empty string in browser.fill to clear input fields", async () => {
+        const cliCalls: unknown[] = [];
+        const { getBinding } = await setupBrowser({
+            instances: ["dev"],
+            capabilities: {
+                workerProcesses: {
+                    start: async () =>
+                        new FakeHelperProcess((msg, reply) => {
+                            if (msg.op === "cli") cliCalls.push(msg.args);
+                            reply({ id: msg.id, result: { active: 0, tabs: [] } });
+                        }),
+                },
+            },
+        });
+        const binding = getBinding<CodeObjectBinding>(capabilityObjects, "browser");
+        const mCtx = codeCtx(new AbortController().signal, { instance: "dev" });
+
+        await binding.invoke("open", {}, mCtx);
+        await binding.invoke("fill", { ref: "e4", text: "" }, mCtx);
+        const handleId = await binding.openHandle?.("default", mCtx);
+        await binding.invokeHandle?.(handleId!, "fill", { ref: "e5", text: "" }, mCtx);
+        await binding.closeHandle?.(handleId!);
+
+        assert.deepEqual(cliCalls, [
+            ["fill", "e4", ""],
+            ["fill", "e5", ""],
+        ]);
+    });
 });

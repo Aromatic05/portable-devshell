@@ -10,6 +10,7 @@ const instance = get<HTMLSelectElement>("instance");
 const profile = get<HTMLSelectElement>("profile");
 const url = get<HTMLInputElement>("url");
 const screen = get<HTMLCanvasElement>("screen");
+const viewport = get<HTMLDivElement>("viewport");
 const status = get("status");
 const api = new RemoteBrowser();
 let target: Target | undefined;
@@ -20,6 +21,8 @@ let opening = false;
 let refreshing = false;
 let pendingClose: (Target & { expiresAt: number }) | undefined;
 let closeArmTimer: number | undefined;
+let resizeTimer: number | undefined;
+let lastResize: { width: number; height: number } | undefined;
 const busy = new Set<string>();
 
 function normalizeNavigationUrl(raw: string): string {
@@ -38,6 +41,29 @@ function resetCloseArm() {
         closeArmTimer = undefined;
     }
     get<HTMLButtonElement>("close").classList.remove("confirming");
+}
+function clearResizeTimer() {
+    if (resizeTimer !== undefined) {
+        window.clearTimeout(resizeTimer);
+        resizeTimer = undefined;
+    }
+}
+function scheduleResize(immediate = false) {
+    clearResizeTimer();
+    if (!target || selectedSource.kind !== "managed") return;
+    const sendResize = () => {
+        resizeTimer = undefined;
+        if (!target || selectedSource.kind !== "managed") return;
+        const rect = viewport.getBoundingClientRect();
+        if (rect.width <= 0 || rect.height <= 0) return;
+        const width = Math.max(320, Math.min(3840, Math.floor(rect.width)));
+        const height = Math.max(240, Math.min(2160, Math.floor(rect.height)));
+        if (lastResize?.width === width && lastResize?.height === height) return;
+        lastResize = { width, height };
+        void input({ type: "resize", width, height });
+    };
+    if (immediate) sendResize();
+    else resizeTimer = window.setTimeout(sendResize, 150);
 }
 function message(text: string, tone = "normal") {
     status.textContent = text;
@@ -193,6 +219,8 @@ async function state() {
 }
 function stop() {
     resetCloseArm();
+    clearResizeTimer();
+    lastResize = undefined;
     controller.release();
     api.stop();
     target = undefined;
@@ -223,6 +251,7 @@ async function open() {
         renderChrome();
         await state();
         if (target !== selected) return;
+        scheduleResize(true);
         message(
             "Connected — click the page to interact (Shift+Esc releases focus, Ctrl+L focuses URL).",
         );
@@ -317,6 +346,9 @@ profile.addEventListener("change", () => {
     void refreshSource().catch(report);
 });
 window.addEventListener("pagehide", stop);
+if (typeof ResizeObserver !== "undefined") {
+    new ResizeObserver(() => scheduleResize()).observe(viewport);
+}
 setInterval(() => {
     if (target) void state().catch(report);
 }, 1500);

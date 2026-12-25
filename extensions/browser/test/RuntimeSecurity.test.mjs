@@ -418,4 +418,231 @@ describe("Browser runtime UrlGuard and isolation", () => {
             ["attach", "list", "detach"],
         );
     });
+
+    it("reuses managed browser incognito context, strips API headers on redirect, resyncs tabs, and tracks dynamic cast size", async () => {
+        const profile = await mkdtemp(join(tmpdir(), "devshell-browser-rt-"));
+        tempDirs.push(profile);
+
+        let launchCalls = 0,
+            managedNewContextCalls = 0,
+            managedBrowserClosed = false,
+            incognitoClosed = false,
+            incognitoRouteHandler;
+        const castStarts = [];
+        const castStops = [];
+
+        const makePage = (label) => {
+            const emitter = new EventEmitter();
+            let closed = false;
+            let viewport = { width: 1280, height: 800 };
+            return {
+                closeNow() {
+                    closed = true;
+                    emitter.emit("close");
+                },
+                isClosed: () => closed,
+                label,
+                on: (ev, fn) => emitter.on(ev, fn),
+                screencast: {
+                    start: async (opts) => {
+                        castStarts.push({ label, size: opts.size });
+                    },
+                    stop: async () => {
+                        castStops.push(label);
+                    },
+                },
+                setViewportSize: async (size) => {
+                    viewport = { ...size };
+                },
+                title: async () => label,
+                url: () => `https://example.com/${label}`,
+                viewportSize: () => viewport,
+            };
+        };
+
+        let pages = [makePage("tab0"), makePage("tab1")];
+        const ctxEmitter = new EventEmitter();
+        let tabListOutput = "- 0: (current) [tab0]\n- 1: [tab1]\n";
+        let holdTabList;
+        let cliAction;
+
+        const managedBrowser = {
+            bind: async () => ({ endpoint: "ws://127.0.0.1:9999" }),
+            close: async () => {
+                managedBrowserClosed = true;
+            },
+            isConnected: () => true,
+            newContext: async () => {
+                managedNewContextCalls += 1;
+                return {
+                    close: async () => {
+                        incognitoClosed = true;
+                    },
+                    newPage: async () => ({
+                        close: async () => {},
+                        content: async () => "<html><body>OK</body></html>",
+                        evaluate: async () => "OK",
+                        goto: async (url) => {
+                            const r = await runRoute(incognitoRouteHandler, {
+                                reqHeaders: {
+                                    authorization: "Bearer secret",
+                                    "x-api-key": "k-secret",
+                                    "x-keep": "ok",
+                                    "x-subscription-token": "sub-secret",
+                                },
+                                responses: [
+                                    {
+                                        headers: { location: "https://other.example.org/done" },
+                                        status: 302,
+                                    },
+                                    { headers: { "content-type": "text/html" }, status: 200 },
+                                ],
+                                url,
+                            });
+                            assert.equal(r.hops.length, 2);
+                            assert.equal(r.hops[1].headers.authorization, undefined);
+                            assert.equal(r.hops[1].headers["x-api-key"], undefined);
+                            assert.equal(r.hops[1].headers["x-subscription-token"], undefined);
+                            assert.equal(r.hops[1].headers["x-keep"], "ok");
+                            return { status: () => 200 };
+                        },
+                        title: async () => "OK",
+                        url: () => "https://other.example.org/done",
+                        waitForLoadState: async () => {},
+                    }),
+                    route: async (_p, h) => {
+                        incognitoRouteHandler = h;
+                    },
+                    routeWebSocket: async () => {},
+                };
+            },
+            on() {},
+        };
+
+        const persistentContext = {
+            browser: () => managedBrowser,
+            close: async () => {},
+            newPage: async () => {
+                throw new Error("renderExtract must not touch persistent context");
+            },
+            on: (ev, fn) => ctxEmitter.on(ev, fn),
+            pages: () => pages,
+            route: async () => {},
+            routeWebSocket: async () => {},
+        };
+
+        const browser = new Browser(
+            profile,
+            profile,
+            { disconnected() {}, frame() {}, message() {} },
+            {
+                execFile: (_file, args, _opts, cb) => {
+                    const cmd = args[2];
+                    if (cmd === "tab-list") {
+                        if (holdTabList) {
+                            const reply = tabListOutput;
+                            holdTabList.push(() => cb(null, reply, ""));
+                        } else {
+                            setImmediate(() => cb(null, tabListOutput, ""));
+                        }
+                    } else if (cmd === "click" && cliAction) {
+                        cliAction();
+                        setImmediate(() => cb(null, "clicked", ""));
+                    } else {
+                        setImmediate(() => cb(null, "", ""));
+                    }
+                    return new EventEmitter();
+                },
+                loadChromium: async () => ({
+                    launch: async () => {
+                        launchCalls += 1;
+                        throw new Error("must not spawn second Chromium");
+                    },
+                    launchPersistentContext: async () => persistentContext,
+                }),
+                lookup: async () => [{ address: "93.184.216.34", family: 4 }],
+            },
+        );
+        await browser.open({});
+
+        // 1. renderExtract reuses managed browser incognito context and strips API key headers
+        const extracted = await browser.renderExtract({ url: "https://example.com/", waitMs: 0 });
+        assert.deepEqual(
+            [
+                extracted.finalUrl,
+                launchCalls,
+                managedNewContextCalls,
+                incognitoClosed,
+                managedBrowserClosed,
+            ],
+            ["https://other.example.org/done", 0, 1, true, false],
+        );
+
+        // 2. Dynamic viewport resize restarts active screencast with new dimensions
+        await browser.cast(true);
+        assert.deepEqual(castStarts.at(-1), {
+            label: "tab0",
+            size: { height: 800, width: 1280 },
+        });
+        await browser.input({ height: 900, type: "resize", width: 1440 });
+        assert.deepEqual(castStarts.at(-1), {
+            label: "tab0",
+            size: { height: 900, width: 1440 },
+        });
+        assert.equal(castStops.at(-1), "tab0");
+
+        // 3. page.on("close") syncs active tab to CLI's (current) tab
+        const closedTab0 = pages[0];
+        const tab2 = makePage("tab2");
+        pages = [pages[1], tab2];
+        ctxEmitter.emit("page", tab2);
+        tabListOutput = "- 0: [tab1]\n- 1: (current) [tab2]\n";
+        closedTab0.closeNow();
+        await new Promise((r) => setTimeout(r, 20));
+        assert.equal((await browser.state()).active, 1);
+
+        // 4. Unchanged tab count after close+open action still resyncs active tab
+        const tab3 = makePage("tab3");
+        cliAction = () => {
+            const old = pages[1];
+            pages = [pages[0], tab3];
+            ctxEmitter.emit("page", tab3);
+            old.closeNow();
+            tabListOutput = "- 0: [tab1]\n- 1: (current) [tab3]\n";
+        };
+        await browser.cli(["click", "e1"]);
+        assert.equal((await browser.state()).tabs[1].title, "tab3");
+        assert.equal((await browser.state()).active, 1);
+        assert.equal(castStarts.at(-1).label, "tab3");
+
+        // 5. Stale tab-list from an older page close does not clobber a newer tab selection
+        holdTabList = [];
+        tabListOutput = "- 0: (current) [tab1]\n- 1: [tab4]\n";
+        const tab4 = makePage("tab4");
+        const oldTab3 = pages[1];
+        pages = [pages[0], tab4];
+        ctxEmitter.emit("page", tab4);
+        oldTab3.closeNow();
+        assert.equal(holdTabList.length, 1);
+        await browser.input({ index: 1, type: "tab" });
+        holdTabList.shift()();
+        holdTabList = undefined;
+        await new Promise((r) => setTimeout(r, 20));
+        assert.equal((await browser.state()).active, 1);
+
+        // 6. resize does not resurrect screencast if cast(false) runs before view update
+        const startsBeforeRace = castStarts.length;
+        let releaseViewport;
+        pages[1].setViewportSize = () =>
+            new Promise((resolve) => {
+                releaseViewport = resolve;
+            });
+        const resizing = browser.input({ height: 720, type: "resize", width: 1024 });
+        await browser.cast(false);
+        releaseViewport();
+        await resizing;
+        assert.equal(castStarts.length, startsBeforeRace);
+
+        await browser.close();
+    });
 });
