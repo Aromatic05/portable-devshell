@@ -42,11 +42,8 @@ function makeStandardTools(remoteManagement: boolean): readonly BridgeToolDefini
         ["task_manage", true],
         ["code_eval", false],
     ];
-    return entries.map(([devshellName, supportsRemote]) => ({
-        name: toBridgeToolName(devshellName),
-        devshellName,
-        description: `Mock ${devshellName}`,
-        inputSchema: supportsRemote
+    return entries.map(([devshellName, supportsRemote]): BridgeToolDefinition => {
+        const inputSchema: JsonValue = supportsRemote
             ? {
                   type: "object",
                   properties: {
@@ -54,9 +51,15 @@ function makeStandardTools(remoteManagement: boolean): readonly BridgeToolDefini
                       instance: { type: "string" },
                   },
               }
-            : { type: "object", properties: {} },
-        supportsRemote: remoteManagement && supportsRemote,
-    }));
+            : { type: "object", properties: {} };
+        return {
+            name: toBridgeToolName(devshellName),
+            devshellName,
+            description: `Mock ${devshellName}`,
+            inputSchema,
+            supportsRemote: remoteManagement && supportsRemote,
+        };
+    });
 }
 
 interface RecordedToolCall {

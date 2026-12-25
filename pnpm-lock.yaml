@@ -145,6 +145,182 @@ importers:
         specifier: workspace:*
         version: link:../../packages/extension
 
+  extensions/harness:
+    dependencies:
+      '@portable-devshell/extension':
+        specifier: workspace:*
+        version: link:../../packages/extension
+
+  extensions/harness/packages/bridge-devshell:
+    dependencies:
+      '@portable-devshell/harness-contracts':
+        specifier: workspace:*
+        version: link:../contracts
+      '@portable-devshell/shared':
+        specifier: workspace:*
+        version: link:../../../../packages/shared
+
+  extensions/harness/packages/client-runtime:
+    dependencies:
+      '@portable-devshell/harness-contracts':
+        specifier: workspace:*
+        version: link:../contracts
+      '@portable-devshell/shared':
+        specifier: workspace:*
+        version: link:../../../../packages/shared
+
+  extensions/harness/packages/contracts: {}
+
+  extensions/harness/packages/daemon:
+    dependencies:
+      '@portable-devshell/harness-bridge-devshell':
+        specifier: workspace:*
+        version: link:../bridge-devshell
+      '@portable-devshell/harness-contracts':
+        specifier: workspace:*
+        version: link:../contracts
+      '@portable-devshell/harness-driver-acp':
+        specifier: workspace:*
+        version: link:../driver-acp
+      '@portable-devshell/harness-driver-claude':
+        specifier: workspace:*
+        version: link:../driver-claude
+      '@portable-devshell/harness-driver-codex':
+        specifier: workspace:*
+        version: link:../driver-codex
+      '@portable-devshell/harness-driver-core':
+        specifier: workspace:*
+        version: link:../driver-core
+      '@portable-devshell/harness-driver-native':
+        specifier: workspace:*
+        version: link:../driver-native
+      '@portable-devshell/shared':
+        specifier: workspace:*
+        version: link:../../../../packages/shared
+      ws:
+        specifier: 8.21.3
+        version: 8.21.3
+    devDependencies:
+      '@types/ws':
+        specifier: 8.18.1
+        version: 8.18.1
+
+  extensions/harness/packages/driver-acp:
+    dependencies:
+      '@portable-devshell/harness-contracts':
+        specifier: workspace:*
+        version: link:../contracts
+      '@portable-devshell/harness-driver-core':
+        specifier: workspace:*
+        version: link:../driver-core
+
+  extensions/harness/packages/driver-claude:
+    dependencies:
+      '@portable-devshell/harness-contracts':
+        specifier: workspace:*
+        version: link:../contracts
+      '@portable-devshell/harness-driver-core':
+        specifier: workspace:*
+        version: link:../driver-core
+
+  extensions/harness/packages/driver-codex:
+    dependencies:
+      '@portable-devshell/harness-contracts':
+        specifier: workspace:*
+        version: link:../contracts
+      '@portable-devshell/harness-driver-core':
+        specifier: workspace:*
+        version: link:../driver-core
+
+  extensions/harness/packages/driver-core:
+    dependencies:
+      '@portable-devshell/harness-contracts':
+        specifier: workspace:*
+        version: link:../contracts
+
+  extensions/harness/packages/driver-native:
+    dependencies:
+      '@portable-devshell/harness-contracts':
+        specifier: workspace:*
+        version: link:../contracts
+      '@portable-devshell/harness-driver-core':
+        specifier: workspace:*
+        version: link:../driver-core
+
+  extensions/harness/packages/tui:
+    dependencies:
+      '@portable-devshell/harness-client-runtime':
+        specifier: workspace:*
+        version: link:../client-runtime
+      '@portable-devshell/harness-contracts':
+        specifier: workspace:*
+        version: link:../contracts
+      ink:
+        specifier: ^5.2.1
+        version: 5.2.1(@types/react@18.3.31)(react@18.3.1)
+      react:
+        specifier: ^18.3.1
+        version: 18.3.1
+      string-width:
+        specifier: ^7.2.0
+        version: 7.2.0
+      ws:
+        specifier: 8.21.3
+        version: 8.21.3
+    devDependencies:
+      '@types/react':
+        specifier: ^18.3.31
+        version: 18.3.31
+      '@types/ws':
+        specifier: 8.18.1
+        version: 8.18.1
+
+  extensions/harness/packages/web:
+    dependencies:
+      '@portable-devshell/harness-client-runtime':
+        specifier: workspace:*
+        version: link:../client-runtime
+      '@portable-devshell/harness-contracts':
+        specifier: workspace:*
+        version: link:../contracts
+      '@portable-devshell/shared':
+        specifier: workspace:*
+        version: link:../../../../packages/shared
+    devDependencies:
+      '@fontsource/jetbrains-mono':
+        specifier: ^5.3.0
+        version: 5.3.0
+      '@testing-library/jest-dom':
+        specifier: ^7.0.1
+        version: 7.0.1(@testing-library/dom@10.4.1)(vitest@4.1.11(@types/node@24.13.4)(jsdom@30.0.1)(vite@8.3.0(@types/node@24.13.4)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.13)(yaml@2.9.0)))
+      '@testing-library/react':
+        specifier: ^16.3.3
+        version: 16.3.3(@testing-library/dom@10.4.1)(@types/react-dom@18.3.7(@types/react@18.3.31))(@types/react@18.3.31)(react-dom@18.3.1(react@18.3.1))(react@18.3.1)
+      '@types/react':
+        specifier: ^18.3.31
+        version: 18.3.31
+      '@types/react-dom':
+        specifier: ^18.3.7
+        version: 18.3.7(@types/react@18.3.31)
+      '@vitejs/plugin-react':
+        specifier: ^6.1.1
+        version: 6.1.1(vite@8.3.0(@types/node@24.13.4)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.13)(yaml@2.9.0))
+      jsdom:
+        specifier: ^30.0.1
+        version: 30.0.1
+      react:
+        specifier: ^18.3.1
+        version: 18.3.1
+      react-dom:
+        specifier: ^18.3.1
+        version: 18.3.1(react@18.3.1)
+      vite:
+        specifier: ^8.3.0
+        version: 8.3.0(@types/node@24.13.4)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.13)(yaml@2.9.0)
+      vitest:
+        specifier: ^4.1.10
+        version: 4.1.11(@types/node@24.13.4)(jsdom@30.0.1)(vite@8.3.0(@types/node@24.13.4)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.13)(yaml@2.9.0))
+
   extensions/instance:
     dependencies:
       '@portable-devshell/extension':
@@ -3123,10 +3299,6 @@ packages:
   undici-types@7.18.2:
     resolution: {integrity: sha512-AsuCzffGHJybSaRrmr5eHr81mwJU3kjw6M+uprWvCXiNeN9SOGwQ3Jn8jb8m3Z6izVgknn1R0FTCEAP2QrLY/w==}
 
-  undici@8.10.2:
-    resolution: {integrity: sha512-/y4/bH9YNU5hi9NIrpOuvGXFcxrj3CMrV+/AYpowAYTpHn8gX/XPFjNy766FPoYY0miQhdW977JFWKGNhBdwyQ==}
-    engines: {node: '>=22.19.0'}
-
   undici@8.12.4:
     resolution: {integrity: sha512-8Mx+uNKKER2bA4AdtedkqRbwUCIJFr2nJckXRe5yrDqzePqwLP7VNcctN8/XdmDSbF7mS+jJKIszlL+vbam1VA==}
     engines: {node: '>=22.19.0'}
@@ -5282,7 +5454,7 @@ snapshots:
       saxes: 6.0.0
       symbol-tree: 3.2.4
       tough-cookie: 6.0.2
-      undici: 8.10.2
+      undici: 8.12.4
       w3c-xmlserializer: 5.0.0
       webidl-conversions: 8.0.1
       whatwg-mimetype: 5.0.0
@@ -6029,8 +6201,6 @@ snapshots:
   undici-types@6.21.0: {}
 
   undici-types@7.18.2: {}
-
-  undici@8.10.2: {}
 
   undici@8.12.4: {}
 

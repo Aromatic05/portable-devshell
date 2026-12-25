@@ -664,7 +664,7 @@ describe("@portable-devshell/harness-daemon", () => {
         const registry = new DriverRegistry();
         registry.register(
             new NativeDriver({
-                channelFactory: () => new MockModelChannel({ replyPrefix: "WS Reply:" }),
+                channelFactory: () => new MockModelChannel(),
             }),
         );
 

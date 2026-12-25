@@ -57,7 +57,7 @@ class FakeProcessHarness {
         start: async (input: ProcessStartInput): Promise<HarnessManagedProcess> => {
             const stderrListeners = new Set<(chunk: string) => void>();
             const stdoutListeners = new Set<(chunk: string) => void>();
-            const messageListeners = new Set<(message: unknown) => void>();
+            const messageListeners = new Set<Parameters<HarnessManagedProcess["onMessage"]>[0]>();
             const signals: string[] = [];
 
             let resolveClosed!: (exit: HarnessProcessExit) => void;
