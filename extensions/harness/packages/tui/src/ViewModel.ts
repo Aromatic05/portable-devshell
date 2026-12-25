@@ -1,0 +1,741 @@
+import stringWidth from "string-width";
+import {
+    parseAgentPath,
+    type ApprovalDecision,
+    type ApprovalRecord,
+    type DriverKind,
+    type ExecutionMode,
+    type JsonValue,
+    type MemoryRecord,
+    type ProjectRecord,
+    type RunState,
+    type StepItem,
+    type ThreadLifecycle,
+    type ThreadRecord,
+} from "@portable-devshell/harness-contracts";
+import type { HarnessClientState } from "@portable-devshell/harness-client-runtime";
+
+export type TuiMode = "browse" | "compose";
+
+export type DetailTab = "transcript" | "approvals" | "memory" | "diff";
+
+export const DETAIL_TABS: readonly DetailTab[] = [
+    "transcript",
+    "approvals",
+    "memory",
+    "diff",
+] as const;
+
+export interface TreeProjectRow {
+    readonly kind: "project";
+    readonly key: string;
+    readonly projectId: string;
+    readonly name: string;
+    readonly targetLabel: string;
+    readonly threadCount: number;
+    readonly pendingApprovalCount: number;
+}
+
+export interface TreeThreadRow {
+    readonly kind: "thread";
+    readonly key: string;
+    readonly threadId: string;
+    readonly projectId: string;
+    readonly sid: string;
+    readonly path: string;
+    readonly parentThreadId?: string;
+    readonly depth: number;
+    readonly label: string;
+    readonly title: string;
+    readonly driverTag: string;
+    readonly driverKind: DriverKind;
+    readonly executionMode: ExecutionMode;
+    readonly runState: RunState;
+    readonly lifecycle: ThreadLifecycle;
+    readonly statusGlyph: string;
+    readonly pendingApprovalCount: number;
+    readonly selected: boolean;
+}
+
+export type TreeRow = TreeProjectRow | TreeThreadRow;
+
+export type StepTone = "default" | "accent" | "muted" | "success" | "warning" | "error";
+
+export interface FormattedStepLine {
+    readonly id: string;
+    readonly kind: StepItem["kind"];
+    readonly prefix: string;
+    readonly header: string;
+    readonly body?: string;
+    readonly line: string;
+    readonly tone: StepTone;
+}
+
+export interface KeyEventInput {
+    readonly input?: string;
+    readonly upArrow?: boolean;
+    readonly downArrow?: boolean;
+    readonly return?: boolean;
+    readonly escape?: boolean;
+    readonly tab?: boolean;
+    readonly ctrl?: boolean;
+    readonly meta?: boolean;
+    readonly shift?: boolean;
+    readonly backspace?: boolean;
+    readonly delete?: boolean;
+}
+
+export interface TuiViewState {
+    readonly client: HarnessClientState;
+    readonly detailTab: DetailTab;
+}
+
+export type KeyAction =
+    | { readonly type: "noop" }
+    | { readonly type: "select_thread"; readonly threadId: string }
+    | { readonly type: "set_mode"; readonly mode: TuiMode }
+    | {
+          readonly type: "resolve_approval";
+          readonly approvalId: string;
+          readonly decision: ApprovalDecision;
+      }
+    | { readonly type: "abort_thread"; readonly threadId: string }
+    | { readonly type: "set_detail_tab"; readonly tab: DetailTab }
+    | { readonly type: "quit" };
+
+export function getThreadRunStatusGlyph(
+    runState: RunState,
+    lifecycle: ThreadLifecycle,
+    pendingApprovalCount: number,
+): string {
+    if (lifecycle === "terminated") {
+        return "×";
+    }
+    if (lifecycle === "archived") {
+        return "◌";
+    }
+    if (pendingApprovalCount > 0 || runState === "waiting_approval") {
+        return "!";
+    }
+    switch (runState) {
+        case "running":
+        case "starting":
+        case "settling":
+            return "●";
+        case "queued":
+            return "◔";
+        case "failed":
+            return "✗";
+        case "aborted":
+        case "interrupted":
+            return "⊘";
+        case "completed":
+            return "✓";
+        case "idle":
+            return "○";
+    }
+}
+
+export function isAbortableRunState(runState: RunState): boolean {
+    switch (runState) {
+        case "queued":
+        case "starting":
+        case "running":
+        case "waiting_approval":
+        case "settling":
+            return true;
+        default:
+            return false;
+    }
+}
+
+function compareStrings(a: string, b: string): number {
+    if (a < b) {
+        return -1;
+    }
+    if (a > b) {
+        return 1;
+    }
+    return 0;
+}
+
+function compareProjects(a: ProjectRecord, b: ProjectRecord): number {
+    return compareStrings(a.name, b.name) || compareStrings(a.id, b.id);
+}
+
+function compareRootThreads(a: ThreadRecord, b: ThreadRecord): number {
+    return (
+        compareStrings(a.createdAt, b.createdAt) ||
+        compareStrings(a.path, b.path) ||
+        compareStrings(a.id, b.id)
+    );
+}
+
+function compareChildThreads(a: ThreadRecord, b: ThreadRecord): number {
+    return (
+        compareStrings(a.path, b.path) ||
+        compareStrings(a.createdAt, b.createdAt) ||
+        compareStrings(a.id, b.id)
+    );
+}
+
+function resolveThreadParentId(
+    thread: ThreadRecord,
+    byId: ReadonlyMap<string, ThreadRecord>,
+    byPath: ReadonlyMap<string, ThreadRecord>,
+): string | undefined {
+    if (
+        thread.parentThreadId !== undefined &&
+        thread.parentThreadId !== thread.id &&
+        byId.has(thread.parentThreadId)
+    ) {
+        return thread.parentThreadId;
+    }
+    if (thread.parentPath !== undefined) {
+        const candidate = byPath.get(thread.parentPath);
+        if (candidate !== undefined && candidate.id !== thread.id) {
+            return candidate.id;
+        }
+    }
+    try {
+        const parsed = parseAgentPath(thread.path);
+        if (parsed.parentPath !== undefined) {
+            const candidate = byPath.get(parsed.parentPath);
+            if (candidate !== undefined && candidate.id !== thread.id) {
+                return candidate.id;
+            }
+        }
+    } catch {
+        // Non-canonical path; treat as root.
+    }
+    return undefined;
+}
+
+function deriveThreadLabel(thread: ThreadRecord, depth: number): string {
+    if (depth === 0) {
+        return thread.path;
+    }
+    try {
+        const parsed = parseAgentPath(thread.path);
+        return parsed.name;
+    } catch {
+        const lastSlash = thread.path.lastIndexOf("/");
+        return lastSlash >= 0 ? thread.path.slice(lastSlash + 1) : thread.path;
+    }
+}
+
+function countThreadPendingApprovals(state: HarnessClientState, thread: ThreadRecord): number {
+    let liveCount = 0;
+    for (const approval of Object.values(state.pendingApprovals)) {
+        if (approval.threadId === thread.id && approval.status === "pending") {
+            liveCount += 1;
+        }
+    }
+    return Math.max(liveCount, thread.pendingApprovalCount);
+}
+
+export function buildTreeRows(state: HarnessClientState): TreeRow[] {
+    const threadsByProject = new Map<string, ThreadRecord[]>();
+    for (const thread of Object.values(state.threads)) {
+        let list = threadsByProject.get(thread.projectId);
+        if (list === undefined) {
+            list = [];
+            threadsByProject.set(thread.projectId, list);
+        }
+        list.push(thread);
+    }
+
+    const orderedProjects = Object.values(state.projects).sort(compareProjects);
+    const seenProjectIds = new Set<string>();
+    const projectBuckets: Array<{
+        readonly projectId: string;
+        readonly name: string;
+        readonly targetLabel: string;
+        readonly threads: ThreadRecord[];
+    }> = [];
+
+    for (const project of orderedProjects) {
+        seenProjectIds.add(project.id);
+        projectBuckets.push({
+            projectId: project.id,
+            name: project.name,
+            targetLabel: `${project.target.instance}:${project.target.path}`,
+            threads: threadsByProject.get(project.id) ?? [],
+        });
+    }
+
+    const orphanProjectIds = Array.from(threadsByProject.keys())
+        .filter((projectId) => !seenProjectIds.has(projectId))
+        .sort(compareStrings);
+    for (const projectId of orphanProjectIds) {
+        const threads = threadsByProject.get(projectId) ?? [];
+        const firstTarget = threads[0]?.target;
+        projectBuckets.push({
+            projectId,
+            name: projectId,
+            targetLabel:
+                firstTarget !== undefined ? `${firstTarget.instance}:${firstTarget.path}` : "",
+            threads,
+        });
+    }
+
+    const rows: TreeRow[] = [];
+
+    for (const bucket of projectBuckets) {
+        const pendingTotal = bucket.threads.reduce(
+            (sum, thread) => sum + countThreadPendingApprovals(state, thread),
+            0,
+        );
+        rows.push({
+            kind: "project",
+            key: `project:${bucket.projectId}`,
+            projectId: bucket.projectId,
+            name: bucket.name,
+            targetLabel: bucket.targetLabel,
+            threadCount: bucket.threads.length,
+            pendingApprovalCount: pendingTotal,
+        });
+
+        const byId = new Map<string, ThreadRecord>();
+        const byPath = new Map<string, ThreadRecord>();
+        for (const thread of bucket.threads) {
+            byId.set(thread.id, thread);
+            const existingAtPath = byPath.get(thread.path);
+            if (
+                existingAtPath === undefined ||
+                (existingAtPath.lifecycle !== "alive" && thread.lifecycle === "alive")
+            ) {
+                byPath.set(thread.path, thread);
+            }
+        }
+
+        const childrenByParent = new Map<string, ThreadRecord[]>();
+        const roots: ThreadRecord[] = [];
+        for (const thread of bucket.threads) {
+            const parentId = resolveThreadParentId(thread, byId, byPath);
+            if (parentId === undefined) {
+                roots.push(thread);
+            } else {
+                let children = childrenByParent.get(parentId);
+                if (children === undefined) {
+                    children = [];
+                    childrenByParent.set(parentId, children);
+                }
+                children.push(thread);
+            }
+        }
+
+        roots.sort(compareRootThreads);
+        for (const children of childrenByParent.values()) {
+            children.sort(compareChildThreads);
+        }
+
+        const visited = new Set<string>();
+        const visit = (thread: ThreadRecord, depth: number): void => {
+            if (visited.has(thread.id)) {
+                return;
+            }
+            visited.add(thread.id);
+            const pendingApprovalCount = countThreadPendingApprovals(state, thread);
+            rows.push({
+                kind: "thread",
+                key: `thread:${thread.id}`,
+                threadId: thread.id,
+                projectId: thread.projectId,
+                sid: thread.sid,
+                path: thread.path,
+                parentThreadId: thread.parentThreadId,
+                depth,
+                label: deriveThreadLabel(thread, depth),
+                title: thread.title,
+                driverTag: `[${thread.driverKind}]`,
+                driverKind: thread.driverKind,
+                executionMode: thread.executionMode,
+                runState: thread.runState,
+                lifecycle: thread.lifecycle,
+                statusGlyph: getThreadRunStatusGlyph(
+                    thread.runState,
+                    thread.lifecycle,
+                    pendingApprovalCount,
+                ),
+                pendingApprovalCount,
+                selected: state.activeThreadId === thread.id,
+            });
+            const children = childrenByParent.get(thread.id);
+            if (children !== undefined) {
+                for (const child of children) {
+                    visit(child, depth + 1);
+                }
+            }
+        };
+
+        for (const root of roots) {
+            visit(root, 0);
+        }
+
+        // Guard against any cyclic parent links so no thread is ever dropped.
+        for (const thread of bucket.threads) {
+            if (!visited.has(thread.id)) {
+                visit(thread, 0);
+            }
+        }
+    }
+
+    return rows;
+}
+
+export function getSelectableThreadRows(rows: readonly TreeRow[]): TreeThreadRow[] {
+    const result: TreeThreadRow[] = [];
+    for (const row of rows) {
+        if (row.kind === "thread") {
+            result.push(row);
+        }
+    }
+    return result;
+}
+
+function collapseWhitespace(text: string): string {
+    return text.replace(/\s+/gu, " ").trim();
+}
+
+function previewText(text: string, maxChars = 120): string {
+    const normalized = collapseWhitespace(text);
+    if (normalized.length <= maxChars) {
+        return normalized;
+    }
+    return `${normalized.slice(0, Math.max(1, maxChars - 1))}…`;
+}
+
+function previewJson(value: JsonValue, maxChars = 80): string {
+    try {
+        return previewText(JSON.stringify(value), maxChars);
+    } catch {
+        return "";
+    }
+}
+
+export function formatStepLine(item: StepItem): FormattedStepLine {
+    switch (item.kind) {
+        case "user_message": {
+            const attachSuffix =
+                item.attachments !== undefined && item.attachments.length > 0
+                    ? ` (${item.attachments.length} attachment${item.attachments.length === 1 ? "" : "s"})`
+                    : "";
+            const header = `[user]${attachSuffix}`;
+            const body = item.text;
+            const summary = previewText(item.text);
+            return {
+                id: item.id,
+                kind: item.kind,
+                prefix: ">",
+                header,
+                body,
+                line: summary.length > 0 ? `> ${header} ${summary}` : `> ${header}`,
+                tone: "accent",
+            };
+        }
+        case "assistant_message": {
+            const header = item.streaming ? "[assistant…]" : "[assistant]";
+            const body = item.text;
+            const summary = previewText(item.text);
+            return {
+                id: item.id,
+                kind: item.kind,
+                prefix: "<",
+                header,
+                body,
+                line: summary.length > 0 ? `< ${header} ${summary}` : `< ${header}`,
+                tone: "default",
+            };
+        }
+        case "thinking": {
+            const header = item.streaming ? "[thinking…]" : "[thinking]";
+            const summary = previewText(item.text, 100);
+            return {
+                id: item.id,
+                kind: item.kind,
+                prefix: "~",
+                header,
+                body: summary,
+                line: summary.length > 0 ? `~ ${header} ${summary}` : `~ ${header}`,
+                tone: "muted",
+            };
+        }
+        case "tool_call": {
+            const durationSuffix = item.durationMs !== undefined ? ` (${item.durationMs}ms)` : "";
+            const header = `[tool:${item.source}:${item.status}] ${item.toolName}${durationSuffix}`;
+            let detail: string | undefined;
+            if (item.error !== undefined && item.error.length > 0) {
+                detail = previewText(item.error, 100);
+            } else if (item.output !== undefined && item.output.length > 0) {
+                detail = previewText(item.output, 100);
+            } else {
+                const inputPreview = previewJson(item.input, 80);
+                if (inputPreview.length > 0 && inputPreview !== "{}") {
+                    detail = inputPreview;
+                }
+            }
+            const tone: StepTone =
+                item.status === "failed"
+                    ? "error"
+                    : item.status === "completed"
+                      ? "success"
+                      : "warning";
+            return {
+                id: item.id,
+                kind: item.kind,
+                prefix: "*",
+                header,
+                body: detail,
+                line: detail !== undefined ? `* ${header} — ${detail}` : `* ${header}`,
+                tone,
+            };
+        }
+        case "agent_event": {
+            const header = `[agent:${item.eventKind}] ${item.targetPath}`;
+            const summary = previewText(item.summary, 100);
+            const tone: StepTone =
+                item.eventKind === "failed"
+                    ? "error"
+                    : item.eventKind === "interrupted"
+                      ? "warning"
+                      : item.eventKind === "completed"
+                        ? "success"
+                        : "accent";
+            return {
+                id: item.id,
+                kind: item.kind,
+                prefix: "@",
+                header,
+                body: summary,
+                line: summary.length > 0 ? `@ ${header} — ${summary}` : `@ ${header}`,
+                tone,
+            };
+        }
+        case "diff_summary": {
+            const additions = item.files.reduce((sum, file) => sum + file.additions, 0);
+            const deletions = item.files.reduce((sum, file) => sum + file.deletions, 0);
+            const fileCount = item.files.length;
+            const checkpoint = item.checkpointRef !== undefined ? ` [${item.checkpointRef}]` : "";
+            const header = `[diff] ${fileCount} file${fileCount === 1 ? "" : "s"} (+${additions} -${deletions})${checkpoint}`;
+            const fileNames = item.files
+                .slice(0, 4)
+                .map((file) => file.path)
+                .join(", ");
+            const body =
+                item.files.length > 4 ? `${fileNames}, +${item.files.length - 4} more` : fileNames;
+            return {
+                id: item.id,
+                kind: item.kind,
+                prefix: "±",
+                header,
+                body: body.length > 0 ? body : undefined,
+                line: body.length > 0 ? `± ${header}: ${body}` : `± ${header}`,
+                tone: "accent",
+            };
+        }
+        case "approval": {
+            const decisionSuffix = item.decision !== undefined ? ` (${item.decision})` : "";
+            const header = `[approval:${item.status}] ${item.source}:${item.toolName}${decisionSuffix}`;
+            const summary = previewText(item.summary, 100);
+            const tone: StepTone =
+                item.status === "pending"
+                    ? "warning"
+                    : item.status === "approved"
+                      ? "success"
+                      : "error";
+            return {
+                id: item.id,
+                kind: item.kind,
+                prefix: "!",
+                header,
+                body: summary,
+                line: summary.length > 0 ? `! ${header} — ${summary}` : `! ${header}`,
+                tone,
+            };
+        }
+        case "system_notice": {
+            const header = `[notice:${item.level}]`;
+            const summary = previewText(item.text, 120);
+            const tone: StepTone =
+                item.level === "error" ? "error" : item.level === "warning" ? "warning" : "muted";
+            return {
+                id: item.id,
+                kind: item.kind,
+                prefix: "#",
+                header,
+                body: item.text,
+                line: summary.length > 0 ? `# ${header} ${summary}` : `# ${header}`,
+                tone,
+            };
+        }
+        default: {
+            const exhaustiveCheck: never = item;
+            throw new Error(`Unhandled step item kind: ${String(exhaustiveCheck)}`);
+        }
+    }
+}
+
+export function getPendingApprovalsForThread(
+    state: HarnessClientState,
+    threadId?: string,
+): ApprovalRecord[] {
+    if (threadId === undefined) {
+        return [];
+    }
+    return Object.values(state.pendingApprovals)
+        .filter((approval) => approval.threadId === threadId && approval.status === "pending")
+        .sort((a, b) => compareStrings(a.createdAt, b.createdAt) || compareStrings(a.id, b.id));
+}
+
+export function getAllPendingApprovals(state: HarnessClientState): ApprovalRecord[] {
+    return Object.values(state.pendingApprovals)
+        .filter((approval) => approval.status === "pending")
+        .sort((a, b) => compareStrings(a.createdAt, b.createdAt) || compareStrings(a.id, b.id));
+}
+
+export function getVisibleMemories(
+    memories: readonly MemoryRecord[],
+    activeThread?: ThreadRecord,
+): MemoryRecord[] {
+    return memories
+        .filter((memory) => {
+            if (memory.scope === "global") {
+                return true;
+            }
+            if (activeThread === undefined) {
+                return false;
+            }
+            if (memory.scope === "project") {
+                return memory.projectId === activeThread.projectId;
+            }
+            return memory.threadId === activeThread.id;
+        })
+        .sort((a, b) => compareStrings(b.updatedAt, a.updatedAt) || compareStrings(a.key, b.key));
+}
+
+export function cycleDetailTab(current: DetailTab, reverse = false): DetailTab {
+    const index = DETAIL_TABS.indexOf(current);
+    const safeIndex = index === -1 ? 0 : index;
+    const delta = reverse ? -1 : 1;
+    const nextIndex = (safeIndex + delta + DETAIL_TABS.length) % DETAIL_TABS.length;
+    return DETAIL_TABS[nextIndex];
+}
+
+export function resolveKeyAction(
+    key: KeyEventInput,
+    mode: TuiMode,
+    state: TuiViewState,
+): KeyAction {
+    if (key.ctrl && key.input === "c") {
+        return { type: "quit" };
+    }
+
+    if (mode === "compose") {
+        if (key.escape) {
+            return { type: "set_mode", mode: "browse" };
+        }
+        return { type: "noop" };
+    }
+
+    if (key.ctrl || key.meta) {
+        return { type: "noop" };
+    }
+
+    if (key.input === "q") {
+        return { type: "quit" };
+    }
+
+    if (key.tab) {
+        return {
+            type: "set_detail_tab",
+            tab: cycleDetailTab(state.detailTab, Boolean(key.shift)),
+        };
+    }
+
+    if (key.return || key.input === "i") {
+        return { type: "set_mode", mode: "compose" };
+    }
+
+    if (key.input === "j" || key.downArrow) {
+        const threads = getSelectableThreadRows(buildTreeRows(state.client));
+        if (threads.length === 0) {
+            return { type: "noop" };
+        }
+        const activeId = state.client.activeThreadId;
+        const currentIndex = threads.findIndex((row) => row.threadId === activeId);
+        const nextRow =
+            currentIndex === -1
+                ? threads[0]
+                : threads[Math.min(threads.length - 1, currentIndex + 1)];
+        if (nextRow.threadId === activeId) {
+            return { type: "noop" };
+        }
+        return { type: "select_thread", threadId: nextRow.threadId };
+    }
+
+    if (key.input === "k" || key.upArrow) {
+        const threads = getSelectableThreadRows(buildTreeRows(state.client));
+        if (threads.length === 0) {
+            return { type: "noop" };
+        }
+        const activeId = state.client.activeThreadId;
+        const currentIndex = threads.findIndex((row) => row.threadId === activeId);
+        const nextRow = currentIndex === -1 ? threads[0] : threads[Math.max(0, currentIndex - 1)];
+        if (nextRow.threadId === activeId) {
+            return { type: "noop" };
+        }
+        return { type: "select_thread", threadId: nextRow.threadId };
+    }
+
+    if (key.input === "a" || key.input === "d") {
+        const pending = getPendingApprovalsForThread(state.client, state.client.activeThreadId);
+        const top = pending[0];
+        if (top === undefined) {
+            return { type: "noop" };
+        }
+        return {
+            type: "resolve_approval",
+            approvalId: top.id,
+            decision: key.input === "a" ? "approve" : "deny",
+        };
+    }
+
+    if (key.input === "x") {
+        const activeId = state.client.activeThreadId;
+        if (activeId === undefined) {
+            return { type: "noop" };
+        }
+        const activeThread = state.client.threads[activeId];
+        if (activeThread === undefined || !isAbortableRunState(activeThread.runState)) {
+            return { type: "noop" };
+        }
+        return { type: "abort_thread", threadId: activeThread.id };
+    }
+
+    return { type: "noop" };
+}
+
+export function truncateToWidth(text: string, maxWidth: number): string {
+    if (maxWidth <= 0) {
+        return "";
+    }
+    if (stringWidth(text) <= maxWidth) {
+        return text;
+    }
+    if (maxWidth === 1) {
+        return "…";
+    }
+    let result = "";
+    let usedWidth = 0;
+    const budget = maxWidth - 1;
+    for (const char of text) {
+        const charWidth = stringWidth(char);
+        if (usedWidth + charWidth > budget) {
+            break;
+        }
+        result += char;
+        usedWidth += charWidth;
+    }
+    return `${result}…`;
+}

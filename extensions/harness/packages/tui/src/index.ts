@@ -1,0 +1,31 @@
+export {
+    NodeWebSocketAdapter,
+    buildAuthHeaders,
+    createNodeWebSocketFactory,
+    type NodeWebSocketAdapterOptions,
+} from "./NodeSocketAdapter.js";
+export {
+    DETAIL_TABS,
+    buildTreeRows,
+    cycleDetailTab,
+    formatStepLine,
+    getAllPendingApprovals,
+    getPendingApprovalsForThread,
+    getSelectableThreadRows,
+    getThreadRunStatusGlyph,
+    getVisibleMemories,
+    isAbortableRunState,
+    resolveKeyAction,
+    truncateToWidth,
+    type DetailTab,
+    type FormattedStepLine,
+    type KeyAction,
+    type KeyEventInput,
+    type StepTone,
+    type TreeProjectRow,
+    type TreeRow,
+    type TreeThreadRow,
+    type TuiMode,
+    type TuiViewState,
+} from "./ViewModel.js";
+export { HarnessTuiApp, type HarnessTuiAppProps } from "./App.js";
