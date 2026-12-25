@@ -1,0 +1,28 @@
+{
+    "extends": "../../../../tsconfig.base.json",
+    "compilerOptions": {
+        "composite": true,
+        "outDir": "dist",
+        "rootDir": "src",
+        "tsBuildInfoFile": "dist/.tsbuildinfo",
+        "paths": {
+            "@portable-devshell/harness-contracts": ["../contracts/dist/index.d.ts"],
+            "@portable-devshell/harness-driver-core": ["../driver-core/dist/index.d.ts"],
+            "@portable-devshell/harness-bridge-devshell": ["../bridge-devshell/dist/index.d.ts"],
+            "@portable-devshell/harness-driver-native": ["../driver-native/dist/index.d.ts"],
+            "@portable-devshell/harness-driver-claude": ["../driver-claude/dist/index.d.ts"],
+            "@portable-devshell/harness-driver-codex": ["../driver-codex/dist/index.d.ts"],
+            "@portable-devshell/harness-driver-acp": ["../driver-acp/dist/index.d.ts"]
+        }
+    },
+    "references": [
+        { "path": "../contracts" },
+        { "path": "../driver-core" },
+        { "path": "../bridge-devshell" },
+        { "path": "../driver-native" },
+        { "path": "../driver-claude" },
+        { "path": "../driver-codex" },
+        { "path": "../driver-acp" }
+    ],
+    "include": ["src/**/*.ts"]
+}

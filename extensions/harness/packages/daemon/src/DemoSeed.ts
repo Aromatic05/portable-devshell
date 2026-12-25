@@ -1,0 +1,386 @@
+import { randomUUID } from "node:crypto";
+
+import type {
+    ApprovalRecord,
+    BoardPostRecord,
+    DiffCommentRecord,
+    ProjectRecord,
+    SessionRecord,
+    ThreadRecord,
+    TurnRecord,
+} from "@portable-devshell/harness-contracts";
+
+import type { EventStore } from "./EventStore.js";
+import type { HarnessOrchestrator } from "./Orchestrator.js";
+
+export interface DemoSeedSummary {
+    readonly projectIds: string[];
+    readonly sid: string;
+    readonly mainThreadId: string;
+    readonly claudeThreadId: string;
+    readonly codexThreadId: string;
+    readonly pendingApprovalId: string;
+}
+
+/**
+ * Opt-in demo workspace seeder (invoked ONLY via `--seed-demo` or explicit API call,
+ * never automatically during normal production or test boot).
+ *
+ * Populates a realistic multi-project, multi-agent scenario showcasing:
+ * - Native coordinator (`/demo7k2m/main`)
+ * - Claude Code implementation child (`/demo7k2m/main/claude-impl`)
+ * - Codex review child (`/demo7k2m/main/codex-review`)
+ * - A pending unified approval
+ * - Diff summary with inline review comment
+ * - Cross-model shared memories & session board posts
+ */
+export async function seedDemoWorkspace(
+    orchestrator: HarnessOrchestrator,
+    store: EventStore = orchestrator.store,
+): Promise<DemoSeedSummary> {
+    const now = new Date().toISOString();
+    const sid = "demo7k2m";
+
+    const projectA: ProjectRecord = {
+        id: "proj-portable-devshell",
+        name: "portable-devshell",
+        target: { instance: "local", path: process.cwd() },
+        defaultDriverInstanceId: "native-default",
+        gitWorktreeDefault: true,
+        instructions:
+            "Follow strict TypeScript (no any), ESM .js extensions, and architecture boundaries.",
+        createdAt: now,
+        updatedAt: now,
+    };
+
+    const projectB: ProjectRecord = {
+        id: "proj-gpu-cluster",
+        name: "gpu-training-worker",
+        target: { instance: "ssh-gpu-01", path: "/srv/ml/trainer" },
+        defaultDriverInstanceId: "claude-cli",
+        gitWorktreeDefault: false,
+        instructions: "Always run commands in devshell-strict mode on remote GPU hosts.",
+        createdAt: now,
+        updatedAt: now,
+    };
+
+    store.appendEvent({ type: "project.upserted", project: projectA }, { projectId: projectA.id });
+    store.appendEvent({ type: "project.upserted", project: projectB }, { projectId: projectB.id });
+
+    const session: SessionRecord = {
+        sid,
+        projectId: projectA.id,
+        title: "Harness Daemon Rollout & Review",
+        createdAt: now,
+        updatedAt: now,
+        archived: false,
+    };
+    store.appendEvent({ type: "session.created", session }, { projectId: projectA.id, sid });
+
+    const mainThread: ThreadRecord = {
+        id: "thread-demo-main",
+        sid,
+        projectId: projectA.id,
+        path: `/${sid}/main`,
+        origin: "user",
+        lifecycle: "alive",
+        runState: "completed",
+        driverInstanceId: "native-default",
+        driverKind: "native",
+        model: "gpt-5.4",
+        executionMode: "local-hybrid",
+        target: projectA.target,
+        title: "Coordinator: Native Harness Rollout",
+        pendingApprovalCount: 0,
+        lastActivity: now,
+        createdAt: now,
+        updatedAt: now,
+    };
+
+    const claudeThread: ThreadRecord = {
+        id: "thread-demo-claude",
+        sid,
+        projectId: projectA.id,
+        path: `/${sid}/main/claude-impl`,
+        parentThreadId: mainThread.id,
+        parentPath: mainThread.path,
+        origin: "agent",
+        lifecycle: "alive",
+        runState: "waiting_approval",
+        driverInstanceId: "claude-cli",
+        driverKind: "claude",
+        model: "claude-sonnet-4-6",
+        executionMode: "local-hybrid",
+        target: {
+            instance: "local",
+            path: projectA.target.path,
+            worktree: {
+                branch: `harness/${sid}/claude-impl`,
+                path: `${projectA.target.path}/.harness-worktrees/claude-impl`,
+            },
+        },
+        title: "claude-impl (EventStore + MCP Bridge)",
+        pendingApprovalCount: 1,
+        lastActivity: now,
+        createdAt: now,
+        updatedAt: now,
+    };
+
+    const codexThread: ThreadRecord = {
+        id: "thread-demo-codex",
+        sid,
+        projectId: projectA.id,
+        path: `/${sid}/main/codex-review`,
+        parentThreadId: mainThread.id,
+        parentPath: mainThread.path,
+        origin: "agent",
+        lifecycle: "alive",
+        runState: "completed",
+        driverInstanceId: "codex-cli",
+        driverKind: "codex",
+        model: "gpt-5.4",
+        executionMode: "local-hybrid",
+        target: projectA.target,
+        title: "codex-review (Security & ACL Audit)",
+        pendingApprovalCount: 0,
+        lastActivity: now,
+        createdAt: now,
+        updatedAt: now,
+    };
+
+    for (const thread of [mainThread, claudeThread, codexThread]) {
+        store.appendEvent(
+            { type: "thread.created", thread },
+            { projectId: thread.projectId, sid, threadId: thread.id },
+        );
+    }
+
+    // Main thread conversation + inter-agent events
+    const mainTurn: TurnRecord = {
+        id: "turn-demo-main-1",
+        threadId: mainThread.id,
+        state: "completed",
+        inputText:
+            "Implement the EventStore + Scoped MCP Bridge with Claude Code, then ask Codex to audit cross-session ACL.",
+        mode: "followUp",
+        tokenUsage: { inputTokens: 1840, outputTokens: 420, cachedTokens: 960 },
+        startedAt: now,
+        finishedAt: now,
+    };
+    const mainScope = { projectId: projectA.id, sid, threadId: mainThread.id };
+    store.appendEvent({ type: "turn.started", turn: mainTurn }, mainScope);
+    store.appendEvent(
+        {
+            type: "item.appended",
+            item: {
+                kind: "user_message",
+                id: "item-demo-main-1",
+                threadId: mainThread.id,
+                turnId: mainTurn.id,
+                seq: 1,
+                text: mainTurn.inputText,
+                createdAt: now,
+            },
+        },
+        mainScope,
+    );
+    store.appendEvent(
+        {
+            type: "item.appended",
+            item: {
+                kind: "thinking",
+                id: "item-demo-main-2",
+                threadId: mainThread.id,
+                turnId: mainTurn.id,
+                seq: 2,
+                text: "Spawning claude-impl on an isolated worktree and codex-review to audit ACL boundaries.",
+                streaming: false,
+                createdAt: now,
+            },
+        },
+        mainScope,
+    );
+    store.appendEvent(
+        {
+            type: "item.appended",
+            item: {
+                kind: "agent_event",
+                id: "item-demo-main-3",
+                threadId: mainThread.id,
+                turnId: mainTurn.id,
+                seq: 3,
+                targetPath: claudeThread.path,
+                eventKind: "spawned",
+                summary: "Spawned /demo7k2m/main/claude-impl (claude) in isolated worktree.",
+                createdAt: now,
+            },
+        },
+        mainScope,
+    );
+    store.appendEvent(
+        {
+            type: "item.appended",
+            item: {
+                kind: "agent_event",
+                id: "item-demo-main-4",
+                threadId: mainThread.id,
+                turnId: mainTurn.id,
+                seq: 4,
+                targetPath: codexThread.path,
+                eventKind: "completed",
+                summary:
+                    "Codex review passed: cross-session unauthorized lookups return 'Unknown Agent'.",
+                createdAt: now,
+            },
+        },
+        mainScope,
+    );
+    store.appendEvent(
+        {
+            type: "item.appended",
+            item: {
+                kind: "assistant_message",
+                id: "item-demo-main-5",
+                threadId: mainThread.id,
+                turnId: mainTurn.id,
+                seq: 5,
+                text: "Delegated implementation to `claude-impl` and security review to `codex-review`. Codex confirmed zero cross-session leakage; `claude-impl` is waiting for your approval to run integration tests.",
+                streaming: false,
+                createdAt: now,
+            },
+        },
+        mainScope,
+    );
+    store.appendEvent({ type: "turn.completed", turn: mainTurn }, mainScope);
+
+    // Claude child thread with diff summary + pending approval
+    const claudeScope = { projectId: projectA.id, sid, threadId: claudeThread.id };
+    const claudeTurn: TurnRecord = {
+        id: "turn-demo-claude-1",
+        threadId: claudeThread.id,
+        state: "waiting_approval",
+        inputText: "Implement WAL EventStore and ScopedMcpBridge, then run pnpm test.",
+        mode: "followUp",
+        startedAt: now,
+    };
+    store.appendEvent({ type: "turn.started", turn: claudeTurn }, claudeScope);
+    store.appendEvent(
+        {
+            type: "item.appended",
+            item: {
+                kind: "diff_summary",
+                id: "item-demo-claude-diff",
+                threadId: claudeThread.id,
+                turnId: claudeTurn.id,
+                seq: 1,
+                checkpointRef: "refs/harness/checkpoints/thread-demo-claude/turn-demo-claude-1",
+                files: [
+                    {
+                        path: "extensions/harness/packages/daemon/src/EventStore.ts",
+                        additions: 142,
+                        deletions: 6,
+                        patch: '@@ -1,3 +1,8 @@\n+import { DatabaseSync } from "node:sqlite";\n+// SQLite WAL EventSink with FTS5 memory',
+                    },
+                    {
+                        path: "extensions/harness/packages/daemon/src/ScopedMcpBridge.ts",
+                        additions: 98,
+                        deletions: 0,
+                        patch: "@@ -0,0 +1,5 @@\n+// Per-thread scoped MCP Bridge with /<sid>/... ACL",
+                    },
+                ],
+                createdAt: now,
+            },
+        },
+        claudeScope,
+    );
+
+    const pendingApproval: ApprovalRecord = {
+        id: "approval-demo-1",
+        threadId: claudeThread.id,
+        threadPath: claudeThread.path,
+        turnId: claudeTurn.id,
+        source: "bridge",
+        toolName: "ds_bash_run",
+        summary: "Run `pnpm --filter @portable-devshell/harness-daemon test` on local workspace",
+        input: { command: "pnpm --filter @portable-devshell/harness-daemon test" },
+        status: "pending",
+        createdAt: now,
+    };
+    store.appendEvent({ type: "approval.requested", approval: pendingApproval }, claudeScope);
+    store.appendEvent(
+        {
+            type: "item.appended",
+            item: {
+                kind: "approval",
+                id: `approval-item:${pendingApproval.id}`,
+                threadId: claudeThread.id,
+                turnId: claudeTurn.id,
+                seq: 2,
+                approvalId: pendingApproval.id,
+                source: pendingApproval.source,
+                toolName: pendingApproval.toolName,
+                summary: pendingApproval.summary,
+                input: pendingApproval.input,
+                status: "pending",
+                createdAt: now,
+            },
+        },
+        claudeScope,
+    );
+
+    // Inline diff review comment
+    const diffComment: DiffCommentRecord = {
+        id: "comment-demo-1",
+        threadId: claudeThread.id,
+        filePath: "extensions/harness/packages/daemon/src/ScopedMcpBridge.ts",
+        line: 42,
+        body: "Verify agent_poll caps timeoutMs at 25_000ms and includes caller input events.",
+        resolved: false,
+        createdAt: now,
+    };
+    store.appendEvent({ type: "diff.comment_added", comment: diffComment }, claudeScope);
+
+    // Shared cross-model memories
+    await orchestrator.handleCommand({
+        type: "memory.upsert",
+        scope: "global",
+        key: "sqlite-driver-policy",
+        title: "Use Node 24 built-in node:sqlite",
+        content:
+            "Never add native SQLite npm addons; always use Node 24 built-in DatabaseSync with WAL mode.",
+        tags: ["architecture", "sqlite"],
+        sourceThreadPath: mainThread.path,
+    });
+    await orchestrator.handleCommand({
+        type: "memory.upsert",
+        scope: "project",
+        projectId: projectA.id,
+        key: "bridge-acl-invariant",
+        title: "Cross-session ACL zero-leak rule",
+        content:
+            "Unauthorized cross-session agent references MUST return 'Unknown Agent' without leaking session existence.",
+        tags: ["security", "bridge", "acl"],
+        sourceThreadPath: codexThread.path,
+    });
+
+    // Session board post
+    const post: BoardPostRecord = {
+        id: randomUUID(),
+        sid,
+        authorPath: codexThread.path,
+        title: "Security Audit Complete",
+        content:
+            "Verified ScopedMcpBridge ACL, rollbackConversation honesty check, and isolated GIT_INDEX_FILE checkpoints.",
+        createdAt: now,
+    };
+    store.appendEvent({ type: "board.posted", post }, { projectId: projectA.id, sid });
+
+    return {
+        projectIds: [projectA.id, projectB.id],
+        sid,
+        mainThreadId: mainThread.id,
+        claudeThreadId: claudeThread.id,
+        codexThreadId: codexThread.id,
+        pendingApprovalId: pendingApproval.id,
+    };
+}
