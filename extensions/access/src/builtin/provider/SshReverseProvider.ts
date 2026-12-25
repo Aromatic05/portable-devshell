@@ -6,7 +6,7 @@ import type {
     AccessProviderOpenInput,
     AccessProviderSession,
 } from "./AccessProvider.js";
-import { managedProviderSession } from "./AccessProvider.js";
+import { managedProviderSession, waitForStableStartup } from "./AccessProvider.js";
 
 export class SshReverseProvider implements AccessProvider {
     readonly kind = "ssh" as const;
@@ -27,6 +27,12 @@ export class SshReverseProvider implements AccessProvider {
             args: buildSshArgs(endpoint, input.target.origin),
             command,
         });
+        try {
+            await waitForStableStartup(process, "ssh");
+        } catch (error) {
+            await process.terminate().catch(() => undefined);
+            throw error;
+        }
         return managedProviderSession(process, () => endpoint.publicUrl);
     }
 }

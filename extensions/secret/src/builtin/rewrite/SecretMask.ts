@@ -7,7 +7,7 @@ const SECRET_B64_PREFIX = `$` + `{SECRET_B64:`;
 const SECRET_REFERENCE_SEGMENT = new RegExp(`(\\` + `$\\{(?:SECRET|SECRET_B64):[^{}]+\\})`, "gu");
 const MIN_TRIMMED_MASK_LENGTH = 4;
 
-export function maskSecretValues(text: string, environment: SecretMaskMap): string {
+export function createSecretMasker(environment: SecretMaskMap): (text: string) => string {
     const candidates: Array<{
         placeholder: string;
         value: string;
@@ -56,18 +56,23 @@ export function maskSecretValues(text: string, environment: SecretMaskMap): stri
             byValue.set(candidate.value, candidate.placeholder);
         }
     }
-    if (byValue.size === 0) return text;
+    if (byValue.size === 0) return (text) => text;
 
     const values = [...byValue.keys()].sort((left, right) => right.length - left.length);
     const pattern = new RegExp(values.map(escapeRegExp).join("|"), "gu");
-    return text
-        .split(SECRET_REFERENCE_SEGMENT)
-        .map((segment) =>
-            knownReferences.has(segment)
-                ? segment
-                : segment.replace(pattern, (value) => byValue.get(value)!),
-        )
-        .join("");
+    return (text: string) =>
+        text
+            .split(SECRET_REFERENCE_SEGMENT)
+            .map((segment) =>
+                knownReferences.has(segment)
+                    ? segment
+                    : segment.replace(pattern, (value) => byValue.get(value)!),
+            )
+            .join("");
+}
+
+export function maskSecretValues(text: string, environment: SecretMaskMap): string {
+    return createSecretMasker(environment)(text);
 }
 
 function compareNames(left: string, right: string): number {

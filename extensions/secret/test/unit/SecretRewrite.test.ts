@@ -7,7 +7,10 @@ import type {
     ToolCallRewriteInvocation,
 } from "@portable-devshell/extension/toolcall";
 
-import { createSecretRewrite } from "../../src/builtin/rewrite/SecretRewrite.ts";
+import {
+    createSecretMasker,
+    createSecretRewrite,
+} from "../../src/builtin/rewrite/SecretRewrite.ts";
 
 const signal = new AbortController().signal;
 
@@ -283,4 +286,7 @@ test("Secret rewrite masks trailing-newline trimmed secrets and object keys in o
             "${SECRET:CRLF_KEY}": ["${SECRET:FILE_KEY}", "abc", "${SECRET:TINY_KEY}"],
         },
     });
+    const masker = createSecretMasker({ A: "alpha-secret", B: "beta-secret" });
+    assert.equal(masker("alpha-secret and beta-secret"), "${SECRET:A} and ${SECRET:B}");
+    assert.equal(masker("${SECRET:A} alpha-secret"), "${SECRET:A} ${SECRET:A}");
 });

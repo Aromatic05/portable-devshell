@@ -12,14 +12,14 @@ import {
     hasEscapedSecretReference,
     secretReferenceNames,
 } from "./SecretExpand.js";
-import { maskSecretValues } from "./SecretMask.js";
+import { createSecretMasker } from "./SecretMask.js";
 
 export {
     expandSecretReferences,
     hasEscapedSecretReference,
     secretReferenceNames,
 } from "./SecretExpand.js";
-export { maskSecretValues } from "./SecretMask.js";
+export { createSecretMasker, maskSecretValues } from "./SecretMask.js";
 
 export function createSecretRewrite(): ToolCallRewriteBinding {
     return async (
@@ -39,13 +39,11 @@ export function createSecretRewrite(): ToolCallRewriteBinding {
             };
         }
         const values = await readSecretValues(context);
+        if (Object.keys(values).length === 0) return input.value;
+        const mask = createSecretMasker(values);
         return {
             ...input.value,
-            payload: mapStrings(
-                input.value.payload,
-                (text) => maskSecretValues(text, values),
-                true,
-            ),
+            payload: mapStrings(input.value.payload, mask, true),
         };
     };
 }

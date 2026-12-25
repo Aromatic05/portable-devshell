@@ -1,8 +1,15 @@
+import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import assert from "node:assert/strict";
+import { createServer } from "node:http";
 import { readFile, rm, writeFile } from "node:fs/promises";
+import { join } from "node:path";
 import test from "node:test";
+import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
 import { gzipSync } from "node:zlib";
+
+const execFileAsync = promisify(execFile);
 
 import type {
     ExtensionManagedProcess,
@@ -194,6 +201,46 @@ test("AccessBinaryManager.dispose terminates in-flight managed downloads", async
         assert.equal(terminated, true);
         await pendingRejection;
     } finally {
+        await rm(directory, { force: true, recursive: true });
+    }
+});
+
+test("DownloadWorker enforces maximum download byte limit for both declared and streamed bodies", async () => {
+    const directory = await createTestTempDirectory("access-download-limit");
+    const server = createServer((req, res) => {
+        if (req.url === "/declared") {
+            res.writeHead(200, { "content-length": "1024" });
+            res.end(Buffer.alloc(1024, 65));
+            return;
+        }
+        res.writeHead(200, { "transfer-encoding": "chunked" });
+        res.write(Buffer.alloc(64, 66));
+        res.end(Buffer.alloc(64, 67));
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const addr = server.address();
+    assert.ok(addr && typeof addr !== "string");
+    const worker = fileURLToPath(
+        new URL("../../dist/builtin/binary/DownloadWorker.js", import.meta.url),
+    );
+    try {
+        for (const path of ["/declared", "/streamed"]) {
+            await assert.rejects(
+                execFileAsync(process.execPath, [
+                    worker,
+                    `http://127.0.0.1:${addr.port}${path}`,
+                    join(directory, "out.bin"),
+                    "100",
+                ]),
+                (err: unknown) => {
+                    const stderr = (err as { stderr?: string }).stderr ?? "";
+                    assert.match(stderr, /exceeds maximum allowed size/u);
+                    return true;
+                },
+            );
+        }
+    } finally {
+        await new Promise<void>((resolve) => server.close(() => resolve()));
         await rm(directory, { force: true, recursive: true });
     }
 });
