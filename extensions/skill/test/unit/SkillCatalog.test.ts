@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtemp, mkdir, rm, symlink, writeFile } from "node:fs/promises";
+import { mkdtemp, mkdir, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -8,6 +8,7 @@ import {
     listSkills,
     loadSkill,
     readSkillFile,
+    resolveSkillSource,
     searchSkills,
 } from "../../src/builtin/SkillCatalog.ts";
 
@@ -143,6 +144,56 @@ test("skill load and read reject symlink targets outside the Skill root", async 
                 workspace,
             }),
             /outside the Skill directory/u,
+        );
+    } finally {
+        await rm(root, { force: true, recursive: true });
+    }
+});
+
+test("skill catalog follows valid symlinked skill directories and skips ancestor or broken symlinks", async () => {
+    const root = await mkdtemp(join(tmpdir(), "devshell-skill-dir-symlink-"));
+    try {
+        const workspace = join(root, "workspace");
+        const home = join(root, "home");
+        const configHome = join(root, "config");
+        const skillsDir = join(workspace, ".agents/skills");
+        const sharedSkill = join(root, "shared/linked-skill");
+        await mkdir(skillsDir, { recursive: true });
+        await skill(root, "shared/linked-skill", "Linked skill helper", "Linked body.");
+        await mkdir(join(sharedSkill, "scripts"), { recursive: true });
+        await writeFile(join(sharedSkill, "scripts/run.sh"), "echo ok\n", "utf8");
+        await symlink(sharedSkill, join(skillsDir, "linked-skill"));
+        await symlink(workspace, join(skillsDir, "ancestor-escape"));
+        await symlink(join(root, "does-not-exist"), join(skillsDir, "broken-link"));
+
+        const listed = await listSkills({ configHome, home, workspace });
+        assert.deepEqual(listed.skills, [
+            { description: "Linked skill helper", name: "linked-skill", source: "project" },
+        ]);
+
+        const loaded = await loadSkill("linked-skill", { configHome, home, workspace });
+        assert.match(loaded.content, /Linked body/u);
+        assert.deepEqual(loaded.relatedFiles, ["scripts/run.sh"]);
+        const resolved = await resolveSkillSource("linked-skill", { configHome, home, workspace });
+        assert.equal(resolved.root, await realpath(sharedSkill));
+
+        const read = await readSkillFile("linked-skill", "scripts/run.sh", {
+            configHome,
+            home,
+            workspace,
+        });
+        assert.equal(read.content, "echo ok\n");
+
+        const outside = join(root, "secret.txt");
+        await writeFile(outside, "nope\n", "utf8");
+        await symlink(outside, join(sharedSkill, "scripts/escape.txt"));
+        await assert.rejects(
+            readSkillFile("linked-skill", "scripts/escape.txt", { configHome, home, workspace }),
+            /outside the Skill directory/u,
+        );
+        await assert.rejects(
+            loadSkill("ancestor-escape", { configHome, home, workspace }),
+            /Unknown Skill/u,
         );
     } finally {
         await rm(root, { force: true, recursive: true });

@@ -249,8 +249,11 @@ async function readSecret(ctx: CodeObjectInvocationContext, label: string): Prom
                 await io.writeStderr("\n");
                 return trimmed(Buffer.from(bytes).toString("utf8"), label);
             }
-            if (byte === 8 || byte === 127) bytes.pop();
-            else bytes.push(byte);
+            if (byte === 8 || byte === 127) {
+                while (bytes.length > 0 && (bytes.pop()! & 0xc0) === 0x80) {
+                    // Drop UTF-8 continuation bytes along with their leading byte.
+                }
+            } else bytes.push(byte);
         }
     }
     await io.writeStderr("\n");
