@@ -1,3 +1,5 @@
+import { readFileSync, statSync } from "node:fs";
+
 import type {
     ApprovalProfile,
     AttachmentRecord,
@@ -6,7 +8,7 @@ import type {
     StepItem,
 } from "@portable-devshell/harness-contracts";
 
-import type { CompiledMessage } from "./ModelChannel.js";
+import type { CompiledContentPart, CompiledImagePart, CompiledMessage } from "./ModelChannel.js";
 
 export const DEFAULT_NATIVE_SYSTEM_PROMPT =
     "You are a concise, accurate software engineering assistant running inside Portable DevShell Harness.";
@@ -124,15 +126,84 @@ function formatMemoryMessage(memorySnippets: readonly MemoryRecord[]): CompiledM
     };
 }
 
+const MAX_INLINE_IMAGE_BYTES = 20 * 1024 * 1024;
+const DATA_URL_BASE64_REGEX = /^data:([^;,]+);base64,([A-Za-z0-9+/=\s]+)$/u;
+
+function extractImagePartFromAttachment(
+    attachment: AttachmentRecord | AttachmentRef,
+): CompiledImagePart | undefined {
+    const mimeType = attachment.mimeType?.trim();
+    const isImage = mimeType ? mimeType.toLowerCase().startsWith("image/") : false;
+
+    if (attachment.previewDataUrl) {
+        const match = DATA_URL_BASE64_REGEX.exec(attachment.previewDataUrl.trim());
+        if (match?.[1] && match[2] && match[1].toLowerCase().startsWith("image/")) {
+            const cleanBase64 = match[2].replace(/\s+/gu, "");
+            return {
+                type: "image",
+                mimeType: match[1],
+                dataUrl: `data:${match[1]};base64,${cleanBase64}`,
+                base64Data: cleanBase64,
+                name: attachment.name,
+            };
+        }
+    }
+
+    if (isImage && mimeType && attachment.path) {
+        try {
+            const fileStat = statSync(attachment.path);
+            if (fileStat.isFile() && fileStat.size > 0 && fileStat.size <= MAX_INLINE_IMAGE_BYTES) {
+                const buf = readFileSync(attachment.path);
+                const base64Data = buf.toString("base64");
+                return {
+                    type: "image",
+                    mimeType,
+                    dataUrl: `data:${mimeType};base64,${base64Data}`,
+                    base64Data,
+                    name: attachment.name,
+                };
+            }
+        } catch {
+            // Gracefully fall back to text attachment reference.
+        }
+    }
+
+    return undefined;
+}
+
+function buildUserCompiledMessage(
+    text: string,
+    attachments?: readonly (AttachmentRecord | AttachmentRef)[],
+): CompiledMessage {
+    const content = formatUserMessageWithAttachments(text, attachments);
+    if (!attachments || attachments.length === 0) {
+        return { role: "user", content };
+    }
+
+    const imageParts: CompiledImagePart[] = [];
+    for (const attachment of attachments) {
+        const imagePart = extractImagePartFromAttachment(attachment);
+        if (imagePart) {
+            imageParts.push(imagePart);
+        }
+    }
+
+    if (imageParts.length === 0) {
+        return { role: "user", content };
+    }
+
+    const contentParts: CompiledContentPart[] = [{ type: "text", text: content }, ...imageParts];
+    return {
+        role: "user",
+        content,
+        contentParts,
+    };
+}
+
 function convertStepItemToMessages(item: StepItem): CompiledMessage[] {
     switch (item.kind) {
         case "user_message":
-            return [
-                {
-                    role: "user",
-                    content: formatUserMessageWithAttachments(item.text, item.attachments),
-                },
-            ];
+            return [buildUserCompiledMessage(item.text, item.attachments)];
         case "assistant_message":
             return item.text.length > 0 ? [{ role: "assistant", content: item.text }] : [];
         case "thinking":
@@ -323,10 +394,7 @@ export function compileContext(
         options.currentTurnId,
     );
     if (appendCurrentInput) {
-        tailMessages.push({
-            role: "user",
-            content: formatUserMessageWithAttachments(options.currentInput!, options.attachments),
-        });
+        tailMessages.push(buildUserCompiledMessage(options.currentInput!, options.attachments));
     } else if (hasOptionAttachments && !options.currentInput) {
         const hasTurnUserInHistory =
             options.currentTurnId !== undefined &&
@@ -334,10 +402,7 @@ export function compileContext(
                 (item) => item.kind === "user_message" && item.turnId === options.currentTurnId,
             );
         if (!hasTurnUserInHistory) {
-            tailMessages.push({
-                role: "user",
-                content: formatUserMessageWithAttachments("", options.attachments),
-            });
+            tailMessages.push(buildUserCompiledMessage("", options.attachments));
         }
     }
     if (options.steeringMessages) {
@@ -366,12 +431,7 @@ export function compileContext(
 
     const itemMessageGroups = history.map((item, idx) => {
         if (idx === currentTurnAttachIndex && item.kind === "user_message") {
-            return [
-                {
-                    role: "user" as const,
-                    content: formatUserMessageWithAttachments(item.text, options.attachments),
-                },
-            ];
+            return [buildUserCompiledMessage(item.text, options.attachments)];
         }
         return convertStepItemToMessages(item);
     });

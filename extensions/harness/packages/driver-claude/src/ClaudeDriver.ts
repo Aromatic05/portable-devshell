@@ -1,21 +1,29 @@
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { StringDecoder } from "node:string_decoder";
 
 import type {
     ApprovalDecision,
     ApprovalProfile,
+    AttachmentRecord,
+    DriverAuthStatus,
     DriverCapabilities,
     DriverInstanceConfig,
+    DriverUsageLimits,
     ExecutionMode,
     ModelDescriptor,
     ReasoningEffort,
+    SlashCommandDescriptor,
     TokenUsage,
     ToolCallSource,
+    UsageQuotaWindow,
 } from "@portable-devshell/harness-contracts";
 import {
+    asBoolean,
+    asString,
     defaultProcessSpawner,
+    isRecord,
     probeCliBinary,
     stripAmbientCredentials,
     terminateChildProcess,
@@ -32,6 +40,7 @@ import {
     formatClaudeControlResponse,
     formatClaudeUserMessage,
     parseClaudeStreamLine,
+    type ClaudeUserImageBlock,
 } from "./StreamJson.js";
 
 export const CLAUDE_STRICT_DISALLOWED_TOOLS =
@@ -44,7 +53,30 @@ export const CLAUDE_MODES: readonly ApprovalProfile[] = [
     "full-auto",
 ];
 
-export const CLAUDE_REASONING_LEVELS: readonly ReasoningEffort[] = ["low", "medium", "high"];
+export const CLAUDE_REASONING_LEVELS: readonly ReasoningEffort[] = ["low", "medium", "high", "max"];
+
+export const CLAUDE_DEFAULT_SLASH_COMMANDS: readonly SlashCommandDescriptor[] = [
+    {
+        name: "compact",
+        description: "Compact conversation history to free context",
+        source: "provider",
+    },
+    {
+        name: "clear",
+        description: "Clear current conversation context",
+        source: "provider",
+    },
+    {
+        name: "review",
+        description: "Review changes in the current workspace",
+        source: "provider",
+    },
+    {
+        name: "plan",
+        description: "Create a step-by-step plan before making edits",
+        source: "provider",
+    },
+];
 
 export const CLAUDE_DEFAULT_MODEL_DESCRIPTORS: readonly ModelDescriptor[] = [
     {
@@ -194,6 +226,7 @@ function mapReasoningEffortToClaudeEffort(effort: ReasoningEffort | undefined): 
         case "low":
         case "medium":
         case "high":
+        case "max":
             return effort;
         case "xhigh":
             return "high";
@@ -203,11 +236,161 @@ function mapReasoningEffortToClaudeEffort(effort: ReasoningEffort | undefined): 
     }
 }
 
+const MAX_INLINE_IMAGE_BYTES = 20 * 1024 * 1024;
+const DATA_URL_BASE64_REGEX = /^data:([^;,]+);base64,([A-Za-z0-9+/=\s]+)$/u;
+
+export function inferClaudeContextWindow(
+    modelId: string,
+    description?: string,
+    label?: string,
+): number {
+    const combined = `${modelId} ${label ?? ""} ${description ?? ""}`;
+    if (/\[\s*1m\s*\]|\b1m\b|1,000,000/iu.test(combined)) {
+        return 1_000_000;
+    }
+    if (/\b(?:262k|256k)\b|262,?144/iu.test(combined)) {
+        return 262_144;
+    }
+    return 200_000;
+}
+
+export function isCustomAnthropicBaseUrl(baseUrl: string | undefined): boolean {
+    const trimmed = baseUrl?.trim();
+    if (!trimmed) return false;
+    try {
+        const parsed = new URL(trimmed);
+        const host = parsed.hostname.toLowerCase();
+        return host !== "api.anthropic.com" && !host.endsWith(".anthropic.com");
+    } catch {
+        return true;
+    }
+}
+
+interface ParsedClaudeSettings {
+    readonly baseUrl?: string;
+    readonly replaceBuiltInOptions: boolean;
+    readonly pickerModels: readonly ModelDescriptor[];
+    readonly envFallbackModels: readonly ModelDescriptor[];
+}
+
+function resolveClaudeConfigDir(
+    instance: DriverInstanceConfig,
+    baseEnv: Readonly<Record<string, string | undefined>>,
+): string {
+    return (
+        instance.extraEnv?.CLAUDE_CONFIG_DIR ??
+        baseEnv.CLAUDE_CONFIG_DIR ??
+        join(homedir(), ".claude")
+    );
+}
+
+async function readClaudeSettings(
+    instance: DriverInstanceConfig,
+    baseEnv: Readonly<Record<string, string | undefined>>,
+): Promise<ParsedClaudeSettings | undefined> {
+    const configDir = resolveClaudeConfigDir(instance, baseEnv);
+    const settingsPath = join(configDir, "settings.json");
+
+    let rawText: string;
+    try {
+        rawText = await readFile(settingsPath, "utf8");
+    } catch {
+        return undefined;
+    }
+
+    let parsed: unknown;
+    try {
+        parsed = JSON.parse(rawText);
+    } catch {
+        return undefined;
+    }
+    if (!isRecord(parsed)) return undefined;
+
+    const envObj = isRecord(parsed.env) ? parsed.env : undefined;
+    const baseUrl = envObj ? asString(envObj.ANTHROPIC_BASE_URL)?.trim() || undefined : undefined;
+
+    const pickerObj = isRecord(parsed.modelPicker) ? parsed.modelPicker : undefined;
+    const replaceBuiltInOptions = pickerObj
+        ? (asBoolean(pickerObj.replaceBuiltInOptions) ?? false)
+        : false;
+
+    const pickerModels: ModelDescriptor[] = [];
+    const seenPicker = new Set<string>();
+    if (pickerObj && Array.isArray(pickerObj.options)) {
+        for (const entry of pickerObj.options) {
+            if (!isRecord(entry)) continue;
+            const modelId = asString(entry.model)?.trim();
+            if (!modelId || seenPicker.has(modelId)) continue;
+            seenPicker.add(modelId);
+            const label = asString(entry.label)?.trim() || undefined;
+            const description = asString(entry.description)?.trim() || undefined;
+            pickerModels.push({
+                id: modelId,
+                ...(label ? { label } : {}),
+                ...(description ? { description } : {}),
+                contextWindow: inferClaudeContextWindow(modelId, description, label),
+                reasoningLevels: CLAUDE_REASONING_LEVELS,
+                supportsVision: true,
+            });
+        }
+    }
+
+    const envFallbackModels: ModelDescriptor[] = [];
+    const seenEnv = new Set<string>();
+    if (envObj) {
+        const tiers = ["SONNET", "OPUS", "HAIKU", "FABLE"] as const;
+        for (const tier of tiers) {
+            const modelId = asString(envObj[`ANTHROPIC_DEFAULT_${tier}_MODEL`])?.trim();
+            if (!modelId || seenEnv.has(modelId)) continue;
+            seenEnv.add(modelId);
+            const label = asString(envObj[`ANTHROPIC_DEFAULT_${tier}_MODEL_NAME`])?.trim();
+            envFallbackModels.push({
+                id: modelId,
+                ...(label ? { label } : {}),
+                contextWindow: inferClaudeContextWindow(modelId, undefined, label),
+                reasoningLevels: CLAUDE_REASONING_LEVELS,
+                supportsVision: true,
+            });
+        }
+    }
+
+    return {
+        baseUrl,
+        replaceBuiltInOptions,
+        pickerModels,
+        envFallbackModels,
+    };
+}
+
 function buildClaudeModelDescriptors(
     configuredModels?: readonly string[],
+    settings?: ParsedClaudeSettings,
 ): readonly ModelDescriptor[] {
-    const descriptors: ModelDescriptor[] = [...CLAUDE_DEFAULT_MODEL_DESCRIPTORS];
-    const seen = new Set<string>(descriptors.map((descriptor) => descriptor.id));
+    const descriptors: ModelDescriptor[] = [];
+    const seen = new Set<string>();
+
+    const appendUnique = (items: readonly ModelDescriptor[]): void => {
+        for (const item of items) {
+            if (!item.id || seen.has(item.id)) continue;
+            seen.add(item.id);
+            descriptors.push(item);
+        }
+    };
+
+    const hasPickerOptions = settings !== undefined && settings.pickerModels.length > 0;
+    if (settings?.replaceBuiltInOptions && hasPickerOptions) {
+        appendUnique(settings.pickerModels);
+    } else if (hasPickerOptions) {
+        appendUnique(settings.pickerModels);
+        appendUnique(CLAUDE_DEFAULT_MODEL_DESCRIPTORS);
+    } else if (settings && settings.envFallbackModels.length > 0) {
+        appendUnique(settings.envFallbackModels);
+        if (!settings.replaceBuiltInOptions) {
+            appendUnique(CLAUDE_DEFAULT_MODEL_DESCRIPTORS);
+        }
+    } else {
+        appendUnique(CLAUDE_DEFAULT_MODEL_DESCRIPTORS);
+    }
 
     if (configuredModels) {
         for (const modelId of configuredModels) {
@@ -216,7 +399,7 @@ function buildClaudeModelDescriptors(
             seen.add(trimmed);
             descriptors.push({
                 id: trimmed,
-                contextWindow: 200_000,
+                contextWindow: inferClaudeContextWindow(trimmed),
                 reasoningLevels: CLAUDE_REASONING_LEVELS,
                 supportsVision: true,
             });
@@ -224,6 +407,69 @@ function buildClaudeModelDescriptors(
     }
 
     return descriptors;
+}
+
+function formatAttachmentRef(attachment: AttachmentRecord): string {
+    const details: string[] = [];
+    if (attachment.mimeType) details.push(attachment.mimeType);
+    if (attachment.path) {
+        details.push(`path=${attachment.path}`);
+    } else if (attachment.url) {
+        details.push(`url=${attachment.url}`);
+    }
+    return details.length > 0 ? `${attachment.name} (${details.join(", ")})` : attachment.name;
+}
+
+async function prepareClaudeUserPayload(
+    inputText: string,
+    attachments?: readonly AttachmentRecord[],
+): Promise<{ text: string; images: ClaudeUserImageBlock[] }> {
+    if (!attachments || attachments.length === 0) {
+        return { text: inputText, images: [] };
+    }
+
+    const images: ClaudeUserImageBlock[] = [];
+    const refs: string[] = [];
+
+    for (const attachment of attachments) {
+        refs.push(formatAttachmentRef(attachment));
+        const isImage = attachment.mimeType.toLowerCase().startsWith("image/");
+        if (!isImage) continue;
+
+        if (attachment.previewDataUrl) {
+            const match = DATA_URL_BASE64_REGEX.exec(attachment.previewDataUrl.trim());
+            if (match?.[1] && match[2]) {
+                images.push({
+                    mediaType: match[1],
+                    data: match[2].replace(/\s+/gu, ""),
+                });
+                continue;
+            }
+        }
+
+        if (attachment.path) {
+            try {
+                const fileStat = await stat(attachment.path);
+                if (
+                    fileStat.isFile() &&
+                    fileStat.size > 0 &&
+                    fileStat.size <= MAX_INLINE_IMAGE_BYTES
+                ) {
+                    const buf = await readFile(attachment.path);
+                    images.push({
+                        mediaType: attachment.mimeType,
+                        data: buf.toString("base64"),
+                    });
+                }
+            } catch {
+                // Gracefully fall back to path reference in text.
+            }
+        }
+    }
+
+    const refLine = `[Attachments: ${refs.join("; ")}]`;
+    const combinedText = inputText.length > 0 ? `${inputText}\n\n${refLine}` : refLine;
+    return { text: combinedText, images };
 }
 
 export class ClaudeCodeDriver implements EngineDriver {
@@ -248,16 +494,70 @@ export class ClaudeCodeDriver implements EngineDriver {
     async probe(instance: DriverInstanceConfig, signal?: AbortSignal): Promise<DriverHealthStatus> {
         const command = instance.command ?? "claude";
         const env = buildChildEnv(this.baseEnv, instance);
-        const health = await probeCliBinary(this.spawner, command, env, {
-            timeoutMs: this.probeTimeoutMs,
-            signal,
-            models: instance.models,
-        });
+        const [health, settings] = await Promise.all([
+            probeCliBinary(this.spawner, command, env, {
+                timeoutMs: this.probeTimeoutMs,
+                signal,
+                models: instance.models,
+            }),
+            readClaudeSettings(instance, this.baseEnv),
+        ]);
+
+        const modelDescriptors = buildClaudeModelDescriptors(instance.models, settings);
+        const baseUrl =
+            instance.extraEnv?.ANTHROPIC_BASE_URL?.trim() || settings?.baseUrl || undefined;
+        const customHost = isCustomAnthropicBaseUrl(baseUrl);
+        const auth: DriverAuthStatus | undefined = health.available
+            ? {
+                  status: "authenticated",
+                  label: customHost ? "Custom API endpoint" : "Claude CLI",
+                  ...(baseUrl ? { endpoint: baseUrl } : {}),
+              }
+            : undefined;
+
+        const models =
+            settings?.replaceBuiltInOptions && settings.pickerModels.length > 0
+                ? modelDescriptors.map((descriptor) => descriptor.id)
+                : health.models;
+
         return {
             ...health,
-            modelDescriptors: buildClaudeModelDescriptors(instance.models),
+            installed: health.available,
+            status: health.available ? "ready" : "error",
+            ...(models ? { models } : {}),
+            modelDescriptors,
             modes: [...CLAUDE_MODES],
             reasoningLevels: [...CLAUDE_REASONING_LEVELS],
+            commands: [...CLAUDE_DEFAULT_SLASH_COMMANDS],
+            ...(auth ? { auth } : {}),
+        };
+    }
+
+    async probeUsage(
+        instance: DriverInstanceConfig,
+        _signal?: AbortSignal,
+    ): Promise<DriverUsageLimits> {
+        const checkedAt = new Date().toISOString();
+        const settings = await readClaudeSettings(instance, this.baseEnv);
+        const baseUrl =
+            instance.extraEnv?.ANTHROPIC_BASE_URL?.trim() || settings?.baseUrl || undefined;
+
+        if (isCustomAnthropicBaseUrl(baseUrl)) {
+            return {
+                checkedAt,
+                windows: [],
+                source: "active_probe",
+                unsupported: true,
+                message: "Custom API endpoint does not report Claude subscription quota.",
+            };
+        }
+
+        return {
+            checkedAt,
+            windows: [],
+            source: "active_probe",
+            unsupported: true,
+            message: "Claude CLI reports quota limits passively during active turns.",
         };
     }
 
@@ -281,6 +581,11 @@ export class ClaudeCodeDriver implements EngineDriver {
                 mcpHandle = await createTempMcpConfig(this.tempDir, context.mcpBridge);
             }
 
+            const userPayload = await prepareClaudeUserPayload(
+                context.inputText,
+                context.attachments,
+            );
+
             if (context.signal.aborted) {
                 return { status: "aborted" };
             }
@@ -294,7 +599,7 @@ export class ClaudeCodeDriver implements EngineDriver {
                 stdio: ["pipe", "pipe", "pipe"],
             });
 
-            return await this.executeChildTurn(child, context);
+            return await this.executeChildTurn(child, context, userPayload);
         } catch (error) {
             if (context.signal.aborted) {
                 return { status: "aborted" };
@@ -419,6 +724,7 @@ export class ClaudeCodeDriver implements EngineDriver {
     private executeChildTurn(
         child: ManagedChildProcess,
         context: DriverTurnContext,
+        userPayload: { text: string; images: readonly ClaudeUserImageBlock[] },
     ): Promise<DriverTurnResult> {
         return new Promise<DriverTurnResult>((resolve) => {
             let stdoutBuffer = "";
@@ -440,6 +746,7 @@ export class ClaudeCodeDriver implements EngineDriver {
 
             const emittedToolCalls = new Set<string>();
             const toolStartTimes = new Map<string, number>();
+            const observedRateLimitWindows = new Map<string, UsageQuotaWindow>();
             const pendingControlRequests = new Set<Promise<void>>();
             const approvalController = new AbortController();
 
@@ -629,6 +936,21 @@ export class ClaudeCodeDriver implements EngineDriver {
                         }
                         break;
                     }
+                    case "rate_limit_event": {
+                        observedRateLimitWindows.set(parsed.window.id, parsed.window);
+                        context.emit({
+                            type: "rate_limit_update",
+                            limits: {
+                                checkedAt: new Date().toISOString(),
+                                windows: [...observedRateLimitWindows.values()],
+                                source: "passive_stream",
+                                ...(parsed.status && parsed.status !== "allowed"
+                                    ? { message: `Rate limit status: ${parsed.status}` }
+                                    : {}),
+                            },
+                        });
+                        break;
+                    }
                     case "result": {
                         receivedResult = true;
                         if (parsed.sessionId && parsed.sessionId !== externalSessionId) {
@@ -636,6 +958,12 @@ export class ClaudeCodeDriver implements EngineDriver {
                             context.emit({
                                 type: "external_session",
                                 externalSessionId: parsed.sessionId,
+                            });
+                        }
+                        if (parsed.contextWindow !== undefined) {
+                            context.emit({
+                                type: "driver_metadata_discovered",
+                                contextWindow: parsed.contextWindow,
                             });
                         }
                         if (parsed.usage) {
@@ -845,7 +1173,9 @@ export class ClaudeCodeDriver implements EngineDriver {
 
             if (child.stdin && !child.stdin.destroyed && child.stdin.writable) {
                 try {
-                    child.stdin.write(formatClaudeUserMessage(context.inputText));
+                    child.stdin.write(
+                        formatClaudeUserMessage(userPayload.text, userPayload.images),
+                    );
                 } catch (error) {
                     spawnError = error instanceof Error ? error : new Error(String(error));
                     terminateChildProcess(child, this.abortGraceMs);

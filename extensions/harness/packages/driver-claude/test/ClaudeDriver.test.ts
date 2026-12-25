@@ -1,12 +1,15 @@
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
-import { access, readFile } from "node:fs/promises";
+import { access, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { PassThrough } from "node:stream";
 import test from "node:test";
 
 import type {
     ApprovalDecision,
     ApprovalProfile,
+    AttachmentRecord,
     DriverInstanceConfig,
     ExecutionMode,
     ReasoningEffort,
@@ -210,7 +213,7 @@ test("ClaudeCodeDriver passive probe checks --version, forwards extraEnv, strips
     assert.equal(health.version, "2.1.357 (Claude Code)");
     assert.deepEqual(health.models, ["claude-sonnet-4-6", "claude-sonnet-4-5"]);
     assert.deepEqual(health.modes, ["plan", "supervised", "workspace-auto", "full-auto"]);
-    assert.deepEqual(health.reasoningLevels, ["low", "medium", "high"]);
+    assert.deepEqual(health.reasoningLevels, ["low", "medium", "high", "max"]);
     const descriptorIds = (health.modelDescriptors ?? []).map((descriptor) => descriptor.id);
     assert.deepEqual(descriptorIds, [
         "claude-sonnet-4-6",
@@ -220,8 +223,12 @@ test("ClaudeCodeDriver passive probe checks --version, forwards extraEnv, strips
     ]);
     const sonnet = health.modelDescriptors?.find((d) => d.id === "claude-sonnet-4-6");
     assert.equal(sonnet?.contextWindow, 200_000);
-    assert.deepEqual(sonnet?.reasoningLevels, ["low", "medium", "high"]);
+    assert.deepEqual(sonnet?.reasoningLevels, ["low", "medium", "high", "max"]);
     assert.equal(sonnet?.supportsVision, true);
+    assert.deepEqual(
+        (health.commands ?? []).map((cmd) => cmd.name),
+        ["compact", "clear", "review", "plan"],
+    );
 });
 
 test("ClaudeCodeDriver builds local-hybrid vs devshell-strict args and cleans up temp --mcp-config", async () => {
@@ -739,6 +746,13 @@ test("ClaudeCodeDriver maps approvalProfile, executionMode, reasoningEffort, and
         },
         {
             approvalProfile: "full-auto",
+            executionMode: "local-hybrid",
+            expectedPermissionMode: "bypassPermissions",
+            reasoningEffort: "max",
+            expectedEffort: "max",
+        },
+        {
+            approvalProfile: "full-auto",
             executionMode: "devshell-strict",
             expectedPermissionMode: "acceptEdits",
             reasoningEffort: "none",
@@ -951,4 +965,265 @@ test("ClaudeCodeDriver handles approve_rule and approve_project_rule decisions a
     assert.equal(controlResp.response.request_id, "req-proj-rule");
     assert.equal(controlResp.response.response.behavior, "allow");
     assert.deepEqual(controlResp.response.response.updatedPermissions, suggestions);
+});
+
+test("ClaudeCodeDriver probe parses settings.json modelPicker, env fallback models, auth endpoint, and short-circuits probeUsage for custom endpoints", async () => {
+    const configDir = await mkdtemp(join(tmpdir(), "devshell-claude-settings-"));
+    try {
+        await writeFile(
+            join(configDir, "settings.json"),
+            JSON.stringify({
+                env: {
+                    ANTHROPIC_BASE_URL: "http://127.0.0.1:15721",
+                    ANTHROPIC_DEFAULT_SONNET_MODEL: "ccs-fallback-sonnet",
+                },
+                modelPicker: {
+                    replaceBuiltInOptions: true,
+                    options: [
+                        {
+                            model: "ccs-claude-qianwenai--deepseek-v4.1-flash[1m]",
+                            label: "deepseek-v4.1-flash",
+                            description: "Token Plan · deepseek-v4.1-flash · 1M",
+                        },
+                        {
+                            model: "ccs-claude-kimi--k3.1-pro",
+                            label: "k3.1-pro",
+                            description: "Kimi For Coding · k3.1-pro · 262K",
+                        },
+                        {
+                            model: "ccs-claude-my--opus",
+                            label: "opus",
+                            description: "Standard 200K model",
+                        },
+                    ],
+                },
+            }),
+            "utf8",
+        );
+
+        let spawnCount = 0;
+        const spawner: ProcessSpawner = () => {
+            spawnCount += 1;
+            const proc = new FakeProcess();
+            queueMicrotask(() => {
+                proc.stdout.write("2.1.400 (Claude Code)\n");
+                proc.finish(0);
+            });
+            return proc;
+        };
+
+        const driver = new ClaudeCodeDriver({ spawner, baseEnv: { PATH: "/usr/bin" } });
+        const instance = createInstance({
+            models: ["extra-custom-256k"],
+            extraEnv: { CLAUDE_CONFIG_DIR: configDir },
+        });
+
+        const health = await driver.probe(instance);
+        assert.equal(spawnCount, 1);
+        assert.equal(health.available, true);
+        assert.equal(health.installed, true);
+        assert.equal(health.status, "ready");
+        assert.deepEqual(health.auth, {
+            status: "authenticated",
+            label: "Custom API endpoint",
+            endpoint: "http://127.0.0.1:15721",
+        });
+
+        const ids = (health.modelDescriptors ?? []).map((m) => m.id);
+        assert.deepEqual(ids, [
+            "ccs-claude-qianwenai--deepseek-v4.1-flash[1m]",
+            "ccs-claude-kimi--k3.1-pro",
+            "ccs-claude-my--opus",
+            "extra-custom-256k",
+        ]);
+        assert.equal(health.modelDescriptors?.[0]?.contextWindow, 1_000_000);
+        assert.equal(health.modelDescriptors?.[1]?.contextWindow, 262_144);
+        assert.equal(health.modelDescriptors?.[2]?.contextWindow, 200_000);
+        assert.equal(health.modelDescriptors?.[3]?.contextWindow, 262_144);
+
+        // probeUsage must short-circuit with ZERO subprocess calls on custom endpoint
+        const usage = await driver.probeUsage(instance);
+        assert.equal(spawnCount, 1);
+        assert.equal(usage.source, "active_probe");
+        assert.equal(usage.unsupported, true);
+        assert.deepEqual(usage.windows, []);
+        assert.match(usage.message ?? "", /Custom API endpoint/i);
+
+        // Verify fallback to ANTHROPIC_DEFAULT_*_MODEL when modelPicker.options is empty
+        await writeFile(
+            join(configDir, "settings.json"),
+            JSON.stringify({
+                env: {
+                    ANTHROPIC_BASE_URL: "https://api.anthropic.com",
+                    ANTHROPIC_DEFAULT_SONNET_MODEL: "claude-custom-sonnet[1m]",
+                    ANTHROPIC_DEFAULT_SONNET_MODEL_NAME: "Custom Sonnet 1M",
+                    ANTHROPIC_DEFAULT_OPUS_MODEL: "claude-custom-opus",
+                    ANTHROPIC_DEFAULT_HAIKU_MODEL: "claude-custom-haiku",
+                    ANTHROPIC_DEFAULT_FABLE_MODEL: "claude-custom-fable",
+                },
+                modelPicker: {
+                    replaceBuiltInOptions: false,
+                    options: [],
+                },
+            }),
+            "utf8",
+        );
+
+        const fallbackHealth = await driver.probe(
+            createInstance({
+                models: [],
+                extraEnv: { CLAUDE_CONFIG_DIR: configDir },
+            }),
+        );
+        assert.deepEqual(fallbackHealth.auth, {
+            status: "authenticated",
+            label: "Claude CLI",
+            endpoint: "https://api.anthropic.com",
+        });
+        const fbSonnet = fallbackHealth.modelDescriptors?.find(
+            (m) => m.id === "claude-custom-sonnet[1m]",
+        );
+        assert.ok(fbSonnet);
+        assert.equal(fbSonnet.label, "Custom Sonnet 1M");
+        assert.equal(fbSonnet.contextWindow, 1_000_000);
+        assert.ok(fallbackHealth.modelDescriptors?.some((m) => m.id === "claude-custom-fable"));
+    } finally {
+        await rm(configDir, { recursive: true, force: true });
+    }
+});
+
+test("ClaudeCodeDriver emits rate_limit_update, modelUsage contextWindow discovery, cached token totals, and wires attachments into user payload", async () => {
+    const imgDir = await mkdtemp(join(tmpdir(), "devshell-claude-attach-"));
+    const pngPath = join(imgDir, "diagram.png");
+    const pngBytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+    await writeFile(pngPath, pngBytes);
+
+    try {
+        const receivedStdin: Record<string, unknown>[] = [];
+        const spawner: ProcessSpawner = () =>
+            new FakeProcess({
+                onStdinLine: (line, p) => {
+                    const parsed = JSON.parse(line) as Record<string, unknown>;
+                    receivedStdin.push(parsed);
+                    if (parsed.type === "user") {
+                        p.pushStdoutJson({
+                            type: "rate_limit_event",
+                            rate_limit_info: {
+                                rateLimitType: "five_hour",
+                                utilization: 0.35,
+                                resetsAt: "2026-12-25T20:00:00Z",
+                                status: "allowed",
+                            },
+                        });
+                        p.pushStdoutJson({
+                            type: "result",
+                            subtype: "success",
+                            session_id: "sess-rl-1",
+                            result: "Analyzed images",
+                            usage: {
+                                input_tokens: 1200,
+                                output_tokens: 340,
+                                cache_read_input_tokens: 500,
+                                cache_creation_input_tokens: 250,
+                            },
+                            modelUsage: {
+                                "claude-sonnet-4-6": {
+                                    inputTokens: 1200,
+                                    outputTokens: 340,
+                                    contextWindow: 1_000_000,
+                                },
+                            },
+                        });
+                        p.finish(0);
+                    }
+                },
+            });
+
+        const attachments: readonly AttachmentRecord[] = [
+            {
+                id: "att-1",
+                name: "notes.txt",
+                mimeType: "text/plain",
+                size: 120,
+                path: "/tmp/notes.txt",
+            },
+            {
+                id: "att-2",
+                name: "preview.png",
+                mimeType: "image/png",
+                size: 42,
+                previewDataUrl: "data:image/png;base64,aGVsbG8=",
+            },
+            {
+                id: "att-3",
+                name: "diagram.png",
+                mimeType: "image/png",
+                size: pngBytes.length,
+                path: pngPath,
+            },
+        ];
+
+        const driver = new ClaudeCodeDriver({ spawner, baseEnv: { PATH: "/usr/bin" } });
+        const { context, events } = createContext({
+            inputText: "Inspect attached files",
+            attachments,
+        });
+
+        const result = await driver.runTurn(createInstance(), context);
+        assert.equal(result.status, "completed");
+        assert.deepEqual(result.tokenUsage, {
+            inputTokens: 1200,
+            outputTokens: 340,
+            cachedTokens: 750,
+        });
+
+        // Verify passive rate_limit_update event
+        const rateLimitEvent = events.find(
+            (e): e is Extract<DriverTurnEvent, { type: "rate_limit_update" }> =>
+                e.type === "rate_limit_update",
+        );
+        assert.ok(rateLimitEvent);
+        assert.equal(rateLimitEvent.limits.source, "passive_stream");
+        assert.equal(rateLimitEvent.limits.windows.length, 1);
+        assert.equal(rateLimitEvent.limits.windows[0]?.kind, "session");
+        assert.equal(rateLimitEvent.limits.windows[0]?.usedPercent, 35);
+        assert.equal(rateLimitEvent.limits.windows[0]?.remainingPercent, 65);
+        assert.equal(rateLimitEvent.limits.windows[0]?.resetsAt, "2026-12-25T20:00:00Z");
+
+        // Verify driver_metadata_discovered with contextWindow
+        const metaEvent = events.find(
+            (e): e is Extract<DriverTurnEvent, { type: "driver_metadata_discovered" }> =>
+                e.type === "driver_metadata_discovered",
+        );
+        assert.ok(metaEvent);
+        assert.equal(metaEvent.contextWindow, 1_000_000);
+
+        // Verify attachments sent as text references + base64 image blocks
+        const userMsg = receivedStdin[0] as {
+            message: { content: Array<Record<string, unknown>> };
+        };
+        assert.ok(Array.isArray(userMsg.message.content));
+        assert.equal(userMsg.message.content.length, 3);
+        const textBlock = userMsg.message.content[0];
+        assert.equal(textBlock?.type, "text");
+        assert.match(String(textBlock?.text ?? ""), /notes\.txt/);
+        assert.match(String(textBlock?.text ?? ""), /\/tmp\/notes\.txt/);
+
+        const imgBlock1 = userMsg.message.content[1] as {
+            type: string;
+            source: { type: string; media_type: string; data: string };
+        };
+        assert.equal(imgBlock1.type, "image");
+        assert.equal(imgBlock1.source.media_type, "image/png");
+        assert.equal(imgBlock1.source.data, "aGVsbG8=");
+
+        const imgBlock2 = userMsg.message.content[2] as {
+            type: string;
+            source: { type: string; media_type: string; data: string };
+        };
+        assert.equal(imgBlock2.type, "image");
+        assert.equal(imgBlock2.source.data, pngBytes.toString("base64"));
+    } finally {
+        await rm(imgDir, { recursive: true, force: true });
+    }
 });

@@ -1,11 +1,15 @@
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { PassThrough } from "node:stream";
 import test from "node:test";
 
 import type {
     ApprovalDecision,
     ApprovalProfile,
+    AttachmentRecord,
     DriverInstanceConfig,
     ReasoningEffort,
     ThreadRecord,
@@ -208,6 +212,10 @@ test("CodexDriver passive probe checks --version, forwards extraEnv, strips ambi
     assert.equal(gpt54?.supportsVision, true);
     const o3 = status.modelDescriptors?.find((d) => d.id === "o3");
     assert.equal(o3?.contextWindow, 200_000);
+    assert.deepEqual(
+        (status.commands ?? []).map((cmd) => cmd.name),
+        ["compact", "review", "plan", "init"],
+    );
 });
 
 test("CodexDriver runs JSON-RPC app-server lifecycle, streams deltas, handles approval, and hides bearer token in env", async () => {
@@ -808,5 +816,308 @@ test("CodexDriver maps approve_rule and approve_project_rule decisions to accept
         const result = await driver.runTurn(createInstance(), context);
         assert.equal(result.status, "completed");
         assert.deepEqual(approvalReply, { decision: expected });
+    }
+});
+
+test("CodexDriver probe parses config.toml + model_catalog_json, populates auth & commands, and short-circuits probeUsage for custom providers", async () => {
+    const codexHome = await mkdtemp(join(tmpdir(), "devshell-codex-home-"));
+    try {
+        const catalogPath = join(codexHome, "cc-switch-model-catalog.json");
+        await writeFile(
+            catalogPath,
+            JSON.stringify({
+                models: [
+                    {
+                        slug: "gpt-5.6-luna",
+                        display_name: "GPT-5.6 Luna",
+                        description: "Fast multimodal model",
+                        context_window: 350000,
+                        default_reasoning_level: "high",
+                        supported_reasoning_levels: [
+                            { effort: "low" },
+                            { effort: "medium" },
+                            { effort: "high" },
+                            { effort: "xhigh" },
+                            { effort: "max" },
+                        ],
+                        input_modalities: ["text", "image"],
+                    },
+                    {
+                        slug: "deepseek-v4.1-flash",
+                        display_name: "DeepSeek v4.1 Flash",
+                        context_window: 350000,
+                        default_reasoning_level: "high",
+                        supported_reasoning_levels: [{ effort: "none" }, { effort: "high" }],
+                        input_modalities: ["text"],
+                    },
+                ],
+            }),
+            "utf8",
+        );
+
+        await writeFile(
+            join(codexHome, "config.toml"),
+            [
+                "# Codex config",
+                'model_provider = "custom"',
+                'model = "deepseek-v4.1-flash"',
+                `model_catalog_json = "${catalogPath}"`,
+                "",
+                '[projects."/home/user/repo"]',
+                'trust_level = "trusted"',
+                "",
+                "[model_providers.custom]",
+                'name = "Aromatic"',
+                'base_url = "https://gpt.aromatic05.top"',
+            ].join("\n"),
+            "utf8",
+        );
+
+        let spawnCount = 0;
+        const spawner: ProcessSpawner = () => {
+            spawnCount += 1;
+            const proc = new FakeProcess();
+            queueMicrotask(() => {
+                proc.stdout.write("codex-cli 0.210.0\n");
+                proc.finish(0);
+            });
+            return proc;
+        };
+
+        const driver = new CodexDriver({ spawner, baseEnv: { PATH: "/usr/bin" } });
+        const instance = createInstance({
+            models: [],
+            extraEnv: { CODEX_HOME: codexHome },
+        });
+
+        const health = await driver.probe(instance);
+        assert.equal(spawnCount, 1);
+        assert.equal(health.available, true);
+        assert.equal(health.installed, true);
+        assert.equal(health.status, "ready");
+        assert.deepEqual(health.auth, {
+            status: "authenticated",
+            label: "Aromatic",
+            endpoint: "https://gpt.aromatic05.top",
+        });
+        assert.deepEqual(health.reasoningLevels, ["none", "low", "medium", "high", "xhigh", "max"]);
+
+        const luna = health.modelDescriptors?.find((m) => m.id === "gpt-5.6-luna");
+        assert.ok(luna);
+        assert.equal(luna.label, "GPT-5.6 Luna");
+        assert.equal(luna.contextWindow, 350_000);
+        assert.equal(luna.defaultEffort, "high");
+        assert.deepEqual(luna.reasoningLevels, ["low", "medium", "high", "xhigh", "max"]);
+        assert.equal(luna.supportsVision, true);
+
+        const deepseek = health.modelDescriptors?.find((m) => m.id === "deepseek-v4.1-flash");
+        assert.ok(deepseek);
+        assert.equal(deepseek.isDefault, true);
+        assert.equal(deepseek.supportsVision, false);
+        assert.deepEqual(deepseek.reasoningLevels, ["none", "high"]);
+
+        // probeUsage MUST short-circuit with ZERO subprocess calls for custom provider
+        const usage = await driver.probeUsage(instance);
+        assert.equal(spawnCount, 1);
+        assert.equal(usage.source, "active_probe");
+        assert.equal(usage.unsupported, true);
+        assert.deepEqual(usage.windows, []);
+    } finally {
+        await rm(codexHome, { recursive: true, force: true });
+    }
+});
+
+test("CodexDriver emits passive rate_limit_update on account/rateLimits/updated and wires attachments into turn/start", async () => {
+    let capturedTurnInput: unknown;
+
+    const spawner: ProcessSpawner = () =>
+        new FakeProcess({
+            onMessage: (msg, p) => {
+                if (typeof msg.method !== "string") return;
+                if (msg.method === "initialize") {
+                    p.sendJson({ jsonrpc: "2.0", id: msg.id, result: {} });
+                } else if (msg.method === "thread/start") {
+                    p.sendJson({
+                        jsonrpc: "2.0",
+                        id: msg.id,
+                        result: { thread: { id: "thr-rl-1" } },
+                    });
+                } else if (msg.method === "turn/start") {
+                    capturedTurnInput = (msg.params as { input?: unknown })?.input;
+                    p.sendJson({
+                        jsonrpc: "2.0",
+                        id: msg.id,
+                        result: { turn: { id: "turn-rl-1" } },
+                    });
+                    p.sendJson({
+                        jsonrpc: "2.0",
+                        method: "account/rateLimits/updated",
+                        params: {
+                            rateLimits: {
+                                primary: {
+                                    usedPercent: 40,
+                                    windowDurationMins: 300,
+                                    resetsAt: 1798218000,
+                                },
+                                secondary: {
+                                    usedPercent: 15,
+                                    windowDurationMins: 10080,
+                                    resetsAt: "2026-12-30T00:00:00Z",
+                                },
+                            },
+                        },
+                    });
+                    p.sendJson({
+                        jsonrpc: "2.0",
+                        method: "turn/completed",
+                        params: { turn: { id: "turn-rl-1", status: "completed" } },
+                    });
+                }
+            },
+        });
+
+    const attachments: readonly AttachmentRecord[] = [
+        {
+            id: "att-file",
+            name: "spec.md",
+            mimeType: "text/markdown",
+            size: 100,
+            path: "/tmp/spec.md",
+        },
+        {
+            id: "att-local-img",
+            name: "ui.png",
+            mimeType: "image/png",
+            size: 2048,
+            path: "/tmp/ui.png",
+        },
+        {
+            id: "att-data-img",
+            name: "inline.png",
+            mimeType: "image/png",
+            size: 64,
+            previewDataUrl: "data:image/png;base64,aGVsbG8=",
+        },
+    ];
+
+    const driver = new CodexDriver({ spawner, baseEnv: { PATH: "/usr/bin" } });
+    const { context, events } = createContext({
+        inputText: "Check attachments",
+        attachments,
+    });
+
+    const result = await driver.runTurn(createInstance(), context);
+    assert.equal(result.status, "completed");
+
+    const rlEvent = events.find(
+        (e): e is Extract<DriverTurnEvent, { type: "rate_limit_update" }> =>
+            e.type === "rate_limit_update",
+    );
+    assert.ok(rlEvent);
+    assert.equal(rlEvent.limits.source, "passive_stream");
+    assert.equal(rlEvent.limits.windows.length, 2);
+    assert.equal(rlEvent.limits.windows[0]?.kind, "session");
+    assert.equal(rlEvent.limits.windows[0]?.usedPercent, 40);
+    assert.equal(rlEvent.limits.windows[0]?.remainingPercent, 60);
+    assert.equal(rlEvent.limits.windows[1]?.kind, "weekly");
+    assert.equal(rlEvent.limits.windows[1]?.usedPercent, 15);
+    assert.equal(rlEvent.limits.windows[1]?.remainingPercent, 85);
+
+    assert.ok(Array.isArray(capturedTurnInput));
+    const inputs = capturedTurnInput as Array<Record<string, unknown>>;
+    assert.equal(inputs.length, 3);
+    assert.equal(inputs[0]?.type, "text");
+    assert.match(String(inputs[0]?.text ?? ""), /spec\.md/);
+    assert.match(String(inputs[0]?.text ?? ""), /\/tmp\/spec\.md/);
+    assert.deepEqual(inputs[1], { type: "localImage", path: "/tmp/ui.png" });
+    assert.deepEqual(inputs[2], { type: "image", url: "data:image/png;base64,aGVsbG8=" });
+});
+
+test("CodexDriver refreshModels combines catalog JSON with app-server model/list and falls back gracefully", async () => {
+    const codexHome = await mkdtemp(join(tmpdir(), "devshell-codex-refresh-"));
+    try {
+        const catalogPath = join(codexHome, "catalog.json");
+        await writeFile(
+            catalogPath,
+            JSON.stringify({
+                models: [
+                    {
+                        slug: "gpt-5.6-luna",
+                        display_name: "GPT-5.6 Luna",
+                        context_window: 350000,
+                        supported_reasoning_levels: [{ effort: "high" }, { effort: "max" }],
+                    },
+                ],
+            }),
+            "utf8",
+        );
+        await writeFile(
+            join(codexHome, "config.toml"),
+            `model_catalog_json = "${catalogPath}"\n`,
+            "utf8",
+        );
+
+        const rpcSpawner: ProcessSpawner = () =>
+            new FakeProcess({
+                onMessage: (msg, p) => {
+                    if (msg.method === "initialize") {
+                        p.sendJson({ jsonrpc: "2.0", id: msg.id, result: {} });
+                    } else if (msg.method === "model/list") {
+                        p.sendJson({
+                            jsonrpc: "2.0",
+                            id: msg.id,
+                            result: {
+                                data: [
+                                    { model: "gpt-5.6-luna" },
+                                    {
+                                        model: "gpt-6.0-preview",
+                                        displayName: "GPT-6.0 Preview",
+                                        contextWindow: 500000,
+                                    },
+                                ],
+                            },
+                        });
+                    }
+                },
+            });
+
+        const driver = new CodexDriver({
+            spawner: rpcSpawner,
+            baseEnv: { PATH: "/usr/bin" },
+            refreshTimeoutMs: 1_000,
+        });
+        const models = await driver.refreshModels(
+            createInstance({ models: [], extraEnv: { CODEX_HOME: codexHome } }),
+        );
+        assert.deepEqual(
+            models.map((m) => m.id),
+            ["gpt-5.6-luna", "gpt-6.0-preview"],
+        );
+        // Enriched from catalog JSON
+        assert.equal(models[0]?.contextWindow, 350_000);
+        assert.deepEqual(models[0]?.reasoningLevels, ["high", "max"]);
+        // From model/list
+        assert.equal(models[1]?.label, "GPT-6.0 Preview");
+        assert.equal(models[1]?.contextWindow, 500_000);
+
+        // Verify graceful fallback to catalog when app-server fails
+        const failDriver = new CodexDriver({
+            spawner: () => {
+                const proc = new FakeProcess();
+                queueMicrotask(() => proc.finish(1));
+                return proc;
+            },
+            baseEnv: { PATH: "/usr/bin" },
+            refreshTimeoutMs: 500,
+        });
+        const fallbackModels = await failDriver.refreshModels(
+            createInstance({ models: [], extraEnv: { CODEX_HOME: codexHome } }),
+        );
+        assert.deepEqual(
+            fallbackModels.map((m) => m.id),
+            ["gpt-5.6-luna"],
+        );
+    } finally {
+        await rm(codexHome, { recursive: true, force: true });
     }
 });

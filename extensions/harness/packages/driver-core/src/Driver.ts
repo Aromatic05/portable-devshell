@@ -4,9 +4,11 @@ import type {
     ApprovalSource,
     AttachmentRecord,
     CapabilityBoundary,
+    DriverAuthStatus,
     DriverCapabilities,
     DriverInstanceConfig,
     DriverKind,
+    DriverUsageLimits,
     InteractMode,
     JsonValue,
     MemoryRecord,
@@ -123,6 +125,17 @@ export type DriverTurnEvent =
     | {
           type: "available_commands";
           commands: readonly SlashCommandDescriptor[];
+      }
+    | {
+          type: "rate_limit_update";
+          limits: DriverUsageLimits;
+      }
+    | {
+          type: "driver_metadata_discovered";
+          models?: readonly ModelDescriptor[];
+          modes?: readonly ApprovalProfile[];
+          commands?: readonly SlashCommandDescriptor[];
+          contextWindow?: number;
       };
 
 export interface DriverTurnContext {
@@ -154,6 +167,8 @@ export interface DriverTurnResult {
 
 export interface DriverHealthStatus {
     available: boolean;
+    installed?: boolean;
+    status?: "ready" | "warning" | "error" | "disabled";
     detail?: string;
     version?: string;
     models?: readonly string[];
@@ -161,14 +176,22 @@ export interface DriverHealthStatus {
     modes?: readonly string[];
     reasoningLevels?: readonly ReasoningEffort[];
     commands?: readonly SlashCommandDescriptor[];
+    skills?: readonly SlashCommandDescriptor[];
     accountLabel?: string;
     quotaSummary?: string;
+    auth?: DriverAuthStatus;
+    usageLimits?: DriverUsageLimits;
 }
 
 export interface EngineDriver {
     readonly kind: DriverKind;
     readonly capabilities: DriverCapabilities;
     probe(instance: DriverInstanceConfig, signal?: AbortSignal): Promise<DriverHealthStatus>;
+    refreshModels?(
+        instance: DriverInstanceConfig,
+        signal?: AbortSignal,
+    ): Promise<readonly ModelDescriptor[]>;
+    probeUsage?(instance: DriverInstanceConfig, signal?: AbortSignal): Promise<DriverUsageLimits>;
     runTurn(instance: DriverInstanceConfig, context: DriverTurnContext): Promise<DriverTurnResult>;
     steer?(threadId: string, message: string): Promise<boolean>;
     abort?(threadId: string): Promise<void>;

@@ -1,8 +1,10 @@
 import type {
     ApprovalDecision,
+    JsonObject,
     JsonValue,
     SlashCommandDescriptor,
     TokenUsage,
+    UsageQuotaWindow,
 } from "@portable-devshell/harness-contracts";
 import {
     asBoolean,
@@ -98,6 +100,13 @@ export interface ClaudeResultEvent {
     resultText?: string;
     errorMessage?: string;
     usage?: TokenUsage;
+    contextWindow?: number;
+}
+
+export interface ClaudeRateLimitEvent {
+    kind: "rate_limit_event";
+    window: UsageQuotaWindow;
+    status?: string;
 }
 
 export interface ClaudeControlRequestEvent {
@@ -116,7 +125,118 @@ export type ParsedClaudeEvent =
     | ClaudeAssistantEvent
     | ClaudeUserEvent
     | ClaudeResultEvent
+    | ClaudeRateLimitEvent
     | ClaudeControlRequestEvent;
+
+export interface ClaudeUserImageBlock {
+    readonly mediaType: string;
+    readonly data: string;
+}
+
+function normalizeResetTimestamp(raw: unknown): string | undefined {
+    if (typeof raw === "string") {
+        const trimmed = raw.trim();
+        return trimmed.length > 0 ? trimmed : undefined;
+    }
+    const num = asNumber(raw);
+    if (num === undefined || num <= 0) return undefined;
+    const ms = num < 1_000_000_000_000 ? num * 1000 : num;
+    const date = new Date(ms);
+    return Number.isNaN(date.getTime()) ? undefined : date.toISOString();
+}
+
+function classifyRateLimitWindow(rateLimitType: string): {
+    id: string;
+    kind: UsageQuotaWindow["kind"];
+    label: string;
+    windowDurationMins?: number;
+} {
+    const normalized = rateLimitType.trim().toLowerCase();
+    if (
+        normalized === "five_hour" ||
+        normalized === "5h" ||
+        normalized === "session" ||
+        normalized.includes("five_hour")
+    ) {
+        return {
+            id: normalized || "five_hour",
+            kind: "session",
+            label: "5-Hour Session",
+            windowDurationMins: 300,
+        };
+    }
+    if (
+        normalized === "seven_day" ||
+        normalized === "7d" ||
+        normalized === "weekly" ||
+        normalized.startsWith("seven_day")
+    ) {
+        const suffix = normalized.replace(/^seven_day_?/u, "");
+        const label = suffix
+            ? `7-Day Weekly (${suffix.charAt(0).toUpperCase()}${suffix.slice(1)})`
+            : "7-Day Weekly";
+        return {
+            id: normalized || "seven_day",
+            kind: "weekly",
+            label,
+            windowDurationMins: 10_080,
+        };
+    }
+    if (normalized === "monthly" || normalized === "30d") {
+        return {
+            id: normalized,
+            kind: "monthly",
+            label: "Monthly",
+            windowDurationMins: 43_200,
+        };
+    }
+    return {
+        id: normalized || "rate_limit",
+        kind: "other",
+        label: rateLimitType.trim() || "Rate Limit",
+    };
+}
+
+function parseModelUsageContextWindow(raw: unknown): number | undefined {
+    if (!isRecord(raw)) return undefined;
+    for (const entry of Object.values(raw)) {
+        if (!isRecord(entry)) continue;
+        const cw = asNumber(entry.contextWindow) ?? asNumber(entry.context_window);
+        if (cw !== undefined && cw > 0) {
+            return Math.floor(cw);
+        }
+    }
+    return undefined;
+}
+
+function parseModelUsageFallbackTokens(raw: unknown): TokenUsage | undefined {
+    if (!isRecord(raw)) return undefined;
+    let inputTokens = 0;
+    let outputTokens = 0;
+    let cachedTokens = 0;
+    let hasCached = false;
+    let found = false;
+
+    for (const entry of Object.values(raw)) {
+        if (!isRecord(entry)) continue;
+        const parsed = parseUsage(entry);
+        if (!parsed) continue;
+        found = true;
+        inputTokens += parsed.inputTokens;
+        outputTokens += parsed.outputTokens;
+        if (parsed.cachedTokens !== undefined) {
+            hasCached = true;
+            cachedTokens += parsed.cachedTokens;
+        }
+    }
+
+    if (!found) return undefined;
+    return {
+        inputTokens,
+        outputTokens,
+        ...(hasCached ? { cachedTokens } : {}),
+    };
+}
 
 function parseUsage(raw: unknown): TokenUsage | undefined {
     if (!isRecord(raw)) return undefined;
@@ -126,9 +246,11 @@ function parseUsage(raw: unknown): TokenUsage | undefined {
 
     const cacheRead =
         asNumber(raw.cache_read_input_tokens) ??
+        asNumber(raw.cacheReadInputTokens) ??
         asNumber(raw.cached_tokens) ??
         asNumber(raw.cachedTokens);
-    const cacheCreation = asNumber(raw.cache_creation_input_tokens);
+    const cacheCreation =
+        asNumber(raw.cache_creation_input_tokens) ?? asNumber(raw.cacheCreationInputTokens);
     const cachedTokens =
         cacheRead !== undefined || cacheCreation !== undefined
             ? (cacheRead ?? 0) + (cacheCreation ?? 0)
@@ -308,6 +430,48 @@ export function parseClaudeStreamLine(line: string): ParsedClaudeEvent | null {
         };
     }
 
+    if (type === "rate_limit_event") {
+        const info = isRecord(raw.rate_limit_info)
+            ? raw.rate_limit_info
+            : isRecord(raw.rateLimitInfo)
+              ? raw.rateLimitInfo
+              : raw;
+        const rateLimitType =
+            asString(info.rateLimitType) ?? asString(info.rate_limit_type) ?? "rate_limit";
+        const rawUtil = asNumber(info.utilization);
+        const status = asString(info.status);
+        const resetsAt = normalizeResetTimestamp(info.resetsAt ?? info.resets_at);
+
+        let usedPercent: number;
+        if (rawUtil !== undefined) {
+            const pct = rawUtil > 1 ? rawUtil : rawUtil * 100;
+            usedPercent = Math.min(100, Math.max(0, Math.round(pct * 10) / 10));
+        } else if (status === "rejected") {
+            usedPercent = 100;
+        } else {
+            return null;
+        }
+
+        const remainingPercent = Math.max(0, Math.round((100 - usedPercent) * 10) / 10);
+        const meta = classifyRateLimitWindow(rateLimitType);
+
+        return {
+            kind: "rate_limit_event",
+            window: {
+                id: meta.id,
+                kind: meta.kind,
+                label: meta.label,
+                usedPercent,
+                remainingPercent,
+                ...(resetsAt ? { resetsAt } : {}),
+                ...(meta.windowDurationMins !== undefined
+                    ? { windowDurationMins: meta.windowDurationMins }
+                    : {}),
+            },
+            ...(status ? { status } : {}),
+        };
+    }
+
     if (type === "result") {
         const subtype = asString(raw.subtype);
         const isError =
@@ -323,6 +487,9 @@ export function parseClaudeStreamLine(line: string): ParsedClaudeEvent | null {
               subtype ??
               "Claude turn failed")
             : undefined;
+        const rawModelUsage = raw.modelUsage ?? raw.model_usage;
+        const usage = parseUsage(raw.usage) ?? parseModelUsageFallbackTokens(rawModelUsage);
+        const contextWindow = parseModelUsageContextWindow(rawModelUsage);
 
         return {
             kind: "result",
@@ -330,7 +497,8 @@ export function parseClaudeStreamLine(line: string): ParsedClaudeEvent | null {
             isError,
             resultText,
             errorMessage,
-            usage: parseUsage(raw.usage),
+            usage,
+            ...(contextWindow !== undefined ? { contextWindow } : {}),
         };
     }
 
@@ -366,12 +534,43 @@ export function parseClaudeStreamLine(line: string): ParsedClaudeEvent | null {
     return null;
 }
 
-export function formatClaudeUserMessage(text: string): string {
+export function formatClaudeUserMessage(
+    text: string,
+    images?: readonly ClaudeUserImageBlock[],
+): string {
+    if (!images || images.length === 0) {
+        return `${JSON.stringify({
+            type: "user",
+            message: {
+                role: "user",
+                content: text,
+            },
+        })}\n`;
+    }
+
+    const contentBlocks: JsonObject[] = [];
+    if (text.length > 0) {
+        contentBlocks.push({
+            type: "text",
+            text,
+        });
+    }
+    for (const image of images) {
+        contentBlocks.push({
+            type: "image",
+            source: {
+                type: "base64",
+                media_type: image.mediaType,
+                data: image.data,
+            },
+        });
+    }
+
     return `${JSON.stringify({
         type: "user",
         message: {
             role: "user",
-            content: text,
+            content: contentBlocks,
         },
     })}\n`;
 }

@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { EventEmitter } from "node:events";
 import { accessSync, constants as fsConstants } from "node:fs";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { PassThrough } from "node:stream";
 import test from "node:test";
@@ -9,6 +11,7 @@ import test from "node:test";
 import type {
     ApprovalDecision,
     ApprovalProfile,
+    AttachmentRecord,
     DriverInstanceConfig,
     MemoryRecord,
     ThreadRecord,
@@ -30,6 +33,7 @@ import {
     ACP_PROTOCOL_VERSION,
     AcpDriver,
     parseAgyModelsOutput,
+    parseAgyUsageOutput,
 } from "../src/AcpDriver.js";
 
 class FakeProcess extends EventEmitter implements ManagedChildProcess {
@@ -1117,7 +1121,7 @@ test("AcpDriver maps approve_rule and approve_project_rule to allow_always -> al
     }
 });
 
-test("AcpDriver passive probe discovers agy models, modes, and reasoningLevels and forwards extraEnv", async () => {
+test("AcpDriver passive probe is fast (--version only, never calls agy models/usage) while refreshModels groups effort-suffixed models and probeUsage parses TSV", async () => {
     const calls: Array<{ command: string; args: readonly string[]; env?: NodeJS.ProcessEnv }> = [];
 
     const spawner: ProcessSpawner = (command, args, options) => {
@@ -1130,9 +1134,23 @@ test("AcpDriver passive probe discovers agy models, modes, and reasoningLevels a
             } else if (args[0] === "models") {
                 proc.stdout.write(
                     [
+                        "gemini-4-neon-low\tGemini Neon (Low)",
+                        "gemini-4-neon-medium\tGemini Neon (Medium)",
                         "gemini-4-neon-high\tGemini Neon (High)",
                         "gemini-4-neon-xhigh\tGemini Neon (XHigh)",
-                        "claude-sonnet-5-5-medium\tClaude Sonnet 5.5 (Medium)",
+                        "claude-opus-5-5-high\tClaude Opus 5.5 (High)",
+                        "claude-opus-5-5-max\tClaude Opus 5.5 (Max)",
+                        "orchestrator-neon\tOrchestrator (Neon)",
+                    ].join("\n") + "\n",
+                );
+                proc.finish(0);
+            } else if (args[0] === "usage") {
+                proc.stdout.write(
+                    [
+                        "Gemini Models\tWeekly Limit Remaining\t75%\t2026-12-26T21:47:31Z",
+                        "Gemini Models\tFive Hour Limit Remaining\t65%\t2026-12-25T16:54:32Z",
+                        "Claude and GPT models\tWeekly Limit Remaining\t0%\t2026-12-25T15:43:49Z",
+                        "Disabled Pool\tWeekly Limit Remaining\tdisabled\t-",
                     ].join("\n") + "\n",
                 );
                 proc.finish(0);
@@ -1148,49 +1166,282 @@ test("AcpDriver passive probe discovers agy models, modes, and reasoningLevels a
         baseEnv: { PATH: "/usr/bin", GEMINI_API_KEY: "ambient-secret" },
     });
 
-    const health = await driver.probe(
-        createInstance({
-            command: "/usr/bin/agy",
-            args: ["acp"],
-            models: ["custom-fallback-low"],
-            extraEnv: { AGY_ACCOUNT: "personal" },
-        }),
-    );
+    const agyInstance = createInstance({
+        command: "/usr/bin/agy",
+        args: ["acp"],
+        models: ["custom-fallback-low"],
+        extraEnv: { AGY_ACCOUNT: "personal" },
+    });
 
+    const health = await driver.probe(agyInstance);
     assert.equal(health.available, true);
+    assert.equal(health.installed, true);
+    assert.equal(health.status, "ready");
     assert.equal(health.version, "1.6.3");
     assert.deepEqual(health.modes, ["plan", "accept-edits", "auto"]);
-    assert.deepEqual(health.reasoningLevels, ["none", "low", "medium", "high", "xhigh"]);
-    assert.deepEqual(health.models, [
-        "gemini-4-neon-high",
-        "gemini-4-neon-xhigh",
-        "claude-sonnet-5-5-medium",
-        "custom-fallback-low",
-    ]);
+    assert.deepEqual(health.reasoningLevels, ["none", "low", "medium", "high", "xhigh", "max"]);
+    assert.deepEqual(health.models, ["custom-fallback-low"]);
     assert.deepEqual(health.modelDescriptors, [
-        { id: "gemini-4-neon-high", label: "Gemini Neon (High)", defaultEffort: "high" },
-        { id: "gemini-4-neon-xhigh", label: "Gemini Neon (XHigh)", defaultEffort: "xhigh" },
-        {
-            id: "claude-sonnet-5-5-medium",
-            label: "Claude Sonnet 5.5 (Medium)",
-            defaultEffort: "medium",
-        },
         { id: "custom-fallback-low", defaultEffort: "low" },
     ]);
 
-    assert.equal(calls.length, 2);
+    // CRITICAL: probe() must ONLY run --version, never models or usage!
+    assert.equal(calls.length, 1);
     assert.deepEqual(calls[0]?.args, ["--version"]);
-    assert.deepEqual(calls[1]?.args, ["models"]);
     assert.equal(calls[0]?.env?.GEMINI_API_KEY, undefined);
     assert.equal(calls[0]?.env?.AGY_ACCOUNT, "personal");
 
-    // Verify parseAgyModelsOutput also tolerates spinner carriage returns and space padding
+    // refreshModels() runs `agy models` and groups effort-suffixed variants
+    const refreshed = await driver.refreshModels(agyInstance);
+    assert.equal(calls.length, 2);
+    assert.deepEqual(calls[1]?.args, ["models"]);
+    assert.deepEqual(refreshed, [
+        {
+            id: "gemini-4-neon",
+            label: "Gemini Neon",
+            reasoningLevels: ["low", "medium", "high", "xhigh"],
+            defaultEffort: "high",
+        },
+        {
+            id: "claude-opus-5-5",
+            label: "Claude Opus 5.5",
+            reasoningLevels: ["high", "max"],
+            defaultEffort: "high",
+        },
+        {
+            id: "orchestrator-neon",
+            label: "Orchestrator (Neon)",
+        },
+        {
+            id: "custom-fallback-low",
+            defaultEffort: "low",
+        },
+    ]);
+
+    // probeUsage() runs `agy usage` and parses TSV rows, skipping disabled
+    const usage = await driver.probeUsage(agyInstance);
+    assert.equal(calls.length, 3);
+    assert.deepEqual(calls[2]?.args, ["usage"]);
+    assert.equal(usage.source, "active_probe");
+    assert.equal(usage.windows.length, 3);
+    assert.equal(usage.windows[0]?.kind, "weekly");
+    assert.equal(usage.windows[0]?.usedPercent, 25);
+    assert.equal(usage.windows[0]?.remainingPercent, 75);
+    assert.equal(usage.windows[0]?.resetsAt, "2026-12-26T21:47:31Z");
+    assert.equal(usage.windows[1]?.kind, "session");
+    assert.equal(usage.windows[1]?.usedPercent, 35);
+    assert.equal(usage.windows[1]?.remainingPercent, 65);
+    assert.equal(usage.windows[1]?.resetsAt, "2026-12-25T16:54:32Z");
+    assert.equal(usage.windows[2]?.kind, "weekly");
+    assert.equal(usage.windows[2]?.usedPercent, 100);
+    assert.equal(usage.windows[2]?.remainingPercent, 0);
+
+    // Non-agy ACP driver returns unsupported with zero extra spawns
+    const genericUsage = await driver.probeUsage(createInstance({ command: "opencode" }));
+    assert.equal(calls.length, 3);
+    assert.equal(genericUsage.unsupported, true);
+
+    // Verify parseAgyModelsOutput tolerates spinner carriage returns and space padding
     const parsedTty = parseAgyModelsOutput(
         "\rFetching available models...\rgemini-4-carbon-low   Gemini Carbon (Low)\n",
     );
     assert.deepEqual(parsedTty, [
-        { id: "gemini-4-carbon-low", label: "Gemini Carbon (Low)", defaultEffort: "low" },
+        {
+            id: "gemini-4-carbon-low",
+            label: "Gemini Carbon (Low)",
+            defaultEffort: "low",
+            reasoningLevels: ["low"],
+        },
     ]);
+
+    // Verify parseAgyUsageOutput helper directly
+    const parsedUsage = parseAgyUsageOutput(
+        "Gemini Models\tFive Hour Limit Remaining\t80%\t2026-12-25T18:00:00Z\n",
+        "2026-12-25T15:00:00Z",
+    );
+    assert.equal(parsedUsage.checkedAt, "2026-12-25T15:00:00Z");
+    assert.equal(parsedUsage.windows[0]?.usedPercent, 20);
+    assert.equal(parsedUsage.windows[0]?.remainingPercent, 80);
+});
+
+test("AcpDriver emits driver_metadata_discovered on session/new, config_option_update, available_commands_update and wires attachments into session/prompt", async () => {
+    const imgDir = await mkdtemp(join(tmpdir(), "devshell-acp-attach-"));
+    const imgPath = join(imgDir, "shot.png");
+    const pngBytes = Buffer.from([0x89, 0x50, 0x4e, 0x47]);
+    await writeFile(imgPath, pngBytes);
+
+    try {
+        let capturedPromptBlocks: unknown;
+        let capturedSetModelId: string | undefined;
+
+        const spawner: ProcessSpawner = () =>
+            new FakeProcess({
+                onMessage: (msg, p) => {
+                    if (typeof msg.method !== "string") return;
+                    if (msg.method === "initialize") {
+                        p.sendJson({
+                            jsonrpc: "2.0",
+                            id: msg.id,
+                            result: { protocolVersion: 1, agentCapabilities: {} },
+                        });
+                    } else if (msg.method === "session/new") {
+                        p.sendJson({
+                            jsonrpc: "2.0",
+                            id: msg.id,
+                            result: {
+                                sessionId: "acp-meta-sess",
+                                models: {
+                                    currentModelId: "gemini-4-neon-medium",
+                                    availableModels: [
+                                        {
+                                            modelId: "gemini-4-neon-medium",
+                                            name: "Gemini Neon (Medium)",
+                                        },
+                                        {
+                                            modelId: "gemini-4-neon-xhigh",
+                                            name: "Gemini Neon (XHigh)",
+                                        },
+                                    ],
+                                },
+                                modes: {
+                                    currentModeId: "plan",
+                                    availableModes: [
+                                        { id: "plan" },
+                                        { id: "accept-edits" },
+                                        { id: "auto" },
+                                    ],
+                                },
+                            },
+                        });
+                    } else if (msg.method === "session/set_model") {
+                        capturedSetModelId = (msg.params as { modelId?: string })?.modelId;
+                        p.sendJson({ jsonrpc: "2.0", id: msg.id, result: {} });
+                    } else if (msg.method === "session/prompt") {
+                        capturedPromptBlocks = (msg.params as { prompt?: unknown })?.prompt;
+                        p.sendJson({
+                            jsonrpc: "2.0",
+                            method: "session/update",
+                            params: {
+                                sessionId: "acp-meta-sess",
+                                update: {
+                                    sessionUpdate: "config_option_update",
+                                    configOptions: [
+                                        {
+                                            id: "model",
+                                            category: "model",
+                                            options: [
+                                                { value: "model-alpha-high", name: "Alpha (High)" },
+                                                { value: "model-alpha-max", name: "Alpha (Max)" },
+                                            ],
+                                        },
+                                    ],
+                                },
+                            },
+                        });
+                        p.sendJson({
+                            jsonrpc: "2.0",
+                            method: "session/update",
+                            params: {
+                                sessionId: "acp-meta-sess",
+                                update: {
+                                    sessionUpdate: "available_commands_update",
+                                    availableCommands: [
+                                        { name: "/review", description: "Review code" },
+                                    ],
+                                },
+                            },
+                        });
+                        p.sendJson({
+                            jsonrpc: "2.0",
+                            id: msg.id,
+                            result: { stopReason: "end_turn" },
+                        });
+                    }
+                },
+            });
+
+        const attachments: readonly AttachmentRecord[] = [
+            {
+                id: "att-1",
+                name: "readme.md",
+                mimeType: "text/markdown",
+                size: 50,
+                path: "/tmp/readme.md",
+            },
+            {
+                id: "att-2",
+                name: "inline.png",
+                mimeType: "image/png",
+                size: 16,
+                previewDataUrl: "data:image/png;base64,aGVsbG8=",
+            },
+            {
+                id: "att-3",
+                name: "shot.png",
+                mimeType: "image/png",
+                size: pngBytes.length,
+                path: imgPath,
+            },
+        ];
+
+        const driver = new AcpDriver({ spawner, baseEnv: { PATH: "/usr/bin" } });
+        const { context, events } = createContext({
+            thread: createThread({ model: "gemini-4-neon" }),
+            reasoningEffort: "xhigh",
+            attachments,
+        });
+
+        const result = await driver.runTurn(createInstance(), context);
+        assert.equal(result.status, "completed");
+
+        // Grouped model ID + effort resolved to concrete variant on session/set_model
+        assert.equal(capturedSetModelId, "gemini-4-neon-xhigh");
+
+        const discoveredEvents = events.filter(
+            (e): e is Extract<DriverTurnEvent, { type: "driver_metadata_discovered" }> =>
+                e.type === "driver_metadata_discovered",
+        );
+        assert.equal(discoveredEvents.length, 3);
+        assert.deepEqual(discoveredEvents[0]?.models, [
+            {
+                id: "gemini-4-neon",
+                label: "Gemini Neon",
+                reasoningLevels: ["medium", "xhigh"],
+                defaultEffort: "medium",
+            },
+        ]);
+        assert.deepEqual(discoveredEvents[0]?.modes, ["plan", "workspace-auto", "full-auto"]);
+        assert.deepEqual(discoveredEvents[1]?.models, [
+            {
+                id: "model-alpha",
+                label: "Alpha",
+                reasoningLevels: ["high", "max"],
+                defaultEffort: "high",
+            },
+        ]);
+        assert.deepEqual(discoveredEvents[2]?.commands, [
+            { name: "review", description: "Review code", source: "provider" },
+        ]);
+
+        assert.ok(Array.isArray(capturedPromptBlocks));
+        const blocks = capturedPromptBlocks as Array<Record<string, unknown>>;
+        assert.equal(blocks.length, 4);
+        assert.equal(blocks[0]?.type, "text");
+        assert.equal(blocks[1]?.type, "text");
+        assert.match(String(blocks[1]?.text ?? ""), /readme\.md/);
+        assert.deepEqual(blocks[2], {
+            type: "image",
+            data: "aGVsbG8=",
+            mimeType: "image/png",
+        });
+        assert.deepEqual(blocks[3], {
+            type: "image",
+            data: pngBytes.toString("base64"),
+            mimeType: "image/png",
+        });
+    } finally {
+        await rm(imgDir, { recursive: true, force: true });
+    }
 });
 
 function findBinaryOnPath(binaryName: string): string | undefined {
@@ -1264,6 +1515,6 @@ test("Real agy acp initialize smoke test (skipped if agy is not on PATH)", async
     assert.equal(health.available, true);
     assert.ok(health.version && health.version.length > 0);
     assert.deepEqual(health.modes, ["plan", "accept-edits", "auto"]);
-    assert.deepEqual(health.reasoningLevels, ["none", "low", "medium", "high", "xhigh"]);
+    assert.deepEqual(health.reasoningLevels, ["none", "low", "medium", "high", "xhigh", "max"]);
     assert.ok(health.modelDescriptors && health.modelDescriptors.length > 0);
 });

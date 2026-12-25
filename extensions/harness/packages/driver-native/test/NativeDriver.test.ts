@@ -1,4 +1,7 @@
 import assert from "node:assert/strict";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, it } from "node:test";
 
 import type {
@@ -839,7 +842,7 @@ describe("NativeDriver & Replay", () => {
 
         assert.equal(health.available, true);
         assert.deepEqual(health.modes, ["plan", "supervised", "workspace-auto", "full-auto"]);
-        assert.deepEqual(health.reasoningLevels, ["none", "low", "medium", "high", "xhigh"]);
+        assert.deepEqual(health.reasoningLevels, ["none", "low", "medium", "high", "xhigh", "max"]);
         assert.ok(health.modelDescriptors);
 
         const byId = new Map(health.modelDescriptors.map((d) => [d.id, d]));
@@ -1274,7 +1277,14 @@ describe("OpenAiResponsesChannel", () => {
             fetchImpl: mockFetch,
         });
 
-        const efforts: readonly ReasoningEffort[] = ["none", "low", "medium", "high", "xhigh"];
+        const efforts: readonly ReasoningEffort[] = [
+            "none",
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+            "max",
+        ];
         for (const reasoningEffort of efforts) {
             for await (const _chunk of channel.stream({
                 model: "gpt-5.4",
@@ -1292,6 +1302,7 @@ describe("OpenAiResponsesChannel", () => {
         assert.deepEqual(sentPayloads[2].reasoning, { effort: "medium" });
         assert.deepEqual(sentPayloads[3].reasoning, { effort: "high" });
         assert.deepEqual(sentPayloads[4].reasoning, { effort: "high" });
+        assert.deepEqual(sentPayloads[5].reasoning, { effort: "high" });
     });
 });
 
@@ -1404,6 +1415,7 @@ describe("AnthropicMessagesChannel", () => {
             ["medium", 6144],
             ["high", 12288],
             ["xhigh", 20480],
+            ["max", 32768],
         ];
 
         for (const [reasoningEffort] of expectedBudgets) {
@@ -1433,5 +1445,264 @@ describe("AnthropicMessagesChannel", () => {
                 );
             }
         });
+    });
+
+    it("compiles multimodal image attachments into contentParts and serializes them for OpenAI Responses, Chat Completions, and Anthropic Messages", async () => {
+        const tempDir = await mkdtemp(join(tmpdir(), "devshell-native-mm-"));
+        const localPng = join(tempDir, "local.png");
+        const pngBytes = Buffer.from([0x89, 0x50, 0x4e, 0x47]);
+        await writeFile(localPng, pngBytes);
+
+        try {
+            const attachments: readonly AttachmentRecord[] = [
+                {
+                    id: "a1",
+                    name: "inline.png",
+                    mimeType: "image/png",
+                    size: 16,
+                    previewDataUrl: "data:image/png;base64,aGVsbG8=",
+                },
+                {
+                    id: "a2",
+                    name: "local.png",
+                    mimeType: "image/png",
+                    size: pngBytes.length,
+                    path: localPng,
+                },
+            ];
+
+            const compiled = compileContext([], {
+                currentInput: "Describe these images",
+                attachments,
+            });
+            const userMsg = compiled.messages.find((m) => m.role === "user");
+            assert.ok(userMsg);
+            assert.match(userMsg.content, /Describe these images/);
+            assert.match(userMsg.content, /inline\.png/);
+            assert.ok(userMsg.contentParts);
+            assert.equal(userMsg.contentParts.length, 3);
+            assert.equal(userMsg.contentParts[0]?.type, "text");
+            assert.equal(userMsg.contentParts[1]?.type, "image");
+            assert.equal(userMsg.contentParts[2]?.type, "image");
+
+            // 1. OpenAI Responses API payload
+            let responsesBody: JsonObject | undefined;
+            const responsesChannel = new OpenAiResponsesChannel({
+                baseUrl: "https://api.example.test/v1",
+                apiKey: "test-key",
+                fetchImpl: async (_input, init) => {
+                    responsesBody = JSON.parse(String(init?.body ?? "{}")) as JsonObject;
+                    return createSseResponse([
+                        'event: response.completed\ndata: {"type":"response.completed","response":{}}\n\n',
+                    ]);
+                },
+            });
+            for await (const _chunk of responsesChannel.stream({
+                model: "gpt-5.4",
+                messages: compiled.messages,
+                tools: [],
+                signal: new AbortController().signal,
+            })) {
+                // drain
+            }
+            const respInput = responsesBody?.input as Array<{
+                role?: string;
+                content?: Array<Record<string, unknown>>;
+            }>;
+            assert.equal(respInput[0]?.content?.[0]?.type, "input_text");
+            assert.deepEqual(respInput[0]?.content?.[1], {
+                type: "input_image",
+                image_url: "data:image/png;base64,aGVsbG8=",
+            });
+
+            // 2. OpenAI Chat Completions payload
+            let chatBody: JsonObject | undefined;
+            const chatChannel = new OpenAiResponsesChannel({
+                baseUrl: "https://api.example.test/v1",
+                apiKey: "test-key",
+                mode: "chat",
+                fetchImpl: async (_input, init) => {
+                    chatBody = JSON.parse(String(init?.body ?? "{}")) as JsonObject;
+                    return createSseResponse(["data: [DONE]\n\n"]);
+                },
+            });
+            for await (const _chunk of chatChannel.stream({
+                model: "gpt-5.4",
+                messages: compiled.messages,
+                tools: [],
+                signal: new AbortController().signal,
+            })) {
+                // drain
+            }
+            const chatMessages = chatBody?.messages as Array<{
+                role?: string;
+                content?: Array<Record<string, unknown>>;
+            }>;
+            const chatUser = chatMessages.find((m) => m.role === "user");
+            assert.equal(chatUser?.content?.[0]?.type, "text");
+            assert.deepEqual(chatUser?.content?.[1], {
+                type: "image_url",
+                image_url: { url: "data:image/png;base64,aGVsbG8=" },
+            });
+
+            // 3. Anthropic Messages payload
+            let anthropicBody: JsonObject | undefined;
+            const anthropicChannel = new AnthropicMessagesChannel({
+                baseUrl: "https://api.anthropic.test",
+                apiKey: "sk-ant-test",
+                fetchImpl: async (_input, init) => {
+                    anthropicBody = JSON.parse(String(init?.body ?? "{}")) as JsonObject;
+                    return createSseResponse([
+                        'event: message_stop\ndata: {"type":"message_stop"}\n\n',
+                    ]);
+                },
+            });
+            for await (const _chunk of anthropicChannel.stream({
+                model: "claude-sonnet-4-6",
+                messages: compiled.messages,
+                tools: [],
+                signal: new AbortController().signal,
+            })) {
+                // drain
+            }
+            const antMessages = anthropicBody?.messages as Array<{
+                role?: string;
+                content?: Array<Record<string, unknown>>;
+            }>;
+            assert.equal(antMessages[0]?.content?.[0]?.type, "text");
+            assert.deepEqual(antMessages[0]?.content?.[1], {
+                type: "image",
+                source: {
+                    type: "base64",
+                    media_type: "image/png",
+                    data: "aGVsbG8=",
+                },
+            });
+            assert.deepEqual(antMessages[0]?.content?.[2], {
+                type: "image",
+                source: {
+                    type: "base64",
+                    media_type: "image/png",
+                    data: pngBytes.toString("base64"),
+                },
+            });
+        } finally {
+            await rm(tempDir, { recursive: true, force: true });
+        }
+    });
+
+    it("enriches probe() and refreshModels() from pi models.json and fetches /v1/models with fallback", async () => {
+        const tempDir = await mkdtemp(join(tmpdir(), "devshell-native-pi-"));
+        const piModelsPath = join(tempDir, "models.json");
+        await writeFile(
+            piModelsPath,
+            JSON.stringify({
+                providers: {
+                    aromatic: {
+                        name: "Aromatic",
+                        baseUrl: "https://gpt.aromatic05.top",
+                        api: "openai-responses",
+                        models: [
+                            {
+                                id: "deepseek-v4.1-flash",
+                                name: "DeepSeek v4.1 Flash",
+                                reasoning: true,
+                                input: ["text"],
+                                contextWindow: 350000,
+                            },
+                            {
+                                id: "gpt-5.6-luna",
+                                name: "GPT-5.6 Luna",
+                                reasoning: true,
+                                input: ["text", "image"],
+                                contextWindow: 350000,
+                            },
+                        ],
+                    },
+                },
+            }),
+            "utf8",
+        );
+
+        try {
+            const fetchedUrls: string[] = [];
+            let capturedAuth: string | undefined;
+
+            const mockFetch: FetchLike = async (input, init) => {
+                const url = String(input);
+                fetchedUrls.push(url);
+                const hdrs = init?.headers as Record<string, string> | undefined;
+                capturedAuth = hdrs?.authorization ?? hdrs?.Authorization;
+
+                if (url === "https://gpt.aromatic05.top/v1/models") {
+                    return new Response("Not Found", { status: 404 });
+                }
+                return new Response(
+                    JSON.stringify({
+                        data: [{ id: "deepseek-v4.1-flash" }, { id: "gpt-5.6-luna" }],
+                    }),
+                    { status: 200, headers: { "content-type": "application/json" } },
+                );
+            };
+
+            const driver = new NativeDriver({
+                env: { OPENAI_API_KEY: "test-secret" },
+                fetchImpl: mockFetch,
+                piModelsPath,
+            });
+
+            const instance: DriverInstanceConfig = {
+                id: "native-aromatic",
+                name: "Aromatic Native",
+                driver: "native",
+                enabled: true,
+                apiProtocol: "openai-responses",
+                apiBaseUrl: "https://gpt.aromatic05.top",
+                models: ["deepseek-v4.1-flash"],
+            };
+
+            // probe() enriches configured models from models.json without hitting network
+            const health = await driver.probe(instance);
+            assert.equal(fetchedUrls.length, 0);
+            assert.equal(health.available, true);
+            assert.equal(health.installed, true);
+            assert.equal(health.status, "ready");
+            assert.equal(health.auth?.label, "Aromatic");
+            const probeDs = health.modelDescriptors?.find((m) => m.id === "deepseek-v4.1-flash");
+            assert.ok(probeDs);
+            assert.equal(probeDs.label, "DeepSeek v4.1 Flash");
+            assert.equal(probeDs.contextWindow, 350_000);
+            assert.equal(probeDs.supportsVision, false);
+
+            // refreshModels() hits /v1/models, falls back to /models, and enriches from models.json
+            const refreshed = await driver.refreshModels(instance);
+            assert.deepEqual(fetchedUrls, [
+                "https://gpt.aromatic05.top/v1/models",
+                "https://gpt.aromatic05.top/models",
+            ]);
+            assert.equal(capturedAuth, "Bearer test-secret");
+            assert.equal(refreshed.length, 2);
+            assert.equal(refreshed[0]?.id, "deepseek-v4.1-flash");
+            assert.equal(refreshed[0]?.label, "DeepSeek v4.1 Flash");
+            assert.equal(refreshed[0]?.supportsVision, false);
+            assert.equal(refreshed[1]?.id, "gpt-5.6-luna");
+            assert.equal(refreshed[1]?.label, "GPT-5.6 Luna");
+            assert.equal(refreshed[1]?.supportsVision, true);
+
+            // When HTTP fetch fails completely, refreshModels() falls back cleanly
+            const failingDriver = new NativeDriver({
+                env: { OPENAI_API_KEY: "test-secret" },
+                fetchImpl: async () => {
+                    throw new Error("Network down");
+                },
+                piModelsPath,
+            });
+            const fallback = await failingDriver.refreshModels(instance);
+            assert.equal(fallback.length, 1);
+            assert.equal(fallback[0]?.id, "deepseek-v4.1-flash");
+            assert.equal(fallback[0]?.supportsVision, false);
+        } finally {
+            await rm(tempDir, { recursive: true, force: true });
+        }
     });
 });

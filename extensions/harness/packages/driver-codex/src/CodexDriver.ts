@@ -1,15 +1,24 @@
+import { readFile } from "node:fs/promises";
+import { homedir } from "node:os";
+import { isAbsolute, join, resolve } from "node:path";
 import { StringDecoder } from "node:string_decoder";
 
 import type {
     ApprovalDecision,
     ApprovalProfile,
+    AttachmentRecord,
+    DriverAuthStatus,
     DriverCapabilities,
     DriverInstanceConfig,
+    DriverUsageLimits,
+    JsonObject,
     JsonValue,
     ModelDescriptor,
     ReasoningEffort,
+    SlashCommandDescriptor,
     TokenUsage,
     ToolCallSource,
+    UsageQuotaWindow,
 } from "@portable-devshell/harness-contracts";
 import {
     asNumber,
@@ -47,6 +56,29 @@ export const CODEX_REASONING_LEVELS: readonly ReasoningEffort[] = [
     "medium",
     "high",
     "xhigh",
+];
+
+export const CODEX_DEFAULT_SLASH_COMMANDS: readonly SlashCommandDescriptor[] = [
+    {
+        name: "compact",
+        description: "Compact conversation history to free context",
+        source: "provider",
+    },
+    {
+        name: "review",
+        description: "Review changes in the current workspace",
+        source: "provider",
+    },
+    {
+        name: "plan",
+        description: "Switch to planning mode before editing files",
+        source: "provider",
+    },
+    {
+        name: "init",
+        description: "Initialize repository instructions (AGENTS.md)",
+        source: "provider",
+    },
 ];
 
 export const CODEX_DEFAULT_MODEL_DESCRIPTORS: readonly ModelDescriptor[] = [
@@ -90,6 +122,7 @@ export const CODEX_DRIVER_CAPABILITIES: DriverCapabilities = {
     modelSelection: true,
     reasoningEffort: true,
     planMode: true,
+    availableCommands: true,
     vision: true,
 };
 
@@ -98,6 +131,7 @@ export interface CodexDriverOptions {
     baseEnv?: Readonly<Record<string, string | undefined>>;
     probeTimeoutMs?: number;
     rpcTimeoutMs?: number;
+    refreshTimeoutMs?: number;
     abortGraceMs?: number;
 }
 
@@ -332,11 +366,516 @@ function buildChildEnv(
     return env;
 }
 
+const VALID_REASONING_EFFORTS: ReadonlySet<ReasoningEffort> = new Set([
+    "none",
+    "low",
+    "medium",
+    "high",
+    "xhigh",
+    "max",
+]);
+
+function normalizeReasoningEffort(value: unknown): ReasoningEffort | undefined {
+    if (typeof value !== "string") return undefined;
+    const lower = value.trim().toLowerCase() as ReasoningEffort;
+    return VALID_REASONING_EFFORTS.has(lower) ? lower : undefined;
+}
+
+function stripTomlComment(line: string): string {
+    let inDouble = false;
+    let inSingle = false;
+    let escaped = false;
+    for (let i = 0; i < line.length; i += 1) {
+        const ch = line[i];
+        if (escaped) {
+            escaped = false;
+            continue;
+        }
+        if (inDouble && ch === "\\") {
+            escaped = true;
+            continue;
+        }
+        if (!inSingle && ch === '"') {
+            inDouble = !inDouble;
+            continue;
+        }
+        if (!inDouble && ch === "'") {
+            inSingle = !inSingle;
+            continue;
+        }
+        if (!inDouble && !inSingle && ch === "#") {
+            return line.slice(0, i);
+        }
+    }
+    return line;
+}
+
+function parseTomlHeaderPath(headerContent: string): string[] {
+    const segments: string[] = [];
+    let current = "";
+    let inDouble = false;
+    let inSingle = false;
+    let escaped = false;
+
+    const pushCurrent = (): void => {
+        const trimmed = current.trim();
+        if (trimmed.length > 0) {
+            segments.push(trimmed);
+        }
+        current = "";
+    };
+
+    for (let i = 0; i < headerContent.length; i += 1) {
+        const ch = headerContent[i];
+        if (escaped) {
+            current += ch;
+            escaped = false;
+            continue;
+        }
+        if (inDouble && ch === "\\") {
+            escaped = true;
+            continue;
+        }
+        if (!inSingle && ch === '"') {
+            inDouble = !inDouble;
+            continue;
+        }
+        if (!inDouble && ch === "'") {
+            inSingle = !inSingle;
+            continue;
+        }
+        if (!inDouble && !inSingle && ch === ".") {
+            pushCurrent();
+            continue;
+        }
+        current += ch;
+    }
+    pushCurrent();
+    return segments;
+}
+
+function parseTomlStringValue(rawValue: string): string | undefined {
+    const trimmed = rawValue.trim();
+    if (!trimmed) return undefined;
+    if (trimmed.startsWith('"') && trimmed.endsWith('"') && trimmed.length >= 2) {
+        try {
+            const parsed: unknown = JSON.parse(trimmed);
+            return typeof parsed === "string" ? parsed : undefined;
+        } catch {
+            return trimmed.slice(1, -1);
+        }
+    }
+    if (trimmed.startsWith("'") && trimmed.endsWith("'") && trimmed.length >= 2) {
+        return trimmed.slice(1, -1);
+    }
+    return trimmed;
+}
+
+export interface ParsedCodexConfig {
+    readonly model?: string;
+    readonly modelProvider?: string;
+    readonly modelCatalogJson?: string;
+    readonly providerName?: string;
+    readonly baseUrl?: string;
+}
+
+export function parseCodexConfigToml(content: string): ParsedCodexConfig {
+    let model: string | undefined;
+    let modelProvider: string | undefined;
+    let modelCatalogJson: string | undefined;
+    const providers = new Map<string, { name?: string; baseUrl?: string }>();
+
+    let currentSection: string[] = [];
+
+    for (const rawLine of content.split(/\r?\n/u)) {
+        const cleaned = stripTomlComment(rawLine).trim();
+        if (!cleaned) continue;
+
+        if (cleaned.startsWith("[") && cleaned.endsWith("]")) {
+            if (cleaned.startsWith("[[") && cleaned.endsWith("]]")) {
+                currentSection = parseTomlHeaderPath(cleaned.slice(2, -2).trim());
+            } else {
+                currentSection = parseTomlHeaderPath(cleaned.slice(1, -1).trim());
+            }
+            continue;
+        }
+
+        const eqIdx = cleaned.indexOf("=");
+        if (eqIdx === -1) continue;
+        const key = cleaned
+            .slice(0, eqIdx)
+            .trim()
+            .replace(/^["']|["']$/gu, "");
+        const value = parseTomlStringValue(cleaned.slice(eqIdx + 1));
+        if (value === undefined) continue;
+
+        if (currentSection.length === 0) {
+            if (key === "model") {
+                model = value;
+            } else if (key === "model_provider") {
+                modelProvider = value;
+            } else if (key === "model_catalog_json") {
+                modelCatalogJson = value;
+            }
+        } else if (currentSection.length === 2 && currentSection[0] === "model_providers") {
+            const providerKey = currentSection[1];
+            const entry = providers.get(providerKey) ?? {};
+            if (key === "base_url") {
+                entry.baseUrl = value;
+            } else if (key === "name") {
+                entry.name = value;
+            }
+            providers.set(providerKey, entry);
+        }
+    }
+
+    const activeProvider = modelProvider ? providers.get(modelProvider) : undefined;
+    return {
+        ...(model ? { model } : {}),
+        ...(modelProvider ? { modelProvider } : {}),
+        ...(modelCatalogJson ? { modelCatalogJson } : {}),
+        ...(activeProvider?.name ? { providerName: activeProvider.name } : {}),
+        ...(activeProvider?.baseUrl ? { baseUrl: activeProvider.baseUrl } : {}),
+    };
+}
+
+function resolveCodexHome(
+    instance: DriverInstanceConfig,
+    baseEnv: Readonly<Record<string, string | undefined>>,
+): string {
+    return instance.extraEnv?.CODEX_HOME ?? baseEnv.CODEX_HOME ?? join(homedir(), ".codex");
+}
+
+function expandConfigPath(filePath: string, codexHome: string): string {
+    if (filePath.startsWith("~/")) {
+        return join(homedir(), filePath.slice(2));
+    }
+    return isAbsolute(filePath) ? filePath : resolve(codexHome, filePath);
+}
+
+async function readCodexConfig(
+    instance: DriverInstanceConfig,
+    baseEnv: Readonly<Record<string, string | undefined>>,
+): Promise<{ codexHome: string; config?: ParsedCodexConfig }> {
+    const codexHome = resolveCodexHome(instance, baseEnv);
+    const configPath = join(codexHome, "config.toml");
+    try {
+        const raw = await readFile(configPath, "utf8");
+        return { codexHome, config: parseCodexConfigToml(raw) };
+    } catch {
+        return { codexHome };
+    }
+}
+
+export function parseCodexModelCatalog(raw: unknown, defaultModelId?: string): ModelDescriptor[] {
+    if (!isRecord(raw) || !Array.isArray(raw.models)) return [];
+    const descriptors: ModelDescriptor[] = [];
+    const seen = new Set<string>();
+
+    for (const entry of raw.models) {
+        if (!isRecord(entry)) continue;
+        const id = (asString(entry.slug) ?? asString(entry.id))?.trim();
+        if (!id || seen.has(id)) continue;
+        seen.add(id);
+
+        const label =
+            (
+                asString(entry.display_name) ??
+                asString(entry.displayName) ??
+                asString(entry.label) ??
+                asString(entry.name)
+            )?.trim() || undefined;
+        const description = asString(entry.description)?.trim() || undefined;
+        const contextWindow = asNumber(entry.context_window) ?? asNumber(entry.contextWindow);
+        const defaultEffort = normalizeReasoningEffort(
+            entry.default_reasoning_level ?? entry.defaultReasoningLevel,
+        );
+
+        const reasoningLevels: ReasoningEffort[] = [];
+        const rawLevels = entry.supported_reasoning_levels ?? entry.supportedReasoningLevels;
+        if (Array.isArray(rawLevels)) {
+            for (const lvl of rawLevels) {
+                const eff =
+                    typeof lvl === "string"
+                        ? normalizeReasoningEffort(lvl)
+                        : isRecord(lvl)
+                          ? normalizeReasoningEffort(lvl.effort)
+                          : undefined;
+                if (eff && !reasoningLevels.includes(eff)) {
+                    reasoningLevels.push(eff);
+                }
+            }
+        }
+
+        const rawModalities = entry.input_modalities ?? entry.inputModalities;
+        const supportsVision = Array.isArray(rawModalities)
+            ? rawModalities.some((m) => typeof m === "string" && m.toLowerCase() === "image")
+            : true;
+
+        descriptors.push({
+            id,
+            ...(label ? { label } : {}),
+            ...(description ? { description } : {}),
+            ...(defaultModelId && id === defaultModelId ? { isDefault: true } : {}),
+            ...(contextWindow !== undefined && contextWindow > 0
+                ? { contextWindow: Math.floor(contextWindow) }
+                : {}),
+            reasoningLevels: reasoningLevels.length > 0 ? reasoningLevels : CODEX_REASONING_LEVELS,
+            ...(defaultEffort ? { defaultEffort } : {}),
+            supportsVision,
+        });
+    }
+
+    return descriptors;
+}
+
+async function readCodexCatalogModels(
+    codexHome: string,
+    config?: ParsedCodexConfig,
+): Promise<ModelDescriptor[]> {
+    if (!config?.modelCatalogJson) return [];
+    const catalogPath = expandConfigPath(config.modelCatalogJson, codexHome);
+    try {
+        const rawText = await readFile(catalogPath, "utf8");
+        const parsed: unknown = JSON.parse(rawText);
+        return parseCodexModelCatalog(parsed, config.model);
+    } catch {
+        return [];
+    }
+}
+
+function normalizeResetTimestamp(raw: unknown): string | undefined {
+    if (typeof raw === "string") {
+        const trimmed = raw.trim();
+        return trimmed.length > 0 ? trimmed : undefined;
+    }
+    const num = asNumber(raw);
+    if (num === undefined || num <= 0) return undefined;
+    const ms = num < 1_000_000_000_000 ? num * 1000 : num;
+    const date = new Date(ms);
+    return Number.isNaN(date.getTime()) ? undefined : date.toISOString();
+}
+
+function parseSingleCodexRateWindow(
+    raw: unknown,
+    fallbackId: string,
+    fallbackKind: UsageQuotaWindow["kind"],
+    fallbackLabel: string,
+): UsageQuotaWindow | undefined {
+    if (!isRecord(raw)) return undefined;
+    const rawUsed = asNumber(raw.usedPercent) ?? asNumber(raw.used_percent);
+    const rawRemaining = asNumber(raw.remainingPercent) ?? asNumber(raw.remaining_percent);
+    if (rawUsed === undefined && rawRemaining === undefined) return undefined;
+
+    const usedPercent =
+        rawUsed !== undefined
+            ? Math.min(100, Math.max(0, Math.round(rawUsed * 10) / 10))
+            : Math.min(100, Math.max(0, Math.round((100 - rawRemaining!) * 10) / 10));
+    const remainingPercent =
+        rawRemaining !== undefined
+            ? Math.min(100, Math.max(0, Math.round(rawRemaining * 10) / 10))
+            : Math.max(0, Math.round((100 - usedPercent) * 10) / 10);
+
+    const windowDurationMins =
+        asNumber(raw.windowDurationMins) ?? asNumber(raw.window_duration_mins);
+    const resetsAt = normalizeResetTimestamp(raw.resetsAt ?? raw.resets_at);
+
+    let kind: UsageQuotaWindow["kind"] = fallbackKind;
+    let label = asString(raw.label)?.trim() || fallbackLabel;
+    if (windowDurationMins !== undefined) {
+        if (windowDurationMins <= 1_440) {
+            kind = "session";
+            if (!asString(raw.label)) {
+                label =
+                    windowDurationMins === 300
+                        ? "5-Hour Session"
+                        : `${Math.round(windowDurationMins / 60)}-Hour Session`;
+            }
+        } else if (windowDurationMins <= 10_080) {
+            kind = "weekly";
+            if (!asString(raw.label)) {
+                label = "7-Day Weekly";
+            }
+        } else if (windowDurationMins <= 44_640) {
+            kind = "monthly";
+            if (!asString(raw.label)) {
+                label = "Monthly";
+            }
+        }
+    }
+
+    return {
+        id: asString(raw.id)?.trim() || fallbackId,
+        kind,
+        label,
+        usedPercent,
+        remainingPercent,
+        ...(resetsAt ? { resetsAt } : {}),
+        ...(windowDurationMins !== undefined ? { windowDurationMins } : {}),
+    };
+}
+
+export function parseCodexRateLimits(
+    raw: unknown,
+    source: DriverUsageLimits["source"],
+): DriverUsageLimits | undefined {
+    if (!isRecord(raw)) return undefined;
+    const container = isRecord(raw.rateLimits)
+        ? raw.rateLimits
+        : isRecord(raw.rate_limits)
+          ? raw.rate_limits
+          : raw;
+
+    const windows: UsageQuotaWindow[] = [];
+    const primary = parseSingleCodexRateWindow(
+        container.primary,
+        "primary",
+        "session",
+        "5-Hour Session",
+    );
+    if (primary) windows.push(primary);
+
+    const secondary = parseSingleCodexRateWindow(
+        container.secondary,
+        "secondary",
+        "weekly",
+        "7-Day Weekly",
+    );
+    if (secondary) windows.push(secondary);
+
+    const rawList = Array.isArray(container.windows)
+        ? container.windows
+        : Array.isArray(container.limits)
+          ? container.limits
+          : undefined;
+    if (rawList) {
+        for (let i = 0; i < rawList.length; i += 1) {
+            const parsed = parseSingleCodexRateWindow(
+                rawList[i],
+                `window_${i}`,
+                "other",
+                `Limit ${i + 1}`,
+            );
+            if (parsed) windows.push(parsed);
+        }
+    }
+
+    if (windows.length === 0) return undefined;
+
+    const accountEmail =
+        asString(container.email) ?? asString(raw.email) ?? asString(container.accountEmail);
+    return {
+        checkedAt: new Date().toISOString(),
+        windows,
+        source,
+        ...(accountEmail ? { accountEmail } : {}),
+    };
+}
+
+function formatAttachmentRef(attachment: AttachmentRecord): string {
+    const details: string[] = [];
+    if (attachment.mimeType) details.push(attachment.mimeType);
+    if (attachment.path) {
+        details.push(`path=${attachment.path}`);
+    } else if (attachment.url) {
+        details.push(`url=${attachment.url}`);
+    }
+    return details.length > 0 ? `${attachment.name} (${details.join(", ")})` : attachment.name;
+}
+
+function buildCodexTurnInput(
+    inputText: string,
+    attachments?: readonly AttachmentRecord[],
+): JsonObject[] {
+    if (!attachments || attachments.length === 0) {
+        return [{ type: "text", text: inputText }];
+    }
+
+    const refs: string[] = [];
+    const mediaInputs: JsonObject[] = [];
+
+    for (const attachment of attachments) {
+        refs.push(formatAttachmentRef(attachment));
+        const isImage = attachment.mimeType.toLowerCase().startsWith("image/");
+        if (!isImage) continue;
+
+        if (attachment.path) {
+            mediaInputs.push({ type: "localImage", path: attachment.path });
+        } else if (attachment.previewDataUrl) {
+            mediaInputs.push({ type: "image", url: attachment.previewDataUrl });
+        } else if (attachment.url) {
+            mediaInputs.push({ type: "image", url: attachment.url });
+        }
+    }
+
+    const refLine = `[Attachments: ${refs.join("; ")}]`;
+    const combinedText = inputText.length > 0 ? `${inputText}\n\n${refLine}` : refLine;
+    return [{ type: "text", text: combinedText }, ...mediaInputs];
+}
+
+function buildCodexExecPrompt(
+    inputText: string,
+    attachments?: readonly AttachmentRecord[],
+): string {
+    if (!attachments || attachments.length === 0) {
+        return inputText;
+    }
+    const refs = attachments.map((attachment) => formatAttachmentRef(attachment)).join("; ");
+    const refLine = `[Attachments: ${refs}]`;
+    return inputText.length > 0 ? `${inputText}\n\n${refLine}` : refLine;
+}
+
 function buildCodexModelDescriptors(
     configuredModels?: readonly string[],
+    catalogModels?: readonly ModelDescriptor[],
+    rpcModels?: readonly ModelDescriptor[],
 ): readonly ModelDescriptor[] {
-    const descriptors: ModelDescriptor[] = [...CODEX_DEFAULT_MODEL_DESCRIPTORS];
-    const seen = new Set<string>(descriptors.map((descriptor) => descriptor.id));
+    const descriptors: ModelDescriptor[] = [];
+    const seen = new Set<string>();
+    const catalogById = new Map<string, ModelDescriptor>();
+
+    if (catalogModels) {
+        for (const item of catalogModels) {
+            catalogById.set(item.id, item);
+        }
+    }
+
+    const append = (item: ModelDescriptor): void => {
+        if (!item.id || seen.has(item.id)) return;
+        seen.add(item.id);
+        descriptors.push(item);
+    };
+
+    if (rpcModels && rpcModels.length > 0) {
+        for (const rpcModel of rpcModels) {
+            const enriched = catalogById.get(rpcModel.id);
+            if (enriched) {
+                append({
+                    ...enriched,
+                    ...rpcModel,
+                    label: rpcModel.label ?? enriched.label,
+                    contextWindow: rpcModel.contextWindow ?? enriched.contextWindow,
+                    reasoningLevels: rpcModel.reasoningLevels ?? enriched.reasoningLevels,
+                    defaultEffort: rpcModel.defaultEffort ?? enriched.defaultEffort,
+                    supportsVision: rpcModel.supportsVision ?? enriched.supportsVision,
+                });
+            } else {
+                append(rpcModel);
+            }
+        }
+    }
+
+    if (catalogModels && catalogModels.length > 0) {
+        for (const item of catalogModels) {
+            append(item);
+        }
+    }
+
+    if (descriptors.length === 0) {
+        for (const builtin of CODEX_DEFAULT_MODEL_DESCRIPTORS) {
+            append(builtin);
+        }
+    }
 
     if (configuredModels) {
         for (const modelId of configuredModels) {
@@ -350,6 +889,101 @@ function buildCodexModelDescriptors(
                 supportsVision: true,
             });
         }
+    }
+
+    return descriptors;
+}
+
+function collectReasoningLevels(
+    descriptors: readonly ModelDescriptor[],
+): readonly ReasoningEffort[] {
+    const order: readonly ReasoningEffort[] = ["none", "low", "medium", "high", "xhigh", "max"];
+    const found = new Set<ReasoningEffort>();
+    for (const descriptor of descriptors) {
+        if (!descriptor.reasoningLevels) continue;
+        for (const level of descriptor.reasoningLevels) {
+            found.add(level);
+        }
+    }
+    if (found.size === 0) {
+        return [...CODEX_REASONING_LEVELS];
+    }
+    return order.filter((level) => found.has(level));
+}
+
+function parseCodexRpcModelList(raw: unknown): ModelDescriptor[] {
+    if (!isRecord(raw)) return [];
+    const items = Array.isArray(raw.data) ? raw.data : Array.isArray(raw.models) ? raw.models : [];
+    const descriptors: ModelDescriptor[] = [];
+    const seen = new Set<string>();
+
+    for (const entry of items) {
+        if (typeof entry === "string") {
+            const id = entry.trim();
+            if (!id || seen.has(id)) continue;
+            seen.add(id);
+            descriptors.push({
+                id,
+                reasoningLevels: CODEX_REASONING_LEVELS,
+                supportsVision: true,
+            });
+            continue;
+        }
+        if (!isRecord(entry)) continue;
+        const id = (asString(entry.model) ?? asString(entry.slug) ?? asString(entry.id))?.trim();
+        if (!id || seen.has(id)) continue;
+        seen.add(id);
+
+        const label =
+            (
+                asString(entry.displayName) ??
+                asString(entry.display_name) ??
+                asString(entry.label) ??
+                asString(entry.name)
+            )?.trim() || undefined;
+        const description = asString(entry.description)?.trim() || undefined;
+        const contextWindow = asNumber(entry.contextWindow) ?? asNumber(entry.context_window);
+        const defaultEffort = normalizeReasoningEffort(
+            entry.defaultReasoningEffort ??
+                entry.default_reasoning_level ??
+                entry.defaultReasoningLevel,
+        );
+
+        const reasoningLevels: ReasoningEffort[] = [];
+        const rawEfforts =
+            entry.supportedReasoningEfforts ??
+            entry.supported_reasoning_levels ??
+            entry.reasoningLevels;
+        if (Array.isArray(rawEfforts)) {
+            for (const effEntry of rawEfforts) {
+                const eff =
+                    typeof effEntry === "string"
+                        ? normalizeReasoningEffort(effEntry)
+                        : isRecord(effEntry)
+                          ? normalizeReasoningEffort(effEntry.reasoningEffort ?? effEntry.effort)
+                          : undefined;
+                if (eff && !reasoningLevels.includes(eff)) {
+                    reasoningLevels.push(eff);
+                }
+            }
+        }
+
+        const rawModalities = entry.inputModalities ?? entry.input_modalities;
+        const supportsVision = Array.isArray(rawModalities)
+            ? rawModalities.some((m) => typeof m === "string" && m.toLowerCase() === "image")
+            : undefined;
+
+        descriptors.push({
+            id,
+            ...(label ? { label } : {}),
+            ...(description ? { description } : {}),
+            ...(contextWindow !== undefined && contextWindow > 0
+                ? { contextWindow: Math.floor(contextWindow) }
+                : {}),
+            ...(reasoningLevels.length > 0 ? { reasoningLevels } : {}),
+            ...(defaultEffort ? { defaultEffort } : {}),
+            ...(supportsVision !== undefined ? { supportsVision } : {}),
+        });
     }
 
     return descriptors;
@@ -421,6 +1055,7 @@ export class CodexDriver implements EngineDriver {
     private readonly baseEnv: Readonly<Record<string, string | undefined>>;
     private readonly probeTimeoutMs: number;
     private readonly rpcTimeoutMs: number;
+    private readonly refreshTimeoutMs: number;
     private readonly abortGraceMs: number;
     private readonly activeTurns = new Map<string, ActiveCodexTurn>();
 
@@ -429,22 +1064,117 @@ export class CodexDriver implements EngineDriver {
         this.baseEnv = options.baseEnv ?? process.env;
         this.probeTimeoutMs = options.probeTimeoutMs ?? 5_000;
         this.rpcTimeoutMs = options.rpcTimeoutMs ?? 30_000;
+        this.refreshTimeoutMs = options.refreshTimeoutMs ?? 10_000;
         this.abortGraceMs = options.abortGraceMs ?? 2_000;
     }
 
     async probe(instance: DriverInstanceConfig, signal?: AbortSignal): Promise<DriverHealthStatus> {
         const command = instance.command ?? "codex";
         const env = buildChildEnv(this.baseEnv, instance);
-        const health = await probeCliBinary(this.spawner, command, env, {
-            timeoutMs: this.probeTimeoutMs,
-            signal,
-            models: instance.models,
-        });
+        const [health, configResult] = await Promise.all([
+            probeCliBinary(this.spawner, command, env, {
+                timeoutMs: this.probeTimeoutMs,
+                signal,
+                models: instance.models,
+            }),
+            readCodexConfig(instance, this.baseEnv),
+        ]);
+
+        const catalogModels = await readCodexCatalogModels(
+            configResult.codexHome,
+            configResult.config,
+        );
+        const modelDescriptors = buildCodexModelDescriptors(instance.models, catalogModels);
+        const reasoningLevels = collectReasoningLevels(modelDescriptors);
+        const config = configResult.config;
+
+        const auth: DriverAuthStatus | undefined = health.available
+            ? {
+                  status: "authenticated",
+                  label: config?.providerName || config?.modelProvider || "Codex",
+                  ...(config?.baseUrl ? { endpoint: config.baseUrl } : {}),
+              }
+            : undefined;
+
+        const models =
+            catalogModels.length > 0
+                ? modelDescriptors.map((descriptor) => descriptor.id)
+                : health.models;
+
         return {
             ...health,
-            modelDescriptors: buildCodexModelDescriptors(instance.models),
+            installed: health.available,
+            status: health.available ? "ready" : "error",
+            ...(models ? { models } : {}),
+            modelDescriptors,
             modes: [...CODEX_MODES],
-            reasoningLevels: [...CODEX_REASONING_LEVELS],
+            reasoningLevels,
+            commands: [...CODEX_DEFAULT_SLASH_COMMANDS],
+            ...(auth ? { auth } : {}),
+        };
+    }
+
+    async refreshModels(
+        instance: DriverInstanceConfig,
+        signal?: AbortSignal,
+    ): Promise<readonly ModelDescriptor[]> {
+        const { codexHome, config } = await readCodexConfig(instance, this.baseEnv);
+        const catalogModels = await readCodexCatalogModels(codexHome, config);
+
+        if (signal?.aborted) {
+            return buildCodexModelDescriptors(instance.models, catalogModels);
+        }
+
+        const rpcModels = await this.queryAppServerModels(instance, signal);
+        return buildCodexModelDescriptors(instance.models, catalogModels, rpcModels);
+    }
+
+    async probeUsage(
+        instance: DriverInstanceConfig,
+        signal?: AbortSignal,
+    ): Promise<DriverUsageLimits> {
+        const checkedAt = new Date().toISOString();
+        const { config } = await readCodexConfig(instance, this.baseEnv);
+
+        if (
+            (config?.modelProvider && config.modelProvider !== "openai") ||
+            Boolean(config?.baseUrl)
+        ) {
+            return {
+                checkedAt,
+                windows: [],
+                source: "active_probe",
+                unsupported: true,
+                message: "Custom Codex provider does not report OpenAI subscription quota.",
+            };
+        }
+
+        if (signal?.aborted) {
+            return {
+                checkedAt,
+                windows: [],
+                source: "active_probe",
+                message: "Usage probe aborted",
+            };
+        }
+
+        const response = await this.queryAppServerSingleRpc(
+            instance,
+            "account/rateLimits/read",
+            {},
+            signal,
+        );
+        const parsed = parseCodexRateLimits(response, "active_probe");
+        if (parsed) {
+            return parsed;
+        }
+
+        return {
+            checkedAt,
+            windows: [],
+            source: "active_probe",
+            unsupported: true,
+            message: "Codex app-server did not return rate limit windows.",
         };
     }
 
@@ -725,6 +1455,17 @@ export class CodexDriver implements EngineDriver {
                 return;
             }
 
+            if (method === "account/rateLimits/updated") {
+                const limits = parseCodexRateLimits(payload, "passive_stream");
+                if (limits) {
+                    context.emit({
+                        type: "rate_limit_update",
+                        limits,
+                    });
+                }
+                return;
+            }
+
             if (method === "thread/tokenUsage/updated" || method === "turn/tokenUsage") {
                 const parsedUsage = parseTokenUsage(payload);
                 if (parsedUsage) {
@@ -943,7 +1684,7 @@ export class CodexDriver implements EngineDriver {
 
             const turnResponse = await rpc.request("turn/start", {
                 threadId: externalSessionId,
-                input: [{ type: "text", text: context.inputText }],
+                input: buildCodexTurnInput(context.inputText, context.attachments),
                 ...(cwd ? { cwd } : {}),
                 ...(model ? { model } : {}),
             });
@@ -1006,7 +1747,7 @@ export class CodexDriver implements EngineDriver {
             ...(model ? ["-m", model] : []),
             ...extraArgs,
             "--",
-            context.inputText,
+            buildCodexExecPrompt(context.inputText, context.attachments),
         ];
 
         context.emit({ type: "startup_phase", phase: "spawning_codex_exec" });
@@ -1218,6 +1959,86 @@ export class CodexDriver implements EngineDriver {
                 void activeTurn.abort();
             }
         });
+    }
+
+    private async queryAppServerModels(
+        instance: DriverInstanceConfig,
+        signal?: AbortSignal,
+    ): Promise<ModelDescriptor[]> {
+        const response = await this.queryAppServerSingleRpc(instance, "model/list", {}, signal);
+        return parseCodexRpcModelList(response);
+    }
+
+    private async queryAppServerSingleRpc(
+        instance: DriverInstanceConfig,
+        method: string,
+        params: Record<string, unknown>,
+        signal?: AbortSignal,
+    ): Promise<unknown> {
+        if (signal?.aborted) return undefined;
+        const command = instance.command ?? "codex";
+        const env = buildChildEnv(this.baseEnv, instance);
+        const timeoutMs = Math.min(this.rpcTimeoutMs, this.refreshTimeoutMs);
+
+        let child: ManagedChildProcess;
+        try {
+            child = this.spawner(command, ["app-server"], {
+                env,
+                stdio: ["pipe", "pipe", "pipe"],
+            });
+        } catch {
+            return undefined;
+        }
+
+        if (!child.stdin || !child.stdout) {
+            terminateChildProcess(child, this.abortGraceMs);
+            return undefined;
+        }
+
+        // Drain stderr so child does not block on full pipe.
+        child.stderr?.resume();
+
+        const rpc = new StdioJsonRpcClient(child.stdin, child.stdout, timeoutMs);
+        let exited = false;
+        child.once("error", () => {
+            exited = true;
+            rpc.close();
+        });
+        child.once("close", () => {
+            exited = true;
+            rpc.close();
+        });
+
+        const onAbort = (): void => {
+            rpc.close(new Error("Aborted"));
+            if (!exited) {
+                terminateChildProcess(child, this.abortGraceMs);
+            }
+        };
+        signal?.addEventListener("abort", onAbort, { once: true });
+
+        try {
+            await rpc.request(
+                "initialize",
+                {
+                    clientInfo: {
+                        name: "portable-devshell-harness",
+                        version: "0.1.0",
+                    },
+                },
+                timeoutMs,
+            );
+            rpc.notify("initialized", {});
+            return await rpc.request(method, params, timeoutMs);
+        } catch {
+            return undefined;
+        } finally {
+            signal?.removeEventListener("abort", onAbort);
+            rpc.close();
+            if (!exited) {
+                terminateChildProcess(child, this.abortGraceMs);
+            }
+        }
     }
 
     private extractThreadId(response: unknown): string | undefined {

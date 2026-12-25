@@ -12,9 +12,25 @@ export interface CompiledToolCall {
     arguments: JsonValue;
 }
 
+export interface CompiledTextPart {
+    readonly type: "text";
+    readonly text: string;
+}
+
+export interface CompiledImagePart {
+    readonly type: "image";
+    readonly mimeType: string;
+    readonly dataUrl: string;
+    readonly base64Data: string;
+    readonly name?: string;
+}
+
+export type CompiledContentPart = CompiledTextPart | CompiledImagePart;
+
 export interface CompiledMessage {
     role: "system" | "user" | "assistant" | "tool";
     content: string;
+    contentParts?: readonly CompiledContentPart[];
     toolCallId?: string;
     toolCalls?: CompiledToolCall[];
 }
@@ -635,11 +651,23 @@ export class OpenAiResponsesChannel implements ModelChannel {
                 continue;
             }
             if (message.role === "user") {
-                inputItems.push({
-                    type: "message",
-                    role: "user",
-                    content: message.content,
-                });
+                if (message.contentParts && message.contentParts.length > 0) {
+                    inputItems.push({
+                        type: "message",
+                        role: "user",
+                        content: message.contentParts.map((part): JsonObject =>
+                            part.type === "image"
+                                ? { type: "input_image", image_url: part.dataUrl }
+                                : { type: "input_text", text: part.text },
+                        ),
+                    });
+                } else {
+                    inputItems.push({
+                        type: "message",
+                        role: "user",
+                        content: message.content,
+                    });
+                }
                 continue;
             }
             if (message.role === "assistant") {
@@ -692,7 +720,10 @@ export class OpenAiResponsesChannel implements ModelChannel {
 
         if (request.reasoningEffort !== undefined && request.reasoningEffort !== "none") {
             payload.reasoning = {
-                effort: request.reasoningEffort === "xhigh" ? "high" : request.reasoningEffort,
+                effort:
+                    request.reasoningEffort === "xhigh" || request.reasoningEffort === "max"
+                        ? "high"
+                        : request.reasoningEffort,
             };
         }
 
@@ -720,6 +751,20 @@ export class OpenAiResponsesChannel implements ModelChannel {
                     role: "tool",
                     tool_call_id: message.toolCallId ?? "unknown",
                     content: message.content,
+                };
+            }
+            if (
+                message.role === "user" &&
+                message.contentParts &&
+                message.contentParts.length > 0
+            ) {
+                return {
+                    role: "user",
+                    content: message.contentParts.map((part): JsonObject =>
+                        part.type === "image"
+                            ? { type: "image_url", image_url: { url: part.dataUrl } }
+                            : { type: "text", text: part.text },
+                    ),
                 };
             }
             return {
@@ -757,6 +802,7 @@ const ANTHROPIC_THINKING_BUDGET_BY_EFFORT: Readonly<
     medium: 6144,
     high: 12288,
     xhigh: 20480,
+    max: 32768,
 };
 
 export interface AnthropicMessagesChannelOptions {
@@ -972,7 +1018,25 @@ export class AnthropicMessagesChannel implements ModelChannel {
                 continue;
             }
             if (message.role === "user") {
-                pushBlocks("user", [{ type: "text", text: message.content }]);
+                if (message.contentParts && message.contentParts.length > 0) {
+                    pushBlocks(
+                        "user",
+                        message.contentParts.map((part): JsonObject =>
+                            part.type === "image"
+                                ? {
+                                      type: "image",
+                                      source: {
+                                          type: "base64",
+                                          media_type: part.mimeType,
+                                          data: part.base64Data,
+                                      },
+                                  }
+                                : { type: "text", text: part.text },
+                        ),
+                    );
+                } else {
+                    pushBlocks("user", [{ type: "text", text: message.content }]);
+                }
                 continue;
             }
             if (message.role === "assistant") {
@@ -1080,6 +1144,7 @@ export class MockModelChannel implements ModelChannel {
             model: request.model,
             messages: request.messages.map((msg) => ({
                 ...msg,
+                ...(msg.contentParts ? { contentParts: [...msg.contentParts] } : {}),
                 ...(msg.toolCalls ? { toolCalls: msg.toolCalls.map((tc) => ({ ...tc })) } : {}),
             })),
             tools: [...request.tools],

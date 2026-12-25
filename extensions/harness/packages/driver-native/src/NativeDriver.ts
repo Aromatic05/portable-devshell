@@ -1,6 +1,11 @@
+import { readFile } from "node:fs/promises";
+import { homedir } from "node:os";
+import { join } from "node:path";
+
 import type {
     ApprovalDecision,
     ApprovalProfile,
+    DriverAuthStatus,
     DriverCapabilities,
     DriverInstanceConfig,
     ModelDescriptor,
@@ -12,7 +17,11 @@ import type {
     ToolCallStepItem,
 } from "@portable-devshell/harness-contracts";
 import {
+    asBoolean,
+    asNumber,
+    asString,
     isApprovalAllowed,
+    isRecord,
     type DriverHealthStatus,
     type DriverToolDescriptor,
     type DriverTurnContext,
@@ -25,6 +34,7 @@ import {
     AnthropicMessagesChannel,
     MockModelChannel,
     OpenAiResponsesChannel,
+    type FetchLike,
     type ModelChannel,
 } from "./ModelChannel.js";
 
@@ -59,6 +69,7 @@ export const NATIVE_REASONING_LEVELS: readonly ReasoningEffort[] = [
     "medium",
     "high",
     "xhigh",
+    "max",
 ];
 
 export const NATIVE_BUILTIN_MODEL_DESCRIPTORS: readonly ModelDescriptor[] = [
@@ -126,7 +137,130 @@ function isWorkspaceAutoGatedTool(toolName: string): boolean {
     return WORKSPACE_AUTO_GATED_TOOLS.has(toolName);
 }
 
-function buildNativeModelDescriptors(instance: DriverInstanceConfig): readonly ModelDescriptor[] {
+interface PiProviderCatalogEntry {
+    readonly providerName?: string;
+    readonly baseUrl: string;
+    readonly modelsById: ReadonlyMap<string, ModelDescriptor>;
+}
+
+const MODELS_REFRESH_TIMEOUT_MS = 8_000;
+
+function normalizeEndpointForMatch(rawUrl: string): string {
+    const trimmed = rawUrl.trim();
+    if (!trimmed) return "";
+    try {
+        const parsed = new URL(trimmed);
+        let pathname = parsed.pathname.replace(/\/+$/u, "");
+        if (pathname === "/v1") {
+            pathname = "";
+        } else if (pathname.endsWith("/v1")) {
+            pathname = pathname.slice(0, -3);
+        }
+        return `${parsed.protocol.toLowerCase()}//${parsed.host.toLowerCase()}${pathname}`;
+    } catch {
+        return trimmed.replace(/\/+$/u, "").replace(/\/v1$/iu, "").toLowerCase();
+    }
+}
+
+function parsePiModelEntry(raw: unknown): ModelDescriptor | undefined {
+    if (!isRecord(raw)) return undefined;
+    const id = asString(raw.id)?.trim();
+    if (!id) return undefined;
+    const label = (asString(raw.name) ?? asString(raw.label))?.trim() || undefined;
+    const description = asString(raw.description)?.trim() || undefined;
+    const contextWindow = asNumber(raw.contextWindow) ?? asNumber(raw.context_window);
+    const reasoning = asBoolean(raw.reasoning);
+    const supportsVision = Array.isArray(raw.input)
+        ? raw.input.some((item) => typeof item === "string" && item.toLowerCase() === "image")
+        : undefined;
+
+    return {
+        id,
+        ...(label ? { label } : {}),
+        ...(description ? { description } : {}),
+        ...(contextWindow !== undefined && contextWindow > 0
+            ? { contextWindow: Math.floor(contextWindow) }
+            : {}),
+        ...(reasoning === false
+            ? { reasoningLevels: ["none"] }
+            : reasoning === true
+              ? { reasoningLevels: NATIVE_REASONING_LEVELS }
+              : {}),
+        ...(supportsVision !== undefined ? { supportsVision } : {}),
+    };
+}
+
+async function readMatchingPiProviderCatalog(
+    apiBaseUrl: string | undefined,
+    piModelsPath: string,
+): Promise<PiProviderCatalogEntry | undefined> {
+    if (!apiBaseUrl?.trim()) return undefined;
+    const targetKey = normalizeEndpointForMatch(apiBaseUrl);
+    if (!targetKey) return undefined;
+
+    let rawText: string;
+    try {
+        rawText = await readFile(piModelsPath, "utf8");
+    } catch {
+        return undefined;
+    }
+
+    let parsed: unknown;
+    try {
+        parsed = JSON.parse(rawText);
+    } catch {
+        return undefined;
+    }
+    if (!isRecord(parsed) || !isRecord(parsed.providers)) return undefined;
+
+    for (const [providerKey, rawProvider] of Object.entries(parsed.providers)) {
+        if (!isRecord(rawProvider)) continue;
+        const providerBaseUrl = asString(rawProvider.baseUrl) ?? asString(rawProvider.base_url);
+        if (!providerBaseUrl) continue;
+        if (normalizeEndpointForMatch(providerBaseUrl) !== targetKey) continue;
+
+        const modelsById = new Map<string, ModelDescriptor>();
+        if (Array.isArray(rawProvider.models)) {
+            for (const rawModel of rawProvider.models) {
+                const descriptor = parsePiModelEntry(rawModel);
+                if (descriptor && !modelsById.has(descriptor.id)) {
+                    modelsById.set(descriptor.id, descriptor);
+                }
+            }
+        }
+
+        return {
+            providerName: asString(rawProvider.name)?.trim() || providerKey,
+            baseUrl: providerBaseUrl,
+            modelsById,
+        };
+    }
+
+    return undefined;
+}
+
+function enrichModelDescriptor(
+    base: ModelDescriptor,
+    piCatalog?: PiProviderCatalogEntry,
+): ModelDescriptor {
+    const piMatch = piCatalog?.modelsById.get(base.id);
+    if (!piMatch) return base;
+    return {
+        ...base,
+        ...(piMatch.label ? { label: piMatch.label } : {}),
+        ...(piMatch.description ? { description: piMatch.description } : {}),
+        ...(piMatch.contextWindow !== undefined ? { contextWindow: piMatch.contextWindow } : {}),
+        ...(piMatch.reasoningLevels !== undefined
+            ? { reasoningLevels: piMatch.reasoningLevels }
+            : {}),
+        ...(piMatch.supportsVision !== undefined ? { supportsVision: piMatch.supportsVision } : {}),
+    };
+}
+
+function buildNativeModelDescriptors(
+    instance: DriverInstanceConfig,
+    piCatalog?: PiProviderCatalogEntry,
+): readonly ModelDescriptor[] {
     const descriptors: ModelDescriptor[] = [];
     const seen = new Set<string>();
 
@@ -143,32 +277,60 @@ function buildNativeModelDescriptors(instance: DriverInstanceConfig): readonly M
         if (!id || seen.has(id)) continue;
         seen.add(id);
         const builtin = NATIVE_BUILTIN_MODEL_DESCRIPTORS.find((d) => d.id === id);
-        descriptors.push(
-            builtin ?? {
-                id,
-                label: id,
-                contextWindow: 350_000,
-                reasoningLevels: NATIVE_REASONING_LEVELS,
-                defaultEffort: "high",
-                supportsVision: true,
-            },
-        );
+        const base: ModelDescriptor = builtin ?? {
+            id,
+            label: id,
+            contextWindow: 350_000,
+            reasoningLevels: NATIVE_REASONING_LEVELS,
+            defaultEffort: "high",
+            supportsVision: true,
+        };
+        descriptors.push(enrichModelDescriptor(base, piCatalog));
     }
 
     if (descriptors.length === 0 || instance.apiProtocol === "mock") {
         for (const builtin of NATIVE_BUILTIN_MODEL_DESCRIPTORS) {
             if (seen.has(builtin.id)) continue;
             seen.add(builtin.id);
-            descriptors.push(builtin);
+            descriptors.push(enrichModelDescriptor(builtin, piCatalog));
         }
     }
 
     return descriptors;
 }
 
+function buildModelsEndpoints(apiBaseUrl: string): string[] {
+    const clean = apiBaseUrl.trim().replace(/\/+$/u, "");
+    if (!clean) return [];
+    if (clean.endsWith("/models")) {
+        return [clean];
+    }
+    if (clean.endsWith("/v1")) {
+        return [`${clean}/models`];
+    }
+    return [`${clean}/v1/models`, `${clean}/models`];
+}
+
+function parseOpenAiModelsResponse(raw: unknown): string[] {
+    if (!isRecord(raw) || !Array.isArray(raw.data)) return [];
+    const ids: string[] = [];
+    const seen = new Set<string>();
+    for (const entry of raw.data) {
+        if (!isRecord(entry)) continue;
+        const id = asString(entry.id)?.trim();
+        if (!id || seen.has(id)) continue;
+        seen.add(id);
+        ids.push(id);
+    }
+    return ids;
+}
+
 export interface NativeDriverOptions {
     channelFactory?: (instance: DriverInstanceConfig) => ModelChannel;
     env?: Readonly<Record<string, string | undefined>>;
+    fetchImpl?: FetchLike;
+    piModelsPath?: string;
+    refreshTimeoutMs?: number;
     maxSteps?: number;
     maxCharBudget?: number;
     systemPrompt?: string;
@@ -226,21 +388,33 @@ export class NativeDriver implements EngineDriver {
 
     private readonly options: NativeDriverOptions;
     private readonly env: Readonly<Record<string, string | undefined>>;
+    private readonly fetchImpl: FetchLike;
+    private readonly piModelsPath: string;
+    private readonly refreshTimeoutMs: number;
     private readonly activeRuns = new Map<string, ActiveRunState>();
 
     constructor(options: NativeDriverOptions = {}) {
         this.options = options;
         this.env = options.env ?? process.env;
+        this.fetchImpl = options.fetchImpl ?? fetch;
+        this.piModelsPath = options.piModelsPath ?? join(homedir(), ".pi", "agent", "models.json");
+        this.refreshTimeoutMs = options.refreshTimeoutMs ?? MODELS_REFRESH_TIMEOUT_MS;
     }
 
     async probe(instance: DriverInstanceConfig): Promise<DriverHealthStatus> {
         const protocol = instance.apiProtocol ?? "openai-responses";
-        const modelDescriptors = buildNativeModelDescriptors(instance);
+        const piCatalog = await readMatchingPiProviderCatalog(
+            instance.apiBaseUrl,
+            this.piModelsPath,
+        );
+        const modelDescriptors = buildNativeModelDescriptors(instance, piCatalog);
         const models = modelDescriptors.map((descriptor) => descriptor.id);
 
         if (protocol === "mock" || this.options.channelFactory) {
             return {
                 available: true,
+                installed: true,
+                status: "ready",
                 detail:
                     protocol === "mock"
                         ? "Native mock model channel ready"
@@ -255,26 +429,128 @@ export class NativeDriver implements EngineDriver {
 
         const apiKey = resolveApiKey(instance, this.env);
         if (!apiKey && !instance.apiBaseUrl) {
+            const auth: DriverAuthStatus = {
+                status: "unauthenticated",
+                label: protocol,
+            };
             return {
                 available: false,
+                installed: true,
+                status: "error",
                 detail: `Missing API credentials for native protocol "${protocol}"`,
                 models,
                 modelDescriptors,
                 modes: NATIVE_MODES,
                 reasoningLevels: NATIVE_REASONING_LEVELS,
                 commands: NATIVE_SLASH_COMMANDS,
+                auth,
             };
         }
 
+        const auth: DriverAuthStatus = {
+            status: "authenticated",
+            label: piCatalog?.providerName ?? protocol,
+            ...(instance.apiBaseUrl ? { endpoint: instance.apiBaseUrl } : {}),
+        };
+
         return {
             available: true,
+            installed: true,
+            status: "ready",
             detail: `Native ${protocol} channel configured`,
             models,
             modelDescriptors,
             modes: NATIVE_MODES,
             reasoningLevels: NATIVE_REASONING_LEVELS,
             commands: NATIVE_SLASH_COMMANDS,
+            auth,
         };
+    }
+
+    async refreshModels(
+        instance: DriverInstanceConfig,
+        signal?: AbortSignal,
+    ): Promise<readonly ModelDescriptor[]> {
+        const piCatalog = await readMatchingPiProviderCatalog(
+            instance.apiBaseUrl,
+            this.piModelsPath,
+        );
+        const fallback = buildNativeModelDescriptors(instance, piCatalog);
+
+        if (!instance.apiBaseUrl || signal?.aborted) {
+            return fallback;
+        }
+
+        const endpoints = buildModelsEndpoints(instance.apiBaseUrl);
+        if (endpoints.length === 0) {
+            return fallback;
+        }
+
+        const apiKey = resolveApiKey(instance, this.env);
+        const headers: Record<string, string> = {
+            accept: "application/json",
+        };
+        if (apiKey) {
+            headers.authorization = `Bearer ${apiKey}`;
+        }
+
+        for (const endpoint of endpoints) {
+            if (signal?.aborted) {
+                return fallback;
+            }
+            const timeoutController = new AbortController();
+            const timer = setTimeout(() => {
+                timeoutController.abort(new Error("Model refresh timed out"));
+            }, this.refreshTimeoutMs);
+            timer.unref?.();
+
+            const onParentAbort = (): void => {
+                timeoutController.abort(signal?.reason);
+            };
+            signal?.addEventListener("abort", onParentAbort, { once: true });
+
+            try {
+                const response = await this.fetchImpl(endpoint, {
+                    method: "GET",
+                    headers,
+                    signal: timeoutController.signal,
+                });
+                if (!response.ok) {
+                    void response.body?.cancel().catch(() => {});
+                    continue;
+                }
+                const payload: unknown = await response.json();
+                const discoveredIds = parseOpenAiModelsResponse(payload);
+                if (discoveredIds.length === 0) {
+                    continue;
+                }
+
+                const descriptors: ModelDescriptor[] = [];
+                const seen = new Set<string>();
+                for (const id of discoveredIds) {
+                    if (seen.has(id)) continue;
+                    seen.add(id);
+                    const builtin = NATIVE_BUILTIN_MODEL_DESCRIPTORS.find((d) => d.id === id);
+                    const base: ModelDescriptor = builtin ?? {
+                        id,
+                        label: id,
+                        contextWindow: 350_000,
+                        reasoningLevels: NATIVE_REASONING_LEVELS,
+                        defaultEffort: "high",
+                        supportsVision: true,
+                    };
+                    descriptors.push(enrichModelDescriptor(base, piCatalog));
+                }
+                return descriptors;
+            } catch {
+                // Try next endpoint candidate or fall back cleanly.
+            } finally {
+                clearTimeout(timer);
+                signal?.removeEventListener("abort", onParentAbort);
+            }
+        }
+
+        return fallback;
     }
 
     async steer(threadId: string, message: string): Promise<boolean> {

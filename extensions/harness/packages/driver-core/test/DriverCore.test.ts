@@ -6,6 +6,8 @@ import { describe, it } from "node:test";
 import type {
     DriverCapabilities,
     DriverInstanceConfig,
+    DriverUsageLimits,
+    ModelDescriptor,
 } from "@portable-devshell/harness-contracts";
 
 import {
@@ -25,6 +27,7 @@ import {
     toJsonValue,
     type DriverHealthStatus,
     type DriverTurnContext,
+    type DriverTurnEvent,
     type DriverTurnResult,
     type EngineDriver,
     type ManagedChildProcess,
@@ -325,5 +328,74 @@ describe("StdioJsonRpcClient & JsonUtils", () => {
             a: 1,
             c: [true, null],
         });
+    });
+
+    it("supports extended driver health, usage, metadata discovery, and optional probe methods", async () => {
+        const sampleLimits: DriverUsageLimits = {
+            checkedAt: "2026-12-25T15:00:00.000Z",
+            source: "active_probe",
+            windows: [
+                {
+                    id: "weekly",
+                    kind: "weekly",
+                    label: "Weekly",
+                    usedPercent: 25,
+                    remainingPercent: 75,
+                },
+            ],
+        };
+        const sampleModels: readonly ModelDescriptor[] = [
+            { id: "model-x", contextWindow: 200_000, reasoningLevels: ["low", "high", "max"] },
+        ];
+        const extendedDriver: EngineDriver = {
+            ...createFakeDriver("claude"),
+            async probe(): Promise<DriverHealthStatus> {
+                return {
+                    available: true,
+                    installed: true,
+                    status: "ready",
+                    auth: { status: "authenticated", label: "Claude CLI" },
+                    skills: [{ name: "review", description: "Review code", source: "skill" }],
+                    usageLimits: sampleLimits,
+                };
+            },
+            async refreshModels(): Promise<readonly ModelDescriptor[]> {
+                return sampleModels;
+            },
+            async probeUsage(): Promise<DriverUsageLimits> {
+                return sampleLimits;
+            },
+        };
+
+        const instance: DriverInstanceConfig = {
+            id: "claude-1",
+            name: "Claude",
+            driver: "claude",
+            enabled: true,
+        };
+        const health = await extendedDriver.probe(instance);
+        assert.equal(health.installed, true);
+        assert.equal(health.status, "ready");
+        assert.equal(health.auth?.status, "authenticated");
+        assert.equal(health.skills?.length, 1);
+        assert.equal(health.usageLimits?.windows[0]?.remainingPercent, 75);
+
+        const refreshed = await extendedDriver.refreshModels?.(instance);
+        assert.deepEqual(refreshed, sampleModels);
+        const usage = await extendedDriver.probeUsage?.(instance);
+        assert.deepEqual(usage, sampleLimits);
+
+        const events: DriverTurnEvent[] = [
+            { type: "rate_limit_update", limits: sampleLimits },
+            {
+                type: "driver_metadata_discovered",
+                models: sampleModels,
+                modes: ["plan", "supervised"],
+                commands: [{ name: "compact", description: "Compact", source: "provider" }],
+                contextWindow: 1_000_000,
+            },
+        ];
+        assert.equal(events[0]?.type, "rate_limit_update");
+        assert.equal(events[1]?.type, "driver_metadata_discovered");
     });
 });

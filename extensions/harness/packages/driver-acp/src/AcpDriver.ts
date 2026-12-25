@@ -1,17 +1,22 @@
+import { readFile, stat } from "node:fs/promises";
 import { basename } from "node:path";
 import { StringDecoder } from "node:string_decoder";
 
 import type {
     ApprovalDecision,
     ApprovalProfile,
+    AttachmentRecord,
     DriverCapabilities,
     DriverInstanceConfig,
+    DriverUsageLimits,
+    JsonObject,
     MemoryRecord,
     ModelDescriptor,
     ReasoningEffort,
     SlashCommandDescriptor,
     TokenUsage,
     ToolCallSource,
+    UsageQuotaWindow,
 } from "@portable-devshell/harness-contracts";
 import {
     asNumber,
@@ -52,13 +57,33 @@ export const ACP_DRIVER_CAPABILITIES: DriverCapabilities = {
     reasoningEffort: true,
     planMode: true,
     availableCommands: true,
+    vision: true,
 };
 
 const AGY_DEFAULT_MODES: readonly string[] = ["plan", "accept-edits", "auto"];
 
-const ACP_REASONING_LEVELS: readonly ReasoningEffort[] = ["none", "low", "medium", "high", "xhigh"];
+const ACP_REASONING_LEVELS: readonly ReasoningEffort[] = [
+    "none",
+    "low",
+    "medium",
+    "high",
+    "xhigh",
+    "max",
+];
 
-const AGY_MODELS_PROBE_TIMEOUT_MS = 3_000;
+const EFFORT_CANONICAL_ORDER: readonly ReasoningEffort[] = [
+    "none",
+    "low",
+    "medium",
+    "high",
+    "xhigh",
+    "max",
+];
+
+const AGY_MODELS_REFRESH_TIMEOUT_MS = 20_000;
+const AGY_USAGE_PROBE_TIMEOUT_MS = 15_000;
+const MAX_INLINE_IMAGE_BYTES = 20 * 1024 * 1024;
+const DATA_URL_BASE64_REGEX = /^data:([^;,]+);base64,([A-Za-z0-9+/=\s]+)$/u;
 
 const APPROVAL_PROFILE_MODE_CANDIDATES: Readonly<Record<ApprovalProfile, readonly string[]>> = {
     plan: ["plan"],
@@ -71,6 +96,8 @@ export interface AcpDriverOptions {
     spawner?: ProcessSpawner;
     baseEnv?: Readonly<Record<string, string | undefined>>;
     probeTimeoutMs?: number;
+    modelsRefreshTimeoutMs?: number;
+    usageProbeTimeoutMs?: number;
     rpcTimeoutMs?: number;
     abortGraceMs?: number;
 }
@@ -178,6 +205,7 @@ function stripTerminalNoise(line: string): string {
 
 function inferEffortFromModelId(id: string): ReasoningEffort | undefined {
     const lower = id.toLowerCase();
+    if (lower.endsWith("-max") || lower.includes("(max)")) return "max";
     if (lower.endsWith("-xhigh") || lower.includes("(xhigh)")) return "xhigh";
     if (lower.endsWith("-high") || lower.includes("(high)")) return "high";
     if (lower.endsWith("-medium") || lower.includes("(medium)")) return "medium";
@@ -186,8 +214,106 @@ function inferEffortFromModelId(id: string): ReasoningEffort | undefined {
     return undefined;
 }
 
-export function parseAgyModelsOutput(stdout: string): ModelDescriptor[] {
+const EFFORT_SUFFIX_REGEX = /-(none|low|medium|high|xhigh|max)$/iu;
+const EFFORT_LABEL_SUFFIX_REGEX = /\s*\((none|low|medium|high|xhigh|max)\)\s*$/iu;
+
+interface RawModelEntry {
+    readonly id: string;
+    readonly label?: string;
+    readonly description?: string;
+}
+
+function groupEffortSuffixedModels(entries: readonly RawModelEntry[]): ModelDescriptor[] {
+    interface ModelGroup {
+        readonly stem: string;
+        baseLabel?: string;
+        description?: string;
+        readonly efforts: Set<ReasoningEffort>;
+        readonly rawEntries: RawModelEntry[];
+        hasBaseExact: boolean;
+    }
+
+    const groups: ModelGroup[] = [];
+    const groupByStem = new Map<string, ModelGroup>();
+
+    for (const entry of entries) {
+        const suffixMatch = EFFORT_SUFFIX_REGEX.exec(entry.id);
+        const effort = suffixMatch?.[1]
+            ? (suffixMatch[1].toLowerCase() as ReasoningEffort)
+            : undefined;
+        const stem = effort ? entry.id.slice(0, -(effort.length + 1)) : entry.id;
+        const strippedLabel = entry.label
+            ? entry.label.replace(EFFORT_LABEL_SUFFIX_REGEX, "").trim() || entry.label
+            : undefined;
+
+        let group = groupByStem.get(stem);
+        if (!group) {
+            group = {
+                stem,
+                baseLabel: strippedLabel,
+                description: entry.description,
+                efforts: new Set<ReasoningEffort>(),
+                rawEntries: [],
+                hasBaseExact: !effort,
+            };
+            groupByStem.set(stem, group);
+            groups.push(group);
+        } else {
+            if (!group.baseLabel && strippedLabel) {
+                group.baseLabel = strippedLabel;
+            }
+            if (!group.description && entry.description) {
+                group.description = entry.description;
+            }
+            if (!effort) {
+                group.hasBaseExact = true;
+            }
+        }
+
+        if (effort) {
+            group.efforts.add(effort);
+        }
+        group.rawEntries.push(entry);
+    }
+
     const descriptors: ModelDescriptor[] = [];
+    for (const group of groups) {
+        const orderedEfforts = EFFORT_CANONICAL_ORDER.filter((lvl) => group.efforts.has(lvl));
+
+        if (group.rawEntries.length >= 2 && orderedEfforts.length > 0) {
+            const defaultEffort: ReasoningEffort = orderedEfforts.includes("high")
+                ? "high"
+                : orderedEfforts.includes("medium")
+                  ? "medium"
+                  : orderedEfforts[0];
+            descriptors.push({
+                id: group.stem,
+                ...(group.baseLabel ? { label: group.baseLabel } : {}),
+                ...(group.description ? { description: group.description } : {}),
+                reasoningLevels: orderedEfforts,
+                defaultEffort,
+            });
+            continue;
+        }
+
+        const single = group.rawEntries[0];
+        if (!single) continue;
+        const inferredEffort = inferEffortFromModelId(single.id);
+        descriptors.push({
+            id: single.id,
+            ...(single.label ? { label: single.label } : {}),
+            ...(single.description ? { description: single.description } : {}),
+            ...(inferredEffort
+                ? { defaultEffort: inferredEffort, reasoningLevels: [inferredEffort] }
+                : {}),
+        });
+    }
+
+    return descriptors;
+}
+
+export function parseAgyModelsOutput(stdout: string): ModelDescriptor[] {
+    const rawEntries: RawModelEntry[] = [];
     const seen = new Set<string>();
     const modelIdPattern = /^[A-Za-z0-9][A-Za-z0-9._:/-]*$/u;
 
@@ -221,101 +347,388 @@ export function parseAgyModelsOutput(stdout: string): ModelDescriptor[] {
 
         if (!id || !modelIdPattern.test(id) || seen.has(id)) continue;
         seen.add(id);
-
-        const defaultEffort = inferEffortFromModelId(id);
-        descriptors.push({
+        rawEntries.push({
             id,
             ...(label ? { label } : {}),
-            ...(defaultEffort ? { defaultEffort } : {}),
         });
     }
 
-    return descriptors;
+    return groupEffortSuffixedModels(rawEntries);
 }
 
-async function probeAgyModels(
+export function parseAgyUsageOutput(
+    stdout: string,
+    checkedAt = new Date().toISOString(),
+): DriverUsageLimits {
+    const windows: UsageQuotaWindow[] = [];
+
+    for (const rawLine of stdout.split("\n")) {
+        const line = stripTerminalNoise(rawLine);
+        if (!line) continue;
+        if (line.toLowerCase().startsWith("fetching ")) continue;
+
+        const cols = line.includes("\t")
+            ? line.split("\t").map((part) => part.trim())
+            : line.split(/\s{2,}/u).map((part) => part.trim());
+
+        if (cols.length < 3) continue;
+        const [group, metric, valueRaw, resetsRaw] = cols;
+        if (!group || !metric || !valueRaw) continue;
+
+        if (
+            valueRaw.toLowerCase() === "disabled" ||
+            metric.toLowerCase() === "disabled" ||
+            cols.some((c) => c.toLowerCase() === "disabled")
+        ) {
+            continue;
+        }
+
+        const pctMatch = /^(\d+(?:\.\d+)?)%$/u.exec(valueRaw);
+        if (!pctMatch?.[1]) continue;
+
+        const remaining = Math.min(100, Math.max(0, Number.parseFloat(pctMatch[1])));
+        const remainingPercent = Math.round(remaining * 10) / 10;
+        const usedPercent = Math.max(0, Math.round((100 - remainingPercent) * 10) / 10);
+
+        const metricLower = metric.toLowerCase();
+        let kind: UsageQuotaWindow["kind"] = "other";
+        let windowDurationMins: number | undefined;
+        if (
+            metricLower.includes("five hour") ||
+            metricLower.includes("5 hour") ||
+            metricLower.includes("5h") ||
+            metricLower.includes("session")
+        ) {
+            kind = "session";
+            windowDurationMins = 300;
+        } else if (metricLower.includes("week") || metricLower.includes("7d")) {
+            kind = "weekly";
+            windowDurationMins = 10_080;
+        } else if (metricLower.includes("month") || metricLower.includes("30d")) {
+            kind = "monthly";
+            windowDurationMins = 43_200;
+        }
+
+        const slug = `${group}_${metric}`
+            .toLowerCase()
+            .replace(/[^a-z0-9]+/gu, "_")
+            .replace(/^_+|_+$/gu, "");
+        const resetsAt =
+            resetsRaw && resetsRaw !== "-" && resetsRaw.toLowerCase() !== "n/a"
+                ? resetsRaw
+                : undefined;
+
+        windows.push({
+            id: slug || `window_${windows.length + 1}`,
+            kind,
+            label: `${group} — ${metric}`,
+            usedPercent,
+            remainingPercent,
+            ...(resetsAt ? { resetsAt } : {}),
+            ...(windowDurationMins !== undefined ? { windowDurationMins } : {}),
+        });
+    }
+
+    return {
+        checkedAt,
+        windows,
+        source: "active_probe",
+    };
+}
+
+async function runCliCaptureStdout(
     spawner: ProcessSpawner,
     command: string,
+    args: readonly string[],
     env: Record<string, string>,
     options: {
         timeoutMs: number;
         signal?: AbortSignal;
         graceMs: number;
     },
-): Promise<ModelDescriptor[]> {
+): Promise<{ ok: boolean; stdout: string; stderr: string; error?: string }> {
     if (options.signal?.aborted) {
-        return [];
+        return { ok: false, stdout: "", stderr: "", error: "Aborted" };
     }
 
-    return new Promise<ModelDescriptor[]>((resolve) => {
-        let settled = false;
-        let stdout = "";
-        const stdoutDecoder = new StringDecoder("utf8");
-        let child: ManagedChildProcess;
+    return new Promise<{ ok: boolean; stdout: string; stderr: string; error?: string }>(
+        (resolve) => {
+            let settled = false;
+            let stdout = "";
+            let stderr = "";
+            const stdoutDecoder = new StringDecoder("utf8");
+            const stderrDecoder = new StringDecoder("utf8");
+            let child: ManagedChildProcess;
 
-        const finish = (models: ModelDescriptor[]): void => {
-            if (settled) return;
-            settled = true;
-            clearTimeout(timer);
-            options.signal?.removeEventListener("abort", onAbort);
-            resolve(models);
-        };
+            const finish = (result: {
+                ok: boolean;
+                stdout: string;
+                stderr: string;
+                error?: string;
+            }): void => {
+                if (settled) return;
+                settled = true;
+                clearTimeout(timer);
+                options.signal?.removeEventListener("abort", onAbort);
+                resolve(result);
+            };
 
-        const killChild = (): void => {
-            terminateChildProcess(child, options.graceMs);
-        };
+            const killChild = (): void => {
+                terminateChildProcess(child, options.graceMs);
+            };
 
-        const onAbort = (): void => {
-            killChild();
-            finish([]);
-        };
+            const onAbort = (): void => {
+                killChild();
+                finish({ ok: false, stdout, stderr, error: "Aborted" });
+            };
 
-        const timer = setTimeout(() => {
-            killChild();
-            finish([]);
-        }, options.timeoutMs);
-        timer.unref?.();
+            const timer = setTimeout(() => {
+                killChild();
+                finish({
+                    ok: false,
+                    stdout,
+                    stderr,
+                    error: `Timed out after ${options.timeoutMs}ms`,
+                });
+            }, options.timeoutMs);
+            timer.unref?.();
 
-        try {
-            child = spawner(command, ["models"], {
-                stdio: ["ignore", "pipe", "pipe"],
-                env,
-            });
-        } catch {
-            finish([]);
-            return;
-        }
-
-        options.signal?.addEventListener("abort", onAbort, { once: true });
-        if (options.signal?.aborted) {
-            onAbort();
-            return;
-        }
-
-        child.stdout?.on("data", (chunk: Buffer | string) => {
-            if (stdout.length < 65_536) {
-                stdout += typeof chunk === "string" ? chunk : stdoutDecoder.write(chunk);
-            }
-        });
-
-        // Drain stderr so the child cannot block on a full pipe.
-        child.stderr?.resume();
-
-        child.once("error", () => {
-            finish([]);
-        });
-
-        child.once("close", (code) => {
-            if (stdout.length < 65_536) {
-                stdout += stdoutDecoder.end();
-            }
-            if (code === 0) {
-                finish(parseAgyModelsOutput(stdout));
+            try {
+                child = spawner(command, args, {
+                    stdio: ["ignore", "pipe", "pipe"],
+                    env,
+                });
+            } catch (error) {
+                finish({
+                    ok: false,
+                    stdout: "",
+                    stderr: "",
+                    error: error instanceof Error ? error.message : String(error),
+                });
                 return;
             }
-            finish([]);
+
+            options.signal?.addEventListener("abort", onAbort, { once: true });
+            if (options.signal?.aborted) {
+                onAbort();
+                return;
+            }
+
+            child.stdout?.on("data", (chunk: Buffer | string) => {
+                if (stdout.length < 65_536) {
+                    stdout += typeof chunk === "string" ? chunk : stdoutDecoder.write(chunk);
+                }
+            });
+
+            child.stderr?.on("data", (chunk: Buffer | string) => {
+                if (stderr.length < 16_384) {
+                    stderr += typeof chunk === "string" ? chunk : stderrDecoder.write(chunk);
+                }
+            });
+
+            child.once("error", (error) => {
+                finish({ ok: false, stdout, stderr, error: error.message });
+            });
+
+            child.once("close", (code) => {
+                if (stdout.length < 65_536) {
+                    stdout += stdoutDecoder.end();
+                }
+                if (stderr.length < 16_384) {
+                    stderr += stderrDecoder.end();
+                }
+                if (code === 0) {
+                    finish({ ok: true, stdout, stderr });
+                    return;
+                }
+                finish({
+                    ok: false,
+                    stdout,
+                    stderr,
+                    error: stderr.trim() || `Exited with code ${code ?? -1}`,
+                });
+            });
+        },
+    );
+}
+
+function mapAcpModeIdToApprovalProfile(modeId: string): ApprovalProfile | undefined {
+    const normalized = modeId.trim().toLowerCase();
+    for (const [profile, candidates] of Object.entries(APPROVAL_PROFILE_MODE_CANDIDATES) as Array<
+        [ApprovalProfile, readonly string[]]
+    >) {
+        if (
+            normalized === profile ||
+            candidates.some((candidate) => candidate.toLowerCase() === normalized)
+        ) {
+            return profile;
+        }
+    }
+    return undefined;
+}
+
+function extractDiscoveredMetadataFromConfigOptions(configOptions: readonly AcpConfigOption[]): {
+    models: ModelDescriptor[];
+    modes: ApprovalProfile[];
+} {
+    const rawModels: RawModelEntry[] = [];
+    const seenModels = new Set<string>();
+    const modes: ApprovalProfile[] = [];
+    const seenModes = new Set<ApprovalProfile>();
+
+    for (const opt of configOptions) {
+        if (opt.category === "model" || opt.id === "model") {
+            for (const choice of opt.options) {
+                if (!choice.value || seenModels.has(choice.value)) continue;
+                seenModels.add(choice.value);
+                rawModels.push({
+                    id: choice.value,
+                    ...(choice.name ? { label: choice.name } : {}),
+                    ...(choice.description ? { description: choice.description } : {}),
+                });
+            }
+        } else if (opt.category === "mode" || opt.id === "mode") {
+            for (const choice of opt.options) {
+                const mapped = mapAcpModeIdToApprovalProfile(choice.value);
+                if (mapped && !seenModes.has(mapped)) {
+                    seenModes.add(mapped);
+                    modes.push(mapped);
+                }
+            }
+        }
+    }
+
+    return {
+        models: groupEffortSuffixedModels(rawModels),
+        modes,
+    };
+}
+
+function extractDiscoveredMetadataFromSessionState(sessionState: AcpSessionState): {
+    models: ModelDescriptor[];
+    modes: ApprovalProfile[];
+} {
+    const fromConfig = extractDiscoveredMetadataFromConfigOptions(sessionState.configOptions);
+
+    const models: ModelDescriptor[] =
+        sessionState.availableModels.length > 0
+            ? groupEffortSuffixedModels(
+                  sessionState.availableModels.map((item) => ({
+                      id: item.modelId,
+                      ...(item.name ? { label: item.name } : {}),
+                      ...(item.description ? { description: item.description } : {}),
+                  })),
+              )
+            : fromConfig.models;
+
+    const modes: ApprovalProfile[] = [];
+    const seenModes = new Set<ApprovalProfile>();
+    if (sessionState.availableModes.length > 0) {
+        for (const mode of sessionState.availableModes) {
+            const mapped = mapAcpModeIdToApprovalProfile(mode.id);
+            if (mapped && !seenModes.has(mapped)) {
+                seenModes.add(mapped);
+                modes.push(mapped);
+            }
+        }
+    } else {
+        for (const mode of fromConfig.modes) {
+            if (!seenModes.has(mode)) {
+                seenModes.add(mode);
+                modes.push(mode);
+            }
+        }
+    }
+
+    return { models, modes };
+}
+
+function resolveConcreteAcpModelId(
+    desiredModel: string,
+    desiredEffort: ReasoningEffort | undefined,
+    availableIds: readonly string[],
+): string {
+    if (availableIds.length === 0 || availableIds.includes(desiredModel)) {
+        return desiredModel;
+    }
+    if (desiredEffort) {
+        const exactVariant = `${desiredModel}-${desiredEffort}`;
+        const matched = availableIds.find((id) => id.toLowerCase() === exactVariant.toLowerCase());
+        if (matched) return matched;
+    }
+    for (const fallbackEffort of ["high", "medium", "low"] as const) {
+        const candidate = `${desiredModel}-${fallbackEffort}`;
+        const matched = availableIds.find((id) => id.toLowerCase() === candidate.toLowerCase());
+        if (matched) return matched;
+    }
+    const prefix = `${desiredModel.toLowerCase()}-`;
+    const anyVariant = availableIds.find((id) => id.toLowerCase().startsWith(prefix));
+    return anyVariant ?? desiredModel;
+}
+
+function formatAttachmentRef(attachment: AttachmentRecord): string {
+    const details: string[] = [];
+    if (attachment.mimeType) details.push(attachment.mimeType);
+    if (attachment.path) {
+        details.push(`path=${attachment.path}`);
+    } else if (attachment.url) {
+        details.push(`url=${attachment.url}`);
+    }
+    const ref = details.length > 0 ? `${attachment.name} (${details.join(", ")})` : attachment.name;
+    return `[Attachment: ${ref}]`;
+}
+
+async function buildAcpPromptBlocks(
+    promptText: string,
+    attachments?: readonly AttachmentRecord[],
+): Promise<JsonObject[]> {
+    const blocks: JsonObject[] = [{ type: "text", text: promptText }];
+    if (!attachments || attachments.length === 0) {
+        return blocks;
+    }
+
+    for (const attachment of attachments) {
+        const isImage = attachment.mimeType.toLowerCase().startsWith("image/");
+        if (isImage) {
+            if (attachment.previewDataUrl) {
+                const match = DATA_URL_BASE64_REGEX.exec(attachment.previewDataUrl.trim());
+                if (match?.[1] && match[2]) {
+                    blocks.push({
+                        type: "image",
+                        data: match[2].replace(/\s+/gu, ""),
+                        mimeType: match[1],
+                    });
+                    continue;
+                }
+            }
+            if (attachment.path) {
+                try {
+                    const fileStat = await stat(attachment.path);
+                    if (
+                        fileStat.isFile() &&
+                        fileStat.size > 0 &&
+                        fileStat.size <= MAX_INLINE_IMAGE_BYTES
+                    ) {
+                        const buf = await readFile(attachment.path);
+                        blocks.push({
+                            type: "image",
+                            data: buf.toString("base64"),
+                            mimeType: attachment.mimeType,
+                        });
+                        continue;
+                    }
+                } catch {
+                    // Fall back to text reference below.
+                }
+            }
+        }
+        blocks.push({
+            type: "text",
+            text: formatAttachmentRef(attachment),
         });
-    });
+    }
+
+    return blocks;
 }
 
 function mergeModelDescriptors(
@@ -684,6 +1097,8 @@ export class AcpDriver implements EngineDriver {
     private readonly spawner: ProcessSpawner;
     private readonly baseEnv: Readonly<Record<string, string | undefined>>;
     private readonly probeTimeoutMs: number;
+    private readonly modelsRefreshTimeoutMs: number;
+    private readonly usageProbeTimeoutMs: number;
     private readonly rpcTimeoutMs: number;
     private readonly abortGraceMs: number;
     private readonly activeTurns = new Map<string, ActiveAcpTurn>();
@@ -692,6 +1107,9 @@ export class AcpDriver implements EngineDriver {
         this.spawner = options.spawner ?? defaultProcessSpawner;
         this.baseEnv = options.baseEnv ?? process.env;
         this.probeTimeoutMs = options.probeTimeoutMs ?? 5_000;
+        this.modelsRefreshTimeoutMs =
+            options.modelsRefreshTimeoutMs ?? AGY_MODELS_REFRESH_TIMEOUT_MS;
+        this.usageProbeTimeoutMs = options.usageProbeTimeoutMs ?? AGY_USAGE_PROBE_TIMEOUT_MS;
         this.rpcTimeoutMs = options.rpcTimeoutMs ?? 30_000;
         this.abortGraceMs = options.abortGraceMs ?? 2_000;
     }
@@ -700,6 +1118,8 @@ export class AcpDriver implements EngineDriver {
         if (!instance.command) {
             return {
                 available: false,
+                installed: false,
+                status: "error",
                 detail: "ACP driver instance requires command",
             };
         }
@@ -712,18 +1132,20 @@ export class AcpDriver implements EngineDriver {
         });
 
         if (!health.available) {
-            return health;
-        }
-
-        if (isAgyCommand(instance.command)) {
-            const discovered = await probeAgyModels(this.spawner, instance.command, env, {
-                timeoutMs: Math.min(this.probeTimeoutMs, AGY_MODELS_PROBE_TIMEOUT_MS),
-                signal,
-                graceMs: this.abortGraceMs,
-            });
-            const merged = mergeModelDescriptors(discovered, instance.models);
             return {
                 ...health,
+                installed: false,
+                status: "error",
+            };
+        }
+
+        const merged = mergeModelDescriptors([], instance.models);
+
+        if (isAgyCommand(instance.command)) {
+            return {
+                ...health,
+                installed: true,
+                status: "ready",
                 ...(merged.models.length > 0 ? { models: merged.models } : {}),
                 ...(merged.modelDescriptors.length > 0
                     ? { modelDescriptors: merged.modelDescriptors }
@@ -733,16 +1155,65 @@ export class AcpDriver implements EngineDriver {
             };
         }
 
-        if (instance.models && instance.models.length > 0) {
-            const merged = mergeModelDescriptors([], instance.models);
+        return {
+            ...health,
+            installed: true,
+            status: "ready",
+            ...(merged.models.length > 0 ? { models: merged.models } : {}),
+            ...(merged.modelDescriptors.length > 0
+                ? { modelDescriptors: merged.modelDescriptors }
+                : {}),
+        };
+    }
+
+    async refreshModels(
+        instance: DriverInstanceConfig,
+        signal?: AbortSignal,
+    ): Promise<readonly ModelDescriptor[]> {
+        if (!instance.command || !isAgyCommand(instance.command)) {
+            return mergeModelDescriptors([], instance.models).modelDescriptors;
+        }
+        const env = buildChildEnv(this.baseEnv, instance);
+        const capture = await runCliCaptureStdout(this.spawner, instance.command, ["models"], env, {
+            timeoutMs: this.modelsRefreshTimeoutMs,
+            signal,
+            graceMs: this.abortGraceMs,
+        });
+        const discovered = capture.ok ? parseAgyModelsOutput(capture.stdout) : [];
+        return mergeModelDescriptors(discovered, instance.models).modelDescriptors;
+    }
+
+    async probeUsage(
+        instance: DriverInstanceConfig,
+        signal?: AbortSignal,
+    ): Promise<DriverUsageLimits> {
+        const checkedAt = new Date().toISOString();
+        if (!instance.command || !isAgyCommand(instance.command)) {
             return {
-                ...health,
-                models: merged.models,
-                modelDescriptors: merged.modelDescriptors,
+                checkedAt,
+                windows: [],
+                source: "active_probe",
+                unsupported: true,
+                message: "ACP agent does not expose CLI usage quota probing.",
             };
         }
 
-        return health;
+        const env = buildChildEnv(this.baseEnv, instance);
+        const capture = await runCliCaptureStdout(this.spawner, instance.command, ["usage"], env, {
+            timeoutMs: this.usageProbeTimeoutMs,
+            signal,
+            graceMs: this.abortGraceMs,
+        });
+        if (!capture.ok) {
+            return {
+                checkedAt,
+                windows: [],
+                source: "active_probe",
+                message: capture.error ?? "Failed to probe agy usage",
+            };
+        }
+
+        return parseAgyUsageOutput(capture.stdout, checkedAt);
     }
 
     async runTurn(
@@ -862,6 +1333,34 @@ export class AcpDriver implements EngineDriver {
                     context.emit({
                         type: "available_commands",
                         commands,
+                    });
+                    if (commands.length > 0) {
+                        context.emit({
+                            type: "driver_metadata_discovered",
+                            commands,
+                        });
+                    }
+                }
+                return;
+            }
+
+            if (kind === "config_option_update" || kind === "config_options_update") {
+                const rawConfigOptions = update.configOptions ?? update.config_options;
+                const parsedState = parseAcpSessionState(
+                    Array.isArray(rawConfigOptions)
+                        ? { configOptions: rawConfigOptions }
+                        : isRecord(update.configOption)
+                          ? { configOptions: [update.configOption] }
+                          : { configOptions: [update] },
+                );
+                const discovered = extractDiscoveredMetadataFromConfigOptions(
+                    parsedState.configOptions,
+                );
+                if (discovered.models.length > 0 || discovered.modes.length > 0) {
+                    context.emit({
+                        type: "driver_metadata_discovered",
+                        ...(discovered.models.length > 0 ? { models: discovered.models } : {}),
+                        ...(discovered.modes.length > 0 ? { modes: discovered.modes } : {}),
                     });
                 }
                 return;
@@ -1146,6 +1645,19 @@ export class AcpDriver implements EngineDriver {
                 currentModeId = sessionState.currentModeId;
             }
 
+            const discoveredSessionMeta = extractDiscoveredMetadataFromSessionState(sessionState);
+            if (discoveredSessionMeta.models.length > 0 || discoveredSessionMeta.modes.length > 0) {
+                context.emit({
+                    type: "driver_metadata_discovered",
+                    ...(discoveredSessionMeta.models.length > 0
+                        ? { models: discoveredSessionMeta.models }
+                        : {}),
+                    ...(discoveredSessionMeta.modes.length > 0
+                        ? { modes: discoveredSessionMeta.modes }
+                        : {}),
+                });
+            }
+
             if (externalSessionId) {
                 context.emit({
                     type: "external_session",
@@ -1185,30 +1697,46 @@ export class AcpDriver implements EngineDriver {
                 }
             };
 
+            const desiredEffort =
+                context.reasoningEffort ??
+                context.thread.reasoningEffort ??
+                instance.defaultReasoningEffort;
             const desiredModel = context.thread.model ?? instance.model;
             if (desiredModel && externalSessionId) {
                 if (sessionState.hasModelsField) {
-                    if (desiredModel !== sessionState.currentModelId) {
+                    const concreteModelId = resolveConcreteAcpModelId(
+                        desiredModel,
+                        desiredEffort,
+                        sessionState.availableModels.map((m) => m.modelId),
+                    );
+                    if (concreteModelId !== sessionState.currentModelId) {
                         await runOptionalSessionMutation(
                             "session/set_model",
-                            { sessionId: externalSessionId, modelId: desiredModel },
-                            `model "${desiredModel}"`,
+                            { sessionId: externalSessionId, modelId: concreteModelId },
+                            `model "${concreteModelId}"`,
                         );
                     }
                 } else {
                     const modelConfig = sessionState.configOptions.find(
                         (opt) => opt.category === "model" || opt.id === "model",
                     );
-                    if (modelConfig && desiredModel !== modelConfig.currentValue) {
-                        await runOptionalSessionMutation(
-                            "session/set_config_option",
-                            {
-                                sessionId: externalSessionId,
-                                configId: modelConfig.id,
-                                value: desiredModel,
-                            },
-                            `model "${desiredModel}"`,
+                    if (modelConfig) {
+                        const concreteModelValue = resolveConcreteAcpModelId(
+                            desiredModel,
+                            desiredEffort,
+                            modelConfig.options.map((choice) => choice.value),
                         );
+                        if (concreteModelValue !== modelConfig.currentValue) {
+                            await runOptionalSessionMutation(
+                                "session/set_config_option",
+                                {
+                                    sessionId: externalSessionId,
+                                    configId: modelConfig.id,
+                                    value: concreteModelValue,
+                                },
+                                `model "${concreteModelValue}"`,
+                            );
+                        }
                     }
                 }
             }
@@ -1260,10 +1788,6 @@ export class AcpDriver implements EngineDriver {
                 }
             }
 
-            const desiredEffort =
-                context.reasoningEffort ??
-                context.thread.reasoningEffort ??
-                instance.defaultReasoningEffort;
             if (desiredEffort && externalSessionId) {
                 const effortConfig = sessionState.configOptions.find(
                     (opt) =>
@@ -1305,12 +1829,13 @@ export class AcpDriver implements EngineDriver {
             const promptText = contextBlock
                 ? `${contextBlock}\n\n${context.inputText}`
                 : context.inputText;
+            const promptBlocks = await buildAcpPromptBlocks(promptText, context.attachments);
 
             const promptResponse = await rpc.request(
                 "session/prompt",
                 {
                     sessionId: externalSessionId,
-                    prompt: [{ type: "text", text: promptText }],
+                    prompt: promptBlocks,
                 },
                 0,
             );
