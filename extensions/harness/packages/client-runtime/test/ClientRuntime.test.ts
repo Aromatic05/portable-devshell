@@ -1,0 +1,1203 @@
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
+import {
+    HARNESS_PROTOCOL_VERSION,
+    type ApprovalRecord,
+    type DiffCommentRecord,
+    type MemoryRecord,
+    type ProjectRecord,
+    type SessionRecord,
+    type ShellSnapshot,
+    type StepItem,
+    type StoredEventEnvelope,
+    type ThreadDetailSnapshot,
+    type ThreadRecord,
+    type TurnRecord,
+    type WsClientMessage,
+    type WsServerMessage,
+} from "@portable-devshell/harness-contracts";
+import {
+    HarnessClient,
+    HarnessCommandError,
+    HarnessHttpError,
+    WS_READY_STATE_CLOSED,
+    WS_READY_STATE_CONNECTING,
+    WS_READY_STATE_OPEN,
+    applyEventEnvelope,
+    applyShellSnapshot,
+    applyThreadSnapshot,
+    computeReconnectDelayMs,
+    createInitialHarnessClientState,
+    deriveWebSocketUrl,
+    type FetchLike,
+    type WebSocketLike,
+} from "../src/index.js";
+
+class FakeWebSocket implements WebSocketLike {
+    readonly url: string;
+    readyState: number = WS_READY_STATE_CONNECTING;
+    readonly sent: WsClientMessage[] = [];
+    closedWith?: { code?: number; reason?: string };
+
+    private readonly listeners = new Map<string, Set<(event: unknown) => void>>();
+
+    constructor(url: string) {
+        this.url = url;
+    }
+
+    send(data: string): void {
+        if (this.readyState !== WS_READY_STATE_OPEN) {
+            throw new Error("Socket is not open");
+        }
+        this.sent.push(JSON.parse(data) as WsClientMessage);
+    }
+
+    close(code?: number, reason?: string): void {
+        if (this.readyState === WS_READY_STATE_CLOSED) {
+            return;
+        }
+        this.readyState = WS_READY_STATE_CLOSED;
+        this.closedWith = { code, reason };
+        this.emit("close", { code: code ?? 1000, reason: reason ?? "", wasClean: true });
+    }
+
+    addEventListener(type: string, listener: (event: unknown) => void): void {
+        let set = this.listeners.get(type);
+        if (set === undefined) {
+            set = new Set();
+            this.listeners.set(type, set);
+        }
+        set.add(listener);
+    }
+
+    removeEventListener(type: string, listener: (event: unknown) => void): void {
+        this.listeners.get(type)?.delete(listener);
+    }
+
+    open(): void {
+        this.readyState = WS_READY_STATE_OPEN;
+        this.emit("open", {});
+    }
+
+    receiveServer(message: WsServerMessage): void {
+        this.emit("message", { data: JSON.stringify(message) });
+    }
+
+    drop(code = 1006, reason = "network drop"): void {
+        this.readyState = WS_READY_STATE_CLOSED;
+        this.emit("close", { code, reason, wasClean: false });
+    }
+
+    private emit(type: string, event: unknown): void {
+        const set = this.listeners.get(type);
+        if (set === undefined) {
+            return;
+        }
+        for (const listener of Array.from(set)) {
+            listener(event);
+        }
+    }
+}
+
+function sleep(ms: number): Promise<void> {
+    return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function makeProject(id = "proj_1"): ProjectRecord {
+    return {
+        id,
+        name: "Portable DevShell",
+        target: { instance: "local", path: "/workspace" },
+        defaultDriverInstanceId: "drv_native",
+        createdAt: "2026-01-01T00:00:00.000Z",
+        updatedAt: "2026-01-01T00:00:00.000Z",
+    };
+}
+
+function makeSession(sid = "a7k2m9", projectId = "proj_1"): SessionRecord {
+    return {
+        sid,
+        projectId,
+        title: "Main session",
+        createdAt: "2026-01-01T00:00:00.000Z",
+        updatedAt: "2026-01-01T00:00:00.000Z",
+    };
+}
+
+function makeThread(id = "thr_1", overrides: Partial<ThreadRecord> = {}): ThreadRecord {
+    return {
+        id,
+        sid: "a7k2m9",
+        projectId: "proj_1",
+        path: "/a7k2m9/main",
+        origin: "user",
+        lifecycle: "alive",
+        runState: "idle",
+        driverInstanceId: "drv_native",
+        driverKind: "native",
+        executionMode: "local-hybrid",
+        target: { instance: "local", path: "/workspace" },
+        title: "Main thread",
+        pendingApprovalCount: 0,
+        createdAt: "2026-01-01T00:00:00.000Z",
+        updatedAt: "2026-01-01T00:00:00.000Z",
+        ...overrides,
+    };
+}
+
+function makeTurn(
+    id = "turn_1",
+    threadId = "thr_1",
+    overrides: Partial<TurnRecord> = {},
+): TurnRecord {
+    return {
+        id,
+        threadId,
+        state: "running",
+        inputText: "Fix tests",
+        mode: "followUp",
+        startedAt: "2026-01-01T00:01:00.000Z",
+        ...overrides,
+    };
+}
+
+function makeShellSnapshot(overrides: Partial<ShellSnapshot> = {}): ShellSnapshot {
+    return {
+        eventLogId: "log_v1",
+        seq: 10,
+        projects: [makeProject()],
+        sessions: [makeSession()],
+        threads: [makeThread()],
+        pendingApprovals: [],
+        drivers: [
+            {
+                config: {
+                    id: "drv_native",
+                    name: "Native",
+                    driver: "native",
+                    enabled: true,
+                    model: "gpt-5",
+                },
+                capabilities: {
+                    streaming: true,
+                    thinking: true,
+                    resume: true,
+                    steer: true,
+                    followUp: true,
+                    fork: true,
+                    rollbackConversation: true,
+                    approvalInterception: true,
+                    mcpInjection: true,
+                    disableBuiltinTools: true,
+                    modelSelection: true,
+                },
+                available: true,
+            },
+        ],
+        instances: [{ name: "local", ready: true, kind: "local" }],
+        channels: [{ id: "ch_1", kind: "telegram", name: "Ops Bot", connected: true }],
+        controlConnected: true,
+        ...overrides,
+    };
+}
+
+function makeThreadSnapshot(overrides: Partial<ThreadDetailSnapshot> = {}): ThreadDetailSnapshot {
+    return {
+        eventLogId: "log_v1",
+        seq: 10,
+        thread: makeThread(),
+        turns: [],
+        items: [],
+        children: [],
+        pendingApprovals: [],
+        diff: [],
+        diffComments: [],
+        ...overrides,
+    };
+}
+
+function completeHandshake(socket: FakeWebSocket, eventLogId = "log_v1", latestSeq = 10): void {
+    socket.open();
+    assert.equal(socket.sent[0]?.type, "hello");
+    socket.receiveServer({
+        type: "hello_ok",
+        protocolVersion: HARNESS_PROTOCOL_VERSION,
+        serverVersion: "0.1.0",
+        eventLogId,
+        latestSeq,
+    });
+}
+
+describe("HarnessClient & ConnectionSupervisor", () => {
+    it("completes handshake, hydrates snapshots, and streams item.delta chunks immutably", () => {
+        const sockets: FakeWebSocket[] = [];
+        const client = new HarnessClient({
+            baseUrl: "http://127.0.0.1:4310/web/extensions/harness",
+            token: "secret-tok",
+            clientKind: "web",
+            clientId: "client_1",
+            webSocketFactory: (url) => {
+                const ws = new FakeWebSocket(url);
+                sockets.push(ws);
+                return ws;
+            },
+        });
+
+        // Verify unbound useSyncExternalStore compatibility
+        const { subscribe, getSnapshot } = client;
+        const snapshots = [getSnapshot()];
+        const unsubscribe = subscribe((next) => snapshots.push(next));
+
+        client.connect();
+        assert.equal(sockets.length, 1);
+        assert.equal(
+            sockets[0].url,
+            "ws://127.0.0.1:4310/web/extensions/harness/ws?token=secret-tok",
+        );
+        assert.equal(getSnapshot().connectionState, "connecting");
+
+        completeHandshake(sockets[0], "log_v1", 10);
+        assert.equal(getSnapshot().connectionState, "connected");
+        assert.deepEqual(sockets[0].sent[0], {
+            type: "hello",
+            protocolVersion: HARNESS_PROTOCOL_VERSION,
+            clientKind: "web",
+            clientId: "client_1",
+        });
+        assert.deepEqual(sockets[0].sent[1], {
+            type: "subscribe_shell",
+        });
+
+        // Hydrate shell snapshot
+        sockets[0].receiveServer({
+            type: "shell_snapshot",
+            snapshot: makeShellSnapshot(),
+        });
+
+        const afterShell = getSnapshot();
+        assert.equal(afterShell.eventLogId, "log_v1");
+        assert.equal(afterShell.shellSeq, 10);
+        assert.equal(afterShell.controlConnected, true);
+        assert.equal(afterShell.projects.proj_1.name, "Portable DevShell");
+        assert.equal(afterShell.sessions.a7k2m9.title, "Main session");
+        assert.equal(afterShell.threads.thr_1.path, "/a7k2m9/main");
+        assert.equal(afterShell.drivers.length, 1);
+        assert.equal(afterShell.instances[0].name, "local");
+        assert.equal(afterShell.channels[0].name, "Ops Bot");
+
+        // Select thread -> sends subscribe_thread & hydrates detail + child family
+        client.selectThread("thr_1");
+        assert.deepEqual(sockets[0].sent[2], {
+            type: "subscribe_thread",
+            threadId: "thr_1",
+        });
+
+        const childThread = makeThread("thr_child", {
+            path: "/a7k2m9/main/reviewer",
+            parentThreadId: "thr_1",
+            parentPath: "/a7k2m9/main",
+            origin: "agent",
+            driverKind: "codex",
+        });
+
+        sockets[0].receiveServer({
+            type: "thread_snapshot",
+            snapshot: makeThreadSnapshot({ children: [childThread] }),
+        });
+
+        assert.equal(getSnapshot().threads.thr_child.path, "/a7k2m9/main/reviewer");
+        assert.ok(getSnapshot().threadDetails.thr_1);
+
+        // Stream turn start, thinking, assistant message, tool call, approval, memory, checkpoint, diff comment
+        const thinkingItem: StepItem = {
+            kind: "thinking",
+            id: "item_think",
+            threadId: "thr_1",
+            turnId: "turn_1",
+            seq: 12,
+            text: "Plan: ",
+            streaming: true,
+            createdAt: "2026-01-01T00:01:01.000Z",
+        };
+        const assistantItem: StepItem = {
+            kind: "assistant_message",
+            id: "item_msg",
+            threadId: "thr_1",
+            turnId: "turn_1",
+            seq: 14,
+            text: "Hello",
+            streaming: true,
+            createdAt: "2026-01-01T00:01:02.000Z",
+        };
+        const toolItem: StepItem = {
+            kind: "tool_call",
+            id: "item_tool",
+            threadId: "thr_1",
+            turnId: "turn_1",
+            seq: 17,
+            callId: "call_1",
+            toolName: "ds_bash_run",
+            source: "bridge",
+            input: { command: "pnpm test" },
+            status: "running",
+            createdAt: "2026-01-01T00:01:03.000Z",
+        };
+        const approval: ApprovalRecord = {
+            id: "appr_1",
+            threadId: "thr_1",
+            threadPath: "/a7k2m9/main",
+            turnId: "turn_1",
+            source: "bridge",
+            toolName: "ds_bash_run",
+            summary: "Run pnpm test",
+            status: "pending",
+            createdAt: "2026-01-01T00:01:04.000Z",
+        };
+        const approvalItem: StepItem = {
+            kind: "approval",
+            id: "item_appr",
+            threadId: "thr_1",
+            turnId: "turn_1",
+            seq: 20,
+            approvalId: "appr_1",
+            source: "bridge",
+            toolName: "ds_bash_run",
+            summary: "Run pnpm test",
+            status: "pending",
+            createdAt: "2026-01-01T00:01:04.000Z",
+        };
+        const memory: MemoryRecord = {
+            id: "mem_1",
+            scope: "project",
+            projectId: "proj_1",
+            key: "style",
+            title: "Formatting",
+            content: "Use 4-space indentation",
+            tags: ["lint"],
+            createdAt: "2026-01-01T00:01:05.000Z",
+            updatedAt: "2026-01-01T00:01:05.000Z",
+        };
+        const diffComment: DiffCommentRecord = {
+            id: "dc_1",
+            threadId: "thr_1",
+            filePath: "src/Transport.ts",
+            line: 42,
+            body: "Add jitter test",
+            resolved: false,
+            createdAt: "2026-01-01T00:01:06.000Z",
+        };
+
+        const envelopes: StoredEventEnvelope[] = [
+            {
+                seq: 11,
+                eventLogId: "log_v1",
+                timestamp: "2026-01-01T00:01:00.000Z",
+                threadId: "thr_1",
+                event: { type: "turn.started", turn: makeTurn() },
+            },
+            {
+                seq: 12,
+                eventLogId: "log_v1",
+                timestamp: "2026-01-01T00:01:01.000Z",
+                threadId: "thr_1",
+                event: { type: "item.appended", item: thinkingItem },
+            },
+            {
+                seq: 13,
+                eventLogId: "log_v1",
+                timestamp: "2026-01-01T00:01:01.500Z",
+                threadId: "thr_1",
+                event: {
+                    type: "item.delta",
+                    threadId: "thr_1",
+                    turnId: "turn_1",
+                    itemId: "item_think",
+                    field: "text",
+                    delta: "run tests",
+                    streaming: false,
+                },
+            },
+            {
+                seq: 14,
+                eventLogId: "log_v1",
+                timestamp: "2026-01-01T00:01:02.000Z",
+                threadId: "thr_1",
+                event: { type: "item.appended", item: assistantItem },
+            },
+            {
+                seq: 15,
+                eventLogId: "log_v1",
+                timestamp: "2026-01-01T00:01:02.200Z",
+                threadId: "thr_1",
+                event: {
+                    type: "item.delta",
+                    threadId: "thr_1",
+                    turnId: "turn_1",
+                    itemId: "item_msg",
+                    field: "text",
+                    delta: ", world",
+                },
+            },
+            {
+                seq: 16,
+                eventLogId: "log_v1",
+                timestamp: "2026-01-01T00:01:02.400Z",
+                threadId: "thr_1",
+                event: {
+                    type: "item.delta",
+                    threadId: "thr_1",
+                    turnId: "turn_1",
+                    itemId: "item_msg",
+                    field: "text",
+                    delta: "!",
+                    streaming: false,
+                },
+            },
+            {
+                seq: 17,
+                eventLogId: "log_v1",
+                timestamp: "2026-01-01T00:01:03.000Z",
+                threadId: "thr_1",
+                event: { type: "item.appended", item: toolItem },
+            },
+            {
+                seq: 18,
+                eventLogId: "log_v1",
+                timestamp: "2026-01-01T00:01:03.500Z",
+                threadId: "thr_1",
+                event: {
+                    type: "item.delta",
+                    threadId: "thr_1",
+                    turnId: "turn_1",
+                    itemId: "item_tool",
+                    field: "output",
+                    delta: "pass 1\n",
+                },
+            },
+            {
+                seq: 19,
+                eventLogId: "log_v1",
+                timestamp: "2026-01-01T00:01:03.800Z",
+                threadId: "thr_1",
+                event: {
+                    type: "item.delta",
+                    threadId: "thr_1",
+                    turnId: "turn_1",
+                    itemId: "item_tool",
+                    field: "output",
+                    delta: "pass 2\n",
+                    status: "completed",
+                    durationMs: 320,
+                },
+            },
+            {
+                seq: 20,
+                eventLogId: "log_v1",
+                timestamp: "2026-01-01T00:01:04.000Z",
+                threadId: "thr_1",
+                event: { type: "item.appended", item: approvalItem },
+            },
+            {
+                seq: 21,
+                eventLogId: "log_v1",
+                timestamp: "2026-01-01T00:01:04.100Z",
+                threadId: "thr_1",
+                event: { type: "approval.requested", approval },
+            },
+            {
+                seq: 22,
+                eventLogId: "log_v1",
+                timestamp: "2026-01-01T00:01:05.000Z",
+                event: { type: "memory.upserted", memory },
+            },
+            {
+                seq: 23,
+                eventLogId: "log_v1",
+                timestamp: "2026-01-01T00:01:06.000Z",
+                threadId: "thr_1",
+                event: { type: "diff.comment_added", comment: diffComment },
+            },
+            {
+                seq: 24,
+                eventLogId: "log_v1",
+                timestamp: "2026-01-01T00:01:07.000Z",
+                threadId: "thr_1",
+                event: {
+                    type: "checkpoint.recorded",
+                    threadId: "thr_1",
+                    turnId: "turn_1",
+                    checkpointRef: "refs/harness/checkpoints/thr_1/turn_1",
+                },
+            },
+        ];
+
+        sockets[0].receiveServer({ type: "event_delta", events: envelopes });
+
+        const mid = getSnapshot();
+        assert.equal(mid.shellSeq, 24);
+        assert.equal(mid.threads.thr_1.runState, "running");
+        assert.equal(mid.threads.thr_1.pendingApprovalCount, 1);
+        assert.equal(mid.pendingApprovals.appr_1.toolName, "ds_bash_run");
+        assert.equal(mid.memories.mem_1.title, "Formatting");
+
+        const detail = mid.threadDetails.thr_1;
+        assert.equal(detail.seq, 24);
+        assert.equal(detail.turns[0].checkpointRef, "refs/harness/checkpoints/thr_1/turn_1");
+        assert.equal(detail.diffComments.length, 1);
+        assert.equal(detail.diffComments[0].body, "Add jitter test");
+
+        const thinkRes = detail.items.find((i) => i.id === "item_think");
+        assert.equal(thinkRes?.kind, "thinking");
+        if (thinkRes?.kind === "thinking") {
+            assert.equal(thinkRes.text, "Plan: run tests");
+            assert.equal(thinkRes.streaming, false);
+        }
+
+        const msgRes = detail.items.find((i) => i.id === "item_msg");
+        assert.equal(msgRes?.kind, "assistant_message");
+        if (msgRes?.kind === "assistant_message") {
+            assert.equal(msgRes.text, "Hello, world!");
+            assert.equal(msgRes.streaming, false);
+        }
+
+        const toolRes = detail.items.find((i) => i.id === "item_tool");
+        assert.equal(toolRes?.kind, "tool_call");
+        if (toolRes?.kind === "tool_call") {
+            assert.equal(toolRes.output, "pass 1\npass 2\n");
+            assert.equal(toolRes.status, "completed");
+            assert.equal(toolRes.durationMs, 320);
+        }
+
+        // Resolve approval, delete memory, complete turn
+        sockets[0].receiveServer({
+            type: "event_delta",
+            events: [
+                {
+                    seq: 25,
+                    eventLogId: "log_v1",
+                    timestamp: "2026-01-01T00:01:08.000Z",
+                    threadId: "thr_1",
+                    event: {
+                        type: "approval.resolved",
+                        approval: {
+                            ...approval,
+                            status: "approved",
+                            decision: "approve",
+                            resolvedAt: "2026-01-01T00:01:08.000Z",
+                        },
+                    },
+                },
+                {
+                    seq: 26,
+                    eventLogId: "log_v1",
+                    timestamp: "2026-01-01T00:01:09.000Z",
+                    event: { type: "memory.deleted", memoryId: "mem_1" },
+                },
+                {
+                    seq: 27,
+                    eventLogId: "log_v1",
+                    timestamp: "2026-01-01T00:01:10.000Z",
+                    threadId: "thr_1",
+                    event: {
+                        type: "turn.completed",
+                        turn: makeTurn("turn_1", "thr_1", {
+                            state: "completed",
+                            checkpointRef: "refs/harness/checkpoints/thr_1/turn_1",
+                            finishedAt: "2026-01-01T00:01:10.000Z",
+                        }),
+                    },
+                },
+            ],
+        });
+
+        const finalState = getSnapshot();
+        assert.equal(finalState.threads.thr_1.pendingApprovalCount, 0);
+        assert.equal(finalState.pendingApprovals.appr_1, undefined);
+        assert.equal(finalState.memories.mem_1, undefined);
+        assert.equal(finalState.threads.thr_1.runState, "completed");
+        const resolvedApprItem = finalState.threadDetails.thr_1.items.find(
+            (i) => i.id === "item_appr",
+        );
+        assert.equal(resolvedApprItem?.kind, "approval");
+        if (resolvedApprItem?.kind === "approval") {
+            assert.equal(resolvedApprItem.status, "approved");
+            assert.equal(resolvedApprItem.decision, "approve");
+        }
+
+        // Switching away unsubscribes previous thread while retaining short-lived cache
+        client.selectThread("thr_child");
+        assert.deepEqual(sockets[0].sent[3], {
+            type: "unsubscribe_thread",
+            threadId: "thr_1",
+        });
+        assert.deepEqual(sockets[0].sent[4], {
+            type: "subscribe_thread",
+            threadId: "thr_child",
+        });
+        assert.ok(getSnapshot().threadDetails.thr_1, "cached detail retained for instant back nav");
+
+        // Switching back re-subscribes with cached cursor
+        client.selectThread("thr_1");
+        assert.deepEqual(sockets[0].sent[5], {
+            type: "unsubscribe_thread",
+            threadId: "thr_child",
+        });
+        assert.deepEqual(sockets[0].sent[6], {
+            type: "subscribe_thread",
+            threadId: "thr_1",
+            cursor: { eventLogId: "log_v1", seq: 27 },
+        });
+
+        assert.ok(snapshots.length > 5);
+        unsubscribe();
+        client.disconnect();
+    });
+
+    it("deduplicates stale (seq, eventLogId) events and triggers resync when eventLogId changes", async () => {
+        const sockets: FakeWebSocket[] = [];
+        const client = new HarnessClient({
+            baseUrl: "http://127.0.0.1:4310",
+            backoffBaseMs: 20,
+            backoffMaxMs: 50,
+            random: () => 0.5,
+            webSocketFactory: (url) => {
+                const ws = new FakeWebSocket(url);
+                sockets.push(ws);
+                return ws;
+            },
+        });
+
+        client.connect();
+        completeHandshake(sockets[0], "log_A", 10);
+        sockets[0].receiveServer({
+            type: "shell_snapshot",
+            snapshot: makeShellSnapshot({ eventLogId: "log_A", seq: 10 }),
+        });
+
+        client.selectThread("thr_1");
+        sockets[0].receiveServer({
+            type: "thread_snapshot",
+            snapshot: makeThreadSnapshot({
+                eventLogId: "log_A",
+                seq: 10,
+                items: [
+                    {
+                        kind: "assistant_message",
+                        id: "msg_1",
+                        threadId: "thr_1",
+                        turnId: "turn_1",
+                        seq: 10,
+                        text: "Base",
+                        streaming: true,
+                        createdAt: "2026-01-01T00:00:00.000Z",
+                    },
+                ],
+            }),
+        });
+
+        // Apply seq 11 once
+        const delta11: StoredEventEnvelope = {
+            seq: 11,
+            eventLogId: "log_A",
+            timestamp: "2026-01-01T00:01:00.000Z",
+            threadId: "thr_1",
+            event: {
+                type: "item.delta",
+                threadId: "thr_1",
+                turnId: "turn_1",
+                itemId: "msg_1",
+                field: "text",
+                delta: " + chunk",
+            },
+        };
+        sockets[0].receiveServer({ type: "event_delta", events: [delta11] });
+        const stateAfter11 = client.getSnapshot();
+        assert.equal(stateAfter11.shellSeq, 11);
+
+        // Re-deliver stale seq 11 and seq 9 -> strictly ignored (exact same reference!)
+        sockets[0].receiveServer({
+            type: "event_delta",
+            events: [delta11, { ...delta11, seq: 9 }],
+        });
+        assert.equal(client.getSnapshot(), stateAfter11);
+        const msgItem = client.getSnapshot().threadDetails.thr_1.items[0];
+        assert.equal(msgItem.kind, "assistant_message");
+        if (msgItem.kind === "assistant_message") {
+            assert.equal(msgItem.text, "Base + chunk");
+        }
+
+        // Now deliver an event with a DIFFERENT eventLogId -> flags needsResync & triggers fresh subscribe_shell + subscribe_thread
+        const sentBeforeResync = sockets[0].sent.length;
+        sockets[0].receiveServer({
+            type: "event_delta",
+            events: [
+                {
+                    seq: 1,
+                    eventLogId: "log_B",
+                    timestamp: "2026-01-01T00:02:00.000Z",
+                    threadId: "thr_1",
+                    event: {
+                        type: "item.delta",
+                        threadId: "thr_1",
+                        turnId: "turn_1",
+                        itemId: "msg_1",
+                        field: "text",
+                        delta: " SHOULD_NOT_APPLY",
+                    },
+                },
+            ],
+        });
+
+        assert.equal(client.getSnapshot().needsResync, true);
+        assert.equal(client.getSnapshot().eventLogId, "log_A");
+        assert.deepEqual(sockets[0].sent.slice(sentBeforeResync), [
+            { type: "subscribe_shell" },
+            { type: "subscribe_thread", threadId: "thr_1" },
+        ]);
+
+        // Fresh snapshot for log_B clears needsResync and evicts stale log_A thread detail
+        sockets[0].receiveServer({
+            type: "shell_snapshot",
+            snapshot: makeShellSnapshot({ eventLogId: "log_B", seq: 3 }),
+        });
+        assert.equal(client.getSnapshot().needsResync, false);
+        assert.equal(client.getSnapshot().eventLogId, "log_B");
+        assert.equal(client.getSnapshot().shellSeq, 3);
+        assert.equal(client.getSnapshot().threadDetails.thr_1, undefined);
+
+        // Reconnect with SAME eventLogId sends cursor; reconnect with NEW eventLogId omits cursor
+        sockets[0].drop(1006, "blip");
+        await sleep(40);
+        assert.equal(sockets.length, 2);
+        completeHandshake(sockets[1], "log_B", 5);
+        assert.deepEqual(sockets[1].sent[1], {
+            type: "subscribe_shell",
+            cursor: { eventLogId: "log_B", seq: 3 },
+        });
+        assert.deepEqual(sockets[1].sent[2], {
+            type: "subscribe_thread",
+            threadId: "thr_1",
+        });
+
+        sockets[1].drop(1006, "server reset");
+        await sleep(70);
+        assert.equal(sockets.length, 3);
+        completeHandshake(sockets[2], "log_C", 1);
+        assert.equal(client.getSnapshot().needsResync, true);
+        assert.deepEqual(sockets[2].sent[1], {
+            type: "subscribe_shell",
+        });
+
+        client.disconnect();
+    });
+
+    it("correlates sendCommand by requestId, handles command_error, and never auto-replays on disconnect", async () => {
+        const sockets: FakeWebSocket[] = [];
+        const client = new HarnessClient({
+            baseUrl: "http://127.0.0.1:4310",
+            backoffBaseMs: 20,
+            backoffMaxMs: 40,
+            commandTimeoutMs: 500,
+            random: () => 0.25,
+            webSocketFactory: (url) => {
+                const ws = new FakeWebSocket(url);
+                sockets.push(ws);
+                return ws;
+            },
+        });
+
+        // Rejects immediately when disconnected
+        await assert.rejects(
+            () => client.abortThread("thr_1"),
+            /Cannot send command "thread\.abort" while connection is disconnected/,
+        );
+
+        client.connect();
+        completeHandshake(sockets[0]);
+
+        // Issue two concurrent commands and answer out-of-order
+        const p1 = client.createProject({
+            name: "Alpha",
+            target: { instance: "local", path: "/alpha" },
+        });
+        const p2 = client.sendMessage({
+            threadId: "thr_1",
+            message: "Hello",
+            mode: "steer",
+        });
+
+        const cmdFrames = sockets[0].sent.filter(
+            (m): m is Extract<WsClientMessage, { type: "command" }> => m.type === "command",
+        );
+        assert.equal(cmdFrames.length, 2);
+        assert.equal(cmdFrames[0].command.type, "project.create");
+        assert.equal(cmdFrames[1].command.type, "thread.send");
+        assert.notEqual(cmdFrames[0].requestId, cmdFrames[1].requestId);
+
+        // Answer second command with error, first with ack
+        sockets[0].receiveServer({
+            type: "command_error",
+            requestId: cmdFrames[1].requestId,
+            code: "STEER_UNSUPPORTED",
+            message: "Driver does not support steer",
+            detail: { driver: "acp" },
+        });
+        sockets[0].receiveServer({
+            type: "command_ack",
+            requestId: cmdFrames[0].requestId,
+            result: { projectId: "proj_alpha" },
+        });
+
+        assert.deepEqual(await p1, { projectId: "proj_alpha" });
+        await assert.rejects(
+            () => p2,
+            (error: unknown) => {
+                assert.ok(error instanceof HarnessCommandError);
+                assert.equal(error.code, "STEER_UNSUPPORTED");
+                assert.equal(error.requestId, cmdFrames[1].requestId);
+                assert.deepEqual(error.detail, { driver: "acp" });
+                return true;
+            },
+        );
+
+        // In-flight mutation rejects on disconnect and is NEVER replayed after reconnect
+        const pendingMutation = client.terminateThread("thr_1", "done");
+        const countBeforeDrop = sockets[0].sent.length;
+        assert.equal(countBeforeDrop, 5); // hello, subscribe_shell, 3 commands
+
+        sockets[0].drop(1006, "socket died");
+        await assert.rejects(() => pendingMutation, /Connection lost before command ack/);
+
+        await sleep(40);
+        assert.equal(sockets.length, 2);
+        completeHandshake(sockets[1]);
+        // Only hello + subscribe_shell were sent on the new socket — NO replayed command!
+        assert.deepEqual(
+            sockets[1].sent.map((m) => m.type),
+            ["hello", "subscribe_shell"],
+        );
+
+        // Verify remaining convenience commands serialize cleanly
+        const conveniencePromises = [
+            client.createThread({ projectId: "proj_1", title: "T" }),
+            client.abortThread("thr_1"),
+            client.rollbackThread("thr_1", "turn_1"),
+            client.switchDriver("thr_1", "drv_codex", "o3"),
+            client.resolveApproval("appr_1", "approve", "looks safe"),
+            client.upsertMemory({
+                scope: "global",
+                key: "pref",
+                title: "Pref",
+                content: "Concise",
+            }),
+            client.deleteMemory("mem_1"),
+            client.addDiffComment({
+                threadId: "thr_1",
+                filePath: "a.ts",
+                line: 10,
+                body: "nit",
+                sendToAgent: true,
+            }),
+            client.upsertDriver({
+                id: "drv_2",
+                name: "Claude",
+                driver: "claude",
+                enabled: true,
+            }),
+            client.upsertSchedule({
+                projectId: "proj_1",
+                name: "Nightly",
+                cronExpr: "0 2 * * *",
+                prompt: "Run checks",
+                enabled: true,
+            }),
+        ];
+
+        const batchFrames = sockets[1].sent.filter(
+            (m): m is Extract<WsClientMessage, { type: "command" }> => m.type === "command",
+        );
+        assert.deepEqual(
+            batchFrames.map((f) => f.command.type),
+            [
+                "thread.create",
+                "thread.abort",
+                "thread.rollback",
+                "thread.switch_driver",
+                "approval.resolve",
+                "memory.upsert",
+                "memory.delete",
+                "diff.add_comment",
+                "driver.upsert",
+                "schedule.upsert",
+            ],
+        );
+
+        for (const frame of batchFrames) {
+            sockets[1].receiveServer({
+                type: "command_ack",
+                requestId: frame.requestId,
+                result: { ok: true },
+            });
+        }
+        await Promise.all(conveniencePromises);
+
+        // Command timeout test
+        await assert.rejects(
+            () => client.abortThread("thr_1", { timeoutMs: 25 }),
+            /timed out after 25ms/,
+        );
+
+        client.disconnect();
+    });
+
+    it("probes healthy sockets without replacing them and replaces dead sockets on probe timeout", async () => {
+        const sockets: FakeWebSocket[] = [];
+        let nowMs = 1_000;
+        const client = new HarnessClient({
+            baseUrl: "http://127.0.0.1:4310",
+            probeTimeoutMs: 40,
+            now: () => nowMs,
+            webSocketFactory: (url) => {
+                const ws = new FakeWebSocket(url);
+                sockets.push(ws);
+                return ws;
+            },
+        });
+
+        client.connect();
+        completeHandshake(sockets[0]);
+
+        // Healthy probe: sends ping, receives pong, keeps socket[0]
+        const healthyPromise = client.probeConnection();
+        const pingMsg = sockets[0].sent.find(
+            (m): m is Extract<WsClientMessage, { type: "ping" }> => m.type === "ping",
+        );
+        assert.ok(pingMsg);
+        assert.equal(pingMsg.ts, 1_000);
+        sockets[0].receiveServer({ type: "pong", ts: 1_000, serverTs: 1_005 });
+
+        const isHealthy = await healthyPromise;
+        assert.equal(isHealthy, true);
+        assert.equal(sockets.length, 1);
+        assert.equal(sockets[0].readyState, WS_READY_STATE_OPEN);
+
+        // Dead socket probe: no pong arrives -> resolves false, closes dead socket, spawns replacement
+        nowMs = 2_000;
+        const deadPromise = client.probeConnection();
+        const deadResult = await deadPromise;
+        assert.equal(deadResult, false);
+        assert.equal(sockets[0].readyState, WS_READY_STATE_CLOSED);
+        assert.equal(sockets.length, 2);
+        assert.equal(client.getSnapshot().connectionState, "reconnecting");
+
+        completeHandshake(sockets[1]);
+        assert.equal(client.getSnapshot().connectionState, "connected");
+
+        client.disconnect();
+    });
+
+    it("stops retrying on auth_failed close codes and computes capped jittered backoff", () => {
+        // Pure backoff verification
+        assert.equal(
+            computeReconnectDelayMs(1, 400, 15_000, () => 0),
+            200,
+        );
+        assert.equal(
+            computeReconnectDelayMs(1, 400, 15_000, () => 1),
+            400,
+        );
+        assert.equal(
+            computeReconnectDelayMs(2, 400, 15_000, () => 1),
+            800,
+        );
+        assert.equal(
+            computeReconnectDelayMs(10, 400, 15_000, () => 1),
+            15_000,
+        );
+        assert.equal(
+            computeReconnectDelayMs(10, 400, 15_000, () => 0),
+            7_500,
+        );
+
+        const sockets: FakeWebSocket[] = [];
+        const client = new HarnessClient({
+            baseUrl: "https://dev.example.com/web/extensions/harness/",
+            backoffBaseMs: 10,
+            webSocketFactory: (url) => {
+                const ws = new FakeWebSocket(url);
+                sockets.push(ws);
+                return ws;
+            },
+        });
+
+        assert.equal(
+            deriveWebSocketUrl("https://dev.example.com/web/extensions/harness/"),
+            "wss://dev.example.com/web/extensions/harness/ws",
+        );
+
+        client.connect();
+        sockets[0].open();
+        sockets[0].drop(4401, "Invalid gateway token");
+
+        assert.equal(client.getSnapshot().connectionState, "auth_failed");
+        assert.equal(client.getSnapshot().connectionError, "Invalid gateway token");
+        assert.equal(sockets.length, 1);
+
+        client.disconnect();
+    });
+
+    it("supports HTTP helper endpoints with auth headers and typed error handling", async () => {
+        const requests: Array<{ url: string; headers?: Record<string, string> }> = [];
+        const mockFetch: FetchLike = async (input, init) => {
+            requests.push({ url: input, headers: init?.headers });
+            if (input.endsWith("/api/health")) {
+                return {
+                    ok: true,
+                    status: 200,
+                    statusText: "OK",
+                    json: async () => ({ ok: true, version: "0.1.0", eventLogId: "log_1" }),
+                    text: async () => "",
+                };
+            }
+            if (input.includes("/api/threads/search")) {
+                return {
+                    ok: true,
+                    status: 200,
+                    statusText: "OK",
+                    json: async () => ({ threads: [makeThread("thr_search")] }),
+                    text: async () => "",
+                };
+            }
+            if (input.includes("/api/threads/thr_1")) {
+                return {
+                    ok: true,
+                    status: 200,
+                    statusText: "OK",
+                    json: async () => makeThreadSnapshot(),
+                    text: async () => "",
+                };
+            }
+            if (input.includes("/api/memories")) {
+                return {
+                    ok: true,
+                    status: 200,
+                    statusText: "OK",
+                    json: async () => ({
+                        memories: [
+                            {
+                                id: "mem_1",
+                                scope: "project",
+                                projectId: "proj_1",
+                                key: "k",
+                                title: "T",
+                                content: "C",
+                                tags: [],
+                                createdAt: "2026-01-01T00:00:00.000Z",
+                                updatedAt: "2026-01-01T00:00:00.000Z",
+                            },
+                        ],
+                    }),
+                    text: async () => "",
+                };
+            }
+            return {
+                ok: false,
+                status: 404,
+                statusText: "Not Found",
+                json: async () => ({}),
+                text: async () => "not found",
+            };
+        };
+
+        const client = new HarnessClient({
+            baseUrl: "http://127.0.0.1:4310/",
+            getToken: () => "tok_123",
+            fetch: mockFetch,
+        });
+
+        const health = await client.getHealth();
+        assert.equal(health.ok, true);
+        assert.equal(requests[0].headers?.authorization, "Bearer tok_123");
+
+        const detail = await client.getThreadDetail("thr_1");
+        assert.equal(detail.thread.id, "thr_1");
+
+        const memories = await client.listMemories({
+            scope: "project",
+            projectId: "proj_1",
+            query: "style",
+            limit: 5,
+        });
+        assert.equal(memories.length, 1);
+        assert.equal(
+            requests[2].url,
+            "http://127.0.0.1:4310/api/memories?scope=project&projectId=proj_1&q=style&limit=5",
+        );
+
+        const threads = await client.searchThreads({
+            query: "fix",
+            projectId: "proj_1",
+            limit: 10,
+        });
+        assert.equal(threads[0].id, "thr_search");
+        assert.equal(
+            requests[3].url,
+            "http://127.0.0.1:4310/api/threads/search?q=fix&projectId=proj_1&limit=10",
+        );
+
+        await assert.rejects(
+            () => client.getThreadDetail("missing"),
+            (error: unknown) => {
+                assert.ok(error instanceof HarnessHttpError);
+                assert.equal(error.status, 404);
+                assert.equal(error.body, "not found");
+                return true;
+            },
+        );
+    });
+
+    it("pure projection reducer preserves immutability for thread.terminated and turn.state_changed", () => {
+        let state = createInitialHarnessClientState();
+        state = applyShellSnapshot(state, makeShellSnapshot());
+        state = applyThreadSnapshot(
+            state,
+            makeThreadSnapshot({
+                turns: [makeTurn("turn_1", "thr_1", { state: "starting" })],
+            }),
+        );
+
+        const before = state;
+        state = applyEventEnvelope(state, {
+            seq: 11,
+            eventLogId: "log_v1",
+            timestamp: "2026-01-01T00:02:00.000Z",
+            threadId: "thr_1",
+            event: {
+                type: "turn.state_changed",
+                threadId: "thr_1",
+                turnId: "turn_1",
+                state: "failed",
+                error: "provider crashed",
+            },
+        });
+        state = applyEventEnvelope(state, {
+            seq: 12,
+            eventLogId: "log_v1",
+            timestamp: "2026-01-01T00:03:00.000Z",
+            threadId: "thr_1",
+            event: {
+                type: "thread.terminated",
+                threadId: "thr_1",
+                path: "/a7k2m9/main",
+                reason: "user closed",
+            },
+        });
+
+        assert.equal(before.threads.thr_1.lifecycle, "alive");
+        assert.equal(before.threadDetails.thr_1.turns[0].state, "starting");
+        assert.equal(state.threads.thr_1.lifecycle, "terminated");
+        assert.equal(state.threads.thr_1.runState, "failed");
+        assert.equal(state.threadDetails.thr_1.turns[0].state, "failed");
+        assert.equal(state.threadDetails.thr_1.turns[0].error, "provider crashed");
+    });
+});

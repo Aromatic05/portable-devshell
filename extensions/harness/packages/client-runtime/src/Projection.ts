@@ -1,0 +1,770 @@
+import type {
+    ApprovalRecord,
+    BoardPostRecord,
+    ChannelAdapterStatus,
+    DiffCommentRecord,
+    DiffFileRecord,
+    HarnessEvent,
+    MemoryRecord,
+    ProjectRecord,
+    SessionRecord,
+    ShellSnapshot,
+    StepItem,
+    StoredEventEnvelope,
+    ThreadDetailSnapshot,
+    ThreadRecord,
+    TurnRecord,
+} from "@portable-devshell/harness-contracts";
+import type { ConnectionState } from "./Transport.js";
+
+export interface ThreadDetailState {
+    seq: number;
+    eventLogId: string;
+    turns: TurnRecord[];
+    items: StepItem[];
+    diff: DiffFileRecord[];
+    diffComments: DiffCommentRecord[];
+}
+
+export interface HarnessClientState {
+    connectionState: ConnectionState;
+    connectionError?: string;
+    eventLogId?: string;
+    shellSeq: number;
+    needsResync: boolean;
+    projects: Record<string, ProjectRecord>;
+    sessions: Record<string, SessionRecord>;
+    threads: Record<string, ThreadRecord>;
+    drivers: ShellSnapshot["drivers"];
+    instances: ShellSnapshot["instances"];
+    channels: ChannelAdapterStatus[];
+    controlConnected: boolean;
+    pendingApprovals: Record<string, ApprovalRecord>;
+    memories: Record<string, MemoryRecord>;
+    boardPosts: Record<string, BoardPostRecord[]>;
+    activeThreadId?: string;
+    threadDetails: Record<string, ThreadDetailState>;
+}
+
+export function createInitialHarnessClientState(): HarnessClientState {
+    return {
+        connectionState: "disconnected",
+        shellSeq: 0,
+        needsResync: false,
+        projects: {},
+        sessions: {},
+        threads: {},
+        drivers: [],
+        instances: [],
+        channels: [],
+        controlConnected: false,
+        pendingApprovals: {},
+        memories: {},
+        boardPosts: {},
+        threadDetails: {},
+    };
+}
+
+export function applyConnectionState(
+    state: HarnessClientState,
+    connectionState: ConnectionState,
+    connectionError?: string,
+): HarnessClientState {
+    if (state.connectionState === connectionState && state.connectionError === connectionError) {
+        return state;
+    }
+    return {
+        ...state,
+        connectionState,
+        connectionError,
+    };
+}
+
+export function setActiveThread(
+    state: HarnessClientState,
+    threadId: string | undefined,
+): HarnessClientState {
+    if (state.activeThreadId === threadId) {
+        return state;
+    }
+    return {
+        ...state,
+        activeThreadId: threadId,
+    };
+}
+
+export function markNeedsResync(state: HarnessClientState): HarnessClientState {
+    if (state.needsResync) {
+        return state;
+    }
+    return {
+        ...state,
+        needsResync: true,
+    };
+}
+
+export function removeThreadDetail(
+    state: HarnessClientState,
+    threadId: string,
+): HarnessClientState {
+    if (!(threadId in state.threadDetails)) {
+        return state;
+    }
+    const nextDetails: Record<string, ThreadDetailState> = { ...state.threadDetails };
+    delete nextDetails[threadId];
+    return {
+        ...state,
+        threadDetails: nextDetails,
+    };
+}
+
+function indexById<T extends { id: string }>(items: readonly T[]): Record<string, T> {
+    const record: Record<string, T> = {};
+    for (const item of items) {
+        record[item.id] = item;
+    }
+    return record;
+}
+
+function indexSessions(sessions: readonly SessionRecord[]): Record<string, SessionRecord> {
+    const record: Record<string, SessionRecord> = {};
+    for (const session of sessions) {
+        record[session.sid] = session;
+    }
+    return record;
+}
+
+function countPendingApprovalsForThread(
+    pendingApprovals: Readonly<Record<string, ApprovalRecord>>,
+    threadId: string,
+): number {
+    let count = 0;
+    for (const approval of Object.values(pendingApprovals)) {
+        if (approval.threadId === threadId && approval.status === "pending") {
+            count += 1;
+        }
+    }
+    return count;
+}
+
+export function applyShellSnapshot(
+    state: HarnessClientState,
+    snapshot: ShellSnapshot,
+): HarnessClientState {
+    const logChanged = state.eventLogId !== undefined && state.eventLogId !== snapshot.eventLogId;
+
+    const nextThreadDetails: Record<string, ThreadDetailState> = {};
+    for (const [threadId, detail] of Object.entries(state.threadDetails)) {
+        if (detail.eventLogId === snapshot.eventLogId) {
+            nextThreadDetails[threadId] = detail;
+        }
+    }
+
+    const nextThreads: Record<string, ThreadRecord> = {};
+    if (!logChanged) {
+        // Preserve previously loaded thread-family records whose detail cache is still active,
+        // then overlay authoritative partial shell snapshot records on top.
+        for (const [threadId, existing] of Object.entries(state.threads)) {
+            if (threadId in nextThreadDetails || existing.parentThreadId !== undefined) {
+                nextThreads[threadId] = existing;
+            }
+        }
+    }
+    for (const thread of snapshot.threads) {
+        nextThreads[thread.id] = thread;
+    }
+
+    return {
+        ...state,
+        eventLogId: snapshot.eventLogId,
+        shellSeq: snapshot.seq,
+        needsResync: false,
+        projects: indexById(snapshot.projects),
+        sessions: indexSessions(snapshot.sessions),
+        threads: nextThreads,
+        drivers: [...snapshot.drivers],
+        instances: [...snapshot.instances],
+        channels: [...snapshot.channels],
+        controlConnected: snapshot.controlConnected,
+        pendingApprovals: indexById(snapshot.pendingApprovals),
+        memories: logChanged ? {} : state.memories,
+        boardPosts: logChanged ? {} : state.boardPosts,
+        threadDetails: nextThreadDetails,
+    };
+}
+
+export function applyThreadSnapshot(
+    state: HarnessClientState,
+    snapshot: ThreadDetailSnapshot,
+): HarnessClientState {
+    const logChanged = state.eventLogId !== undefined && state.eventLogId !== snapshot.eventLogId;
+
+    const nextThreads: Record<string, ThreadRecord> = {
+        ...state.threads,
+        [snapshot.thread.id]: snapshot.thread,
+    };
+    for (const child of snapshot.children) {
+        nextThreads[child.id] = child;
+    }
+
+    const nextApprovals: Record<string, ApprovalRecord> = {};
+    for (const [id, approval] of Object.entries(state.pendingApprovals)) {
+        if (approval.threadId !== snapshot.thread.id) {
+            nextApprovals[id] = approval;
+        }
+    }
+    for (const approval of snapshot.pendingApprovals) {
+        if (approval.status === "pending") {
+            nextApprovals[approval.id] = approval;
+        }
+    }
+
+    const detail: ThreadDetailState = {
+        seq: snapshot.seq,
+        eventLogId: snapshot.eventLogId,
+        turns: [...snapshot.turns],
+        items: [...snapshot.items],
+        diff: [...snapshot.diff],
+        diffComments: [...snapshot.diffComments],
+    };
+
+    return {
+        ...state,
+        eventLogId: state.eventLogId ?? snapshot.eventLogId,
+        needsResync: state.needsResync || logChanged,
+        threads: nextThreads,
+        pendingApprovals: nextApprovals,
+        threadDetails: {
+            ...state.threadDetails,
+            [snapshot.thread.id]: detail,
+        },
+    };
+}
+
+function resolveEventThreadId(envelope: StoredEventEnvelope): string | undefined {
+    const event = envelope.event;
+    switch (event.type) {
+        case "thread.created":
+        case "thread.updated":
+            return event.thread.id;
+        case "thread.terminated":
+            return event.threadId;
+        case "turn.started":
+        case "turn.completed":
+            return event.turn.threadId;
+        case "turn.state_changed":
+        case "item.delta":
+        case "checkpoint.recorded":
+            return event.threadId;
+        case "item.appended":
+            return event.item.threadId;
+        case "approval.requested":
+        case "approval.resolved":
+            return event.approval.threadId;
+        case "diff.comment_added":
+            return event.comment.threadId;
+        default:
+            return envelope.threadId;
+    }
+}
+
+function upsertTurn(turns: readonly TurnRecord[], turn: TurnRecord): TurnRecord[] {
+    const index = turns.findIndex((existing) => existing.id === turn.id);
+    if (index === -1) {
+        return [...turns, turn];
+    }
+    const next = [...turns];
+    next[index] = turn;
+    return next;
+}
+
+function upsertStepItem(items: readonly StepItem[], item: StepItem): StepItem[] {
+    const index = items.findIndex((existing) => existing.id === item.id);
+    if (index === -1) {
+        return [...items, item];
+    }
+    const next = [...items];
+    next[index] = item;
+    return next;
+}
+
+function applyItemDeltaToItem(
+    item: StepItem,
+    event: Extract<HarnessEvent, { type: "item.delta" }>,
+): StepItem {
+    switch (item.kind) {
+        case "assistant_message":
+        case "thinking": {
+            const nextText =
+                event.field === "text" && event.delta !== undefined
+                    ? `${item.text}${event.delta}`
+                    : item.text;
+            const nextStreaming = event.streaming !== undefined ? event.streaming : item.streaming;
+            if (nextText === item.text && nextStreaming === item.streaming) {
+                return item;
+            }
+            return {
+                ...item,
+                text: nextText,
+                streaming: nextStreaming,
+            };
+        }
+        case "user_message":
+        case "system_notice": {
+            if (event.field === "text" && event.delta !== undefined) {
+                return {
+                    ...item,
+                    text: `${item.text}${event.delta}`,
+                };
+            }
+            return item;
+        }
+        case "tool_call": {
+            const nextOutput =
+                (event.field === "output" || event.field === "text") && event.delta !== undefined
+                    ? `${item.output ?? ""}${event.delta}`
+                    : item.output;
+            const nextStatus = event.status !== undefined ? event.status : item.status;
+            const nextError =
+                event.error !== undefined
+                    ? event.error
+                    : event.field === "error" && event.delta !== undefined
+                      ? `${item.error ?? ""}${event.delta}`
+                      : item.error;
+            const nextDurationMs =
+                event.durationMs !== undefined ? event.durationMs : item.durationMs;
+
+            if (
+                nextOutput === item.output &&
+                nextStatus === item.status &&
+                nextError === item.error &&
+                nextDurationMs === item.durationMs
+            ) {
+                return item;
+            }
+            return {
+                ...item,
+                output: nextOutput,
+                status: nextStatus,
+                error: nextError,
+                durationMs: nextDurationMs,
+            };
+        }
+        default:
+            return item;
+    }
+}
+
+function applyEventToThreadDetail(
+    detail: ThreadDetailState,
+    envelope: StoredEventEnvelope,
+): ThreadDetailState {
+    const event = envelope.event;
+    switch (event.type) {
+        case "turn.started":
+        case "turn.completed": {
+            return {
+                ...detail,
+                seq: envelope.seq,
+                turns: upsertTurn(detail.turns, event.turn),
+            };
+        }
+        case "turn.state_changed": {
+            let changed = false;
+            const turns = detail.turns.map((turn) => {
+                if (turn.id !== event.turnId) {
+                    return turn;
+                }
+                changed = true;
+                return {
+                    ...turn,
+                    state: event.state,
+                    ...(event.error !== undefined ? { error: event.error } : {}),
+                };
+            });
+            return {
+                ...detail,
+                seq: envelope.seq,
+                turns: changed ? turns : detail.turns,
+            };
+        }
+        case "item.appended": {
+            return {
+                ...detail,
+                seq: envelope.seq,
+                items: upsertStepItem(detail.items, event.item),
+            };
+        }
+        case "item.delta": {
+            const index = detail.items.findIndex((item) => item.id === event.itemId);
+            if (index === -1) {
+                return {
+                    ...detail,
+                    seq: envelope.seq,
+                };
+            }
+            const existing = detail.items[index];
+            const updated = applyItemDeltaToItem(existing, event);
+            if (updated === existing) {
+                return {
+                    ...detail,
+                    seq: envelope.seq,
+                };
+            }
+            const items = [...detail.items];
+            items[index] = updated;
+            return {
+                ...detail,
+                seq: envelope.seq,
+                items,
+            };
+        }
+        case "approval.resolved": {
+            let changed = false;
+            const items = detail.items.map((item) => {
+                if (item.kind !== "approval" || item.approvalId !== event.approval.id) {
+                    return item;
+                }
+                changed = true;
+                return {
+                    ...item,
+                    status: event.approval.status,
+                    decision: event.approval.decision,
+                    resolvedAt: event.approval.resolvedAt,
+                };
+            });
+            return {
+                ...detail,
+                seq: envelope.seq,
+                items: changed ? items : detail.items,
+            };
+        }
+        case "checkpoint.recorded": {
+            let changed = false;
+            const turns = detail.turns.map((turn) => {
+                if (turn.id !== event.turnId) {
+                    return turn;
+                }
+                changed = true;
+                return {
+                    ...turn,
+                    checkpointRef: event.checkpointRef,
+                };
+            });
+            return {
+                ...detail,
+                seq: envelope.seq,
+                turns: changed ? turns : detail.turns,
+            };
+        }
+        case "diff.comment_added": {
+            const index = detail.diffComments.findIndex(
+                (comment) => comment.id === event.comment.id,
+            );
+            const diffComments =
+                index === -1
+                    ? [...detail.diffComments, event.comment]
+                    : detail.diffComments.map((comment, idx) =>
+                          idx === index ? event.comment : comment,
+                      );
+            return {
+                ...detail,
+                seq: envelope.seq,
+                diffComments,
+            };
+        }
+        default: {
+            return {
+                ...detail,
+                seq: envelope.seq,
+            };
+        }
+    }
+}
+
+function applyShellEvent(
+    state: HarnessClientState,
+    envelope: StoredEventEnvelope,
+): HarnessClientState {
+    const event = envelope.event;
+    switch (event.type) {
+        case "project.upserted": {
+            return {
+                ...state,
+                projects: {
+                    ...state.projects,
+                    [event.project.id]: event.project,
+                },
+            };
+        }
+        case "project.deleted": {
+            if (!(event.projectId in state.projects)) {
+                return state;
+            }
+            const projects = { ...state.projects };
+            delete projects[event.projectId];
+            return {
+                ...state,
+                projects,
+            };
+        }
+        case "session.created":
+        case "session.updated": {
+            return {
+                ...state,
+                sessions: {
+                    ...state.sessions,
+                    [event.session.sid]: event.session,
+                },
+            };
+        }
+        case "thread.created":
+        case "thread.updated": {
+            return {
+                ...state,
+                threads: {
+                    ...state.threads,
+                    [event.thread.id]: event.thread,
+                },
+            };
+        }
+        case "thread.terminated": {
+            const existing = state.threads[event.threadId];
+            if (existing === undefined) {
+                return state;
+            }
+            return {
+                ...state,
+                threads: {
+                    ...state.threads,
+                    [event.threadId]: {
+                        ...existing,
+                        lifecycle: "terminated",
+                        updatedAt: envelope.timestamp,
+                    },
+                },
+            };
+        }
+        case "turn.started": {
+            const existing = state.threads[event.turn.threadId];
+            if (existing === undefined) {
+                return state;
+            }
+            return {
+                ...state,
+                threads: {
+                    ...state.threads,
+                    [event.turn.threadId]: {
+                        ...existing,
+                        runState: event.turn.state,
+                        lastTurnId: event.turn.id,
+                        lastActivity: event.turn.startedAt,
+                        updatedAt: envelope.timestamp,
+                    },
+                },
+            };
+        }
+        case "turn.state_changed": {
+            const existing = state.threads[event.threadId];
+            if (existing === undefined) {
+                return state;
+            }
+            return {
+                ...state,
+                threads: {
+                    ...state.threads,
+                    [event.threadId]: {
+                        ...existing,
+                        runState: event.state,
+                        lastTurnId: event.turnId,
+                        updatedAt: envelope.timestamp,
+                    },
+                },
+            };
+        }
+        case "turn.completed": {
+            const existing = state.threads[event.turn.threadId];
+            if (existing === undefined) {
+                return state;
+            }
+            return {
+                ...state,
+                threads: {
+                    ...state.threads,
+                    [event.turn.threadId]: {
+                        ...existing,
+                        runState: event.turn.state,
+                        lastTurnId: event.turn.id,
+                        lastActivity: event.turn.finishedAt ?? envelope.timestamp,
+                        updatedAt: envelope.timestamp,
+                    },
+                },
+            };
+        }
+        case "item.appended": {
+            const existing = state.threads[event.item.threadId];
+            if (existing === undefined) {
+                return state;
+            }
+            return {
+                ...state,
+                threads: {
+                    ...state.threads,
+                    [event.item.threadId]: {
+                        ...existing,
+                        lastActivity: event.item.createdAt,
+                        updatedAt: envelope.timestamp,
+                    },
+                },
+            };
+        }
+        case "approval.requested": {
+            const pendingApprovals: Record<string, ApprovalRecord> = {
+                ...state.pendingApprovals,
+            };
+            if (event.approval.status === "pending") {
+                pendingApprovals[event.approval.id] = event.approval;
+            }
+            const existingThread = state.threads[event.approval.threadId];
+            const threads =
+                existingThread === undefined
+                    ? state.threads
+                    : {
+                          ...state.threads,
+                          [event.approval.threadId]: {
+                              ...existingThread,
+                              pendingApprovalCount: countPendingApprovalsForThread(
+                                  pendingApprovals,
+                                  event.approval.threadId,
+                              ),
+                              updatedAt: envelope.timestamp,
+                          },
+                      };
+            return {
+                ...state,
+                pendingApprovals,
+                threads,
+            };
+        }
+        case "approval.resolved": {
+            const pendingApprovals: Record<string, ApprovalRecord> = {
+                ...state.pendingApprovals,
+            };
+            delete pendingApprovals[event.approval.id];
+            const existingThread = state.threads[event.approval.threadId];
+            const threads =
+                existingThread === undefined
+                    ? state.threads
+                    : {
+                          ...state.threads,
+                          [event.approval.threadId]: {
+                              ...existingThread,
+                              pendingApprovalCount: countPendingApprovalsForThread(
+                                  pendingApprovals,
+                                  event.approval.threadId,
+                              ),
+                              updatedAt: envelope.timestamp,
+                          },
+                      };
+            return {
+                ...state,
+                pendingApprovals,
+                threads,
+            };
+        }
+        case "memory.upserted": {
+            return {
+                ...state,
+                memories: {
+                    ...state.memories,
+                    [event.memory.id]: event.memory,
+                },
+            };
+        }
+        case "memory.deleted": {
+            if (!(event.memoryId in state.memories)) {
+                return state;
+            }
+            const memories = { ...state.memories };
+            delete memories[event.memoryId];
+            return {
+                ...state,
+                memories,
+            };
+        }
+        case "board.posted": {
+            const existing = state.boardPosts[event.post.sid] ?? [];
+            if (existing.some((post) => post.id === event.post.id)) {
+                return state;
+            }
+            return {
+                ...state,
+                boardPosts: {
+                    ...state.boardPosts,
+                    [event.post.sid]: [...existing, event.post],
+                },
+            };
+        }
+        case "item.delta":
+        case "checkpoint.recorded":
+        case "diff.comment_added":
+            return state;
+    }
+}
+
+export function applyEventEnvelope(
+    state: HarnessClientState,
+    envelope: StoredEventEnvelope,
+): HarnessClientState {
+    if (state.eventLogId !== undefined && envelope.eventLogId !== state.eventLogId) {
+        return markNeedsResync(state);
+    }
+
+    const threadId = resolveEventThreadId(envelope);
+    const existingDetail = threadId !== undefined ? state.threadDetails[threadId] : undefined;
+
+    if (existingDetail !== undefined && existingDetail.eventLogId !== envelope.eventLogId) {
+        return markNeedsResync(state);
+    }
+
+    const shouldApplyShell = state.eventLogId === undefined || envelope.seq > state.shellSeq;
+    const shouldApplyDetail = existingDetail !== undefined && envelope.seq > existingDetail.seq;
+
+    if (!shouldApplyShell && !shouldApplyDetail) {
+        return state;
+    }
+
+    let nextState = state;
+    if (shouldApplyShell) {
+        nextState = applyShellEvent(nextState, envelope);
+        nextState = {
+            ...nextState,
+            eventLogId: nextState.eventLogId ?? envelope.eventLogId,
+            shellSeq: envelope.seq,
+        };
+    }
+
+    if (shouldApplyDetail && threadId !== undefined && existingDetail !== undefined) {
+        const updatedDetail = applyEventToThreadDetail(existingDetail, envelope);
+        nextState = {
+            ...nextState,
+            threadDetails: {
+                ...nextState.threadDetails,
+                [threadId]: updatedDetail,
+            },
+        };
+    }
+
+    return nextState;
+}
+
+export function applyEventEnvelopes(
+    state: HarnessClientState,
+    envelopes: readonly StoredEventEnvelope[],
+): HarnessClientState {
+    let current = state;
+    for (const envelope of envelopes) {
+        current = applyEventEnvelope(current, envelope);
+    }
+    return current;
+}

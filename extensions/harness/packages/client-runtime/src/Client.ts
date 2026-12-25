@@ -1,0 +1,663 @@
+import type {
+    ApprovalDecision,
+    DriverInstanceConfig,
+    HarnessCommand,
+    JsonValue,
+    MemoryRecord,
+    MemoryScope,
+    ReplayCursor,
+    ThreadDetailSnapshot,
+    ThreadRecord,
+    WsClientKind,
+    WsServerMessage,
+} from "@portable-devshell/harness-contracts";
+import {
+    applyConnectionState,
+    applyEventEnvelopes,
+    applyShellSnapshot,
+    applyThreadSnapshot,
+    createInitialHarnessClientState,
+    markNeedsResync,
+    removeThreadDetail,
+    setActiveThread,
+    type HarnessClientState,
+} from "./Projection.js";
+import {
+    ConnectionSupervisor,
+    type ActiveThreadSubscription,
+    type ConnectionState,
+    type SendCommandOptions,
+    type WebSocketFactory,
+} from "./Transport.js";
+
+export const DEFAULT_THREAD_CACHE_TTL_MS = 60_000;
+export const DEFAULT_MAX_CACHED_THREADS = 12;
+
+export type StateListener = (state: HarnessClientState) => void;
+
+export interface FetchResponseLike {
+    readonly ok: boolean;
+    readonly status: number;
+    readonly statusText: string;
+    json(): Promise<unknown>;
+    text(): Promise<string>;
+}
+
+export interface FetchRequestInitLike {
+    method?: string;
+    headers?: Record<string, string>;
+    body?: string;
+}
+
+export type FetchLike = (input: string, init?: FetchRequestInitLike) => Promise<FetchResponseLike>;
+
+export class HarnessHttpError extends Error {
+    readonly status: number;
+    readonly url: string;
+    readonly body?: string;
+
+    constructor(status: number, url: string, message: string, body?: string) {
+        super(message);
+        this.name = "HarnessHttpError";
+        this.status = status;
+        this.url = url;
+        this.body = body;
+    }
+}
+
+export interface HarnessHealthResponse {
+    ok: boolean;
+    version?: string;
+    protocolVersion?: string;
+    eventLogId?: string;
+    latestSeq?: number;
+    controlConnected?: boolean;
+    uptimeMs?: number;
+}
+
+export interface ListMemoriesQuery {
+    scope?: MemoryScope;
+    projectId?: string;
+    threadId?: string;
+    query?: string;
+    limit?: number;
+}
+
+export interface SearchThreadsQuery {
+    query: string;
+    projectId?: string;
+    sid?: string;
+    limit?: number;
+}
+
+export interface HarnessClientOptions {
+    baseUrl: string;
+    wsUrl?: string;
+    token?: string;
+    getToken?: () => string | undefined;
+    headers?: Record<string, string>;
+    clientKind?: WsClientKind;
+    clientId?: string;
+    webSocketFactory?: WebSocketFactory;
+    fetch?: FetchLike;
+    backoffBaseMs?: number;
+    backoffMaxMs?: number;
+    healthyResetMs?: number;
+    handshakeTimeoutMs?: number;
+    probeTimeoutMs?: number;
+    commandTimeoutMs?: number;
+    threadCacheTtlMs?: number;
+    maxCachedThreads?: number;
+    random?: () => number;
+    now?: () => number;
+}
+
+type CommandPayload<T extends HarnessCommand["type"]> = Omit<
+    Extract<HarnessCommand, { type: T }>,
+    "type"
+>;
+
+type TimerHandle = ReturnType<typeof setTimeout>;
+
+function stripTrailingSlash(url: string): string {
+    return url.endsWith("/") ? url.slice(0, -1) : url;
+}
+
+export function deriveWebSocketUrl(baseUrl: string, token?: string): string {
+    const parsed = new URL(stripTrailingSlash(baseUrl));
+    if (parsed.protocol === "http:") {
+        parsed.protocol = "ws:";
+    } else if (parsed.protocol === "https:") {
+        parsed.protocol = "wss:";
+    }
+    const basePath = parsed.pathname.endsWith("/") ? parsed.pathname.slice(0, -1) : parsed.pathname;
+    parsed.pathname = `${basePath}/ws`;
+    if (token !== undefined && token.length > 0 && !parsed.searchParams.has("token")) {
+        parsed.searchParams.set("token", token);
+    }
+    return parsed.toString();
+}
+
+function appendTokenToWsUrl(wsUrl: string, token?: string): string {
+    if (token === undefined || token.length === 0) {
+        return wsUrl;
+    }
+    const parsed = new URL(wsUrl);
+    if (!parsed.searchParams.has("token")) {
+        parsed.searchParams.set("token", token);
+    }
+    return parsed.toString();
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+    return typeof value === "object" && value !== null;
+}
+
+function createDefaultFetch(): FetchLike {
+    const fn = globalThis.fetch;
+    if (typeof fn !== "function") {
+        throw new Error("Global fetch is not available in this runtime; provide options.fetch.");
+    }
+    return (input, init) => fn(input, init);
+}
+
+export class HarnessClient {
+    private readonly baseUrl: string;
+    private readonly explicitWsUrl?: string;
+    private readonly options: HarnessClientOptions;
+    private readonly fetchFn: FetchLike;
+    private readonly threadCacheTtlMs: number;
+    private readonly maxCachedThreads: number;
+    private readonly supervisor: ConnectionSupervisor;
+
+    private state: HarnessClientState = createInitialHarnessClientState();
+    private readonly listeners = new Set<StateListener>();
+    private readonly threadCacheEvictionTimers = new Map<string, TimerHandle>();
+    private readonly threadCacheOrder: string[] = [];
+    private resyncRequested = false;
+
+    constructor(options: HarnessClientOptions) {
+        this.options = options;
+        this.baseUrl = stripTrailingSlash(options.baseUrl);
+        this.explicitWsUrl = options.wsUrl;
+        this.fetchFn = options.fetch ?? createDefaultFetch();
+        this.threadCacheTtlMs = options.threadCacheTtlMs ?? DEFAULT_THREAD_CACHE_TTL_MS;
+        this.maxCachedThreads = options.maxCachedThreads ?? DEFAULT_MAX_CACHED_THREADS;
+
+        this.supervisor = new ConnectionSupervisor({
+            url: () => this.resolveWebSocketUrl(),
+            clientKind: options.clientKind,
+            clientId: options.clientId,
+            webSocketFactory: options.webSocketFactory,
+            backoffBaseMs: options.backoffBaseMs,
+            backoffMaxMs: options.backoffMaxMs,
+            healthyResetMs: options.healthyResetMs,
+            handshakeTimeoutMs: options.handshakeTimeoutMs,
+            probeTimeoutMs: options.probeTimeoutMs,
+            commandTimeoutMs: options.commandTimeoutMs,
+            random: options.random,
+            now: options.now,
+            getShellCursor: () => this.getShellCursor(),
+            getActiveThreadSubscription: () => this.getActiveThreadSubscription(),
+            onStateChange: (nextState, error) => this.handleConnectionStateChange(nextState, error),
+            onHelloOk: (message) => this.handleHelloOk(message),
+            onMessage: (message) => this.handleServerMessage(message),
+        });
+    }
+
+    /**
+     * React `useSyncExternalStore`-compatible snapshot getter (bound arrow property).
+     */
+    readonly getSnapshot = (): HarnessClientState => {
+        return this.state;
+    };
+
+    /**
+     * React `useSyncExternalStore`-compatible subscription function (bound arrow property).
+     */
+    readonly subscribe = (listener: StateListener): (() => void) => {
+        this.listeners.add(listener);
+        return () => {
+            this.listeners.delete(listener);
+        };
+    };
+
+    connect(): void {
+        this.supervisor.connect();
+    }
+
+    disconnect(): void {
+        this.clearAllThreadCacheTimers();
+        this.resyncRequested = false;
+        this.supervisor.disconnect();
+    }
+
+    probeConnection(): Promise<boolean> {
+        return this.supervisor.probe();
+    }
+
+    resync(): void {
+        if (this.state.connectionState !== "connected") {
+            return;
+        }
+        this.resyncRequested = true;
+        this.supervisor.resubscribeShell(undefined);
+        if (this.state.activeThreadId !== undefined) {
+            this.supervisor.subscribeThread(this.state.activeThreadId, undefined);
+        }
+    }
+
+    selectThread(threadId: string | undefined): void {
+        const previousThreadId = this.state.activeThreadId;
+        if (previousThreadId === threadId) {
+            return;
+        }
+
+        if (previousThreadId !== undefined) {
+            this.supervisor.unsubscribeThread(previousThreadId);
+            this.scheduleThreadCacheEviction(previousThreadId);
+        }
+
+        if (threadId !== undefined) {
+            this.cancelThreadCacheEviction(threadId);
+            this.touchThreadCacheOrder(threadId);
+        }
+
+        this.updateState(setActiveThread(this.state, threadId));
+
+        if (threadId !== undefined && this.state.connectionState === "connected") {
+            const sub = this.getActiveThreadSubscription();
+            if (sub !== undefined && sub.threadId === threadId) {
+                this.supervisor.subscribeThread(sub.threadId, sub.cursor);
+            }
+        }
+    }
+
+    // ---- Generic & Convenience Commands ----
+
+    sendCommand(command: HarnessCommand, options?: SendCommandOptions): Promise<JsonValue> {
+        return this.supervisor.sendCommand(command, options);
+    }
+
+    createProject(
+        input: CommandPayload<"project.create">,
+        options?: SendCommandOptions,
+    ): Promise<JsonValue> {
+        return this.sendCommand({ type: "project.create", ...input }, options);
+    }
+
+    updateProject(
+        input: CommandPayload<"project.update">,
+        options?: SendCommandOptions,
+    ): Promise<JsonValue> {
+        return this.sendCommand({ type: "project.update", ...input }, options);
+    }
+
+    deleteProject(projectId: string, options?: SendCommandOptions): Promise<JsonValue> {
+        return this.sendCommand({ type: "project.delete", projectId }, options);
+    }
+
+    createThread(
+        input: CommandPayload<"thread.create">,
+        options?: SendCommandOptions,
+    ): Promise<JsonValue> {
+        return this.sendCommand({ type: "thread.create", ...input }, options);
+    }
+
+    sendMessage(
+        input: CommandPayload<"thread.send">,
+        options?: SendCommandOptions,
+    ): Promise<JsonValue> {
+        return this.sendCommand({ type: "thread.send", ...input }, options);
+    }
+
+    abortThread(threadId: string, options?: SendCommandOptions): Promise<JsonValue> {
+        return this.sendCommand({ type: "thread.abort", threadId }, options);
+    }
+
+    terminateThread(
+        threadId: string,
+        reason?: string,
+        options?: SendCommandOptions,
+    ): Promise<JsonValue> {
+        return this.sendCommand(
+            reason === undefined
+                ? { type: "thread.terminate", threadId }
+                : { type: "thread.terminate", threadId, reason },
+            options,
+        );
+    }
+
+    rollbackThread(
+        threadId: string,
+        turnId: string,
+        options?: SendCommandOptions,
+    ): Promise<JsonValue> {
+        return this.sendCommand({ type: "thread.rollback", threadId, turnId }, options);
+    }
+
+    switchDriver(
+        threadId: string,
+        driverInstanceId: string,
+        model?: string,
+        options?: SendCommandOptions,
+    ): Promise<JsonValue> {
+        return this.sendCommand(
+            model === undefined
+                ? { type: "thread.switch_driver", threadId, driverInstanceId }
+                : { type: "thread.switch_driver", threadId, driverInstanceId, model },
+            options,
+        );
+    }
+
+    resolveApproval(
+        approvalId: string,
+        decision: ApprovalDecision,
+        reason?: string,
+        options?: SendCommandOptions,
+    ): Promise<JsonValue> {
+        return this.sendCommand(
+            reason === undefined
+                ? { type: "approval.resolve", approvalId, decision }
+                : { type: "approval.resolve", approvalId, decision, reason },
+            options,
+        );
+    }
+
+    upsertMemory(
+        input: CommandPayload<"memory.upsert">,
+        options?: SendCommandOptions,
+    ): Promise<JsonValue> {
+        return this.sendCommand({ type: "memory.upsert", ...input }, options);
+    }
+
+    deleteMemory(memoryId: string, options?: SendCommandOptions): Promise<JsonValue> {
+        return this.sendCommand({ type: "memory.delete", memoryId }, options);
+    }
+
+    addDiffComment(
+        input: CommandPayload<"diff.add_comment">,
+        options?: SendCommandOptions,
+    ): Promise<JsonValue> {
+        return this.sendCommand({ type: "diff.add_comment", ...input }, options);
+    }
+
+    upsertDriver(config: DriverInstanceConfig, options?: SendCommandOptions): Promise<JsonValue> {
+        return this.sendCommand({ type: "driver.upsert", config }, options);
+    }
+
+    deleteDriver(driverInstanceId: string, options?: SendCommandOptions): Promise<JsonValue> {
+        return this.sendCommand({ type: "driver.delete", driverInstanceId }, options);
+    }
+
+    upsertSchedule(
+        input: CommandPayload<"schedule.upsert">,
+        options?: SendCommandOptions,
+    ): Promise<JsonValue> {
+        return this.sendCommand({ type: "schedule.upsert", ...input }, options);
+    }
+
+    deleteSchedule(scheduleId: string, options?: SendCommandOptions): Promise<JsonValue> {
+        return this.sendCommand({ type: "schedule.delete", scheduleId }, options);
+    }
+
+    triggerSchedule(scheduleId: string, options?: SendCommandOptions): Promise<JsonValue> {
+        return this.sendCommand({ type: "schedule.trigger", scheduleId }, options);
+    }
+
+    // ---- HTTP Helpers ----
+
+    async getHealth(): Promise<HarnessHealthResponse> {
+        return (await this.fetchJson("/api/health")) as HarnessHealthResponse;
+    }
+
+    async getThreadDetail(threadId: string): Promise<ThreadDetailSnapshot> {
+        return (await this.fetchJson(
+            `/api/threads/${encodeURIComponent(threadId)}`,
+        )) as ThreadDetailSnapshot;
+    }
+
+    async listMemories(query?: ListMemoriesQuery): Promise<MemoryRecord[]> {
+        const params = new URLSearchParams();
+        if (query?.scope !== undefined) {
+            params.set("scope", query.scope);
+        }
+        if (query?.projectId !== undefined) {
+            params.set("projectId", query.projectId);
+        }
+        if (query?.threadId !== undefined) {
+            params.set("threadId", query.threadId);
+        }
+        if (query?.query !== undefined && query.query.length > 0) {
+            params.set("q", query.query);
+        }
+        if (query?.limit !== undefined) {
+            params.set("limit", String(query.limit));
+        }
+        const qs = params.toString();
+        const data = await this.fetchJson(qs.length > 0 ? `/api/memories?${qs}` : "/api/memories");
+        if (Array.isArray(data)) {
+            return data as MemoryRecord[];
+        }
+        if (isRecord(data) && Array.isArray(data.memories)) {
+            return data.memories as MemoryRecord[];
+        }
+        return [];
+    }
+
+    async searchThreads(query: SearchThreadsQuery): Promise<ThreadRecord[]> {
+        const params = new URLSearchParams();
+        params.set("q", query.query);
+        if (query.projectId !== undefined) {
+            params.set("projectId", query.projectId);
+        }
+        if (query.sid !== undefined) {
+            params.set("sid", query.sid);
+        }
+        if (query.limit !== undefined) {
+            params.set("limit", String(query.limit));
+        }
+        const data = await this.fetchJson(`/api/threads/search?${params.toString()}`);
+        if (Array.isArray(data)) {
+            return data as ThreadRecord[];
+        }
+        if (isRecord(data) && Array.isArray(data.threads)) {
+            return data.threads as ThreadRecord[];
+        }
+        return [];
+    }
+
+    // ---- Internal Transport & Projection Wiring ----
+
+    private resolveToken(): string | undefined {
+        return this.options.getToken?.() ?? this.options.token;
+    }
+
+    private resolveWebSocketUrl(): string {
+        const token = this.resolveToken();
+        if (this.explicitWsUrl !== undefined) {
+            return appendTokenToWsUrl(this.explicitWsUrl, token);
+        }
+        return deriveWebSocketUrl(this.baseUrl, token);
+    }
+
+    private getShellCursor(): ReplayCursor | undefined {
+        if (this.state.needsResync || this.state.eventLogId === undefined) {
+            return undefined;
+        }
+        return {
+            eventLogId: this.state.eventLogId,
+            seq: this.state.shellSeq,
+        };
+    }
+
+    private getActiveThreadSubscription(): ActiveThreadSubscription | undefined {
+        const threadId = this.state.activeThreadId;
+        if (threadId === undefined) {
+            return undefined;
+        }
+        const cached = this.state.threadDetails[threadId];
+        if (
+            cached === undefined ||
+            this.state.needsResync ||
+            this.state.eventLogId === undefined ||
+            cached.eventLogId !== this.state.eventLogId
+        ) {
+            return { threadId };
+        }
+        return {
+            threadId,
+            cursor: {
+                eventLogId: cached.eventLogId,
+                seq: cached.seq,
+            },
+        };
+    }
+
+    private handleConnectionStateChange(nextState: ConnectionState, error?: string): void {
+        if (nextState !== "connected") {
+            this.resyncRequested = false;
+        }
+        this.updateState(applyConnectionState(this.state, nextState, error));
+    }
+
+    private handleHelloOk(message: Extract<WsServerMessage, { type: "hello_ok" }>): void {
+        if (this.state.eventLogId !== undefined && message.eventLogId !== this.state.eventLogId) {
+            // Event log rotated/reset while disconnected: mark needsResync BEFORE
+            // ConnectionSupervisor sends subscribe_shell so it requests fresh snapshots.
+            this.updateState(markNeedsResync(this.state));
+        }
+    }
+
+    private handleServerMessage(message: WsServerMessage): void {
+        switch (message.type) {
+            case "shell_snapshot": {
+                this.resyncRequested = false;
+                this.updateState(applyShellSnapshot(this.state, message.snapshot));
+                return;
+            }
+            case "thread_snapshot": {
+                const next = applyThreadSnapshot(this.state, message.snapshot);
+                this.touchThreadCacheOrder(message.snapshot.thread.id);
+                this.enforceThreadCacheBound();
+                this.updateState(next);
+                this.maybeTriggerResync();
+                return;
+            }
+            case "event_delta": {
+                if (message.events.length === 0) {
+                    return;
+                }
+                const next = applyEventEnvelopes(this.state, message.events);
+                this.updateState(next);
+                this.maybeTriggerResync();
+                return;
+            }
+            default:
+                return;
+        }
+    }
+
+    private maybeTriggerResync(): void {
+        if (!this.state.needsResync || this.resyncRequested) {
+            return;
+        }
+        this.resync();
+    }
+
+    private async fetchJson(path: string): Promise<unknown> {
+        const url = `${this.baseUrl}${path.startsWith("/") ? path : `/${path}`}`;
+        const headers: Record<string, string> = {
+            accept: "application/json",
+            ...this.options.headers,
+        };
+        const token = this.resolveToken();
+        if (token !== undefined && token.length > 0 && headers.authorization === undefined) {
+            headers.authorization = `Bearer ${token}`;
+        }
+
+        const response = await this.fetchFn(url, { method: "GET", headers });
+        if (!response.ok) {
+            let body: string | undefined;
+            try {
+                body = await response.text();
+            } catch {
+                body = undefined;
+            }
+            throw new HarnessHttpError(
+                response.status,
+                url,
+                `HTTP ${response.status} ${response.statusText} for ${url}`,
+                body,
+            );
+        }
+        return response.json();
+    }
+
+    private scheduleThreadCacheEviction(threadId: string): void {
+        this.cancelThreadCacheEviction(threadId);
+        if (this.threadCacheTtlMs <= 0) {
+            this.evictThreadDetail(threadId);
+            return;
+        }
+        const timer = setTimeout(() => {
+            this.threadCacheEvictionTimers.delete(threadId);
+            if (this.state.activeThreadId !== threadId) {
+                this.evictThreadDetail(threadId);
+            }
+        }, this.threadCacheTtlMs);
+        this.threadCacheEvictionTimers.set(threadId, timer);
+    }
+
+    private cancelThreadCacheEviction(threadId: string): void {
+        const timer = this.threadCacheEvictionTimers.get(threadId);
+        if (timer !== undefined) {
+            clearTimeout(timer);
+            this.threadCacheEvictionTimers.delete(threadId);
+        }
+    }
+
+    private clearAllThreadCacheTimers(): void {
+        for (const timer of this.threadCacheEvictionTimers.values()) {
+            clearTimeout(timer);
+        }
+        this.threadCacheEvictionTimers.clear();
+    }
+
+    private touchThreadCacheOrder(threadId: string): void {
+        const existingIndex = this.threadCacheOrder.indexOf(threadId);
+        if (existingIndex !== -1) {
+            this.threadCacheOrder.splice(existingIndex, 1);
+        }
+        this.threadCacheOrder.push(threadId);
+    }
+
+    private enforceThreadCacheBound(): void {
+        while (this.threadCacheOrder.length > this.maxCachedThreads) {
+            const candidate = this.threadCacheOrder.find((id) => id !== this.state.activeThreadId);
+            if (candidate === undefined) {
+                break;
+            }
+            this.evictThreadDetail(candidate);
+        }
+    }
+
+    private evictThreadDetail(threadId: string): void {
+        this.cancelThreadCacheEviction(threadId);
+        const index = this.threadCacheOrder.indexOf(threadId);
+        if (index !== -1) {
+            this.threadCacheOrder.splice(index, 1);
+        }
+        this.updateState(removeThreadDetail(this.state, threadId));
+    }
+
+    private updateState(nextState: HarnessClientState): void {
+        if (nextState === this.state) {
+            return;
+        }
+        this.state = nextState;
+        for (const listener of this.listeners) {
+            listener(this.state);
+        }
+    }
+}
