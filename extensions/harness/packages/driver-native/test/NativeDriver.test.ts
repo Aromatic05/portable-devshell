@@ -23,6 +23,8 @@ import {
     computeDynamicCharBudget,
     ContextOverflowError,
     DEFAULT_ANTHROPIC_MAX_TOKENS,
+    DEFAULT_MAX_RETRIES,
+    isRetryableModelError,
     NATIVE_DRIVER_CAPABILITIES,
     NativeDriver,
     OpenAiResponsesChannel,
@@ -2903,5 +2905,420 @@ describe("Native Engine v2 Overhaul", () => {
             clearWorkspacePromptCache();
             await rm(tempWorkspace, { recursive: true, force: true });
         }
+    });
+
+    it("recovers cleanly from mid-SSE TypeError('terminated') after partial text_delta and 429/503 faults with zero corrupted tool calls", async () => {
+        const readFileTool: DriverToolDescriptor = {
+            name: "ds_file_read",
+            description: "Read a file",
+            inputSchema: {
+                type: "object",
+                properties: { path: { type: "string" } },
+                required: ["path"],
+            },
+            source: "bridge",
+        };
+        assert.equal(DEFAULT_MAX_RETRIES, 4);
+        assert.equal(isRetryableModelError(new TypeError("terminated")), true);
+        assert.equal(
+            isRetryableModelError(
+                new StreamInterruptedError("terminated", { cause: new TypeError("terminated") }),
+            ),
+            true,
+        );
+
+        // 1. Full chaos sequence via OpenAiResponsesChannel:
+        //    Attempt 1: 429 -> Attempt 2: 503 -> Attempt 3: 200 + partial SSE text_delta + TCP reset (TypeError("terminated"))
+        //    -> NativeDriver step-level retry resets buffers with fresh itemId -> Attempt 4: 200 OK tool_call -> Attempt 5: final text!
+        let fetchCount = 0;
+        const encoder = new TextEncoder();
+        const chaosFetch: FetchLike = async () => {
+            fetchCount += 1;
+            if (fetchCount === 1) {
+                return new Response("Too many requests", {
+                    status: 429,
+                    headers: { "retry-after-ms": "2" },
+                });
+            }
+            if (fetchCount === 2) {
+                return new Response("Service unavailable", { status: 503 });
+            }
+            if (fetchCount === 3) {
+                const brokenStream = new ReadableStream<Uint8Array>({
+                    start(controller) {
+                        controller.enqueue(
+                            encoder.encode(
+                                'event: response.output_text.delta\ndata: {"type":"response.output_text.delta","delta":"CORRUPT_PARTIAL_"}\n\n',
+                            ),
+                        );
+                        controller.error(new TypeError("terminated"));
+                    },
+                });
+                return new Response(brokenStream, {
+                    status: 200,
+                    headers: { "content-type": "text/event-stream" },
+                });
+            }
+            if (fetchCount === 4) {
+                return createSseResponse([
+                    'event: response.output_item.added\ndata: {"type":"response.output_item.added","item":{"type":"function_call","id":"fc_ok","call_id":"call_ok","name":"ds_file_read"}}\n\n',
+                    'event: response.function_call_arguments.done\ndata: {"type":"response.function_call_arguments.done","item_id":"fc_ok","call_id":"call_ok","name":"ds_file_read","arguments":"{\\"path\\":\\"ok.ts\\"}"}\n\n',
+                    'event: response.completed\ndata: {"type":"response.completed","response":{"usage":{"input_tokens":50,"output_tokens":10}}}\n\n',
+                ]);
+            }
+            return createSseResponse([
+                'event: response.output_text.delta\ndata: {"type":"response.output_text.delta","delta":"Clean final answer."}\n\n',
+                'event: response.completed\ndata: {"type":"response.completed","response":{"usage":{"input_tokens":60,"output_tokens":8}}}\n\n',
+            ]);
+        };
+
+        const driver = new NativeDriver({
+            env: { OPENAI_API_KEY: "test-key" },
+            fetchImpl: chaosFetch,
+            retryBaseDelayMs: 2,
+        });
+        const toolCalls: string[] = [];
+        const events: DriverTurnEvent[] = [];
+        const res = await driver.runTurn(
+            {
+                id: "native-chaos",
+                name: "Chaos",
+                driver: "native",
+                enabled: true,
+                apiProtocol: "openai-responses",
+                apiBaseUrl: "https://api.example.test/v1",
+                model: "gpt-5.4",
+            },
+            {
+                thread: makeThread("t-chaos"),
+                turnId: "turn-chaos-1",
+                inputText: "Read ok.ts",
+                mode: "followUp",
+                history: [],
+                toolExecutor: {
+                    listTools: async () => [readFileTool],
+                    callTool: async (name, input) => {
+                        toolCalls.push(`${name}:${JSON.stringify(input)}`);
+                        return { output: "export const ok = 1;" };
+                    },
+                },
+                requestApproval: async () => "approve",
+                emit: (ev) => events.push(ev),
+                signal: new AbortController().signal,
+            },
+        );
+
+        assert.equal(res.status, "completed");
+        assert.equal(res.assistantText, "Clean final answer.");
+        assert.equal(fetchCount, 5);
+        assert.deepEqual(toolCalls, ['ds_file_read:{"path":"ok.ts"}']);
+        assert.ok(!res.assistantText.includes("CORRUPT_PARTIAL_"));
+
+        // 2. Direct raw TypeError("terminated") after partial text_delta on a custom channel
+        //    retries with a fresh assistantItemId and drops partial text from finalAssistantText
+        let customCalls = 0;
+        const rawDriver = new NativeDriver({
+            retryBaseDelayMs: 2,
+            channelFactory: () => ({
+                async *stream() {
+                    customCalls += 1;
+                    if (customCalls === 1) {
+                        yield { type: "thinking_delta", delta: "partial-think" };
+                        yield { type: "text_delta", delta: "partial-text" };
+                        throw new TypeError("terminated");
+                    }
+                    yield { type: "thinking_delta", delta: "clean-think" };
+                    yield { type: "text_delta", delta: "Recovered text." };
+                    yield { type: "done" };
+                },
+            }),
+        });
+        const rawEvents: DriverTurnEvent[] = [];
+        const rawRes = await rawDriver.runTurn(
+            {
+                id: "native-raw",
+                name: "Raw",
+                driver: "native",
+                enabled: true,
+                apiProtocol: "mock",
+            },
+            {
+                thread: makeThread("t-raw-reset"),
+                turnId: "turn-raw-1",
+                inputText: "Say hello",
+                mode: "followUp",
+                history: [],
+                requestApproval: async () => "approve",
+                emit: (ev) => rawEvents.push(ev),
+                signal: new AbortController().signal,
+            },
+        );
+        assert.equal(rawRes.status, "completed");
+        assert.equal(rawRes.assistantText, "Recovered text.");
+        assert.equal(customCalls, 2);
+        const assistantDeltas = rawEvents.filter(
+            (e): e is Extract<DriverTurnEvent, { type: "assistant_delta" }> =>
+                e.type === "assistant_delta",
+        );
+        assert.equal(assistantDeltas.length, 2);
+        assert.notEqual(
+            assistantDeltas[0]?.itemId,
+            assistantDeltas[1]?.itemId,
+            "retry after mid-stream interruption must use a fresh assistantItemId",
+        );
+    });
+
+    it("returns { compacted: true, summary } from thread-based compactConversation and preserves it cleanly on subsequent turns", async () => {
+        const capturedRequests: ModelStreamRequest[] = [];
+        const driver = new NativeDriver({
+            channelFactory: () => ({
+                async *stream(req: ModelStreamRequest) {
+                    capturedRequests.push({
+                        ...req,
+                        messages: [...req.messages],
+                        tools: [...req.tools],
+                    });
+                    if (
+                        req.tools.length === 0 &&
+                        req.messages[0]?.content.includes("context summarization assistant")
+                    ) {
+                        yield {
+                            type: "text_delta",
+                            delta: "## User Goal & Constraints\n- Export `computeTokenHash`\n- Error code `ERR_TOKEN_EXPIRED`\n- Forbidden: `eval`",
+                        };
+                        yield { type: "done" };
+                        return;
+                    }
+                    yield {
+                        type: "text_delta",
+                        delta: "Using computeTokenHash and ERR_TOKEN_EXPIRED.",
+                    };
+                    yield { type: "done" };
+                },
+            }),
+        });
+
+        const instance: DriverInstanceConfig = {
+            id: "native-cmp",
+            name: "Cmp",
+            driver: "native",
+            enabled: true,
+            apiProtocol: "openai-responses",
+        };
+        const thread = makeThread("t-cmp-1");
+        const history: readonly StepItem[] = [
+            {
+                kind: "user_message",
+                id: "u1",
+                threadId: thread.id,
+                turnId: "turn-1",
+                seq: 1,
+                text: "Must export computeTokenHash, return ERR_TOKEN_EXPIRED, never use eval.",
+                createdAt: "2026-01-01T00:00:00.000Z",
+            },
+            {
+                kind: "assistant_message",
+                id: "a1",
+                threadId: thread.id,
+                turnId: "turn-1",
+                seq: 2,
+                text: "Noted all constraints.",
+                createdAt: "2026-01-01T00:00:01.000Z",
+            },
+        ];
+
+        const compactOut = await driver.compactConversation(instance, thread, undefined, history);
+        assert.equal(compactOut.compacted, true);
+        assert.ok(compactOut.summary);
+        assert.match(compactOut.summary, /computeTokenHash/);
+        assert.match(compactOut.summary, /ERR_TOKEN_EXPIRED/);
+        assert.match(compactOut.summary, /eval/);
+        assert.match(capturedRequests[0]?.messages[0]?.content ?? "", /Turn 1 constraints/i);
+
+        // Next turn passes Orchestrator-updated thread with compactionSummary + synthetic notice:
+        // NativeDriver must include the summary ONCE (no duplication, no truncation).
+        const compactedThread: ThreadRecord = {
+            ...thread,
+            compactionSummary: compactOut.summary,
+            compactedUpToSeq: 3,
+        };
+        const nextHistory: readonly StepItem[] = [
+            {
+                kind: "system_notice",
+                id: `compacted:${thread.id}:3`,
+                threadId: thread.id,
+                seq: 3,
+                level: "info",
+                text: `[Compacted Conversation Summary]\n${compactOut.summary}`,
+                createdAt: "2026-01-01T00:00:02.000Z",
+            },
+            {
+                kind: "user_message",
+                id: "u2",
+                threadId: thread.id,
+                turnId: "turn-2",
+                seq: 4,
+                text: "Implement the function now.",
+                createdAt: "2026-01-01T00:00:03.000Z",
+            },
+        ];
+        const turn2 = await driver.runTurn(instance, {
+            thread: compactedThread,
+            turnId: "turn-2",
+            inputText: "Implement the function now.",
+            mode: "followUp",
+            history: nextHistory,
+            requestApproval: async () => "approve",
+            emit: () => {},
+            signal: new AbortController().signal,
+        });
+        assert.equal(turn2.status, "completed");
+        const turn2Messages = capturedRequests[1]?.messages ?? [];
+        const summaryOccurrences = turn2Messages.filter((m) =>
+            m.content.includes("ERR_TOKEN_EXPIRED"),
+        );
+        assert.equal(summaryOccurrences.length, 1, "compaction summary must appear exactly once");
+        assert.equal(summaryOccurrences[0]?.content, compactOut.summary);
+    });
+
+    it("serializes static fields (instructions/system + tools) before mutable input/messages across all protocols for KV prefix stability", async () => {
+        const readFileTool: DriverToolDescriptor = {
+            name: "ds_file_read",
+            description: "Read a file",
+            inputSchema: {
+                type: "object",
+                properties: { path: { type: "string" } },
+                required: ["path"],
+            },
+            source: "bridge",
+        };
+        const rawBodies: string[] = [];
+
+        // 1. OpenAI Responses
+        const responsesChannel = new OpenAiResponsesChannel({
+            baseUrl: "https://api.example.test/v1",
+            apiKey: "test-key",
+            mode: "responses",
+            maxRetries: 0,
+            fetchImpl: async (_url, init) => {
+                rawBodies.push(String(init?.body ?? ""));
+                return createSseResponse([
+                    'event: response.output_text.delta\ndata: {"type":"response.output_text.delta","delta":"ok"}\n\n',
+                    'event: response.completed\ndata: {"type":"response.completed","response":{"usage":{"input_tokens":10,"output_tokens":2}}}\n\n',
+                ]);
+            },
+        });
+        for await (const _chunk of responsesChannel.stream({
+            model: "gpt-5.4",
+            threadId: "thread-prefix-1",
+            reasoningEffort: "high",
+            maxTokens: 1024,
+            messages: [
+                { role: "system", content: "Static system instructions" },
+                { role: "user", content: "Growing conversation input" },
+            ],
+            tools: [readFileTool],
+            signal: new AbortController().signal,
+        })) {
+            // drain
+        }
+        const responsesKeys = Object.keys(
+            JSON.parse(rawBodies[0] ?? "{}") as Record<string, unknown>,
+        );
+        assert.deepEqual(responsesKeys, [
+            "model",
+            "store",
+            "stream",
+            "include",
+            "prompt_cache_key",
+            "reasoning",
+            "max_output_tokens",
+            "instructions",
+            "tools",
+            "input",
+        ]);
+        assert.ok(rawBodies[0]!.indexOf('"instructions":') < rawBodies[0]!.indexOf('"input":'));
+        assert.ok(rawBodies[0]!.indexOf('"tools":') < rawBodies[0]!.indexOf('"input":'));
+
+        // 2. OpenAI Chat Completions
+        const chatChannel = new OpenAiResponsesChannel({
+            baseUrl: "https://api.example.test/v1",
+            apiKey: "test-key",
+            mode: "chat",
+            maxRetries: 0,
+            fetchImpl: async (_url, init) => {
+                rawBodies.push(String(init?.body ?? ""));
+                return createSseResponse([
+                    'data: {"choices":[{"delta":{"content":"ok"},"finish_reason":"stop"}]}\n\n',
+                    "data: [DONE]\n\n",
+                ]);
+            },
+        });
+        for await (const _chunk of chatChannel.stream({
+            model: "gpt-5.4",
+            reasoningEffort: "medium",
+            maxTokens: 1024,
+            messages: [
+                { role: "system", content: "Static system instructions" },
+                { role: "user", content: "Growing chat messages" },
+            ],
+            tools: [readFileTool],
+            signal: new AbortController().signal,
+        })) {
+            // drain
+        }
+        const chatKeys = Object.keys(JSON.parse(rawBodies[1] ?? "{}") as Record<string, unknown>);
+        assert.deepEqual(chatKeys, [
+            "model",
+            "stream",
+            "stream_options",
+            "reasoning_effort",
+            "max_tokens",
+            "tools",
+            "messages",
+        ]);
+
+        // 3. Anthropic Messages
+        const anthropicChannel = new AnthropicMessagesChannel({
+            baseUrl: "https://api.anthropic.test",
+            apiKey: "test-key",
+            maxRetries: 0,
+            fetchImpl: async (_url, init) => {
+                rawBodies.push(String(init?.body ?? ""));
+                return createSseResponse([
+                    'event: message_start\ndata: {"type":"message_start","message":{"usage":{"input_tokens":10,"output_tokens":0}}}\n\n',
+                    'event: content_block_start\ndata: {"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}\n\n',
+                    'event: content_block_delta\ndata: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"ok"}}\n\n',
+                    'event: content_block_stop\ndata: {"type":"content_block_stop","index":0}\n\n',
+                    'event: message_delta\ndata: {"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":2}}\n\n',
+                    'event: message_stop\ndata: {"type":"message_stop"}\n\n',
+                ]);
+            },
+        });
+        for await (const _chunk of anthropicChannel.stream({
+            model: "claude-sonnet-4-6",
+            reasoningEffort: "low",
+            maxTokens: 2048,
+            messages: [
+                { role: "system", content: "Static system instructions" },
+                { role: "user", content: "Growing anthropic messages" },
+            ],
+            tools: [readFileTool],
+            signal: new AbortController().signal,
+        })) {
+            // drain
+        }
+        const anthropicKeys = Object.keys(
+            JSON.parse(rawBodies[2] ?? "{}") as Record<string, unknown>,
+        );
+        assert.deepEqual(anthropicKeys, [
+            "model",
+            "max_tokens",
+            "stream",
+            "thinking",
+            "system",
+            "tools",
+            "messages",
+        ]);
     });
 });

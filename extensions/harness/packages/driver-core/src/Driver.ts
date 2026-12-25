@@ -205,6 +205,7 @@ export interface EngineDriver {
         instance: DriverInstanceConfig,
         thread: ThreadRecord,
         signal?: AbortSignal,
-    ): Promise<boolean>;
+        history?: readonly StepItem[],
+    ): Promise<boolean | { readonly compacted: boolean; readonly summary?: string }>;
     dispose?(): Promise<void>;
 }

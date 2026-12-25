@@ -3020,58 +3020,81 @@ export class HarnessOrchestrator {
         const driverConfig = this.#resolveDriverConfig(thread.driverInstanceId);
         const driver = this.registry.get(driverConfig.driver);
 
-        let driverCompacted = false;
-        if (driver?.compactConversation) {
-            driverCompacted = await driver
-                .compactConversation(driverConfig, thread)
-                .catch(() => false);
-        }
-
         const turns = this.store.listTurns(threadId);
         const allItems = this.store.listItems(threadId);
         const prevCutoff = thread.compactedUpToSeq ?? 0;
-        const recentItems = allItems.filter((item) => item.seq > prevCutoff);
-        const toolCalls = recentItems.filter((item) => item.kind === "tool_call");
-        const userMessages = recentItems.filter((item) => item.kind === "user_message");
-        const assistantMessages = recentItems.filter((item) => item.kind === "assistant_message");
-        const lastAssistant = assistantMessages[assistantMessages.length - 1];
-
-        const summarySections: string[] = [];
-        if (thread.compactionSummary) {
-            summarySections.push(
-                `Prior summary: ${thread.compactionSummary.slice(0, 600)}${thread.compactionSummary.length > 600 ? "..." : ""}`,
-            );
-        }
-        summarySections.push(
-            `Context compacted (${turns.length} turns, ${allItems.length} items, ${toolCalls.length} recent tool calls)${driverCompacted ? " [driver compacted]" : ""}.`,
+        const recentItems = allItems.filter(
+            (item) =>
+                item.seq > prevCutoff &&
+                !(item.kind === "system_notice" && item.id.startsWith("notice:compact:")),
         );
-        if (userMessages.length > 0) {
-            const recentGoals = userMessages
-                .slice(-3)
-                .map((m) => (m.kind === "user_message" ? m.text.trim().slice(0, 160) : ""))
-                .filter((text) => text.length > 0);
-            if (recentGoals.length > 0) {
-                summarySections.push(`Recent user goals:\n- ${recentGoals.join("\n- ")}`);
+
+        let driverCompacted = false;
+        let driverSummary: string | undefined;
+        if (driver?.compactConversation) {
+            const rawCompactResult = await driver
+                .compactConversation(driverConfig, thread, undefined, recentItems)
+                .catch(() => false as const);
+            if (typeof rawCompactResult === "boolean") {
+                driverCompacted = rawCompactResult;
+            } else if (rawCompactResult && typeof rawCompactResult === "object") {
+                driverCompacted = rawCompactResult.compacted;
+                const trimmedSummary = rawCompactResult.summary?.trim();
+                if (trimmedSummary && trimmedSummary.length > 0) {
+                    driverSummary = trimmedSummary;
+                }
             }
-        }
-        if (toolCalls.length > 0) {
-            const toolNames = [
-                ...new Set(toolCalls.map((t) => (t.kind === "tool_call" ? t.toolName : ""))),
-            ].filter((name) => name.length > 0);
-            if (toolNames.length > 0) {
-                summarySections.push(`Tools used: ${toolNames.slice(0, 12).join(", ")}`);
-            }
-        }
-        if (lastAssistant && lastAssistant.kind === "assistant_message") {
-            const clipped = lastAssistant.text.trim().slice(0, 600);
-            summarySections.push(
-                `Latest highlight: ${clipped}${lastAssistant.text.trim().length > 600 ? "..." : ""}`,
-            );
         }
 
-        const summaryText = summarySections.join("\n");
-        const compactedUpToSeq =
-            allItems.length > 0 ? allItems[allItems.length - 1]!.seq : prevCutoff;
+        let summaryText: string;
+        if (driverCompacted && driverSummary !== undefined) {
+            summaryText = driverSummary;
+        } else {
+            const toolCalls = recentItems.filter((item) => item.kind === "tool_call");
+            const userMessages = recentItems.filter((item) => item.kind === "user_message");
+            const assistantMessages = recentItems.filter(
+                (item) => item.kind === "assistant_message",
+            );
+            const lastAssistant = assistantMessages[assistantMessages.length - 1];
+
+            const summarySections: string[] = [];
+            if (thread.compactionSummary) {
+                summarySections.push(
+                    `Prior summary: ${thread.compactionSummary.slice(0, 600)}${thread.compactionSummary.length > 600 ? "..." : ""}`,
+                );
+            }
+            summarySections.push(
+                `Context compacted (${turns.length} turns, ${allItems.length} items, ${toolCalls.length} recent tool calls)${driverCompacted ? " [driver compacted]" : ""}.`,
+            );
+            if (userMessages.length > 0) {
+                const recentGoals = userMessages
+                    .slice(-3)
+                    .map((m) => (m.kind === "user_message" ? m.text.trim().slice(0, 160) : ""))
+                    .filter((text) => text.length > 0);
+                if (recentGoals.length > 0) {
+                    summarySections.push(`Recent user goals:\n- ${recentGoals.join("\n- ")}`);
+                }
+            }
+            if (toolCalls.length > 0) {
+                const toolNames = [
+                    ...new Set(toolCalls.map((t) => (t.kind === "tool_call" ? t.toolName : ""))),
+                ].filter((name) => name.length > 0);
+                if (toolNames.length > 0) {
+                    summarySections.push(`Tools used: ${toolNames.slice(0, 12).join(", ")}`);
+                }
+            }
+            if (lastAssistant && lastAssistant.kind === "assistant_message") {
+                const clipped = lastAssistant.text.trim().slice(0, 600);
+                summarySections.push(
+                    `Latest highlight: ${clipped}${lastAssistant.text.trim().length > 600 ? "..." : ""}`,
+                );
+            }
+
+            summaryText = summarySections.join("\n");
+        }
+
+        const noticeSeq = this.store.nextItemSeq(thread.id);
+        const compactedUpToSeq = noticeSeq;
         const now = new Date().toISOString();
         const scope = { projectId: thread.projectId, sid: thread.sid, threadId: thread.id };
 
@@ -3092,7 +3115,7 @@ export class HarnessOrchestrator {
                     id: noticeId,
                     threadId: thread.id,
                     ...(thread.lastTurnId !== undefined ? { turnId: thread.lastTurnId } : {}),
-                    seq: this.store.nextItemSeq(thread.id),
+                    seq: noticeSeq,
                     level: "info",
                     text: summaryText,
                     createdAt: now,
@@ -3950,7 +3973,14 @@ export class HarnessOrchestrator {
                                     },
                                 ]
                               : []),
-                          ...rawHistory.filter((item) => item.seq > compactedCutoff),
+                          ...rawHistory.filter(
+                              (item) =>
+                                  item.seq > compactedCutoff &&
+                                  !(
+                                      item.kind === "system_notice" &&
+                                      item.id.startsWith("notice:compact:")
+                                  ),
+                          ),
                       ]
                     : rawHistory;
             const memorySnippets = [

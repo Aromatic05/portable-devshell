@@ -40,7 +40,15 @@ import {
     type FetchLike,
     type ModelChannel,
 } from "./ModelChannel.js";
-import { isAbortError, isContextOverflowError } from "./ModelErrors.js";
+import {
+    computeRetryDelayMs,
+    DEFAULT_MAX_RETRIES,
+    DEFAULT_RETRY_BASE_DELAY_MS,
+    isAbortError,
+    isContextOverflowError,
+    isRetryableModelError,
+    ModelProviderError,
+} from "./ModelErrors.js";
 import { buildNativeSystemPrompt } from "./SystemPrompt.js";
 
 export const NATIVE_DRIVER_CAPABILITIES: DriverCapabilities = {
@@ -154,6 +162,34 @@ const DEFAULT_OPENAI_BASE_URL = "https://api.openai.com/v1";
 const DEFAULT_ANTHROPIC_BASE_URL = "https://api.anthropic.com";
 const DEFAULT_ANTHROPIC_VERSION = "2023-06-01";
 const SKIPPED_DUE_TO_STEER_ERROR = "Skipped because the user sent a new steering message.";
+
+function createStepAbortError(signal?: AbortSignal): Error {
+    if (signal?.reason instanceof Error) {
+        return signal.reason;
+    }
+    const err = new Error("Native turn aborted");
+    err.name = "AbortError";
+    return err;
+}
+
+async function sleepWithAbort(ms: number, signal: AbortSignal): Promise<void> {
+    if (ms <= 0) return;
+    if (signal.aborted) {
+        throw createStepAbortError(signal);
+    }
+    await new Promise<void>((resolve, reject) => {
+        const onAbort = (): void => {
+            clearTimeout(timer);
+            reject(createStepAbortError(signal));
+        };
+        const timer = setTimeout(() => {
+            signal.removeEventListener("abort", onAbort);
+            resolve();
+        }, ms);
+        timer.unref?.();
+        signal.addEventListener("abort", onAbort, { once: true });
+    });
+}
 
 function isPlanModeReadOnlyTool(toolName: string): boolean {
     return PLAN_MODE_READ_ONLY_TOOLS.has(toolName);
@@ -463,12 +499,13 @@ function serializeHistoryForCompaction(history: readonly StepItem[], maxChars = 
 const COMPACTION_SYSTEM_PROMPT = [
     "You are a context summarization assistant. Do NOT answer the user's request or call tools.",
     "Summarize the conversation transcript into a concise, high-signal checkpoint so a coding agent can resume seamlessly without losing critical facts.",
+    "CRITICAL: Preserve verbatim ALL requirements and constraints from EVERY user turn (including Turn 1 constraints — never drop early constraints!), exact function/symbol/export names, exact error codes/constants/literals, forbidden patterns/prohibitions, and exact file paths.",
     "Always preserve:",
-    "1. ## User Goal & Constraints (explicit requirements, preferences, hard rules)",
+    "1. ## User Goal & Constraints (verbatim requirements, preferences, hard rules, forbidden patterns, exact error codes, and exact function/symbol/export names from ALL user turns)",
     "2. ## Active Plan & Progress (what is completed vs remaining)",
-    "3. ## Files Read & Modified (exact paths and key symbols)",
-    "4. ## Key Decisions & Facts (architecture, test commands, findings)",
-    "5. ## Unresolved Errors & Next Steps (exact error messages or blockers)",
+    "3. ## Files Read & Modified (exact paths and key symbols/exports)",
+    "4. ## Key Decisions & Facts (architecture, test commands, findings, exact literals/constants)",
+    "5. ## Unresolved Errors & Next Steps (exact error messages, error codes, or blockers)",
 ].join("\n");
 
 export interface CompactConversationOptions {
@@ -714,7 +751,8 @@ export class NativeDriver implements EngineDriver {
         instance: DriverInstanceConfig,
         thread: ThreadRecord,
         signal?: AbortSignal,
-    ): Promise<boolean>;
+        history?: readonly StepItem[],
+    ): Promise<{ readonly compacted: boolean; readonly summary?: string }>;
     compactConversation(
         instance: DriverInstanceConfig,
         options: CompactConversationOptions,
@@ -723,28 +761,35 @@ export class NativeDriver implements EngineDriver {
         instance: DriverInstanceConfig,
         optionsOrThread: CompactConversationOptions | ThreadRecord,
         signal?: AbortSignal,
-    ): Promise<CompactConversationResult | boolean> {
+        history?: readonly StepItem[],
+    ): Promise<
+        CompactConversationResult | { readonly compacted: boolean; readonly summary?: string }
+    > {
         if ("history" in optionsOrThread) {
             return await this.runCompaction(instance, optionsOrThread);
         }
 
         const thread = optionsOrThread;
-        const cachedHistory = this.lastSeenHistory.get(thread.id);
-        if (!cachedHistory || cachedHistory.length === 0) {
-            return false;
+        const sourceHistory = history ?? this.lastSeenHistory.get(thread.id);
+        if (!sourceHistory || sourceHistory.length === 0) {
+            return { compacted: false };
         }
         const existing = this.threadCompactions.get(thread.id);
-        const uncompacted = existing
-            ? cachedHistory.filter((item) => item.seq > existing.compactedUpToSeq)
-            : cachedHistory;
+        const cutoffSeq = thread.compactedUpToSeq ?? existing?.compactedUpToSeq ?? 0;
+        const uncompacted =
+            cutoffSeq > 0 ? sourceHistory.filter((item) => item.seq > cutoffSeq) : sourceHistory;
+        const previousSummary = thread.compactionSummary ?? existing?.summary;
         if (uncompacted.length === 0) {
-            return true;
+            return {
+                compacted: true,
+                ...(previousSummary ? { summary: previousSummary } : {}),
+            };
         }
         const compacted = await this.runCompaction(instance, {
             history: uncompacted,
             model: thread.model,
             threadId: thread.id,
-            previousSummary: existing?.summary,
+            previousSummary,
             signal,
         });
         const maxSeq = uncompacted[uncompacted.length - 1].seq;
@@ -752,14 +797,17 @@ export class NativeDriver implements EngineDriver {
             summary: compacted.summary,
             compactedUpToSeq: maxSeq,
         });
-        return true;
+        return {
+            compacted: true,
+            summary: compacted.summary,
+        };
     }
 
     private async runCompaction(
         instance: DriverInstanceConfig,
         options: CompactConversationOptions,
     ): Promise<CompactConversationResult> {
-        const maxSummaryChars = options.maxSummaryChars ?? 4_000;
+        const maxSummaryChars = options.maxSummaryChars ?? 8_000;
         const { readFiles, modifiedFiles } = extractFileOpsFromHistory(options.history);
         const fileOpsAppendix = formatFileOpsAppendix(readFiles, modifiedFiles);
 
@@ -994,6 +1042,36 @@ export class NativeDriver implements EngineDriver {
             let nextSeq =
                 workingHistory.length > 0 ? workingHistory[workingHistory.length - 1].seq + 1 : 1;
 
+            const storedThreadCompaction = this.threadCompactions.get(context.thread.id);
+            const threadCompactedUpToSeq = context.thread.compactedUpToSeq ?? 0;
+            const threadCompactionSummary = context.thread.compactionSummary?.trim() || undefined;
+            const storedCompactedUpToSeq = storedThreadCompaction?.compactedUpToSeq ?? 0;
+
+            let activeCompactionSummary: string | undefined;
+            let effectiveCompactedUpToSeq = 0;
+            if (storedThreadCompaction && storedCompactedUpToSeq > threadCompactedUpToSeq) {
+                activeCompactionSummary = storedThreadCompaction.summary;
+                effectiveCompactedUpToSeq = storedCompactedUpToSeq;
+            } else if (threadCompactionSummary) {
+                activeCompactionSummary = threadCompactionSummary;
+                effectiveCompactedUpToSeq = threadCompactedUpToSeq;
+            } else if (storedThreadCompaction) {
+                activeCompactionSummary = storedThreadCompaction.summary;
+                effectiveCompactedUpToSeq = storedCompactedUpToSeq;
+            }
+
+            if (activeCompactionSummary) {
+                const syntheticPrefix = `compacted:${context.thread.id}:`;
+                workingHistory = workingHistory.filter(
+                    (item) =>
+                        !(
+                            item.kind === "system_notice" &&
+                            (item.id.startsWith(syntheticPrefix) ||
+                                item.id.startsWith("notice:compact:"))
+                        ),
+                );
+            }
+
             // Deduplicate latest user_message by turnId/position (handles $skill expansion without duplicating!).
             let currentUserItemIndex = -1;
             for (let i = workingHistory.length - 1; i >= 0; i -= 1) {
@@ -1036,18 +1114,17 @@ export class NativeDriver implements EngineDriver {
             }
 
             const stepMetadataByItemId = new Map<string, AssistantStepReplayMetadata>();
-            const storedThreadCompaction = this.threadCompactions.get(context.thread.id);
-            let activeCompactionSummary: string | undefined = storedThreadCompaction?.summary;
             let compactedPrefixIndex = 0;
-            if (storedThreadCompaction) {
+            if (effectiveCompactedUpToSeq > 0) {
                 const firstUncompactedIdx = workingHistory.findIndex(
-                    (item) => item.seq > storedThreadCompaction.compactedUpToSeq,
+                    (item) => item.seq > effectiveCompactedUpToSeq,
                 );
                 compactedPrefixIndex =
                     firstUncompactedIdx === -1 ? workingHistory.length : firstUncompactedIdx;
             }
             let overflowRecoveryBudgetOverride = this.options.maxCharBudget;
             let overflowRecoveryCount = 0;
+            const maxStepRetries = Math.max(0, this.options.maxRetries ?? DEFAULT_MAX_RETRIES);
 
             // Doom-loop guard state
             let lastToolCallSignature = "";
@@ -1106,137 +1183,186 @@ export class NativeDriver implements EngineDriver {
                 });
 
                 const stepGroupKey = `${context.turnId}:step:${step}`;
-                const thinkingItemId = `${context.turnId}:thinking:${step}`;
-                const assistantItemId = `${context.turnId}:assistant:${step}`;
+                let thinkingItemId = `${context.turnId}:thinking:${step}`;
+                let assistantItemId = `${context.turnId}:assistant:${step}`;
                 let stepAssistantText = "";
                 let stepThinkingText = "";
                 const stepThinkingBlocks: CompiledReasoningBlock[] = [];
                 let stepIncompleteReason: string | undefined;
                 const pendingToolCalls: PendingToolCall[] = [];
+                let retriedOverflow = false;
 
-                try {
-                    for await (const chunk of channel.stream({
-                        model,
-                        messages: compiled.messages,
-                        tools: visibleTools,
-                        ...(reasoningEffort !== undefined ? { reasoningEffort } : {}),
-                        approvalProfile,
-                        threadId: context.thread.id,
-                        signal: runController.signal,
-                    })) {
-                        if (runController.signal.aborted) {
+                for (let stepRetries = 0; ; stepRetries += 1) {
+                    thinkingItemId =
+                        stepRetries === 0
+                            ? `${context.turnId}:thinking:${step}`
+                            : `${context.turnId}:thinking:${step}:r${stepRetries}`;
+                    assistantItemId =
+                        stepRetries === 0
+                            ? `${context.turnId}:assistant:${step}`
+                            : `${context.turnId}:assistant:${step}:r${stepRetries}`;
+                    stepAssistantText = "";
+                    stepThinkingText = "";
+                    stepThinkingBlocks.length = 0;
+                    stepIncompleteReason = undefined;
+                    pendingToolCalls.length = 0;
+
+                    try {
+                        for await (const chunk of channel.stream({
+                            model,
+                            messages: compiled.messages,
+                            tools: visibleTools,
+                            ...(reasoningEffort !== undefined ? { reasoningEffort } : {}),
+                            approvalProfile,
+                            threadId: context.thread.id,
+                            signal: runController.signal,
+                        })) {
+                            if (runController.signal.aborted) {
+                                return this.abortedResult(
+                                    finalAssistantText || stepAssistantText,
+                                    buildCurrentUsage(),
+                                );
+                            }
+
+                            switch (chunk.type) {
+                                case "thinking_delta":
+                                    stepThinkingText += chunk.delta;
+                                    context.emit({
+                                        type: "thinking_delta",
+                                        itemId: thinkingItemId,
+                                        delta: chunk.delta,
+                                    });
+                                    break;
+                                case "thinking_block":
+                                    stepThinkingBlocks.push(chunk.block);
+                                    break;
+                                case "text_delta":
+                                    stepAssistantText += chunk.delta;
+                                    context.emit({
+                                        type: "assistant_delta",
+                                        itemId: assistantItemId,
+                                        delta: chunk.delta,
+                                    });
+                                    break;
+                                case "tool_call":
+                                    pendingToolCalls.push({
+                                        id: chunk.id,
+                                        ...(chunk.itemId ? { itemId: chunk.itemId } : {}),
+                                        name: chunk.name,
+                                        arguments: chunk.arguments,
+                                        ...(chunk.parseError
+                                            ? { parseError: chunk.parseError }
+                                            : {}),
+                                        ...(chunk.rawArguments !== undefined
+                                            ? { rawArguments: chunk.rawArguments }
+                                            : {}),
+                                    });
+                                    break;
+                                case "usage":
+                                    hasUsage = true;
+                                    latestInputTokens = chunk.inputTokens;
+                                    latestCachedTokens = chunk.cachedTokens;
+                                    cumulativeOutputTokens += chunk.outputTokens;
+                                    context.emit({
+                                        type: "token_usage",
+                                        inputTokens: chunk.inputTokens,
+                                        outputTokens: chunk.outputTokens,
+                                        ...(chunk.cachedTokens !== undefined
+                                            ? { cachedTokens: chunk.cachedTokens }
+                                            : {}),
+                                    });
+                                    break;
+                                case "incomplete":
+                                    stepIncompleteReason = chunk.reason;
+                                    break;
+                                case "done":
+                                    break;
+                            }
+                        }
+                        break;
+                    } catch (streamError: unknown) {
+                        if (runController.signal.aborted || isAbortError(streamError)) {
                             return this.abortedResult(
                                 finalAssistantText || stepAssistantText,
                                 buildCurrentUsage(),
                             );
                         }
 
-                        switch (chunk.type) {
-                            case "thinking_delta":
-                                stepThinkingText += chunk.delta;
-                                context.emit({
-                                    type: "thinking_delta",
-                                    itemId: thinkingItemId,
-                                    delta: chunk.delta,
-                                });
-                                break;
-                            case "thinking_block":
-                                stepThinkingBlocks.push(chunk.block);
-                                break;
-                            case "text_delta":
-                                stepAssistantText += chunk.delta;
-                                context.emit({
-                                    type: "assistant_delta",
-                                    itemId: assistantItemId,
-                                    delta: chunk.delta,
-                                });
-                                break;
-                            case "tool_call":
-                                pendingToolCalls.push({
-                                    id: chunk.id,
-                                    ...(chunk.itemId ? { itemId: chunk.itemId } : {}),
-                                    name: chunk.name,
-                                    arguments: chunk.arguments,
-                                    ...(chunk.parseError ? { parseError: chunk.parseError } : {}),
-                                    ...(chunk.rawArguments !== undefined
-                                        ? { rawArguments: chunk.rawArguments }
-                                        : {}),
-                                });
-                                break;
-                            case "usage":
-                                hasUsage = true;
-                                latestInputTokens = chunk.inputTokens;
-                                latestCachedTokens = chunk.cachedTokens;
-                                cumulativeOutputTokens += chunk.outputTokens;
-                                context.emit({
-                                    type: "token_usage",
-                                    inputTokens: chunk.inputTokens,
-                                    outputTokens: chunk.outputTokens,
-                                    ...(chunk.cachedTokens !== undefined
-                                        ? { cachedTokens: chunk.cachedTokens }
-                                        : {}),
-                                });
-                                break;
-                            case "incomplete":
-                                stepIncompleteReason = chunk.reason;
-                                break;
-                            case "done":
-                                break;
-                        }
-                    }
-                } catch (streamError: unknown) {
-                    if (runController.signal.aborted || isAbortError(streamError)) {
-                        return this.abortedResult(
-                            finalAssistantText || stepAssistantText,
-                            buildCurrentUsage(),
-                        );
-                    }
-
-                    // Auto-recovery on context overflow: compact older history once and retry step!
-                    if (isContextOverflowError(streamError) && overflowRecoveryCount < 1) {
-                        overflowRecoveryCount += 1;
-                        context.emit({
-                            type: "notice",
-                            level: "warning",
-                            text: "Context window exceeded; compacting earlier conversation history and retrying step.",
-                        });
-
-                        const remainingItems = workingHistory.length - compactedPrefixIndex;
-                        const splitOffset =
-                            remainingItems > 2
-                                ? Math.max(1, Math.floor(remainingItems * 0.65))
-                                : Math.max(0, remainingItems - 1);
-                        const nextPrefixIndex = compactedPrefixIndex + splitOffset;
-
-                        if (splitOffset > 0) {
-                            const itemsToCompact = workingHistory.slice(
-                                compactedPrefixIndex,
-                                nextPrefixIndex,
-                            );
-                            const compacted = await this.compactConversation(instance, {
-                                history: itemsToCompact,
-                                model,
-                                threadId: context.thread.id,
-                                previousSummary: activeCompactionSummary,
-                                signal: runController.signal,
+                        // Auto-recovery on context overflow: compact older history once and retry step!
+                        if (isContextOverflowError(streamError) && overflowRecoveryCount < 1) {
+                            overflowRecoveryCount += 1;
+                            context.emit({
+                                type: "notice",
+                                level: "warning",
+                                text: "Context window exceeded; compacting earlier conversation history and retrying step.",
                             });
-                            activeCompactionSummary = compacted.summary;
-                            compactedPrefixIndex = nextPrefixIndex;
+
+                            const remainingItems = workingHistory.length - compactedPrefixIndex;
+                            const splitOffset =
+                                remainingItems > 2
+                                    ? Math.max(1, Math.floor(remainingItems * 0.65))
+                                    : Math.max(0, remainingItems - 1);
+                            const nextPrefixIndex = compactedPrefixIndex + splitOffset;
+
+                            if (splitOffset > 0) {
+                                const itemsToCompact = workingHistory.slice(
+                                    compactedPrefixIndex,
+                                    nextPrefixIndex,
+                                );
+                                const compacted = await this.compactConversation(instance, {
+                                    history: itemsToCompact,
+                                    model,
+                                    threadId: context.thread.id,
+                                    previousSummary: activeCompactionSummary,
+                                    signal: runController.signal,
+                                });
+                                activeCompactionSummary = compacted.summary;
+                                compactedPrefixIndex = nextPrefixIndex;
+                            }
+
+                            // Also tighten budget on retry so oversized tool results get pruned aggressively.
+                            const currentBudget =
+                                overflowRecoveryBudgetOverride ?? compiled.estimatedChars;
+                            overflowRecoveryBudgetOverride = Math.max(
+                                8_000,
+                                Math.floor(currentBudget * 0.6),
+                            );
+
+                            retriedOverflow = true;
+                            break;
                         }
 
-                        // Also tighten budget on retry so oversized tool results get pruned aggressively.
-                        const currentBudget =
-                            overflowRecoveryBudgetOverride ?? compiled.estimatedChars;
-                        overflowRecoveryBudgetOverride = Math.max(
-                            8_000,
-                            Math.floor(currentBudget * 0.6),
-                        );
+                        // Step-level recovery for retryable stream errors (including mid-SSE TCP resets
+                        // after partial text/thinking deltas) while zero tool calls have executed.
+                        const channelAlreadyExhausted =
+                            streamError instanceof ModelProviderError &&
+                            streamError.retriesExhausted === true;
+                        if (
+                            !channelAlreadyExhausted &&
+                            stepRetries < maxStepRetries &&
+                            isRetryableModelError(streamError)
+                        ) {
+                            stepAssistantText = "";
+                            stepThinkingText = "";
+                            stepThinkingBlocks.length = 0;
+                            stepIncompleteReason = undefined;
+                            pendingToolCalls.length = 0;
 
-                        step -= 1;
-                        continue;
+                            const delayMs = computeRetryDelayMs(streamError, stepRetries, {
+                                baseDelayMs:
+                                    this.options.retryBaseDelayMs ?? DEFAULT_RETRY_BASE_DELAY_MS,
+                            });
+                            await sleepWithAbort(delayMs, runController.signal);
+                            continue;
+                        }
+
+                        throw streamError;
                     }
+                }
 
-                    throw streamError;
+                if (retriedOverflow) {
+                    step -= 1;
+                    continue;
                 }
 
                 if (stepIncompleteReason !== undefined) {

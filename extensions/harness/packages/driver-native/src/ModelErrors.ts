@@ -14,6 +14,7 @@ export interface ModelProviderErrorOptions {
     retryable?: boolean;
     code?: string;
     cause?: unknown;
+    retriesExhausted?: boolean;
 }
 
 export class ModelProviderError extends Error {
@@ -21,6 +22,7 @@ export class ModelProviderError extends Error {
     readonly headers?: Headers;
     readonly retryable: boolean;
     readonly code?: string;
+    readonly retriesExhausted?: boolean;
 
     constructor(message: string, options: ModelProviderErrorOptions = {}) {
         super(message, options.cause !== undefined ? { cause: options.cause } : undefined);
@@ -29,6 +31,7 @@ export class ModelProviderError extends Error {
         this.headers = options.headers;
         this.retryable = options.retryable ?? false;
         this.code = options.code;
+        this.retriesExhausted = options.retriesExhausted;
     }
 }
 
@@ -239,7 +242,7 @@ export function isRetryableModelError(error: unknown): boolean {
     return false;
 }
 
-export const DEFAULT_MAX_RETRIES = 3;
+export const DEFAULT_MAX_RETRIES = 4;
 export const DEFAULT_RETRY_BASE_DELAY_MS = 500;
 export const DEFAULT_MAX_RETRY_DELAY_MS = 60_000;
 

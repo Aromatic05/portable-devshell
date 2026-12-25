@@ -67,7 +67,12 @@ class IterC1TestDriver implements EngineDriver {
         config: DriverInstanceConfig,
         ctx: DriverTurnContext,
     ) => Promise<DriverTurnResult>;
-    compactImpl?: (config: DriverInstanceConfig, thread: ThreadRecord) => Promise<boolean>;
+    compactImpl?: (
+        config: DriverInstanceConfig,
+        thread: ThreadRecord,
+        signal?: AbortSignal,
+        history?: readonly StepItem[],
+    ) => Promise<boolean | { readonly compacted: boolean; readonly summary?: string }>;
 
     constructor(kind: DriverKind = "native") {
         this.kind = kind;
@@ -102,8 +107,10 @@ class IterC1TestDriver implements EngineDriver {
     async compactConversation(
         config: DriverInstanceConfig,
         thread: ThreadRecord,
-    ): Promise<boolean> {
-        if (this.compactImpl) return await this.compactImpl(config, thread);
+        signal?: AbortSignal,
+        history?: readonly StepItem[],
+    ): Promise<boolean | { readonly compacted: boolean; readonly summary?: string }> {
+        if (this.compactImpl) return await this.compactImpl(config, thread, signal, history);
         return false;
     }
 
@@ -1129,6 +1136,101 @@ describe("Iter-C1: Security, MCP Sessions, Remote IPC, Compaction & Reliability"
             assert.equal(diff[0]?.additions, 1);
             assert.match(diff[0]?.patch ?? "", /diff --git a\/a\.txt b\/a\.txt/u);
         } finally {
+            await rm(tempDir, { recursive: true, force: true });
+        }
+    });
+
+    it("6. thread.compact passes recent history to driver and persists authoritative LLM summary verbatim", async () => {
+        const tempDir = await mkdtemp(join(tmpdir(), "harness-c1-compact-llm-"));
+        const store = new EventStore({ env: {} });
+        const registry = new DriverRegistry();
+
+        const authoritativeSummary = [
+            "[Compacted History Summary: 2 earlier items]",
+            "## User Goal & Constraints",
+            "- Must export exact function `verifySessionSignature`",
+            "- Must return exact error code `ERR_SIG_MISMATCH_409`",
+            "- Forbidden: never call `Math.random` in token generation",
+        ].join("\n");
+
+        let compactHistoryReceived: readonly StepItem[] | undefined;
+        let receivedHistories: Array<readonly StepItem[]> = [];
+        const driver = new IterC1TestDriver("native");
+        driver.compactImpl = async (_cfg, _thread, _signal, history) => {
+            compactHistoryReceived = history;
+            return { compacted: true, summary: authoritativeSummary };
+        };
+        driver.runTurnImpl = async (_cfg, ctx) => {
+            receivedHistories.push(ctx.history);
+            const text = `Handled: ${ctx.inputText}`;
+            ctx.emit({ type: "assistant_delta", itemId: `asst:${ctx.turnId}`, delta: text });
+            return { status: "completed", assistantText: text };
+        };
+        registry.register(driver);
+
+        const orchestrator = new HarnessOrchestrator({
+            store,
+            registry,
+            controlClient: new MockControlClient(),
+            dataDir: tempDir,
+            autoBackgroundRefresh: false,
+        });
+        await orchestrator.start();
+
+        try {
+            const proj = (await orchestrator.handleCommand({
+                type: "project.create",
+                name: "CompactLlmProj",
+                target: { instance: "local", path: tempDir },
+            })) as { projectId: string };
+            const threadRes = (await orchestrator.handleCommand({
+                type: "thread.create",
+                projectId: proj.projectId,
+            })) as { threadId: string };
+
+            await orchestrator.handleCommand({
+                type: "thread.send",
+                threadId: threadRes.threadId,
+                message:
+                    "Turn 1 constraints: export verifySessionSignature, return ERR_SIG_MISMATCH_409, never use Math.random.",
+            });
+            await orchestrator.effects.drain("driver", threadRes.threadId);
+
+            const compactRes = (await orchestrator.handleCommand({
+                type: "thread.compact",
+                threadId: threadRes.threadId,
+            })) as { summary: string; driverCompacted: boolean; compactedUpToSeq: number };
+
+            assert.equal(compactRes.driverCompacted, true);
+            assert.equal(compactRes.summary, authoritativeSummary);
+            assert.ok(compactHistoryReceived && compactHistoryReceived.length >= 2);
+            assert.equal(
+                store.getThread(threadRes.threadId)?.compactionSummary,
+                authoritativeSummary,
+            );
+
+            // Subsequent turn delivers the verbatim LLM summary once, with no duplicate notice:compact: item
+            receivedHistories = [];
+            await orchestrator.handleCommand({
+                type: "thread.send",
+                threadId: threadRes.threadId,
+                message: "Turn 2: implement now",
+            });
+            await orchestrator.effects.drain("driver", threadRes.threadId);
+            assert.equal(receivedHistories.length, 1);
+            const h2 = receivedHistories[0]!;
+            const compactNotices = h2.filter(
+                (item) =>
+                    item.kind === "system_notice" && item.text.includes("ERR_SIG_MISMATCH_409"),
+            );
+            assert.equal(compactNotices.length, 1);
+            assert.equal(
+                compactNotices[0]?.kind === "system_notice" ? compactNotices[0].text : "",
+                `[Compacted Conversation Summary]\n${authoritativeSummary}`,
+            );
+        } finally {
+            await orchestrator.close();
+            store.close();
             await rm(tempDir, { recursive: true, force: true });
         }
     });

@@ -460,7 +460,60 @@ async function* streamWithRetry(
             if (isContextOverflowError(error)) {
                 throw error;
             }
-            if (emittedOutput || attempt >= maxRetries || !isRetryableModelError(error)) {
+            if (emittedOutput) {
+                if (error instanceof StreamInterruptedError) {
+                    throw error;
+                }
+                if (isRetryableModelError(error)) {
+                    throw new StreamInterruptedError(
+                        error instanceof Error ? error.message : String(error),
+                        {
+                            cause: error,
+                            ...(error instanceof ModelProviderError
+                                ? {
+                                      status: error.status,
+                                      headers: error.headers,
+                                      code: error.code,
+                                  }
+                                : {}),
+                        },
+                    );
+                }
+                throw error;
+            }
+            if (!isRetryableModelError(error)) {
+                throw error;
+            }
+            if (attempt >= maxRetries) {
+                if (maxRetries > 0) {
+                    if (error instanceof StreamInterruptedError) {
+                        throw new StreamInterruptedError(error.message, {
+                            status: error.status,
+                            headers: error.headers,
+                            code: error.code,
+                            cause: error.cause ?? error,
+                            retriesExhausted: true,
+                        });
+                    }
+                    if (error instanceof ModelProviderError) {
+                        throw new ModelProviderError(error.message, {
+                            status: error.status,
+                            headers: error.headers,
+                            retryable: error.retryable,
+                            code: error.code,
+                            cause: error.cause ?? error,
+                            retriesExhausted: true,
+                        });
+                    }
+                    throw new ModelProviderError(
+                        error instanceof Error ? error.message : String(error),
+                        {
+                            retryable: true,
+                            cause: error,
+                            retriesExhausted: true,
+                        },
+                    );
+                }
                 throw error;
             }
             const delayMs = computeRetryDelayMs(error, attempt, {
@@ -1203,14 +1256,20 @@ export class OpenAiResponsesChannel implements ModelChannel {
 
         const payload: JsonObject = {
             model: request.model,
-            input: inputItems,
-            stream: true,
             store: false,
+            stream: true,
             include: ["reasoning.encrypted_content"],
         };
 
         if (request.threadId) {
             payload.prompt_cache_key = request.threadId;
+        }
+
+        if (request.reasoningEffort !== undefined) {
+            const effort = mapOpenAiReasoningEffort(request.reasoningEffort);
+            if (effort) {
+                payload.reasoning = { effort };
+            }
         }
 
         if (request.maxTokens !== undefined && request.maxTokens > 0) {
@@ -1230,12 +1289,7 @@ export class OpenAiResponsesChannel implements ModelChannel {
             }));
         }
 
-        if (request.reasoningEffort !== undefined) {
-            const effort = mapOpenAiReasoningEffort(request.reasoningEffort);
-            if (effort) {
-                payload.reasoning = { effort };
-            }
-        }
+        payload.input = inputItems;
 
         return payload;
     }
@@ -1297,20 +1351,19 @@ export class OpenAiResponsesChannel implements ModelChannel {
 
         const payload: JsonObject = {
             model: request.model,
-            messages,
             stream: true,
             stream_options: { include_usage: true },
         };
-
-        if (request.maxTokens !== undefined && request.maxTokens > 0) {
-            payload.max_tokens = request.maxTokens;
-        }
 
         if (request.reasoningEffort !== undefined) {
             const effort = mapOpenAiReasoningEffort(request.reasoningEffort);
             if (effort) {
                 payload.reasoning_effort = effort;
             }
+        }
+
+        if (request.maxTokens !== undefined && request.maxTokens > 0) {
+            payload.max_tokens = request.maxTokens;
         }
 
         if (request.tools.length > 0) {
@@ -1323,6 +1376,8 @@ export class OpenAiResponsesChannel implements ModelChannel {
                 },
             }));
         }
+
+        payload.messages = messages;
 
         return payload;
     }
@@ -1796,11 +1851,14 @@ export class AnthropicMessagesChannel implements ModelChannel {
             model: request.model,
             max_tokens: effectiveMaxTokens,
             stream: true,
-            messages: anthropicMessages.map((msg) => ({
-                role: msg.role,
-                content: msg.content,
-            })),
         };
+
+        if (thinkingBudgetTokens !== undefined && thinkingBudgetTokens > 0) {
+            payload.thinking = {
+                type: "enabled",
+                budget_tokens: thinkingBudgetTokens,
+            };
+        }
 
         if (systemBlocks.length > 0) {
             payload.system = systemBlocks;
@@ -1816,12 +1874,10 @@ export class AnthropicMessagesChannel implements ModelChannel {
             payload.tools = tools;
         }
 
-        if (thinkingBudgetTokens !== undefined && thinkingBudgetTokens > 0) {
-            payload.thinking = {
-                type: "enabled",
-                budget_tokens: thinkingBudgetTokens,
-            };
-        }
+        payload.messages = anthropicMessages.map((msg) => ({
+            role: msg.role,
+            content: msg.content,
+        }));
 
         return payload;
     }
