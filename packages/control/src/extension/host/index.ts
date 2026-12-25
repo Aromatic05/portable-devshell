@@ -65,6 +65,7 @@ interface ExtensionHostOptions {
 
 export class ExtensionHost {
     readonly #recoveryAttempts = new Map<string, { attempts: number; at: number }>();
+    readonly #recoveryTimers = new Map<string, ReturnType<typeof setTimeout>>();
     readonly #objectRegistry?: ObjectRegistry;
     readonly #dirtyIds = new Set<string>();
     readonly #eventStreams = new Map<string, StreamNode>();
@@ -395,6 +396,7 @@ export class ExtensionHost {
             }
 
             const active = this.#active.get(id);
+            this.#clearRecoveryTimer(id);
             if (active !== undefined) {
                 this.#active.delete(id);
                 this.#retirement.track(id, active);
@@ -479,6 +481,7 @@ export class ExtensionHost {
                 this.#config.remove(targetId);
                 this.#removeCatalog(targetId);
                 const active = this.#active.get(targetId);
+                this.#clearRecoveryTimer(targetId);
                 if (active !== undefined) {
                     this.#active.delete(targetId);
                     this.#retirement.track(targetId, active);
@@ -506,6 +509,7 @@ export class ExtensionHost {
             await this.#registry.write(next);
             this.#registrySnapshot = next;
             this.#dirtyIds.add(id);
+            this.#clearRecoveryTimer(id);
             this.#config.remove(id);
             this.#removeCatalog(id);
             this.#failures.delete(id);
@@ -727,6 +731,8 @@ export class ExtensionHost {
         await this.#exclusive(async () => {
             if (this.#stopping) return;
             this.#stopping = true;
+            for (const timer of this.#recoveryTimers.values()) clearTimeout(timer);
+            this.#recoveryTimers.clear();
             for (const id of Object.keys(this.#registrySnapshot?.extensions ?? {})) {
                 this.#dirtyIds.add(id);
             }
@@ -1088,6 +1094,7 @@ export class ExtensionHost {
             );
         }
         const previous = this.#active.get(id);
+        this.#clearRecoveryTimer(id);
         this.#active.set(id, candidate);
         this.#dirtyIds.add(id);
         candidate.onIdle((stillIdle) => {
@@ -1143,12 +1150,14 @@ export class ExtensionHost {
         const last = this.#recoveryAttempts.get(id);
         const attempts = last !== undefined && now - last.at < 60_000 ? last.attempts : 0;
         const cooldown = attempts === 0 ? 0 : Math.min(250 * 2 ** (attempts - 1), 10_000);
-        if (last !== undefined && now - last.at < cooldown)
+        if (last !== undefined && now - last.at < cooldown) {
+            this.#scheduleRecoveryRetry(id, previous, Math.max(1, cooldown - (now - last.at) + 5));
             throw extensionFailure(
                 id,
                 previous.generation,
                 previous.faultError ?? new Error("Extension recovery cooling down."),
             );
+        }
         this.#recoveryAttempts.set(id, { attempts: attempts + 1, at: now });
         let replacement: ExtensionGeneration | undefined;
         try {
@@ -1178,6 +1187,35 @@ export class ExtensionHost {
             this.#recordFailure(id, previous.generation, failure);
             throw extensionFailure(id, previous.generation, failure);
         }
+    }
+
+    #clearRecoveryTimer(id: string): void {
+        const timer = this.#recoveryTimers.get(id);
+        if (timer !== undefined) {
+            clearTimeout(timer);
+            this.#recoveryTimers.delete(id);
+        }
+    }
+
+    #scheduleRecoveryRetry(id: string, previous: ExtensionGeneration, delayMs: number): void {
+        if (this.#stopping || this.#recoveryTimers.has(id)) return;
+        const timer = setTimeout(() => {
+            this.#recoveryTimers.delete(id);
+            void this.#exclusive(async () => {
+                if (this.#stopping || !this.#started || this.#active.get(id) !== previous) return;
+                await this.#recoverFaulted(id, previous);
+            }).catch((error: unknown) => {
+                this.#warnBackgroundFailure(
+                    "Extension sandbox deferred recovery unavailable",
+                    id,
+                    previous.generation,
+                    error,
+                    "extension.recoveryFailed",
+                );
+            });
+        }, delayMs);
+        timer.unref();
+        this.#recoveryTimers.set(id, timer);
     }
 
     #record(id: string, entry: ExtensionRegistryEntry, publicView = false): ExtensionRuntimeRecord {

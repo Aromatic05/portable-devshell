@@ -56,6 +56,7 @@ export class ExtensionProcessCapabilityControl implements ExtensionProcessCapabi
         const normalized = normalizeStartInput(input);
         const child = this.#spawn(normalized.command, normalized.args, {
             cwd: normalized.cwd ?? resolveStableExtensionProcessWorkingDirectory(),
+            ...(process.platform !== "win32" ? { detached: true } : {}),
             env: {
                 ...process.env,
                 ...normalized.environment,
@@ -204,13 +205,26 @@ class ManagedExtensionProcess implements ExtensionManagedProcess {
     async terminate(signal = "SIGTERM"): Promise<void> {
         this.#terminatePromise ??= (async () => {
             if (this.#closed) return;
-            this.#child.kill(signal as NodeJS.Signals);
+            this.#kill(signal as NodeJS.Signals);
             if (await settlesWithin(this.closed, PROCESS_TERMINATE_GRACE_MS)) return;
-            if (!this.#closed) this.#child.kill("SIGKILL");
+            if (!this.#closed) this.#kill("SIGKILL");
             if (await settlesWithin(this.closed, PROCESS_TERMINATE_GRACE_MS)) return;
             throw new Error("Managed process did not exit after SIGKILL.");
         })();
         await this.#terminatePromise;
+    }
+
+    #kill(signal: NodeJS.Signals): void {
+        const pid = this.#child.pid;
+        if (process.platform !== "win32" && Number.isSafeInteger(pid) && pid! > 0) {
+            try {
+                process.kill(-pid!, signal);
+                return;
+            } catch {
+                // Fall back to direct child kill when not a process-group leader.
+            }
+        }
+        this.#child.kill(signal);
     }
 
     #settle(exit: ExtensionProcessExit): void {

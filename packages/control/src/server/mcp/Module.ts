@@ -58,6 +58,7 @@ export class McpControlModule {
     readonly #oauthDbs: readonly McpOAuthOidcDatabase[];
     readonly #runtimeState: McpServer;
     #unsubscribeContexts?: () => void;
+    #unsubscribeOAuthRevoked?: () => void;
 
     constructor(options: McpControlModuleOptions) {
         this.#options = options;
@@ -97,6 +98,7 @@ export class McpControlModule {
         };
         this.#host = this.#wireHost(config);
         this.#subscribeContexts();
+        this.#bindHostOAuthRevocation(this.#host);
     }
 
     get host(): McpHost | undefined {
@@ -146,7 +148,15 @@ export class McpControlModule {
 
     async revokeOAuthGrant(grantId: string): Promise<boolean> {
         const results = await Promise.all(this.#oauthDbs.map((db) => db.revokeGrant(grantId)));
-        return results.some(Boolean);
+        const revoked = results.some(Boolean);
+        if (revoked) {
+            this.#options.objectRegistry?.bumpPolicyEpoch({
+                kind: "policy",
+                path: "/auth/oauth/grants",
+                removed: true,
+            });
+        }
+        return revoked;
     }
 
     async replaceMcpHost(
@@ -179,6 +189,7 @@ export class McpControlModule {
             throw error;
         }
         this.#host = next;
+        this.#bindHostOAuthRevocation(next);
         this.#oauthApproval = config.mcp.oauth2;
         this.#publicBaseUrl = config.mcp.enabled ? config.mcp.publicBaseUrl : undefined;
         return previous;
@@ -187,6 +198,7 @@ export class McpControlModule {
     async restoreMcpHost(host: McpHost | undefined, config: ControlConfig): Promise<void> {
         const current = this.#host;
         this.#host = host;
+        this.#bindHostOAuthRevocation(host);
         this.#oauthApproval = config.mcp.oauth2;
         this.#publicBaseUrl = config.mcp.enabled ? config.mcp.publicBaseUrl : undefined;
         const failures: unknown[] = [];
@@ -234,6 +246,20 @@ export class McpControlModule {
                 reason: "MCP runtime is disabled.",
             }
         );
+    }
+
+    #bindHostOAuthRevocation(host: McpHost | undefined): void {
+        this.#unsubscribeOAuthRevoked?.();
+        this.#unsubscribeOAuthRevoked = undefined;
+        const registry = this.#options.objectRegistry;
+        if (registry === undefined || host?.oauthProtectedResource === undefined) return;
+        this.#unsubscribeOAuthRevoked = host.oauthProtectedResource.onAccessRevoked(() => {
+            registry.bumpPolicyEpoch({
+                kind: "policy",
+                path: "/auth/oauth/grants",
+                removed: true,
+            });
+        });
     }
 
     #subscribeContexts(): void {
@@ -310,6 +336,8 @@ export class McpControlModule {
     async stop(): Promise<void> {
         this.#unsubscribeContexts?.();
         this.#unsubscribeContexts = undefined;
+        this.#unsubscribeOAuthRevoked?.();
+        this.#unsubscribeOAuthRevoked = undefined;
         const failures: unknown[] = [];
         await this.#runtimeState.app.flushContextCleanup().catch((error) => {
             console.warn("MCP App shutdown Context cleanup deferred:", error);

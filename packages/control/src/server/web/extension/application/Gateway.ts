@@ -143,6 +143,10 @@ export class ExtensionWebGateway {
                     }
                     const upstream = await source.resolve();
                     if (upstream === undefined) {
+                        console.warn("Extension WebUI upstream unavailable:", {
+                            applicationId: target.applicationId,
+                            extensionId,
+                        });
                         writeError(response, 503, "Extension WebUI unavailable");
                         return;
                     }
@@ -155,7 +159,12 @@ export class ExtensionWebGateway {
                         },
                         target.mountPath,
                     );
-                } catch {
+                } catch (error) {
+                    console.warn("Extension WebUI request failed:", {
+                        applicationId: target.applicationId,
+                        extensionId,
+                        error: sanitizeGatewayLogError(error),
+                    });
                     if (!response.headersSent) {
                         writeError(response, 503, "Extension WebUI unavailable");
                         return;
@@ -227,6 +236,10 @@ export class ExtensionWebGateway {
                         const upstream = await source.resolve();
                         if (socket.destroyed) return;
                         if (upstream === undefined) {
+                            console.warn("Extension WebSocket upstream unavailable:", {
+                                applicationId: target.applicationId,
+                                extensionId: acquired.extensionId,
+                            });
                             rejectUpgrade(socket, 503, "Extension WebSocket unavailable");
                             return;
                         }
@@ -240,7 +253,12 @@ export class ExtensionWebGateway {
                             },
                             target.mountPath,
                         );
-                    } catch {
+                    } catch (error) {
+                        console.warn("Extension WebSocket upgrade failed:", {
+                            applicationId: target.applicationId,
+                            extensionId: acquired.extensionId,
+                            error: sanitizeGatewayLogError(error),
+                        });
                         if (!socket.destroyed)
                             rejectUpgrade(socket, 503, "Extension WebSocket unavailable");
                     }
@@ -274,8 +292,14 @@ export class ExtensionWebGateway {
         }
         try {
             return await this.#extensions.acquireRegistration("web.applications", applicationId);
-        } catch {
+        } catch (error) {
             const published = this.#hasApplication(applicationId);
+            if (published) {
+                console.warn("Extension WebUI activation failed:", {
+                    applicationId,
+                    error: sanitizeGatewayLogError(error),
+                });
+            }
             fail(
                 published ? 503 : 404,
                 published ? unavailableMessage : "Extension WebUI not found",
@@ -626,6 +650,17 @@ function isAllowedExtensionUpgradeOrigin(
     if (!hasSameOrigin(request, options)) return false;
     const fetchSite = readFetchSiteHeader(request);
     return fetchSite === undefined || fetchSite === "same-origin";
+}
+
+function sanitizeGatewayLogError(error: unknown): string {
+    const raw = error instanceof Error ? error.message : String(error);
+    return raw
+        .replace(/([a-z][a-z0-9+.-]*:\/\/)([^/\s@]+)@/giu, "$1***@")
+        .replace(
+            /([?&](?:access_token|api_key|auth|code|key|password|secret|token)=)[^&\s#]+/giu,
+            "$1***",
+        )
+        .replace(/(Bearer\s+)\S+/giu, "$1***");
 }
 
 function pathMatchesPrefix(pathname: string, prefix: string): boolean {

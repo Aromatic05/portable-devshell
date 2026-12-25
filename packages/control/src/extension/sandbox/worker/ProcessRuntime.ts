@@ -26,10 +26,13 @@ interface PendingProcessEvents {
     exit?: ExtensionProcessExit;
     messages: ExtensionJsonValue[];
     stderr: string[];
+    stderrChars: number;
     stdout: string[];
+    stdoutChars: number;
 }
 
 const MAX_PENDING_PROCESS_EVENTS = 64;
+const MAX_PENDING_STREAM_CHARS = 256 * 1024;
 
 export class SandboxProcessRuntimeManager {
     readonly #processes = new Map<string, SandboxProcessRuntime>();
@@ -138,11 +141,12 @@ export class SandboxProcessRuntimeManager {
     handleStderr(processId: string, chunk: string): void {
         const runtime = this.#processes.get(processId);
         if (runtime === undefined) {
-            this.#pendingProcessEvent(processId)?.stderr.push(chunk);
+            const pending = this.#pendingProcessEvent(processId);
+            if (pending !== undefined) appendPendingChunk(pending, "stderr", chunk);
             return;
         }
         if (runtime.pendingFlush !== undefined) {
-            runtime.pendingFlush.stderr.push(chunk);
+            appendPendingChunk(runtime.pendingFlush, "stderr", chunk);
             return;
         }
         for (const listener of runtime.stderrListeners) listener(chunk);
@@ -151,11 +155,12 @@ export class SandboxProcessRuntimeManager {
     handleStdout(processId: string, chunk: string): void {
         const runtime = this.#processes.get(processId);
         if (runtime === undefined) {
-            this.#pendingProcessEvent(processId)?.stdout.push(chunk);
+            const pending = this.#pendingProcessEvent(processId);
+            if (pending !== undefined) appendPendingChunk(pending, "stdout", chunk);
             return;
         }
         if (runtime.pendingFlush !== undefined) {
-            runtime.pendingFlush.stdout.push(chunk);
+            appendPendingChunk(runtime.pendingFlush, "stdout", chunk);
             return;
         }
         for (const listener of runtime.stdoutListeners) listener(chunk);
@@ -225,7 +230,7 @@ export class SandboxProcessRuntimeManager {
                 if (oldest === undefined) break;
                 this.#pendingProcessEvents.delete(oldest);
             }
-            pending = { messages: [], stderr: [], stdout: [] };
+            pending = { messages: [], stderr: [], stderrChars: 0, stdout: [], stdoutChars: 0 };
             this.#pendingProcessEvents.set(processId, pending);
         }
         return pending;
@@ -243,4 +248,28 @@ export class SandboxProcessRuntimeManager {
         runtime.stdoutListeners.clear();
         runtime.resolveClosed(Object.freeze({ ...exit }));
     }
+}
+
+function appendPendingChunk(
+    pending: PendingProcessEvents,
+    stream: "stderr" | "stdout",
+    chunk: string,
+): void {
+    const list = stream === "stderr" ? pending.stderr : pending.stdout;
+    const countKey = stream === "stderr" ? "stderrChars" : "stdoutChars";
+    const bounded = sliceTailSafe(chunk, MAX_PENDING_STREAM_CHARS);
+    list.push(bounded);
+    pending[countKey] += bounded.length;
+    while (pending[countKey] > MAX_PENDING_STREAM_CHARS && list.length > 1) {
+        const dropped = list.shift()!;
+        pending[countKey] -= dropped.length;
+    }
+}
+
+function sliceTailSafe(text: string, maxChars: number): string {
+    if (text.length <= maxChars) return text;
+    let start = text.length - maxChars;
+    const code = text.charCodeAt(start);
+    if (code >= 0xdc00 && code <= 0xdfff) start += 1;
+    return text.slice(start);
 }
