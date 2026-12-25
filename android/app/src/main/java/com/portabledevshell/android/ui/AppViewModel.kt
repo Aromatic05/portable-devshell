@@ -49,6 +49,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import kotlin.math.roundToInt
 
 @Serializable
 private data class PersistedRemoteTab(
@@ -62,6 +63,7 @@ data class ArchUiState(
     val rootfsInstalled: Boolean = false,
     val containerStatus: ContainerStatusInfo = ContainerStatusInfo(),
     val busyMessage: String? = null,
+    val busyProgress: Float? = null,
     val lastOutput: String = "",
     val workerInstance: String = "android-arch",
     val workerRunning: Boolean = false,
@@ -85,13 +87,28 @@ data class AppUpdateUiState(
     val currentVersion: String = BuildConfig.VERSION_NAME,
     val checking: Boolean = false,
     val downloading: Boolean = false,
+    val downloadProgress: Float? = null,
     val statusMessage: String? = null,
     val availableRelease: AppReleaseInfo? = null,
     val downloadedApkPath: String? = null,
     val errorMessage: String? = null,
 )
 
+internal fun shouldDropTerminalIdOnReconnect(status: TerminalTabStatus, statusNote: String?): Boolean {
+    if (status == TerminalTabStatus.EXITED) return true
+    if (status != TerminalTabStatus.ERROR) return false
+    val note = statusNote.orEmpty()
+    return note.contains("no longer running", ignoreCase = true) ||
+        note.contains("not found", ignoreCase = true) ||
+        note.contains("exited", ignoreCase = true)
+}
+
 class AppViewModel(application: Application) : AndroidViewModel(application) {
+    companion object {
+        const val MIN_FONT_SP = 8
+        const val MAX_FONT_SP = 28
+        const val DEFAULT_FONT_SP = 13
+    }
     private val prefs = application.getSharedPreferences("devshell_android_prefs", Context.MODE_PRIVATE)
     private val credentialStore = CredentialStore(application)
     private val appInstance = application as DevShellApp
@@ -143,7 +160,17 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     private val _activeTabId = MutableStateFlow<String?>(null)
     val activeTabId: StateFlow<String?> = _activeTabId.asStateFlow()
 
-    private val _terminalFontSize = MutableStateFlow(prefs.getInt("terminal_font_size", 32))
+    private val _terminalFontSize = MutableStateFlow(
+        if (prefs.contains("terminal_font_sp")) {
+            prefs.getInt("terminal_font_sp", DEFAULT_FONT_SP).coerceIn(MIN_FONT_SP, MAX_FONT_SP)
+        } else if (prefs.contains("terminal_font_size")) {
+            val metrics = application.resources.displayMetrics
+            val scale = (metrics.density * application.resources.configuration.fontScale).coerceAtLeast(1f)
+            (prefs.getInt("terminal_font_size", 32) / scale).roundToInt().coerceIn(MIN_FONT_SP, MAX_FONT_SP)
+        } else {
+            DEFAULT_FONT_SP
+        },
+    )
     val terminalFontSize: StateFlow<Int> = _terminalFontSize.asStateFlow()
 
     private val _savedControlUrl = MutableStateFlow(
@@ -197,7 +224,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
         viewModelScope.launch {
             try {
-                _archState.value = _archState.value.copy(busyMessage = initialBusyMessage)
+                _archState.value = _archState.value.copy(busyMessage = initialBusyMessage, busyProgress = null)
                 containerManager.archOperations.withLock { block() }
             } catch (error: CancellationException) {
                 throw error
@@ -205,8 +232,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 _archState.value = _archState.value.copy(lastOutput = "Arch operation failed: ${error.message}")
             } finally {
                 archOpBusy.set(false)
-                if (_archState.value.busyMessage != null) {
-                    _archState.value = _archState.value.copy(busyMessage = null)
+                if (_archState.value.busyMessage != null || _archState.value.busyProgress != null) {
+                    _archState.value = _archState.value.copy(busyMessage = null, busyProgress = null)
                 }
             }
         }
@@ -408,6 +435,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     fun selectDestination(index: Int) {
         _selectedDestination.value = index
+        if (index != 1) {
+            _showQrScanner.value = false
+        }
         if (index == 2) {
             refreshArchEnvironment()
         }
@@ -420,6 +450,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     fun closeQrScanner() {
         _showQrScanner.value = false
+    }
+
+    fun clearControlError() {
+        _controlError.value = null
     }
 
     fun updateMeasuredTerminalSize(cols: Int, rows: Int) {
@@ -444,9 +478,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun setFontSize(size: Int) {
-        val clamped = size.coerceIn(18, 64)
+        val clamped = size.coerceIn(MIN_FONT_SP, MAX_FONT_SP)
         _terminalFontSize.value = clamped
-        prefs.edit().putInt("terminal_font_size", clamped).apply()
+        prefs.edit().putInt("terminal_font_sp", clamped).apply()
     }
 
     fun pairFromUri(
@@ -644,8 +678,13 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         val kind = existing.kind as? TerminalTabKind.RemoteInstance ?: return
         runCatching { existing.session.finishIfRunning() }
         runCatching { existing.onCloseResources() }
-        // Reattach to the saved remote terminalId when available instead of always spawning a new PTY.
-        val replacement = createManagedRemoteTab(kind.instance, kind.workspace, terminalId = existing.remoteTerminalId)
+        // Reattach to a live remote terminalId; start a fresh PTY if the previous session already exited/died.
+        val nextTerminalId = if (shouldDropTerminalIdOnReconnect(existing.status, existing.statusNote)) {
+            null
+        } else {
+            existing.remoteTerminalId
+        }
+        val replacement = createManagedRemoteTab(kind.instance, kind.workspace, terminalId = nextTerminalId)
         val updated = current.toMutableList()
         updated[index] = replacement
         _tabs.value = updated
@@ -896,8 +935,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     url = rootfsUrl,
                     mirror = mirror,
                     sha256SumsUrl = sha256SumsUrl,
-                ) { progress ->
-                    _archState.value = _archState.value.copy(busyMessage = progress)
+                ) { progress, fraction ->
+                    _archState.value = _archState.value.copy(busyMessage = progress, busyProgress = fraction)
                 }
                 if (dl.isFailure) {
                     _archState.value = _archState.value.copy(
@@ -910,7 +949,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             }
 
             if (!containerManager.queryStatus().running) {
-                _archState.value = _archState.value.copy(busyMessage = "Starting Arch container...")
+                _archState.value = _archState.value.copy(busyMessage = "Starting Arch container...", busyProgress = null)
                 val started = containerManager.startContainer(
                     bindStorage = true,
                     optimizeAndroid = false,
@@ -1014,22 +1053,21 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
      * the bundled Bionic `libdevshell_worker_android.so` directly on Android (zero root needed).
      */
     fun deployAndConnectNativeAndroidWorker() {
-        viewModelScope.launch {
-            val instanceName = _archState.value.nativeWorkerInstance
-            if (!connectionStatus.value.isOnline) {
-                _archState.value = _archState.value.copy(
-                    lastOutput = "Bind and connect Control first to auto-connect the local Android Worker.",
-                )
-                return@launch
-            }
-            _archState.value = _archState.value.copy(busyMessage = "Creating reverse instance '$instanceName' on Control...")
+        val instanceName = _archState.value.nativeWorkerInstance
+        if (!connectionStatus.value.isOnline) {
+            _archState.value = _archState.value.copy(
+                lastOutput = "Bind and connect Control first to auto-connect the local Android Worker.",
+            )
+            return
+        }
+        launchExclusiveArchOp("Creating reverse instance '$instanceName' on Control...") {
             val provision = webBridge.provisionLocalReverseWorker(instanceName)
             if (provision.isFailure) {
                 _archState.value = _archState.value.copy(
                     busyMessage = null,
                     lastOutput = "Control reverse setup failed: ${provision.exceptionOrNull()?.message}",
                 )
-                return@launch
+                return@launchExclusiveArchOp
             }
             val code = provision.getOrThrow()
 
@@ -1048,7 +1086,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     lastOutput = "Android Worker enroll failed:\n$out",
                 )
                 refreshArchEnvironment()
-                return@launch
+                return@launchExclusiveArchOp
             }
 
             _archState.value = _archState.value.copy(busyMessage = "Starting native Android Worker '${code.instance}'...")
@@ -1067,9 +1105,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun startNativeAndroidWorker() {
-        viewModelScope.launch {
-            val instance = _archState.value.nativeWorkerInstance
-            _archState.value = _archState.value.copy(busyMessage = "Starting Android Worker ($instance)...")
+        val instance = _archState.value.nativeWorkerInstance
+        launchExclusiveArchOp("Starting Android Worker ($instance)...") {
             val (ok, output) = containerManager.startNativeAndroidWorker(instance)
             webBridge.refreshInstances()
             _archState.value = _archState.value.copy(
@@ -1081,9 +1118,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun stopNativeAndroidWorker() {
-        viewModelScope.launch {
-            val instance = _archState.value.nativeWorkerInstance
-            _archState.value = _archState.value.copy(busyMessage = "Stopping Android Worker ($instance)...")
+        val instance = _archState.value.nativeWorkerInstance
+        launchExclusiveArchOp("Stopping Android Worker ($instance)...") {
             val (ok, output) = containerManager.stopNativeAndroidWorker(instance)
             webBridge.refreshInstances()
             _archState.value = _archState.value.copy(
@@ -1115,11 +1151,12 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 expectedSha256 = expectedSha256,
                 sha256SumsUrl = sha256SumsUrl,
                 allowInsecureHttp = allowInsecureHttp,
-            ) { progress ->
-                _archState.value = _archState.value.copy(busyMessage = progress)
+            ) { progress, fraction ->
+                _archState.value = _archState.value.copy(busyMessage = progress, busyProgress = fraction)
             }
             _archState.value = _archState.value.copy(
                 busyMessage = null,
+                busyProgress = null,
                 lastOutput = result.fold(
                     onSuccess = { "Arch rootfs downloaded and patched successfully." },
                     onFailure = { "Error: ${it.message}" },
@@ -1131,11 +1168,12 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     fun importLocalRootfs(uri: android.net.Uri, mirror: String) {
         launchExclusiveArchOp("Importing local Arch tarball...") {
-            val result = containerManager.importLocalRootfs(uri, mirror) { progress ->
-                _archState.value = _archState.value.copy(busyMessage = progress)
+            val result = containerManager.importLocalRootfs(uri, mirror) { progress, fraction ->
+                _archState.value = _archState.value.copy(busyMessage = progress, busyProgress = fraction)
             }
             _archState.value = _archState.value.copy(
                 busyMessage = null,
+                busyProgress = null,
                 lastOutput = result.fold(
                     onSuccess = { "Imported Arch rootfs successfully." },
                     onFailure = { "Import error: ${it.message}" },
@@ -1206,10 +1244,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun installRecommendedPackages(packages: List<String> = ArchRootfsSources.recommendedPackages) {
-        viewModelScope.launch {
-            _archState.value = _archState.value.copy(
-                busyMessage = "Installing ${packages.joinToString(", ")} via pacman...",
-            )
+        launchExclusiveArchOp("Installing ${packages.joinToString(", ")} via pacman...") {
             val (ok, output) = containerManager.installPackages(packages)
             _archState.value = _archState.value.copy(
                 busyMessage = null,
@@ -1327,21 +1362,27 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             _appUpdateState.value = state.copy(
                 downloading = true,
+                downloadProgress = null,
                 errorMessage = null,
                 statusMessage = "Preparing v${release.version} download...",
             )
-            val downloadResult = apkUpdater.downloadVerifiedApk(release) { progress ->
-                _appUpdateState.value = _appUpdateState.value.copy(statusMessage = progress)
+            val downloadResult = apkUpdater.downloadVerifiedApk(release) { progress, fraction ->
+                _appUpdateState.value = _appUpdateState.value.copy(
+                    statusMessage = progress,
+                    downloadProgress = fraction,
+                )
             }
             downloadResult.onSuccess { apkFile ->
                 _appUpdateState.value = _appUpdateState.value.copy(
                     downloading = false,
+                    downloadProgress = null,
                     downloadedApkPath = apkFile.absolutePath,
                 )
                 launchVerifiedApkInstall(apkFile)
             }.onFailure { err ->
                 _appUpdateState.value = _appUpdateState.value.copy(
                     downloading = false,
+                    downloadProgress = null,
                     statusMessage = null,
                     errorMessage = err.message ?: "APK download failed.",
                 )

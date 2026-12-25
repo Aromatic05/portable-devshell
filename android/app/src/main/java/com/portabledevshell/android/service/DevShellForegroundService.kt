@@ -13,6 +13,7 @@ import android.os.IBinder
 import androidx.core.app.NotificationCompat
 import com.portabledevshell.android.DevShellApp
 import com.portabledevshell.android.MainActivity
+import com.portabledevshell.android.R
 import com.portabledevshell.android.container.ContainerManager
 import com.portabledevshell.android.container.DnsMonitor
 import kotlinx.coroutines.CoroutineScope
@@ -164,7 +165,9 @@ class DevShellForegroundService : Service() {
         val openIntent = PendingIntent.getActivity(
             this,
             0,
-            Intent(this, MainActivity::class.java),
+            Intent(this, MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            },
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
         val stopIntent = PendingIntent.getService(
@@ -174,7 +177,7 @@ class DevShellForegroundService : Service() {
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
         return NotificationCompat.Builder(this, CHANNEL_ID)
-            .setSmallIcon(android.R.drawable.ic_menu_manage)
+            .setSmallIcon(R.drawable.ic_stat_devshell)
             .setContentTitle("Portable DevShell")
             .setContentText(text)
             .setOngoing(true)

@@ -2,6 +2,7 @@ package com.portabledevshell.android.container
 
 import android.content.Context
 import android.net.Uri
+import android.provider.OpenableColumns
 import com.portabledevshell.android.BuildConfig
 import com.portabledevshell.android.update.ApkUpdater
 import com.termux.terminal.TerminalSession
@@ -224,7 +225,7 @@ class ContainerManager(private val context: Context) {
         expectedSha256: String? = null,
         sha256SumsUrl: String? = null,
         allowInsecureHttp: Boolean = false,
-        onProgress: (String) -> Unit,
+        onProgress: (String, Float?) -> Unit,
     ): Result<Unit> = withContext(Dispatchers.IO) {
         runCatching {
             val trimmedUrl = url.trim()
@@ -236,16 +237,20 @@ class ContainerManager(private val context: Context) {
 
             val resolvedExpectedSha256 = normalizeSha256(expectedSha256)
                 ?: sha256SumsUrl?.let { sumsUrl ->
-                    onProgress("Fetching SHA-256 manifest...")
+                    onProgress("Fetching SHA-256 manifest...", null)
                     fetchExpectedSha256FromManifest(sumsUrl, trimmedUrl)
                 }
 
             val cacheArchive = File(
                 context.cacheDir,
-                if (trimmedUrl.endsWith(".zst")) "arch-rootfs.tar.zst" else "arch-rootfs.tar.gz",
+                if (trimmedUrl.substringBefore('?').endsWith(".zst", ignoreCase = true)) {
+                    "arch-rootfs.tar.zst"
+                } else {
+                    "arch-rootfs.tar.gz"
+                },
             )
             try {
-                onProgress("Downloading Arch rootfs from $trimmedUrl...")
+                onProgress("Downloading Arch rootfs from $trimmedUrl...", null)
                 val digest = MessageDigest.getInstance("SHA-256")
                 val request = buildDownloadRequest(trimmedUrl)
                 http.newCall(request).execute().use { response ->
@@ -266,10 +271,13 @@ class ContainerManager(private val context: Context) {
                                 digest.update(buf, 0, read)
                                 copied += read
                                 if (total > 0) {
-                                    val pct = ((copied * 100) / total).toInt()
+                                    val pct = ((copied * 100) / total).toInt().coerceIn(0, 100)
                                     if (pct != lastPct && pct % 5 == 0) {
                                         lastPct = pct
-                                        onProgress("Downloading Arch rootfs... $pct% (${copied / (1024 * 1024)} MiB)")
+                                        onProgress(
+                                            "Downloading Arch rootfs... $pct% (${copied / (1024 * 1024)} MiB)",
+                                            (copied.toFloat() / total.toFloat()).coerceIn(0f, 1f),
+                                        )
                                     }
                                 }
                             }
@@ -288,6 +296,7 @@ class ContainerManager(private val context: Context) {
                     } else {
                         "Downloaded (SHA-256 ${actualSha256.take(12)}...). Extracting..."
                     },
+                    null,
                 )
                 extractRootfsArchive(cacheArchive, mirror, onProgress).getOrThrow()
             } finally {
@@ -301,17 +310,17 @@ class ContainerManager(private val context: Context) {
         uri: Uri,
         mirror: String?,
         expectedSha256: String? = null,
-        onProgress: (String) -> Unit,
+        onProgress: (String, Float?) -> Unit,
     ): Result<Unit> = withContext(Dispatchers.IO) {
         runCatching {
             val normalizedExpected = normalizeSha256(expectedSha256)
-            val name = uri.lastPathSegment.orEmpty()
+            val name = resolveDisplayName(uri) ?: uri.lastPathSegment.orEmpty()
             val cacheArchive = File(
                 context.cacheDir,
-                if (name.endsWith(".zst")) "imported-rootfs.tar.zst" else "imported-rootfs.tar.gz",
+                if (name.endsWith(".zst", ignoreCase = true)) "imported-rootfs.tar.zst" else "imported-rootfs.tar.gz",
             )
             try {
-                onProgress("Copying local tarball...")
+                onProgress("Copying local tarball...", null)
                 val digest = MessageDigest.getInstance("SHA-256")
                 context.contentResolver.openInputStream(uri)?.use { input ->
                     cacheArchive.outputStream().use { output ->
@@ -337,6 +346,13 @@ class ContainerManager(private val context: Context) {
             Unit
         }
     }
+
+    private fun resolveDisplayName(uri: Uri): String? = runCatching {
+        context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+            val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+            if (idx >= 0 && cursor.moveToFirst()) cursor.getString(idx) else null
+        }
+    }.getOrNull()
 
     private fun normalizeSha256(raw: String?): String? {
         val cleaned = raw?.trim()?.lowercase()?.takeIf { it.isNotEmpty() } ?: return null
@@ -376,12 +392,12 @@ class ContainerManager(private val context: Context) {
     private suspend fun extractRootfsArchive(
         archive: File,
         mirror: String?,
-        onProgress: (String) -> Unit,
+        onProgress: (String, Float?) -> Unit,
     ): Result<Unit> = withContext(Dispatchers.IO) {
         runCatching {
             val rootful = hasRoot()
             val dest = if (rootful) DEFAULT_ROOTFS_DIR else prootRootfsDir.absolutePath
-            onProgress("Extracting and preparing Arch rootfs into $dest...")
+            onProgress("Extracting and preparing Arch rootfs into $dest...", null)
             val args = mutableListOf(
                 "extract-rootfs", "--archive", archive.absolutePath, "--dest", dest,
                 "--arch", ArchRootfsSources.deviceArch(),
@@ -398,7 +414,7 @@ class ContainerManager(private val context: Context) {
                 }
             }
             if (!ok) error("Arch rootfs installation failed: $output")
-            onProgress("Arch rootfs ready.")
+            onProgress("Arch rootfs ready.", 1f)
         }
     }
 
