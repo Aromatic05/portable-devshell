@@ -549,6 +549,7 @@ export class ExplorerViewModel {
                 return void stream.close().catch(() => undefined);
             slot.stream = stream;
             connectedAt = Date.now();
+            if (isRetry) void this.refresh();
             while (!this.#closed && epoch === slot.epoch) {
                 const chunk = await stream.readMessage();
                 if (chunk.type === "close" || chunk.type === "fin") break;

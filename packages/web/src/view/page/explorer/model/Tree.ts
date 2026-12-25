@@ -238,6 +238,18 @@ export function filterExplorerTree(
     return prune(root) ?? { ...root, children: [] };
 }
 
+function matchesDirect(
+    node: ExplorerTreeNode,
+    query: string,
+    nodeStatuses?: ReadonlyMap<string, string>,
+): boolean {
+    const h = node.header;
+    const liveStatus = nodeStatuses?.get(node.path);
+    return [node.path, h?.definitionId, h?.extensionId, h?.status, h?.uuid, liveStatus].some((s) =>
+        s?.toLowerCase().includes(query),
+    );
+}
+
 export function findFirstMatchingPath(
     root: ExplorerTreeNode,
     rawQuery: string,
@@ -246,15 +258,27 @@ export function findFirstMatchingPath(
 ): string | undefined {
     const query = rawQuery.trim().toLowerCase();
     if (!query && filter === "all") return undefined;
-    const walk = (node: ExplorerTreeNode): string | undefined => {
-        if (node.path !== "/" && matchesSelf(node, query, filter, nodeStatuses)) return node.path;
+    let firstDirect: string | undefined;
+    let firstMetaLeaf: string | undefined;
+    let firstAny: string | undefined;
+    const walk = (node: ExplorerTreeNode): boolean => {
+        let childMatched = false;
         for (const child of node.children) {
-            const found = walk(child);
-            if (found !== undefined) return found;
+            if (walk(child)) childMatched = true;
         }
-        return undefined;
+        const selfMatched = node.path !== "/" && matchesSelf(node, query, filter, nodeStatuses);
+        if (selfMatched) {
+            if (firstAny === undefined) firstAny = node.path;
+            if (!query || matchesDirect(node, query, nodeStatuses)) {
+                if (firstDirect === undefined) firstDirect = node.path;
+            } else if (!childMatched && firstMetaLeaf === undefined) {
+                firstMetaLeaf = node.path;
+            }
+        }
+        return selfMatched || childMatched;
     };
-    return walk(root);
+    walk(root);
+    return firstDirect ?? firstMetaLeaf ?? firstAny;
 }
 
 export function collectExpandablePaths(

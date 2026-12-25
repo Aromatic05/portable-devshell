@@ -398,4 +398,58 @@ describe("ConfigEditorView & ConfigRootView", () => {
         expect(screen.queryByText("Pending changes (1)")).not.toBeInTheDocument();
         expect(screen.getByText(/All fields synced/i)).toBeInTheDocument();
     });
+
+    it("avoids bogus null entries on sparse nested diffs and redacts sensitive values in pre-save diff", async () => {
+        const domains = new WebTestDomains();
+        const invoke = createInvokeMock({
+            schema: {
+                properties: {
+                    apiKey: { type: "string" },
+                    security: {
+                        properties: {
+                            maxCpu: { type: "integer" },
+                            mode: { enum: ["restricted", "unrestricted"], type: "string" },
+                        },
+                        type: "object",
+                    },
+                    token: { type: "string" },
+                },
+                type: "object",
+            },
+        });
+        const ctx = makeExplorerContext(
+            domains,
+            [objHeader("/config/web", "control.config.web")],
+            "/config/web",
+            invoke,
+            {
+                methods: ["get", "schema", "update"],
+                stateSnapshot: {
+                    apiKey: "old-key",
+                    security: { maxCpu: 4, mode: "restricted" },
+                    token: "********",
+                },
+            },
+        );
+        renderWithDomains(domains, <ConfigEditorView ctx={ctx} />);
+
+        await screen.findByRole("option", { name: "unrestricted" });
+        fireEvent.change(screen.getByDisplayValue("restricted"), {
+            target: { value: "unrestricted" },
+        });
+        fireEvent.change(screen.getByDisplayValue("********"), {
+            target: { value: "super-secret-plaintext" },
+        });
+        fireEvent.change(screen.getByDisplayValue("old-key"), {
+            target: { value: "raw-api-key-999" },
+        });
+
+        const diff = document.querySelector(".explorer-config-diff")!;
+        expect(diff).toBeInTheDocument();
+        expect(diff.textContent).toContain("security.mode");
+        expect(diff.textContent).not.toContain("security.maxCpu");
+        expect(diff.textContent).not.toContain("super-secret-plaintext");
+        expect(diff.textContent).not.toContain("raw-api-key-999");
+        expect(diff.textContent).toContain('"********"');
+    });
 });

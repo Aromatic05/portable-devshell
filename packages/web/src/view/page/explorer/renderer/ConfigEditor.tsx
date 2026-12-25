@@ -1,5 +1,11 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Errors, Input, runInstanceProcess, type JsonValue } from "@portable-devshell/shared";
+import {
+    Errors,
+    Input,
+    MASKED_CONFIG_TOKEN,
+    runInstanceProcess,
+    type JsonValue,
+} from "@portable-devshell/shared";
 
 import { useWebDomains } from "../../../../app/domain/Context.js";
 import { useUnsavedChangesGuard } from "../../../../app/UnsavedChanges.js";
@@ -360,6 +366,21 @@ interface ConfigDiffEntry {
     readonly path: string;
 }
 
+const SENSITIVE_DIFF_KEY = /token|secret|password|passphrase|apikey|privatekey/iu;
+
+function redactSensitiveValue(val: JsonValue, parentSensitive = false): JsonValue {
+    if (parentSensitive) return val === null ? null : MASKED_CONFIG_TOKEN;
+    if (Array.isArray(val)) return val.map((item) => redactSensitiveValue(item, false));
+    if (Input.isRecord(val)) {
+        const out: Record<string, JsonValue> = {};
+        for (const [k, v] of Object.entries(val)) {
+            out[k] = redactSensitiveValue(v, SENSITIVE_DIFF_KEY.test(k));
+        }
+        return out;
+    }
+    return val;
+}
+
 function collectDiffEntries(
     base: Readonly<Record<string, JsonValue>>,
     patch: Readonly<Record<string, JsonValue>>,
@@ -371,8 +392,10 @@ function collectDiffEntries(
         const prevVal = base[k];
         if (JSON.stringify(prevVal) === JSON.stringify(nextVal)) continue;
         if (Input.isRecord(prevVal) && Input.isRecord(nextVal)) {
-            const subPatch = computePatch(prevVal, nextVal, undefined, undefined, true);
-            const sub = collectDiffEntries(prevVal, subPatch, path);
+            const nextObj = WHOLE_OBJECT_PATCH_KEYS.has(k)
+                ? computePatch(prevVal, nextVal, undefined, undefined, true)
+                : nextVal;
+            const sub = collectDiffEntries(prevVal, nextObj, path);
             if (sub.length > 0) {
                 out.push(...sub);
                 continue;
@@ -383,9 +406,12 @@ function collectDiffEntries(
     return out;
 }
 
-function formatDiffValue(val: JsonValue | undefined): string {
+function formatDiffValue(val: JsonValue | undefined, path: string, beforeVal?: JsonValue): string {
     if (val === undefined) return "unset";
-    const raw = JSON.stringify(val);
+    const sensitive =
+        beforeVal === MASKED_CONFIG_TOKEN ||
+        path.split(".").some((seg) => SENSITIVE_DIFF_KEY.test(seg));
+    const raw = JSON.stringify(redactSensitiveValue(val, sensitive));
     return raw.length > 64 ? `${raw.slice(0, 61)}…` : raw;
 }
 
@@ -963,11 +989,11 @@ export function ConfigEditorView({
                             <div className="explorer-config-diff-row" key={entry.path}>
                                 <code className="explorer-mono">{entry.path}</code>
                                 <span className="explorer-diff-before explorer-mono">
-                                    {formatDiffValue(entry.before)}
+                                    {formatDiffValue(entry.before, entry.path, entry.before)}
                                 </span>
                                 <span className="explorer-muted">→</span>
                                 <span className="explorer-diff-after explorer-mono">
-                                    {formatDiffValue(entry.after)}
+                                    {formatDiffValue(entry.after, entry.path, entry.before)}
                                 </span>
                             </div>
                         ))}

@@ -324,6 +324,9 @@ export function ExplorerPage(p: {
         [instancesState.instances],
     );
     useEffect(() => explorer.setNodeStatuses(nodeStatuses), [explorer, nodeStatuses]);
+    useEffect(() => {
+        setTreeAllExpanded(false);
+    }, [state.space.id]);
     const issueCount = useMemo(
         () => Tree.countTreeIssues(state.root, nodeStatuses),
         [nodeStatuses, state.root],
