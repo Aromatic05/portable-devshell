@@ -7,9 +7,9 @@ use std::os::windows::ffi::OsStrExt;
 use std::os::windows::io::{AsRawHandle, FromRawHandle};
 use std::path::{Path, PathBuf};
 use std::ptr;
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, TryRecvError};
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -66,10 +66,7 @@ impl LocalIpcListener {
             .map_err(|_| Error::other("named pipe listener lock poisoned"))?;
         if self.nonblocking.load(Ordering::Acquire) {
             match accepted.try_recv() {
-                Ok(Ok(inner)) => Ok(LocalIpcStream {
-                    inner,
-                    read_timeout_ms: AtomicU64::new(0),
-                }),
+                Ok(Ok(inner)) => Ok(LocalIpcStream::new(inner)),
                 Ok(Err(error)) => Err(error),
                 Err(TryRecvError::Empty) => Err(Error::new(
                     ErrorKind::WouldBlock,
@@ -82,10 +79,7 @@ impl LocalIpcListener {
             }
         } else {
             match accepted.recv() {
-                Ok(Ok(inner)) => Ok(LocalIpcStream {
-                    inner,
-                    read_timeout_ms: AtomicU64::new(0),
-                }),
+                Ok(Ok(inner)) => Ok(LocalIpcStream::new(inner)),
                 Ok(Err(error)) => Err(error),
                 Err(_) => Err(Error::new(
                     ErrorKind::BrokenPipe,
@@ -101,10 +95,7 @@ impl LocalIpcListener {
             .lock()
             .map_err(|_| Error::other("named pipe listener lock poisoned"))?;
         match accepted.recv_timeout(timeout) {
-            Ok(Ok(inner)) => Ok(Some(LocalIpcStream {
-                inner,
-                read_timeout_ms: AtomicU64::new(0),
-            })),
+            Ok(Ok(inner)) => Ok(Some(LocalIpcStream::new(inner))),
             Ok(Err(error)) => Err(error),
             Err(RecvTimeoutError::Timeout) => Ok(None),
             Err(RecvTimeoutError::Disconnected) => Err(Error::new(
@@ -118,9 +109,18 @@ impl LocalIpcListener {
 pub struct LocalIpcStream {
     inner: File,
     read_timeout_ms: AtomicU64,
+    closed: Arc<AtomicBool>,
 }
 
 impl LocalIpcStream {
+    fn new(inner: File) -> Self {
+        Self {
+            inner,
+            read_timeout_ms: AtomicU64::new(0),
+            closed: Arc::new(AtomicBool::new(false)),
+        }
+    }
+
     pub fn connect(path: &Path) -> IoResult<Self> {
         Self::connect_with_timeout(path, Duration::from_secs(5))
     }
@@ -129,12 +129,7 @@ impl LocalIpcStream {
         let deadline = Instant::now() + timeout;
         loop {
             match OpenOptions::new().read(true).write(true).open(path) {
-                Ok(inner) => {
-                    return Ok(Self {
-                        inner,
-                        read_timeout_ms: AtomicU64::new(0),
-                    });
-                }
+                Ok(inner) => return Ok(Self::new(inner)),
                 Err(error)
                     if matches!(
                         error.raw_os_error(),
@@ -154,6 +149,7 @@ impl LocalIpcStream {
         Ok(Self {
             inner: self.inner.try_clone()?,
             read_timeout_ms: AtomicU64::new(self.read_timeout_ms.load(Ordering::Relaxed)),
+            closed: Arc::clone(&self.closed),
         })
     }
 
@@ -172,6 +168,9 @@ impl LocalIpcStream {
     pub fn wait_for_response(&self, timeout: Duration) -> IoResult<()> {
         let deadline = Instant::now() + timeout;
         loop {
+            if self.closed.load(Ordering::Acquire) {
+                return Err(Error::new(ErrorKind::BrokenPipe, "named pipe closed"));
+            }
             let mut header = [0_u8; 4];
             let mut bytes_read = 0_u32;
             let mut bytes_available = 0_u32;
@@ -207,6 +206,7 @@ impl LocalIpcStream {
     }
 
     pub fn shutdown_both(&self) -> IoResult<()> {
+        self.closed.store(true, Ordering::Release);
         Ok(())
     }
 }
@@ -219,6 +219,9 @@ impl Read for LocalIpcStream {
         let timeout = self.read_timeout_ms.load(Ordering::Relaxed);
         let started = Instant::now();
         loop {
+            if self.closed.load(Ordering::Acquire) {
+                return Ok(0);
+            }
             let mut available = 0_u32;
             let succeeded = unsafe {
                 PeekNamedPipe(
@@ -257,6 +260,9 @@ impl Read for LocalIpcStream {
 
 impl Write for LocalIpcStream {
     fn write(&mut self, buffer: &[u8]) -> IoResult<usize> {
+        if self.closed.load(Ordering::Acquire) {
+            return Err(Error::new(ErrorKind::BrokenPipe, "named pipe closed"));
+        }
         self.inner.write(buffer)
     }
 

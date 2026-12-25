@@ -169,8 +169,12 @@ impl PreparedLandlock {
             Ok(())
         };
 
+        let write_set: std::collections::HashSet<&str> =
+            policy.write_paths.iter().map(String::as_str).collect();
         for path in &policy.read_paths {
-            push_rule(path, false)?;
+            if !write_set.contains(path.as_str()) {
+                push_rule(path, false)?;
+            }
         }
         for path in &policy.write_paths {
             push_rule(path, true)?;

@@ -441,6 +441,11 @@ fn spawn_reader_thread(
                 Err(error) if process.tty && error.raw_os_error() == Some(nix::libc::EIO) => {
                     return Ok(());
                 }
+                // Windows ConPTY closes its output pipe with BrokenPipe on teardown.
+                #[cfg(windows)]
+                Err(error) if process.tty && error.kind() == std::io::ErrorKind::BrokenPipe => {
+                    return Ok(());
+                }
                 Err(error) => return Err(error.to_string()),
             }
         }

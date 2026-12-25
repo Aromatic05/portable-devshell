@@ -24,6 +24,34 @@ fn compiles_workspace_write_and_network_restricted_seatbelt_profiles() {
     assert!(sbpl.contains("(allow network-outbound (remote tcp \"*:443\"))"));
 }
 
+#[cfg(unix)]
+#[test]
+fn seatbelt_canonicalizes_existing_symlink_subpaths() {
+    let dir = crate::testing::temp_dir();
+    let real_ws = dir.path().join("real-ws");
+    let link_ws = dir.path().join("link-ws");
+    std::fs::create_dir_all(&real_ws).unwrap();
+    std::os::unix::fs::symlink(&real_ws, &link_ws).unwrap();
+    let expected = std::fs::canonicalize(&real_ws)
+        .unwrap()
+        .to_string_lossy()
+        .into_owned();
+    let policy = ResolvedSandboxPolicy {
+        profile: SandboxProfile::WorkspaceWrite,
+        read_paths: vec![link_ws.to_string_lossy().into_owned(), expected.clone()],
+        write_paths: vec![link_ws.to_string_lossy().into_owned()],
+        unix_socket_paths: vec![],
+        restrict_network: false,
+        allow_tcp_connect: vec![],
+        fail_closed: true,
+    };
+    let sbpl = compile_seatbelt_profile(&policy).unwrap();
+    let read_rule = format!("(allow file-read* (subpath \"{expected}\"))");
+    let write_rule = format!("(allow file-write* (subpath \"{expected}\"))");
+    assert_eq!(sbpl.matches(&read_rule).count(), 1);
+    assert_eq!(sbpl.matches(&write_rule).count(), 1);
+}
+
 #[cfg(target_os = "macos")]
 #[test]
 fn enforces_seatbelt_workspace_write_on_macos() {

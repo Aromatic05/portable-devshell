@@ -50,7 +50,7 @@ pub fn serve(instance: InstanceName) -> Result<(), String> {
     // covers errors during runtime context initialization.
     let runtime = process::read_runtime_context()?;
 
-    let rpc_listener = match LocalIpcListener::bind(&socket_paths.socket_file) {
+    let rpc_listener = match LocalIpcListener::bind_private(&socket_paths.socket_file) {
         Ok(listener) => listener,
         Err(error) => {
             let _ = process::clear_runtime_files(&instance_paths, &socket_paths);
@@ -60,8 +60,8 @@ pub fn serve(instance: InstanceName) -> Result<(), String> {
             ));
         }
     };
-    let transport_listener =
-        LocalIpcListener::bind(&socket_paths.transport_socket_file).map_err(|error| {
+    let transport_listener = LocalIpcListener::bind_private(&socket_paths.transport_socket_file)
+        .map_err(|error| {
             format!(
                 "failed to bind {}: {error}",
                 socket_paths.transport_socket_file.display()
