@@ -30,7 +30,7 @@ import type { ExtensionWorkerProcess } from "@portable-devshell/extension/worker
 import { WebStore } from "../src/Store.js";
 import { webCapability, webCapabilityDescriptor } from "../src/WebCapability.js";
 import { WireDecoder, decodeMessage, encodeMessage } from "../src/Wire.js";
-import { activate, deactivate } from "../src/index.js";
+import { activate, contextEnvironmentRetired, deactivate } from "../src/index.js";
 
 const tempDirs: string[] = [];
 afterEach(async () => {
@@ -799,5 +799,74 @@ describe("Web Extension Control orchestration", () => {
                 TypeError,
             );
         }
+    });
+
+    it("hits browser render cache via fetch-cache-get, uses updated renderExtract error name, and closes session on contextEnvironmentRetired", async () => {
+        let browserAvailable = false;
+        let browserCalls = 0;
+        let cachedStage: unknown = null;
+        let helperProc: FakeHelperProcess | undefined;
+        const { binding } = await setupWebExt("devshell-web-ctx-retire-", {
+            caps: (conn) => ({
+                artifacts: {
+                    commitDirectory: async (input: { kind: string }) =>
+                        makeArtifact("art-b", input.kind),
+                } as unknown as ExtensionCapabilities["artifacts"],
+                database: { open: async () => conn },
+                objects: {
+                    has: async () => browserAvailable,
+                    invoke: async () => {
+                        browserCalls += 1;
+                        return {
+                            finalUrl: "https://spa.example/",
+                            html: "<html><body>ok</body></html>",
+                            status: 200,
+                            title: "ok",
+                        };
+                    },
+                },
+                workerProcesses: {
+                    start: async () => {
+                        helperProc = new FakeHelperProcess((msg, reply) => {
+                            if (msg.op === "fetch-cache-get")
+                                return reply({ id: msg.id, result: cachedStage });
+                            if (msg.op === "check-url" || msg.op === "probe")
+                                return reply({ id: msg.id, result: { ok: true } });
+                            reply({ id: msg.id, result: null });
+                        });
+                        return helperProc;
+                    },
+                },
+            }),
+        });
+        const ctx = { ...makeCodeCtx("model", "req-ctx"), ctxId: "ctx-1" };
+        await assert.rejects(
+            async () =>
+                await binding.invoke(
+                    "fetch",
+                    { render: "browser", url: "https://spa.example/" },
+                    ctx,
+                ),
+            /browser\.renderExtract is unavailable/u,
+        );
+        cachedStage = {
+            ...makeFetchStage(true),
+            meta: { ...makeFetchStage(true).meta, cached: true },
+        };
+        browserAvailable = true;
+        const hit = (await binding.invoke(
+            "fetch",
+            { render: "browser", url: "https://spa.example/" },
+            ctx,
+        )) as Record<string, unknown>;
+        assert.deepEqual([hit.cached, hit.renderedByBrowser, browserCalls], [true, true, 0]);
+        assert.equal(helperProc?.closed, false);
+
+        await contextEnvironmentRetired({
+            ctxId: "ctx-1",
+            instance: "local",
+            reason: "expired",
+        });
+        assert.equal(helperProc?.closed, true);
     });
 });
