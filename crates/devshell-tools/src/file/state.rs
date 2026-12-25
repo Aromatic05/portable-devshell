@@ -316,7 +316,7 @@ impl BomFilter {
 }
 
 fn stream_text_chunks(
-    mut file: fs::File,
+    mut file: impl Read,
     cancellation: &crate::ToolCancellation,
     mut on_event: impl FnMut(Option<&[u8]>) -> Result<ControlFlow<()>, ToolError>,
 ) -> Result<(String, usize, bool), ToolError> {
@@ -382,14 +382,14 @@ fn stream_text_chunks(
 
 impl TextMetadata {
     pub fn inspect_file(
-        file: fs::File,
+        file: impl Read,
         cancellation: &crate::ToolCancellation,
     ) -> Result<Self, ToolError> {
         Ok(TextInspection::inspect_file(file, cancellation)?.metadata)
     }
 
     pub fn read_selected_file(
-        file: fs::File,
+        file: impl Read,
         ranges: &[(usize, usize)],
         max_rendered_bytes: usize,
         cancellation: &crate::ToolCancellation,
@@ -567,7 +567,7 @@ impl TextMetadata {
 
 impl TextInspection {
     pub fn inspect_file(
-        file: fs::File,
+        file: impl Read,
         cancellation: &crate::ToolCancellation,
     ) -> Result<Self, ToolError> {
         let mut total_lines = 0usize;
@@ -765,7 +765,7 @@ pub fn scan_text_lines(
 
 impl TextFile {
     pub fn read_file(
-        mut file: fs::File,
+        mut file: impl Read,
         cancellation: &crate::ToolCancellation,
     ) -> Result<Self, ToolError> {
         let mut bytes = Vec::new();
@@ -780,12 +780,16 @@ impl TextFile {
             }
             bytes.extend_from_slice(&buffer[..count]);
         }
+        Self::from_bytes(&bytes)
+    }
+
+    pub fn from_bytes(bytes: &[u8]) -> Result<Self, ToolError> {
         if bytes.contains(&0) {
             return Err(ToolError::new("file.notText", "file contains NUL bytes"));
         }
-        let revision = blake3::hash(&bytes).to_hex().to_string();
+        let revision = blake3::hash(bytes).to_hex().to_string();
         let bom = bytes.starts_with(&[0xEF, 0xBB, 0xBF]);
-        let content = std::str::from_utf8(if bom { &bytes[3..] } else { &bytes })
+        let content = std::str::from_utf8(if bom { &bytes[3..] } else { bytes })
             .map_err(|_| ToolError::new("file.notText", "file is not valid UTF-8"))?;
         let line_ending = content
             .find('\n')
@@ -812,6 +816,50 @@ impl TextFile {
             lines,
             revision,
             total_bytes: bytes.len(),
+        })
+    }
+
+    pub fn metadata(&self) -> TextMetadata {
+        TextMetadata {
+            revision: self.revision.clone(),
+            total_bytes: self.total_bytes,
+            total_lines: self.lines.len(),
+        }
+    }
+
+    pub fn select_lines(
+        &self,
+        ranges: &[(usize, usize)],
+        max_rendered_bytes: usize,
+    ) -> Result<SelectedLines, ToolError> {
+        let mut rendered_bytes = 0usize;
+        let mut lines = Vec::<(usize, String)>::new();
+        let mut next_line = None;
+        'outer: for &(start, end) in ranges {
+            for line_no in start..=end {
+                let Some(text) = line_no.checked_sub(1).and_then(|idx| self.lines.get(idx)) else {
+                    continue;
+                };
+                let line_bytes =
+                    line_no.to_string().len() + 1 + text.len() + usize::from(!lines.is_empty());
+                if rendered_bytes + line_bytes > max_rendered_bytes {
+                    if lines.is_empty() {
+                        return Err(ToolError::new(
+                            "file.lineTooLarge",
+                            "one selected line exceeds the file_read output byte limit",
+                        ));
+                    }
+                    next_line = Some(line_no);
+                    break 'outer;
+                }
+                rendered_bytes += line_bytes;
+                lines.push((line_no, text.clone()));
+            }
+        }
+        Ok(SelectedLines {
+            lines,
+            next_line,
+            metadata: self.metadata(),
         })
     }
 

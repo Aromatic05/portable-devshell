@@ -45,6 +45,7 @@ pub mod structure;
 mod view;
 
 use image::{BatchImageBudget, PresentedImage};
+use std::io::{Seek, SeekFrom};
 use std::{fs, sync::Arc};
 use view::{ParsedSelector, parse_selector, remaining_selector};
 
@@ -245,8 +246,6 @@ impl FileReadTool {
                 return Ok(nb);
             }
         }
-        drop(sniff_file);
-
         if input.view == FileReadView::Image {
             return Err(ToolError::new(
                 "file.imageUnavailable",
@@ -254,25 +253,37 @@ impl FileReadTool {
             ));
         }
 
-        let metadata = TextMetadata::inspect_file(
-            resolved
-                .open_file()
-                .map_err(|error| ToolError::new("file.readFailed", error.to_string()))?,
-            &call.cancellation,
-        )?;
+        sniff_file
+            .seek(SeekFrom::Start(0))
+            .map_err(|error| ToolError::new("file.readFailed", error.to_string()))?;
+        let (full_text, metadata) = if file_meta.len() <= FULL_SNAPSHOT_LIMIT as u64 {
+            let text = TextFile::read_file(&mut sniff_file, &call.cancellation)?;
+            let metadata = text.metadata();
+            (Some(text), metadata)
+        } else {
+            let metadata = TextMetadata::inspect_file(&mut sniff_file, &call.cancellation)?;
+            (None, metadata)
+        };
         let resolved_view = resolve_view(input, &resolved.canonical, &metadata);
 
         let output = match resolved_view {
-            FileReadView::Outline => {
-                self.read_outline(call, &resolved, &resolved.canonical, &metadata, ordinal)?
-            }
+            FileReadView::Outline => self.read_outline(
+                call,
+                &resolved,
+                &resolved.canonical,
+                &metadata,
+                full_text.as_ref(),
+                ordinal,
+            )?,
             FileReadView::Metadata | FileReadView::Image => {
                 unreachable!("metadata and image views are handled before text resolution")
             }
             FileReadView::Content | FileReadView::Auto | FileReadView::Raw => self.read_content(
                 call,
                 &resolved,
+                &mut sniff_file,
                 &metadata,
+                full_text.as_ref(),
                 input,
                 resolved_view == FileReadView::Raw,
                 ordinal,
@@ -352,21 +363,16 @@ impl FileReadTool {
             let mut sniff_file = fs::File::open(&lease.data_path)
                 .map_err(|error| ToolError::new("file.readFailed", error.to_string()))?;
             let header = image::sniff_file_header(&mut sniff_file)?;
+            let len = sniff_file
+                .metadata()
+                .map_err(|error| ToolError::new("file.readFailed", error.to_string()))?
+                .len();
             if image::detect_raster_image_magic(&header).is_some() {
-                let len = sniff_file
-                    .metadata()
-                    .map_err(|error| ToolError::new("file.readFailed", error.to_string()))?
-                    .len();
                 return self.read_image_file(call, input, &mut sniff_file, len, image_budget);
             }
             if pdf::is_pdf_magic(&header) {
-                let len = sniff_file
-                    .metadata()
-                    .map_err(|error| ToolError::new("file.readFailed", error.to_string()))?
-                    .len();
                 return pdf::read_pdf_file(call, input, &mut sniff_file, len, image_budget);
             }
-            drop(sniff_file);
 
             if input.view == FileReadView::Image {
                 return Err(ToolError::new(
@@ -375,26 +381,37 @@ impl FileReadTool {
                 ));
             }
 
-            let metadata = TextMetadata::inspect_file(
-                fs::File::open(&lease.data_path)
-                    .map_err(|error| ToolError::new("file.readFailed", error.to_string()))?,
-                &call.cancellation,
-            )?;
-            let mut selector = parse_selector(input.selector.as_deref(), metadata.total_lines)?;
-            let raw_window_selector = selector.raw_window();
-            let selected = TextMetadata::read_selected_file(
-                fs::File::open(&lease.data_path)
-                    .map_err(|error| ToolError::new("file.readFailed", error.to_string()))?,
-                &selector.ranges,
-                MAX_CONTENT_BYTES,
-                &call.cancellation,
-            )?;
-            if selected.metadata.revision != metadata.revision {
-                return Err(ToolError::retryable(
-                    "file.revisionMismatch",
-                    "tool result changed while it was being read",
-                ));
-            }
+            sniff_file
+                .seek(SeekFrom::Start(0))
+                .map_err(|error| ToolError::new("file.readFailed", error.to_string()))?;
+            let (mut selector, raw_window_selector, selected) = if len <= FULL_SNAPSHOT_LIMIT as u64
+            {
+                let text = TextFile::read_file(&mut sniff_file, &call.cancellation)?;
+                let selector = parse_selector(input.selector.as_deref(), text.lines.len())?;
+                let raw_window_selector = selector.raw_window();
+                let selected = text.select_lines(&selector.ranges, MAX_CONTENT_BYTES)?;
+                (selector, raw_window_selector, selected)
+            } else {
+                let metadata = TextMetadata::inspect_file(&mut sniff_file, &call.cancellation)?;
+                let selector = parse_selector(input.selector.as_deref(), metadata.total_lines)?;
+                let raw_window_selector = selector.raw_window();
+                sniff_file
+                    .seek(SeekFrom::Start(0))
+                    .map_err(|error| ToolError::new("file.readFailed", error.to_string()))?;
+                let selected = TextMetadata::read_selected_file(
+                    &mut sniff_file,
+                    &selector.ranges,
+                    MAX_CONTENT_BYTES,
+                    &call.cancellation,
+                )?;
+                if selected.metadata.revision != metadata.revision {
+                    return Err(ToolError::retryable(
+                        "file.revisionMismatch",
+                        "tool result changed while it was being read",
+                    ));
+                }
+                (selector, raw_window_selector, selected)
+            };
             let (content, _) = format_selected_lines(call, &selected.lines, raw_view)?;
             apply_selected_truncation(&mut selector, selected.next_line);
             Ok((
@@ -412,6 +429,7 @@ impl FileReadTool {
         resolved: &ResolvedPath,
         canonical_path: &std::path::Path,
         metadata: &TextMetadata,
+        full_text: Option<&TextFile>,
         ordinal: u64,
     ) -> Result<FileReadOutput, ToolError> {
         if metadata.total_bytes > FULL_SNAPSHOT_LIMIT {
@@ -420,19 +438,26 @@ impl FileReadTool {
                 "outline view is limited to files that fit in a full snapshot",
             ));
         }
-        let text = TextFile::read_file(
-            resolved
-                .open_file()
-                .map_err(|error| ToolError::new("file.readFailed", error.to_string()))?,
-            &call.cancellation,
-        )?;
+        let owned_text;
+        let text = match full_text {
+            Some(text) => text,
+            None => {
+                owned_text = TextFile::read_file(
+                    resolved
+                        .open_file()
+                        .map_err(|error| ToolError::new("file.readFailed", error.to_string()))?,
+                    &call.cancellation,
+                )?;
+                if owned_text.revision != metadata.revision {
+                    return Err(ToolError::retryable(
+                        "file.revisionMismatch",
+                        "file changed while it was being read",
+                    ));
+                }
+                &owned_text
+            }
+        };
         call.check_cancelled()?;
-        if text.revision != metadata.revision {
-            return Err(ToolError::retryable(
-                "file.revisionMismatch",
-                "file changed while it was being read",
-            ));
-        }
         let outline = structure::outline(canonical_path, &text.normalized())?.ok_or_else(|| {
             ToolError::new(
                 "file.outlineUnavailable",
@@ -443,7 +468,7 @@ impl FileReadTool {
         self.remember(
             call,
             canonical_path,
-            &text,
+            Some(text),
             metadata,
             outline.seen_lines.clone(),
             ordinal,
@@ -458,11 +483,14 @@ impl FileReadTool {
         })
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn read_content(
         &self,
         call: &ToolCall,
         resolved: &ResolvedPath,
+        file: &mut fs::File,
         metadata: &TextMetadata,
+        full_text: Option<&TextFile>,
         input: &FileReadRequest,
         raw_view: bool,
         ordinal: u64,
@@ -486,26 +514,32 @@ impl FileReadTool {
             parse_selector(input.selector.as_deref(), metadata.total_lines)?
         };
         let raw_window_selector = selector.raw_window();
-        let selected = TextMetadata::read_selected_file(
-            resolved
-                .open_file()
-                .map_err(|error| ToolError::new("file.readFailed", error.to_string()))?,
-            &selector.ranges,
-            MAX_CONTENT_BYTES,
-            &call.cancellation,
-        )?;
+        let selected = match full_text {
+            Some(text) => text.select_lines(&selector.ranges, MAX_CONTENT_BYTES)?,
+            None => {
+                file.seek(SeekFrom::Start(0))
+                    .map_err(|error| ToolError::new("file.readFailed", error.to_string()))?;
+                let selected = TextMetadata::read_selected_file(
+                    file,
+                    &selector.ranges,
+                    MAX_CONTENT_BYTES,
+                    &call.cancellation,
+                )?;
+                if selected.metadata.revision != metadata.revision {
+                    return Err(ToolError::retryable(
+                        "file.revisionMismatch",
+                        "file changed while it was being read",
+                    ));
+                }
+                selected
+            }
+        };
         call.check_cancelled()?;
-        if selected.metadata.revision != metadata.revision {
-            return Err(ToolError::retryable(
-                "file.revisionMismatch",
-                "file changed while it was being read",
-            ));
-        }
         let (content, seen) = format_selected_lines(call, &selected.lines, raw_view)?;
         apply_selected_truncation(&mut selector, selected.next_line);
 
         call.check_cancelled()?;
-        if !call.stateless && metadata.total_bytes <= FULL_SNAPSHOT_LIMIT {
+        if !call.stateless && metadata.total_bytes <= FULL_SNAPSHOT_LIMIT && full_text.is_none() {
             let text = TextFile::read_file(
                 resolved
                     .open_file()
@@ -519,25 +553,23 @@ impl FileReadTool {
                     "file changed while it was being read",
                 ));
             }
-            self.state.context_snapshots.lock().unwrap().remember_full(
-                &call.ctx_id,
+            self.remember(
+                call,
                 &resolved.canonical,
-                &text,
-                seen.clone(),
+                Some(&text),
+                metadata,
+                seen,
                 ordinal,
             );
-        } else if !call.stateless {
-            self.state
-                .context_snapshots
-                .lock()
-                .unwrap()
-                .remember_sparse(
-                    &call.ctx_id,
-                    &resolved.canonical,
-                    metadata,
-                    seen.clone(),
-                    ordinal,
-                );
+        } else {
+            self.remember(
+                call,
+                &resolved.canonical,
+                full_text,
+                metadata,
+                seen,
+                ordinal,
+            );
         }
 
         Ok(build_text_output(
@@ -633,7 +665,7 @@ impl FileReadTool {
         &self,
         call: &ToolCall,
         path: &std::path::Path,
-        text: &TextFile,
+        text: Option<&TextFile>,
         metadata: &TextMetadata,
         seen: Vec<usize>,
         ordinal: u64,
@@ -641,7 +673,9 @@ impl FileReadTool {
         if call.stateless {
             return;
         }
-        if metadata.total_bytes <= FULL_SNAPSHOT_LIMIT {
+        if let Some(text) = text
+            && metadata.total_bytes <= FULL_SNAPSHOT_LIMIT
+        {
             self.state.context_snapshots.lock().unwrap().remember_full(
                 &call.ctx_id,
                 path,

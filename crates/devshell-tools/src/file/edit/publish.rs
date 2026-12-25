@@ -13,7 +13,7 @@ use uuid::Uuid;
 #[cfg(windows)]
 use windows_sys::Win32::Storage::FileSystem::{
     DELETE, FILE_RENAME_INFO, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
-    FileRenameInfoEx, SetFileInformationByHandle,
+    FileRenameInfoEx, MOVEFILE_REPLACE_EXISTING, MoveFileExW, SetFileInformationByHandle,
 };
 
 use crate::file::state::{TextFile, TextMetadata};
@@ -58,6 +58,9 @@ pub fn publish(temp: NamedTempFile, target: &Path, mode: PublishMode) -> Result<
 fn publish_replace_windows(temp: NamedTempFile, target: &Path) -> Result<(), ToolError> {
     const FILE_RENAME_FLAG_REPLACE_IF_EXISTS: u32 = 0x1;
     const FILE_RENAME_FLAG_POSIX_SEMANTICS: u32 = 0x2;
+    const ERROR_INVALID_FUNCTION: i32 = 1;
+    const ERROR_NOT_SUPPORTED: i32 = 50;
+    const ERROR_INVALID_PARAMETER: i32 = 87;
 
     let (file, temp_path) = temp
         .keep()
@@ -82,6 +85,8 @@ fn publish_replace_windows(temp: NamedTempFile, target: &Path) -> Result<(), Too
             .ok_or_else(|| ToolError::new("file.writeFailed", "destination path is too long"))?;
         let mut buffer = vec![0_u8; buffer_len];
         let info = buffer.as_mut_ptr().cast::<FILE_RENAME_INFO>();
+        let info_len = u32::try_from(buffer.len())
+            .map_err(|_| ToolError::new("file.writeFailed", "rename buffer is too large"))?;
         unsafe {
             (*info).Anonymous.Flags =
                 FILE_RENAME_FLAG_REPLACE_IF_EXISTS | FILE_RENAME_FLAG_POSIX_SEMANTICS;
@@ -98,12 +103,60 @@ fn publish_replace_windows(temp: NamedTempFile, target: &Path) -> Result<(), Too
                 source.as_raw_handle(),
                 FileRenameInfoEx,
                 info.cast(),
-                u32::try_from(buffer.len()).map_err(|_| {
-                    ToolError::new("file.writeFailed", "rename buffer is too large")
-                })?,
+                info_len,
             )
         };
-        if renamed == 0 {
+        if renamed != 0 {
+            return Ok(());
+        }
+        let error = io::Error::last_os_error();
+        if !matches!(
+            error.raw_os_error(),
+            Some(ERROR_INVALID_FUNCTION | ERROR_NOT_SUPPORTED | ERROR_INVALID_PARAMETER)
+        ) {
+            return Err(ToolError::new("file.writeFailed", error.to_string()));
+        }
+        // Filesystems such as FAT32/exFAT/SMB may reject POSIX rename semantics.
+        unsafe {
+            (*info).Anonymous.Flags = FILE_RENAME_FLAG_REPLACE_IF_EXISTS;
+        }
+        let retry = unsafe {
+            SetFileInformationByHandle(
+                source.as_raw_handle(),
+                FileRenameInfoEx,
+                info.cast(),
+                info_len,
+            )
+        };
+        if retry != 0 {
+            return Ok(());
+        }
+        let retry_error = io::Error::last_os_error();
+        if !matches!(
+            retry_error.raw_os_error(),
+            Some(ERROR_INVALID_FUNCTION | ERROR_NOT_SUPPORTED | ERROR_INVALID_PARAMETER)
+        ) {
+            return Err(ToolError::new("file.writeFailed", retry_error.to_string()));
+        }
+        drop(source);
+        let source_wide = temp_path
+            .as_os_str()
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect::<Vec<_>>();
+        let target_wide = target
+            .as_os_str()
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect::<Vec<_>>();
+        let moved = unsafe {
+            MoveFileExW(
+                source_wide.as_ptr(),
+                target_wide.as_ptr(),
+                MOVEFILE_REPLACE_EXISTING,
+            )
+        };
+        if moved == 0 {
             return Err(ToolError::new(
                 "file.writeFailed",
                 io::Error::last_os_error().to_string(),
@@ -314,8 +367,6 @@ pub(super) fn atomic_move_no_replace(source: &Path, target: &Path) -> Result<(),
 
 #[cfg(windows)]
 pub(super) fn atomic_move_no_replace(source: &Path, target: &Path) -> Result<(), ToolError> {
-    use windows_sys::Win32::Storage::FileSystem::MoveFileExW;
-
     let source = source
         .as_os_str()
         .encode_wide()

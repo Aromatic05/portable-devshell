@@ -128,6 +128,7 @@ impl<'a> EditExecutor<'a> {
         path: PathBuf,
         content: String,
     ) -> Result<FileChangeOperationOutput, ToolError> {
+        let text = TextFile::from_bytes(content.as_bytes())?;
         let (requested, planned) = resolve_create_plan(self.call, &display)?;
         if planned != path {
             return Err(ToolError::retryable(
@@ -158,12 +159,6 @@ impl<'a> EditExecutor<'a> {
             PublishMode::NoClobber,
             None,
             || Ok(()),
-        )?;
-        let text = TextFile::read_file(
-            target
-                .open_file()
-                .map_err(|error| ToolError::new("file.readFailed", error.to_string()))?,
-            &self.call.cancellation,
         )?;
         let snapshot = self.remember_complete(&path, &text);
         self.local_snapshots.insert(path, snapshot);

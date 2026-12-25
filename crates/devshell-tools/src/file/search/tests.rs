@@ -75,3 +75,44 @@ fn workspace_search_uses_only_the_workspace_ignore_scope() {
     );
     assert!(discovery.next(&call).unwrap().is_none());
 }
+
+#[test]
+fn discovery_cursor_bounds_open_directory_fds_across_wide_trees() {
+    let dir = tempdir().unwrap();
+    let root = dir.path();
+    const SUBDIRS: usize = 128;
+    for i in 0..SUBDIRS {
+        let sub = root.join(format!("dir-{i:03}"));
+        std::fs::create_dir(&sub).unwrap();
+        std::fs::write(sub.join("file.txt"), "ok\n").unwrap();
+    }
+
+    let call = search_call(root, SecurityMode::Workspace);
+    #[cfg(target_os = "linux")]
+    let fd_before = std::fs::read_dir("/proc/self/fd").unwrap().count();
+    let mut discovery = DiscoveryCursor::new(&call, &["./".into()], true, true).unwrap();
+    let mut seen_dirs = 0usize;
+    let mut seen_files = 0usize;
+    #[cfg(target_os = "linux")]
+    let mut peak_fd_delta = 0usize;
+    while let Some(entry) = discovery.next(&call).unwrap() {
+        match entry.entry_type {
+            "directory" => seen_dirs += 1,
+            "file" => seen_files += 1,
+            _ => {}
+        }
+        #[cfg(target_os = "linux")]
+        if seen_dirs == SUBDIRS && seen_files == 0 {
+            // All 128 subdirectories are now queued in `pending_dirs`.
+            let fd_now = std::fs::read_dir("/proc/self/fd").unwrap().count();
+            peak_fd_delta = peak_fd_delta.max(fd_now.saturating_sub(fd_before));
+        }
+    }
+    assert_eq!(seen_dirs, SUBDIRS);
+    assert_eq!(seen_files, SUBDIRS);
+    #[cfg(target_os = "linux")]
+    assert!(
+        peak_fd_delta < 32,
+        "DiscoveryCursor held too many open FDs ({peak_fd_delta}) for {SUBDIRS} queued dirs"
+    );
+}
