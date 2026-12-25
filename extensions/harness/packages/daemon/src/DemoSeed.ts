@@ -87,7 +87,7 @@ export async function seedDemoWorkspace(
         runState: "completed",
         driverInstanceId: "native-default",
         driverKind: "native",
-        model: "gpt-5.4",
+        model: process.env.OPENAI_API_KEY?.trim() ? "gpt-5.4" : "native-mock",
         executionMode: "local-hybrid",
         target: projectA.target,
         title: "Coordinator: Native Harness Rollout",

@@ -639,6 +639,28 @@ export function ChatView({
                                 );
                             })
                         )}
+                        {turns
+                            .filter(
+                                (turn) =>
+                                    turn.state === "failed" &&
+                                    typeof turn.error === "string" &&
+                                    turn.error.trim().length > 0 &&
+                                    !items.some(
+                                        (entry) =>
+                                            entry.kind === "system_notice" &&
+                                            entry.level === "error" &&
+                                            entry.turnId === turn.id,
+                                    ),
+                            )
+                            .map((turn) => (
+                                <div
+                                    key={`turn-error-${turn.id}`}
+                                    className="step-notice step-notice--error"
+                                    role="alert"
+                                >
+                                    <span>Turn failed: {turn.error}</span>
+                                </div>
+                            ))}
                     </div>
                 </section>
 

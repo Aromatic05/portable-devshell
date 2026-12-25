@@ -1,5 +1,5 @@
 import type { DiffCommentRecord, DiffFileRecord } from "@portable-devshell/harness-contracts";
-import { Fragment, useEffect, useMemo, useState, type KeyboardEvent } from "react";
+import { Fragment, useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { parseUnifiedPatch } from "../../lib/format.js";
 import { Badge, type BadgeVariant } from "../ui/Badge.js";
 import { Button } from "../ui/Button.js";
@@ -38,6 +38,7 @@ export function DiffPanel({ threadId, files, comments, onAddComment }: DiffPanel
         undefined,
     );
     const [commentBody, setCommentBody] = useState("");
+    const diffLinesRef = useRef<HTMLDivElement | null>(null);
     const [copiedFile, setCopiedFile] = useState(false);
 
     useEffect(() => {
@@ -130,6 +131,9 @@ export function DiffPanel({ threadId, files, comments, onAddComment }: DiffPanel
         onAddComment(threadId, activeFile.path, commentTarget.line, trimmed, sendToAgent);
         setCommentBody("");
         setCommentTarget(undefined);
+        if (diffLinesRef.current !== null) {
+            diffLinesRef.current.scrollLeft = 0;
+        }
     };
 
     const handleCommentKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>): void => {
@@ -224,7 +228,7 @@ export function DiffPanel({ threadId, files, comments, onAddComment }: DiffPanel
                             {`+${activeFile.additions} -${activeFile.deletions}`}).
                         </div>
                     ) : (
-                        <div className="diff-lines" dir="ltr">
+                        <div ref={diffLinesRef} className="diff-lines" dir="ltr">
                             <div className="diff-lines-inner">
                                 {parsedLines.map((line, index) => {
                                     const isNonInteractive =
