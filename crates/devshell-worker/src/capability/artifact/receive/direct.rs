@@ -65,6 +65,7 @@ pub struct ArtifactDirectTransfer {
     payloads: Arc<ArtifactPayloadStore>,
     receives: Arc<ArtifactReceiveStore>,
     receivers: Arc<Mutex<HashMap<String, DirectReceiver>>>,
+    client: Agent,
 }
 
 impl ArtifactDirectTransfer {
@@ -72,10 +73,17 @@ impl ArtifactDirectTransfer {
         payloads: Arc<ArtifactPayloadStore>,
         receives: Arc<ArtifactReceiveStore>,
     ) -> Arc<Self> {
+        let client: Agent = Agent::config_builder()
+            .tls_config(crate::transport::reverse::proxy::default_tls_config())
+            .timeout_connect(Some(Duration::from_secs(2)))
+            .timeout_global(Some(Duration::from_secs(15)))
+            .build()
+            .into();
         Arc::new(Self {
             payloads,
             receives,
             receivers: Arc::new(Mutex::new(HashMap::new())),
+            client,
         })
     }
 
@@ -194,15 +202,10 @@ impl ArtifactDirectTransfer {
             ));
         }
         let expected_next = input.offset_bytes.saturating_add(bytes.len() as u64);
-        let client: Agent = Agent::config_builder()
-            .tls_config(crate::transport::reverse::proxy::default_tls_config())
-            .timeout_connect(Some(Duration::from_secs(2)))
-            .timeout_global(Some(Duration::from_secs(15)))
-            .build()
-            .into();
         let mut last_error = "no direct receiver accepted the chunk".to_string();
         for url in &input.urls {
-            let result = client
+            let result = self
+                .client
                 .put(url.as_str())
                 .header("x-devshell-offset", input.offset_bytes.to_string())
                 .send(&bytes)

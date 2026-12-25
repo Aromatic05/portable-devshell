@@ -209,19 +209,9 @@ impl TerminalManager {
         owner: Option<&RpcOwner>,
     ) -> Result<TerminalInspectResult, RpcError> {
         let client = self.require()?;
-        if input.generation != 1 {
-            return Err(RpcError::new(
-                "instance.conflict",
-                "Terminal generation changed.",
-            ));
-        }
         client.authorize_terminal(&input.terminal_id, owner, TIMEOUT)?;
-        let described = client.call_rpc(
-            "process.v1.describe",
-            json!({"id": input.terminal_id}),
-            TIMEOUT,
-        )?;
-        let session: TerminalDescriptor = decode(described["terminal"].clone())?;
+        let session = describe_terminal(&client, &input.terminal_id)?;
+        require_generation(&session, input.generation)?;
         if !session.pty {
             return Err(RpcError::new("process.notTerminal", "process has no PTY"));
         }
@@ -278,12 +268,9 @@ impl TerminalManager {
         owner: Option<&RpcOwner>,
     ) -> Result<Value, RpcError> {
         let client = self.require()?;
-        if input.generation != 1 {
-            return Err(RpcError::new(
-                "instance.conflict",
-                "Terminal generation changed.",
-            ));
-        }
+        client.authorize_terminal(&input.terminal_id, owner, TIMEOUT)?;
+        let session = describe_terminal(&client, &input.terminal_id)?;
+        require_generation(&session, input.generation)?;
         if let Some(controller) = input.controller {
             let method = if input.renew {
                 "process.v1.renewControl"
@@ -353,6 +340,24 @@ impl TerminalManager {
     }
 }
 
+fn describe_terminal(
+    client: &ProcessHostClient,
+    terminal_id: &str,
+) -> Result<TerminalDescriptor, RpcError> {
+    let described = client.call_rpc("process.v1.describe", json!({"id": terminal_id}), TIMEOUT)?;
+    decode(described["terminal"].clone())
+}
+
+fn require_generation(session: &TerminalDescriptor, generation: u64) -> Result<(), RpcError> {
+    if session.generation != generation {
+        return Err(RpcError::new(
+            "instance.conflict",
+            "Terminal generation changed.",
+        ));
+    }
+    Ok(())
+}
+
 fn decode<T: DeserializeOwned>(value: Value) -> Result<T, RpcError> {
     serde_json::from_value(value).map_err(host_error)
 }
@@ -364,4 +369,33 @@ fn host_error(error: impl std::fmt::Display) -> RpcError {
 fn validate_dimensions(cols: u16, rows: u16) -> Result<(), RpcError> {
     validate_terminal_dimensions(cols, rows)
         .map_err(|message| RpcError::new("target.invalid", message))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn require_generation_checks_session_generation_instead_of_hardcoded_one() {
+        let session = TerminalDescriptor {
+            terminal_id: "t-1".into(),
+            generation: 3,
+            version: 1,
+            cols: 80,
+            rows: 24,
+            latest_seq: 0,
+            state: "running".into(),
+            created_at_ms: 0,
+            name: None,
+            cwd: None,
+            workspace: None,
+            command: None,
+            persistent: false,
+            pty: true,
+            human_control: false,
+        };
+        assert!(require_generation(&session, 3).is_ok());
+        let err = require_generation(&session, 1).unwrap_err();
+        assert_eq!(err.code, "instance.conflict");
+    }
 }
