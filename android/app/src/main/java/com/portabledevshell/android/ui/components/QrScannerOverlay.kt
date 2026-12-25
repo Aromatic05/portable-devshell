@@ -7,6 +7,7 @@ import android.net.Uri
 import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.camera.core.Camera
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.Preview
@@ -31,6 +32,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentPaste
+import androidx.compose.material.icons.filled.FlashOff
+import androidx.compose.material.icons.filled.FlashOn
 import androidx.compose.material.icons.filled.QrCodeScanner
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilledTonalButton
@@ -95,9 +98,12 @@ fun QrScannerOverlay(
     }
 
     val handled = remember { AtomicBoolean(false) }
+    val disposed = remember { AtomicBoolean(false) }
     var invalidQrHint by remember { mutableStateOf<String?>(null) }
     val executor = remember { Executors.newSingleThreadExecutor() }
     var cameraProviderRef by remember { mutableStateOf<ProcessCameraProvider?>(null) }
+    var cameraRef by remember { mutableStateOf<Camera?>(null) }
+    var torchOn by remember { mutableStateOf(false) }
     val reader = remember {
         MultiFormatReader().apply {
             setHints(mapOf(DecodeHintType.POSSIBLE_FORMATS to listOf(BarcodeFormat.QR_CODE)))
@@ -106,8 +112,11 @@ fun QrScannerOverlay(
 
     DisposableEffect(Unit) {
         onDispose {
+            disposed.set(true)
+            torchOn = false
             runCatching { cameraProviderRef?.unbindAll() }
             cameraProviderRef = null
+            cameraRef = null
             executor.shutdown()
         }
     }
@@ -125,8 +134,10 @@ fun QrScannerOverlay(
                     val cameraProviderFuture = ProcessCameraProvider.getInstance(ctx)
                     cameraProviderFuture.addListener(
                         {
+                            if (disposed.get()) return@addListener
                             runCatching {
                                 val provider = cameraProviderFuture.get()
+                                if (disposed.get()) return@runCatching
                                 cameraProviderRef = provider
                                 val preview = Preview.Builder().build().also {
                                     it.surfaceProvider = previewView.surfaceProvider
@@ -171,7 +182,8 @@ fun QrScannerOverlay(
                                     }
                                 }
                                 provider.unbindAll()
-                                provider.bindToLifecycle(
+                                torchOn = false
+                                cameraRef = provider.bindToLifecycle(
                                     lifecycleOwner,
                                     CameraSelector.DEFAULT_BACK_CAMERA,
                                     preview,
@@ -196,25 +208,6 @@ fun QrScannerOverlay(
                         shape = RoundedCornerShape(24.dp),
                     ),
             )
-
-            if (invalidQrHint != null) {
-                Surface(
-                    modifier = Modifier
-                        .align(Alignment.Center)
-                        .padding(top = 310.dp, start = 24.dp, end = 24.dp),
-                    shape = RoundedCornerShape(12.dp),
-                    color = Color(0xE6261418),
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.6f)),
-                ) {
-                    Text(
-                        text = invalidQrHint!!,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.error,
-                        textAlign = TextAlign.Center,
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
-                    )
-                }
-            }
         } else {
             Column(
                 modifier = Modifier
@@ -281,47 +274,89 @@ fun QrScannerOverlay(
                     modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
                 )
             }
-            Surface(
-                shape = RoundedCornerShape(12.dp),
-                color = Color(0xCC11161F),
-            ) {
-                IconButton(onClick = onDismiss) {
-                    Icon(Icons.Default.Close, contentDescription = "Close scanner", tint = Color.White)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                val cam = cameraRef
+                if (hasCameraPermission && cam?.cameraInfo?.hasFlashUnit() == true) {
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = Color(0xCC11161F),
+                    ) {
+                        IconButton(onClick = {
+                            val next = !torchOn
+                            torchOn = next
+                            cam.cameraControl.enableTorch(next)
+                        }) {
+                            Icon(
+                                if (torchOn) Icons.Default.FlashOn else Icons.Default.FlashOff,
+                                contentDescription = if (torchOn) "Turn off flashlight" else "Turn on flashlight",
+                                tint = if (torchOn) MaterialTheme.colorScheme.primary else Color.White,
+                            )
+                        }
+                    }
+                }
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = Color(0xCC11161F),
+                ) {
+                    IconButton(onClick = onDismiss) {
+                        Icon(Icons.Default.Close, contentDescription = "Close scanner", tint = Color.White)
+                    }
                 }
             }
         }
 
-        // Bottom clipboard paste fallback (great for emulators & remote links)
-        Surface(
+        // Bottom hint & clipboard paste fallback (positioned cleanly without hardcoded offsets)
+        Column(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .fillMaxWidth()
                 .navigationBarsPadding()
                 .padding(20.dp),
-            shape = RoundedCornerShape(18.dp),
-            color = Color(0xE6141922),
-            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.12f)),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 12.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    text = "Have a `devshell://pair` link?",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.weight(1f),
-                )
-                FilledTonalButton(
-                    onClick = onPasteFromClipboard,
+            if (invalidQrHint != null) {
+                Surface(
                     shape = RoundedCornerShape(12.dp),
+                    color = Color(0xE6261418),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.6f)),
                 ) {
-                    Icon(Icons.Default.ContentPaste, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("Paste")
+                    Text(
+                        text = invalidQrHint!!,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                    )
+                }
+            }
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(18.dp),
+                color = Color(0xE6141922),
+                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.12f)),
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = "Have a `devshell://pair` link?",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.weight(1f),
+                    )
+                    FilledTonalButton(
+                        onClick = onPasteFromClipboard,
+                        shape = RoundedCornerShape(12.dp),
+                    ) {
+                        Icon(Icons.Default.ContentPaste, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Paste")
+                    }
                 }
             }
         }

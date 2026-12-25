@@ -198,10 +198,10 @@ class ApkUpdater(
 
     suspend fun downloadVerifiedApk(
         release: AppReleaseInfo,
-        onProgress: (String) -> Unit,
+        onProgress: (String, Float?) -> Unit,
     ): Result<File> = withContext(Dispatchers.IO) {
         runCatching {
-            onProgress("Fetching SHA-256 checksum...")
+            onProgress("Fetching SHA-256 checksum...", null)
             val checksumRequest = Request.Builder()
                 .url(release.sha256Url)
                 .header("User-Agent", "PortableDevShell-Android")
@@ -221,7 +221,7 @@ class ApkUpdater(
             val safeVersion = release.version.replace(Regex("[^A-Za-z0-9._-]"), "_")
             val targetApk = File(updatesDir, "portable-devshell-$safeVersion.apk")
 
-            onProgress("Downloading v${release.version} APK...")
+            onProgress("Downloading v${release.version} APK...", if ((release.apkSizeBytes ?: -1L) > 0) 0f else null)
             val req = Request.Builder()
                 .url(release.apkUrl)
                 .header("User-Agent", "PortableDevShell-Android")
@@ -249,6 +249,7 @@ class ApkUpdater(
                                         lastPct = pct
                                         onProgress(
                                             "Downloading v${release.version}... $pct% (${copied / (1024 * 1024)} MiB)",
+                                            (copied.toFloat() / total.toFloat()).coerceIn(0f, 1f),
                                         )
                                     }
                                 }
@@ -261,7 +262,7 @@ class ApkUpdater(
                     targetApk.delete()
                     error("APK SHA-256 mismatch: expected $expectedSha, got $actualSha")
                 }
-                onProgress("Verified SHA-256 (${actualSha.take(12)}...). Ready to install.")
+                onProgress("Verified SHA-256 (${actualSha.take(12)}...). Ready to install.", 1f)
                 targetApk
             } catch (err: Throwable) {
                 targetApk.delete()
