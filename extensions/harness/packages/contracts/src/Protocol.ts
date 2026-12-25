@@ -303,6 +303,17 @@ export type HarnessCommand =
           resolved: boolean;
       }
     | {
+          type: "diff.edit_comment";
+          threadId: string;
+          commentId: string;
+          body: string;
+      }
+    | {
+          type: "diff.delete_comment";
+          threadId: string;
+          commentId: string;
+      }
+    | {
           type: "driver.upsert";
           config: DriverInstanceConfig;
       }

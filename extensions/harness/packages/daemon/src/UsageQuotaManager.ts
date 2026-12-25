@@ -109,8 +109,8 @@ function normalizeDefaultCommand(config: DriverInstanceConfig): string {
 
 /**
  * Derives a deterministic SHA-256 credential key hash from driver kind,
- * config directories / endpoints / account tag / extraEnv — intentionally
- * excluding instance `id` and `name` so sibling instances sharing the same
+ * config directories / endpoints / extraEnv — intentionally excluding instance
+ * `id`, `name`, and display-only `accountTag` so sibling instances sharing the same
  * CLI home or account share the exact same anti-spam cooldown.
  * Never returns or logs raw secrets.
  */
@@ -133,7 +133,6 @@ export function computeUsageCredentialHash(
     }
 
     const normalizedApiBaseUrl = config.apiBaseUrl?.trim().replace(/\/+$/u, "").toLowerCase() ?? "";
-    const normalizedAccountTag = config.accountTag?.trim().toLowerCase() ?? "";
     const normalizedCommand = config.driver === "acp" ? normalizeDefaultCommand(config) : "";
     const normalizedEnvKeys = config.envKeys ? [...config.envKeys].sort() : [];
 
@@ -141,7 +140,6 @@ export function computeUsageCredentialHash(
         driver: config.driver,
         command: normalizedCommand,
         apiBaseUrl: normalizedApiBaseUrl,
-        accountTag: normalizedAccountTag,
         envKeys: normalizedEnvKeys,
         extraEnv: extraEnvEntries,
         homeEnv: envHomeEntries,
@@ -411,6 +409,7 @@ export class UsageQuotaManager {
 
     readonly #memoryCache = new Map<string, PersistedUsageState>();
     readonly #inFlight = new Map<string, Promise<UsageRefreshResult>>();
+    readonly #hashLocks = new Map<string, Promise<void>>();
 
     constructor(options: UsageQuotaManagerOptions) {
         this.#cacheDir = join(options.dataDir, "cache", "usage");
@@ -501,73 +500,77 @@ export class UsageQuotaManager {
         incoming: DriverUsageLimits,
     ): Promise<PassiveUsageUpdateResult> {
         const hash = this.getCredentialHash(config);
-        const existing = (await this.#readStateAsync(hash)) ?? this.#memoryCache.get(hash);
-        const nowIso = new Date(this.#now()).toISOString();
+        return await this.#withHashLock(hash, async () => {
+            const existing = (await this.#readStateAsync(hash)) ?? this.#memoryCache.get(hash);
+            const nowIso = new Date(this.#now()).toISOString();
 
-        const prevLimits = existing?.limits;
-        const mergedWindows = mergeUsageWindows(prevLimits?.windows ?? [], incoming.windows);
-        const nextAccountEmail = incoming.accountEmail ?? prevLimits?.accountEmail;
-        const nextMessage = incoming.message ?? prevLimits?.message;
-        const nextUnsupported =
-            mergedWindows.length > 0 ? false : (incoming.unsupported ?? prevLimits?.unsupported);
+            const prevLimits = existing?.limits;
+            const mergedWindows = mergeUsageWindows(prevLimits?.windows ?? [], incoming.windows);
+            const nextAccountEmail = incoming.accountEmail ?? prevLimits?.accountEmail;
+            const nextMessage = incoming.message ?? prevLimits?.message;
+            const nextUnsupported =
+                mergedWindows.length > 0
+                    ? false
+                    : (incoming.unsupported ?? prevLimits?.unsupported);
 
-        const unchanged =
-            prevLimits !== undefined &&
-            areWindowsMeaningfullyEqual(prevLimits.windows, mergedWindows) &&
-            prevLimits.accountEmail === nextAccountEmail &&
-            prevLimits.message === nextMessage &&
-            prevLimits.unsupported === nextUnsupported;
+            const unchanged =
+                prevLimits !== undefined &&
+                areWindowsMeaningfullyEqual(prevLimits.windows, mergedWindows) &&
+                prevLimits.accountEmail === nextAccountEmail &&
+                prevLimits.message === nextMessage &&
+                prevLimits.unsupported === nextUnsupported;
 
-        if (unchanged && prevLimits !== undefined) {
-            const attached = attachCooldownMetadata(prevLimits, existing!);
-            return {
-                changed: false,
-                limits: attached,
-                ...(formatQuotaSummary(attached) !== undefined
-                    ? { quotaSummary: formatQuotaSummary(attached) }
+            if (unchanged && prevLimits !== undefined) {
+                const attached = attachCooldownMetadata(prevLimits, existing!);
+                return {
+                    changed: false,
+                    limits: attached,
+                    ...(formatQuotaSummary(attached) !== undefined
+                        ? { quotaSummary: formatQuotaSummary(attached) }
+                        : {}),
+                };
+            }
+
+            const checkedAt = incoming.checkedAt || nowIso;
+            const nextLimits: DriverUsageLimits = {
+                checkedAt,
+                ...(existing?.nextAllowedAt !== undefined
+                    ? { nextAllowedAt: existing.nextAllowedAt }
                     : {}),
+                ...(existing?.backoffUntil !== undefined
+                    ? { backoffUntil: existing.backoffUntil }
+                    : {}),
+                windows: mergedWindows,
+                source: "passive_stream",
+                ...(nextUnsupported !== undefined ? { unsupported: nextUnsupported } : {}),
+                ...(nextMessage !== undefined ? { message: nextMessage } : {}),
+                ...(nextAccountEmail !== undefined ? { accountEmail: nextAccountEmail } : {}),
             };
-        }
 
-        const checkedAt = incoming.checkedAt || nowIso;
-        const nextLimits: DriverUsageLimits = {
-            checkedAt,
-            ...(existing?.nextAllowedAt !== undefined
-                ? { nextAllowedAt: existing.nextAllowedAt }
-                : {}),
-            ...(existing?.backoffUntil !== undefined
-                ? { backoffUntil: existing.backoffUntil }
-                : {}),
-            windows: mergedWindows,
-            source: "passive_stream",
-            ...(nextUnsupported !== undefined ? { unsupported: nextUnsupported } : {}),
-            ...(nextMessage !== undefined ? { message: nextMessage } : {}),
-            ...(nextAccountEmail !== undefined ? { accountEmail: nextAccountEmail } : {}),
-        };
+            const nextState: PersistedUsageState = {
+                checkedAt,
+                lastSuccessAt: checkedAt,
+                ...(existing?.nextAllowedAt !== undefined
+                    ? { nextAllowedAt: existing.nextAllowedAt }
+                    : {}),
+                consecutiveErrors: existing?.consecutiveErrors ?? 0,
+                ...(existing?.backoffUntil !== undefined
+                    ? { backoffUntil: existing.backoffUntil }
+                    : {}),
+                limits: nextLimits,
+                source: "passive_stream",
+            };
 
-        const nextState: PersistedUsageState = {
-            checkedAt,
-            lastSuccessAt: checkedAt,
-            ...(existing?.nextAllowedAt !== undefined
-                ? { nextAllowedAt: existing.nextAllowedAt }
-                : {}),
-            consecutiveErrors: existing?.consecutiveErrors ?? 0,
-            ...(existing?.backoffUntil !== undefined
-                ? { backoffUntil: existing.backoffUntil }
-                : {}),
-            limits: nextLimits,
-            source: "passive_stream",
-        };
+            this.#memoryCache.set(hash, nextState);
+            await writeAtomicJson0600(join(this.#cacheDir, `${hash}.json`), nextState);
 
-        this.#memoryCache.set(hash, nextState);
-        await writeAtomicJson0600(join(this.#cacheDir, `${hash}.json`), nextState);
-
-        const quotaSummary = formatQuotaSummary(nextLimits);
-        return {
-            changed: true,
-            limits: nextLimits,
-            ...(quotaSummary !== undefined ? { quotaSummary } : {}),
-        };
+            const quotaSummary = formatQuotaSummary(nextLimits);
+            return {
+                changed: true,
+                limits: nextLimits,
+                ...(quotaSummary !== undefined ? { quotaSummary } : {}),
+            };
+        });
     }
 
     /**
@@ -631,46 +634,55 @@ export class UsageQuotaManager {
         driver: EngineDriver,
         signal?: AbortSignal,
     ): Promise<UsageRefreshResult> {
-        // Always check disk-persisted state BEFORE any probe so cooldown survives restarts
-        // and is enforced across sibling instances sharing the same credentialKey.
-        const persisted = (await this.#readStateAsync(hash)) ?? this.#memoryCache.get(hash);
-        if (persisted) {
-            this.#memoryCache.set(hash, persisted);
-        }
+        // Always check disk-persisted state under the per-hash lock BEFORE any probe so cooldown
+        // survives restarts and never races with concurrent passive stream updates.
+        const gate = await this.#withHashLock(hash, async () => {
+            const persisted = (await this.#readStateAsync(hash)) ?? this.#memoryCache.get(hash);
+            if (persisted) {
+                this.#memoryCache.set(hash, persisted);
+            }
 
-        const nowMs = this.#now();
-        const nowIso = new Date(nowMs).toISOString();
-        const blockedUntilMs = Math.max(
-            parseTimestampMs(persisted?.nextAllowedAt),
-            parseTimestampMs(persisted?.backoffUntil),
-        );
+            const nowMs = this.#now();
+            const nowIso = new Date(nowMs).toISOString();
+            const blockedUntilMs = Math.max(
+                parseTimestampMs(persisted?.nextAllowedAt),
+                parseTimestampMs(persisted?.backoffUntil),
+            );
 
-        if (blockedUntilMs > nowMs) {
-            const nextAllowedAt = new Date(blockedUntilMs).toISOString();
-            const baseLimits: DriverUsageLimits = persisted?.limits ?? {
-                checkedAt: persisted?.checkedAt ?? nowIso,
-                windows: [],
-                source: "active_probe",
-            };
-            const limits: DriverUsageLimits = {
-                ...baseLimits,
-                nextAllowedAt,
-                ...(persisted?.backoffUntil !== undefined
-                    ? { backoffUntil: persisted.backoffUntil }
-                    : {}),
-            };
-            const quotaSummary = formatQuotaSummary(limits);
-            return {
-                skipped: true,
-                refreshed: false,
-                reason: "cooldown",
-                nextAllowedAt,
-                ...(persisted?.backoffUntil !== undefined
-                    ? { backoffUntil: persisted.backoffUntil }
-                    : {}),
-                limits,
-                ...(quotaSummary !== undefined ? { quotaSummary } : {}),
-            };
+            if (blockedUntilMs > nowMs) {
+                const nextAllowedAt = new Date(blockedUntilMs).toISOString();
+                const baseLimits: DriverUsageLimits = persisted?.limits ?? {
+                    checkedAt: persisted?.checkedAt ?? nowIso,
+                    windows: [],
+                    source: "active_probe",
+                };
+                const limits: DriverUsageLimits = {
+                    ...baseLimits,
+                    nextAllowedAt,
+                    ...(persisted?.backoffUntil !== undefined
+                        ? { backoffUntil: persisted.backoffUntil }
+                        : {}),
+                };
+                const quotaSummary = formatQuotaSummary(limits);
+                const skippedResult: UsageRefreshResult = {
+                    skipped: true,
+                    refreshed: false,
+                    reason: "cooldown",
+                    nextAllowedAt,
+                    ...(persisted?.backoffUntil !== undefined
+                        ? { backoffUntil: persisted.backoffUntil }
+                        : {}),
+                    limits,
+                    ...(quotaSummary !== undefined ? { quotaSummary } : {}),
+                };
+                return { blocked: true as const, result: skippedResult, probeStartedAtMs: nowMs };
+            }
+
+            return { blocked: false as const, probeStartedAtMs: nowMs };
+        });
+
+        if (gate.blocked) {
+            return gate.result;
         }
 
         const timeoutController = new AbortController();
@@ -686,67 +698,130 @@ export class UsageQuotaManager {
 
         try {
             const probed = await driver.probeUsage!(config, timeoutController.signal);
-            const postMs = this.#now();
-            const postIso = new Date(postMs).toISOString();
+            return await this.#withHashLock(hash, async () => {
+                const latest = (await this.#readStateAsync(hash)) ?? this.#memoryCache.get(hash);
+                const postMs = this.#now();
+                const postIso = new Date(postMs).toISOString();
 
-            // Check whether driver returned a soft rate-limit or error payload instead of throwing
-            if (probed.windows.length === 0 && !probed.unsupported && probed.message) {
-                if (isRateLimitError(probed.message)) {
-                    return await this.#recordErrorState(hash, persisted, probed.message, true);
+                // Check whether driver returned a soft rate-limit or error payload instead of throwing
+                if (probed.windows.length === 0 && !probed.unsupported && probed.message) {
+                    if (isRateLimitError(probed.message)) {
+                        return await this.#recordErrorStateLocked(
+                            hash,
+                            latest,
+                            probed.message,
+                            true,
+                        );
+                    }
+                    if (GENERIC_FAILURE_MESSAGE_PATTERN.test(probed.message)) {
+                        return await this.#recordErrorStateLocked(
+                            hash,
+                            latest,
+                            probed.message,
+                            false,
+                        );
+                    }
                 }
-                if (GENERIC_FAILURE_MESSAGE_PATTERN.test(probed.message)) {
-                    return await this.#recordErrorState(hash, persisted, probed.message, false);
-                }
-            }
 
-            const nextAllowedAt = new Date(postMs + this.#cooldownMs).toISOString();
-            const windows =
-                probed.windows.length > 0
-                    ? [...probed.windows]
-                    : [...(persisted?.limits?.windows ?? [])];
-            const accountEmail = probed.accountEmail ?? persisted?.limits?.accountEmail;
-            const checkedAt = probed.checkedAt || postIso;
+                const nextAllowedAt = new Date(postMs + this.#cooldownMs).toISOString();
+                const probedCheckedAt = probed.checkedAt || postIso;
+                const probedCheckedMs = parseTimestampMs(probedCheckedAt);
+                const passiveCheckedMs =
+                    latest?.limits?.source === "passive_stream"
+                        ? parseTimestampMs(latest.limits.checkedAt)
+                        : 0;
+                const passiveIsNewer =
+                    latest?.limits?.source === "passive_stream" &&
+                    latest.limits.windows.length > 0 &&
+                    passiveCheckedMs > Math.max(gate.probeStartedAtMs, probedCheckedMs);
 
-            const limits: DriverUsageLimits = {
-                checkedAt,
-                nextAllowedAt,
-                windows,
-                source: "active_probe",
-                ...(probed.unsupported !== undefined ? { unsupported: probed.unsupported } : {}),
-                ...(probed.message !== undefined ? { message: probed.message } : {}),
-                ...(accountEmail !== undefined ? { accountEmail } : {}),
-            };
+                const windows = passiveIsNewer
+                    ? [...latest.limits!.windows]
+                    : probed.windows.length > 0
+                      ? [...probed.windows]
+                      : [...(latest?.limits?.windows ?? [])];
+                const accountEmail = passiveIsNewer
+                    ? (latest.limits?.accountEmail ?? probed.accountEmail)
+                    : (probed.accountEmail ?? latest?.limits?.accountEmail);
+                const checkedAt = passiveIsNewer ? latest.limits!.checkedAt : probedCheckedAt;
+                const source: DriverUsageLimits["source"] = passiveIsNewer
+                    ? "passive_stream"
+                    : "active_probe";
 
-            const nextState: PersistedUsageState = {
-                checkedAt,
-                lastSuccessAt: postIso,
-                nextAllowedAt,
-                consecutiveErrors: 0,
-                limits,
-                source: "active_probe",
-            };
+                const limits: DriverUsageLimits = {
+                    checkedAt,
+                    nextAllowedAt,
+                    windows,
+                    source,
+                    ...(!passiveIsNewer && probed.unsupported !== undefined
+                        ? { unsupported: probed.unsupported }
+                        : {}),
+                    ...(!passiveIsNewer && probed.message !== undefined
+                        ? { message: probed.message }
+                        : passiveIsNewer && latest.limits?.message !== undefined
+                          ? { message: latest.limits.message }
+                          : {}),
+                    ...(accountEmail !== undefined ? { accountEmail } : {}),
+                };
 
-            this.#memoryCache.set(hash, nextState);
-            await writeAtomicJson0600(join(this.#cacheDir, `${hash}.json`), nextState);
+                const nextState: PersistedUsageState = {
+                    checkedAt,
+                    lastSuccessAt: postIso,
+                    nextAllowedAt,
+                    consecutiveErrors: 0,
+                    limits,
+                    source,
+                };
 
-            const quotaSummary = formatQuotaSummary(limits);
-            return {
-                skipped: false,
-                refreshed: true,
-                nextAllowedAt,
-                limits,
-                ...(quotaSummary !== undefined ? { quotaSummary } : {}),
-            };
+                this.#memoryCache.set(hash, nextState);
+                await writeAtomicJson0600(join(this.#cacheDir, `${hash}.json`), nextState);
+
+                const quotaSummary = formatQuotaSummary(limits);
+                return {
+                    skipped: false,
+                    refreshed: true,
+                    nextAllowedAt,
+                    limits,
+                    ...(quotaSummary !== undefined ? { quotaSummary } : {}),
+                };
+            });
         } catch (error: unknown) {
             const message = error instanceof Error ? error.message : String(error);
-            return await this.#recordErrorState(hash, persisted, message, isRateLimitError(error));
+            return await this.#withHashLock(hash, async () => {
+                const latest = (await this.#readStateAsync(hash)) ?? this.#memoryCache.get(hash);
+                return await this.#recordErrorStateLocked(
+                    hash,
+                    latest,
+                    message,
+                    isRateLimitError(error),
+                );
+            });
         } finally {
             clearTimeout(timer);
             signal?.removeEventListener("abort", onExternalAbort);
         }
     }
 
-    async #recordErrorState(
+    async #withHashLock<T>(hash: string, fn: () => Promise<T>): Promise<T> {
+        const previous = this.#hashLocks.get(hash) ?? Promise.resolve();
+        let release!: () => void;
+        const gate = new Promise<void>((resolve) => {
+            release = resolve;
+        });
+        const tail = previous.catch(() => undefined).then(() => gate);
+        this.#hashLocks.set(hash, tail);
+        await previous.catch(() => undefined);
+        try {
+            return await fn();
+        } finally {
+            release();
+            if (this.#hashLocks.get(hash) === tail) {
+                this.#hashLocks.delete(hash);
+            }
+        }
+    }
+
+    async #recordErrorStateLocked(
         hash: string,
         persisted: PersistedUsageState | undefined,
         errorMessage: string,

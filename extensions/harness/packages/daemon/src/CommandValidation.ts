@@ -919,6 +919,21 @@ export function validateHarnessCommand(raw: unknown): HarnessCommand {
                 resolved: requireBoolean(raw, "resolved"),
             };
 
+        case "diff.edit_comment":
+            return {
+                type: "diff.edit_comment",
+                threadId: requireNonEmptyString(raw, "threadId"),
+                commentId: requireNonEmptyString(raw, "commentId"),
+                body: requireNonEmptyString(raw, "body"),
+            };
+
+        case "diff.delete_comment":
+            return {
+                type: "diff.delete_comment",
+                threadId: requireNonEmptyString(raw, "threadId"),
+                commentId: requireNonEmptyString(raw, "commentId"),
+            };
+
         case "driver.upsert":
             return {
                 type: "driver.upsert",

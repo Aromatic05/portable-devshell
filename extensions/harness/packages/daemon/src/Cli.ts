@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { execFile, spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { existsSync } from "node:fs";
+import { existsSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -80,11 +80,9 @@ export function parseDaemonCliArgs(
         ? Number.parseInt(env.DEVSHELL_HARNESS_PORT, 10)
         : DEFAULT_HARNESS_PORT;
     let portExplicit = Boolean(env.DEVSHELL_HARNESS_PORT);
-    let dataDir =
-        env.DEVSHELL_HARNESS_HOME ?? join(homedir(), ".devshell", "extensions", "harness");
-    let dataDirExplicit = Boolean(
-        env.DEVSHELL_HARNESS_HOME && env.DEVSHELL_HARNESS_HOME.trim().length > 0,
-    );
+    const envDataDir = env.DEVSHELL_HARNESS_DATA_DIR?.trim() || env.DEVSHELL_HARNESS_HOME?.trim();
+    let dataDir = envDataDir || join(homedir(), ".devshell", "extensions", "harness");
+    let dataDirExplicit = Boolean(envDataDir && envDataDir.length > 0);
     let webDistDir = env.DEVSHELL_HARNESS_WEB_DIST ?? resolveDefaultWebDistDir();
     let gatewayToken = env.DEVSHELL_HARNESS_GATEWAY_TOKEN;
     let tokenFromEnv =
@@ -661,11 +659,19 @@ export async function runCli(argv: readonly string[] = process.argv.slice(2)): P
     }
 }
 
-const isDirectEntry =
-    process.argv[1] !== undefined &&
-    resolve(process.argv[1]) === resolve(fileURLToPath(import.meta.url));
+function isDirectEntry(): boolean {
+    const entry = process.argv[1];
+    if (entry === undefined) {
+        return false;
+    }
+    try {
+        return realpathSync(resolve(entry)) === realpathSync(fileURLToPath(import.meta.url));
+    } catch {
+        return resolve(entry) === resolve(fileURLToPath(import.meta.url));
+    }
+}
 
-if (isDirectEntry) {
+if (isDirectEntry()) {
     void runCli().catch((error: unknown) => {
         const message = error instanceof Error ? (error.stack ?? error.message) : String(error);
         process.stderr.write(`[devshell-harness-daemon] fatal: ${message}\n`);

@@ -1,6 +1,7 @@
 import { randomBytes } from "node:crypto";
+import { realpath } from "node:fs/promises";
 import type { IncomingMessage, ServerResponse } from "node:http";
-import { isAbsolute, relative, resolve } from "node:path";
+import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 
 import {
     extractRequestedInstance,
@@ -50,6 +51,9 @@ import type { EventStore } from "./EventStore.js";
 
 export const MAX_AGENT_POLL_TIMEOUT_MS = 25_000;
 export const MCP_PROTOCOL_VERSION = "2025-03-26";
+export const MAX_BRIDGE_TOOL_OUTPUT_BYTES = 24 * 1024;
+const MCP_SSE_KEEPALIVE_MS = 15_000;
+const AGENT_POLL_ASSISTANT_EXCERPT_CHARS = 1_200;
 
 const READ_ONLY_BRIDGE_TOOLS: ReadonlySet<string> = new Set([
     "ds_file_read",
@@ -148,6 +152,15 @@ interface JsonRpcRequest {
     params?: JsonValue;
 }
 
+interface McpBridgeSession {
+    readonly sessionId: string;
+    readonly token: string;
+    readonly threadId: string;
+    toolNamesDigest: string;
+    readonly sseStreams: Set<ServerResponse>;
+    readonly keepaliveTimers: Map<ServerResponse, ReturnType<typeof setInterval>>;
+}
+
 function isRecord(value: unknown): value is Record<string, unknown> {
     return typeof value === "object" && value !== null && !Array.isArray(value);
 }
@@ -178,6 +191,37 @@ function asStringArray(value: unknown): string[] | undefined {
 function toJsonResult(value: unknown): DriverToolExecutionResult {
     return {
         output: JSON.stringify(value, null, 2),
+        raw: value as JsonValue,
+    };
+}
+
+function truncateUtf8(text: string, maxBytes: number): string {
+    const buf = Buffer.from(text, "utf8");
+    if (buf.byteLength <= maxBytes) return text;
+    let end = maxBytes;
+    // Avoid splitting a multi-byte UTF-8 sequence (continuation bytes have top bits 10xxxxxx)
+    while (end > 0 && (buf[end]! & 0xc0) === 0x80) {
+        end -= 1;
+    }
+    return buf.subarray(0, end).toString("utf8");
+}
+
+function toCappedJsonResult(
+    value: unknown,
+    maxBytes = MAX_BRIDGE_TOOL_OUTPUT_BYTES,
+): DriverToolExecutionResult {
+    const serialized = JSON.stringify(value, null, 2);
+    const totalBytes = Buffer.byteLength(serialized, "utf8");
+    if (totalBytes <= maxBytes) {
+        return {
+            output: serialized,
+            raw: value as JsonValue,
+        };
+    }
+    const suffix = `\n... [truncated: output was ${totalBytes} bytes, capped at ${maxBytes} bytes; narrow query or lower limit]`;
+    const budget = Math.max(256, maxBytes - Buffer.byteLength(suffix, "utf8"));
+    return {
+        output: `${truncateUtf8(serialized, budget)}${suffix}`,
         raw: value as JsonValue,
     };
 }
@@ -224,17 +268,64 @@ function writeJsonRpc(
     res: ServerResponse,
     statusCode: number,
     payload: Record<string, unknown>,
+    extraHeaders?: Readonly<Record<string, string>>,
 ): void {
     const body = JSON.stringify(payload);
     res.writeHead(statusCode, {
         "content-type": "application/json; charset=utf-8",
         "content-length": Buffer.byteLength(body),
+        ...(extraHeaders ?? {}),
     });
     res.end(body);
 }
 
+function extractSessionId(req: IncomingMessage): string | undefined {
+    const raw = req.headers["mcp-session-id"];
+    const value = Array.isArray(raw) ? raw[0] : raw;
+    if (typeof value !== "string") return undefined;
+    const trimmed = value.trim();
+    return trimmed.length > 0 ? trimmed : undefined;
+}
+
 function isMutatingBridgeTool(toolName: string): boolean {
     return !READ_ONLY_BRIDGE_TOOLS.has(toolName);
+}
+
+function extractPatchHeaderPaths(patchText: string): string[] {
+    const paths: string[] = [];
+    const headerRegex = /^\*\*\*\s+(?:(?:Update|Add|Delete|Rewrite)\s+File|Move\s+to):\s*(.+)$/gmu;
+    let match: RegExpExecArray | null;
+    while ((match = headerRegex.exec(patchText)) !== null) {
+        const filePath = match[1]?.trim();
+        if (filePath && filePath.length > 0) {
+            paths.push(filePath);
+        }
+    }
+    return paths;
+}
+
+function extractGlobPatternPrefix(pattern: string): string | undefined {
+    const trimmed = pattern.trim();
+    if (trimmed.length === 0) return undefined;
+    // Preserve leading absolute paths or parent traversals verbatim so confinement catches them
+    const normalized = trimmed.replace(/\\/gu, "/");
+    if (
+        isAbsolute(trimmed) ||
+        normalized.startsWith("/") ||
+        normalized === ".." ||
+        normalized.startsWith("../") ||
+        normalized.includes("/../") ||
+        normalized.endsWith("/..")
+    ) {
+        const withoutWildcard = normalized.replace(/[*?[{].*$/u, "");
+        return withoutWildcard.length > 0 ? withoutWildcard : normalized;
+    }
+    const wildcardIdx = normalized.search(/[*?[{]/u);
+    if (wildcardIdx === -1) {
+        return normalized;
+    }
+    const prefix = normalized.slice(0, wildcardIdx).replace(/\/+$/u, "");
+    return prefix.length > 0 ? prefix : undefined;
 }
 
 function extractInputPaths(input: JsonValue): string[] {
@@ -260,6 +351,46 @@ function extractInputPaths(input: JsonValue): string[] {
             }
         }
     }
+    if (typeof input.paths === "string" && input.paths.trim().length > 0) {
+        paths.push(input.paths.trim());
+    } else if (Array.isArray(input.paths)) {
+        for (const item of input.paths) {
+            if (typeof item === "string" && item.trim().length > 0) {
+                paths.push(item.trim());
+            }
+        }
+    }
+    if (typeof input.pattern === "string") {
+        const prefix = extractGlobPatternPrefix(input.pattern);
+        if (prefix) paths.push(prefix);
+    }
+    if (typeof input.patterns === "string") {
+        const prefix = extractGlobPatternPrefix(input.patterns);
+        if (prefix) paths.push(prefix);
+    } else if (Array.isArray(input.patterns)) {
+        for (const item of input.patterns) {
+            if (typeof item === "string") {
+                const prefix = extractGlobPatternPrefix(item);
+                if (prefix) paths.push(prefix);
+            }
+        }
+    }
+    if (typeof input.changes === "string") {
+        paths.push(...extractPatchHeaderPaths(input.changes));
+    } else if (Array.isArray(input.changes)) {
+        for (const item of input.changes) {
+            if (typeof item === "string") {
+                paths.push(...extractPatchHeaderPaths(item));
+            } else if (isRecord(item)) {
+                for (const key of ["path", "filePath", "file_path", "moveTo", "move_to"] as const) {
+                    const val = item[key];
+                    if (typeof val === "string" && val.trim().length > 0) {
+                        paths.push(val.trim());
+                    }
+                }
+            }
+        }
+    }
     return paths;
 }
 
@@ -268,6 +399,40 @@ function isPathWithinRoot(rootPath: string, candidatePath: string): boolean {
     const resolvedCandidate = resolve(resolvedRoot, candidatePath);
     const rel = relative(resolvedRoot, resolvedCandidate);
     return rel === "" || (!rel.startsWith("..") && !isAbsolute(rel));
+}
+
+async function resolveRealPathWithAncestors(targetPath: string): Promise<string> {
+    const resolvedTarget = resolve(targetPath);
+    const trailingSegments: string[] = [];
+    let current = resolvedTarget;
+    for (;;) {
+        try {
+            const realBase = await realpath(current);
+            return trailingSegments.length > 0
+                ? join(realBase, ...trailingSegments.reverse())
+                : realBase;
+        } catch {
+            const parent = dirname(current);
+            if (parent === current) {
+                return resolvedTarget;
+            }
+            trailingSegments.push(basename(current));
+            current = parent;
+        }
+    }
+}
+
+async function isPathWithinRootReal(rootPath: string, candidatePath: string): Promise<boolean> {
+    if (!isPathWithinRoot(rootPath, candidatePath)) {
+        return false;
+    }
+    const resolvedRoot = resolve(rootPath);
+    const resolvedCandidate = resolve(resolvedRoot, candidatePath);
+    const [realRoot, realCandidate] = await Promise.all([
+        resolveRealPathWithAncestors(resolvedRoot),
+        resolveRealPathWithAncestors(resolvedCandidate),
+    ]);
+    return isPathWithinRoot(realRoot, realCandidate);
 }
 
 function buildBridgeApprovalSummary(toolName: string, input: JsonValue): string {
@@ -362,7 +527,7 @@ const AGENT_SPAWN_DESCRIPTOR: DriverToolDescriptor = {
             },
             reasoningEffort: {
                 type: "string",
-                enum: ["none", "low", "medium", "high", "xhigh"],
+                enum: ["none", "low", "medium", "high", "xhigh", "max"],
             },
         },
     },
@@ -412,6 +577,27 @@ const AGENT_COLLAB_EXPANDED_DESCRIPTORS: readonly DriverToolDescriptor[] = [
             },
         },
     },
+    {
+        name: "agent_read_transcript",
+        description:
+            "Read recent transcript items (assistant messages, tool calls, notices) from an authorized agent.",
+        source: "bridge",
+        inputSchema: {
+            type: "object",
+            required: ["agent"],
+            properties: {
+                agent: { type: "string", description: "Target agent path or alias" },
+                limit: {
+                    type: "number",
+                    description: "Maximum recent transcript items to return (default 30, max 100)",
+                },
+                maxChars: {
+                    type: "number",
+                    description: "Maximum characters per item text/output (default 2000)",
+                },
+            },
+        },
+    },
 ];
 
 const BOARD_TOOL_DESCRIPTORS: readonly DriverToolDescriptor[] = [
@@ -445,6 +631,7 @@ export class ScopedMcpBridge {
     readonly #host: ScopedBridgeHost;
     readonly #scopesByToken = new Map<string, BridgeScopeGrant>();
     readonly #tokensByThread = new Map<string, Set<string>>();
+    readonly #sessionsById = new Map<string, McpBridgeSession>();
 
     constructor(host: ScopedBridgeHost) {
         this.#host = host;
@@ -470,6 +657,7 @@ export class ScopedMcpBridge {
         const grant = this.#scopesByToken.get(token);
         if (!grant) return;
         this.#scopesByToken.delete(token);
+        this.#closeSessionsForToken(token);
         const set = this.#tokensByThread.get(grant.threadId);
         if (set) {
             set.delete(token);
@@ -484,8 +672,35 @@ export class ScopedMcpBridge {
         if (!tokens) return;
         for (const token of tokens) {
             this.#scopesByToken.delete(token);
+            this.#closeSessionsForToken(token);
         }
         this.#tokensByThread.delete(threadId);
+    }
+
+    notifyToolsListChanged(threadId: string): void {
+        for (const session of this.#sessionsById.values()) {
+            if (session.threadId !== threadId) continue;
+            const scope = this.#scopesByToken.get(session.token);
+            if (!scope) continue;
+            const nextDigest = this.#computeToolNamesDigest(scope);
+            if (nextDigest === session.toolNamesDigest) continue;
+            session.toolNamesDigest = nextDigest;
+            const frame = `data: ${JSON.stringify({
+                jsonrpc: "2.0",
+                method: "notifications/tools/list_changed",
+            })}\n\n`;
+            for (const stream of [...session.sseStreams]) {
+                if (stream.writableEnded) {
+                    this.#detachSseStream(session, stream);
+                    continue;
+                }
+                try {
+                    stream.write(frame);
+                } catch {
+                    this.#detachSseStream(session, stream);
+                }
+            }
+        }
     }
 
     /**
@@ -495,8 +710,8 @@ export class ScopedMcpBridge {
     createDirectToolExecutor(scope: BridgeScopeGrant): DriverToolExecutor {
         return {
             listTools: async () => this.listToolsForScope(scope),
-            callTool: async (name, input, signal) =>
-                await this.callToolForScope(scope, name, input, signal),
+            callTool: async (name, input, signal, onProgress) =>
+                await this.callToolForScope(scope, name, input, signal, onProgress),
         };
     }
 
@@ -554,6 +769,7 @@ export class ScopedMcpBridge {
         toolName: string,
         rawInput: JsonValue,
         signal: AbortSignal,
+        onProgress?: (chunk: string) => void,
     ): Promise<DriverToolExecutionResult> {
         signal.throwIfAborted();
         const input: Record<string, unknown> = isRecord(rawInput) ? rawInput : {};
@@ -569,6 +785,7 @@ export class ScopedMcpBridge {
                     toolName,
                     input: rawInput,
                     signal,
+                    ...(onProgress !== undefined ? { onProgress } : {}),
                 });
                 return {
                     output: res.text,
@@ -603,6 +820,8 @@ export class ScopedMcpBridge {
                 return await this.#handleAgentInteract(scope, input);
             case "agent_manage":
                 return await this.#handleAgentManage(scope, input);
+            case "agent_read_transcript":
+                return this.#handleAgentReadTranscript(scope, input);
             case "board_post":
                 return await this.#handleBoardPost(scope, input);
             case "board_read":
@@ -613,15 +832,25 @@ export class ScopedMcpBridge {
     }
 
     /**
-     * Streamable HTTP JSON-RPC 2.0 MCP endpoint (`POST /mcp/bridge`).
+     * Streamable HTTP JSON-RPC 2.0 MCP endpoint (`POST` / `GET` SSE / `DELETE /mcp/bridge`).
+     * Supports `Mcp-Session-Id` session lifecycle aligned with MCP Streamable HTTP & DevShell MCP.
      */
     async handleHttpRequest(req: IncomingMessage, res: ServerResponse): Promise<void> {
-        if (req.method !== "POST") {
-            writeJsonRpc(res, 405, {
-                jsonrpc: "2.0",
-                id: null,
-                error: { code: -32600, message: "Method Not Allowed; use POST." },
-            });
+        const httpMethod = req.method ?? "GET";
+        if (httpMethod !== "POST" && httpMethod !== "GET" && httpMethod !== "DELETE") {
+            writeJsonRpc(
+                res,
+                405,
+                {
+                    jsonrpc: "2.0",
+                    id: null,
+                    error: {
+                        code: -32600,
+                        message: "Method Not Allowed; use GET, POST, or DELETE.",
+                    },
+                },
+                { allow: "GET, POST, DELETE" },
+            );
             return;
         }
 
@@ -641,6 +870,80 @@ export class ScopedMcpBridge {
                 jsonrpc: "2.0",
                 id: null,
                 error: { code: -32001, message: "Invalid or expired bridge token." },
+            });
+            return;
+        }
+
+        const requestedSessionId = extractSessionId(req);
+
+        if (httpMethod === "DELETE") {
+            if (!requestedSessionId) {
+                writeJsonRpc(res, 400, {
+                    jsonrpc: "2.0",
+                    id: null,
+                    error: { code: -32600, message: "Missing Mcp-Session-Id header." },
+                });
+                return;
+            }
+            const existingSession = this.#sessionsById.get(requestedSessionId);
+            if (!existingSession || existingSession.token !== token) {
+                writeJsonRpc(res, 404, {
+                    jsonrpc: "2.0",
+                    id: null,
+                    error: { code: -32001, message: "Unknown or expired MCP session." },
+                });
+                return;
+            }
+            this.#closeSession(requestedSessionId);
+            res.writeHead(204);
+            res.end();
+            return;
+        }
+
+        if (httpMethod === "GET") {
+            if (!requestedSessionId) {
+                writeJsonRpc(res, 400, {
+                    jsonrpc: "2.0",
+                    id: null,
+                    error: {
+                        code: -32600,
+                        message: "Missing Mcp-Session-Id header for SSE stream.",
+                    },
+                });
+                return;
+            }
+            const existingSession = this.#sessionsById.get(requestedSessionId);
+            if (!existingSession || existingSession.token !== token) {
+                writeJsonRpc(res, 404, {
+                    jsonrpc: "2.0",
+                    id: null,
+                    error: { code: -32001, message: "Unknown or expired MCP session." },
+                });
+                return;
+            }
+            res.writeHead(200, {
+                "content-type": "text/event-stream; charset=utf-8",
+                "cache-control": "no-cache, no-transform",
+                connection: "keep-alive",
+                "mcp-session-id": existingSession.sessionId,
+            });
+            res.write(": connected\n\n");
+            existingSession.sseStreams.add(res);
+            const timer = setInterval(() => {
+                if (res.writableEnded) {
+                    this.#detachSseStream(existingSession, res);
+                    return;
+                }
+                try {
+                    res.write(": keepalive\n\n");
+                } catch {
+                    this.#detachSseStream(existingSession, res);
+                }
+            }, MCP_SSE_KEEPALIVE_MS);
+            timer.unref();
+            existingSession.keepaliveTimers.set(res, timer);
+            res.on("close", () => {
+                this.#detachSseStream(existingSession, res);
             });
             return;
         }
@@ -679,6 +982,23 @@ export class ScopedMcpBridge {
             return;
         }
 
+        let activeSession: McpBridgeSession | undefined;
+        if (method !== "initialize" && requestedSessionId !== undefined) {
+            const found = this.#sessionsById.get(requestedSessionId);
+            if (!found || found.token !== token) {
+                writeJsonRpc(res, 404, {
+                    jsonrpc: "2.0",
+                    id,
+                    error: { code: -32001, message: "Unknown or expired MCP session." },
+                });
+                return;
+            }
+            activeSession = found;
+        }
+
+        const sessionHeaders =
+            activeSession !== undefined ? { "mcp-session-id": activeSession.sessionId } : undefined;
+
         const abortController = new AbortController();
         // B-6: listen on res.close rather than req.close so completed POST body does not falsely abort long-poll
         const onClose = () => {
@@ -691,49 +1011,78 @@ export class ScopedMcpBridge {
         try {
             switch (method) {
                 case "initialize": {
-                    writeJsonRpc(res, 200, {
-                        jsonrpc: "2.0",
-                        id,
-                        result: {
-                            protocolVersion: MCP_PROTOCOL_VERSION,
-                            capabilities: {
-                                tools: { listChanged: true },
-                            },
-                            serverInfo: {
-                                name: "devshell-harness-bridge",
-                                version: "0.1.0",
+                    const sessionId = randomBytes(16).toString("hex");
+                    const session: McpBridgeSession = {
+                        sessionId,
+                        token,
+                        threadId: scope.threadId,
+                        toolNamesDigest: this.#computeToolNamesDigest(scope),
+                        sseStreams: new Set(),
+                        keepaliveTimers: new Map(),
+                    };
+                    this.#sessionsById.set(sessionId, session);
+                    writeJsonRpc(
+                        res,
+                        200,
+                        {
+                            jsonrpc: "2.0",
+                            id,
+                            result: {
+                                protocolVersion: MCP_PROTOCOL_VERSION,
+                                capabilities: {
+                                    tools: { listChanged: true },
+                                },
+                                serverInfo: {
+                                    name: "devshell-harness-bridge",
+                                    version: "0.1.0",
+                                },
                             },
                         },
-                    });
+                        { "mcp-session-id": sessionId },
+                    );
                     return;
                 }
 
                 case "notifications/initialized": {
-                    res.writeHead(202);
+                    res.writeHead(202, sessionHeaders);
                     res.end();
                     return;
                 }
 
                 case "ping": {
-                    writeJsonRpc(res, 200, {
-                        jsonrpc: "2.0",
-                        id,
-                        result: {},
-                    });
+                    writeJsonRpc(
+                        res,
+                        200,
+                        {
+                            jsonrpc: "2.0",
+                            id,
+                            result: {},
+                        },
+                        sessionHeaders,
+                    );
                     return;
                 }
 
                 case "tools/list": {
-                    const tools = this.listToolsForScope(scope).map((descriptor) => ({
+                    const descriptors = this.listToolsForScope(scope);
+                    if (activeSession) {
+                        activeSession.toolNamesDigest = descriptors.map((d) => d.name).join(",");
+                    }
+                    const tools = descriptors.map((descriptor) => ({
                         name: descriptor.name,
                         description: descriptor.description,
                         inputSchema: descriptor.inputSchema,
                     }));
-                    writeJsonRpc(res, 200, {
-                        jsonrpc: "2.0",
-                        id,
-                        result: { tools },
-                    });
+                    writeJsonRpc(
+                        res,
+                        200,
+                        {
+                            jsonrpc: "2.0",
+                            id,
+                            result: { tools },
+                        },
+                        sessionHeaders,
+                    );
                     return;
                 }
 
@@ -741,11 +1090,19 @@ export class ScopedMcpBridge {
                     const params = isRecord(rpc.params) ? rpc.params : {};
                     const toolName = asString(params.name);
                     if (!toolName) {
-                        writeJsonRpc(res, 200, {
-                            jsonrpc: "2.0",
-                            id,
-                            error: { code: -32602, message: "Missing params.name for tools/call." },
-                        });
+                        writeJsonRpc(
+                            res,
+                            200,
+                            {
+                                jsonrpc: "2.0",
+                                id,
+                                error: {
+                                    code: -32602,
+                                    message: "Missing params.name for tools/call.",
+                                },
+                            },
+                            sessionHeaders,
+                        );
                         return;
                     }
                     const args = (params.arguments ?? {}) as JsonValue;
@@ -755,37 +1112,91 @@ export class ScopedMcpBridge {
                         args,
                         abortController.signal,
                     );
-                    writeJsonRpc(res, 200, {
-                        jsonrpc: "2.0",
-                        id,
-                        result: {
-                            content: [{ type: "text", text: result.output }],
-                            isError: result.isError === true,
+                    writeJsonRpc(
+                        res,
+                        200,
+                        {
+                            jsonrpc: "2.0",
+                            id,
+                            result: {
+                                content: [{ type: "text", text: result.output }],
+                                isError: result.isError === true,
+                            },
                         },
-                    });
+                        sessionHeaders,
+                    );
                     return;
                 }
 
                 default: {
-                    writeJsonRpc(res, 200, {
-                        jsonrpc: "2.0",
-                        id,
-                        error: { code: -32601, message: `Method not found: ${method}` },
-                    });
+                    writeJsonRpc(
+                        res,
+                        200,
+                        {
+                            jsonrpc: "2.0",
+                            id,
+                            error: { code: -32601, message: `Method not found: ${method}` },
+                        },
+                        sessionHeaders,
+                    );
                     return;
                 }
             }
         } catch (error: unknown) {
             const message = error instanceof Error ? error.message : String(error);
             if (!res.headersSent) {
-                writeJsonRpc(res, 200, {
-                    jsonrpc: "2.0",
-                    id,
-                    error: { code: -32603, message },
-                });
+                writeJsonRpc(
+                    res,
+                    200,
+                    {
+                        jsonrpc: "2.0",
+                        id,
+                        error: { code: -32603, message },
+                    },
+                    sessionHeaders,
+                );
             }
         } finally {
             res.off("close", onClose);
+        }
+    }
+
+    #computeToolNamesDigest(scope: BridgeScopeGrant): string {
+        return this.listToolsForScope(scope)
+            .map((descriptor) => descriptor.name)
+            .join(",");
+    }
+
+    #detachSseStream(session: McpBridgeSession, stream: ServerResponse): void {
+        session.sseStreams.delete(stream);
+        const timer = session.keepaliveTimers.get(stream);
+        if (timer !== undefined) {
+            clearInterval(timer);
+            session.keepaliveTimers.delete(stream);
+        }
+    }
+
+    #closeSession(sessionId: string): void {
+        const session = this.#sessionsById.get(sessionId);
+        if (!session) return;
+        this.#sessionsById.delete(sessionId);
+        for (const stream of [...session.sseStreams]) {
+            this.#detachSseStream(session, stream);
+            if (!stream.writableEnded) {
+                try {
+                    stream.end();
+                } catch {
+                    // ignore
+                }
+            }
+        }
+    }
+
+    #closeSessionsForToken(token: string): void {
+        for (const [sessionId, session] of [...this.#sessionsById.entries()]) {
+            if (session.token === token) {
+                this.#closeSession(sessionId);
+            }
         }
     }
 
@@ -874,7 +1285,7 @@ export class ScopedMcpBridge {
         }
         const mutating = isMutatingBridgeTool(toolName);
 
-        // Enforce workspaceScope confinement for local paths
+        // Enforce workspaceScope confinement for local paths (including symlinks, patch headers, globs, grep paths)
         if (
             !isRemoteTarget &&
             policy.boundary.workspaceScope !== "unrestricted" &&
@@ -882,7 +1293,7 @@ export class ScopedMcpBridge {
             scope.workspacePath.length > 0
         ) {
             for (const candidatePath of extractInputPaths(rawInput)) {
-                if (!isPathWithinRoot(scope.workspacePath, candidatePath)) {
+                if (!(await isPathWithinRootReal(scope.workspacePath, candidatePath))) {
                     return `Path "${candidatePath}" escapes the permitted ${policy.boundary.workspaceScope} boundary.`;
                 }
             }
@@ -990,7 +1401,7 @@ export class ScopedMcpBridge {
             records = [...merged.values()].slice(0, limit);
         }
 
-        return toJsonResult({ memories: records });
+        return toCappedJsonResult({ memories: records });
     }
 
     #handleMemoryGet(
@@ -1078,7 +1489,7 @@ export class ScopedMcpBridge {
             projectId: scope.projectId,
             limit,
         });
-        return toJsonResult({
+        return toCappedJsonResult({
             threads: threads.map((t) => ({
                 id: t.id,
                 sid: t.sid,
@@ -1145,7 +1556,7 @@ export class ScopedMcpBridge {
         const rawReasoningEffort = asString(input.reasoningEffort);
         if (rawReasoningEffort !== undefined && !VALID_REASONING_EFFORTS.has(rawReasoningEffort)) {
             return toErrorResult(
-                `Invalid reasoningEffort "${rawReasoningEffort}"; expected "none", "low", "medium", "high", or "xhigh".`,
+                `Invalid reasoningEffort "${rawReasoningEffort}"; expected "none", "low", "medium", "high", "xhigh", or "max".`,
             );
         }
 
@@ -1175,6 +1586,7 @@ export class ScopedMcpBridge {
 
         try {
             const result = await this.#host.spawnAgent(scope, spawnInput);
+            this.notifyToolsListChanged(scope.threadId);
             return toJsonResult(result);
         } catch (error: unknown) {
             const message = error instanceof Error ? error.message : String(error);
@@ -1285,7 +1697,7 @@ export class ScopedMcpBridge {
             events: collected.events,
             agents,
         };
-        return toJsonResult(result);
+        return toCappedJsonResult(result);
     }
 
     async #handleAgentInteract(
@@ -1372,6 +1784,100 @@ export class ScopedMcpBridge {
         }
     }
 
+    #handleAgentReadTranscript(
+        scope: BridgeScopeGrant,
+        input: Record<string, unknown>,
+    ): DriverToolExecutionResult {
+        const agentRef = asString(input.agent)?.trim();
+        if (!agentRef) {
+            return toErrorResult("agent_read_transcript requires 'agent'.");
+        }
+        const target = this.#resolveAuthorizedThread(scope, agentRef);
+        if (!target) {
+            return toErrorResult("Unknown Agent");
+        }
+        const rawLimit = Math.floor(asNumber(input.limit) ?? 30);
+        const limit = Math.min(Math.max(1, rawLimit), 100);
+        const rawMaxChars = Math.floor(asNumber(input.maxChars) ?? 2_000);
+        const maxChars = Math.min(Math.max(200, rawMaxChars), 8_000);
+
+        const allItems = this.#host.store.listItems(target.id);
+        const slice = allItems.slice(-limit);
+        const clip = (text: string): string =>
+            text.length > maxChars ? `${text.slice(0, maxChars)}...` : text;
+
+        const items = slice.map((item) => {
+            switch (item.kind) {
+                case "user_message":
+                case "assistant_message":
+                case "thinking":
+                case "system_notice":
+                    return {
+                        id: item.id,
+                        seq: item.seq,
+                        kind: item.kind,
+                        ...(item.turnId !== undefined ? { turnId: item.turnId } : {}),
+                        text: clip(item.text),
+                        createdAt: item.createdAt,
+                    };
+                case "tool_call":
+                    return {
+                        id: item.id,
+                        seq: item.seq,
+                        kind: item.kind,
+                        ...(item.turnId !== undefined ? { turnId: item.turnId } : {}),
+                        toolName: item.toolName,
+                        status: item.status,
+                        ...(item.output !== undefined ? { output: clip(item.output) } : {}),
+                        ...(item.error !== undefined ? { error: clip(item.error) } : {}),
+                        createdAt: item.createdAt,
+                    };
+                case "agent_event":
+                    return {
+                        id: item.id,
+                        seq: item.seq,
+                        kind: item.kind,
+                        targetPath: item.targetPath,
+                        eventKind: item.eventKind,
+                        summary: clip(item.summary),
+                        createdAt: item.createdAt,
+                    };
+                case "approval":
+                    return {
+                        id: item.id,
+                        seq: item.seq,
+                        kind: item.kind,
+                        toolName: item.toolName,
+                        status: item.status,
+                        summary: clip(item.summary),
+                        createdAt: item.createdAt,
+                    };
+                case "diff_summary":
+                    return {
+                        id: item.id,
+                        seq: item.seq,
+                        kind: item.kind,
+                        fileCount: item.files.length,
+                        files: item.files.map((f) => ({
+                            path: f.path,
+                            additions: f.additions,
+                            deletions: f.deletions,
+                        })),
+                        createdAt: item.createdAt,
+                    };
+            }
+        });
+
+        return toCappedJsonResult({
+            agent: target.path,
+            threadId: target.id,
+            lifecycle: target.lifecycle,
+            runState: target.runState,
+            totalItems: allItems.length,
+            items,
+        });
+    }
+
     async #handleBoardPost(
         scope: BridgeScopeGrant,
         input: Record<string, unknown>,
@@ -1391,7 +1897,7 @@ export class ScopedMcpBridge {
     ): DriverToolExecutionResult {
         const limit = asNumber(input.limit) ?? 30;
         const posts = this.#host.store.listBoardPosts(scope.sid, limit);
-        return toJsonResult({ sid: scope.sid, posts });
+        return toCappedJsonResult({ sid: scope.sid, posts });
     }
 
     #resolveAuthorizedThread(scope: BridgeScopeGrant, ref: string): ThreadRecord | undefined {
@@ -1451,13 +1957,35 @@ export class ScopedMcpBridge {
                         : event.turn.state === "aborted" || event.turn.state === "interrupted"
                           ? "interrupted"
                           : "completed";
+                let summary = event.turn.error ?? `Turn ${event.turn.state}`;
+                if (!event.turn.error && kind === "completed") {
+                    const items = this.#host.store.listItems(thread.id);
+                    let matchedText: string | undefined;
+                    for (let i = items.length - 1; i >= 0; i -= 1) {
+                        const item = items[i]!;
+                        if (item.kind !== "assistant_message") continue;
+                        if (item.turnId === event.turn.id && item.text.trim().length > 0) {
+                            matchedText = item.text.trim();
+                            break;
+                        }
+                        if (matchedText === undefined && item.text.trim().length > 0) {
+                            matchedText = item.text.trim();
+                        }
+                    }
+                    if (matchedText !== undefined) {
+                        summary =
+                            matchedText.length > AGENT_POLL_ASSISTANT_EXCERPT_CHARS
+                                ? `${matchedText.slice(0, AGENT_POLL_ASSISTANT_EXCERPT_CHARS)}...`
+                                : matchedText;
+                    }
+                }
                 return {
                     seq: env.seq,
                     agent: thread.path,
                     threadId: thread.id,
                     kind,
                     state: event.turn.state,
-                    summary: event.turn.error ?? `Turn ${event.turn.state}`,
+                    summary,
                     timestamp: env.timestamp,
                 };
             }

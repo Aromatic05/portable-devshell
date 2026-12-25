@@ -257,6 +257,8 @@ export interface ThreadRecord {
     readonly latestInputTokens?: number;
     readonly latestCachedTokens?: number;
     readonly latestOutputTokens?: number;
+    readonly compactionSummary?: string;
+    readonly compactedUpToSeq?: number;
     createdAt: string;
     updatedAt: string;
 }

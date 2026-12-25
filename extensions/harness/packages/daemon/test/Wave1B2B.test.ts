@@ -245,7 +245,7 @@ describe("Wave 1B + Wave 2B Daemon Core", () => {
             },
         ]);
 
-        fakeControl.toolHandler = async (_instance, _ws, request) => {
+        fakeControl.toolHandler = async (_instance, _ws, request): Promise<BridgeToolResult> => {
             if (request.toolName === "ds_file_glob") {
                 return {
                     text: "src/app.ts\nREADME.md",
@@ -608,16 +608,17 @@ describe("Wave 1B + Wave 2B Daemon Core", () => {
             });
             await turnAStartedPromise;
 
-            // Send interrupt Turn B while Turn A is still unwinding
-            const turnBRes = (await orchestrator.handleCommand({
+            // Send interrupt Turn B while Turn A is unwinding; interrupt drains driver lane before starting Turn B
+            const turnBPromise = orchestrator.handleCommand({
                 type: "thread.send",
                 threadId,
                 message: "turn-B-interrupt",
                 mode: "interrupt",
-            })) as { turnId: string };
+            });
 
-            // Release Turn A so its finally runs while Turn B is waiting/running on driver lane
+            // Release Turn A so it completes aborting cleanly before Turn B starts
             releaseAbortedTurn();
+            const turnBRes = (await turnBPromise) as { turnId: string };
             await turnBStartedPromise;
 
             // Turn C sent as followUp while Turn B runs must be queued (proving #busyThreads was NOT cleared!)
@@ -1004,7 +1005,8 @@ describe("Wave 1B + Wave 2B Daemon Core", () => {
             assert.equal(updatedThread?.latestInputTokens, 400);
             assert.equal(updatedThread?.latestCachedTokens, 150);
             assert.equal(updatedThread?.latestOutputTokens, 90);
-            assert.equal(updatedThread?.totalTokens, 640);
+            // OpenAI/Codex/mock inputTokens already include cachedTokens (no double-counting!)
+            assert.equal(updatedThread?.totalTokens, 490);
 
             // thread.switch_driver clears available_commands
             await orchestrator.handleCommand({
@@ -1134,31 +1136,23 @@ describe("Wave 1B + Wave 2B Daemon Core", () => {
             })) as { projectId: string; path: string };
             assert.equal(await orchestrator.vcs.isGitRepo(initRes.path), true);
 
-            const cloneRes = (await orchestrator.handleCommand({
-                type: "project.clone_git",
-                url: bareDir,
-                parentDir: tempDir,
-                name: "cloned-repo",
-            })) as { projectId: string; path: string };
-            assert.equal(await orchestrator.vcs.isGitRepo(cloneRes.path), true);
-
-            // Reject flag injection and ext:: protocol in cloneRepo / project.clone_git
-            await assert.rejects(
-                async () =>
-                    await orchestrator.handleCommand({
-                        type: "project.clone_git",
-                        url: "--upload-pack=evil",
-                        parentDir: tempDir,
-                    }),
-            );
-            await assert.rejects(
-                async () =>
-                    await orchestrator.handleCommand({
-                        type: "project.clone_git",
-                        url: "ext::sh -c id",
-                        parentDir: tempDir,
-                    }),
-            );
+            // Reject bare local paths, file://, flag injection, and ext:: protocol in cloneRepo / project.clone_git
+            for (const badUrl of [
+                bareDir,
+                `file://${bareDir}`,
+                "--upload-pack=evil",
+                "ext::sh -c id",
+            ]) {
+                await assert.rejects(
+                    async () =>
+                        await orchestrator.handleCommand({
+                            type: "project.clone_git",
+                            url: badUrl,
+                            parentDir: tempDir,
+                            name: "cloned-repo",
+                        }),
+                );
+            }
 
             // 4. VCS status, switch_branch, and diff?baseRef=main
             const proj = (await orchestrator.handleCommand({

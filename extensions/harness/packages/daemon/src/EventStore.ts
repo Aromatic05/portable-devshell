@@ -263,13 +263,19 @@ export function buildDefaultDriverConfigs(
 ): DriverInstanceConfig[] {
     const hasAromaticKey = Boolean(env.AROMATIC_API_KEY && env.AROMATIC_API_KEY.trim().length > 0);
     const hasOpenAiKey = Boolean(env.OPENAI_API_KEY && env.OPENAI_API_KEY.trim().length > 0);
+    const hasAnthropicKey = Boolean(
+        env.ANTHROPIC_API_KEY && env.ANTHROPIC_API_KEY.trim().length > 0,
+    );
+    const aromaticBaseUrl = env.AROMATIC_BASE_URL?.trim() || undefined;
+    const openAiBaseUrl = env.OPENAI_BASE_URL?.trim() || undefined;
+    const anthropicBaseUrl = env.ANTHROPIC_BASE_URL?.trim() || undefined;
     const nativeDefault: DriverInstanceConfig = hasAromaticKey
         ? {
               id: "native-default",
               name: "Native (Aromatic)",
               driver: "native",
               enabled: true,
-              apiBaseUrl: "https://gpt.aromatic05.top",
+              ...(aromaticBaseUrl !== undefined ? { apiBaseUrl: aromaticBaseUrl } : {}),
               apiProtocol: "openai-responses",
               envKeys: ["AROMATIC_API_KEY", "OPENAI_API_KEY"],
               accountTag: "AR",
@@ -285,17 +291,43 @@ export function buildDefaultDriverConfigs(
               defaultExecutionMode: "local-hybrid",
               defaultApprovalProfile: "workspace-auto",
           }
-        : {
-              id: "native-default",
-              name: "Native Agent (Default)",
-              driver: "native",
-              enabled: true,
-              apiProtocol: hasOpenAiKey ? "openai-responses" : "mock",
-              model: hasOpenAiKey ? "gpt-5.4" : "native-mock",
-              models: ["native-mock", "gpt-5.4", "claude-sonnet-4-6"],
-              defaultExecutionMode: "local-hybrid",
-              defaultApprovalProfile: "workspace-auto",
-          };
+        : hasOpenAiKey
+          ? {
+                id: "native-default",
+                name: "Native Agent (Default)",
+                driver: "native",
+                enabled: true,
+                ...(openAiBaseUrl !== undefined ? { apiBaseUrl: openAiBaseUrl } : {}),
+                apiProtocol: "openai-responses",
+                model: "gpt-5.4",
+                models: ["gpt-5.4", "claude-sonnet-4-6", "native-mock"],
+                defaultExecutionMode: "local-hybrid",
+                defaultApprovalProfile: "workspace-auto",
+            }
+          : hasAnthropicKey
+            ? {
+                  id: "native-default",
+                  name: "Native Agent (Default)",
+                  driver: "native",
+                  enabled: true,
+                  ...(anthropicBaseUrl !== undefined ? { apiBaseUrl: anthropicBaseUrl } : {}),
+                  apiProtocol: "anthropic-messages",
+                  model: "claude-sonnet-4-6",
+                  models: ["claude-sonnet-4-6", "gpt-5.4", "native-mock"],
+                  defaultExecutionMode: "local-hybrid",
+                  defaultApprovalProfile: "workspace-auto",
+              }
+            : {
+                  id: "native-default",
+                  name: "Native Agent (Default)",
+                  driver: "native",
+                  enabled: true,
+                  apiProtocol: "mock",
+                  model: "native-mock",
+                  models: ["native-mock", "gpt-5.4", "claude-sonnet-4-6"],
+                  defaultExecutionMode: "local-hybrid",
+                  defaultApprovalProfile: "workspace-auto",
+              };
     return [
         nativeDefault,
         {
@@ -1378,6 +1410,58 @@ export class EventStore {
             .prepare(`SELECT * FROM threads WHERE run_state IN (${placeholders})`)
             .all(...ACTIVE_RUN_STATES) as DbRow[];
 
+        const candidateItems = this.#db
+            .prepare(
+                `SELECT payload_json FROM items
+                 WHERE kind IN ('assistant_message', 'thinking', 'tool_call')
+                   AND (payload_json LIKE '%"streaming":true%' OR payload_json LIKE '%"status":"running"%')`,
+            )
+            .all() as DbRow[];
+
+        for (const row of candidateItems) {
+            const item = parseJson<StepItem>(row.payload_json);
+            const thread = this.getThread(item.threadId);
+            if (
+                (item.kind === "assistant_message" || item.kind === "thinking") &&
+                item.streaming === true
+            ) {
+                touchedThreadIds.add(item.threadId);
+                this.appendEvent(
+                    {
+                        type: "item.delta",
+                        threadId: item.threadId,
+                        turnId: item.turnId ?? thread?.lastTurnId ?? "recovery",
+                        itemId: item.id,
+                        field: "text",
+                        streaming: false,
+                    },
+                    {
+                        projectId: thread?.projectId,
+                        sid: thread?.sid,
+                        threadId: item.threadId,
+                    },
+                );
+            } else if (item.kind === "tool_call" && item.status === "running") {
+                touchedThreadIds.add(item.threadId);
+                this.appendEvent(
+                    {
+                        type: "item.delta",
+                        threadId: item.threadId,
+                        turnId: item.turnId ?? thread?.lastTurnId ?? "recovery",
+                        itemId: item.id,
+                        field: "output",
+                        status: "cancelled",
+                        error: "Daemon restarted while tool was running",
+                    },
+                    {
+                        projectId: thread?.projectId,
+                        sid: thread?.sid,
+                        threadId: item.threadId,
+                    },
+                );
+            }
+        }
+
         let recoveredThreads = 0;
         for (const row of orphanThreads) {
             const thread = this.#rowToThread(row);
@@ -1503,6 +1587,8 @@ export class EventStore {
                 latest_cached_tokens INTEGER,
                 latest_output_tokens INTEGER,
                 available_commands_json TEXT,
+                compaction_summary TEXT,
+                compacted_up_to_seq INTEGER,
                 created_at TEXT NOT NULL,
                 updated_at TEXT NOT NULL
             );
@@ -1674,6 +1760,8 @@ export class EventStore {
         this.#ensureColumn("threads", "latest_cached_tokens", "INTEGER");
         this.#ensureColumn("threads", "latest_output_tokens", "INTEGER");
         this.#ensureColumn("threads", "available_commands_json", "TEXT");
+        this.#ensureColumn("threads", "compaction_summary", "TEXT");
+        this.#ensureColumn("threads", "compacted_up_to_seq", "INTEGER");
 
         this.#ensureColumn("turns", "reasoning_effort", "TEXT");
         this.#ensureColumn("turns", "approval_profile", "TEXT");
@@ -1828,6 +1916,8 @@ export class EventStore {
             case "checkpoint.recorded":
             case "diff.updated":
             case "diff.comment_resolved":
+            case "diff.comment_updated":
+            case "diff.comment_deleted":
                 threadId ??= event.threadId;
                 break;
             case "item.appended":
@@ -2034,8 +2124,9 @@ export class EventStore {
                             pinned, unread, reasoning_effort, approval_profile,
                             capability_boundary_json, context_window, total_tokens,
                             latest_input_tokens, latest_cached_tokens, latest_output_tokens,
+                            compaction_summary, compacted_up_to_seq,
                             created_at, updated_at
-                         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                          ON CONFLICT(id) DO UPDATE SET
                             project_id = excluded.project_id,
                             lifecycle = excluded.lifecycle,
@@ -2060,6 +2151,8 @@ export class EventStore {
                             latest_input_tokens = excluded.latest_input_tokens,
                             latest_cached_tokens = excluded.latest_cached_tokens,
                             latest_output_tokens = excluded.latest_output_tokens,
+                            compaction_summary = excluded.compaction_summary,
+                            compacted_up_to_seq = excluded.compacted_up_to_seq,
                             updated_at = excluded.updated_at`,
                     )
                     .run(
@@ -2094,6 +2187,8 @@ export class EventStore {
                         t.latestInputTokens ?? null,
                         t.latestCachedTokens ?? null,
                         t.latestOutputTokens ?? null,
+                        t.compactionSummary ?? null,
+                        t.compactedUpToSeq ?? null,
                         t.createdAt,
                         t.updatedAt,
                     );
@@ -2272,10 +2367,19 @@ export class EventStore {
                         turn.finishedAt ?? envelope.timestamp,
                         turn.id,
                     );
+                const threadForUsage = this.getThread(turn.threadId);
+                const driverCfgForUsage =
+                    threadForUsage?.driverKind === "native"
+                        ? this.getDriverConfig(threadForUsage.driverInstanceId)
+                        : undefined;
+                const cachedTokensSeparate =
+                    threadForUsage?.driverKind === "claude" ||
+                    (threadForUsage?.driverKind === "native" &&
+                        driverCfgForUsage?.apiProtocol === "anthropic-messages");
                 const turnTokenDelta = turn.tokenUsage
                     ? turn.tokenUsage.inputTokens +
                       turn.tokenUsage.outputTokens +
-                      (turn.tokenUsage.cachedTokens ?? 0)
+                      (cachedTokensSeparate ? (turn.tokenUsage.cachedTokens ?? 0) : 0)
                     : 0;
                 this.#db
                     .prepare(
@@ -2519,6 +2623,20 @@ export class EventStore {
                 return;
             }
 
+            case "diff.comment_updated": {
+                this.#db
+                    .prepare("UPDATE diff_comments SET body = ? WHERE id = ? AND thread_id = ?")
+                    .run(event.body, event.commentId, event.threadId);
+                return;
+            }
+
+            case "diff.comment_deleted": {
+                this.#db
+                    .prepare("DELETE FROM diff_comments WHERE id = ? AND thread_id = ?")
+                    .run(event.commentId, event.threadId);
+                return;
+            }
+
             case "permissions.updated": {
                 if (
                     event.threadId !== undefined &&
@@ -2691,6 +2809,8 @@ export class EventStore {
         const latestInputTokens = asOptionalNumber(row.latest_input_tokens);
         const latestCachedTokens = asOptionalNumber(row.latest_cached_tokens);
         const latestOutputTokens = asOptionalNumber(row.latest_output_tokens);
+        const compactionSummary = asOptionalString(row.compaction_summary);
+        const compactedUpToSeq = asOptionalNumber(row.compacted_up_to_seq);
 
         return {
             id: asString(row.id),
@@ -2722,6 +2842,8 @@ export class EventStore {
             ...(latestInputTokens !== undefined ? { latestInputTokens } : {}),
             ...(latestCachedTokens !== undefined ? { latestCachedTokens } : {}),
             ...(latestOutputTokens !== undefined ? { latestOutputTokens } : {}),
+            ...(compactionSummary !== undefined ? { compactionSummary } : {}),
+            ...(compactedUpToSeq !== undefined ? { compactedUpToSeq } : {}),
             createdAt: asString(row.created_at),
             updatedAt: asString(row.updated_at),
         };

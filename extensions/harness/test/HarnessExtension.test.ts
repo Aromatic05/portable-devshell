@@ -521,7 +521,7 @@ describe("Harness extension activate() and deactivate()", () => {
         );
         const daemonRow = readSnapshot.tables[0]!.rows[0]!;
         assert.equal(daemonRow.cells.state?.text, "running");
-        assert.equal(daemonRow.cells.webui?.href, "/web/extensions/harness");
+        assert.equal(daemonRow.cells.webui?.href, "/web/extensions/harness/");
         assert.equal(daemonRow.actions?.[0]?.id, "restart");
         const initialEndpoint = daemonRow.cells.endpoint?.text;
 

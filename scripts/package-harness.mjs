@@ -1,4 +1,4 @@
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import {
     cp,
@@ -127,6 +127,205 @@ async function assertNoSymbolicLinks(directory) {
     }
 }
 
+function killProcessTree(child, signal) {
+    if (child.pid === undefined) return;
+    if (process.platform !== "win32") {
+        try {
+            process.kill(-child.pid, signal);
+            return;
+        } catch {
+            // Fall back to direct child kill if the process group already exited.
+        }
+    }
+    try {
+        child.kill(signal);
+    } catch {
+        // Child already exited.
+    }
+}
+
+async function terminateChildProcess(child) {
+    if (child.exitCode !== null || child.signalCode !== null) {
+        return;
+    }
+    await new Promise((resolveExit) => {
+        let settled = false;
+        const finish = () => {
+            if (settled) return;
+            settled = true;
+            clearTimeout(sigkillTimer);
+            clearTimeout(giveUpTimer);
+            child.off("exit", finish);
+            resolveExit();
+        };
+        const sigkillTimer = setTimeout(() => {
+            killProcessTree(child, "SIGKILL");
+        }, 2_500);
+        sigkillTimer.unref();
+        const giveUpTimer = setTimeout(finish, 4_000);
+        giveUpTimer.unref();
+        child.once("exit", finish);
+        killProcessTree(child, "SIGTERM");
+    });
+}
+
+async function smokeTestBundledDaemon(stagedDaemonCli, stagedDaemonDist) {
+    const smokeDataDir = await mkdtemp(join(tmpdir(), "portable-devshell-harness-smoke-"));
+    const smokeEnv = { ...process.env };
+    delete smokeEnv.DEVSHELL_HARNESS_HOST;
+    delete smokeEnv.DEVSHELL_HARNESS_PORT;
+    delete smokeEnv.DEVSHELL_HARNESS_DATA_DIR;
+    delete smokeEnv.DEVSHELL_HARNESS_HOME;
+    delete smokeEnv.DEVSHELL_HARNESS_WEB_DIST;
+    delete smokeEnv.DEVSHELL_HARNESS_GATEWAY_TOKEN;
+
+    const child = spawn(
+        process.execPath,
+        [
+            stagedDaemonCli,
+            "--host",
+            "127.0.0.1",
+            "--port",
+            "0",
+            "--data-dir",
+            smokeDataDir,
+            "--no-open",
+            "--json",
+        ],
+        {
+            cwd: stagedDaemonDist,
+            env: smokeEnv,
+            detached: process.platform !== "win32",
+            stdio: ["ignore", "pipe", "pipe"],
+        },
+    );
+
+    let stdout = "";
+    let stderr = "";
+    child.stderr.on("data", (chunk) => {
+        stderr += chunk.toString("utf8");
+    });
+
+    try {
+        const ready = await new Promise((resolveReady, rejectReady) => {
+            let lineBuffer = "";
+            let settled = false;
+            const settle = (fn, value) => {
+                if (settled) return;
+                settled = true;
+                clearTimeout(readyTimer);
+                child.stdout.off("data", onStdout);
+                child.off("exit", onExit);
+                child.off("error", onError);
+                fn(value);
+            };
+            const onExit = (code, signal) => {
+                settle(
+                    rejectReady,
+                    new Error(
+                        `Staged harness daemon exited before ready (code=${code ?? "null"}, signal=${signal ?? "null"}).\nstdout:\n${stdout}\nstderr:\n${stderr}`,
+                    ),
+                );
+            };
+            const onError = (error) => {
+                settle(
+                    rejectReady,
+                    new Error(`Failed to spawn staged harness daemon: ${error.message}`, {
+                        cause: error,
+                    }),
+                );
+            };
+            const onStdout = (chunk) => {
+                const text = chunk.toString("utf8");
+                stdout += text;
+                lineBuffer += text;
+                const lines = lineBuffer.split(/\r?\n/u);
+                lineBuffer = lines.pop() ?? "";
+                for (const line of lines) {
+                    const trimmed = line.trim();
+                    if (!trimmed.startsWith("{") || !trimmed.endsWith("}")) continue;
+                    try {
+                        const parsed = JSON.parse(trimmed);
+                        if (
+                            parsed.ready === true &&
+                            typeof parsed.port === "number" &&
+                            parsed.port > 0 &&
+                            typeof parsed.url === "string"
+                        ) {
+                            settle(resolveReady, parsed);
+                            return;
+                        }
+                    } catch {
+                        // Ignore non-JSON log lines.
+                    }
+                }
+            };
+            const readyTimer = setTimeout(() => {
+                killProcessTree(child, "SIGKILL");
+                settle(
+                    rejectReady,
+                    new Error(
+                        `Timed out after 8000ms waiting for staged harness daemon ready JSON.\nstdout:\n${stdout}\nstderr:\n${stderr}`,
+                    ),
+                );
+            }, 8_000);
+            readyTimer.unref();
+
+            child.stdout.on("data", onStdout);
+            child.once("exit", onExit);
+            child.once("error", onError);
+        });
+
+        const baseUrl = ready.url.replace(/\/+$/u, "");
+
+        const healthResponse = await fetch(`${baseUrl}/api/health`, {
+            signal: AbortSignal.timeout(4_000),
+        });
+        if (healthResponse.status !== 200) {
+            throw new Error(
+                `Staged harness daemon GET /api/health returned HTTP ${healthResponse.status}.`,
+            );
+        }
+        const healthBody = await healthResponse.json();
+        if (
+            healthBody?.ok !== true ||
+            typeof healthBody?.eventLogId !== "string" ||
+            healthBody.eventLogId.length === 0
+        ) {
+            throw new Error(
+                `Staged harness daemon GET /api/health returned unexpected payload: ${JSON.stringify(healthBody)}`,
+            );
+        }
+
+        const dbPath = join(smokeDataDir, "harness.db");
+        if (!existsSync(dbPath)) {
+            throw new Error(
+                `Staged harness daemon did not initialize node:sqlite database at ${dbPath}.`,
+            );
+        }
+
+        const indexResponse = await fetch(`${baseUrl}/`, {
+            signal: AbortSignal.timeout(4_000),
+        });
+        if (indexResponse.status !== 200) {
+            throw new Error(`Staged harness daemon GET / returned HTTP ${indexResponse.status}.`);
+        }
+        const contentType = indexResponse.headers.get("content-type") ?? "";
+        const html = await indexResponse.text();
+        if (
+            !contentType.toLowerCase().includes("text/html") ||
+            !/<title>[^<]+<\/title>/iu.test(html)
+        ) {
+            throw new Error(
+                `Staged harness daemon GET / did not serve expected WebUI HTML (content-type="${contentType}").`,
+            );
+        }
+    } finally {
+        await terminateChildProcess(child);
+        await rm(smokeDataDir, { force: true, recursive: true });
+    }
+}
+
 export async function packageHarnessExtension(options = {}) {
     const outputDirectory = resolve(repoRoot, options.outputDirectory ?? "release-assets");
     const skipBuild = options.skipBuild === true;
@@ -210,6 +409,7 @@ export async function packageHarnessExtension(options = {}) {
                 `Staged harness daemon CLI smoke check failed (exit ${smokeResult.status}): ${smokeResult.stderr || smokeResult.stdout}`,
             );
         }
+        await smokeTestBundledDaemon(stagedDaemonCli, stagedDaemonDist);
 
         // 6. Archive into .dsext and validate against Control install policy limits
         const archiveModule = await import(pathToFileURL(archiveModulePath).href);

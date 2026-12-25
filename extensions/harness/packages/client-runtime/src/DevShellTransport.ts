@@ -312,8 +312,11 @@ export class DevShellTransport implements HarnessTransportLike {
                     }
                 }
             })
-            .catch(() => {
-                // Transport close or cancellation is handled by transport close listener.
+            .catch((error: unknown) => {
+                if (this.generation !== generation || !this.desiredConnected) {
+                    return;
+                }
+                this.handleTransportLoss(generation, error);
             });
         return true;
     }
@@ -350,8 +353,15 @@ export class DevShellTransport implements HarnessTransportLike {
                     }
                 }
             })
-            .catch(() => {
-                // Ignore transient errors if superseded or disconnected.
+            .catch((error: unknown) => {
+                if (this.generation !== generation || !this.desiredConnected) {
+                    return;
+                }
+                if (isRecord(error) && error.code === TRANSPORT_RPC_RESULT_UNCERTAIN_CODE) {
+                    this.handleTransportLoss(generation, error);
+                    return;
+                }
+                this.transition(this.state, extractErrorMessage(error));
             });
         return true;
     }

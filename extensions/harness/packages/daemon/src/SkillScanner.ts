@@ -1,6 +1,6 @@
-import { readdir, readFile, stat } from "node:fs/promises";
+import { lstat, readdir, readFile, realpath } from "node:fs/promises";
 import { homedir } from "node:os";
-import { join, resolve } from "node:path";
+import { isAbsolute, join, relative, resolve } from "node:path";
 
 import type { SlashCommandDescriptor } from "@portable-devshell/harness-contracts";
 
@@ -182,20 +182,25 @@ export function parseSkillFrontmatter(content: string): SkillFrontmatter {
     };
 }
 
+function isPathInsideRoot(rootDir: string, candidatePath: string): boolean {
+    const rel = relative(rootDir, candidatePath);
+    return rel === "" || (!rel.startsWith("..") && !isAbsolute(rel));
+}
+
 /**
- * Extracts explicit `$<skillName>` or `:<skillName>` tokens from prompt text,
- * ignoring currency (`$100`, `$42.50`), URLs (`https://...`, `file:///...`),
- * and mid-identifier colons (`localhost:8080`, `foo:bar`).
+ * Extracts explicit `/skill:<skillName>`, `$<skillName>`, or `:<skillName>` tokens from prompt text,
+ * supporting both ASCII and CJK punctuation boundaries while ignoring currency (`$100`, `$42.50`),
+ * URLs (`https://...`, `file:///...`), and mid-identifier colons (`localhost:8080`, `foo:bar`, `a:hover`).
  */
 export function extractSkillTokens(inputText: string): string[] {
     const tokens: string[] = [];
     const seen = new Set<string>();
 
-    // Prefix boundary: start of string, whitespace, or opening punctuation
-    // Followed by `$` or `:` and a skill identifier starting with an ASCII letter
-    // Not immediately followed by `://` or `//` or word/slash characters
+    // Prefix boundary (zero-width lookbehind so adjacent tokens separated by a single char both match):
+    // start of string, whitespace, ASCII opening/separating punctuation, CJK punctuation, or CJK ideographs/kana/hangul.
+    // Followed by `/skill:`, `$`, or `:` and a skill identifier starting with an ASCII letter.
     const pattern =
-        /(?:^|[\s([{,"'])([$:])([A-Za-z][A-Za-z0-9_-]*(?:\.[A-Za-z0-9_-]+)*)(?=$|[\s.,;:!?)\]},"'])/gu;
+        /(?<=^|[\s([{,"'，。、！？：；（）【】《》「」『』\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}])(\/skill:|[$:])([A-Za-z][A-Za-z0-9_-]*(?:\.[A-Za-z0-9_-]+)*)(?=$|[\s.,;:!?)\]},"'，。、！？：；（）【】《》「」『』\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}])/gu;
     let match: RegExpExecArray | null;
     while ((match = pattern.exec(inputText)) !== null) {
         const name = match[2]!;
@@ -329,6 +334,12 @@ export class SkillScanner {
 
         for (const root of scanRoots) {
             if (scannedEntries >= this.#maxEntries) break;
+            let realRoot: string;
+            try {
+                realRoot = await realpath(root.dir);
+            } catch {
+                continue;
+            }
             let dirents;
             try {
                 dirents = await readdir(root.dir, { withFileTypes: true });
@@ -339,23 +350,47 @@ export class SkillScanner {
 
             for (const entry of dirents) {
                 if (scannedEntries >= this.#maxEntries) break;
-                if (!entry.isDirectory() && !entry.isSymbolicLink()) continue;
+                if (entry.isSymbolicLink() || !entry.isDirectory()) continue;
                 scannedEntries += 1;
 
-                const skillPath = join(root.dir, entry.name, "SKILL.md");
-                let fileStat;
+                const skillDirPath = join(root.dir, entry.name);
+                let dirRealPath: string;
                 try {
-                    fileStat = await stat(skillPath);
+                    const dirLstat = await lstat(skillDirPath);
+                    if (dirLstat.isSymbolicLink() || !dirLstat.isDirectory()) {
+                        continue;
+                    }
+                    dirRealPath = await realpath(skillDirPath);
                 } catch {
                     continue;
                 }
-                if (!fileStat.isFile() || fileStat.size > this.#maxFileBytes) {
+                if (!isPathInsideRoot(realRoot, dirRealPath)) {
+                    continue;
+                }
+
+                const skillPath = join(skillDirPath, "SKILL.md");
+                let fileLstat;
+                let realSkillPath: string;
+                try {
+                    fileLstat = await lstat(skillPath);
+                    if (
+                        fileLstat.isSymbolicLink() ||
+                        !fileLstat.isFile() ||
+                        fileLstat.size > this.#maxFileBytes
+                    ) {
+                        continue;
+                    }
+                    realSkillPath = await realpath(skillPath);
+                } catch {
+                    continue;
+                }
+                if (!isPathInsideRoot(realRoot, realSkillPath)) {
                     continue;
                 }
 
                 let rawContent: string;
                 try {
-                    rawContent = await readFile(skillPath, "utf8");
+                    rawContent = await readFile(realSkillPath, "utf8");
                 } catch {
                     continue;
                 }
@@ -423,6 +458,14 @@ export class SkillScanner {
         const matchedSkills: ExpandedSkillMatch[] = [];
         const usedPaths = new Set<string>();
 
+        const allowedRealRoots: string[] = [];
+        for (const root of this.buildScanRoots(workspaceRoots)) {
+            const resolvedReal = await realpath(root.dir).catch(() => undefined);
+            if (resolvedReal !== undefined) {
+                allowedRealRoots.push(resolvedReal);
+            }
+        }
+
         for (const token of candidateTokens) {
             if (matchedSkills.length >= this.#maxSkillsPerTurn) {
                 break;
@@ -432,19 +475,28 @@ export class SkillScanner {
                 continue;
             }
 
-            let fileStat;
+            let fileLstat;
+            let realSkillPath: string;
             try {
-                fileStat = await stat(skill.skillPath);
+                fileLstat = await lstat(skill.skillPath);
+                if (
+                    fileLstat.isSymbolicLink() ||
+                    !fileLstat.isFile() ||
+                    fileLstat.size > this.#maxFileBytes
+                ) {
+                    continue;
+                }
+                realSkillPath = await realpath(skill.skillPath);
             } catch {
                 continue;
             }
-            if (!fileStat.isFile() || fileStat.size > this.#maxFileBytes) {
+            if (!allowedRealRoots.some((root) => isPathInsideRoot(root, realSkillPath))) {
                 continue;
             }
 
             let raw: string;
             try {
-                raw = await readFile(skill.skillPath, "utf8");
+                raw = await readFile(realSkillPath, "utf8");
             } catch {
                 continue;
             }

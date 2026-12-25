@@ -1,4 +1,4 @@
-import { randomUUID, timingSafeEqual } from "node:crypto";
+import { createHmac, randomUUID, timingSafeEqual } from "node:crypto";
 import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
@@ -43,7 +43,26 @@ const REQUEST_BODY_READ_TIMEOUT_MS = 15_000;
 const MAX_ATTACHMENT_BYTES = 8 * 1024 * 1024;
 const MAX_ATTACHMENT_REQUEST_BYTES = 12 * 1024 * 1024;
 const MAX_INLINE_PREVIEW_BYTES = 512 * 1024;
+const ATTACHMENT_TOKEN_TTL_MS = 24 * 60 * 60 * 1000;
+const MAX_REPLAY_EVENTS = 1_000;
+const MAX_REPLAY_BYTES = 2 * 1024 * 1024;
+const WS_DELTA_CHUNK_MAX_BYTES = 1 * 1024 * 1024;
 const SAFE_ATTACHMENT_ID_PATTERN = /^[A-Za-z0-9-]+$/u;
+const SAFE_MIME_TYPE_PATTERN =
+    /^[a-z0-9][a-z0-9!#$&^_.+-]{0,63}\/[a-z0-9][a-z0-9!#$&^_.+-]{0,63}$/u;
+const SAFE_INLINE_ATTACHMENT_MIME_TYPES: ReadonlySet<string> = new Set([
+    "image/png",
+    "image/jpeg",
+    "image/webp",
+    "image/gif",
+    "text/plain",
+]);
+const SAFE_PREVIEW_IMAGE_MIME_TYPES: ReadonlySet<string> = new Set([
+    "image/png",
+    "image/jpeg",
+    "image/webp",
+    "image/gif",
+]);
 
 const MIME_TYPES: Readonly<Record<string, string>> = {
     ".html": "text/html; charset=utf-8",
@@ -109,6 +128,11 @@ interface RpcClientSession {
     close(): void;
 }
 
+interface TerminalClientSession {
+    readonly socket: WebSocket;
+    alive: boolean;
+}
+
 interface StoredAttachmentMeta {
     readonly id: string;
     readonly name: string;
@@ -125,6 +149,27 @@ function constantTimeTokenMatch(expected: string, candidate: string): boolean {
     const b = Buffer.from(candidate, "utf8");
     if (a.length !== b.length) return false;
     return timingSafeEqual(a, b);
+}
+
+function sanitizeAttachmentMimeType(raw: string): string {
+    const cleaned = raw.replace(/[\r\n\0]+/gu, "").trim();
+    const baseType = cleaned.split(";")[0]?.trim().toLowerCase() ?? "";
+    return SAFE_MIME_TYPE_PATTERN.test(baseType) ? baseType : "application/octet-stream";
+}
+
+function sanitizeDownloadFilename(raw: string): string {
+    const cleaned = raw
+        .replace(/[\r\n\0"\\/;]+/gu, "_")
+        .replace(/[^\x20-\x7e]+/gu, "_")
+        .trim()
+        .slice(0, 120);
+    return cleaned.length > 0 ? cleaned : "attachment";
+}
+
+function fitsReplayBudget(events: readonly StoredEventEnvelope[]): boolean {
+    if (events.length > MAX_REPLAY_EVENTS) return false;
+    if (events.length === 0) return true;
+    return Buffer.byteLength(JSON.stringify(events), "utf8") <= MAX_REPLAY_BYTES;
 }
 
 function isJsonContentType(req: IncomingMessage): boolean {
@@ -389,6 +434,7 @@ export class HarnessDaemonServer {
     #heartbeatTimer?: ReturnType<typeof setInterval>;
     readonly #clients = new Set<WsClientSession>();
     readonly #rpcClients = new Set<RpcClientSession>();
+    readonly #terminalClients = new Set<TerminalClientSession>();
     #unsubscribeStore?: () => void;
 
     constructor(options: HarnessDaemonServerOptions) {
@@ -576,6 +622,15 @@ export class HarnessDaemonServer {
         }
         this.#rpcClients.clear();
 
+        for (const termClient of [...this.#terminalClients]) {
+            try {
+                termClient.socket.close(1001, "Server shutting down");
+            } catch {
+                // ignore
+            }
+        }
+        this.#terminalClients.clear();
+
         if (this.#wss) {
             await new Promise<void>((resolveClose) => {
                 this.#wss?.close(() => resolveClose());
@@ -628,6 +683,44 @@ export class HarnessDaemonServer {
             return false;
         }
         return constantTimeTokenMatch(this.#gatewayToken, headerToken.trim());
+    }
+
+    #signAttachmentToken(
+        attachmentId: string,
+        expiresAtMs = Date.now() + ATTACHMENT_TOKEN_TTL_MS,
+    ): string | undefined {
+        if (!this.#gatewayToken) return undefined;
+        const exp = String(expiresAtMs);
+        const sig = createHmac("sha256", this.#gatewayToken)
+            .update(`att:${attachmentId}:${exp}`)
+            .digest("base64url");
+        return `${exp}.${sig}`;
+    }
+
+    #verifyAttachmentToken(attachmentId: string, rawToken: string): boolean {
+        if (!this.#gatewayToken) return true;
+        const dotIdx = rawToken.indexOf(".");
+        if (dotIdx <= 0 || dotIdx === rawToken.length - 1) return false;
+        const expStr = rawToken.slice(0, dotIdx);
+        const sig = rawToken.slice(dotIdx + 1);
+        if (!/^\d+$/u.test(expStr)) return false;
+        const expMs = Number.parseInt(expStr, 10);
+        if (!Number.isFinite(expMs) || expMs <= Date.now()) return false;
+        const expected = createHmac("sha256", this.#gatewayToken)
+            .update(`att:${attachmentId}:${expStr}`)
+            .digest("base64url");
+        return constantTimeTokenMatch(expected, sig);
+    }
+
+    #isAttachmentAuthorized(req: IncomingMessage, url: URL, attachmentId: string): boolean {
+        if (this.#isAuthorized(req, url)) {
+            return true;
+        }
+        const attToken = url.searchParams.get("att")?.trim();
+        if (attToken && this.#verifyAttachmentToken(attachmentId, attToken)) {
+            return true;
+        }
+        return false;
     }
 
     async #handleHttp(req: IncomingMessage, res: ServerResponse): Promise<void> {
@@ -705,7 +798,16 @@ export class HarnessDaemonServer {
 
         // Authenticated /api/* routes
         if (routePath.startsWith("/api/")) {
-            if (!this.#isAuthorized(req, url)) {
+            const isAttachmentGet = method === "GET" && routePath.startsWith("/api/attachments/");
+            const attachmentIdForAuth = isAttachmentGet
+                ? decodeURIComponent(routePath.slice("/api/attachments/".length))
+                : undefined;
+            const authorized = isAttachmentGet
+                ? attachmentIdForAuth !== undefined &&
+                  SAFE_ATTACHMENT_ID_PATTERN.test(attachmentIdForAuth) &&
+                  this.#isAttachmentAuthorized(req, url, attachmentIdForAuth)
+                : this.#isAuthorized(req, url);
+            if (!authorized) {
                 writeJson(res, 401, { ok: false, code: "unauthorized", message: "Unauthorized" });
                 return;
             }
@@ -954,10 +1056,11 @@ export class HarnessDaemonServer {
                 await mkdir(attachmentsDir, { recursive: true });
                 const binPath = join(attachmentsDir, `${id}.bin`);
                 const metaPath = join(attachmentsDir, `${id}.json`);
+                const safeMimeType = sanitizeAttachmentMimeType(body.mimeType);
                 const meta: StoredAttachmentMeta = {
                     id,
                     name: body.name.trim(),
-                    mimeType: body.mimeType.trim(),
+                    mimeType: safeMimeType,
                     size: buffer.byteLength,
                 };
                 await writeFile(binPath, buffer, { mode: 0o600 });
@@ -965,14 +1068,20 @@ export class HarnessDaemonServer {
 
                 const forwardedPrefix =
                     sanitizeForwardedPrefix(readFirstHeader(req, "x-forwarded-prefix")) ?? "";
+                const signedAttToken = this.#signAttachmentToken(id);
+                const attachmentUrl =
+                    signedAttToken !== undefined
+                        ? `${forwardedPrefix}/api/attachments/${id}?att=${encodeURIComponent(signedAttToken)}`
+                        : `${forwardedPrefix}/api/attachments/${id}`;
                 const record: AttachmentRecord = {
                     id: meta.id,
                     name: meta.name,
                     mimeType: meta.mimeType,
                     size: meta.size,
                     path: binPath,
-                    url: `${forwardedPrefix}/api/attachments/${id}`,
-                    ...(meta.mimeType.startsWith("image/") && meta.size <= MAX_INLINE_PREVIEW_BYTES
+                    url: attachmentUrl,
+                    ...(SAFE_PREVIEW_IMAGE_MIME_TYPES.has(meta.mimeType) &&
+                    meta.size <= MAX_INLINE_PREVIEW_BYTES
                         ? { previewDataUrl: `data:${meta.mimeType};base64,${body.dataBase64}` }
                         : {}),
                 };
@@ -1001,12 +1110,23 @@ export class HarnessDaemonServer {
                         readFile(binPath),
                     ]);
                     const meta = JSON.parse(metaRaw) as StoredAttachmentMeta;
-                    res.writeHead(200, {
-                        "content-type": meta.mimeType || "application/octet-stream",
+                    const safeMime = sanitizeAttachmentMimeType(
+                        meta.mimeType || "application/octet-stream",
+                    );
+                    const safeInline = SAFE_INLINE_ATTACHMENT_MIME_TYPES.has(safeMime);
+                    const headers: Record<string, string | number> = {
+                        "content-type":
+                            safeMime === "text/plain" ? "text/plain; charset=utf-8" : safeMime,
                         "content-length": data.byteLength,
                         "cache-control": "private, max-age=3600",
                         "x-content-type-options": "nosniff",
-                    });
+                    };
+                    if (!safeInline) {
+                        const downloadName = sanitizeDownloadFilename(meta.name);
+                        headers["content-disposition"] = `attachment; filename="${downloadName}"`;
+                        headers["content-security-policy"] = "sandbox";
+                    }
+                    res.writeHead(200, headers);
                     res.end(data);
                 } catch {
                     writeJson(res, 404, {
@@ -1288,12 +1408,31 @@ export class HarnessDaemonServer {
     }
 
     async #attachTerminalClient(threadId: string, socket: WebSocket): Promise<void> {
+        const termSession: TerminalClientSession = { socket, alive: true };
+        this.#terminalClients.add(termSession);
+        socket.on("pong", () => {
+            termSession.alive = true;
+        });
+        socket.on("message", () => {
+            termSession.alive = true;
+        });
+        socket.on("close", () => {
+            this.#terminalClients.delete(termSession);
+        });
+        socket.on("error", () => {
+            this.#terminalClients.delete(termSession);
+        });
+
         try {
             const { thread, workPath } =
                 await this.#orchestrator.resolveThreadLocalWorkPath(threadId);
-            if (socket.readyState !== WebSocket.OPEN) return;
+            if (socket.readyState !== WebSocket.OPEN) {
+                this.#terminalClients.delete(termSession);
+                return;
+            }
             this.#terminals.attachClient(threadId, thread.projectId, workPath, socket);
         } catch (error: unknown) {
+            this.#terminalClients.delete(termSession);
             const info = extractErrorInfo(error);
             const code = info.code === "thread.not_found" ? 4404 : 4400;
             try {
@@ -1348,6 +1487,28 @@ export class HarnessDaemonServer {
                 rpcClient.close();
             }
         }
+
+        for (const termClient of [...this.#terminalClients]) {
+            if (termClient.socket.readyState !== WebSocket.OPEN) {
+                this.#terminalClients.delete(termClient);
+                continue;
+            }
+            if (!termClient.alive) {
+                this.#terminalClients.delete(termClient);
+                try {
+                    termClient.socket.terminate();
+                } catch {
+                    // ignore
+                }
+                continue;
+            }
+            termClient.alive = false;
+            try {
+                termClient.socket.ping();
+            } catch {
+                this.#terminalClients.delete(termClient);
+            }
+        }
     }
 
     async #handleWsMessage(session: WsClientSession, raw: RawData): Promise<void> {
@@ -1393,21 +1554,30 @@ export class HarnessDaemonServer {
             }
 
             case "subscribe_shell": {
+                if (!session.helloDone) {
+                    this.#sendWs(session, {
+                        type: "command_error",
+                        requestId: "protocol",
+                        code: "protocol.hello_required",
+                        message: "Must send 'hello' before subscribing.",
+                    });
+                    return;
+                }
                 if (msg.cursor) {
                     const replay = this.#orchestrator.store.listEventsAfter(
                         msg.cursor.eventLogId,
                         msg.cursor.seq,
+                        { limit: MAX_REPLAY_EVENTS + 1 },
                     );
-                    if (replay.valid) {
+                    if (replay.valid && replay.events.length <= MAX_REPLAY_EVENTS) {
                         const shellEvents = replay.events.filter(isShellRelevantEvent);
-                        if (shellEvents.length > 0) {
-                            this.#sendWs(session, {
-                                type: "event_delta",
-                                events: shellEvents,
-                            });
+                        if (fitsReplayBudget(shellEvents)) {
+                            if (shellEvents.length > 0) {
+                                this.#sendWsEventDeltasChunked(session, shellEvents);
+                            }
+                            session.subscribedShell = true;
+                            return;
                         }
-                        session.subscribedShell = true;
-                        return;
                     }
                 }
                 // B-8: Capture & send snapshot BEFORE subscribing to live deltas (no delta-before-snapshot race)
@@ -1421,28 +1591,39 @@ export class HarnessDaemonServer {
                     const catchup = this.#orchestrator.store.listEventsAfter(
                         snapshot.eventLogId,
                         snapshot.seq,
+                        { limit: MAX_REPLAY_EVENTS + 1 },
                     );
                     const delta = catchup.valid ? catchup.events.filter(isShellRelevantEvent) : [];
-                    if (delta.length > 0) {
-                        this.#sendWs(session, { type: "event_delta", events: delta });
+                    if (delta.length > 0 && delta.length <= MAX_REPLAY_EVENTS) {
+                        this.#sendWsEventDeltasChunked(session, delta);
                     }
                 }
                 return;
             }
 
             case "subscribe_thread": {
+                if (!session.helloDone) {
+                    this.#sendWs(session, {
+                        type: "command_error",
+                        requestId: "protocol",
+                        code: "protocol.hello_required",
+                        message: "Must send 'hello' before subscribing.",
+                    });
+                    return;
+                }
                 if (msg.cursor) {
                     const replay = this.#orchestrator.store.listEventsAfter(
                         msg.cursor.eventLogId,
                         msg.cursor.seq,
-                        { threadId: msg.threadId },
+                        { threadId: msg.threadId, limit: MAX_REPLAY_EVENTS + 1 },
                     );
-                    if (replay.valid) {
+                    if (
+                        replay.valid &&
+                        replay.events.length <= MAX_REPLAY_EVENTS &&
+                        fitsReplayBudget(replay.events)
+                    ) {
                         if (replay.events.length > 0) {
-                            this.#sendWs(session, {
-                                type: "event_delta",
-                                events: replay.events,
-                            });
+                            this.#sendWsEventDeltasChunked(session, replay.events);
                         }
                         session.subscribedThreads.add(msg.threadId);
                         return;
@@ -1459,13 +1640,14 @@ export class HarnessDaemonServer {
                         const catchup = this.#orchestrator.store.listEventsAfter(
                             detail.eventLogId,
                             detail.seq,
-                            { threadId: msg.threadId },
+                            { threadId: msg.threadId, limit: MAX_REPLAY_EVENTS + 1 },
                         );
-                        if (catchup.valid && catchup.events.length > 0) {
-                            this.#sendWs(session, {
-                                type: "event_delta",
-                                events: catchup.events,
-                            });
+                        if (
+                            catchup.valid &&
+                            catchup.events.length > 0 &&
+                            catchup.events.length <= MAX_REPLAY_EVENTS
+                        ) {
+                            this.#sendWsEventDeltasChunked(session, catchup.events);
                         }
                     }
                 }
@@ -1473,11 +1655,29 @@ export class HarnessDaemonServer {
             }
 
             case "unsubscribe_thread": {
+                if (!session.helloDone) {
+                    this.#sendWs(session, {
+                        type: "command_error",
+                        requestId: "protocol",
+                        code: "protocol.hello_required",
+                        message: "Must send 'hello' before unsubscribing.",
+                    });
+                    return;
+                }
                 session.subscribedThreads.delete(msg.threadId);
                 return;
             }
 
             case "command": {
+                if (!session.helloDone) {
+                    this.#sendWs(session, {
+                        type: "command_error",
+                        requestId: msg.requestId,
+                        code: "protocol.hello_required",
+                        message: "Must send 'hello' before sending commands.",
+                    });
+                    return;
+                }
                 try {
                     const result = await this.#orchestrator.handleCommand(msg.command);
                     this.#sendWs(session, {
@@ -1586,17 +1786,33 @@ export class HarnessDaemonServer {
             };
         });
 
+        const requireRpcHello = (): void => {
+            if (!session.helloDone) {
+                throw Object.assign(
+                    new Error(
+                        "Must complete 'hello' handshake before subscribing or sending commands.",
+                    ),
+                    { code: "protocol.hello_required" },
+                );
+            }
+        };
+
         rpc.handle("subscribeShell", async (payload, ctx) => {
             bindPeerEventSender(ctx);
+            requireRpcHello();
             const cursor = isRecord(payload) ? parseReplayCursor(payload.cursor) : undefined;
             if (cursor !== undefined) {
                 const replay = this.#orchestrator.store.listEventsAfter(
                     cursor.eventLogId,
                     cursor.seq,
+                    { limit: MAX_REPLAY_EVENTS + 1 },
                 );
-                if (replay.valid) {
-                    session.subscribedShell = true;
-                    return { events: replay.events.filter(isShellRelevantEvent) };
+                if (replay.valid && replay.events.length <= MAX_REPLAY_EVENTS) {
+                    const shellEvents = replay.events.filter(isShellRelevantEvent);
+                    if (fitsReplayBudget(shellEvents)) {
+                        session.subscribedShell = true;
+                        return { events: shellEvents };
+                    }
                 }
             }
             // P0-2: Subscribe AFTER snapshot capture and return catch-up events (seq > snapshot.seq)
@@ -1607,9 +1823,10 @@ export class HarnessDaemonServer {
                 const catchup = this.#orchestrator.store.listEventsAfter(
                     snapshot.eventLogId,
                     snapshot.seq,
+                    { limit: MAX_REPLAY_EVENTS + 1 },
                 );
                 const delta = catchup.valid ? catchup.events.filter(isShellRelevantEvent) : [];
-                if (delta.length > 0) {
+                if (delta.length > 0 && fitsReplayBudget(delta)) {
                     events = delta;
                 }
             }
@@ -1618,6 +1835,7 @@ export class HarnessDaemonServer {
 
         rpc.handle("subscribeThread", async (payload, ctx) => {
             bindPeerEventSender(ctx);
+            requireRpcHello();
             const threadId =
                 isRecord(payload) && typeof payload.threadId === "string"
                     ? payload.threadId
@@ -1630,9 +1848,13 @@ export class HarnessDaemonServer {
                 const replay = this.#orchestrator.store.listEventsAfter(
                     cursor.eventLogId,
                     cursor.seq,
-                    { threadId },
+                    { threadId, limit: MAX_REPLAY_EVENTS + 1 },
                 );
-                if (replay.valid) {
+                if (
+                    replay.valid &&
+                    replay.events.length <= MAX_REPLAY_EVENTS &&
+                    fitsReplayBudget(replay.events)
+                ) {
                     session.subscribedThreads.add(threadId);
                     return { events: replay.events };
                 }
@@ -1646,9 +1868,13 @@ export class HarnessDaemonServer {
                     const catchup = this.#orchestrator.store.listEventsAfter(
                         snapshot.eventLogId,
                         snapshot.seq,
-                        { threadId },
+                        { threadId, limit: MAX_REPLAY_EVENTS + 1 },
                     );
-                    if (catchup.valid && catchup.events.length > 0) {
+                    if (
+                        catchup.valid &&
+                        catchup.events.length > 0 &&
+                        fitsReplayBudget(catchup.events)
+                    ) {
                         events = catchup.events;
                     }
                 }
@@ -1659,6 +1885,7 @@ export class HarnessDaemonServer {
 
         rpc.handle("unsubscribeThread", (payload, ctx) => {
             bindPeerEventSender(ctx);
+            requireRpcHello();
             if (isRecord(payload) && typeof payload.threadId === "string") {
                 session.subscribedThreads.delete(payload.threadId);
             }
@@ -1667,6 +1894,7 @@ export class HarnessDaemonServer {
 
         rpc.handle("command", async (payload, ctx) => {
             bindPeerEventSender(ctx);
+            requireRpcHello();
             if (
                 !isRecord(payload) ||
                 !isRecord(payload.command) ||
@@ -1740,6 +1968,27 @@ export class HarnessDaemonServer {
             void rpcClient.eventSender
                 .send("event_delta", { events: [envelope] })
                 .catch(() => undefined);
+        }
+    }
+
+    #sendWsEventDeltasChunked(
+        session: WsClientSession,
+        events: readonly StoredEventEnvelope[],
+    ): void {
+        let batch: StoredEventEnvelope[] = [];
+        let batchBytes = 64;
+        for (const event of events) {
+            const eventBytes = Buffer.byteLength(JSON.stringify(event), "utf8") + 2;
+            if (batch.length > 0 && batchBytes + eventBytes > WS_DELTA_CHUNK_MAX_BYTES) {
+                this.#sendWs(session, { type: "event_delta", events: batch });
+                batch = [];
+                batchBytes = 64;
+            }
+            batch.push(event);
+            batchBytes += eventBytes;
+        }
+        if (batch.length > 0) {
+            this.#sendWs(session, { type: "event_delta", events: batch });
         }
     }
 

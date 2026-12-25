@@ -100,7 +100,8 @@ import {
 const execFileAsync = promisify(execFile);
 
 export const DEFAULT_MAX_AGENT_DEPTH = 2;
-export const DEFAULT_MAX_AUTO_WAKEUPS = 6;
+export const DEFAULT_MAX_AUTO_WAKEUPS = 16;
+const MAX_WAKEUP_SUMMARY_CHARS = 4_000;
 const INSTANCE_CACHE_TTL_MS = 15_000;
 const MAX_WORKSPACE_FILE_READ_BYTES = 256 * 1024;
 const MAX_WORKSPACE_BFS_ENTRIES = 20_000;
@@ -218,6 +219,7 @@ interface QueuedTurnEntry {
     readonly abortEpoch: number;
     readonly overrides?: QueuedTurnOverrides;
     readonly attachments?: readonly (AttachmentRecord | AttachmentRef)[];
+    readonly suppressUserItem?: boolean;
 }
 
 function sanitizeWorktreeName(value: string): string {
@@ -553,9 +555,10 @@ export class HarnessOrchestrator {
         this.store = options.store;
         this.effects = options.effects ?? new EffectWorker();
         this.registry = options.registry ?? new DriverRegistry();
-        this.vcs = options.vcs ?? new VcsService();
         this.#controlClient = options.controlClient;
         this.#dataDir = options.dataDir ?? join(tmpdir(), "devshell-harness-data");
+        this.vcs =
+            options.vcs ?? new VcsService({ worktreesRoot: join(this.#dataDir, "worktrees") });
         this.#maxAgentDepth = options.maxAgentDepth ?? DEFAULT_MAX_AGENT_DEPTH;
         this.#maxAutoWakeups = options.maxAutoWakeups ?? DEFAULT_MAX_AUTO_WAKEUPS;
         this.#autoBackgroundRefresh = options.autoBackgroundRefresh ?? true;
@@ -1151,21 +1154,39 @@ export class HarnessOrchestrator {
             return results;
         }
 
-        // Remote DevShell IPC via ds_file_glob
+        // Remote DevShell IPC via ds_file_glob (matches Control schema: { patterns: [...] } -> { entries: [{ path, type }] })
         return await this.#withRemoteSession(locality.resolvedName, workPath, async (session) => {
             const res = await session.callTool({
                 toolName: "ds_file_glob",
-                input: { pattern: "**/*" },
+                input: { patterns: ["**/*"] },
             });
             const rawPaths: string[] = [];
             if (isRecord(res.structured)) {
-                const list =
-                    (Array.isArray(res.structured.files) && res.structured.files) ||
-                    (Array.isArray(res.structured.matches) && res.structured.matches) ||
-                    (Array.isArray(res.structured.paths) && res.structured.paths);
-                if (list) {
-                    for (const item of list) {
-                        if (typeof item === "string") rawPaths.push(item);
+                if (Array.isArray(res.structured.entries)) {
+                    for (const entry of res.structured.entries) {
+                        if (!isRecord(entry) || typeof entry.path !== "string") continue;
+                        const entryType =
+                            typeof entry.type === "string" ? entry.type.toLowerCase() : "file";
+                        if (entryType === "directory") {
+                            if (includeDirs) {
+                                const dirPath = entry.path.endsWith("/")
+                                    ? entry.path
+                                    : `${entry.path}/`;
+                                rawPaths.push(dirPath);
+                            }
+                        } else {
+                            rawPaths.push(entry.path);
+                        }
+                    }
+                } else {
+                    const list =
+                        (Array.isArray(res.structured.files) && res.structured.files) ||
+                        (Array.isArray(res.structured.matches) && res.structured.matches) ||
+                        (Array.isArray(res.structured.paths) && res.structured.paths);
+                    if (list) {
+                        for (const item of list) {
+                            if (typeof item === "string") rawPaths.push(item);
+                        }
                     }
                 }
             }
@@ -1281,7 +1302,7 @@ export class HarnessOrchestrator {
         return await this.#withRemoteSession(locality.resolvedName, workPath, async (session) => {
             const res = await session.callTool({
                 toolName: "ds_file_read",
-                input: { path: normalizedRemote },
+                input: { files: [{ path: normalizedRemote, view: "raw" }] },
             });
             if (res.isError) {
                 throw new OrchestratorError(
@@ -1289,10 +1310,25 @@ export class HarnessOrchestrator {
                     res.text || `Failed to read remote file "${relPath}".`,
                 );
             }
-            const rawContent =
-                isRecord(res.structured) && typeof res.structured.content === "string"
-                    ? res.structured.content
-                    : res.text;
+            let rawContent = res.text;
+            if (isRecord(res.structured)) {
+                if (Array.isArray(res.structured.files) && res.structured.files.length > 0) {
+                    const firstFile = res.structured.files[0];
+                    if (isRecord(firstFile)) {
+                        if (typeof firstFile.error === "string" && firstFile.error.length > 0) {
+                            throw new OrchestratorError(
+                                "workspace.file_not_found",
+                                firstFile.error,
+                            );
+                        }
+                        if (typeof firstFile.content === "string") {
+                            rawContent = firstFile.content;
+                        }
+                    }
+                } else if (typeof res.structured.content === "string") {
+                    rawContent = res.structured.content;
+                }
+            }
             const buf = Buffer.from(rawContent, "utf8");
             const truncated = buf.byteLength > MAX_WORKSPACE_FILE_READ_BYTES;
             const content = truncated
@@ -1589,6 +1625,56 @@ export class HarnessOrchestrator {
         }
     }
 
+    #getLocalBrowseConfinement(homePath: string): {
+        allowedRoots: string[];
+        blockedRoots: string[];
+    } {
+        const resolvedHome = resolve(homePath);
+        const allowedSet = new Set<string>([
+            resolvedHome,
+            resolve(tmpdir()),
+            resolve("/tmp"),
+            resolve(this.#dataDir),
+        ]);
+        for (const projectRoot of this.#listLocalProjectWorkspaceRoots()) {
+            allowedSet.add(resolve(projectRoot));
+        }
+
+        const blockedSet = new Set<string>([
+            resolve(resolvedHome, ".ssh"),
+            resolve(resolvedHome, ".gnupg"),
+            resolve(resolvedHome, ".aws"),
+            resolve(resolvedHome, ".devshell", "control", "secrets"),
+            resolve("/etc"),
+            resolve("/proc"),
+            resolve("/sys"),
+        ]);
+        const devshellHome = process.env.PORTABLE_DEVSHELL_HOME?.trim();
+        if (devshellHome) {
+            blockedSet.add(resolve(devshellHome, "control", "secrets"));
+        }
+
+        return {
+            allowedRoots: [...allowedSet],
+            blockedRoots: [...blockedSet],
+        };
+    }
+
+    #isLocalBrowsePathPermitted(
+        candidatePath: string,
+        confinement: { allowedRoots: readonly string[]; blockedRoots: readonly string[] },
+    ): boolean {
+        const resolvedCandidate = resolve(candidatePath);
+        for (const blocked of confinement.blockedRoots) {
+            if (isPathInsideDirectory(blocked, resolvedCandidate)) {
+                return false;
+            }
+        }
+        return confinement.allowedRoots.some((root) =>
+            isPathInsideDirectory(root, resolvedCandidate),
+        );
+    }
+
     async browseDirectory(
         input: { instance?: string; path?: string; includeHidden?: boolean } = {},
     ): Promise<DirectoryBrowseResponse> {
@@ -1599,8 +1685,19 @@ export class HarnessOrchestrator {
         if (locality.isLocalHost) {
             const expanded = expandTildePath(input.path, homePath, false);
             const targetPath = resolve(expanded);
+            const confinement = this.#getLocalBrowseConfinement(homePath);
+            if (!this.#isLocalBrowsePathPermitted(targetPath, confinement)) {
+                throw new OrchestratorError(
+                    "workspace.path_forbidden",
+                    `Directory "${targetPath}" is outside permitted local browse boundaries.`,
+                );
+            }
+
             const parent = dirname(targetPath);
-            const parentPath = parent !== targetPath ? parent : undefined;
+            const parentPath =
+                parent !== targetPath && this.#isLocalBrowsePathPermitted(parent, confinement)
+                    ? parent
+                    : undefined;
 
             const dirStat = await stat(targetPath).catch(() => undefined);
             if (!dirStat || !dirStat.isDirectory()) {
@@ -1614,18 +1711,33 @@ export class HarnessOrchestrator {
                 };
             }
 
+            const realTarget = await realpath(targetPath).catch(() => targetPath);
+            if (!this.#isLocalBrowsePathPermitted(realTarget, confinement)) {
+                throw new OrchestratorError(
+                    "workspace.path_forbidden",
+                    `Directory "${targetPath}" resolves outside permitted local browse boundaries.`,
+                );
+            }
+
             const dirents = await readdir(targetPath, { withFileTypes: true }).catch(() => []);
             const entries: DirectoryEntry[] = [];
             for (const entry of dirents) {
                 if (!includeHidden && entry.name.startsWith(".")) continue;
                 const fullPath = join(targetPath, entry.name);
+                if (!this.#isLocalBrowsePathPermitted(fullPath, confinement)) {
+                    continue;
+                }
                 let kind: "directory" | "file" | undefined;
                 if (entry.isDirectory()) {
                     kind = "directory";
                 } else if (entry.isFile()) {
                     kind = "file";
                 } else if (entry.isSymbolicLink()) {
-                    const targetStat = await stat(fullPath).catch(() => undefined);
+                    const realEntry = await realpath(fullPath).catch(() => undefined);
+                    if (!realEntry || !this.#isLocalBrowsePathPermitted(realEntry, confinement)) {
+                        continue;
+                    }
+                    const targetStat = await stat(realEntry).catch(() => undefined);
                     if (targetStat?.isDirectory()) kind = "directory";
                     else if (targetStat?.isFile()) kind = "file";
                 }
@@ -1751,7 +1863,7 @@ export class HarnessOrchestrator {
                     command.message,
                 );
             case "thread.compact":
-                return this.#handleThreadCompact(command.threadId);
+                return await this.#handleThreadCompact(command.threadId);
             case "thread.abort":
                 return await this.#handleThreadAbort(command.threadId);
             case "thread.terminate":
@@ -1802,6 +1914,10 @@ export class HarnessOrchestrator {
                 return await this.#handleDiffAddComment(command);
             case "diff.resolve_comment":
                 return this.#handleDiffResolveComment(command);
+            case "diff.edit_comment":
+                return this.#handleDiffEditComment(command);
+            case "diff.delete_comment":
+                return this.#handleDiffDeleteComment(command);
             case "driver.upsert": {
                 const saved = this.store.upsertDriverConfig(command.config);
                 await this.providerStatus.probeInstance(saved.id);
@@ -2375,6 +2491,16 @@ export class HarnessOrchestrator {
         const baseTarget = cmd.target ?? project.target;
         let target = { ...baseTarget };
         const locality = await this.resolveInstanceLocality(target.instance);
+        if (cmd.target?.worktree !== undefined && locality.isLocalHost) {
+            const worktreesRoot = resolve(this.#dataDir, "worktrees");
+            const suppliedPath = resolve(cmd.target.worktree.path);
+            if (!isPathInsideDirectory(worktreesRoot, suppliedPath)) {
+                throw new OrchestratorError(
+                    "workspace.path_forbidden",
+                    `Caller-supplied worktree path "${cmd.target.worktree.path}" must reside inside managed worktrees directory.`,
+                );
+            }
+        }
         const shouldCreateWorktree =
             cmd.worktree === true ||
             (cmd.worktree === undefined &&
@@ -2629,23 +2755,60 @@ export class HarnessOrchestrator {
         };
     }
 
+    #collectDescendantThreadsDeepestFirst(rootThread: ThreadRecord): ThreadRecord[] {
+        const visited = new Set<string>([rootThread.id]);
+        const bfsOrder: ThreadRecord[] = [];
+        const queue: ThreadRecord[] = [rootThread];
+        const sessionThreads = this.store.listSessionThreads(rootThread.sid);
+
+        while (queue.length > 0) {
+            const current = queue.shift()!;
+            const children = this.store.listChildThreads(current.id);
+            for (const child of children) {
+                if (visited.has(child.id)) continue;
+                visited.add(child.id);
+                bfsOrder.push(child);
+                queue.push(child);
+            }
+        }
+        // Also capture any same-session path descendants whose parentThreadId may be missing
+        for (const candidate of sessionThreads) {
+            if (visited.has(candidate.id)) continue;
+            if (isDescendantPath(candidate.path, rootThread.path)) {
+                visited.add(candidate.id);
+                bfsOrder.push(candidate);
+            }
+        }
+        return bfsOrder.reverse();
+    }
+
     async #handleThreadDelete(threadId: string): Promise<JsonValue> {
         const thread = this.store.getThread(threadId);
         if (!thread) {
             throw new OrchestratorError("thread.not_found", `Thread "${threadId}" not found.`);
         }
-        await this.#handleThreadAbort(threadId);
-        this.bridge.revokeThreadScopes(threadId);
-        this.approvals.clearThreadSessionApprovals(threadId);
-        this.#autoWakeupCounts.delete(threadId);
-        this.#abortEpochs.delete(threadId);
-        this.#threadAvailableCommands.delete(threadId);
-        await this.#cleanupThreadWorktree(thread);
-        this.store.appendEvent(
-            { type: "thread.deleted", threadId: thread.id },
-            { projectId: thread.projectId, sid: thread.sid, threadId: thread.id },
-        );
-        return { threadId: thread.id, deleted: true };
+        const descendants = this.#collectDescendantThreadsDeepestFirst(thread);
+        const targets = [...descendants, thread];
+        for (const target of targets) {
+            await this.#handleThreadAbort(target.id).catch(() => undefined);
+            this.bridge.revokeThreadScopes(target.id);
+            this.approvals.clearThreadSessionApprovals(target.id);
+            this.#autoWakeupCounts.delete(target.id);
+            this.#abortEpochs.delete(target.id);
+            this.#threadAvailableCommands.delete(target.id);
+            await this.#cleanupThreadWorktree(target);
+            this.store.appendEvent(
+                { type: "thread.deleted", threadId: target.id },
+                { projectId: target.projectId, sid: target.sid, threadId: target.id },
+            );
+        }
+        return {
+            threadId: thread.id,
+            deleted: true,
+            ...(descendants.length > 0
+                ? { deletedDescendantIds: descendants.map((d) => d.id) }
+                : {}),
+        };
     }
 
     #handleThreadMoveProject(threadId: string, projectId: string): JsonValue {
@@ -2849,25 +3012,77 @@ export class HarnessOrchestrator {
         };
     }
 
-    #handleThreadCompact(threadId: string): JsonValue {
+    async #handleThreadCompact(threadId: string): Promise<JsonValue> {
         const thread = this.store.getThread(threadId);
         if (!thread) {
             throw new OrchestratorError("thread.not_found", `Thread "${threadId}" not found.`);
         }
+        const driverConfig = this.#resolveDriverConfig(thread.driverInstanceId);
+        const driver = this.registry.get(driverConfig.driver);
+
+        let driverCompacted = false;
+        if (driver?.compactConversation) {
+            driverCompacted = await driver
+                .compactConversation(driverConfig, thread)
+                .catch(() => false);
+        }
+
         const turns = this.store.listTurns(threadId);
-        const items = this.store.listItems(threadId);
-        const toolCalls = items.filter((item) => item.kind === "tool_call").length;
-        const assistantMessages = items.filter((item) => item.kind === "assistant_message");
+        const allItems = this.store.listItems(threadId);
+        const prevCutoff = thread.compactedUpToSeq ?? 0;
+        const recentItems = allItems.filter((item) => item.seq > prevCutoff);
+        const toolCalls = recentItems.filter((item) => item.kind === "tool_call");
+        const userMessages = recentItems.filter((item) => item.kind === "user_message");
+        const assistantMessages = recentItems.filter((item) => item.kind === "assistant_message");
         const lastAssistant = assistantMessages[assistantMessages.length - 1];
-        const summaryLines = [
-            `Context compacted (${turns.length} turns, ${items.length} items, ${toolCalls} tool calls).`,
-            ...(lastAssistant && lastAssistant.kind === "assistant_message"
-                ? [
-                      `Latest highlight: ${lastAssistant.text.trim().slice(0, 240)}${lastAssistant.text.length > 240 ? "..." : ""}`,
-                  ]
-                : []),
-        ];
-        const summaryText = summaryLines.join("\n");
+
+        const summarySections: string[] = [];
+        if (thread.compactionSummary) {
+            summarySections.push(
+                `Prior summary: ${thread.compactionSummary.slice(0, 600)}${thread.compactionSummary.length > 600 ? "..." : ""}`,
+            );
+        }
+        summarySections.push(
+            `Context compacted (${turns.length} turns, ${allItems.length} items, ${toolCalls.length} recent tool calls)${driverCompacted ? " [driver compacted]" : ""}.`,
+        );
+        if (userMessages.length > 0) {
+            const recentGoals = userMessages
+                .slice(-3)
+                .map((m) => (m.kind === "user_message" ? m.text.trim().slice(0, 160) : ""))
+                .filter((text) => text.length > 0);
+            if (recentGoals.length > 0) {
+                summarySections.push(`Recent user goals:\n- ${recentGoals.join("\n- ")}`);
+            }
+        }
+        if (toolCalls.length > 0) {
+            const toolNames = [
+                ...new Set(toolCalls.map((t) => (t.kind === "tool_call" ? t.toolName : ""))),
+            ].filter((name) => name.length > 0);
+            if (toolNames.length > 0) {
+                summarySections.push(`Tools used: ${toolNames.slice(0, 12).join(", ")}`);
+            }
+        }
+        if (lastAssistant && lastAssistant.kind === "assistant_message") {
+            const clipped = lastAssistant.text.trim().slice(0, 600);
+            summarySections.push(
+                `Latest highlight: ${clipped}${lastAssistant.text.trim().length > 600 ? "..." : ""}`,
+            );
+        }
+
+        const summaryText = summarySections.join("\n");
+        const compactedUpToSeq =
+            allItems.length > 0 ? allItems[allItems.length - 1]!.seq : prevCutoff;
+        const now = new Date().toISOString();
+        const scope = { projectId: thread.projectId, sid: thread.sid, threadId: thread.id };
+
+        const updatedThread: ThreadRecord = {
+            ...thread,
+            compactionSummary: summaryText,
+            compactedUpToSeq,
+            updatedAt: now,
+        };
+        this.store.appendEvent({ type: "thread.updated", thread: updatedThread }, scope);
+
         const noticeId = `notice:compact:${randomUUID()}`;
         this.store.appendEvent(
             {
@@ -2880,17 +3095,24 @@ export class HarnessOrchestrator {
                     seq: this.store.nextItemSeq(thread.id),
                     level: "info",
                     text: summaryText,
-                    createdAt: new Date().toISOString(),
+                    createdAt: now,
                 },
             },
-            { projectId: thread.projectId, sid: thread.sid, threadId: thread.id },
+            scope,
         );
-        return { threadId: thread.id, noticeId, summary: summaryText };
+        return {
+            threadId: thread.id,
+            noticeId,
+            summary: summaryText,
+            compactedUpToSeq,
+            driverCompacted,
+        };
     }
 
     async #handleThreadSend(
         cmd: Extract<HarnessCommand, { type: "thread.send" }>,
         isAutoWakeup: boolean,
+        suppressUserItem = false,
     ): Promise<JsonValue> {
         if (cmd.idempotencyKey) {
             const cached = this.store.getIdempotentResult(cmd.idempotencyKey);
@@ -2953,22 +3175,24 @@ export class HarnessOrchestrator {
             const steered = await driver.steer(thread.id, cmd.message);
             if (steered) {
                 const steerTurnId = thread.lastTurnId ?? randomUUID();
-                this.store.appendEvent(
-                    {
-                        type: "item.appended",
-                        item: {
-                            kind: "user_message",
-                            id: `user:${randomUUID()}`,
-                            threadId: thread.id,
-                            turnId: steerTurnId,
-                            seq: this.store.nextItemSeq(thread.id),
-                            text: cmd.message,
-                            ...(cmd.attachments ? { attachments: cmd.attachments } : {}),
-                            createdAt: new Date().toISOString(),
+                if (!suppressUserItem) {
+                    this.store.appendEvent(
+                        {
+                            type: "item.appended",
+                            item: {
+                                kind: "user_message",
+                                id: `user:${randomUUID()}`,
+                                threadId: thread.id,
+                                turnId: steerTurnId,
+                                seq: this.store.nextItemSeq(thread.id),
+                                text: cmd.message,
+                                ...(cmd.attachments ? { attachments: cmd.attachments } : {}),
+                                createdAt: new Date().toISOString(),
+                            },
                         },
-                    },
-                    { projectId: thread.projectId, sid: thread.sid, threadId: thread.id },
-                );
+                        { projectId: thread.projectId, sid: thread.sid, threadId: thread.id },
+                    );
+                }
                 const result: JsonValue = {
                     threadId: thread.id,
                     turnId: steerTurnId,
@@ -3023,6 +3247,7 @@ export class HarnessOrchestrator {
                 abortEpoch: this.#getAbortEpoch(thread.id),
                 ...(overrides !== undefined ? { overrides } : {}),
                 ...(cmd.attachments !== undefined ? { attachments: cmd.attachments } : {}),
+                ...(suppressUserItem ? { suppressUserItem: true } : {}),
             });
             this.#queuedTurnsByThread.set(thread.id, queue);
             this.store.appendEvent({ type: "turn.queued", turn: queuedTurn }, scope);
@@ -3041,6 +3266,15 @@ export class HarnessOrchestrator {
 
         if (stillBusy && mode === "interrupt") {
             await this.#handleThreadAbort(thread.id);
+            await this.effects.drain("driver", thread.id);
+            const refreshed = this.store.getThread(thread.id);
+            if (!refreshed || refreshed.lifecycle !== "alive") {
+                throw new OrchestratorError(
+                    "thread.terminated",
+                    `Thread "${thread.path}" is no longer active.`,
+                );
+            }
+            thread = refreshed;
         }
 
         // Apply optional per-send overrides immediately for a turn starting now
@@ -3067,22 +3301,24 @@ export class HarnessOrchestrator {
         };
 
         this.store.appendEvent({ type: "turn.started", turn }, scope);
-        this.store.appendEvent(
-            {
-                type: "item.appended",
-                item: {
-                    kind: "user_message",
-                    id: `user:${turnId}`,
-                    threadId: thread.id,
-                    turnId,
-                    seq: this.store.nextItemSeq(thread.id),
-                    text: cmd.message,
-                    ...(cmd.attachments ? { attachments: cmd.attachments } : {}),
-                    createdAt: now,
+        if (!suppressUserItem) {
+            this.store.appendEvent(
+                {
+                    type: "item.appended",
+                    item: {
+                        kind: "user_message",
+                        id: `user:${turnId}`,
+                        threadId: thread.id,
+                        turnId,
+                        seq: this.store.nextItemSeq(thread.id),
+                        text: cmd.message,
+                        ...(cmd.attachments ? { attachments: cmd.attachments } : {}),
+                        createdAt: now,
+                    },
                 },
-            },
-            scope,
-        );
+                scope,
+            );
+        }
 
         // Schedule asynchronous execution on the per-thread "driver" lane (INV-4)
         void this.effects
@@ -3194,23 +3430,35 @@ export class HarnessOrchestrator {
         if (!thread) {
             throw new OrchestratorError("thread.not_found", `Thread "${threadId}" not found.`);
         }
-        await this.#handleThreadAbort(threadId);
-        this.bridge.revokeThreadScopes(threadId);
-        this.approvals.clearThreadSessionApprovals(threadId);
-        this.#autoWakeupCounts.delete(threadId);
-        this.#abortEpochs.delete(threadId);
-        this.#threadAvailableCommands.delete(threadId);
-        await this.#cleanupThreadWorktree(thread);
-        this.store.appendEvent(
-            {
-                type: "thread.terminated",
-                threadId: thread.id,
-                path: thread.path,
-                ...(reason !== undefined ? { reason } : {}),
-            },
-            { projectId: thread.projectId, sid: thread.sid, threadId: thread.id },
+        const descendants = this.#collectDescendantThreadsDeepestFirst(thread).filter(
+            (child) => child.lifecycle !== "terminated",
         );
-        return { threadId, terminated: true };
+        const targets = [...descendants, thread];
+        for (const target of targets) {
+            await this.#handleThreadAbort(target.id).catch(() => undefined);
+            this.bridge.revokeThreadScopes(target.id);
+            this.approvals.clearThreadSessionApprovals(target.id);
+            this.#autoWakeupCounts.delete(target.id);
+            this.#abortEpochs.delete(target.id);
+            this.#threadAvailableCommands.delete(target.id);
+            await this.#cleanupThreadWorktree(target);
+            this.store.appendEvent(
+                {
+                    type: "thread.terminated",
+                    threadId: target.id,
+                    path: target.path,
+                    ...(reason !== undefined ? { reason } : {}),
+                },
+                { projectId: target.projectId, sid: target.sid, threadId: target.id },
+            );
+        }
+        return {
+            threadId,
+            terminated: true,
+            ...(descendants.length > 0
+                ? { terminatedDescendantIds: descendants.map((d) => d.id) }
+                : {}),
+        };
     }
 
     async #handleThreadRollback(threadId: string, turnId: string): Promise<JsonValue> {
@@ -3414,6 +3662,41 @@ export class HarnessOrchestrator {
         return { threadId: thread.id, commentId: cmd.commentId, resolved: cmd.resolved };
     }
 
+    #handleDiffEditComment(cmd: Extract<HarnessCommand, { type: "diff.edit_comment" }>): JsonValue {
+        const thread = this.store.getThread(cmd.threadId);
+        if (!thread) {
+            throw new OrchestratorError("thread.not_found", `Thread "${cmd.threadId}" not found.`);
+        }
+        this.store.appendEvent(
+            {
+                type: "diff.comment_updated",
+                threadId: thread.id,
+                commentId: cmd.commentId,
+                body: cmd.body,
+            },
+            { projectId: thread.projectId, sid: thread.sid, threadId: thread.id },
+        );
+        return { threadId: thread.id, commentId: cmd.commentId, body: cmd.body };
+    }
+
+    #handleDiffDeleteComment(
+        cmd: Extract<HarnessCommand, { type: "diff.delete_comment" }>,
+    ): JsonValue {
+        const thread = this.store.getThread(cmd.threadId);
+        if (!thread) {
+            throw new OrchestratorError("thread.not_found", `Thread "${cmd.threadId}" not found.`);
+        }
+        this.store.appendEvent(
+            {
+                type: "diff.comment_deleted",
+                threadId: thread.id,
+                commentId: cmd.commentId,
+            },
+            { projectId: thread.projectId, sid: thread.sid, threadId: thread.id },
+        );
+        return { threadId: thread.id, commentId: cmd.commentId, deleted: true };
+    }
+
     // ---- Turn Execution Pipeline (Driver Lane) ----
 
     #getAbortEpoch(threadId: string): number {
@@ -3511,6 +3794,7 @@ export class HarnessOrchestrator {
                     thread.target.path,
                     thread.target.worktree.path,
                     thread.target.worktree.branch,
+                    join(this.#dataDir, "worktrees"),
                 )
                 .catch(() => undefined);
         }
@@ -3648,7 +3932,27 @@ export class HarnessOrchestrator {
                       }
                     : undefined;
 
-            const history = this.store.listItems(threadId);
+            const rawHistory = this.store.listItems(threadId);
+            const compactedCutoff = thread.compactedUpToSeq;
+            const history: StepItem[] =
+                compactedCutoff !== undefined && compactedCutoff > 0
+                    ? [
+                          ...(thread.compactionSummary
+                              ? [
+                                    {
+                                        kind: "system_notice" as const,
+                                        id: `compacted:${thread.id}:${compactedCutoff}`,
+                                        threadId: thread.id,
+                                        seq: compactedCutoff,
+                                        level: "info" as const,
+                                        text: `[Compacted Conversation Summary]\n${thread.compactionSummary}`,
+                                        createdAt: thread.updatedAt,
+                                    },
+                                ]
+                              : []),
+                          ...rawHistory.filter((item) => item.seq > compactedCutoff),
+                      ]
+                    : rawHistory;
             const memorySnippets = [
                 ...this.store.searchMemories({
                     scope: "project",
@@ -3672,6 +3976,14 @@ export class HarnessOrchestrator {
             const toolCallItemIds = new Map<string, string>();
             const streamingItemIds = new Set<string>();
             const pendingMetadataOps: Promise<void>[] = [];
+            let lastStepUsage:
+                | {
+                      inputTokens: number;
+                      outputTokens: number;
+                      cachedTokens?: number;
+                      contextWindow?: number;
+                  }
+                | undefined;
 
             const emitDriverEvent = (ev: DriverTurnEvent): void => {
                 const now = new Date().toISOString();
@@ -3858,6 +4170,14 @@ export class HarnessOrchestrator {
                                 : undefined;
                         const contextWindow =
                             eventContextWindow ?? this.#resolveModelContextWindow(latest);
+                        lastStepUsage = {
+                            inputTokens: ev.inputTokens,
+                            outputTokens: ev.outputTokens,
+                            ...(ev.cachedTokens !== undefined
+                                ? { cachedTokens: ev.cachedTokens }
+                                : {}),
+                            ...(contextWindow !== undefined ? { contextWindow } : {}),
+                        };
                         this.store.appendEvent(
                             {
                                 type: "thread.usage_updated",
@@ -3949,18 +4269,22 @@ export class HarnessOrchestrator {
             const latestThread = this.store.getThread(threadId) ?? thread;
             const normalizedAttachments = normalizeAttachments(attachments);
 
-            const skillWorkspaceRoots: string[] = [];
-            if (locality.isLocalHost) {
-                if (workPath) skillWorkspaceRoots.push(workPath);
-                if (latestThread.target.path && latestThread.target.path !== workPath) {
-                    skillWorkspaceRoots.push(latestThread.target.path);
+            // Only expand local SKILL.md into prompt for driver-native; Claude/Codex/ACP have native skill systems
+            let effectiveInputText = inputText;
+            if (driver.kind === "native") {
+                const skillWorkspaceRoots: string[] = [];
+                if (locality.isLocalHost) {
+                    if (workPath) skillWorkspaceRoots.push(workPath);
+                    if (latestThread.target.path && latestThread.target.path !== workPath) {
+                        skillWorkspaceRoots.push(latestThread.target.path);
+                    }
                 }
+                const skillExpansion = await this.skillScanner.expandSkillsForPrompt(
+                    inputText,
+                    skillWorkspaceRoots,
+                );
+                effectiveInputText = skillExpansion.expandedPrompt;
             }
-            const skillExpansion = await this.skillScanner.expandSkillsForPrompt(
-                inputText,
-                skillWorkspaceRoots,
-            );
-            const effectiveInputText = skillExpansion.expandedPrompt;
 
             const result = await driver.runTurn(driverConfig, {
                 thread: latestThread,
@@ -4063,7 +4387,25 @@ export class HarnessOrchestrator {
             };
             this.store.appendEvent({ type: "turn.completed", turn: completedTurn }, eventScope);
 
-            if (result.tokenUsage !== undefined) {
+            if (lastStepUsage !== undefined) {
+                const currentForUsage = this.store.getThread(threadId) ?? latestThread;
+                const contextWindow =
+                    lastStepUsage.contextWindow ?? this.#resolveModelContextWindow(currentForUsage);
+                // Preserve final step's per-call input/cached/output context usage (do NOT overwrite with summed multi-step totals)
+                this.store.appendEvent(
+                    {
+                        type: "thread.usage_updated",
+                        threadId,
+                        ...(contextWindow !== undefined ? { contextWindow } : {}),
+                        latestInputTokens: lastStepUsage.inputTokens,
+                        ...(lastStepUsage.cachedTokens !== undefined
+                            ? { latestCachedTokens: lastStepUsage.cachedTokens }
+                            : {}),
+                        latestOutputTokens: lastStepUsage.outputTokens,
+                    },
+                    eventScope,
+                );
+            } else if (result.tokenUsage !== undefined) {
                 const currentForUsage = this.store.getThread(threadId) ?? latestThread;
                 const contextWindow = this.#resolveModelContextWindow(currentForUsage);
                 if (
@@ -4154,7 +4496,8 @@ export class HarnessOrchestrator {
             ) {
                 const summary =
                     finalState === "completed"
-                        ? result.assistantText?.slice(0, 600) || "Child turn completed."
+                        ? result.assistantText?.slice(0, MAX_WAKEUP_SUMMARY_CHARS) ||
+                          "Child turn completed."
                         : `Child failed: ${result.error ?? "unknown error"}`;
                 this.#scheduleParentWakeup(
                     latestThread.parentThreadId,
@@ -4221,27 +4564,37 @@ export class HarnessOrchestrator {
 
     #drainNextQueuedTurnOrIdle(
         threadId: string,
-        finishedEpoch: number,
+        _finishedEpoch: number,
         remainingPendingTurns = this.#pendingDriverTurns.get(threadId) ?? 0,
     ): void {
-        const thread = this.store.getThread(threadId);
-        const queue = this.#queuedTurnsByThread.get(threadId);
-        if (
-            !thread ||
-            thread.lifecycle !== "alive" ||
-            this.#getAbortEpoch(threadId) !== finishedEpoch ||
-            !queue ||
-            queue.length === 0
-        ) {
-            if (remainingPendingTurns === 0) {
-                this.#busyThreads.delete(threadId);
-            }
+        if (remainingPendingTurns > 0) {
             return;
         }
 
-        const next = queue.shift()!;
+        const thread = this.store.getThread(threadId);
+        const queue = this.#queuedTurnsByThread.get(threadId);
+        if (!thread || thread.lifecycle !== "alive" || !queue || queue.length === 0) {
+            this.#busyThreads.delete(threadId);
+            return;
+        }
+
+        // Drop any stale queued entries from older abort epochs, while preserving entries queued
+        // at the current epoch (fixes queued-turn stranding during async controlSession.close()).
+        const currentEpoch = this.#getAbortEpoch(threadId);
+        let next: QueuedTurnEntry | undefined;
+        while (queue.length > 0) {
+            const candidate = queue.shift()!;
+            if (candidate.abortEpoch === currentEpoch) {
+                next = candidate;
+                break;
+            }
+        }
         if (queue.length === 0) {
             this.#queuedTurnsByThread.delete(threadId);
+        }
+        if (!next) {
+            this.#busyThreads.delete(threadId);
+            return;
         }
 
         const scope = { projectId: thread.projectId, sid: thread.sid, threadId: thread.id };
@@ -4269,22 +4622,24 @@ export class HarnessOrchestrator {
 
             // P0-2: Emit turn.started directly (atomically deletes matching row from queued_turns)
             this.store.appendEvent({ type: "turn.started", turn: startedTurn }, scope);
-            this.store.appendEvent(
-                {
-                    type: "item.appended",
-                    item: {
-                        kind: "user_message",
-                        id: `user:${startedTurn.id}`,
-                        threadId: updatedThread.id,
-                        turnId: startedTurn.id,
-                        seq: this.store.nextItemSeq(updatedThread.id),
-                        text: startedTurn.inputText,
-                        ...(next.attachments ? { attachments: next.attachments } : {}),
-                        createdAt: now,
+            if (!next.suppressUserItem) {
+                this.store.appendEvent(
+                    {
+                        type: "item.appended",
+                        item: {
+                            kind: "user_message",
+                            id: `user:${startedTurn.id}`,
+                            threadId: updatedThread.id,
+                            turnId: startedTurn.id,
+                            seq: this.store.nextItemSeq(updatedThread.id),
+                            text: startedTurn.inputText,
+                            ...(next.attachments ? { attachments: next.attachments } : {}),
+                            createdAt: now,
+                        },
                     },
-                },
-                scope,
-            );
+                    scope,
+                );
+            }
 
             void this.effects
                 .enqueue("driver", updatedThread.id, async () => {
@@ -4316,7 +4671,7 @@ export class HarnessOrchestrator {
             if ((this.#queuedTurnsByThread.get(threadId)?.length ?? 0) > 0) {
                 this.#drainNextQueuedTurnOrIdle(
                     threadId,
-                    finishedEpoch,
+                    currentEpoch,
                     this.#pendingDriverTurns.get(threadId) ?? 0,
                 );
             } else if ((this.#pendingDriverTurns.get(threadId) ?? 0) === 0) {
@@ -4405,6 +4760,7 @@ export class HarnessOrchestrator {
                             mode: "steer",
                         },
                         true,
+                        true,
                     );
                 } else {
                     await this.#handleThreadSend(
@@ -4414,6 +4770,7 @@ export class HarnessOrchestrator {
                             message: wakeupMessage,
                             mode: "followUp",
                         },
+                        true,
                         true,
                     );
                 }
@@ -4495,72 +4852,80 @@ export class HarnessOrchestrator {
         });
 
         const created = createdRaw as { threadId: string; path: string };
-        const child = this.store.getThread(created.threadId);
-        if (!child) {
-            throw new Error(`Spawned child thread "${created.threadId}" could not be loaded.`);
-        }
+        try {
+            const child = this.store.getThread(created.threadId);
+            if (!child) {
+                throw new Error(`Spawned child thread "${created.threadId}" could not be loaded.`);
+            }
 
-        // Optional fork: copy compact summary of parent items as initial context
-        if (input.fork) {
-            const parentItems = this.store.listItems(scope.threadId);
-            const now = new Date().toISOString();
-            for (const parentItem of parentItems.slice(-20)) {
-                if (parentItem.kind === "user_message" || parentItem.kind === "assistant_message") {
-                    const cloned: StepItem = {
-                        ...parentItem,
-                        id: `fork:${randomUUID()}`,
-                        threadId: child.id,
-                        seq: this.store.nextItemSeq(child.id),
-                        createdAt: now,
-                    };
-                    this.store.appendEvent(
-                        { type: "item.appended", item: cloned },
-                        { projectId: child.projectId, sid: child.sid, threadId: child.id },
-                    );
+            // Optional fork: copy compact summary of parent items as initial context
+            if (input.fork) {
+                const parentItems = this.store.listItems(scope.threadId);
+                const now = new Date().toISOString();
+                for (const parentItem of parentItems.slice(-20)) {
+                    if (
+                        parentItem.kind === "user_message" ||
+                        parentItem.kind === "assistant_message"
+                    ) {
+                        const cloned: StepItem = {
+                            ...parentItem,
+                            id: `fork:${randomUUID()}`,
+                            threadId: child.id,
+                            seq: this.store.nextItemSeq(child.id),
+                            createdAt: now,
+                        };
+                        this.store.appendEvent(
+                            { type: "item.appended", item: cloned },
+                            { projectId: child.projectId, sid: child.sid, threadId: child.id },
+                        );
+                    }
                 }
             }
-        }
 
-        // Record spawn agent_event on caller thread
-        const caller = this.store.getThread(scope.threadId);
-        if (caller) {
-            this.store.appendEvent(
-                {
-                    type: "item.appended",
-                    item: {
-                        kind: "agent_event",
-                        id: `agent-spawn:${randomUUID()}`,
-                        threadId: caller.id,
-                        turnId: caller.lastTurnId ?? "spawn",
-                        seq: this.store.nextItemSeq(caller.id),
-                        targetPath: child.path,
-                        eventKind: "spawned",
-                        summary: `Spawned ${child.path} (${child.driverKind})`,
-                        createdAt: new Date().toISOString(),
+            // Record spawn agent_event on caller thread
+            const caller = this.store.getThread(scope.threadId);
+            if (caller) {
+                this.store.appendEvent(
+                    {
+                        type: "item.appended",
+                        item: {
+                            kind: "agent_event",
+                            id: `agent-spawn:${randomUUID()}`,
+                            threadId: caller.id,
+                            turnId: caller.lastTurnId ?? "spawn",
+                            seq: this.store.nextItemSeq(caller.id),
+                            targetPath: child.path,
+                            eventKind: "spawned",
+                            summary: `Spawned ${child.path} (${child.driverKind})`,
+                            createdAt: new Date().toISOString(),
+                        },
                     },
+                    { projectId: caller.projectId, sid: caller.sid, threadId: caller.id },
+                );
+            }
+
+            // Immediately kick off the child's task asynchronously (non-blocking spawn!)
+            await this.#handleThreadSend(
+                {
+                    type: "thread.send",
+                    threadId: child.id,
+                    message: input.task,
+                    mode: "followUp",
                 },
-                { projectId: caller.projectId, sid: caller.sid, threadId: caller.id },
+                true,
             );
-        }
 
-        // Immediately kick off the child's task asynchronously (non-blocking spawn!)
-        await this.#handleThreadSend(
-            {
-                type: "thread.send",
+            return {
+                agent: child.path,
                 threadId: child.id,
-                message: input.task,
-                mode: "followUp",
-            },
-            true,
-        );
-
-        return {
-            agent: child.path,
-            threadId: child.id,
-            self: scope.selfPath,
-            status: "starting",
-            driver: child.driverKind,
-        };
+                self: scope.selfPath,
+                status: "starting",
+                driver: child.driverKind,
+            };
+        } catch (error) {
+            await this.#handleThreadDelete(created.threadId).catch(() => undefined);
+            throw error;
+        }
     }
 
     async #bridgeInteractAgent(

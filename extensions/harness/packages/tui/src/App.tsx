@@ -23,6 +23,7 @@ import {
     deleteLastGrapheme,
     formatApprovalInputPreview,
     formatStepLine,
+    formatThreadContextSummary,
     getAllPendingApprovals,
     getPendingApprovalsForThread,
     getSelectableThreadRows,
@@ -222,7 +223,11 @@ function buildTranscriptLines(
         return result;
     }
 
-    if (detail.items.length === 0) {
+    if (
+        detail.items.length === 0 &&
+        detail.queuedTurns.length === 0 &&
+        !detail.turns.some((turn) => turn.state === "failed" && Boolean(turn.error))
+    ) {
         pushWrappedLines(
             result,
             "empty",
@@ -234,7 +239,23 @@ function buildTranscriptLines(
     }
 
     const bodyWidth = Math.max(1, width - 2);
-    for (const item of detail.items) {
+    const failedTurnsById = new Map<string, string>();
+    for (const turn of detail.turns) {
+        if (turn.state === "failed" && turn.error && turn.error.trim().length > 0) {
+            failedTurnsById.set(turn.id, turn.error.trim());
+        }
+    }
+    const renderedFailedTurnIds = new Set<string>();
+    const lastItemIndexByTurn = new Map<string, number>();
+    for (let i = 0; i < detail.items.length; i += 1) {
+        const turnId = detail.items[i].turnId;
+        if (turnId !== undefined) {
+            lastItemIndexByTurn.set(turnId, i);
+        }
+    }
+
+    for (let itemIdx = 0; itemIdx < detail.items.length; itemIdx += 1) {
+        const item = detail.items[itemIdx];
         const formatted = formatStepLine(item);
         if (
             item.kind === "user_message" ||
@@ -267,10 +288,7 @@ function buildTranscriptLines(
                         : `${formatted.prefix} ${formatted.header}`;
                 pushWrappedLines(result, item.id, [fullLine], width, formatted.tone);
             }
-            continue;
-        }
-
-        if (item.kind === "tool_call") {
+        } else if (item.kind === "tool_call") {
             pushWrappedLines(result, item.id, [formatted.line], width, formatted.tone);
             if (item.error !== undefined && item.error.includes("\n")) {
                 const errWrapped = wrapLinesToWidth(item.error.split(/\r?\n/u), bodyWidth);
@@ -282,10 +300,51 @@ function buildTranscriptLines(
                     });
                 }
             }
-            continue;
+        } else {
+            pushWrappedLines(result, item.id, [formatted.line], width, formatted.tone);
         }
 
-        pushWrappedLines(result, item.id, [formatted.line], width, formatted.tone);
+        const itemTurnId = item.turnId;
+        if (
+            itemTurnId !== undefined &&
+            lastItemIndexByTurn.get(itemTurnId) === itemIdx &&
+            failedTurnsById.has(itemTurnId)
+        ) {
+            const turnError = failedTurnsById.get(itemTurnId)!;
+            renderedFailedTurnIds.add(itemTurnId);
+            pushWrappedLines(
+                result,
+                `turn-err:${itemTurnId}`,
+                [`✗ [turn:failed] ${turnError}`],
+                width,
+                "error",
+                true,
+            );
+        }
+    }
+
+    for (const [turnId, turnError] of failedTurnsById) {
+        if (!renderedFailedTurnIds.has(turnId)) {
+            pushWrappedLines(
+                result,
+                `turn-err:${turnId}`,
+                [`✗ [turn:failed] ${turnError}`],
+                width,
+                "error",
+                true,
+            );
+        }
+    }
+
+    for (const queued of detail.queuedTurns) {
+        const preview = queued.inputText.replace(/\s+/gu, " ").trim();
+        pushWrappedLines(
+            result,
+            `queued:${queued.id}`,
+            [`◔ [queued:${queued.mode}] ${preview}`],
+            width,
+            "warning",
+        );
     }
 
     return result;
@@ -629,6 +688,13 @@ export function HarnessTuiApp({
         setScrollOffset(0);
     }, [state.activeThreadId, detailTab]);
 
+    // Clamp scroll offset whenever content shrinks (e.g., rollback, clear, or resize).
+    useEffect(() => {
+        if (scrollOffset > detailWindow.maxOffset) {
+            setScrollOffset(detailWindow.maxOffset);
+        }
+    }, [scrollOffset, detailWindow.maxOffset]);
+
     // Auto-select initial thread (by ID or canonical path) or first available thread.
     useEffect(() => {
         if (state.activeThreadId !== undefined) {
@@ -879,9 +945,25 @@ export function HarnessTuiApp({
     const rightHeaderBudget = Math.max(0, headerInnerWidth - leftHeaderWidth - 2);
 
     const activePathLabel = activeThread?.path ?? "(no thread)";
+    const activeDriverEntry =
+        activeThread !== undefined
+            ? state.drivers.find((entry) => entry.config.id === activeThread.driverInstanceId)
+            : undefined;
+    const activeDriverDisplayName =
+        activeDriverEntry?.config.name ?? activeThread?.driverKind ?? "no driver";
+    const activeEffortSuffix =
+        activeThread?.reasoningEffort !== undefined ? ` (${activeThread.reasoningEffort})` : "";
+    const activeContextSummary =
+        activeThread !== undefined ? formatThreadContextSummary(activeThread) : "";
+    const activeQuotaSummary = activeDriverEntry?.quotaSummary ?? "";
     const activeDriverLabel =
         activeThread !== undefined
-            ? `${activeThread.driverKind}${activeThread.model ? `/${activeThread.model}` : ""} · ${activeThread.executionMode}`
+            ? [
+                  `${activeDriverDisplayName}${activeThread.model ? `/${activeThread.model}` : ""}${activeEffortSuffix}`,
+                  activeThread.executionMode,
+                  ...(activeContextSummary.length > 0 ? [activeContextSummary] : []),
+                  ...(activeQuotaSummary.length > 0 ? [activeQuotaSummary] : []),
+              ].join(" · ")
             : "no driver";
     const approvalProfileText =
         activeApprovalProfile !== undefined ? `[${activeApprovalProfile}]` : "";

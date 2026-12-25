@@ -152,6 +152,17 @@ export type HarnessEvent =
           readonly resolved: boolean;
       }
     | {
+          readonly type: "diff.comment_updated";
+          readonly threadId: string;
+          readonly commentId: string;
+          readonly body: string;
+      }
+    | {
+          readonly type: "diff.comment_deleted";
+          readonly threadId: string;
+          readonly commentId: string;
+      }
+    | {
           readonly type: "drivers.updated";
           readonly drivers: readonly DriverStatusEntry[];
       }

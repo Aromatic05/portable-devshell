@@ -850,7 +850,7 @@ describe("Wave 2C: ProviderStatusStore, UsageQuotaManager & SkillScanner", () =>
                     "429 backoff must preserve last good limits.windows",
                 );
                 // Immediately retrying inside backoff returns cooldown with ZERO calls
-                const callsBefore = probeDriver.probeUsageCalls;
+                const callsBefore: number = probeDriver.probeUsageCalls;
                 const blocked = await restartedMgr.refreshUsage(cfgA, probeDriver);
                 assert.equal(blocked.skipped, true);
                 assert.equal(blocked.reason, "cooldown");
@@ -1265,15 +1265,15 @@ describe("Wave 2C: ProviderStatusStore, UsageQuotaManager & SkillScanner", () =>
                 assert.ok(snap.skills?.some((s) => s.name === "code-review" && s.scope === "repo"));
                 assert.ok(snap.skills?.some((s) => s.name === "sys-diag" && s.scope === "system"));
 
-                // Thread in projA activates $code-review, :proj-claude, $large-skill, and ignores 4th ($skill-four), $100, https://...
+                // Thread in projA on native-default activates $code-review, :proj-claude, /skill:large-skill, and ignores 4th ($skill-four), $100, https://...
                 const { threadId: threadA } = (await orchestrator.handleCommand({
                     type: "thread.create",
                     projectId: projAId,
-                    driverInstanceId: "claude-cli",
+                    driverInstanceId: "native-default",
                 })) as { threadId: string };
 
                 const rawPrompt =
-                    "Cost is $100 at https://example.com; please run $code-review, :proj-claude, $large-skill, and $skill-four.";
+                    "Cost is $100 at https://example.com; please run $code-review, :proj-claude, /skill:large-skill, and $skill-four.";
                 await orchestrator.handleCommand({
                     type: "thread.send",
                     threadId: threadA,
@@ -1281,8 +1281,8 @@ describe("Wave 2C: ProviderStatusStore, UsageQuotaManager & SkillScanner", () =>
                 });
                 await waitForCondition(() => store.getThread(threadA)?.runState === "completed");
 
-                assert.equal(claude.receivedPrompts.length, 1);
-                const sentPrompt = claude.receivedPrompts[0]!;
+                assert.equal(native.receivedPrompts.length, 1);
+                const sentPrompt = native.receivedPrompts[0]!;
                 assert.ok(sentPrompt.includes("[Activated Skill: code-review]"));
                 assert.ok(sentPrompt.includes("1. Check types"));
                 assert.ok(sentPrompt.includes("[Activated Skill: proj-claude]"));
@@ -1301,28 +1301,59 @@ describe("Wave 2C: ProviderStatusStore, UsageQuotaManager & SkillScanner", () =>
                 assert.ok(userMsg && userMsg.kind === "user_message");
                 assert.equal(userMsg.text, rawPrompt);
 
-                // Workspace scoping: Thread in projB MUST NOT expand projA's repo skill!
+                // Workspace scoping on native-default: Thread in projB MUST NOT expand projA's repo skill!
                 const { threadId: threadB } = (await orchestrator.handleCommand({
                     type: "thread.create",
                     projectId: projBId,
-                    driverInstanceId: "codex-cli",
+                    driverInstanceId: "native-default",
                 })) as { threadId: string };
                 await orchestrator.handleCommand({
                     type: "thread.send",
                     threadId: threadB,
-                    message: "Try $code-review and :sys-diag with $50",
+                    message: "请使用$code-review和:sys-diag（含$50）",
                 });
                 await waitForCondition(() => store.getThread(threadB)?.runState === "completed");
 
-                const promptB = codex.receivedPrompts[0]!;
+                const promptB = native.receivedPrompts[1]!;
                 assert.ok(
                     !promptB.includes("[Activated Skill: code-review]"),
                     "projA repo skill must not leak into projB thread",
                 );
                 assert.ok(
                     promptB.includes("[Activated Skill: sys-diag]"),
-                    "system skill must expand in projB thread",
+                    "system skill must expand in projB thread (including CJK boundaries)",
                 );
+
+                // Non-native CLI drivers (claude-cli, codex-cli) MUST NOT have raw SKILL.md injected into prompts
+                const { threadId: threadClaude } = (await orchestrator.handleCommand({
+                    type: "thread.create",
+                    projectId: projAId,
+                    driverInstanceId: "claude-cli",
+                })) as { threadId: string };
+                await orchestrator.handleCommand({
+                    type: "thread.send",
+                    threadId: threadClaude,
+                    message: "Please run $code-review",
+                });
+                await waitForCondition(
+                    () => store.getThread(threadClaude)?.runState === "completed",
+                );
+                assert.equal(claude.receivedPrompts[0], "Please run $code-review");
+
+                const { threadId: threadCodex } = (await orchestrator.handleCommand({
+                    type: "thread.create",
+                    projectId: projBId,
+                    driverInstanceId: "codex-cli",
+                })) as { threadId: string };
+                await orchestrator.handleCommand({
+                    type: "thread.send",
+                    threadId: threadCodex,
+                    message: "Try :sys-diag",
+                });
+                await waitForCondition(
+                    () => store.getThread(threadCodex)?.runState === "completed",
+                );
+                assert.equal(codex.receivedPrompts[0], "Try :sys-diag");
             } finally {
                 await orchestrator.close();
                 store.close();

@@ -300,14 +300,26 @@ export function formatCliUsage(): string {
 
 export function createDynamicTokenResolver(
     options: HarnessTuiCliOptions,
-    discovered: boolean,
+    discoveredToken: boolean,
     dataDir?: string,
     env: NodeJS.ProcessEnv = process.env,
 ): (() => string | undefined) | undefined {
-    if (!discovered) {
+    if (!discoveredToken) {
         return undefined;
     }
     return () => discoverLocalRuntime(dataDir, env)?.token ?? options.token;
+}
+
+export function createDynamicUrlResolver(
+    options: HarnessTuiCliOptions,
+    discoveredUrl: boolean,
+    dataDir?: string,
+    env: NodeJS.ProcessEnv = process.env,
+): (() => string) | undefined {
+    if (!discoveredUrl) {
+        return undefined;
+    }
+    return () => discoverLocalRuntime(dataDir, env)?.url ?? options.url;
 }
 
 export async function runHarnessTuiCli(
@@ -335,9 +347,17 @@ export async function runHarnessTuiCli(
         return;
     }
 
-    const getToken = createDynamicTokenResolver(options, resolved.discovered, undefined, env);
+    const { hasExplicitToken } = detectExplicitConnectionArgs(argv, env);
+    const getBaseUrl = createDynamicUrlResolver(options, resolved.discovered, undefined, env);
+    const getToken = createDynamicTokenResolver(
+        options,
+        resolved.discovered && !hasExplicitToken,
+        undefined,
+        env,
+    );
     const client = new HarnessClient({
         baseUrl: options.url,
+        ...(getBaseUrl !== undefined ? { getBaseUrl } : {}),
         token: options.token,
         ...(getToken !== undefined ? { getToken } : {}),
         clientKind: "tui",

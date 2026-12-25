@@ -2708,4 +2708,295 @@ describe("HarnessClient & ConnectionSupervisor", () => {
             serverEndpoint.close();
         }
     });
+
+    it("Iter-C1: cascades project.deleted, aborts terminated active threads, updates turn.completed tokens, handles diff comment edit/delete, guards pre-snapshot seq, & cancels stale refreshMemories", async () => {
+        const sockets: FakeWebSocket[] = [];
+        let fetchCount = 0;
+        let resolveFirstFetch!: () => void;
+        const client = new HarnessClient({
+            baseUrl: "http://127.0.0.1:4310",
+            token: "tok-c1",
+            webSocketFactory: (url) => {
+                const ws = new FakeWebSocket(url);
+                sockets.push(ws);
+                return ws;
+            },
+            fetch: async () => {
+                fetchCount += 1;
+                const callNum = fetchCount;
+                if (callNum === 1) {
+                    await new Promise<void>((r) => {
+                        resolveFirstFetch = r;
+                    });
+                    return {
+                        ok: true,
+                        status: 200,
+                        json: async () => ({
+                            memories: [
+                                {
+                                    id: "mem_stale",
+                                    scope: "global",
+                                    key: "stale",
+                                    title: "Stale",
+                                    content: "old",
+                                    tags: [],
+                                    createdAt: "2026-01-01T00:00:00.000Z",
+                                    updatedAt: "2026-01-01T00:00:00.000Z",
+                                },
+                            ],
+                        }),
+                    } as unknown as Response;
+                }
+                return {
+                    ok: true,
+                    status: 200,
+                    json: async () => ({
+                        memories: [
+                            {
+                                id: "mem_fresh",
+                                scope: "global",
+                                key: "fresh",
+                                title: "Fresh",
+                                content: "new",
+                                tags: [],
+                                createdAt: "2026-01-01T00:00:00.000Z",
+                                updatedAt: "2026-01-01T00:00:00.000Z",
+                            },
+                        ],
+                    }),
+                } as unknown as Response;
+            },
+        });
+
+        assert.equal(
+            client.deriveTerminalUrl("thr_1"),
+            "ws://127.0.0.1:4310/terminal?token=tok-c1&threadId=thr_1",
+        );
+
+        client.connect();
+        completeHandshake(sockets[0], "log_c1", 5);
+
+        // Pre-snapshot event_delta MUST NOT advance shellSeq before shell_snapshot arrives
+        sockets[0].receiveServer({
+            type: "event_delta",
+            events: [
+                {
+                    seq: 99,
+                    eventLogId: "log_c1",
+                    timestamp: "2026-01-01T00:00:05.000Z",
+                    event: {
+                        type: "instances.updated",
+                        instances: [],
+                        controlConnected: false,
+                    },
+                },
+            ],
+        });
+        assert.equal(client.getSnapshot().shellHydrated, false);
+        assert.equal(client.getSnapshot().shellSeq, 0);
+
+        sockets[0].receiveServer({
+            type: "shell_snapshot",
+            snapshot: makeShellSnapshot({
+                eventLogId: "log_c1",
+                seq: 10,
+                threads: [makeThread("thr_1", { projectId: "proj_1", runState: "running" })],
+                pendingApprovals: [
+                    {
+                        id: "apr_1",
+                        threadId: "thr_1",
+                        threadPath: "/aaaa1111/main",
+                        source: "bridge",
+                        toolName: "ds_bash_run",
+                        summary: "Run ls",
+                        status: "pending",
+                        createdAt: "2026-01-01T00:00:00.000Z",
+                    },
+                ],
+                schedules: [
+                    {
+                        id: "sched_1",
+                        projectId: "proj_1",
+                        name: "Daily",
+                        cronExpr: "0 9 * * *",
+                        prompt: "check",
+                        enabled: true,
+                        createdAt: "2026-01-01T00:00:00.000Z",
+                    },
+                ],
+            }),
+        });
+        client.selectThread("thr_1");
+        sockets[0].receiveServer({
+            type: "thread_snapshot",
+            snapshot: makeThreadSnapshot({
+                eventLogId: "log_c1",
+                seq: 10,
+                thread: makeThread("thr_1", { projectId: "proj_1", runState: "running" }),
+                queuedTurns: [
+                    {
+                        id: "q_1",
+                        threadId: "thr_1",
+                        state: "queued",
+                        inputText: "queued",
+                        mode: "followUp",
+                        startedAt: "2026-01-01T00:00:00.000Z",
+                    },
+                ],
+                diffComments: [
+                    {
+                        id: "c_1",
+                        threadId: "thr_1",
+                        filePath: "a.ts",
+                        line: 1,
+                        body: "v1",
+                        resolved: false,
+                        createdAt: "2026-01-01T00:00:00.000Z",
+                    },
+                ],
+            }),
+        });
+
+        // diff.comment_updated & diff.comment_deleted
+        sockets[0].receiveServer({
+            type: "event_delta",
+            events: [
+                {
+                    seq: 11,
+                    eventLogId: "log_c1",
+                    timestamp: "2026-01-01T00:00:11.000Z",
+                    threadId: "thr_1",
+                    event: {
+                        type: "diff.comment_updated",
+                        threadId: "thr_1",
+                        commentId: "c_1",
+                        body: "v2",
+                    },
+                },
+            ],
+        });
+        assert.equal(client.getSnapshot().threadDetails.thr_1?.diffComments[0]?.body, "v2");
+
+        sockets[0].receiveServer({
+            type: "event_delta",
+            events: [
+                {
+                    seq: 12,
+                    eventLogId: "log_c1",
+                    timestamp: "2026-01-01T00:00:12.000Z",
+                    threadId: "thr_1",
+                    event: {
+                        type: "diff.comment_deleted",
+                        threadId: "thr_1",
+                        commentId: "c_1",
+                    },
+                },
+            ],
+        });
+        assert.equal(client.getSnapshot().threadDetails.thr_1?.diffComments.length, 0);
+
+        // turn.completed updates totalTokens & latest*Tokens
+        sockets[0].receiveServer({
+            type: "event_delta",
+            events: [
+                {
+                    seq: 13,
+                    eventLogId: "log_c1",
+                    timestamp: "2026-01-01T00:00:13.000Z",
+                    threadId: "thr_1",
+                    event: {
+                        type: "turn.completed",
+                        turn: {
+                            id: "turn_1",
+                            threadId: "thr_1",
+                            state: "completed",
+                            inputText: "hi",
+                            mode: "followUp",
+                            tokenUsage: { inputTokens: 200, outputTokens: 50, cachedTokens: 40 },
+                            startedAt: "2026-01-01T00:00:01.000Z",
+                            finishedAt: "2026-01-01T00:00:13.000Z",
+                        },
+                    },
+                },
+            ],
+        });
+        assert.equal(client.getSnapshot().threads.thr_1?.totalTokens, 250);
+        assert.equal(client.getSnapshot().threads.thr_1?.latestInputTokens, 200);
+
+        // thread.terminated transitions active runState -> aborted & clears queuedTurns
+        sockets[0].receiveServer({
+            type: "event_delta",
+            events: [
+                {
+                    seq: 14,
+                    eventLogId: "log_c1",
+                    timestamp: "2026-01-01T00:00:14.000Z",
+                    threadId: "thr_1",
+                    event: {
+                        type: "turn.started",
+                        turn: {
+                            id: "turn_2",
+                            threadId: "thr_1",
+                            state: "running",
+                            inputText: "work",
+                            mode: "followUp",
+                            startedAt: "2026-01-01T00:00:14.000Z",
+                        },
+                    },
+                },
+                {
+                    seq: 15,
+                    eventLogId: "log_c1",
+                    timestamp: "2026-01-01T00:00:15.000Z",
+                    threadId: "thr_1",
+                    event: {
+                        type: "thread.terminated",
+                        threadId: "thr_1",
+                        path: "/aaaa1111/main",
+                    },
+                },
+            ],
+        });
+        assert.equal(client.getSnapshot().threads.thr_1?.runState, "aborted");
+        assert.equal(client.getSnapshot().threadDetails.thr_1?.queuedTurns.length, 0);
+
+        // project.deleted cascades across threads, details, activeThreadId, sessions, approvals, schedules
+        sockets[0].receiveServer({
+            type: "event_delta",
+            events: [
+                {
+                    seq: 16,
+                    eventLogId: "log_c1",
+                    timestamp: "2026-01-01T00:00:16.000Z",
+                    projectId: "proj_1",
+                    event: {
+                        type: "project.deleted",
+                        projectId: "proj_1",
+                    },
+                },
+            ],
+        });
+        assert.equal(Object.keys(client.getSnapshot().projects).length, 0);
+        assert.equal(client.getSnapshot().threads.thr_1, undefined);
+        assert.equal(client.getSnapshot().threadDetails.thr_1, undefined);
+        assert.equal(client.getSnapshot().activeThreadId, undefined);
+        assert.equal(Object.keys(client.getSnapshot().sessions).length, 0);
+        assert.equal(Object.keys(client.getSnapshot().pendingApprovals).length, 0);
+        assert.equal(Object.keys(client.getSnapshot().schedules).length, 0);
+
+        // refreshMemories cancellation race: stale first call MUST NOT overwrite newer second call
+        const pSlow = client.refreshMemories();
+        const pFast = client.refreshMemories();
+        await pFast;
+        assert.deepEqual(Object.keys(client.getSnapshot().memories), ["mem_fresh"]);
+        resolveFirstFetch();
+        await pSlow;
+        assert.deepEqual(Object.keys(client.getSnapshot().memories), ["mem_fresh"]);
+
+        // resync() sets needsResync = true
+        client.resync();
+        assert.equal(client.getSnapshot().needsResync, true);
+
+        client.disconnect();
+    });
 });

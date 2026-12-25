@@ -4,11 +4,35 @@ import type { Writable } from "node:stream";
 import { WebSocket, type RawData } from "ws";
 
 export const TERMINAL_SCROLLBACK_MAX_BYTES = 32 * 1024;
+export const DEFAULT_TERMINAL_IDLE_TIMEOUT_MS = 5 * 60_000;
 const DEFAULT_COLS = 100;
 const DEFAULT_ROWS = 30;
 
+const STRIPPED_TERMINAL_ENV_KEYS: ReadonlySet<string> = new Set([
+    "PORT",
+    "ELECTRON_RUN_AS_NODE",
+    "TMUX",
+    "TMUX_PANE",
+    "STY",
+]);
+
+export function buildTerminalEnv(baseEnv: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+    const next: NodeJS.ProcessEnv = {};
+    for (const [key, value] of Object.entries(baseEnv)) {
+        if (value === undefined) continue;
+        if (STRIPPED_TERMINAL_ENV_KEYS.has(key)) continue;
+        if (key.startsWith("ZELLIJ")) continue;
+        next[key] = value;
+    }
+    next.TERM = next.TERM && next.TERM.trim().length > 0 ? next.TERM : "xterm-256color";
+    if (process.platform !== "win32" && (!next.SHELL || next.SHELL.trim().length === 0)) {
+        next.SHELL = "/bin/bash";
+    }
+    return next;
+}
+
 const PYTHON_PTY_HELPER = `
-import fcntl, os, pty, select, signal, struct, sys, termios
+import fcntl, os, pty, select, signal, struct, sys, termios, time
 
 shell = sys.argv[1] if len(sys.argv) > 1 else "/bin/sh"
 cols = int(sys.argv[2]) if len(sys.argv) > 2 else 100
@@ -33,7 +57,35 @@ try:
 except OSError:
     ctrl_fd = None
 
+terminating = False
+
+def terminate_child_group():
+    try:
+        os.killpg(pid, signal.SIGTERM)
+    except OSError:
+        pass
+    deadline = time.monotonic() + 0.25
+    while time.monotonic() < deadline:
+        try:
+            wpid, status = os.waitpid(pid, os.WNOHANG)
+            if wpid == pid:
+                return status
+        except ChildProcessError:
+            return 0
+        time.sleep(0.02)
+    try:
+        os.killpg(pid, signal.SIGKILL)
+    except OSError:
+        pass
+    try:
+        _, status = os.waitpid(pid, 0)
+        return status
+    except ChildProcessError:
+        return 0
+
 def handle_term(signum, frame):
+    global terminating
+    terminating = True
     try:
         os.killpg(pid, signal.SIGTERM)
     except OSError:
@@ -45,7 +97,7 @@ signal.signal(signal.SIGHUP, handle_term)
 ctrl_buf = b""
 stdin_open = True
 
-while True:
+while not terminating:
     fds = [master_fd]
     if stdin_open:
         fds.append(0)
@@ -106,11 +158,8 @@ while True:
         code = os.WEXITSTATUS(status) if os.WIFEXITED(status) else 1
         sys.exit(code)
 
-try:
-    _, status = os.waitpid(pid, 0)
-    code = os.WEXITSTATUS(status) if os.WIFEXITED(status) else 0
-except ChildProcessError:
-    code = 0
+status = terminate_child_group()
+code = os.WEXITSTATUS(status) if os.WIFEXITED(status) else 0
 sys.exit(code)
 `;
 
@@ -173,6 +222,7 @@ interface ManagedTerminalSession {
     rows: number;
     exited: boolean;
     exitCode: number | null;
+    idleTimer?: ReturnType<typeof setTimeout>;
 }
 
 export interface TerminalClientMessage {
@@ -186,9 +236,14 @@ export interface TerminalClientMessage {
 export class TerminalSessionManager {
     readonly #sessions = new Map<string, ManagedTerminalSession>();
     readonly #maxScrollbackBytes: number;
+    readonly #idleTimeoutMs: number;
 
-    constructor(maxScrollbackBytes = TERMINAL_SCROLLBACK_MAX_BYTES) {
+    constructor(
+        maxScrollbackBytes = TERMINAL_SCROLLBACK_MAX_BYTES,
+        idleTimeoutMs = DEFAULT_TERMINAL_IDLE_TIMEOUT_MS,
+    ) {
         this.#maxScrollbackBytes = maxScrollbackBytes;
+        this.#idleTimeoutMs = idleTimeoutMs;
     }
 
     hasSession(threadId: string): boolean {
@@ -207,6 +262,10 @@ export class TerminalSessionManager {
         }
 
         const activeSession = session;
+        if (activeSession.idleTimer !== undefined) {
+            clearTimeout(activeSession.idleTimer);
+            activeSession.idleTimer = undefined;
+        }
         activeSession.clients.add(socket);
 
         this.#sendJson(socket, {
@@ -231,6 +290,26 @@ export class TerminalSessionManager {
 
         const detach = (): void => {
             activeSession.clients.delete(socket);
+            if (
+                activeSession.clients.size === 0 &&
+                !activeSession.exited &&
+                this.#idleTimeoutMs > 0
+            ) {
+                if (activeSession.idleTimer !== undefined) {
+                    clearTimeout(activeSession.idleTimer);
+                }
+                const timer = setTimeout(() => {
+                    activeSession.idleTimer = undefined;
+                    if (
+                        activeSession.clients.size === 0 &&
+                        this.#sessions.get(threadId) === activeSession
+                    ) {
+                        this.closeThread(threadId);
+                    }
+                }, this.#idleTimeoutMs);
+                timer.unref();
+                activeSession.idleTimer = timer;
+            }
         };
         socket.on("close", detach);
         socket.on("error", detach);
@@ -261,10 +340,9 @@ export class TerminalSessionManager {
     }
 
     #spawnSession(threadId: string, projectId: string, cwd: string): ManagedTerminalSession {
+        const env = buildTerminalEnv(process.env);
         const shell =
-            process.platform === "win32"
-                ? process.env.COMSPEC || "cmd.exe"
-                : process.env.SHELL || "/bin/bash";
+            process.platform === "win32" ? env.COMSPEC || "cmd.exe" : env.SHELL || "/bin/bash";
         const usePty = isPython3PtyAvailable();
 
         let child: ChildProcess;
@@ -278,10 +356,7 @@ export class TerminalSessionManager {
                     cwd,
                     detached: true,
                     stdio: ["pipe", "pipe", "pipe", "pipe"],
-                    env: {
-                        ...process.env,
-                        TERM: process.env.TERM || "xterm-256color",
-                    },
+                    env,
                 },
             );
             const fd3 = child.stdio[3];
@@ -294,10 +369,7 @@ export class TerminalSessionManager {
                 cwd,
                 detached: process.platform !== "win32",
                 stdio: ["pipe", "pipe", "pipe"],
-                env: {
-                    ...process.env,
-                    TERM: process.env.TERM || "xterm-256color",
-                },
+                env,
             });
         }
 
@@ -330,6 +402,10 @@ export class TerminalSessionManager {
         child.on("exit", (code) => {
             session.exited = true;
             session.exitCode = code;
+            if (session.idleTimer !== undefined) {
+                clearTimeout(session.idleTimer);
+                session.idleTimer = undefined;
+            }
             if (this.#sessions.get(threadId) === session) {
                 this.#sessions.delete(threadId);
             }
@@ -341,6 +417,10 @@ export class TerminalSessionManager {
         child.on("error", (error) => {
             session.exited = true;
             session.exitCode = 1;
+            if (session.idleTimer !== undefined) {
+                clearTimeout(session.idleTimer);
+                session.idleTimer = undefined;
+            }
             if (this.#sessions.get(threadId) === session) {
                 this.#sessions.delete(threadId);
             }
@@ -435,6 +515,10 @@ export class TerminalSessionManager {
     }
 
     #terminateSession(session: ManagedTerminalSession): void {
+        if (session.idleTimer !== undefined) {
+            clearTimeout(session.idleTimer);
+            session.idleTimer = undefined;
+        }
         if (!session.exited) {
             session.exited = true;
             try {

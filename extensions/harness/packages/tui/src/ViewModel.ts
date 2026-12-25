@@ -193,6 +193,35 @@ export function isReadOnlyThread(thread: Pick<ThreadRecord, "lifecycle">): boole
     return thread.lifecycle === "terminated" || thread.lifecycle === "archived";
 }
 
+export function formatCompactTokenCount(tokens: number): string {
+    if (!Number.isFinite(tokens) || tokens < 0) {
+        return "0";
+    }
+    if (tokens >= 1_000_000) {
+        return `${(tokens / 1_000_000).toFixed(1)}M`;
+    }
+    if (tokens >= 1_000) {
+        return `${(tokens / 1_000).toFixed(1)}k`;
+    }
+    return String(Math.round(tokens));
+}
+
+export function formatThreadContextSummary(thread: ThreadRecord): string {
+    const activeInput = thread.latestInputTokens;
+    const contextWindow = thread.contextWindow;
+    if (activeInput !== undefined && contextWindow !== undefined && contextWindow > 0) {
+        const pct = Math.min(100, Math.round((activeInput / contextWindow) * 100));
+        return `ctx ${formatCompactTokenCount(activeInput)}/${formatCompactTokenCount(contextWindow)} (${pct}%)`;
+    }
+    if (activeInput !== undefined) {
+        return `ctx ${formatCompactTokenCount(activeInput)}`;
+    }
+    if (thread.totalTokens !== undefined && thread.totalTokens > 0) {
+        return `${formatCompactTokenCount(thread.totalTokens)} tok`;
+    }
+    return "";
+}
+
 function compareStrings(a: string, b: string): number {
     if (a < b) {
         return -1;

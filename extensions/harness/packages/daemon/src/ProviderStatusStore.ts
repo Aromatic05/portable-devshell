@@ -22,6 +22,7 @@ import { formatQuotaSummary, type UsageQuotaManager } from "./UsageQuotaManager.
 
 export const DEFAULT_PROVIDER_PROBE_TIMEOUT_MS = 15_000;
 export const DEFAULT_BACKGROUND_REFRESH_DELAY_MS = 300;
+const MAX_TRANSIENT_FAILURE_RETENTION = 2;
 
 const EMPTY_CAPABILITIES: DriverCapabilities = {
     streaming: false,
@@ -294,6 +295,10 @@ export class ProviderStatusStore {
 
     readonly #entries = new Map<string, DriverStatusEntry>();
     readonly #inFlightProbes = new Map<string, Promise<DriverStatusEntry>>();
+    readonly #inFlightModelRefreshes = new Map<string, Promise<DriverStatusEntry>>();
+    readonly #consecutiveFailures = new Map<string, number>();
+    readonly #persistSeq = new Map<string, number>();
+    readonly #persistChains = new Map<string, Promise<void>>();
     readonly #activeProbeControllers = new Set<AbortController>();
     #backgroundRefreshScheduled = false;
     #backgroundTimer?: ReturnType<typeof setTimeout>;
@@ -357,6 +362,7 @@ export class ProviderStatusStore {
 
     invalidateMemoryCache(): void {
         this.#entries.clear();
+        this.#consecutiveFailures.clear();
     }
 
     /**
@@ -461,7 +467,16 @@ export class ProviderStatusStore {
      */
     async deleteInstance(driverInstanceId: string): Promise<void> {
         this.#entries.delete(driverInstanceId);
-        await unlink(this.getCacheFilePath(driverInstanceId)).catch(() => undefined);
+        this.#consecutiveFailures.delete(driverInstanceId);
+        const nextSeq = (this.#persistSeq.get(driverInstanceId) ?? 0) + 1;
+        this.#persistSeq.set(driverInstanceId, nextSeq);
+        const filePath = this.getCacheFilePath(driverInstanceId);
+        await this.#enqueuePersistTask(driverInstanceId, async () => {
+            if (this.#persistSeq.get(driverInstanceId) !== nextSeq) {
+                return;
+            }
+            await unlink(filePath).catch(() => undefined);
+        });
         this.#broadcastIfDigestChanged();
     }
 
@@ -486,29 +501,47 @@ export class ProviderStatusStore {
             return await this.probeInstance(driverInstanceId, signal);
         }
 
-        const handle = this.#createLinkedProbeController(signal);
-        try {
-            const refreshedModels = await driver.refreshModels(config, handle.controller.signal);
-            const base = this.#buildEntryFromCacheOrFallback(config);
-            const mergedModels = mergeModelDescriptors(base.models, refreshedModels);
-            const updated: DriverStatusEntry = this.#attachUsage(
-                {
-                    ...base,
-                    config,
-                    capabilities: driver.capabilities,
-                    checkedAt: new Date().toISOString(),
-                    modelsIncomplete: false,
-                    ...(mergedModels !== undefined ? { models: mergedModels } : {}),
-                },
-                config,
-            );
-            this.#entries.set(config.id, updated);
-            await this.#persistEntry(updated);
-            this.#broadcastIfDigestChanged();
-            return updated;
-        } finally {
-            this.#releaseProbeController(handle);
+        const existingRefresh = this.#inFlightModelRefreshes.get(driverInstanceId);
+        if (existingRefresh) {
+            return await existingRefresh;
         }
+
+        const refreshPromise = (async (): Promise<DriverStatusEntry> => {
+            const handle = this.#createLinkedProbeController(signal);
+            try {
+                const refreshedModels = await driver.refreshModels!(
+                    config,
+                    handle.controller.signal,
+                );
+                const latestConfig = this.#store.getDriverConfig(driverInstanceId) ?? config;
+                const base = this.#buildEntryFromCacheOrFallback(latestConfig);
+                const mergedModels = mergeModelDescriptors(base.models, refreshedModels);
+                const updated: DriverStatusEntry = this.#attachUsage(
+                    {
+                        ...base,
+                        config: latestConfig,
+                        capabilities: driver.capabilities,
+                        checkedAt: new Date().toISOString(),
+                        modelsIncomplete: false,
+                        ...(mergedModels !== undefined ? { models: mergedModels } : {}),
+                    },
+                    latestConfig,
+                );
+                this.#entries.set(latestConfig.id, updated);
+                await this.#persistEntry(updated);
+                this.#broadcastIfDigestChanged();
+                return updated;
+            } finally {
+                this.#releaseProbeController(handle);
+            }
+        })().finally(() => {
+            if (this.#inFlightModelRefreshes.get(driverInstanceId) === refreshPromise) {
+                this.#inFlightModelRefreshes.delete(driverInstanceId);
+            }
+        });
+
+        this.#inFlightModelRefreshes.set(driverInstanceId, refreshPromise);
+        return await refreshPromise;
     }
 
     /**
@@ -683,19 +716,31 @@ export class ProviderStatusStore {
             const health = await this.#runDriverProbe(driver, config, handle.controller.signal);
             const checkedAt = new Date().toISOString();
 
-            if (!health.available && hasPrevReady && prev) {
-                const retained = this.#buildRetainedWarningEntry(
-                    config,
-                    driver,
-                    prev,
-                    health.detail ?? "Provider probe returned unavailable (using cached status)",
-                    checkedAt,
-                    health.installed === false ? false : prev.available,
-                    health.installed,
-                );
-                this.#entries.set(config.id, retained);
-                await this.#persistEntry(retained);
-                return retained;
+            if (!health.available) {
+                const failures = (this.#consecutiveFailures.get(config.id) ?? 0) + 1;
+                this.#consecutiveFailures.set(config.id, failures);
+                if (
+                    hasPrevReady &&
+                    prev &&
+                    health.installed !== false &&
+                    failures <= MAX_TRANSIENT_FAILURE_RETENTION
+                ) {
+                    const retained = this.#buildRetainedWarningEntry(
+                        config,
+                        driver,
+                        prev,
+                        health.detail ??
+                            "Provider probe returned unavailable (using cached status)",
+                        checkedAt,
+                        prev.available,
+                        health.installed,
+                    );
+                    this.#entries.set(config.id, retained);
+                    await this.#persistEntry(retained);
+                    return retained;
+                }
+            } else {
+                this.#consecutiveFailures.delete(config.id);
             }
 
             const probedModels = extractModelsFromHealth(health);
@@ -760,7 +805,10 @@ export class ProviderStatusStore {
                       ? error
                       : String(error);
 
-            if (hasPrevReady && prev) {
+            const failures = (this.#consecutiveFailures.get(config.id) ?? 0) + 1;
+            this.#consecutiveFailures.set(config.id, failures);
+
+            if (hasPrevReady && prev && failures <= MAX_TRANSIENT_FAILURE_RETENTION) {
                 const retained = this.#buildRetainedWarningEntry(
                     config,
                     driver,
@@ -778,13 +826,18 @@ export class ProviderStatusStore {
             const configModels = buildConfigModels(config);
             const failedEntry = this.#attachUsage(
                 {
+                    ...(prev ?? {}),
                     config,
                     capabilities: driver.capabilities,
                     available: false,
                     status: "error",
                     checkedAt,
                     detail: message,
-                    ...(configModels !== undefined ? { models: configModels } : {}),
+                    ...(prev?.models !== undefined
+                        ? { models: prev.models }
+                        : configModels !== undefined
+                          ? { models: configModels }
+                          : {}),
                 },
                 config,
             );
@@ -953,10 +1006,31 @@ export class ProviderStatusStore {
         }
     }
 
+    #enqueuePersistTask(driverInstanceId: string, task: () => Promise<void>): Promise<void> {
+        const previous = this.#persistChains.get(driverInstanceId) ?? Promise.resolve();
+        const next = previous.catch(() => undefined).then(task);
+        const tracked = next.finally(() => {
+            if (this.#persistChains.get(driverInstanceId) === tracked) {
+                this.#persistChains.delete(driverInstanceId);
+            }
+        });
+        this.#persistChains.set(driverInstanceId, tracked);
+        return tracked;
+    }
+
     async #persistEntry(entry: DriverStatusEntry): Promise<void> {
         if (this.#closed) return;
-        const filePath = this.getCacheFilePath(entry.config.id);
-        await writeAtomicJson0600(filePath, sanitizeEntryForDisk(entry)).catch(() => undefined);
+        const id = entry.config.id;
+        const writeSeq = (this.#persistSeq.get(id) ?? 0) + 1;
+        this.#persistSeq.set(id, writeSeq);
+        const filePath = this.getCacheFilePath(id);
+        const sanitized = sanitizeEntryForDisk(entry);
+        await this.#enqueuePersistTask(id, async () => {
+            if (this.#closed || this.#persistSeq.get(id) !== writeSeq) {
+                return;
+            }
+            await writeAtomicJson0600(filePath, sanitized).catch(() => undefined);
+        });
     }
 
     #broadcastIfDigestChanged(precomputed?: DriverStatusEntry[]): void {

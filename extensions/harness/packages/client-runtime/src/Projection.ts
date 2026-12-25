@@ -221,6 +221,16 @@ export function getTurnState(
     return undefined;
 }
 
+function isActiveRunState(runState: RunState): boolean {
+    return (
+        runState === "queued" ||
+        runState === "starting" ||
+        runState === "running" ||
+        runState === "waiting_approval" ||
+        runState === "settling"
+    );
+}
+
 export function applyShellSnapshot(
     state: HarnessClientState,
     snapshot: ShellSnapshot,
@@ -260,7 +270,9 @@ export function applyShellSnapshot(
         ...state,
         eventLogId: snapshot.eventLogId,
         shellSeq:
-            logChanged || state.needsResync ? snapshot.seq : Math.max(state.shellSeq, snapshot.seq),
+            logChanged || state.needsResync || !state.shellHydrated
+                ? snapshot.seq
+                : Math.max(state.shellSeq, snapshot.seq),
         shellHydrated: true,
         needsResync: false,
         projects: indexById(snapshot.projects),
@@ -417,6 +429,8 @@ function resolveEventThreadId(envelope: StoredEventEnvelope): string | undefined
         case "checkpoint.recorded":
         case "diff.updated":
         case "diff.comment_resolved":
+        case "diff.comment_updated":
+        case "diff.comment_deleted":
             return event.threadId;
         case "permissions.updated":
             return event.threadId;
@@ -732,6 +746,44 @@ function applyEventToThreadDetail(
                 diffComments: changed ? diffComments : detail.diffComments,
             };
         }
+        case "diff.comment_updated": {
+            let changed = false;
+            const diffComments = detail.diffComments.map((comment) => {
+                if (comment.id !== event.commentId) {
+                    return comment;
+                }
+                changed = true;
+                return {
+                    ...comment,
+                    body: event.body,
+                };
+            });
+            return {
+                ...detail,
+                seq: envelope.seq,
+                diffComments: changed ? diffComments : detail.diffComments,
+            };
+        }
+        case "diff.comment_deleted": {
+            const diffComments = detail.diffComments.filter(
+                (comment) => comment.id !== event.commentId,
+            );
+            return {
+                ...detail,
+                seq: envelope.seq,
+                diffComments:
+                    diffComments.length === detail.diffComments.length
+                        ? detail.diffComments
+                        : diffComments,
+            };
+        }
+        case "thread.terminated": {
+            return {
+                ...detail,
+                seq: envelope.seq,
+                queuedTurns: detail.queuedTurns.length === 0 ? detail.queuedTurns : [],
+            };
+        }
         case "permissions.updated": {
             if (event.rules === undefined) {
                 return {
@@ -777,14 +829,127 @@ function applyShellEvent(
             };
         }
         case "project.deleted": {
-            if (!(event.projectId in state.projects)) {
+            const hasProject = event.projectId in state.projects;
+            const deletedThreadIds = new Set<string>();
+            for (const [id, thread] of Object.entries(state.threads)) {
+                if (thread.projectId === event.projectId) {
+                    deletedThreadIds.add(id);
+                }
+            }
+            const deletedSids = new Set<string>();
+            for (const [sid, session] of Object.entries(state.sessions)) {
+                if (session.projectId === event.projectId) {
+                    deletedSids.add(sid);
+                }
+            }
+
+            let threadsChanged = false;
+            const nextThreads: Record<string, ThreadRecord> = {};
+            for (const [id, thread] of Object.entries(state.threads)) {
+                if (deletedThreadIds.has(id)) {
+                    threadsChanged = true;
+                } else {
+                    nextThreads[id] = thread;
+                }
+            }
+
+            let detailsChanged = false;
+            const nextDetails: Record<string, ThreadDetailState> = {};
+            for (const [id, detail] of Object.entries(state.threadDetails)) {
+                if (deletedThreadIds.has(id)) {
+                    detailsChanged = true;
+                } else {
+                    nextDetails[id] = detail;
+                }
+            }
+
+            let sessionsChanged = false;
+            const nextSessions: Record<string, SessionRecord> = {};
+            for (const [sid, session] of Object.entries(state.sessions)) {
+                if (deletedSids.has(sid)) {
+                    sessionsChanged = true;
+                } else {
+                    nextSessions[sid] = session;
+                }
+            }
+
+            let approvalsChanged = false;
+            const nextApprovals: Record<string, ApprovalRecord> = {};
+            for (const [id, approval] of Object.entries(state.pendingApprovals)) {
+                if (deletedThreadIds.has(approval.threadId)) {
+                    approvalsChanged = true;
+                } else {
+                    nextApprovals[id] = approval;
+                }
+            }
+
+            let schedulesChanged = false;
+            const nextSchedules: Record<string, ScheduleRecord> = {};
+            for (const [id, schedule] of Object.entries(state.schedules)) {
+                if (schedule.projectId === event.projectId) {
+                    schedulesChanged = true;
+                } else {
+                    nextSchedules[id] = schedule;
+                }
+            }
+
+            let memoriesChanged = false;
+            const nextMemories: Record<string, MemoryRecord> = {};
+            for (const [id, memory] of Object.entries(state.memories)) {
+                if (
+                    memory.projectId === event.projectId ||
+                    (memory.threadId !== undefined && deletedThreadIds.has(memory.threadId))
+                ) {
+                    memoriesChanged = true;
+                } else {
+                    nextMemories[id] = memory;
+                }
+            }
+
+            let boardPostsChanged = false;
+            const nextBoardPosts: Record<string, BoardPostRecord[]> = {};
+            for (const [sid, posts] of Object.entries(state.boardPosts)) {
+                if (deletedSids.has(sid)) {
+                    boardPostsChanged = true;
+                } else {
+                    nextBoardPosts[sid] = posts;
+                }
+            }
+
+            const clearActive =
+                state.activeThreadId !== undefined && deletedThreadIds.has(state.activeThreadId);
+
+            if (
+                !hasProject &&
+                !threadsChanged &&
+                !detailsChanged &&
+                !sessionsChanged &&
+                !approvalsChanged &&
+                !schedulesChanged &&
+                !memoriesChanged &&
+                !boardPostsChanged &&
+                !clearActive
+            ) {
                 return state;
             }
-            const projects = { ...state.projects };
-            delete projects[event.projectId];
+
+            let nextProjects = state.projects;
+            if (hasProject) {
+                nextProjects = { ...state.projects };
+                delete nextProjects[event.projectId];
+            }
+
             return {
                 ...state,
-                projects,
+                projects: nextProjects,
+                threads: threadsChanged ? nextThreads : state.threads,
+                threadDetails: detailsChanged ? nextDetails : state.threadDetails,
+                sessions: sessionsChanged ? nextSessions : state.sessions,
+                pendingApprovals: approvalsChanged ? nextApprovals : state.pendingApprovals,
+                schedules: schedulesChanged ? nextSchedules : state.schedules,
+                memories: memoriesChanged ? nextMemories : state.memories,
+                boardPosts: boardPostsChanged ? nextBoardPosts : state.boardPosts,
+                ...(clearActive ? { activeThreadId: undefined } : {}),
             };
         }
         case "session.created":
@@ -812,6 +977,9 @@ function applyShellEvent(
             if (existing === undefined) {
                 return state;
             }
+            const nextRunState: RunState = isActiveRunState(existing.runState)
+                ? "aborted"
+                : existing.runState;
             return {
                 ...state,
                 threads: {
@@ -819,6 +987,7 @@ function applyShellEvent(
                     [event.threadId]: {
                         ...existing,
                         lifecycle: "terminated",
+                        runState: nextRunState,
                         updatedAt: envelope.timestamp,
                     },
                 },
@@ -839,7 +1008,17 @@ function applyShellEvent(
                 }
             }
 
-            if (!hasThread && !hasDetail && !isActive && !approvalsChanged) {
+            let memoriesChanged = false;
+            const nextMemories: Record<string, MemoryRecord> = {};
+            for (const [id, memory] of Object.entries(state.memories)) {
+                if (memory.threadId === event.threadId) {
+                    memoriesChanged = true;
+                } else {
+                    nextMemories[id] = memory;
+                }
+            }
+
+            if (!hasThread && !hasDetail && !isActive && !approvalsChanged && !memoriesChanged) {
                 return state;
             }
 
@@ -860,6 +1039,7 @@ function applyShellEvent(
                 threads: nextThreads,
                 threadDetails: nextDetails,
                 pendingApprovals: approvalsChanged ? pendingApprovals : state.pendingApprovals,
+                memories: memoriesChanged ? nextMemories : state.memories,
                 ...(isActive ? { activeThreadId: undefined } : {}),
             };
         }
@@ -922,12 +1102,38 @@ function applyShellEvent(
             if (existing === undefined) {
                 return state;
             }
+            const usage = event.turn.tokenUsage;
+            let tokenPatch: Partial<ThreadRecord> = {};
+            if (usage !== undefined) {
+                const driverEntry = state.drivers.find(
+                    (entry) => entry.config.id === existing.driverInstanceId,
+                );
+                const cachedExcludedFromInput =
+                    existing.driverKind === "claude" ||
+                    (existing.driverKind === "native" &&
+                        driverEntry?.config.apiProtocol === "anthropic-messages");
+                const turnTokenDelta =
+                    usage.inputTokens +
+                    usage.outputTokens +
+                    (cachedExcludedFromInput ? (usage.cachedTokens ?? 0) : 0);
+                tokenPatch = {
+                    ...(turnTokenDelta > 0
+                        ? { totalTokens: (existing.totalTokens ?? 0) + turnTokenDelta }
+                        : {}),
+                    latestInputTokens: usage.inputTokens,
+                    ...(usage.cachedTokens !== undefined
+                        ? { latestCachedTokens: usage.cachedTokens }
+                        : {}),
+                    latestOutputTokens: usage.outputTokens,
+                };
+            }
             return {
                 ...state,
                 threads: {
                     ...state.threads,
                     [event.turn.threadId]: {
                         ...existing,
+                        ...tokenPatch,
                         runState: event.turn.state,
                         lastTurnId: event.turn.id,
                         lastActivity: event.turn.finishedAt ?? envelope.timestamp,
@@ -1165,6 +1371,8 @@ function applyShellEvent(
         case "diff.updated":
         case "diff.comment_added":
         case "diff.comment_resolved":
+        case "diff.comment_updated":
+        case "diff.comment_deleted":
             return state;
     }
 }
@@ -1184,7 +1392,9 @@ export function applyEventEnvelope(
         return markNeedsResync(state);
     }
 
-    const shouldApplyShell = state.eventLogId === undefined || envelope.seq > state.shellSeq;
+    // Do NOT advance shellSeq before shellHydrated is true so pre-snapshot event_deltas
+    // can never race with or suppress the initial shell_snapshot.
+    const shouldApplyShell = state.shellHydrated && envelope.seq > state.shellSeq;
     const shouldApplyDetail = existingDetail !== undefined && envelope.seq > existingDetail.seq;
 
     if (!shouldApplyShell && !shouldApplyDetail) {

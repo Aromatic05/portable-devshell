@@ -1,8 +1,8 @@
 import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { lstat, mkdir, mkdtemp, readFile, rm } from "node:fs/promises";
+import { lstat, mkdir, mkdtemp, readFile, realpath, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { promisify } from "node:util";
 
 import type {
@@ -33,6 +33,27 @@ function hasControlChar(value: string): boolean {
 export interface VcsServiceOptions {
     gitBin?: string;
     timeoutMs?: number;
+    worktreesRoot?: string;
+}
+
+const HARDENED_DIFF_PREFIX_ARGS: readonly string[] = [
+    "-c",
+    "core.quotepath=false",
+    "-c",
+    "diff.suppressBlankEmpty=false",
+    "diff",
+    "--find-renames",
+    "--no-color",
+    "--no-ext-diff",
+    "--no-textconv",
+    "--submodule=short",
+    "--src-prefix=a/",
+    "--dst-prefix=b/",
+];
+
+function isStrictSubpath(rootDir: string, candidatePath: string): boolean {
+    const rel = relative(rootDir, candidatePath);
+    return rel.length > 0 && !rel.startsWith("..") && !isAbsolute(rel);
 }
 
 interface GitExecResult {
@@ -79,6 +100,16 @@ export function validateGitCloneUrl(url: string): string {
     }
     if (/^(?:ext|fd)::/iu.test(trimmed)) {
         throw new Error(`Invalid git clone URL "${url}": forbidden Git remote helper protocol.`);
+    }
+    if (/^file:\/\//iu.test(trimmed)) {
+        throw new Error(`Invalid git clone URL "${url}": local file:// URLs are forbidden.`);
+    }
+    const isRemoteScheme = /^(?:https?|ssh|git):\/\/[^\s]+$/iu.test(trimmed);
+    const isScpStyle = /^[A-Za-z0-9._-]+@[A-Za-z0-9._-]+:[^\s]+$/u.test(trimmed);
+    if (!isRemoteScheme && !isScpStyle) {
+        throw new Error(
+            `Invalid git clone URL "${url}": only remote https://, http://, ssh://, git://, or SCP-style URLs are allowed.`,
+        );
     }
     return trimmed;
 }
@@ -266,10 +297,12 @@ function formatUntrackedPatch(
 export class VcsService {
     readonly #gitBin: string;
     readonly #timeoutMs: number;
+    readonly #worktreesRoot?: string;
 
     constructor(options: VcsServiceOptions = {}) {
         this.#gitBin = options.gitBin ?? "git";
         this.#timeoutMs = options.timeoutMs ?? 20_000;
+        this.#worktreesRoot = options.worktreesRoot ? resolve(options.worktreesRoot) : undefined;
     }
 
     async isGitRepo(repoPath: string): Promise<boolean> {
@@ -327,8 +360,26 @@ export class VcsService {
         repoPath: string,
         worktreePath: string,
         branchName?: string,
+        allowedWorktreesRoot?: string,
     ): Promise<void> {
         const resolvedWorktree = resolve(worktreePath);
+        const effectiveRoot = allowedWorktreesRoot
+            ? resolve(allowedWorktreesRoot)
+            : this.#worktreesRoot;
+        if (effectiveRoot !== undefined) {
+            if (!isStrictSubpath(effectiveRoot, resolvedWorktree)) {
+                throw new Error(
+                    `Refusing to remove worktree "${worktreePath}" outside allowed worktrees root.`,
+                );
+            }
+            const realRoot = await realpath(effectiveRoot).catch(() => effectiveRoot);
+            const realTarget = await realpath(resolvedWorktree).catch(() => undefined);
+            if (realTarget !== undefined && !isStrictSubpath(realRoot, realTarget)) {
+                throw new Error(
+                    `Refusing to remove worktree "${worktreePath}" whose realpath escapes allowed worktrees root.`,
+                );
+            }
+        }
         if (await this.isGitRepo(repoPath)) {
             await this.#git(repoPath, ["worktree", "remove", "--force", resolvedWorktree]).catch(
                 () => undefined,
@@ -624,7 +675,10 @@ export class VcsService {
         await mkdir(parent, { recursive: true });
         await execFileAsync(this.#gitBin, ["clone", "--", safeUrl, resolved], {
             cwd: parent,
-            env: process.env,
+            env: {
+                ...process.env,
+                GIT_TERMINAL_PROMPT: "0",
+            },
             timeout: Math.max(this.#timeoutMs, 120_000),
             maxBuffer: MAX_GIT_BUFFER_BYTES,
         });
@@ -641,38 +695,31 @@ export class VcsService {
             return [];
         }
 
+        const readOnlyEnv: NodeJS.ProcessEnv = {
+            ...process.env,
+            GIT_OPTIONAL_LOCKS: "0",
+        };
+
         if (safeBaseRef !== undefined) {
             const [diffRes, numstatRes, nameStatusRes, statusRes] = await Promise.all([
-                this.#git(repoPath, [
-                    "-c",
-                    "core.quotepath=false",
-                    "diff",
-                    "--no-color",
-                    safeBaseRef,
-                ]).catch(() => ({ stdout: "", stderr: "" })),
-                this.#git(repoPath, [
-                    "-c",
-                    "core.quotepath=false",
-                    "diff",
-                    "--numstat",
-                    "-z",
-                    safeBaseRef,
-                ]).catch(() => ({ stdout: "", stderr: "" })),
-                this.#git(repoPath, [
-                    "-c",
-                    "core.quotepath=false",
-                    "diff",
-                    "--name-status",
-                    "-z",
-                    safeBaseRef,
-                ]).catch(() => ({ stdout: "", stderr: "" })),
-                this.#git(repoPath, [
-                    "-c",
-                    "core.quotepath=false",
-                    "status",
-                    "--porcelain=v1",
-                    "-z",
-                ]).catch(() => ({ stdout: "", stderr: "" })),
+                this.#git(repoPath, [...HARDENED_DIFF_PREFIX_ARGS, safeBaseRef], readOnlyEnv).catch(
+                    () => ({ stdout: "", stderr: "" }),
+                ),
+                this.#git(
+                    repoPath,
+                    ["-c", "core.quotepath=false", "diff", "--numstat", "-z", safeBaseRef],
+                    readOnlyEnv,
+                ).catch(() => ({ stdout: "", stderr: "" })),
+                this.#git(
+                    repoPath,
+                    ["-c", "core.quotepath=false", "diff", "--name-status", "-z", safeBaseRef],
+                    readOnlyEnv,
+                ).catch(() => ({ stdout: "", stderr: "" })),
+                this.#git(
+                    repoPath,
+                    ["-c", "core.quotepath=false", "status", "--porcelain=v1", "-z"],
+                    readOnlyEnv,
+                ).catch(() => ({ stdout: "", stderr: "" })),
             ]);
 
             const files = parseGitDiffPatches(
@@ -698,13 +745,11 @@ export class VcsService {
             return files;
         }
 
-        const statusRes = await this.#git(repoPath, [
-            "-c",
-            "core.quotepath=false",
-            "status",
-            "--porcelain=v1",
-            "-z",
-        ]);
+        const statusRes = await this.#git(
+            repoPath,
+            ["-c", "core.quotepath=false", "status", "--porcelain=v1", "-z"],
+            readOnlyEnv,
+        );
         const rawTokens = statusRes.stdout.split("\0").filter((entry) => entry.length > 0);
         if (rawTokens.length === 0) {
             return [];
@@ -712,31 +757,26 @@ export class VcsService {
 
         let hasHead = true;
         try {
-            await this.#git(repoPath, ["rev-parse", "--verify", "HEAD"]);
+            await this.#git(repoPath, ["rev-parse", "--verify", "HEAD"], readOnlyEnv);
         } catch {
             hasHead = false;
         }
 
         const diffTargetArgs = hasHead ? ["HEAD"] : [];
         const [diffRes, numstatRes] = await Promise.all([
-            this.#git(repoPath, [
-                "-c",
-                "core.quotepath=false",
-                "diff",
-                "--no-color",
-                ...diffTargetArgs,
-            ]).catch(() => ({
+            this.#git(
+                repoPath,
+                [...HARDENED_DIFF_PREFIX_ARGS, ...diffTargetArgs],
+                readOnlyEnv,
+            ).catch(() => ({
                 stdout: "",
                 stderr: "",
             })),
-            this.#git(repoPath, [
-                "-c",
-                "core.quotepath=false",
-                "diff",
-                "--numstat",
-                "-z",
-                ...diffTargetArgs,
-            ]).catch(() => ({
+            this.#git(
+                repoPath,
+                ["-c", "core.quotepath=false", "diff", "--numstat", "-z", ...diffTargetArgs],
+                readOnlyEnv,
+            ).catch(() => ({
                 stdout: "",
                 stderr: "",
             })),

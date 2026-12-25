@@ -139,6 +139,7 @@ export interface TerminalExecResponse {
 
 export interface HarnessClientOptions {
     baseUrl: string;
+    getBaseUrl?: () => string;
     wsUrl?: string;
     rpcUrl?: string;
     transportMode?: HarnessTransportMode;
@@ -207,6 +208,14 @@ export function deriveRpcUrl(baseUrl: string, token?: string): string {
     return deriveEndpointWsUrl(baseUrl, "/rpc", token);
 }
 
+export function deriveTerminalUrl(baseUrl: string, threadId?: string, token?: string): string {
+    const parsed = new URL(deriveEndpointWsUrl(baseUrl, "/terminal", token));
+    if (threadId !== undefined && threadId.length > 0) {
+        parsed.searchParams.set("threadId", threadId);
+    }
+    return parsed.toString();
+}
+
 function appendTokenToWsUrl(wsUrl: string, token?: string): string {
     if (token === undefined || token.length === 0) {
         return wsUrl;
@@ -245,6 +254,7 @@ export class HarnessClient {
     private readonly threadCacheEvictionTimers = new Map<string, TimerHandle>();
     private readonly threadCacheOrder: string[] = [];
     private resyncRequested = false;
+    private refreshMemoriesSeq = 0;
 
     constructor(options: HarnessClientOptions) {
         this.options = options;
@@ -336,6 +346,7 @@ export class HarnessClient {
             return;
         }
         this.resyncRequested = true;
+        this.updateState(markNeedsResync(this.state));
         this.supervisor.resubscribeShell(undefined);
         if (this.state.activeThreadId !== undefined) {
             this.supervisor.subscribeThread(this.state.activeThreadId, undefined);
@@ -615,6 +626,23 @@ export class HarnessClient {
         );
     }
 
+    editDiffComment(
+        threadId: string,
+        commentId: string,
+        body: string,
+        options?: SendCommandOptions,
+    ): Promise<JsonValue> {
+        return this.sendCommand({ type: "diff.edit_comment", threadId, commentId, body }, options);
+    }
+
+    deleteDiffComment(
+        threadId: string,
+        commentId: string,
+        options?: SendCommandOptions,
+    ): Promise<JsonValue> {
+        return this.sendCommand({ type: "diff.delete_comment", threadId, commentId }, options);
+    }
+
     upsertDriver(config: DriverInstanceConfig, options?: SendCommandOptions): Promise<JsonValue> {
         return this.sendCommand({ type: "driver.upsert", config }, options);
     }
@@ -697,8 +725,11 @@ export class HarnessClient {
     }
 
     async refreshMemories(query?: ListMemoriesQuery): Promise<MemoryRecord[]> {
+        const seq = ++this.refreshMemoriesSeq;
         const memories = await this.listMemories(query);
-        this.hydrateMemories(memories);
+        if (seq === this.refreshMemoriesSeq) {
+            this.hydrateMemories(memories);
+        }
         return memories;
     }
 
@@ -756,6 +787,7 @@ export class HarnessClient {
         threadId: string,
         query?: string,
         limit?: number,
+        options?: { includeDirs?: boolean },
     ): Promise<WorkspaceFileListResponse> {
         const params = new URLSearchParams();
         if (query !== undefined && query.length > 0) {
@@ -763,6 +795,9 @@ export class HarnessClient {
         }
         if (limit !== undefined) {
             params.set("limit", String(limit));
+        }
+        if (options?.includeDirs === true) {
+            params.set("includeDirs", "true");
         }
         const qs = params.toString();
         const basePath = `/api/threads/${encodeURIComponent(threadId)}/files`;
@@ -840,7 +875,19 @@ export class HarnessClient {
         return { files: [] };
     }
 
+    deriveTerminalUrl(threadId?: string): string {
+        return deriveTerminalUrl(this.resolveBaseUrl(), threadId, this.resolveToken());
+    }
+
     // ---- Internal Transport & Projection Wiring ----
+
+    private resolveBaseUrl(): string {
+        const dynamic = this.options.getBaseUrl?.();
+        if (dynamic !== undefined && dynamic.trim().length > 0) {
+            return stripTrailingSlash(dynamic.trim());
+        }
+        return this.baseUrl;
+    }
 
     private resolveToken(): string | undefined {
         return this.options.getToken?.() ?? this.options.token;
@@ -851,7 +898,7 @@ export class HarnessClient {
         if (this.explicitWsUrl !== undefined) {
             return appendTokenToWsUrl(this.explicitWsUrl, token);
         }
-        return deriveWebSocketUrl(this.baseUrl, token);
+        return deriveWebSocketUrl(this.resolveBaseUrl(), token);
     }
 
     private resolveRpcUrl(): string {
@@ -859,7 +906,7 @@ export class HarnessClient {
         if (this.explicitRpcUrl !== undefined) {
             return appendTokenToWsUrl(this.explicitRpcUrl, token);
         }
-        return deriveRpcUrl(this.baseUrl, token);
+        return deriveRpcUrl(this.resolveBaseUrl(), token);
     }
 
     private getShellCursor(): ReplayCursor | undefined {
@@ -963,7 +1010,7 @@ export class HarnessClient {
         path: string,
         init?: { method?: string; body?: unknown },
     ): Promise<unknown> {
-        const url = `${this.baseUrl}${path.startsWith("/") ? path : `/${path}`}`;
+        const url = `${this.resolveBaseUrl()}${path.startsWith("/") ? path : `/${path}`}`;
         const headers: Record<string, string> = {
             accept: "application/json",
             ...this.options.headers,

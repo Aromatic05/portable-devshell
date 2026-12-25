@@ -10,7 +10,7 @@ import {
 import { HarnessDaemonSupervisor, type HarnessDaemonState } from "./DaemonSupervisor.js";
 
 const HARNESS_APPLICATION_ID = "harness";
-const HARNESS_WEB_PATH = "/web/extensions/harness";
+const HARNESS_WEB_PATH = "/web/extensions/harness/";
 
 let activeSupervisor: HarnessDaemonSupervisor | undefined;
 

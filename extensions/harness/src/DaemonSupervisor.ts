@@ -37,11 +37,26 @@ const INHERITED_ENV_KEYS = [
     "NO_PROXY",
     "SSH_AUTH_SOCK",
     "AROMATIC_API_KEY",
+    "AROMATIC_BASE_URL",
     "OPENAI_API_KEY",
+    "OPENAI_BASE_URL",
     "ANTHROPIC_API_KEY",
+    "ANTHROPIC_BASE_URL",
     "GEMINI_API_KEY",
+    "CLAUDE_CONFIG_DIR",
+    "CODEX_HOME",
+    "GH_TOKEN",
+    "GITHUB_TOKEN",
+    "GIT_SSH_COMMAND",
     "DEVSHELL_CONTROL_URL",
     "DEVSHELL_CONTROL_TOKEN",
+    "SHELL",
+    "USER",
+    "LOGNAME",
+    "TERM",
+    "LANG",
+    "LC_ALL",
+    "LC_CTYPE",
     "PATH",
     "HOME",
 ] as const;
@@ -316,12 +331,26 @@ export class HarnessDaemonSupervisor {
             webDistDir,
             "--json",
         ];
-        const vaultSecrets = await this.#readVaultSecrets();
-        const environment = this.#buildChildEnvironment(useTsx, gatewayToken, vaultSecrets);
         const abortController = new AbortController();
         this.#startAbort = abortController;
         this.#state = "starting";
         this.#lastError = undefined;
+
+        let vaultSecrets: Record<string, string>;
+        try {
+            vaultSecrets = await this.#readVaultSecrets();
+            if (abortController.signal.aborted) {
+                throw new Error("Harness daemon startup cancelled.");
+            }
+        } catch (error) {
+            if (this.#startAbort === abortController) {
+                this.#startAbort = undefined;
+            }
+            this.#state = abortController.signal.aborted ? "stopped" : "failed";
+            this.#lastError = formatErrorMessage(error);
+            throw error;
+        }
+        const environment = this.#buildChildEnvironment(useTsx, gatewayToken, vaultSecrets);
 
         let proc: HarnessManagedProcess;
         try {

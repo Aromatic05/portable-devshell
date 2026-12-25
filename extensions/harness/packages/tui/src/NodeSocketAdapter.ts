@@ -6,6 +6,7 @@ export interface NodeWebSocketAdapterOptions {
     readonly gatewayToken?: string;
     readonly headers?: Readonly<Record<string, string>>;
     readonly handshakeTimeoutMs?: number;
+    readonly protocols?: string | readonly string[];
 }
 
 type EventListenerFn = (event: unknown) => void;
@@ -80,7 +81,15 @@ export class NodeWebSocketAdapter implements WebSocketLike {
                 ? { handshakeTimeout: options.handshakeTimeoutMs }
                 : {}),
         };
-        this.socket = new WebSocket(url, clientOptions);
+        const protocols = options?.protocols;
+        this.socket =
+            protocols !== undefined
+                ? new WebSocket(
+                      url,
+                      typeof protocols === "string" ? protocols : [...protocols],
+                      clientOptions,
+                  )
+                : new WebSocket(url, clientOptions);
         // Keep a persistent no-op error listener so detaching external listeners
         // during disconnect or handshake timeout can never crash Node with an
         // unhandled EventEmitter error.
@@ -185,6 +194,10 @@ export class NodeWebSocketAdapter implements WebSocketLike {
 
 export function createNodeWebSocketFactory(
     options?: NodeWebSocketAdapterOptions,
-): WebSocketFactory {
-    return (url: string): WebSocketLike => new NodeWebSocketAdapter(url, options);
+): WebSocketFactory & ((url: string, protocols?: string | readonly string[]) => WebSocketLike) {
+    return (url: string, protocols?: string | readonly string[]): WebSocketLike =>
+        new NodeWebSocketAdapter(
+            url,
+            protocols !== undefined ? { ...options, protocols } : options,
+        );
 }
