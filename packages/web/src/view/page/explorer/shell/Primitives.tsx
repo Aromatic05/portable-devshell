@@ -261,6 +261,7 @@ export function InlineConfirmButton(p: {
     armedContent?: ReactNode;
     busyLabel?: string;
     className?: string;
+    confirmClassName?: string;
     confirmLabel?: string;
     disabled?: boolean;
     isBusy?: boolean;
@@ -289,7 +290,7 @@ export function InlineConfirmButton(p: {
         <span className="explorer-confirm-inline">
             {p.armedContent}
             <button
-                className="explorer-tonal-btn sm danger-solid"
+                className={p.confirmClassName ?? "explorer-tonal-btn sm danger-solid"}
                 disabled={p.disabled}
                 onClick={() => (setArmed(false), p.onConfirm())}
                 type="button"
@@ -1175,7 +1176,9 @@ export const CellStack = (p: {
 
 export const ApprovalActions = (p: {
     action: ReturnType<typeof useAsyncAction>;
+    approveKey?: string;
     busy?: boolean;
+    confirmApprove?: boolean;
     denyKey: string;
     onApprove(): void;
     onDeny(): void;
@@ -1185,7 +1188,20 @@ export const ApprovalActions = (p: {
         <Muted />
     ) : (
         <Row>
-            <ActionBtn active disabled={p.busy} label="Approve" onClick={p.onApprove} />
+            {p.confirmApprove ? (
+                <InlineConfirmButton
+                    busyLabel="Approving…"
+                    className="explorer-tonal-btn sm active"
+                    confirmClassName="explorer-exec-btn sm"
+                    confirmLabel="Confirm Approve"
+                    disabled={p.busy}
+                    isBusy={p.approveKey !== undefined && p.action.busyKey === p.approveKey}
+                    label="Approve"
+                    onConfirm={p.onApprove}
+                />
+            ) : (
+                <ActionBtn active disabled={p.busy} label="Approve" onClick={p.onApprove} />
+            )}
             <InlineConfirmButton
                 disabled={p.busy}
                 isBusy={p.action.busyKey === p.denyKey}

@@ -2,6 +2,7 @@ import { fireEvent, render, screen } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 
 import { ConfirmationDialog } from "../../src/view/component/Confirm.js";
+import { PageSwitcher } from "../../src/view/component/Navigation.js";
 
 describe("ConfirmationDialog", () => {
     it("defaults explicitly destructive actions to Cancel and closes with Escape", () => {
@@ -185,4 +186,18 @@ it("uses an explicit busy label for multi-word actions", () => {
     });
     expect(action).toHaveAttribute("aria-disabled", "true");
     expect(action).toHaveAttribute("aria-busy", "true");
+});
+
+it("renders aggregate attention badge on PageSwitcher trigger", () => {
+    render(
+        <PageSwitcher
+            active={{ page: "explorer" }}
+            applications={[]}
+            counts={{ extensionsFailed: 1, instances: 2, oauthPending: 1, pendingApprovals: 3 }}
+            extensionPages={[]}
+            navigate={vi.fn()}
+        />,
+    );
+    const trigger = screen.getByRole("button", { name: "Switch page, current Explorer" });
+    expect(trigger.querySelector(".badge")).toHaveTextContent("7");
 });

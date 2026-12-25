@@ -17,6 +17,7 @@ import {
     type WebTerminalConnectionState,
 } from "../../../src/view/page/terminal/Connection.js";
 import { TerminalPage } from "../../../src/view/page/terminal/Page.js";
+import { resolveXtermTheme } from "../../../src/view/page/terminal/XtermView.js";
 import { WebTestDomains, withWebDomains } from "../../support/DomainHarness.js";
 
 function makeSession(
@@ -645,6 +646,73 @@ describe("TerminalPage", () => {
         await waitFor(() => expect(harness.killCalls).toHaveLength(1));
         expect(harness.killCalls[0]).toMatchObject({
             terminalId: "term-build-1",
+        });
+    });
+
+    it("requires confirmation before closing a shell on the Shell tab and offers Reconnect on closed/error session", async () => {
+        const harness = setupHarness([
+            makeSession({
+                command: "bash",
+                name: "dev-shell",
+                terminalId: "term-dev-1",
+            }),
+        ]);
+        const { rerender } = render(
+            withWebDomains(
+                harness.domains,
+                <TerminalPage
+                    navigate={() => {}}
+                    route={{
+                        instance: "alpha",
+                        page: "terminal",
+                        tab: "instances",
+                    }}
+                />,
+            ),
+        );
+
+        const closeShellBtn = await screen.findByRole("button", { name: "Close shell" });
+        fireEvent.click(closeShellBtn);
+        expect(harness.killCalls).toHaveLength(0);
+        fireEvent.click(screen.getByRole("button", { name: "Confirm close" }));
+        await waitFor(() => expect(harness.killCalls).toHaveLength(1));
+
+        // Sessions tab shows Reconnect when session stream closes cleanly.
+        rerender(
+            withWebDomains(
+                harness.domains,
+                <TerminalPage
+                    navigate={() => {}}
+                    route={{
+                        instance: "alpha",
+                        page: "terminal",
+                        tab: "sessions",
+                        terminalId: "term-dev-1",
+                    }}
+                />,
+            ),
+        );
+        await waitFor(() => expect(screen.getByText("connected")).toBeInTheDocument());
+        const attachedStream = harness.activeStreams.at(-1)!;
+        act(() => attachedStream.push({ kind: "closed" }));
+        const reconnectBtn = await screen.findByRole("button", { name: "Reconnect" });
+        const beforeCount = harness.activeStreams.length;
+        fireEvent.click(reconnectBtn);
+        await waitFor(() => expect(harness.activeStreams.length).toBeGreaterThan(beforeCount));
+    });
+
+    it("resolves xterm theme colors for Light, Dark Slate, and AMOLED palettes", () => {
+        expect(resolveXtermTheme({ mode: "light", palette: "slate" })).toMatchObject({
+            background: "#ffffff",
+            foreground: "#191c22",
+        });
+        expect(resolveXtermTheme({ mode: "dark", palette: "slate" })).toMatchObject({
+            background: "#0e1117",
+            foreground: "#e3e7f0",
+        });
+        expect(resolveXtermTheme({ mode: "dark", palette: "amoled" })).toMatchObject({
+            background: "#000000",
+            foreground: "#e3e7f0",
         });
     });
 });

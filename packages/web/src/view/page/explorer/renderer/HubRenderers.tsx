@@ -1057,6 +1057,7 @@ export function InstanceApprovalsView({
     instance: string;
 }) {
     const rpc = P.useRpcActions(ctx);
+    const expandedInputs = P.useToggleSet();
     const path = `/instances/${instance}/approvals`;
     const query = P.useListQuery(ctx, path, "list");
     const items = query.data ?? [];
@@ -1078,6 +1079,10 @@ export function InstanceApprovalsView({
                     const id = str(item.approvalId ?? item.id, String(idx));
                     const st = str(item.status, "pending");
                     const inputSummary = P.nonEmptyStr(item.inputSummary, item.summary);
+                    const originalInput =
+                        typeof item.originalInput === "string" && item.originalInput.length > 0
+                            ? item.originalInput
+                            : undefined;
                     const reason = P.nonEmptyStr(item.reason);
                     const risk = P.nonEmptyStr(item.riskLevel);
                     const source = P.nonEmptyStr(item.source);
@@ -1127,6 +1132,28 @@ export function InstanceApprovalsView({
                             {inputSummary && (
                                 <code className="explorer-mono explorer-muted">{inputSummary}</code>
                             )}
+                            {originalInput !== undefined && (
+                                <div>
+                                    <ActionBtn
+                                        label={
+                                            expandedInputs.has(id)
+                                                ? "Hide full input"
+                                                : "Show full input"
+                                        }
+                                        onClick={() => expandedInputs.toggle(id)}
+                                        variant="link"
+                                    />
+                                    {expandedInputs.has(id) && (
+                                        <pre
+                                            aria-label="Original approval input"
+                                            className="explorer-stream-json"
+                                            tabIndex={0}
+                                        >
+                                            {originalInput}
+                                        </pre>
+                                    )}
+                                </div>
+                            )}
                             {reason && <Muted>Reason: {reason}</Muted>}
                         </div>,
                         <CellStack
@@ -1137,7 +1164,9 @@ export function InstanceApprovalsView({
                         />,
                         <P.ApprovalActions
                             action={rpc.action}
+                            approveKey={`approve:${id}`}
                             busy={rpc.busy}
+                            confirmApprove
                             denyKey={`deny:${id}`}
                             onApprove={() => decide("approve")}
                             onDeny={() => decide("deny")}
