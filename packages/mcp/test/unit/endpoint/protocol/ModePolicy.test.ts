@@ -362,3 +362,136 @@ test("lightweight MCP binding respects per-tool default budgets when policy over
         runtime.close();
     }
 });
+
+test("MCP binding honors explicit non-SSE Accept header and enforces UTF-8 maxBytes with surrogate safety on lightweight results", async () => {
+    for (const [label, stdout] of [
+        ["pure-cjk", "中".repeat(5_000)],
+        ["mixed-cjk-ascii", "中".repeat(300) + "a".repeat(500) + "中".repeat(300)],
+        ["astral-emoji", "😀".repeat(600)],
+    ] as const) {
+        const runtime = createToolCallRuntime({
+            resolveTarget: () => ({
+                dispatch: async () => ({
+                    exitCode: 0,
+                    stdout,
+                }),
+            }),
+        });
+        const toolSource = new TestToolSource();
+        toolSource.register("demo", [bashTool]);
+        const endpoint = new McpEndpoint({
+            context: {
+                async resolve() {
+                    return contextRecord;
+                },
+            },
+            contextMode: "stateless",
+            instanceName: "demo",
+            toolSource,
+            tools: runtime.api,
+        });
+        const binding = new McpEndpointBinding(endpoint, "0.0.0", {
+            byTool: { bash_run: 500 },
+        });
+        try {
+            const chunks: Buffer[] = [];
+            const headers = new Map<string, string | string[]>();
+            const response = {
+                destroyed: false,
+                end(chunk?: string | Buffer) {
+                    if (chunk !== undefined) {
+                        chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+                    }
+                    this.writableFinished = true;
+                },
+                getHeader(name: string) {
+                    return headers.get(name.toLowerCase());
+                },
+                headersSent: false,
+                off() {
+                    return this;
+                },
+                on() {
+                    return this;
+                },
+                once() {
+                    return this;
+                },
+                removeListener() {
+                    return this;
+                },
+                setHeader(name: string, value: string | string[]) {
+                    headers.set(name.toLowerCase(), value);
+                    return this;
+                },
+                statusCode: 200,
+                writableEnded: false,
+                writableFinished: false,
+                write(chunk: string | Buffer) {
+                    chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+                    return true;
+                },
+                writeHead(code: number, nextHeaders?: Record<string, string>) {
+                    this.statusCode = code;
+                    this.headersSent = true;
+                    for (const [k, v] of Object.entries(nextHeaders ?? {})) {
+                        headers.set(k.toLowerCase(), v);
+                    }
+                    return this;
+                },
+            };
+            const request = {
+                headers: {
+                    accept: "application/json",
+                    "content-type": "application/json",
+                    "mcp-method": "tools/call",
+                    "mcp-name": "bash_run",
+                    "mcp-protocol-version": "2026-07-28",
+                },
+                method: "POST",
+                off() {
+                    return this;
+                },
+                on() {
+                    return this;
+                },
+                once() {
+                    return this;
+                },
+                url: "/demo/mcp/stateless",
+            };
+            await binding.handleRequest(request as never, response as never, {
+                id: `req-json-utf8-${label}`,
+                jsonrpc: "2.0",
+                method: "tools/call",
+                params: {
+                    _meta: {
+                        "io.modelcontextprotocol/clientCapabilities": {},
+                        "io.modelcontextprotocol/clientInfo": { name: "test", version: "0.0.0" },
+                        "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+                    },
+                    arguments: { command: "echo utf8", cwd: "/tmp" },
+                    name: "bash_run",
+                },
+            });
+            assert.match(String(headers.get("content-type") ?? ""), /^application\/json\b/iu);
+            const parsed = JSON.parse(Buffer.concat(chunks).toString("utf8")) as {
+                result?: { content?: Array<{ text?: string }> };
+            };
+            const text = parsed.result?.content?.[0]?.text ?? "";
+            assert.ok(text.length > 0, label);
+            // 500 tokens * 3 bytes/token = 1,500 UTF-8 bytes
+            assert.ok(
+                Buffer.byteLength(text, "utf8") <= 1_500,
+                `${label}: utf8Bytes=${Buffer.byteLength(text, "utf8")}`,
+            );
+            assert.equal(
+                Buffer.from(text, "utf8").toString("utf8"),
+                text,
+                `${label}: lone UTF-16 surrogate detected`,
+            );
+        } finally {
+            runtime.close();
+        }
+    }
+});

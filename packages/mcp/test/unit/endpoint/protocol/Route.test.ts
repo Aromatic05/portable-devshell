@@ -191,3 +191,62 @@ test("Protocol registers and cleans up all trusted OAuth resource origins", () =
     assert.deepEqual([...resources.keys()], []);
     assert.deepEqual(port.paths(), []);
 });
+
+test("Protocol route passes undefined body for GET and empty DELETE instead of coercing to {}", async () => {
+    const received: Array<{ body: unknown; method: string | undefined }> = [];
+    let handler: ((req: unknown, res: unknown, next: () => void) => void) | undefined;
+    const http = {
+        registerMiddleware: (
+            _path: string,
+            fn: (req: unknown, res: unknown, next: () => void) => void,
+        ) => {
+            handler = fn;
+            return () => undefined;
+        },
+        registerRawRoute: () => () => undefined,
+    } as unknown as McpHttpRoute;
+    const protocol = new McpProtocolRoute(http);
+    const binding = {
+        instanceName: "demo",
+        handleRequest: async (req: { method?: string }, res: { end(): void }, body?: unknown) => {
+            received.push({ body, method: req.method });
+            res.end();
+        },
+    } as unknown as McpEndpointBinding;
+    protocol.register("demo", [{ binding, path: "/demo/mcp" }]);
+    protocol.start();
+    assert.ok(handler);
+
+    for (const method of ["GET", "DELETE"] as const) {
+        await new Promise<void>((resolve) => {
+            const req = {
+                headers: {},
+                method,
+                url: "/demo/mcp",
+                async *[Symbol.asyncIterator]() {},
+            };
+            const res = {
+                destroyed: false,
+                headersSent: false,
+                statusCode: 200,
+                writableFinished: false,
+                end() {
+                    this.writableFinished = true;
+                    resolve();
+                },
+                off() {
+                    return this;
+                },
+                once() {
+                    return this;
+                },
+            };
+            handler!(req, res, () => resolve());
+        });
+    }
+    assert.deepEqual(received, [
+        { body: undefined, method: "GET" },
+        { body: undefined, method: "DELETE" },
+    ]);
+    protocol.stop();
+});
