@@ -172,6 +172,13 @@ test("tool descriptors advertise endpoint authentication schemes on openai-sessi
     assert.equal(lightweight?.securitySchemes, undefined);
     assert.equal(lightweight?._meta, undefined);
     assert.equal(lightweight?.outputSchema, undefined);
+    assert.equal(lightweight?.title, "Bash run");
+    assert.deepEqual(lightweight?.annotations, {
+        destructiveHint: true,
+        idempotentHint: false,
+        openWorldHint: true,
+        readOnlyHint: false,
+    });
 
     const oauth = bashFor({
         auth: {
