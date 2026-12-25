@@ -1,4 +1,5 @@
 import { parseHTML } from "linkedom";
+import { parseMcpEnvelope } from "./Parse.mjs";
 import { safeFetch } from "./Ssrf.mjs";
 import { stageSearchArtifact } from "./Staging.mjs";
 
@@ -251,25 +252,7 @@ async function searchExaMcp(ctx) {
 }
 
 export function parseExaMcpPayload(raw) {
-    let envelope;
-    const trimmed = raw.trim();
-    if (trimmed.startsWith("event:") || trimmed.startsWith("data:")) {
-        const dataLines = trimmed
-            .split(/\r?\n/u)
-            .filter((line) => line.startsWith("data:"))
-            .map((line) => line.slice(5).trim())
-            .filter(Boolean);
-        for (let i = dataLines.length - 1; i >= 0; i -= 1) {
-            try {
-                envelope = JSON.parse(dataLines[i]);
-                break;
-            } catch {
-                // Keep scanning earlier SSE frames.
-            }
-        }
-    } else {
-        envelope = JSON.parse(trimmed);
-    }
+    const envelope = parseMcpEnvelope(raw);
     if (envelope?.error) {
         throw new Error(String(envelope.error.message ?? JSON.stringify(envelope.error)));
     }

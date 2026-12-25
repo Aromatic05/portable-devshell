@@ -1,15 +1,20 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { createServer } from "node:http";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { access, mkdir, mkdtemp, readFile, rm, utimes } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, it } from "node:test";
 
 import { WebFetchCache } from "../runtime/Cache.mjs";
-import { normalizeFetchTargets, runFetch } from "../runtime/Fetch.mjs";
-import { parseHtmlToMarkdown, parsePdfToMarkdown } from "../runtime/Parse.mjs";
+import {
+    normalizeFetchTargets,
+    runCachedFetch,
+    runFetch,
+    runStageRenderedHtml,
+} from "../runtime/Fetch.mjs";
+import { decodeBytes, parseHtmlToMarkdown, parsePdfToMarkdown } from "../runtime/Parse.mjs";
 import { parseRepoSlug, runRepo } from "../runtime/Repo.mjs";
 import {
     parseBingRssXml,
@@ -338,6 +343,123 @@ describe("HTML, PDF, and arXiv parsing + directory artifact staging", () => {
             { fetch: fakeFetch, lookup: publicLookup() },
         );
         assert.deepEqual([second.meta.cached, calls], [true, 2]);
+    });
+
+    it("hits fetch:browser cache cleanly, writes cache atomically under concurrency, respects charset, and caps PDF pages", async () => {
+        const workDir = await mkWorkDir("devshell-web-regressions-");
+        const cache = new WebFetchCache(workDir);
+        const url = "https://spa.example/app";
+
+        await runStageRenderedHtml(workDir, cache, {
+            finalUrl: url,
+            html: "<html><head><title>Hydrated</title></head><body><article><h1>Hydrated</h1><p>Browser rendered body content for cache verification.</p></article></body></html>",
+            status: 200,
+            url,
+        });
+
+        let fetchCalls = 0;
+        const fakeFetch = async () => {
+            fetchCalls += 1;
+            return new Response("<html><body><p>Static HTTP body</p></body></html>", {
+                headers: { "content-type": "text/html; charset=utf-8" },
+                status: 200,
+            });
+        };
+        const autoHit = await runFetch(
+            workDir,
+            cache,
+            { render: "auto", url },
+            { fetch: fakeFetch, lookup: publicLookup() },
+        );
+        assert.deepEqual(
+            [autoHit.meta.cached, autoHit.meta.renderedByBrowser, fetchCalls],
+            [true, true, 0],
+        );
+
+        const browserHit = await runCachedFetch(workDir, cache, { url, variant: "fetch:browser" });
+        assert.equal(browserHit?.meta.cached, true);
+        assert.equal(browserHit?.meta.renderedByBrowser, true);
+
+        const httpBypass = await runFetch(
+            workDir,
+            cache,
+            { render: "http", url },
+            { fetch: fakeFetch, lookup: publicLookup() },
+        );
+        assert.deepEqual([httpBypass.meta.renderedByBrowser, fetchCalls], [false, 1]);
+
+        await Promise.all(
+            Array.from({ length: 8 }, (_, i) =>
+                cache.set("https://concurrent.example/", "fetch:auto", {
+                    markdown: `content-${i}`,
+                    meta: {
+                        finalUrl: "https://concurrent.example/",
+                        status: 200,
+                        title: `T${i}`,
+                        url: "https://concurrent.example/",
+                    },
+                    sourceBytes: Buffer.from(`raw-${i}`),
+                    sourceFilename: "original.html",
+                }),
+            ),
+        );
+        const finalCached = await cache.get("https://concurrent.example/", "fetch:auto");
+        assert.ok(finalCached !== undefined);
+        assert.match(finalCached.markdown, /^content-\d$/u);
+
+        const staleTemp = join(cache.cacheDir, ".tmp-orphaned-1");
+        await mkdir(staleTemp, { recursive: true });
+        const staleDate = new Date(Date.now() - 120_000);
+        await utimes(staleTemp, staleDate, staleDate);
+        await cache.set("https://reap.example/", "fetch:auto", {
+            markdown: "fresh",
+            meta: {
+                finalUrl: "https://reap.example/",
+                status: 200,
+                title: "R",
+                url: "https://reap.example/",
+            },
+            sourceBytes: Buffer.from("raw"),
+            sourceFilename: "original.html",
+        });
+        await assert.rejects(access(staleTemp));
+
+        const latin1Bytes = new Uint8Array([0x63, 0x61, 0x66, 0xe9]); // "café" in ISO-8859-1
+        assert.equal(decodeBytes(latin1Bytes, "text/html; charset=iso-8859-1"), "café");
+        assert.equal(
+            decodeBytes(new TextEncoder().encode("utf8-ok"), "text/plain; charset=invalid-charset"),
+            "utf8-ok",
+        );
+
+        const stream = "BT /F1 14 Tf 50 720 Td (Page text) Tj ET";
+        const objs = [
+            "1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj",
+            "2 0 obj << /Type /Pages /Kids [3 0 R 4 0 R 5 0 R] /Count 3 >> endobj",
+            "3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 6 0 R /Resources << /Font << /F1 7 0 R >> >> >> endobj",
+            "4 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 6 0 R /Resources << /Font << /F1 7 0 R >> >> >> endobj",
+            "5 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 6 0 R /Resources << /Font << /F1 7 0 R >> >> >> endobj",
+            `6 0 obj << /Length ${Buffer.byteLength(stream, "ascii")} >> stream\n${stream}\nendstream endobj`,
+            "7 0 obj << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> endobj",
+        ];
+        let pdf = "%PDF-1.4\n";
+        const offsets = objs.map((o) => {
+            const off = Buffer.byteLength(pdf, "ascii");
+            pdf += `${o}\n`;
+            return off;
+        });
+        const xref = Buffer.byteLength(pdf, "ascii");
+        pdf += `xref\n0 ${objs.length + 1}\n0000000000 65535 f \n`;
+        for (const off of offsets) pdf += `${String(off).padStart(10, "0")} 00000 n \n`;
+        pdf += `trailer << /Size ${objs.length + 1} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`;
+        const capped = await parsePdfToMarkdown(
+            new Uint8Array(Buffer.from(pdf, "ascii")),
+            "https://papers.example/three.pdf",
+            { maxPages: 2 },
+        );
+        assert.equal(capped.pageCount, 3);
+        assert.match(capped.markdown, /## Page 2/u);
+        assert.doesNotMatch(capped.markdown, /## Page 3/u);
+        assert.match(capped.markdown, /truncated after 2 of 3 pages/u);
     });
 });
 
