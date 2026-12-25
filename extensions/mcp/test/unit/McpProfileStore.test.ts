@@ -52,4 +52,76 @@ test("MCP profiles reject unsafe identities, schemes, and embedded credentials",
         () => validateMcpProfile("demo", "https://user:pass@example.com/mcp"),
         /must not embed credentials/u,
     );
+    assert.throws(
+        () =>
+            validateMcpProfile("demo", "https://example.com/mcp", {
+                headers: { "bad header": "x" },
+            }),
+        /header name/u,
+    );
+    for (const reserved of ["Host", "content-type", "Accept", "MCP-Session-Id", "__proto__"]) {
+        const headers = Object.defineProperty({}, reserved, {
+            enumerable: true,
+            value: "x",
+        }) as Record<string, string>;
+        assert.throws(
+            () => validateMcpProfile("demo", "https://example.com/mcp", { headers }),
+            /invalid or reserved/u,
+        );
+    }
+    assert.throws(
+        () =>
+            validateMcpProfile("demo", "https://example.com/mcp", {
+                headers: { Authorization: "a", authorization: "b" },
+            }),
+        /duplicated/u,
+    );
+    for (const badValue of ["a\r\nb", "a\x00b", "a\x1fb", "a\x7fb", "Bearer 中文"]) {
+        assert.throws(
+            () =>
+                validateMcpProfile("demo", "https://example.com/mcp", {
+                    headers: { Authorization: badValue },
+                }),
+            /value is invalid/u,
+        );
+    }
+    assert.throws(
+        () => validateMcpProfile("demo", "https://example.com/mcp", { timeoutMs: 0 }),
+        /timeoutMs/u,
+    );
+});
+
+test("MCP profile store persists optional headers/timeoutMs and supports update", async (t) => {
+    const root = await createTestTempDirectory("mcp-profile-update");
+    t.after(async () => await rm(root, { force: true, recursive: true }));
+    const store = new McpProfileStore(root);
+
+    await store.add(
+        validateMcpProfile("ops", "https://example.com/mcp", {
+            headers: { Authorization: "Bearer tok-1" },
+            timeoutMs: 15_000,
+        }),
+    );
+    assert.deepEqual(await store.get("ops"), {
+        headers: { Authorization: "Bearer tok-1" },
+        name: "ops",
+        timeoutMs: 15_000,
+        url: "https://example.com/mcp",
+    });
+
+    const updated = await store.update("ops", {
+        headers: { "X-Api-Key": "k2" },
+        timeoutMs: 5_000,
+        url: "https://updated.example/mcp",
+    });
+    assert.deepEqual(updated, {
+        headers: { "X-Api-Key": "k2" },
+        name: "ops",
+        timeoutMs: 5_000,
+        url: "https://updated.example/mcp",
+    });
+
+    const cleared = await store.update("ops", { headers: null, timeoutMs: null });
+    assert.deepEqual(cleared, { name: "ops", url: "https://updated.example/mcp" });
+    await assert.rejects(store.update("missing", { timeoutMs: 1000 }), /does not exist/u);
 });

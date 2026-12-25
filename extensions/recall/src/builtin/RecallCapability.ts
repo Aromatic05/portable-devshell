@@ -50,6 +50,7 @@ export const recallCapability = defineCapabilityObject({
             example:
                 'await devshell.instance("local").recall.calls({ limit: 20, workspace: "/repo" })',
             input: obj({
+                before: optStr,
                 ctxId: optStr,
                 full: Type.Optional(Type.Boolean()),
                 instance: optStr,
@@ -76,12 +77,14 @@ export function createRecallCapabilityBinding(service: RecallService): CodeObjec
     return recallCapability.bind({
         calls: async (args, ctx) => {
             const scope = resolveScope(args, ctx);
+            const before = readOptStr(args.before);
             const ctxId = readOptStr(args.ctxId);
             const status = readOptStr(args.status) as ToolCallStatus | undefined;
             const toolName = readOptStr(args.toolName);
             return asJson(
                 await service.calls({
                     ...scope,
+                    ...(before === undefined ? {} : { before }),
                     ...(ctxId === undefined ? {} : { ctxId }),
                     ...(args.full === true ? { full: true } : {}),
                     ...(typeof args.limit === "number" ? { limit: args.limit } : {}),

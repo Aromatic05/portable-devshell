@@ -822,3 +822,13 @@ test("Memory rejects an inactive or out-of-scope Context without stealing the bi
     assert.equal((await mailing.status({ instance, workspace, ctxId: "ctx-b" })).name, B);
     assert.deepEqual(await mailing.status({ instance, workspace, ctxId: "ctx-a" }), {});
 });
+
+test("Mailing poll skips opening Worker sessions when no active contexts exist", async (t) => {
+    const { mailing, active, openedTargets } = fixture();
+    t.after(() => mailing.close());
+    await mailing.inherit({ instance, workspace, ctxId: "ctx-b" }, B);
+    openedTargets.length = 0;
+    active.clear();
+    await mailing.poll();
+    assert.deepEqual(openedTargets, []);
+});

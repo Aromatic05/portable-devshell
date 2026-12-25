@@ -3,14 +3,46 @@ import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 
 export interface McpProfile {
+    readonly headers?: Readonly<Record<string, string>>;
     readonly name: string;
+    readonly timeoutMs?: number;
     readonly url: string;
+}
+
+export interface McpProfileOptions {
+    readonly headers?: Readonly<Record<string, string>>;
+    readonly timeoutMs?: number;
+}
+
+export interface McpProfileUpdate {
+    readonly headers?: Readonly<Record<string, string>> | null;
+    readonly timeoutMs?: number | null;
+    readonly url?: string;
 }
 
 interface McpProfileDocument {
     profiles: McpProfile[];
     version: 1;
 }
+
+const MAX_TIMEOUT_MS = 600_000;
+const HEADER_NAME_RE = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/u;
+const RESERVED_HEADER_NAMES = new Set([
+    "__proto__",
+    "accept",
+    "connection",
+    "content-length",
+    "content-type",
+    "host",
+    "keep-alive",
+    "mcp-protocol-version",
+    "mcp-session-id",
+    "proxy-connection",
+    "te",
+    "trailer",
+    "transfer-encoding",
+    "upgrade",
+]);
 
 export class McpProfileStore {
     readonly #path: string;
@@ -37,6 +69,32 @@ export class McpProfileStore {
             }
             document.profiles.push(profile);
             return profile;
+        });
+    }
+
+    async update(name: string, patch: McpProfileUpdate): Promise<McpProfile> {
+        return await this.#mutate((document) => {
+            const index = document.profiles.findIndex((profile) => profile.name === name);
+            if (index < 0) throw new Error(`MCP profile ${name} does not exist.`);
+            const current = document.profiles[index]!;
+            const nextHeaders =
+                patch.headers === null
+                    ? undefined
+                    : patch.headers !== undefined
+                      ? patch.headers
+                      : current.headers;
+            const nextTimeoutMs =
+                patch.timeoutMs === null
+                    ? undefined
+                    : patch.timeoutMs !== undefined
+                      ? patch.timeoutMs
+                      : current.timeoutMs;
+            const updated = validateMcpProfile(name, patch.url ?? current.url, {
+                ...(nextHeaders === undefined ? {} : { headers: nextHeaders }),
+                ...(nextTimeoutMs === undefined ? {} : { timeoutMs: nextTimeoutMs }),
+            });
+            document.profiles[index] = updated;
+            return updated;
         });
     }
 
@@ -95,7 +153,11 @@ export class McpProfileStore {
     }
 }
 
-export function validateMcpProfile(name: string, urlText: string): McpProfile {
+export function validateMcpProfile(
+    name: string,
+    urlText: string,
+    options?: McpProfileOptions,
+): McpProfile {
     if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/u.test(name)) {
         throw new TypeError(
             "MCP profile name must contain only letters, numbers, dot, underscore, or hyphen.",
@@ -114,7 +176,63 @@ export function validateMcpProfile(name: string, urlText: string): McpProfile {
         throw new TypeError("MCP profile URL must not embed credentials.");
     }
     url.hash = "";
-    return Object.freeze({ name, url: url.href });
+    const headers = validateHeaders(options?.headers);
+    const timeoutMs = validateTimeoutMs(options?.timeoutMs);
+    return Object.freeze({
+        ...(headers === undefined ? {} : { headers }),
+        name,
+        ...(timeoutMs === undefined ? {} : { timeoutMs }),
+        url: url.href,
+    });
+}
+
+function validateHeaders(
+    headers: Readonly<Record<string, string>> | undefined,
+): Readonly<Record<string, string>> | undefined {
+    if (headers === undefined) return undefined;
+    if (!isRecord(headers)) throw new TypeError("MCP profile headers must be a string map.");
+    const entries = Object.entries(headers);
+    if (entries.length === 0) return undefined;
+    const normalized: Record<string, string> = {};
+    const seen = new Set<string>();
+    for (const [key, value] of entries) {
+        const lower = key.toLowerCase();
+        if (!HEADER_NAME_RE.test(key) || RESERVED_HEADER_NAMES.has(lower)) {
+            throw new TypeError(`MCP profile header name "${key}" is invalid or reserved.`);
+        }
+        if (seen.has(lower)) {
+            throw new TypeError(`MCP profile header "${key}" is duplicated.`);
+        }
+        if (typeof value !== "string" || hasInvalidHeaderValue(value)) {
+            throw new TypeError(`MCP profile header "${key}" value is invalid.`);
+        }
+        seen.add(lower);
+        Object.defineProperty(normalized, key, {
+            configurable: false,
+            enumerable: true,
+            value,
+            writable: false,
+        });
+    }
+    return Object.freeze(normalized);
+}
+
+function hasInvalidHeaderValue(value: string): boolean {
+    for (let i = 0; i < value.length; i += 1) {
+        const code = value.charCodeAt(i);
+        if (code > 0xff || code === 0x7f || (code < 0x20 && code !== 0x09)) return true;
+    }
+    return false;
+}
+
+function validateTimeoutMs(timeoutMs: number | undefined): number | undefined {
+    if (timeoutMs === undefined) return undefined;
+    if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > MAX_TIMEOUT_MS) {
+        throw new TypeError(
+            `MCP profile timeoutMs must be an integer between 1 and ${MAX_TIMEOUT_MS}.`,
+        );
+    }
+    return timeoutMs;
 }
 
 function parseDocument(value: unknown): McpProfileDocument {
@@ -129,7 +247,12 @@ function parseDocument(value: unknown): McpProfileDocument {
         ) {
             throw new TypeError("MCP profile store contains an invalid profile.");
         }
-        return validateMcpProfile(profile.name, profile.url);
+        return validateMcpProfile(profile.name, profile.url, {
+            ...(profile.headers === undefined
+                ? {}
+                : { headers: profile.headers as Record<string, string> }),
+            ...(profile.timeoutMs === undefined ? {} : { timeoutMs: profile.timeoutMs as number }),
+        });
     });
     const names = new Set<string>();
     for (const profile of profiles) {

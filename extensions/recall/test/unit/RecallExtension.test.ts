@@ -75,6 +75,8 @@ test("Recall native CLI projection handles contexts, calls, relative workspace, 
             "bash_run",
             "--status",
             "completed",
+            "--before",
+            "call-prev",
             "--limit",
             "2",
             "--full",
@@ -86,6 +88,7 @@ test("Recall native CLI projection handles contexts, calls, relative workspace, 
         {
             instance: "local",
             query: {
+                before: "call-prev",
                 ctxId: "ctx-current",
                 includeInput: true,
                 includeOutput: true,
@@ -207,6 +210,27 @@ test("Recall model CLI and Code Mode enforce bound workspace and instance", asyn
         queries.map((q) => q.instance),
         ["other"],
     );
+
+    queries.length = 0;
+    const pagedCalls = (await binding.invoke(
+        "calls",
+        {
+            before: "call-cursor",
+            instance: "other",
+            limit: 1,
+            toolName: "file_read",
+            workspace: "/repo",
+        },
+        nativeCodeCtx,
+    )) as unknown as { calls: ToolCallHistoryRecord[]; workspace: string };
+    assert.deepEqual(
+        (queries as readonly HistoryQuery[]).map((q) => ({
+            before: q.query?.before,
+            instance: q.instance,
+        })),
+        [{ before: "call-cursor", instance: "other" }],
+    );
+    assert.deepEqual(pagedCalls.calls, []);
 });
 
 function fakeContext(
