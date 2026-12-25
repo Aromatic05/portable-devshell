@@ -29,8 +29,9 @@ use crate::transport::packet::{Packet, RpcPacket, StreamPacket};
 use crate::transport::endpoint::output_budget::{OUTPUT_BUFFER_BYTES, OutputBudget};
 use crate::transport::endpoint::rpc::dispatch_rpc;
 use crate::transport::endpoint::stream::{
-    ActiveStream, ByteService, StreamInputCommand, StreamKey, StreamToken, complete_stream_open,
-    dispatch_stream, fail_stream, message_stream_envelope, spawn_stream_input,
+    ActiveStream, ByteService, STREAM_INPUT_QUEUE_CAPACITY, StreamInputCommand, StreamKey,
+    StreamToken, complete_stream_open, dispatch_stream, fail_stream, message_stream_envelope,
+    spawn_stream_input,
 };
 use crate::transport::endpoint::{
     ENVELOPE_SERVICE, EndpointContext, EndpointError, EndpointEvent, NOTIFICATION_PENDING_BYTES,
@@ -86,7 +87,7 @@ fn failed_artifact_writer_tolerates_in_flight_data_before_and_after_failure_disp
         let root = crate::testing::temp_dir();
         let context = context(root.path());
         let (events, receiver) = mpsc::channel();
-        let (input, commands) = mpsc::channel();
+        let (input, commands) = mpsc::sync_channel(STREAM_INPUT_QUEUE_CAPACITY);
         // A receive removed by its owner is a real artifact write failure.
         // No socket, disk-full simulation, timing sleep or fake writer.
         let receive_id = uuid::Uuid::new_v4().to_string();
@@ -134,6 +135,8 @@ fn failed_artifact_writer_tolerates_in_flight_data_before_and_after_failure_disp
             &events,
             &context,
             None,
+            None,
+            None,
         )
         .unwrap();
         let EndpointEvent::StreamFailed { id, error } =
@@ -176,6 +179,8 @@ fn failed_artifact_writer_tolerates_in_flight_data_before_and_after_failure_disp
             &events,
             &context,
             None,
+            None,
+            None,
         )
         .unwrap();
         dispatch_stream(
@@ -187,6 +192,8 @@ fn failed_artifact_writer_tolerates_in_flight_data_before_and_after_failure_disp
             &mut streams,
             &events,
             &context,
+            None,
+            None,
             None,
         )
         .unwrap();
@@ -258,16 +265,30 @@ fn artifact_payload_open_error_preserves_structured_stream_error() {
         &events,
         &context,
         None,
+        None,
+        None,
     )
     .unwrap();
-    let EndpointEvent::Outbound(Envelope {
-        packet:
-            Packet::Stream(StreamPacket::Cancel {
-                id,
-                error: Some(error),
-            }),
-        ..
-    }) = receiver.recv_timeout(Duration::from_secs(1)).unwrap()
+    let EndpointEvent::StreamOpened { id, result, input } =
+        receiver.recv_timeout(Duration::from_secs(1)).unwrap()
+    else {
+        panic!("expected asynchronous StreamOpened");
+    };
+    complete_stream_open(&id, result, input, &mut streams, &events).unwrap();
+    let EndpointEvent::StreamFailed { id, error } =
+        receiver.recv_timeout(Duration::from_secs(1)).unwrap()
+    else {
+        panic!("expected StreamFailed with structured error");
+    };
+    let mut pending = VecDeque::new();
+    fail_stream(id, error, &mut streams, |e| queue_envelope(&mut pending, e)).unwrap();
+    let decoded = EnvelopeDecoder::default()
+        .push(&pending.pop_front().unwrap().data)
+        .unwrap();
+    let Packet::Stream(StreamPacket::Cancel {
+        id,
+        error: Some(error),
+    }) = &decoded[0].packet
     else {
         panic!("expected Stream Cancel with structured error");
     };
@@ -665,6 +686,8 @@ fn tcp_open_dispatch_registers_pending_stream_and_reports_async_failure() {
         &events,
         &context,
         None,
+        None,
+        None,
     )
     .unwrap();
     assert!(matches!(
@@ -737,6 +760,8 @@ fn pending_tcp_open_keeps_dispatch_responsive_and_preserves_input_until_cancel()
             &events_tx,
             &context,
             None,
+            None,
+            None,
         )
         .unwrap();
     }
@@ -769,6 +794,8 @@ fn pending_tcp_open_keeps_dispatch_responsive_and_preserves_input_until_cancel()
         &events_tx,
         &context,
         None,
+        None,
+        None,
     )
     .unwrap();
     assert!(streams.is_empty());
@@ -779,7 +806,7 @@ fn pending_tcp_open_keeps_dispatch_responsive_and_preserves_input_until_cancel()
         panic!("expected open completion");
     };
     assert!(
-        matches!(input.try_recv().unwrap(), StreamInputCommand::Data(bytes) if bytes.as_slice() == b"queued")
+        matches!(input.try_recv().unwrap(), StreamInputCommand::Data(bytes, _) if bytes.as_slice() == b"queued")
     );
     assert!(matches!(
         input.try_recv().unwrap(),
@@ -814,7 +841,7 @@ fn inbound_streams_are_isolated_by_both_addresses_and_wire_id() {
     let mut receivers = Vec::new();
     for remote in [&a, &b, &other_port] {
         let key = StreamKey::new("same-id", remote.clone(), local.clone());
-        let (input, receiver) = mpsc::channel();
+        let (input, receiver) = mpsc::sync_channel(STREAM_INPUT_QUEUE_CAPACITY);
         let generation = Arc::new(());
         streams.insert(
             key,
@@ -848,6 +875,8 @@ fn inbound_streams_are_isolated_by_both_addresses_and_wire_id() {
         &events,
         &context,
         None,
+        None,
+        None,
     )
     .unwrap();
     assert!(Arc::ptr_eq(&streams[&key_a].generation, &generation));
@@ -865,12 +894,14 @@ fn inbound_streams_are_isolated_by_both_addresses_and_wire_id() {
             &events,
             &context,
             None,
+            None,
+            None,
         )
         .unwrap();
     }
     for (index, receiver) in receivers.iter().enumerate() {
         assert!(
-            matches!(receiver.try_recv(), Ok(StreamInputCommand::Data(bytes)) if bytes == vec![index as u8])
+            matches!(receiver.try_recv(), Ok(StreamInputCommand::Data(bytes, _)) if bytes == vec![index as u8])
         );
         assert!(receiver.try_recv().is_err());
     }
@@ -884,6 +915,8 @@ fn inbound_streams_are_isolated_by_both_addresses_and_wire_id() {
         &mut streams,
         &events,
         &context,
+        None,
+        None,
         None,
     )
     .unwrap();
@@ -899,6 +932,8 @@ fn inbound_streams_are_isolated_by_both_addresses_and_wire_id() {
         &events,
         &context,
         None,
+        None,
+        None,
     )
     .unwrap();
     assert_eq!(streams.len(), 2);
@@ -910,7 +945,7 @@ fn late_open_completion_cannot_replace_a_new_stream_with_the_same_id() {
     let (events, receiver) = mpsc::channel();
     let old_generation = Arc::new(());
     let new_generation = Arc::new(());
-    let (input, input_rx) = mpsc::channel();
+    let (input, input_rx) = mpsc::sync_channel(STREAM_INPUT_QUEUE_CAPACITY);
     let key = StreamKey::new("reused", address("network"), address("network"));
     let mut streams = HashMap::from([(
         key.clone(),
@@ -1074,7 +1109,7 @@ fn invalid_stream_data_cancels_only_offending_stream_without_erroring() {
     let mut streams = HashMap::new();
     let mut make_byte_stream = |id: &str| {
         let key = StreamKey::new(id, remote.clone(), local.clone());
-        let (input, rx) = mpsc::channel();
+        let (input, rx) = mpsc::sync_channel(STREAM_INPUT_QUEUE_CAPACITY);
         let generation = Arc::new(());
         streams.insert(
             key.clone(),
@@ -1119,6 +1154,8 @@ fn invalid_stream_data_cancels_only_offending_stream_without_erroring() {
         &events,
         &context,
         None,
+        None,
+        None,
     )
     .unwrap();
     assert!(!streams.contains_key(&bad_seq_key));
@@ -1145,6 +1182,8 @@ fn invalid_stream_data_cancels_only_offending_stream_without_erroring() {
         &events,
         &context,
         None,
+        None,
+        None,
     )
     .unwrap();
     assert!(!streams.contains_key(&bad_bytes_key));
@@ -1170,6 +1209,8 @@ fn invalid_stream_data_cancels_only_offending_stream_without_erroring() {
         &mut streams,
         &events,
         &context,
+        None,
+        None,
         None,
     )
     .unwrap();
@@ -1198,11 +1239,13 @@ fn invalid_stream_data_cancels_only_offending_stream_without_erroring() {
         &events,
         &context,
         None,
+        None,
+        None,
     )
     .unwrap();
     assert!(matches!(
         sibling_rx.try_recv(),
-        Ok(StreamInputCommand::Data(bytes)) if bytes == b"ok"
+        Ok(StreamInputCommand::Data(bytes, _)) if bytes == b"ok"
     ));
 }
 
@@ -1434,4 +1477,552 @@ fn operation_lease_rpc_routes_on_core_artifact_and_terminal_ports() {
         }
         other => panic!("expected leaseExpired error, got {other:?}"),
     }
+}
+
+#[test]
+fn message_stream_open_is_async_and_buffers_early_messages() {
+    use std::sync::Mutex;
+
+    struct BlockingMessageSession {
+        received: Arc<Mutex<Vec<serde_json::Value>>>,
+        fin: Arc<std::sync::atomic::AtomicBool>,
+    }
+    impl crate::transport::endpoint::MessageStreamSession for BlockingMessageSession {
+        fn on_message(&mut self, message: serde_json::Value) {
+            self.received.lock().unwrap().push(message);
+        }
+        fn on_fin(&mut self) {
+            self.fin.store(true, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
+    struct BlockingMessageFactory {
+        release: Arc<Mutex<Option<mpsc::Receiver<()>>>>,
+        received: Arc<Mutex<Vec<serde_json::Value>>>,
+        fin: Arc<std::sync::atomic::AtomicBool>,
+    }
+    impl crate::transport::endpoint::MessageStreamServiceFactory for BlockingMessageFactory {
+        fn handles(&self, port: &str, name: &str) -> bool {
+            port == "terminal" && name == "attach"
+        }
+        fn open(
+            &self,
+            port: &str,
+            name: &str,
+            _message: serde_json::Value,
+            _sender: crate::transport::endpoint::MessageStreamSender,
+            _credential_metadata: Option<&serde_json::Value>,
+            _owner: Option<devshell_worker_core::rpc::request::RpcOwner>,
+        ) -> Option<Result<Box<dyn crate::transport::endpoint::MessageStreamSession>, EndpointError>>
+        {
+            if !self.handles(port, name) {
+                return None;
+            }
+            let rx = self.release.lock().unwrap().take().unwrap();
+            rx.recv_timeout(Duration::from_secs(2)).unwrap();
+            Some(Ok(Box::new(BlockingMessageSession {
+                received: Arc::clone(&self.received),
+                fin: Arc::clone(&self.fin),
+            })))
+        }
+    }
+
+    let root = crate::testing::temp_dir();
+    let (release_tx, release_rx) = mpsc::channel();
+    let received = Arc::new(Mutex::new(Vec::new()));
+    let fin = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let context =
+        context(root.path()).with_message_stream_factory(Arc::new(BlockingMessageFactory {
+            release: Arc::new(Mutex::new(Some(release_rx))),
+            received: Arc::clone(&received),
+            fin: Arc::clone(&fin),
+        }));
+    let (events_tx, events_rx) = mpsc::channel();
+    let mut streams = HashMap::new();
+    let started = std::time::Instant::now();
+    dispatch_stream(
+        address("terminal"),
+        address("terminal"),
+        StreamPacket::Open {
+            id: "slow-msg".into(),
+            name: "attach".into(),
+            message: Some(serde_json::json!({"terminalId": "t-1"})),
+        },
+        &mut streams,
+        &events_tx,
+        &context,
+        None,
+        None,
+        None,
+    )
+    .unwrap();
+    assert!(
+        started.elapsed() < Duration::from_millis(200),
+        "message stream open must not block dispatch_stream"
+    );
+    // Early messages and FIN arriving before open finishes are queued in order.
+    dispatch_stream(
+        address("terminal"),
+        address("terminal"),
+        StreamPacket::Data {
+            id: "slow-msg".into(),
+            seq: 1,
+            message: Some(serde_json::json!({"name": "input", "data": "ls\n"})),
+            bytes: None,
+        },
+        &mut streams,
+        &events_tx,
+        &context,
+        None,
+        None,
+        None,
+    )
+    .unwrap();
+    dispatch_stream(
+        address("terminal"),
+        address("terminal"),
+        StreamPacket::Fin {
+            id: "slow-msg".into(),
+        },
+        &mut streams,
+        &events_tx,
+        &context,
+        None,
+        None,
+        None,
+    )
+    .unwrap();
+
+    release_tx.send(()).unwrap();
+    let EndpointEvent::StreamOpened { id, result, input } =
+        events_rx.recv_timeout(Duration::from_secs(2)).unwrap()
+    else {
+        panic!("expected StreamOpened for async message stream");
+    };
+    complete_stream_open(&id, result, input, &mut streams, &events_tx).unwrap();
+    assert_eq!(
+        *received.lock().unwrap(),
+        vec![serde_json::json!({"name": "input", "data": "ls\n"})]
+    );
+    assert!(fin.load(std::sync::atomic::Ordering::SeqCst));
+}
+
+#[cfg(unix)]
+#[test]
+fn slow_stream_input_defers_frame_window_consume_until_writer_finishes() {
+    use std::os::unix::net::UnixStream;
+    use std::sync::Mutex;
+
+    struct GatedWriter {
+        started: mpsc::Sender<()>,
+        release: mpsc::Receiver<()>,
+    }
+    impl crate::transport::endpoint::StreamWriter for GatedWriter {
+        fn write(&mut self, _data: &[u8]) -> Result<(), EndpointError> {
+            let _ = self.started.send(());
+            let _ = self.release.recv_timeout(Duration::from_secs(2));
+            Ok(())
+        }
+    }
+    struct EmptyReader;
+    impl crate::transport::endpoint::StreamReader for EmptyReader {
+        fn read(&mut self, _buffer: &mut [u8]) -> Result<usize, EndpointError> {
+            Ok(0)
+        }
+    }
+    struct GatedService {
+        writer: Option<GatedWriter>,
+    }
+    impl crate::transport::endpoint::StreamService for GatedService {
+        fn take_input(
+            &mut self,
+        ) -> Result<Box<dyn crate::transport::endpoint::StreamWriter>, EndpointError> {
+            Ok(Box::new(self.writer.take().unwrap()))
+        }
+        fn take_output(
+            &mut self,
+        ) -> Result<Box<dyn crate::transport::endpoint::StreamReader>, EndpointError> {
+            Ok(Box::new(EmptyReader))
+        }
+    }
+    struct GatedFactory {
+        started: mpsc::Sender<()>,
+        release: Arc<Mutex<Option<mpsc::Receiver<()>>>>,
+    }
+    impl crate::transport::endpoint::StreamServiceFactory for GatedFactory {
+        fn open(
+            &self,
+            port: &str,
+            name: &str,
+            _message: serde_json::Value,
+        ) -> Option<Result<Box<dyn crate::transport::endpoint::StreamService>, EndpointError>>
+        {
+            if port != "test" || name != "gated" {
+                return None;
+            }
+            Some(Ok(Box::new(GatedService {
+                writer: Some(GatedWriter {
+                    started: self.started.clone(),
+                    release: self.release.lock().unwrap().take().unwrap(),
+                }),
+            })))
+        }
+    }
+
+    let root = crate::testing::temp_dir();
+    let (started_tx, started_rx) = mpsc::channel();
+    let (release_tx, release_rx) = mpsc::channel();
+    let context = context(root.path()).with_stream_factory(Arc::new(GatedFactory {
+        started: started_tx,
+        release: Arc::new(Mutex::new(Some(release_rx))),
+    }));
+    let (mut peer, socket) = UnixStream::pair().unwrap();
+    let input = socket.try_clone().unwrap();
+    let serving = thread::spawn(move || serve(input, socket, context));
+
+    // Open envelope stream and wait for initial RECEIVE_WINDOW grant.
+    peer.write_all(
+        &encode_frame(&Frame::Open {
+            stream_id: 1,
+            service: ENVELOPE_SERVICE.into(),
+            metadata: Vec::new(),
+            receive_window: 1024 * 1024,
+        })
+        .unwrap(),
+    )
+    .unwrap();
+    peer.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+    let mut decoder = FrameDecoder::default();
+    let mut buf = [0u8; 4096];
+    let mut got_open_win = false;
+    while !got_open_win {
+        let n = peer.read(&mut buf).unwrap();
+        for frame in decoder.push(&buf[..n]).unwrap() {
+            if matches!(frame, Frame::Window { credit_delta, .. } if credit_delta == RECEIVE_WINDOW)
+            {
+                got_open_win = true;
+            }
+        }
+    }
+
+    // Open gated stream and send one DATA chunk.
+    let open_env = Envelope {
+        source: Address {
+            host: "endpoint-fixture".into(),
+            port: "test".into(),
+        },
+        dest: address("test"),
+        packet: Packet::Stream(StreamPacket::Open {
+            id: "gated-1".into(),
+            name: "gated".into(),
+            message: None,
+        }),
+    };
+    let open_bytes = encode_envelope(&open_env).unwrap();
+    peer.write_all(
+        &encode_frame(&Frame::Data {
+            stream_id: 1,
+            data: open_bytes.clone(),
+        })
+        .unwrap(),
+    )
+    .unwrap();
+    // Open does not hold input credit, so its WINDOW frame arrives promptly.
+    let mut got_open_data_win = false;
+    while !got_open_data_win {
+        let n = peer.read(&mut buf).unwrap();
+        for frame in decoder.push(&buf[..n]).unwrap() {
+            if matches!(frame, Frame::Window { credit_delta, .. } if credit_delta == open_bytes.len() as u32)
+            {
+                got_open_data_win = true;
+            }
+        }
+    }
+
+    let data_env = Envelope {
+        source: Address {
+            host: "endpoint-fixture".into(),
+            port: "test".into(),
+        },
+        dest: address("test"),
+        packet: Packet::Stream(StreamPacket::Data {
+            id: "gated-1".into(),
+            seq: 1,
+            message: None,
+            bytes: Some(vec![7u8; 2048]),
+        }),
+    };
+    let data_bytes = encode_envelope(&data_env).unwrap();
+    peer.write_all(
+        &encode_frame(&Frame::Data {
+            stream_id: 1,
+            data: data_bytes.clone(),
+        })
+        .unwrap(),
+    )
+    .unwrap();
+
+    // Wait until writer has entered write() and is blocked.
+    started_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+
+    // While writer is blocked, WINDOW for data_bytes must NOT be returned yet.
+    peer.set_read_timeout(Some(Duration::from_millis(120)))
+        .unwrap();
+    let mut premature_window = false;
+    while let Ok(n) = peer.read(&mut buf) {
+        if n == 0 {
+            break;
+        }
+        for frame in decoder.push(&buf[..n]).unwrap() {
+            if matches!(frame, Frame::Window { credit_delta, .. } if credit_delta == data_bytes.len() as u32)
+            {
+                premature_window = true;
+            }
+        }
+    }
+    assert!(
+        !premature_window,
+        "Frame WINDOW credit must be deferred while stream input writer is blocked"
+    );
+
+    // Unblock writer -> deferred WINDOW credit must now be returned promptly.
+    release_tx.send(()).unwrap();
+    peer.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+    let mut got_deferred_window = false;
+    while !got_deferred_window {
+        let n = peer.read(&mut buf).unwrap();
+        assert!(n > 0);
+        for frame in decoder.push(&buf[..n]).unwrap() {
+            if matches!(frame, Frame::Window { credit_delta, .. } if credit_delta == data_bytes.len() as u32)
+            {
+                got_deferred_window = true;
+            }
+        }
+    }
+
+    peer.shutdown(Shutdown::Both).unwrap();
+    assert!(serving.join().unwrap().is_ok());
+}
+
+#[cfg(unix)]
+#[test]
+fn many_tiny_chunks_within_receive_window_succeed_without_queue_full() {
+    use std::os::unix::net::UnixStream;
+    use std::sync::Mutex;
+
+    struct CollectingGatedWriter {
+        started: Option<mpsc::Sender<()>>,
+        release: Option<mpsc::Receiver<()>>,
+        collected: Arc<Mutex<Vec<u8>>>,
+        finished: Arc<std::sync::atomic::AtomicBool>,
+    }
+    impl crate::transport::endpoint::StreamWriter for CollectingGatedWriter {
+        fn write(&mut self, data: &[u8]) -> Result<(), EndpointError> {
+            if let Some(started) = self.started.take() {
+                let _ = started.send(());
+            }
+            if let Some(release) = self.release.take() {
+                let _ = release.recv_timeout(Duration::from_secs(5));
+            }
+            self.collected.lock().unwrap().extend_from_slice(data);
+            Ok(())
+        }
+        fn finish(&mut self) -> Result<(), EndpointError> {
+            self.finished
+                .store(true, std::sync::atomic::Ordering::SeqCst);
+            Ok(())
+        }
+    }
+    struct WaitFinishReader {
+        finished: Arc<std::sync::atomic::AtomicBool>,
+    }
+    impl crate::transport::endpoint::StreamReader for WaitFinishReader {
+        fn read(&mut self, _buffer: &mut [u8]) -> Result<usize, EndpointError> {
+            let deadline = std::time::Instant::now() + Duration::from_secs(5);
+            while !self.finished.load(std::sync::atomic::Ordering::SeqCst)
+                && std::time::Instant::now() < deadline
+            {
+                thread::sleep(Duration::from_millis(5));
+            }
+            Ok(0)
+        }
+    }
+    struct TinyChunkService {
+        writer: Option<CollectingGatedWriter>,
+        finished: Arc<std::sync::atomic::AtomicBool>,
+    }
+    impl crate::transport::endpoint::StreamService for TinyChunkService {
+        fn take_input(
+            &mut self,
+        ) -> Result<Box<dyn crate::transport::endpoint::StreamWriter>, EndpointError> {
+            Ok(Box::new(self.writer.take().unwrap()))
+        }
+        fn take_output(
+            &mut self,
+        ) -> Result<Box<dyn crate::transport::endpoint::StreamReader>, EndpointError> {
+            Ok(Box::new(WaitFinishReader {
+                finished: Arc::clone(&self.finished),
+            }))
+        }
+    }
+    struct TinyChunkFactory {
+        started: mpsc::Sender<()>,
+        release: Arc<Mutex<Option<mpsc::Receiver<()>>>>,
+        collected: Arc<Mutex<Vec<u8>>>,
+    }
+    impl crate::transport::endpoint::StreamServiceFactory for TinyChunkFactory {
+        fn open(
+            &self,
+            port: &str,
+            name: &str,
+            _message: serde_json::Value,
+        ) -> Option<Result<Box<dyn crate::transport::endpoint::StreamService>, EndpointError>>
+        {
+            if port != "test" || name != "tiny" {
+                return None;
+            }
+            let finished = Arc::new(std::sync::atomic::AtomicBool::new(false));
+            Some(Ok(Box::new(TinyChunkService {
+                writer: Some(CollectingGatedWriter {
+                    started: Some(self.started.clone()),
+                    release: self.release.lock().unwrap().take(),
+                    collected: Arc::clone(&self.collected),
+                    finished: Arc::clone(&finished),
+                }),
+                finished,
+            })))
+        }
+    }
+
+    const CHUNKS: usize = 700;
+    let root = crate::testing::temp_dir();
+    let (started_tx, started_rx) = mpsc::channel();
+    let (release_tx, release_rx) = mpsc::channel();
+    let collected = Arc::new(Mutex::new(Vec::new()));
+    let context = context(root.path()).with_stream_factory(Arc::new(TinyChunkFactory {
+        started: started_tx,
+        release: Arc::new(Mutex::new(Some(release_rx))),
+        collected: Arc::clone(&collected),
+    }));
+    let (mut peer, socket) = UnixStream::pair().unwrap();
+    peer.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    let input = socket.try_clone().unwrap();
+    let serving = thread::spawn(move || serve(input, socket, context));
+
+    // Open envelope stream and wait for RECEIVE_WINDOW.
+    peer.write_all(
+        &encode_frame(&Frame::Open {
+            stream_id: 1,
+            service: ENVELOPE_SERVICE.into(),
+            metadata: Vec::new(),
+            receive_window: 1024 * 1024,
+        })
+        .unwrap(),
+    )
+    .unwrap();
+    let mut frame_decoder = FrameDecoder::default();
+    let mut env_decoder = EnvelopeDecoder::default();
+    let mut buf = [0u8; 4096];
+    let mut got_open_win = false;
+    while !got_open_win {
+        let n = peer.read(&mut buf).unwrap();
+        for frame in frame_decoder.push(&buf[..n]).unwrap() {
+            if matches!(frame, Frame::Window { credit_delta, .. } if credit_delta == RECEIVE_WINDOW)
+            {
+                got_open_win = true;
+            }
+        }
+    }
+
+    // Send Open + 700 tiny 1-byte chunks + Fin all within a single RECEIVE_WINDOW.
+    let mut payload = encode_envelope(&Envelope {
+        source: Address {
+            host: "endpoint-fixture".into(),
+            port: "test".into(),
+        },
+        dest: address("test"),
+        packet: Packet::Stream(StreamPacket::Open {
+            id: "tiny-1".into(),
+            name: "tiny".into(),
+            message: None,
+        }),
+    })
+    .unwrap();
+    for seq in 1..=CHUNKS {
+        payload.extend(
+            encode_envelope(&Envelope {
+                source: Address {
+                    host: "endpoint-fixture".into(),
+                    port: "test".into(),
+                },
+                dest: address("test"),
+                packet: Packet::Stream(StreamPacket::Data {
+                    id: "tiny-1".into(),
+                    seq: seq as u64,
+                    message: None,
+                    bytes: Some(vec![(seq & 0xff) as u8]),
+                }),
+            })
+            .unwrap(),
+        );
+    }
+    payload.extend(
+        encode_envelope(&Envelope {
+            source: Address {
+                host: "endpoint-fixture".into(),
+                port: "test".into(),
+            },
+            dest: address("test"),
+            packet: Packet::Stream(StreamPacket::Fin {
+                id: "tiny-1".into(),
+            }),
+        })
+        .unwrap(),
+    );
+    assert!(
+        payload.len() < RECEIVE_WINDOW as usize,
+        "test burst ({}) must fit within one RECEIVE_WINDOW ({})",
+        payload.len(),
+        RECEIVE_WINDOW
+    );
+    for chunk in payload.chunks(crate::transport::frame::FRAME_MAX_DATA_SIZE) {
+        peer.write_all(
+            &encode_frame(&Frame::Data {
+                stream_id: 1,
+                data: chunk.to_vec(),
+            })
+            .unwrap(),
+        )
+        .unwrap();
+    }
+
+    // Wait until writer enters write() on the first chunk while all remaining 699 + Fin are queued.
+    started_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+    release_tx.send(()).unwrap();
+
+    let mut closed = false;
+    while !closed {
+        let n = peer.read(&mut buf).unwrap();
+        assert!(n > 0);
+        for frame in frame_decoder.push(&buf[..n]).unwrap() {
+            if let Frame::Data { data, .. } = frame {
+                for env in env_decoder.push(&data).unwrap() {
+                    match env.packet {
+                        Packet::Stream(StreamPacket::Close { id, .. }) if id == "tiny-1" => {
+                            closed = true;
+                        }
+                        Packet::Stream(StreamPacket::Cancel { id, error }) if id == "tiny-1" => {
+                            panic!("stream cancelled unexpectedly: {error:?}");
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+    }
+
+    let expected: Vec<u8> = (1..=CHUNKS).map(|seq| (seq & 0xff) as u8).collect();
+    assert_eq!(*collected.lock().unwrap(), expected);
+
+    peer.shutdown(Shutdown::Both).unwrap();
+    assert!(serving.join().unwrap().is_ok());
 }

@@ -74,9 +74,30 @@ impl DirectFrameLink {
         Ok(())
     }
 
+    pub(super) fn consume_window(&mut self, stream_id: u32, bytes: u32) -> Result<(), String> {
+        if self.envelope_stream == Some(stream_id)
+            && let Some(window) = self.frame.consume(stream_id, bytes)?
+        {
+            self.send_raw_frame(&window)?;
+        }
+        Ok(())
+    }
+
     pub(super) fn feed_bytes(&mut self, data: &[u8]) -> Result<Vec<Envelope>, String> {
-        let frames = self.frame_decoder.push(data)?;
         let mut envelopes = Vec::new();
+        for (stream_id, byte_len, batch) in self.feed_bytes_chunks(data)? {
+            envelopes.extend(batch);
+            self.consume_window(stream_id, byte_len)?;
+        }
+        Ok(envelopes)
+    }
+
+    pub(super) fn feed_bytes_chunks(
+        &mut self,
+        data: &[u8],
+    ) -> Result<Vec<(u32, u32, Vec<Envelope>)>, String> {
+        let frames = self.frame_decoder.push(data)?;
+        let mut chunks = Vec::new();
         for frame in frames {
             match self.frame.accept_frame(frame)? {
                 Some(FrameEvent::Open {
@@ -101,10 +122,8 @@ impl DirectFrameLink {
                     }
                     while let Some(chunk) = self.frame.read_data(stream_id)? {
                         let byte_len = u32::try_from(chunk.len()).map_err(|err| err.to_string())?;
-                        envelopes.extend(self.envelope_decoder.push(&chunk)?);
-                        if let Some(window) = self.frame.consume(stream_id, byte_len)? {
-                            self.send_raw_frame(&window)?;
-                        }
+                        let envelopes = self.envelope_decoder.push(&chunk)?;
+                        chunks.push((stream_id, byte_len, envelopes));
                     }
                 }
                 Some(FrameEvent::Fin { stream_id }) if Some(stream_id) == self.envelope_stream => {
@@ -119,7 +138,7 @@ impl DirectFrameLink {
             }
         }
         self.flush_outbound()?;
-        Ok(envelopes)
+        Ok(chunks)
     }
 }
 
