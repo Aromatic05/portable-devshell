@@ -103,3 +103,47 @@ fn discovers_linked_git_worktree_and_common_git_dir() {
 
     let _ = std::fs::remove_dir_all(&base);
 }
+
+#[test]
+fn resolves_artifact_bundles_from_state_dir_and_instance_root() {
+    let dir = crate::testing::temp_dir();
+    let instance_root = dir.path().join("alpha");
+    let state_dir = instance_root.join("state");
+    let bundles_dir = instance_root.join("artifacts").join("bundles");
+    std::fs::create_dir_all(&state_dir).unwrap();
+    std::fs::create_dir_all(&bundles_dir).unwrap();
+    let expected = std::fs::canonicalize(&bundles_dir)
+        .unwrap()
+        .to_string_lossy()
+        .into_owned();
+    let cfg = DeclarativeSandboxConfig::default();
+
+    // Process Host passes `<instance_root>/state` as private_tmp_parent.
+    let from_state = ResolvedSandboxPolicy::from_config(
+        &cfg,
+        SandboxContext {
+            workspace_root: None,
+            cwd: None,
+            private_tmp_parent: Some(&state_dir),
+            env: None,
+        },
+        None,
+    )
+    .unwrap();
+    assert!(from_state.read_paths.contains(&expected));
+    assert!(!from_state.write_paths.contains(&expected));
+
+    // Daemon passes `<instance_root>` directly.
+    let from_root = ResolvedSandboxPolicy::from_config(
+        &cfg,
+        SandboxContext {
+            workspace_root: None,
+            cwd: None,
+            private_tmp_parent: Some(&instance_root),
+            env: None,
+        },
+        None,
+    )
+    .unwrap();
+    assert!(from_root.read_paths.contains(&expected));
+}

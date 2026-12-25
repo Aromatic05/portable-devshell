@@ -3,7 +3,7 @@ use std::sync::{Arc, Mutex};
 use portable_pty::{CommandBuilder, MasterPty, PtySize, native_pty_system};
 
 use crate::capability::rpc::error::RpcError;
-use crate::daemon::process::platform::terminate_process_group;
+use crate::daemon::process::platform::terminate_process_tree;
 
 use super::{SpawnedTerminal, TerminalChild};
 use crate::capability::process::shell::ShellCommand;
@@ -126,15 +126,8 @@ struct WindowsTerminalChild {
 
 impl TerminalChild for WindowsTerminalChild {
     fn kill(&self) -> Result<(), String> {
-        self.exit.while_running(|| {
-            let pid = i32::try_from(self.pid).map_err(|_| {
-                format!(
-                    "ConPTY child pid is outside the supported range: {}",
-                    self.pid
-                )
-            })?;
-            terminate_process_group(pid, true)
-        })
+        self.exit
+            .while_running(|| terminate_process_tree(self.pid, true))
     }
 
     fn resize(&self, cols: u16, rows: u16) -> Result<(), String> {
