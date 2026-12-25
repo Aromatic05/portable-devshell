@@ -46,8 +46,7 @@ pub fn terminate_process(pid: u32, _force: bool) -> Result<(), String> {
     Ok(())
 }
 
-pub fn terminate_process_group(pid: i32, force: bool) -> Result<(), String> {
-    let pid = pid as u32;
+pub fn terminate_process_tree(pid: u32, force: bool) -> Result<(), String> {
     if !process_is_running(pid) {
         return Ok(());
     }
@@ -69,6 +68,10 @@ pub fn terminate_process_group(pid: i32, force: bool) -> Result<(), String> {
         "failed to terminate process tree {pid}: {}",
         super::decode_command_output(&output.stderr).trim()
     ))
+}
+
+pub fn terminate_process_group(pid: i32, force: bool) -> Result<(), String> {
+    terminate_process_tree(pid as u32, force)
 }
 
 pub fn spawn_daemon_process(

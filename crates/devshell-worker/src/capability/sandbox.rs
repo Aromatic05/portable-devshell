@@ -138,12 +138,9 @@ impl ResolvedSandboxPolicy {
         }
 
         // Worker-managed immutable real directory Artifacts are explicitly read-only accessible.
-        if let Some(instance_root) = ctx.private_tmp_parent {
-            let bundles_dir = instance_root.join("artifacts").join("bundles");
-            if bundles_dir.exists() {
-                let canonical = std::fs::canonicalize(&bundles_dir).unwrap_or(bundles_dir);
-                read_set.insert(canonical.to_string_lossy().into_owned());
-            }
+        if let Some(bundles_dir) = resolve_artifact_bundles_dir(ctx.private_tmp_parent) {
+            let canonical = std::fs::canonicalize(&bundles_dir).unwrap_or(bundles_dir);
+            read_set.insert(canonical.to_string_lossy().into_owned());
         }
 
         // Allow only the exact model-cli socket file and bin directory (never the entire parent
@@ -343,8 +340,23 @@ fn discover_git_worktree_dirs(workspace_root: &Path) -> Vec<String> {
     dirs
 }
 
+fn resolve_artifact_bundles_dir(private_tmp_parent: Option<&Path>) -> Option<PathBuf> {
+    let base = private_tmp_parent?;
+    let direct = base.join("artifacts").join("bundles");
+    if direct.exists() {
+        return Some(direct);
+    }
+    if base.file_name().is_some_and(|name| name == "state") {
+        let sibling = base.parent()?.join("artifacts").join("bundles");
+        if sibling.exists() {
+            return Some(sibling);
+        }
+    }
+    None
+}
+
 #[cfg(unix)]
-fn ensure_private_sandbox_tmp(parent: Option<&Path>) -> Result<PathBuf, String> {
+pub(crate) fn ensure_private_sandbox_tmp(parent: Option<&Path>) -> Result<PathBuf, String> {
     use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
 
     let dir = match parent {
