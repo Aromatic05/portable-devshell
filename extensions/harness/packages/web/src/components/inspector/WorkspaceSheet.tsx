@@ -14,6 +14,8 @@ import type {
     VcsMutationResult,
 } from "@portable-devshell/harness-contracts";
 import {
+    lazy,
+    Suspense,
     useCallback,
     useEffect,
     useMemo,
@@ -61,8 +63,11 @@ import {
     XIcon,
 } from "../ui/Icons.js";
 import { Textarea } from "../ui/Input.js";
-import { DiffPanel } from "./DiffPanel.js";
-import { TerminalDrawer } from "./TerminalDrawer.js";
+
+const LazyDiffPanel = lazy(() => import("./DiffPanel.js").then((m) => ({ default: m.DiffPanel })));
+const LazyTerminalDrawer = lazy(() =>
+    import("./TerminalDrawer.js").then((m) => ({ default: m.TerminalDrawer })),
+);
 
 export type WorkspacePanelKind =
     "launcher" | "browser" | "terminal" | "files" | "diff" | "devices" | "subagents" | "side-chat";
@@ -1129,27 +1134,29 @@ export function WorkspaceSheet({
 
                     {activeTab.kind === "diff" ? (
                         <div className="sheet-pane-scroll">
-                            <DiffPanel
-                                threadId={activeThread?.id}
-                                files={diffFiles}
-                                comments={diffComments}
-                                onAddComment={onAddDiffComment}
-                                onResolveComment={onResolveDiffComment}
-                                onRefreshDiff={onRefreshDiff}
-                                vcsBranches={vcsBranches}
-                                compareBaseRef={compareBaseRef}
-                                onChangeCompareBaseRef={onChangeCompareBaseRef}
-                                onEditComment={onEditDiffComment}
-                                onDeleteComment={onDeleteDiffComment}
-                                globalSettings={globalSettings}
-                                diffIgnoreWhitespace={diffIgnoreWhitespace}
-                                onToggleDiffIgnoreWhitespace={onToggleDiffIgnoreWhitespace}
-                                onSendReviewToAgent={onSendReviewToAgent}
-                                onStageChanges={onStageChanges}
-                                onUnstageChanges={onUnstageChanges}
-                                onDiscardChanges={onDiscardChanges}
-                                onCommitChanges={onCommitChanges}
-                            />
+                            <Suspense fallback={null}>
+                                <LazyDiffPanel
+                                    threadId={activeThread?.id}
+                                    files={diffFiles}
+                                    comments={diffComments}
+                                    onAddComment={onAddDiffComment}
+                                    onResolveComment={onResolveDiffComment}
+                                    onRefreshDiff={onRefreshDiff}
+                                    vcsBranches={vcsBranches}
+                                    compareBaseRef={compareBaseRef}
+                                    onChangeCompareBaseRef={onChangeCompareBaseRef}
+                                    onEditComment={onEditDiffComment}
+                                    onDeleteComment={onDeleteDiffComment}
+                                    globalSettings={globalSettings}
+                                    diffIgnoreWhitespace={diffIgnoreWhitespace}
+                                    onToggleDiffIgnoreWhitespace={onToggleDiffIgnoreWhitespace}
+                                    onSendReviewToAgent={onSendReviewToAgent}
+                                    onStageChanges={onStageChanges}
+                                    onUnstageChanges={onUnstageChanges}
+                                    onDiscardChanges={onDiscardChanges}
+                                    onCommitChanges={onCommitChanges}
+                                />
+                            </Suspense>
                         </div>
                     ) : null}
 
@@ -1164,16 +1171,18 @@ export function WorkspaceSheet({
                     ) : null}
 
                     {activeTab.kind === "terminal" ? (
-                        <TerminalDrawer
-                            open
-                            embedded
-                            activeThread={activeThread}
-                            scripts={activeProject?.scripts}
-                            onRunCommand={onRunTerminalCommand}
-                            onClose={onCloseSheet}
-                            terminalWsUrl={terminalWsUrl}
-                            terminalToken={terminalToken}
-                        />
+                        <Suspense fallback={null}>
+                            <LazyTerminalDrawer
+                                open
+                                embedded
+                                activeThread={activeThread}
+                                scripts={activeProject?.scripts}
+                                onRunCommand={onRunTerminalCommand}
+                                onClose={onCloseSheet}
+                                terminalWsUrl={terminalWsUrl}
+                                terminalToken={terminalToken}
+                            />
+                        </Suspense>
                     ) : null}
 
                     {activeTab.kind === "subagents" ? (

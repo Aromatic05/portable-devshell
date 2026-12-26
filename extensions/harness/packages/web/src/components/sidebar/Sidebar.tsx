@@ -24,6 +24,7 @@ import {
     getProjectMonogram,
     getRunStateDotClass,
     isThreadActiveRunState,
+    resolveFriendlyModelLabel,
     treeNodeContains,
     type ThreadTreeNode,
 } from "../../lib/format.js";
@@ -75,7 +76,7 @@ export interface SidebarProps {
     connectionState: ConnectionState;
     projects: readonly ProjectRecord[];
     threads: readonly ThreadRecord[];
-    drivers: readonly DriverStatusEntry[];
+    drivers?: readonly DriverStatusEntry[];
     activeThreadId?: string;
     activeView?: "chat" | "bots";
     botsCount?: number;
@@ -159,7 +160,7 @@ export function Sidebar({
     connectionState,
     projects,
     threads,
-    drivers,
+    drivers = [],
     activeThreadId,
     activeView = "chat",
     botsCount = 0,
@@ -323,11 +324,14 @@ export function Sidebar({
                 continue;
             }
             if (needle.length > 0) {
+                const drvEntry = driverById.get(thread.driverInstanceId);
                 const haystack = [
                     thread.title,
                     thread.path,
                     thread.sid,
                     thread.driverKind,
+                    thread.model ?? "",
+                    drvEntry?.config.name ?? "",
                     thread.target.instance,
                     thread.target.worktree?.branch ?? "",
                 ]
@@ -344,7 +348,7 @@ export function Sidebar({
             }
         }
         return { liveThreads: live, doneThreads: done };
-    }, [threads, searchQuery, filterMode]);
+    }, [threads, searchQuery, filterMode, driverById]);
 
     const groupedProjects = useMemo(() => {
         const threadsByProject = new Map<string, ThreadRecord[]>();
@@ -831,6 +835,17 @@ export function Sidebar({
         const activeRun = isThreadActiveRunState(thread.runState);
         const relTime = formatRelativeTime(thread.lastActivity ?? thread.updatedAt);
         const isRenaming = renamingThreadId === thread.id;
+        const drvEntry = driverById.get(thread.driverInstanceId);
+        const resolvedDriverLabel =
+            drvEntry !== undefined || (thread.model !== undefined && thread.model.trim().length > 0)
+                ? resolveFriendlyModelLabel(drvEntry, thread.model, thread.driverKind)
+                : thread.driverKind === "acp" && /agy|antigravity/iu.test(thread.driverInstanceId)
+                  ? "Antigravity (agy)"
+                  : formatDriverLabel(thread.driverKind);
+        const driverLabel =
+            resolvedDriverLabel === "ACP" && /agy|antigravity/iu.test(thread.driverInstanceId)
+                ? "Antigravity (agy)"
+                : resolvedDriverLabel;
 
         return (
             <div key={thread.id} className="main-thread-group">
@@ -931,9 +946,7 @@ export function Sidebar({
                                         <MonitorIcon size={11} />
                                         <span>{thread.target.instance}</span>
                                         <span className="meta-dot">·</span>
-                                        <span className="thread-row-driver">
-                                            {formatDriverLabel(thread.driverKind)}
-                                        </span>
+                                        <span className="thread-row-driver">{driverLabel}</span>
                                     </span>
                                     {hasChildren ? (
                                         <span className="thread-children-placeholder" />

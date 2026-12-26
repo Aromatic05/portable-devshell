@@ -25,7 +25,7 @@ import {
     type ToolCallVisibility,
     type VcsStatusResponse,
 } from "@portable-devshell/harness-contracts";
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useStableCallback } from "../../hooks/useStableCallback.js";
 import {
     getMonogramTone,
@@ -35,7 +35,6 @@ import {
     isThreadActiveRunState,
     pickBestDefaultDriverId,
 } from "../../lib/format.js";
-import { TerminalDrawer } from "../inspector/TerminalDrawer.js";
 import { ThreadDetailsCard } from "../inspector/ThreadDetailsCard.js";
 import { Button } from "../ui/Button.js";
 import {
@@ -58,6 +57,10 @@ import type { TriggerSuggestion } from "./ComposerTriggerPopover.js";
 import { FindBar } from "./FindBar.js";
 import { InboxPopover } from "./InboxPopover.js";
 import { StepItemView, TurnWorkGroup } from "./StepItemView.js";
+
+const LazyTerminalDrawer = lazy(() =>
+    import("../inspector/TerminalDrawer.js").then((m) => ({ default: m.TerminalDrawer })),
+);
 
 export interface ChatViewProps {
     connectionState: ConnectionState;
@@ -146,6 +149,7 @@ export interface ChatViewProps {
     onOpenCommandPalette: () => void;
     onToggleSidebarCollapse: () => void;
     onToggleDetails: () => void;
+    onCloseDetails?: () => void;
     onToggleTerminal: () => void;
     onToggleSheet: () => void;
     onOpenDiffSheet: () => void;
@@ -261,6 +265,7 @@ export function ChatView({
     onOpenCommandPalette,
     onToggleSidebarCollapse,
     onToggleDetails,
+    onCloseDetails,
     onToggleTerminal,
     onToggleSheet,
     onOpenDiffSheet,
@@ -270,6 +275,38 @@ export function ChatView({
 }: ChatViewProps) {
     const [copiedPath, setCopiedPath] = useState(false);
     const copiedPathTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+    const [inboxOpen, setInboxOpen] = useState(false);
+    const [terminalMounted, setTerminalMounted] = useState(terminalOpen);
+
+    useEffect(() => {
+        if (terminalOpen) {
+            setTerminalMounted(true);
+        }
+    }, [terminalOpen]);
+
+    useEffect(() => {
+        if (detailsOpen) {
+            setInboxOpen(false);
+        }
+    }, [detailsOpen]);
+
+    const handleInboxOpenChange = useStableCallback((nextOpen: boolean): void => {
+        setInboxOpen(nextOpen);
+        if (nextOpen && detailsOpen) {
+            if (onCloseDetails !== undefined) {
+                onCloseDetails();
+            } else {
+                onToggleDetails();
+            }
+        }
+    });
+
+    const handleToggleDetailsClick = useStableCallback((): void => {
+        if (!detailsOpen) {
+            setInboxOpen(false);
+        }
+        onToggleDetails();
+    });
 
     useEffect(() => {
         return () => {
@@ -623,6 +660,47 @@ export function ChatView({
         },
     );
 
+    const connectionStatusPill =
+        connectionState === "connected" ? null : (
+            <button
+                type="button"
+                className={`connection-status-pill${
+                    connectionState === "reconnecting" || connectionState === "connecting"
+                        ? " connection-status-pill--reconnecting"
+                        : " connection-status-pill--disconnected"
+                }`}
+                role="status"
+                aria-live="polite"
+                data-testid="connection-status-pill"
+                title={
+                    connectionState === "auth_failed"
+                        ? "Authentication required"
+                        : connectionState === "reconnecting" || connectionState === "connecting"
+                          ? "Reconnecting to daemon — click to retry"
+                          : "Disconnected from daemon — click to reconnect"
+                }
+                onClick={connectionState === "auth_failed" ? undefined : onResync}
+            >
+                <span
+                    className={`connection-status-dot${
+                        connectionState === "reconnecting" || connectionState === "connecting"
+                            ? " connection-status-dot--pulse"
+                            : ""
+                    }`}
+                    aria-hidden="true"
+                />
+                <span>
+                    {connectionState === "reconnecting"
+                        ? "Reconnecting..."
+                        : connectionState === "connecting"
+                          ? "Connecting..."
+                          : connectionState === "auth_failed"
+                            ? "Auth required"
+                            : "Disconnected · Reconnect"}
+                </span>
+            </button>
+        );
+
     // Empty / New Session Launchpad
     if (activeThread === undefined) {
         const selectedLaunchProject = projects.find((p) => p.id === launchProjectId) ?? projects[0];
@@ -664,6 +742,8 @@ export function ChatView({
                         <InboxPopover
                             pendingApprovals={pendingApprovals}
                             threads={allThreads}
+                            open={inboxOpen}
+                            onOpenChange={handleInboxOpenChange}
                             onResolveApproval={onResolveApproval}
                             onSelectThread={onSelectThread}
                         />
@@ -689,6 +769,7 @@ export function ChatView({
                 </header>
 
                 <div className="launchpad-view">
+                    {connectionStatusPill}
                     <div className="launchpad-container">
                         <h1 className="launchpad-headline">{headline}</h1>
 
@@ -907,6 +988,8 @@ export function ChatView({
                         pendingApprovals={pendingApprovals}
                         threads={allThreads}
                         activeThreadId={activeThread.id}
+                        open={inboxOpen}
+                        onOpenChange={handleInboxOpenChange}
                         onResolveApproval={onResolveApproval}
                         onSelectThread={onSelectThread}
                     />
@@ -933,7 +1016,7 @@ export function ChatView({
                             aria-label="Toggle thread details"
                             aria-pressed={detailsOpen}
                             title="Thread details"
-                            onClick={onToggleDetails}
+                            onClick={handleToggleDetailsClick}
                         >
                             <ListDetailsIcon size={15} />
                         </Button>
@@ -968,6 +1051,7 @@ export function ChatView({
             </header>
 
             <div className={`chat-stage${detailsOpen ? " chat-stage--details-open" : ""}`}>
+                {connectionStatusPill}
                 <FindBar
                     open={findOpen}
                     query={findQuery}
@@ -1215,17 +1299,21 @@ export function ChatView({
                 </div>
             </div>
 
-            <TerminalDrawer
-                open={terminalOpen}
-                activeThread={activeThread}
-                scripts={activeProject?.scripts}
-                pendingScriptCommand={pendingScriptCommand}
-                onConsumePendingScript={onConsumePendingScript}
-                onRunCommand={onRunTerminalCommand}
-                onClose={onToggleTerminal}
-                terminalWsUrl={terminalWsUrl}
-                terminalToken={terminalToken}
-            />
+            {terminalMounted ? (
+                <Suspense fallback={null}>
+                    <LazyTerminalDrawer
+                        open={terminalOpen}
+                        activeThread={activeThread}
+                        scripts={activeProject?.scripts}
+                        pendingScriptCommand={pendingScriptCommand}
+                        onConsumePendingScript={onConsumePendingScript}
+                        onRunCommand={onRunTerminalCommand}
+                        onClose={onToggleTerminal}
+                        terminalWsUrl={terminalWsUrl}
+                        terminalToken={terminalToken}
+                    />
+                </Suspense>
+            ) : null}
         </main>
     );
 }

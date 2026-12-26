@@ -1,11 +1,26 @@
-import type {
-    BotAdapterDescriptor,
-    BotStatusEntry,
-    ProjectRecord,
+import {
+    HarnessClient,
+    type FetchLike,
+    type WebSocketLike,
+} from "@portable-devshell/harness-client-runtime";
+import {
+    DEFAULT_GLOBAL_SETTINGS,
+    HARNESS_PROTOCOL_VERSION,
+    type BotAdapterDescriptor,
+    type BotStatusEntry,
+    type DriverStatusEntry,
+    type ProjectRecord,
+    type ShellSnapshot,
+    type ThreadRecord,
+    type WsServerMessage,
 } from "@portable-devshell/harness-contracts";
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
+import { App } from "../src/App.js";
 import { BotsView } from "../src/components/bots/BotsView.js";
+import { ChatView } from "../src/components/chat/ChatView.js";
+import { ThreadDetailsCard } from "../src/components/inspector/ThreadDetailsCard.js";
+import { Sidebar } from "../src/components/sidebar/Sidebar.js";
 
 const NOW = "2026-12-26T03:45:00.000Z";
 
@@ -322,5 +337,521 @@ describe("Wave 6 Web Upgrade: BotsView UX Polish", () => {
                 }),
             );
         });
+    });
+});
+
+class FakeWave7Socket implements WebSocketLike {
+    readyState = 1;
+    private readonly listeners = new Map<string, Set<(event: unknown) => void>>();
+
+    addEventListener(type: string, listener: (event: unknown) => void): void {
+        const set = this.listeners.get(type) ?? new Set();
+        set.add(listener);
+        this.listeners.set(type, set);
+    }
+
+    removeEventListener(type: string, listener: (event: unknown) => void): void {
+        this.listeners.get(type)?.delete(listener);
+    }
+
+    send(_data: string): void {
+        // no-op for Wave 7 UI tests
+    }
+
+    close(): void {
+        this.readyState = 3;
+    }
+
+    emitOpen(): void {
+        this.dispatch("open", {});
+    }
+
+    emitMessage(message: WsServerMessage): void {
+        this.dispatch("message", { data: JSON.stringify(message) });
+    }
+
+    private dispatch(type: string, event: unknown): void {
+        const set = this.listeners.get(type);
+        if (set === undefined) {
+            return;
+        }
+        for (const listener of set) {
+            listener(event);
+        }
+    }
+}
+
+const AGY_DRIVER: DriverStatusEntry = {
+    config: {
+        id: "agy-acp",
+        name: "Antigravity (agy)",
+        driver: "acp",
+        enabled: true,
+        command: "agy",
+        defaultApprovalProfile: "supervised",
+        defaultExecutionMode: "local-hybrid",
+    },
+    available: true,
+    capabilities: {
+        streaming: true,
+        steer: true,
+        attachments: true,
+        reasoningEffort: true,
+        rollbackConversation: false,
+        disableBuiltinTools: true,
+    },
+    models: [
+        {
+            id: "gemini-neon",
+            label: "Gemini Neon",
+            isDefault: true,
+            contextWindow: 1_000_000,
+        },
+    ],
+};
+
+const AGY_NO_MODELS_DRIVER: DriverStatusEntry = {
+    ...AGY_DRIVER,
+    config: {
+        ...AGY_DRIVER.config,
+        id: "agy-acp-plain",
+        name: "Antigravity (agy)",
+    },
+    models: [],
+};
+
+const AGY_THREAD: ThreadRecord = {
+    id: "t-agy-1",
+    projectId: "proj-1",
+    sid: "s-agy-1",
+    path: "/s-agy-1/main",
+    title: "Neon Perf Pass",
+    origin: "user",
+    driverInstanceId: "agy-acp",
+    driverKind: "acp",
+    model: "gemini-neon",
+    target: { instance: "local", path: "/repo/app" },
+    lifecycle: "alive",
+    runState: "idle",
+    approvalProfile: "supervised",
+    executionMode: "local-hybrid",
+    pendingApprovalCount: 0,
+    createdAt: NOW,
+    updatedAt: NOW,
+};
+
+const AGY_PLAIN_THREAD: ThreadRecord = {
+    ...AGY_THREAD,
+    id: "t-agy-2",
+    sid: "s-agy-2",
+    path: "/s-agy-2/main",
+    title: "Antigravity Fallback",
+    driverInstanceId: "agy-acp-plain",
+    model: undefined,
+};
+
+function createWave7AppHarness(viewportWidth = 1440) {
+    Object.defineProperty(window, "innerWidth", {
+        configurable: true,
+        writable: true,
+        value: viewportWidth,
+    });
+    const socket = new FakeWave7Socket();
+    const mockFetch: FetchLike = async () => ({
+        ok: true,
+        status: 200,
+        statusText: "OK",
+        json: async () => ({}),
+        text: async () => "{}",
+    });
+    const client = new HarnessClient({
+        baseUrl: "http://127.0.0.1:4200",
+        webSocketFactory: () => socket,
+        fetch: mockFetch,
+    });
+    const shell: ShellSnapshot = {
+        eventLogId: "log-w7",
+        seq: 1,
+        controlConnected: true,
+        globalSettings: DEFAULT_GLOBAL_SETTINGS,
+        projects: [...SAMPLE_PROJECTS],
+        sessions: [],
+        threads: [AGY_THREAD],
+        drivers: [AGY_DRIVER],
+        instances: [{ name: "local", ready: true, kind: "local" }],
+        channels: [],
+        bots: [],
+        botAdapters: [],
+        memories: [],
+        schedules: [],
+        pendingApprovals: [],
+        favoriteModels: [],
+        skills: [],
+    };
+    client.connect();
+    socket.emitOpen();
+    socket.emitMessage({
+        type: "hello_ok",
+        protocolVersion: HARNESS_PROTOCOL_VERSION,
+        serverVersion: "0.1.0",
+        eventLogId: "log-w7",
+        latestSeq: 1,
+    });
+    socket.emitMessage({
+        type: "shell_snapshot",
+        snapshot: shell,
+    });
+    return { client, socket };
+}
+
+describe("Wave 7: Deep Performance & Micro-UX Polish", () => {
+    it("renders friendly model/driver labels in Sidebar instead of raw ACP", () => {
+        render(
+            <Sidebar
+                connectionState="connected"
+                projects={SAMPLE_PROJECTS}
+                threads={[AGY_THREAD, AGY_PLAIN_THREAD]}
+                drivers={[AGY_DRIVER, AGY_NO_MODELS_DRIVER]}
+                activeThreadId={AGY_THREAD.id}
+                pinnedThreadIds={new Set()}
+                theme="dark"
+                collapsed={false}
+                mobileOpen={false}
+                onSelectThread={vi.fn()}
+                onOpenLaunchpad={vi.fn()}
+                onToggleTheme={vi.fn()}
+                onToggleCollapse={vi.fn()}
+                onOpenNewThread={vi.fn()}
+                onOpenNewProject={vi.fn()}
+                onOpenProjectSettings={vi.fn()}
+                onDeleteProject={vi.fn()}
+                onOpenSettings={vi.fn()}
+                onTogglePinThread={vi.fn()}
+                onRenameThread={vi.fn()}
+                onSpawnSubagent={vi.fn()}
+                onArchiveThread={vi.fn()}
+                onDeleteThread={vi.fn()}
+                onCopyPath={vi.fn()}
+                onCloseMobile={vi.fn()}
+            />,
+        );
+
+        expect(screen.getByText("Gemini Neon")).toBeInTheDocument();
+        expect(screen.getByText("Antigravity (agy)")).toBeInTheDocument();
+        expect(screen.queryByText("ACP")).not.toBeInTheDocument();
+    });
+
+    it("renders compact Progressive (proxy) and Progressive (list) labels in Context Breakdown", () => {
+        const { rerender } = render(
+            <ThreadDetailsCard
+                open
+                activeThread={AGY_THREAD}
+                activeProject={SAMPLE_PROJECTS[0]}
+                allThreads={[AGY_THREAD]}
+                drivers={[AGY_DRIVER]}
+                turns={[]}
+                diffFiles={[]}
+                toolSurfaceStats={{
+                    exposureMode: "deferred-proxy",
+                    directCount: 8,
+                    searchableCount: 42,
+                    devshellEnabled: true,
+                }}
+                onOpenProjectSettings={vi.fn()}
+                onOpenDiffSheet={vi.fn()}
+                onOpenSubagentsSheet={vi.fn()}
+                onRunScript={vi.fn()}
+                onCompactContext={vi.fn()}
+            />,
+        );
+
+        fireEvent.click(screen.getByRole("button", { name: "Toggle context breakdown" }));
+        const breakdown = screen.getByTestId("details-context-breakdown");
+        expect(within(breakdown).getByText("Progressive (proxy)")).toBeInTheDocument();
+        expect(within(breakdown).queryByText(/deferred-proxy/i)).not.toBeInTheDocument();
+
+        rerender(
+            <ThreadDetailsCard
+                open
+                activeThread={AGY_THREAD}
+                activeProject={SAMPLE_PROJECTS[0]}
+                allThreads={[AGY_THREAD]}
+                drivers={[AGY_DRIVER]}
+                turns={[]}
+                diffFiles={[]}
+                toolSurfaceStats={{
+                    exposureMode: "deferred",
+                    directCount: 8,
+                    searchableCount: 42,
+                    devshellEnabled: true,
+                }}
+                onOpenProjectSettings={vi.fn()}
+                onOpenDiffSheet={vi.fn()}
+                onOpenSubagentsSheet={vi.fn()}
+                onRunScript={vi.fn()}
+                onCompactContext={vi.fn()}
+            />,
+        );
+
+        expect(
+            within(screen.getByTestId("details-context-breakdown")).getByText("Progressive (list)"),
+        ).toBeInTheDocument();
+    });
+
+    it("closes ThreadDetailsCard when InboxPopover opens and shows reconnecting top status pill", () => {
+        const onCloseDetails = vi.fn();
+        const onToggleDetails = vi.fn();
+        const onResync = vi.fn();
+
+        const { rerender } = render(
+            <ChatView
+                connectionState="reconnecting"
+                activeThread={AGY_THREAD}
+                activeProject={SAMPLE_PROJECTS[0]}
+                projects={SAMPLE_PROJECTS}
+                allThreads={[AGY_THREAD]}
+                drivers={[AGY_DRIVER]}
+                instances={[{ name: "local", ready: true, kind: "local" }]}
+                favoriteModels={[]}
+                skills={[]}
+                pendingApprovals={[]}
+                diffFiles={[]}
+                sidebarCollapsed={false}
+                detailsOpen
+                terminalOpen={false}
+                sheetOpen={false}
+                findOpen={false}
+                onCloseFind={vi.fn()}
+                onSelectThread={vi.fn()}
+                onSendMessage={vi.fn()}
+                onLaunchpadSend={vi.fn()}
+                onOpenScratchSession={vi.fn()}
+                onAbortThread={vi.fn()}
+                onRollbackTurn={vi.fn()}
+                onCompactThread={vi.fn()}
+                onClearThread={vi.fn()}
+                onForkThread={vi.fn()}
+                onSelectModel={vi.fn()}
+                onToggleFavoriteModel={vi.fn()}
+                onRefreshDriverModels={vi.fn()}
+                onRefreshDriverUsage={vi.fn(async () => undefined)}
+                onChangeReasoningEffort={vi.fn()}
+                onChangeApprovalProfile={vi.fn()}
+                onChangeExecutionMode={vi.fn()}
+                onSteerQueuedTurn={vi.fn()}
+                onEditQueuedTurn={vi.fn()}
+                onCancelQueuedTurn={vi.fn()}
+                onResolveApproval={vi.fn(async () => undefined)}
+                onSearchWorkspaceFiles={vi.fn(async () => [])}
+                onUploadAttachment={vi.fn(async () => ({
+                    id: "att-1",
+                    name: "a.txt",
+                    mimeType: "text/plain",
+                    sizeBytes: 1,
+                }))}
+                onRunTerminalCommand={vi.fn(async () => ({
+                    stdout: "",
+                    stderr: "",
+                    exitCode: 0,
+                    cwd: "/repo/app",
+                    durationMs: 1,
+                }))}
+                onRunScript={vi.fn()}
+                onConsumePendingScript={vi.fn()}
+                onSwitchBranch={vi.fn(async () => undefined)}
+                onRefreshVcs={vi.fn()}
+                onSwitchInstance={vi.fn()}
+                onToggleWorktree={vi.fn()}
+                onOpenFile={vi.fn()}
+                onRunCommand={vi.fn()}
+                onResync={onResync}
+                onApplyToken={vi.fn()}
+                onClearToken={vi.fn()}
+                onOpenSpawnModal={vi.fn()}
+                onOpenNewProject={vi.fn()}
+                onOpenProjectSettings={vi.fn()}
+                onOpenSettings={vi.fn()}
+                onOpenCommandPalette={vi.fn()}
+                onToggleSidebarCollapse={vi.fn()}
+                onToggleDetails={onToggleDetails}
+                onCloseDetails={onCloseDetails}
+                onToggleTerminal={vi.fn()}
+                onToggleSheet={vi.fn()}
+                onOpenDiffSheet={vi.fn()}
+                onOpenSubagentsSheet={vi.fn()}
+                onToggleMobileSidebar={vi.fn()}
+                onCopyPath={vi.fn()}
+            />,
+        );
+
+        // Top connection pill appears on reconnecting state
+        const pill = screen.getByTestId("connection-status-pill");
+        expect(pill).toHaveTextContent("Reconnecting...");
+        fireEvent.click(pill);
+        expect(onResync).toHaveBeenCalledTimes(1);
+
+        // ThreadDetailsCard is initially open; clicking Inbox trigger closes details cleanly
+        expect(screen.getByTestId("thread-details-card")).toBeInTheDocument();
+        fireEvent.click(screen.getByTestId("inbox-popover-trigger"));
+        expect(onCloseDetails).toHaveBeenCalledTimes(1);
+        expect(screen.getByTestId("inbox-popover")).toBeInTheDocument();
+
+        // Simulate parent closing details and then re-opening details -> Inbox closes
+        rerender(
+            <ChatView
+                connectionState="connected"
+                activeThread={AGY_THREAD}
+                activeProject={SAMPLE_PROJECTS[0]}
+                projects={SAMPLE_PROJECTS}
+                allThreads={[AGY_THREAD]}
+                drivers={[AGY_DRIVER]}
+                instances={[{ name: "local", ready: true, kind: "local" }]}
+                favoriteModels={[]}
+                skills={[]}
+                pendingApprovals={[]}
+                diffFiles={[]}
+                sidebarCollapsed={false}
+                detailsOpen={false}
+                terminalOpen={false}
+                sheetOpen={false}
+                findOpen={false}
+                onCloseFind={vi.fn()}
+                onSelectThread={vi.fn()}
+                onSendMessage={vi.fn()}
+                onLaunchpadSend={vi.fn()}
+                onOpenScratchSession={vi.fn()}
+                onAbortThread={vi.fn()}
+                onRollbackTurn={vi.fn()}
+                onCompactThread={vi.fn()}
+                onClearThread={vi.fn()}
+                onForkThread={vi.fn()}
+                onSelectModel={vi.fn()}
+                onToggleFavoriteModel={vi.fn()}
+                onRefreshDriverModels={vi.fn()}
+                onRefreshDriverUsage={vi.fn(async () => undefined)}
+                onChangeReasoningEffort={vi.fn()}
+                onChangeApprovalProfile={vi.fn()}
+                onChangeExecutionMode={vi.fn()}
+                onSteerQueuedTurn={vi.fn()}
+                onEditQueuedTurn={vi.fn()}
+                onCancelQueuedTurn={vi.fn()}
+                onResolveApproval={vi.fn(async () => undefined)}
+                onSearchWorkspaceFiles={vi.fn(async () => [])}
+                onUploadAttachment={vi.fn(async () => ({
+                    id: "att-1",
+                    name: "a.txt",
+                    mimeType: "text/plain",
+                    sizeBytes: 1,
+                }))}
+                onRunTerminalCommand={vi.fn(async () => ({
+                    stdout: "",
+                    stderr: "",
+                    exitCode: 0,
+                    cwd: "/repo/app",
+                    durationMs: 1,
+                }))}
+                onRunScript={vi.fn()}
+                onConsumePendingScript={vi.fn()}
+                onSwitchBranch={vi.fn(async () => undefined)}
+                onRefreshVcs={vi.fn()}
+                onSwitchInstance={vi.fn()}
+                onToggleWorktree={vi.fn()}
+                onOpenFile={vi.fn()}
+                onRunCommand={vi.fn()}
+                onResync={onResync}
+                onApplyToken={vi.fn()}
+                onClearToken={vi.fn()}
+                onOpenSpawnModal={vi.fn()}
+                onOpenNewProject={vi.fn()}
+                onOpenProjectSettings={vi.fn()}
+                onOpenSettings={vi.fn()}
+                onOpenCommandPalette={vi.fn()}
+                onToggleSidebarCollapse={vi.fn()}
+                onToggleDetails={onToggleDetails}
+                onCloseDetails={onCloseDetails}
+                onToggleTerminal={vi.fn()}
+                onToggleSheet={vi.fn()}
+                onOpenDiffSheet={vi.fn()}
+                onOpenSubagentsSheet={vi.fn()}
+                onToggleMobileSidebar={vi.fn()}
+                onCopyPath={vi.fn()}
+            />,
+        );
+
+        expect(screen.queryByTestId("connection-status-pill")).not.toBeInTheDocument();
+        expect(screen.queryByTestId("thread-details-card")).not.toBeInTheDocument();
+        expect(screen.getByTestId("inbox-popover")).toBeInTheDocument();
+
+        fireEvent.click(screen.getByRole("button", { name: "Toggle thread details" }));
+        expect(onToggleDetails).toHaveBeenCalledTimes(1);
+        expect(screen.queryByTestId("inbox-popover")).not.toBeInTheDocument();
+    });
+
+    it("opens ShortcutsModal via Ctrl+/ and Command Palette and closes on Escape", async () => {
+        const { client } = createWave7AppHarness();
+        try {
+            render(<App client={client} />);
+
+            // Open via Ctrl+/
+            fireEvent.keyDown(window, { key: "/", ctrlKey: true });
+            const modal = await screen.findByTestId("shortcuts-modal");
+            expect(within(modal).getByText("Navigation")).toBeInTheDocument();
+            expect(within(modal).getByText("Composer")).toBeInTheDocument();
+            expect(within(modal).getByText("Panels")).toBeInTheDocument();
+            expect(within(modal).getByText("Command Palette")).toBeInTheDocument();
+
+            // Close via Escape
+            fireEvent.keyDown(window, { key: "Escape" });
+            await waitFor(() => {
+                expect(screen.queryByTestId("shortcuts-modal")).not.toBeInTheDocument();
+            });
+
+            // Also open via Command Palette Quick Action
+            fireEvent.keyDown(window, { key: "k", ctrlKey: true });
+            const palette = await screen.findByTestId("command-palette");
+            const input = within(palette).getByLabelText("Search commands, projects, and sessions");
+            fireEvent.change(input, { target: { value: "Keyboard Shortcuts" } });
+            fireEvent.click(within(palette).getByText("Keyboard Shortcuts"));
+
+            expect(await screen.findByTestId("shortcuts-modal")).toBeInTheDocument();
+            act(() => {
+                fireEvent.keyDown(window, { key: "Escape" });
+            });
+            await waitFor(() => {
+                expect(screen.queryByTestId("shortcuts-modal")).not.toBeInTheDocument();
+            });
+        } finally {
+            client.disconnect();
+        }
+    });
+
+    it("supports mobile edge swipe gesture to open and close sidebar while ignoring code blocks", () => {
+        const { client } = createWave7AppHarness(375);
+        try {
+            const { container } = render(<App client={client} />);
+            const shell = container.querySelector(".workspace-shell") as HTMLElement;
+            expect(shell).not.toBeNull();
+            expect(screen.queryByTestId("sidebar-backdrop")).not.toBeInTheDocument();
+
+            // Edge right swipe opens mobile sidebar
+            fireEvent.touchStart(shell, { touches: [{ clientX: 12, clientY: 180 }] });
+            fireEvent.touchEnd(shell, { changedTouches: [{ clientX: 110, clientY: 184 }] });
+            expect(screen.getByTestId("sidebar-backdrop")).toBeInTheDocument();
+
+            // Left swipe closes mobile sidebar
+            fireEvent.touchStart(shell, { touches: [{ clientX: 200, clientY: 180 }] });
+            fireEvent.touchEnd(shell, { changedTouches: [{ clientX: 100, clientY: 182 }] });
+            expect(screen.queryByTestId("sidebar-backdrop")).not.toBeInTheDocument();
+
+            // Touch starting inside <pre> is ignored
+            const pre = document.createElement("pre");
+            shell.appendChild(pre);
+            fireEvent.touchStart(pre, { touches: [{ clientX: 10, clientY: 180 }] });
+            fireEvent.touchEnd(pre, { changedTouches: [{ clientX: 120, clientY: 182 }] });
+            expect(screen.queryByTestId("sidebar-backdrop")).not.toBeInTheDocument();
+            pre.remove();
+        } finally {
+            client.disconnect();
+        }
     });
 });

@@ -78,9 +78,9 @@ function formatExecutionModeDisplay(mode: ExecutionMode): string {
 function formatExposureModeDisplay(mode: McpToolExposureMode): string {
     switch (mode) {
         case "deferred-proxy":
-            return "Progressive (deferred-proxy)";
+            return "Progressive (proxy)";
         case "deferred":
-            return "Progressive (deferred)";
+            return "Progressive (list)";
         case "eager":
             return "Eager";
     }

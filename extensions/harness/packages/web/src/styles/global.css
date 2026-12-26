@@ -1816,6 +1816,7 @@ a:hover {
 
 /* Launchpad */
 .launchpad-view {
+    position: relative;
     flex: 1;
     display: flex;
     align-items: center;
@@ -2447,10 +2448,12 @@ a:hover {
     position: absolute;
     left: 50%;
     bottom: 14px;
+    z-index: 15;
     transform: translateX(-50%);
     display: inline-flex;
     align-items: center;
     gap: 5px;
+    max-width: calc(100% - 24px);
     padding: 5px 12px;
     border-radius: var(--radius-full);
     border: 1px solid var(--border-subtle);
@@ -2458,6 +2461,7 @@ a:hover {
     color: var(--text-primary);
     font-size: 12px;
     font-weight: 500;
+    white-space: nowrap;
     cursor: pointer;
     box-shadow: var(--specular-top), var(--shadow-card);
 }
@@ -5805,4 +5809,168 @@ a:hover {
         max-width: calc(100vw - 16px);
         max-height: calc(100dvh - var(--topbar-height) - 24px);
     }
+
+    .scroll-bottom-pill {
+        bottom: 12px;
+        min-height: 32px;
+        padding: 6px 13px;
+    }
+
+    .chat-stage {
+        max-width: 100vw;
+        overflow-x: hidden;
+    }
+}
+
+/* ==========================================================================
+   Wave 7: Connection Status Pill & Keyboard Shortcuts Quick Reference Modal
+   ========================================================================== */
+
+@keyframes connection-dot-pulse {
+    0%,
+    100% {
+        opacity: 1;
+        transform: scale(1);
+    }
+    50% {
+        opacity: 0.45;
+        transform: scale(0.82);
+    }
+}
+
+.connection-status-pill {
+    position: absolute;
+    top: 10px;
+    left: 50%;
+    z-index: 30;
+    transform: translateX(-50%);
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    max-width: calc(100% - 24px);
+    padding: 4px 11px;
+    border-radius: var(--radius-full);
+    border: 1px solid var(--border-subtle);
+    background: var(--bg-panel);
+    color: var(--text-primary);
+    font-size: 11.5px;
+    font-weight: 500;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    cursor: pointer;
+    box-shadow: var(--specular-top), var(--shadow-card);
+    transition:
+        background-color 110ms ease,
+        border-color 110ms ease;
+}
+
+.connection-status-pill:hover {
+    background: var(--bg-elevated);
+}
+
+.connection-status-pill--reconnecting {
+    border-color: var(--accent-amber-border);
+    color: var(--accent-amber-text);
+}
+
+.connection-status-pill--disconnected {
+    border-color: var(--accent-rose-border);
+    color: var(--accent-rose-text);
+}
+
+.connection-status-dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    flex-shrink: 0;
+    background: var(--accent-rose);
+}
+
+.connection-status-pill--reconnecting .connection-status-dot {
+    background: var(--accent-amber);
+}
+
+.connection-status-dot--pulse {
+    animation: connection-dot-pulse 1.3s ease-in-out infinite;
+}
+
+.shortcuts-modal {
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+}
+
+.shortcuts-modal-groups {
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+}
+
+.shortcuts-group {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+}
+
+.shortcuts-group-title {
+    margin: 0;
+    font-size: 11px;
+    font-weight: 600;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+    color: var(--text-muted);
+}
+
+.shortcuts-list {
+    display: flex;
+    flex-direction: column;
+    border: 1px solid var(--border-hairline);
+    border-radius: var(--radius-sm);
+    background: var(--bg-card);
+    overflow: hidden;
+}
+
+.shortcuts-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 7px 11px;
+    font-size: 12.5px;
+    color: var(--text-primary);
+}
+
+.shortcuts-row + .shortcuts-row {
+    border-top: 1px solid var(--border-hairline);
+}
+
+.shortcuts-desc {
+    color: var(--text-primary);
+    min-width: 0;
+}
+
+.shortcuts-keys {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    flex-shrink: 0;
+}
+
+.shortcuts-key-part {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+}
+
+.shortcuts-key-sep {
+    font-size: 11px;
+    color: var(--text-muted);
+}
+
+.shortcuts-footer-hint {
+    margin: 0;
+    font-size: 11.5px;
+    line-height: 1.45;
+    color: var(--text-muted);
 }

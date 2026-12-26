@@ -396,7 +396,7 @@ describe("Wave 5D: BotsView, ComposerPermissionsPopover, GlobalSettings & Thread
 
             // Click Bots -> renders BotsView
             fireEvent.click(botsBtn);
-            const botsView = screen.getByTestId("bots-view");
+            const botsView = await screen.findByTestId("bots-view");
             expect(within(botsView).getByText("CI Alerts")).toBeInTheDocument();
             expect(within(botsView).getByText("1 running")).toBeInTheDocument();
 

@@ -21,6 +21,7 @@ import {
     ArchiveIcon,
     BrainIcon,
     ChevronRightIcon,
+    CommandIcon,
     CopyIcon,
     CpuIcon,
     EditSquareIcon,
@@ -71,6 +72,7 @@ export interface CommandPaletteProps {
     onToggleSidebar: () => void;
     onOpenScratchSession?: (instance?: string) => void | Promise<void>;
     onOpenFindInThread?: () => void;
+    onOpenShortcuts?: () => void;
     onBrowseDirectory?: (input: {
         instance?: string;
         path?: string;
@@ -377,6 +379,7 @@ export function CommandPalette({
     onToggleSidebar,
     onOpenScratchSession,
     onOpenFindInThread,
+    onOpenShortcuts,
     onBrowseDirectory,
     onCreateProject,
     onInitGitProject,
@@ -1018,6 +1021,22 @@ export function CommandPalette({
                 },
             );
 
+            if (onOpenShortcuts !== undefined) {
+                list.push({
+                    id: "act-shortcuts",
+                    group: "Quick Actions",
+                    label: "Keyboard Shortcuts",
+                    subtitle: "View navigation, composer, and panel shortcuts",
+                    hint: "⌘/",
+                    keywords: "keyboard shortcuts hotkeys keybindings help reference",
+                    icon: <CommandIcon size={14} />,
+                    run: () => {
+                        onClose();
+                        onOpenShortcuts();
+                    },
+                });
+            }
+
             // Active thread actions
             if (activeThread !== undefined) {
                 const isPinned =
@@ -1551,6 +1570,7 @@ export function CommandPalette({
         onOpenScratchSession,
         onSearchWorkspaceFiles,
         onOpenFindInThread,
+        onOpenShortcuts,
         onOpenSpawnModal,
         onCompactContext,
         onOpenSettings,

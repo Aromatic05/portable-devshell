@@ -19,28 +19,18 @@ import type {
     VcsMutationResult,
     VcsStatusResponse,
 } from "@portable-devshell/harness-contracts";
-import { useEffect, useMemo, useRef, useState } from "react";
-import { BotsView } from "./components/bots/BotsView.js";
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
 import { ChatView } from "./components/chat/ChatView.js";
 import type { ResolveApprovalPayload } from "./components/chat/ComposerBanner.js";
-import {
-    WorkspaceSheet,
-    type WorkspacePanelKind,
-    type WorkspaceTab,
-} from "./components/inspector/WorkspaceSheet.js";
-import {
-    CommandPalette,
-    type CommandPaletteInitialView,
-} from "./components/modals/CommandPalette.js";
+import type { WorkspacePanelKind, WorkspaceTab } from "./components/inspector/WorkspaceSheet.js";
+import type { CommandPaletteInitialView } from "./components/modals/CommandPalette.js";
 import { NewProjectModal, pickPreferredInstanceName } from "./components/modals/NewProjectModal.js";
-import { NewThreadModal } from "./components/modals/NewThreadModal.js";
 import type {
     ProjectSettingsSubTab,
     ProjectUpdatePayload,
     ScheduleUpsertPayload,
 } from "./components/modals/ProjectSettingsEditor.js";
-import { ProjectSettingsModal } from "./components/modals/ProjectSettingsModal.js";
-import { SettingsModal, type SettingsTabId } from "./components/modals/SettingsModal.js";
+import type { SettingsTabId } from "./components/modals/SettingsModal.js";
 import { SpawnChildModal } from "./components/modals/SpawnChildModal.js";
 import { Sidebar } from "./components/sidebar/Sidebar.js";
 import { Button } from "./components/ui/Button.js";
@@ -52,6 +42,30 @@ import { loadPinnedThreadIds, savePinnedThreadIds } from "./lib/drafts.js";
 import { getStoredToken, resolveHarnessEndpoints, setStoredToken } from "./lib/endpoint.js";
 import { extractDiffFilesFromItems, pickBestDefaultDriver } from "./lib/format.js";
 import { applyTheme, getStoredTheme, type ThemeMode } from "./lib/theme.js";
+
+const LazyBotsView = lazy(() =>
+    import("./components/bots/BotsView.js").then((m) => ({ default: m.BotsView })),
+);
+const LazyWorkspaceSheet = lazy(() =>
+    import("./components/inspector/WorkspaceSheet.js").then((m) => ({ default: m.WorkspaceSheet })),
+);
+const LazyCommandPalette = lazy(() =>
+    import("./components/modals/CommandPalette.js").then((m) => ({ default: m.CommandPalette })),
+);
+const LazyNewThreadModal = lazy(() =>
+    import("./components/modals/NewThreadModal.js").then((m) => ({ default: m.NewThreadModal })),
+);
+const LazyProjectSettingsModal = lazy(() =>
+    import("./components/modals/ProjectSettingsModal.js").then((m) => ({
+        default: m.ProjectSettingsModal,
+    })),
+);
+const LazySettingsModal = lazy(() =>
+    import("./components/modals/SettingsModal.js").then((m) => ({ default: m.SettingsModal })),
+);
+const LazyShortcutsModal = lazy(() =>
+    import("./components/modals/ShortcutsModal.js").then((m) => ({ default: m.ShortcutsModal })),
+);
 
 export interface AppProps {
     client?: HarnessClient;
@@ -231,7 +245,12 @@ function HarnessWorkspace({ client: injectedClient }: AppProps) {
     const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
     const [commandPaletteInitialView, setCommandPaletteInitialView] =
         useState<CommandPaletteInitialView>("root");
+    const [shortcutsOpen, setShortcutsOpen] = useState(false);
     const [findOpen, setFindOpen] = useState(false);
+
+    const shellRef = useRef<HTMLDivElement | null>(null);
+    const mobileSidebarOpenRef = useRef(mobileSidebarOpen);
+    mobileSidebarOpenRef.current = mobileSidebarOpen;
 
     const [vcsStatus, setVcsStatus] = useState<VcsStatusResponse | undefined>(undefined);
     const [vcsLoading, setVcsLoading] = useState(false);
@@ -557,7 +576,74 @@ function HarnessWorkspace({ client: injectedClient }: AppProps) {
         }
     });
 
-    // Global keyboard shortcuts: Cmd/Ctrl+K, Cmd/Ctrl+,, Ctrl+Alt+N, Cmd/Ctrl+F
+    // Mobile swipe gesture for sidebar drawer (<= 768px)
+    useEffect(() => {
+        const el = shellRef.current;
+        if (el === null || typeof window === "undefined") {
+            return undefined;
+        }
+        let touchStart: { x: number; y: number } | null = null;
+
+        const handleTouchStart = (event: TouchEvent): void => {
+            if (window.innerWidth > 768 || event.touches.length !== 1) {
+                touchStart = null;
+                return;
+            }
+            const target = event.target;
+            if (
+                target instanceof Element &&
+                target.closest("pre, code, .diff-lines, .terminal-body, input, textarea") !== null
+            ) {
+                touchStart = null;
+                return;
+            }
+            const touch = event.touches[0];
+            if (touch !== undefined) {
+                touchStart = { x: touch.clientX, y: touch.clientY };
+            }
+        };
+
+        const handleTouchEnd = (event: TouchEvent): void => {
+            if (touchStart === null || event.changedTouches.length === 0) {
+                touchStart = null;
+                return;
+            }
+            const start = touchStart;
+            touchStart = null;
+            if (window.innerWidth > 768) {
+                return;
+            }
+            const touch = event.changedTouches[0];
+            if (touch === undefined) {
+                return;
+            }
+            const dx = touch.clientX - start.x;
+            const dy = touch.clientY - start.y;
+            if (Math.abs(dy) >= 48) {
+                return;
+            }
+            if (!mobileSidebarOpenRef.current && start.x <= 28 && dx > 56) {
+                setMobileSidebarOpen(true);
+            } else if (mobileSidebarOpenRef.current && dx < -56) {
+                setMobileSidebarOpen(false);
+            }
+        };
+
+        const handleTouchCancel = (): void => {
+            touchStart = null;
+        };
+
+        el.addEventListener("touchstart", handleTouchStart, { passive: true });
+        el.addEventListener("touchend", handleTouchEnd, { passive: true });
+        el.addEventListener("touchcancel", handleTouchCancel, { passive: true });
+        return () => {
+            el.removeEventListener("touchstart", handleTouchStart);
+            el.removeEventListener("touchend", handleTouchEnd);
+            el.removeEventListener("touchcancel", handleTouchCancel);
+        };
+    }, []);
+
+    // Global keyboard shortcuts: Cmd/Ctrl+K, Cmd/Ctrl+,, Cmd/Ctrl+/, Ctrl+Alt+N, Cmd/Ctrl+F
     useEffect(() => {
         const handleKeyDown = (event: KeyboardEvent): void => {
             if (event.isComposing || event.keyCode === 229) {
@@ -587,11 +673,17 @@ function HarnessWorkspace({ client: injectedClient }: AppProps) {
                 handleOpenSettings("general");
                 return;
             }
+            if (!event.altKey && (key === "/" || event.code === "Slash")) {
+                event.preventDefault();
+                setShortcutsOpen((prev) => !prev);
+                return;
+            }
             if (
                 key === "f" &&
                 activeThread !== undefined &&
                 !settingsOpen &&
                 !commandPaletteOpen &&
+                !shortcutsOpen &&
                 projectSettingsTarget === undefined
             ) {
                 event.preventDefault();
@@ -604,6 +696,7 @@ function HarnessWorkspace({ client: injectedClient }: AppProps) {
         activeThread,
         settingsOpen,
         commandPaletteOpen,
+        shortcutsOpen,
         projectSettingsTarget,
         handleOpenCommandPalette,
         handleCloseCommandPalette,
@@ -1599,6 +1692,7 @@ function HarnessWorkspace({ client: injectedClient }: AppProps) {
 
     return (
         <div
+            ref={shellRef}
             className={shellClasses}
             data-chat-width={state.globalSettings.chatWidth}
             data-word-wrap={state.globalSettings.wordWrap ? "on" : "off"}
@@ -1646,20 +1740,22 @@ function HarnessWorkspace({ client: injectedClient }: AppProps) {
             />
 
             {activeView === "bots" ? (
-                <BotsView
-                    bots={state.bots}
-                    botAdapters={state.botAdapters}
-                    projects={projects}
-                    drivers={state.drivers}
-                    botThreads={botThreads}
-                    onUpsertBot={handleUpsertBot}
-                    onDeleteBot={handleDeleteBot}
-                    onSetBotEnabled={handleSetBotEnabled}
-                    onTestBot={handleTestBot}
-                    onSelectThread={handleSelectThread}
-                    onOpenMobileSidebar={() => setMobileSidebarOpen(true)}
-                    onBackToThreads={() => setActiveView("chat")}
-                />
+                <Suspense fallback={null}>
+                    <LazyBotsView
+                        bots={state.bots}
+                        botAdapters={state.botAdapters}
+                        projects={projects}
+                        drivers={state.drivers}
+                        botThreads={botThreads}
+                        onUpsertBot={handleUpsertBot}
+                        onDeleteBot={handleDeleteBot}
+                        onSetBotEnabled={handleSetBotEnabled}
+                        onTestBot={handleTestBot}
+                        onSelectThread={handleSelectThread}
+                        onOpenMobileSidebar={() => setMobileSidebarOpen(true)}
+                        onBackToThreads={() => setActiveView("chat")}
+                    />
+                </Suspense>
             ) : (
                 <ChatView
                     connectionState={state.connectionState}
@@ -1729,6 +1825,7 @@ function HarnessWorkspace({ client: injectedClient }: AppProps) {
                     onOpenCommandPalette={() => handleOpenCommandPalette("root")}
                     onToggleSidebarCollapse={() => setSidebarCollapsed((prev) => !prev)}
                     onToggleDetails={() => setDetailsOpen((prev) => !prev)}
+                    onCloseDetails={() => setDetailsOpen(false)}
                     onToggleTerminal={handleToggleTerminal}
                     onToggleSheet={handleToggleSheet}
                     onOpenDiffSheet={() => handleOpenSheetToKind("diff")}
@@ -1738,191 +1835,214 @@ function HarnessWorkspace({ client: injectedClient }: AppProps) {
                 />
             )}
 
-            <WorkspaceSheet
-                open={effectiveSheetOpen}
-                tabs={sheetTabs}
-                activeTabId={activeSheetTabId}
-                wide={sheetWide}
-                activeThread={activeThread}
-                activeProject={activeProject}
-                allThreads={threads}
-                drivers={state.drivers}
-                instances={state.instances}
-                controlConnected={state.controlConnected}
-                diffFiles={effectiveDiffFiles}
-                diffComments={diffComments}
-                globalSettings={state.globalSettings}
-                diffIgnoreWhitespace={diffIgnoreWhitespace}
-                onToggleDiffIgnoreWhitespace={handleToggleDiffIgnoreWhitespace}
-                onSendReviewToAgent={handleSendReviewToAgent}
-                onStageChanges={handleStageChanges}
-                onUnstageChanges={handleUnstageChanges}
-                onDiscardChanges={handleDiscardChanges}
-                onCommitChanges={handleCommitChanges}
-                terminalWsUrl={terminalConnection.wsUrl}
-                terminalToken={terminalConnection.token}
-                vcsBranches={vcsStatus?.branches}
-                compareBaseRef={compareBaseRef}
-                onChangeCompareBaseRef={setCompareBaseRef}
-                sideThreads={sideThreads}
-                onSendSideChat={handleSendSideChat}
-                onSelectTab={setActiveSheetTabId}
-                onAddLauncherTab={handleAddLauncherTab}
-                onOpenPanelInActiveTab={handleOpenPanelInActiveTab}
-                onCloseTab={handleCloseSheetTab}
-                onToggleWide={() => setSheetWide((prev) => !prev)}
-                onCloseSheet={() => setSheetOpen(false)}
-                onSelectThread={handleSelectThread}
-                onOpenSpawnModal={() => setSpawnParentThread(activeThread)}
-                onOpenNewThread={(projectId) => {
-                    setNewThreadProjectId(projectId);
-                    setNewThreadOpen(true);
-                }}
-                onAbortThread={handleAbortThread}
-                onTerminateThread={handleTerminateThread}
-                onAddDiffComment={handleAddDiffComment}
-                onResolveDiffComment={handleResolveDiffComment}
-                onEditDiffComment={handleEditDiffComment}
-                onDeleteDiffComment={handleDeleteDiffComment}
-                onRefreshDiff={handleRefreshDiff}
-                onListWorkspaceFiles={handleListWorkspaceFiles}
-                onReadWorkspaceFile={handleReadWorkspaceFile}
-                requestedFilePath={requestedFilePath}
-                onConsumeRequestedFile={() => setRequestedFilePath(undefined)}
-                onRunTerminalCommand={handleRunTerminalCommand}
-            />
+            {effectiveSheetOpen ? (
+                <Suspense fallback={null}>
+                    <LazyWorkspaceSheet
+                        open={effectiveSheetOpen}
+                        tabs={sheetTabs}
+                        activeTabId={activeSheetTabId}
+                        wide={sheetWide}
+                        activeThread={activeThread}
+                        activeProject={activeProject}
+                        allThreads={threads}
+                        drivers={state.drivers}
+                        instances={state.instances}
+                        controlConnected={state.controlConnected}
+                        diffFiles={effectiveDiffFiles}
+                        diffComments={diffComments}
+                        globalSettings={state.globalSettings}
+                        diffIgnoreWhitespace={diffIgnoreWhitespace}
+                        onToggleDiffIgnoreWhitespace={handleToggleDiffIgnoreWhitespace}
+                        onSendReviewToAgent={handleSendReviewToAgent}
+                        onStageChanges={handleStageChanges}
+                        onUnstageChanges={handleUnstageChanges}
+                        onDiscardChanges={handleDiscardChanges}
+                        onCommitChanges={handleCommitChanges}
+                        terminalWsUrl={terminalConnection.wsUrl}
+                        terminalToken={terminalConnection.token}
+                        vcsBranches={vcsStatus?.branches}
+                        compareBaseRef={compareBaseRef}
+                        onChangeCompareBaseRef={setCompareBaseRef}
+                        sideThreads={sideThreads}
+                        onSendSideChat={handleSendSideChat}
+                        onSelectTab={setActiveSheetTabId}
+                        onAddLauncherTab={handleAddLauncherTab}
+                        onOpenPanelInActiveTab={handleOpenPanelInActiveTab}
+                        onCloseTab={handleCloseSheetTab}
+                        onToggleWide={() => setSheetWide((prev) => !prev)}
+                        onCloseSheet={() => setSheetOpen(false)}
+                        onSelectThread={handleSelectThread}
+                        onOpenSpawnModal={() => setSpawnParentThread(activeThread)}
+                        onOpenNewThread={(projectId) => {
+                            setNewThreadProjectId(projectId);
+                            setNewThreadOpen(true);
+                        }}
+                        onAbortThread={handleAbortThread}
+                        onTerminateThread={handleTerminateThread}
+                        onAddDiffComment={handleAddDiffComment}
+                        onResolveDiffComment={handleResolveDiffComment}
+                        onEditDiffComment={handleEditDiffComment}
+                        onDeleteDiffComment={handleDeleteDiffComment}
+                        onRefreshDiff={handleRefreshDiff}
+                        onListWorkspaceFiles={handleListWorkspaceFiles}
+                        onReadWorkspaceFile={handleReadWorkspaceFile}
+                        requestedFilePath={requestedFilePath}
+                        onConsumeRequestedFile={() => setRequestedFilePath(undefined)}
+                        onRunTerminalCommand={handleRunTerminalCommand}
+                    />
+                </Suspense>
+            ) : null}
 
-            <ProjectSettingsModal
-                open={projectSettingsProject !== undefined}
-                project={projectSettingsProject}
-                projects={projects}
-                initialSubTab={projectSettingsTarget?.subTab}
-                drivers={state.drivers}
-                instances={state.instances}
-                memories={memories}
-                schedules={schedules}
-                onClose={() => setProjectSettingsTarget(undefined)}
-                onSelectProject={(projectId) =>
-                    setProjectSettingsTarget((prev) => ({
-                        projectId,
-                        subTab: prev?.subTab ?? "general",
-                    }))
-                }
-                onUpdateProject={handleUpdateProject}
-                onDeleteProject={handleDeleteProject}
-                onUpsertMemory={handleUpsertMemory}
-                onDeleteMemory={handleDeleteMemory}
-                onUpsertSchedule={handleUpsertSchedule}
-                onDeleteSchedule={handleDeleteSchedule}
-                onTriggerSchedule={handleTriggerSchedule}
-                onRunScript={handleRunScript}
-            />
+            {projectSettingsProject !== undefined ? (
+                <Suspense fallback={null}>
+                    <LazyProjectSettingsModal
+                        open
+                        project={projectSettingsProject}
+                        projects={projects}
+                        initialSubTab={projectSettingsTarget?.subTab}
+                        drivers={state.drivers}
+                        instances={state.instances}
+                        memories={memories}
+                        schedules={schedules}
+                        onClose={() => setProjectSettingsTarget(undefined)}
+                        onSelectProject={(projectId) =>
+                            setProjectSettingsTarget((prev) => ({
+                                projectId,
+                                subTab: prev?.subTab ?? "general",
+                            }))
+                        }
+                        onUpdateProject={handleUpdateProject}
+                        onDeleteProject={handleDeleteProject}
+                        onUpsertMemory={handleUpsertMemory}
+                        onDeleteMemory={handleDeleteMemory}
+                        onUpsertSchedule={handleUpsertSchedule}
+                        onDeleteSchedule={handleDeleteSchedule}
+                        onTriggerSchedule={handleTriggerSchedule}
+                        onRunScript={handleRunScript}
+                    />
+                </Suspense>
+            ) : null}
 
-            <SettingsModal
-                open={settingsOpen}
-                initialTab={settingsTab}
-                theme={theme}
-                connectionState={state.connectionState}
-                connectionError={state.connectionError}
-                eventLogId={state.eventLogId}
-                shellSeq={state.shellSeq}
-                controlConnected={state.controlConnected}
-                projects={projects}
-                drivers={state.drivers}
-                instances={state.instances}
-                channels={state.channels}
-                memories={memories}
-                schedules={schedules}
-                activeThread={activeThread}
-                globalSettings={state.globalSettings}
-                onClose={() => setSettingsOpen(false)}
-                onChangeTheme={handleChangeTheme}
-                onUpdateGlobalSettings={handleUpdateGlobalSettings}
-                onResetGlobalSettings={handleResetGlobalSettings}
-                onOpenBots={() => {
-                    setSettingsOpen(false);
-                    setSheetOpen(false);
-                    setActiveView("bots");
-                }}
-                onOpenBotsView={() => {
-                    setSettingsOpen(false);
-                    setSheetOpen(false);
-                    setActiveView("bots");
-                }}
-                onBrowseDirectories={handleBrowseDirectoriesForSettings}
-                onUpsertDriver={handleUpsertDriver}
-                onDeleteDriver={handleDeleteDriver}
-                onProbeDrivers={handleProbeDrivers}
-                onRefreshDriverModels={handleRefreshDriverModels}
-                onRefreshDriverUsage={handleRefreshDriverUsage}
-                onUpdateProject={handleUpdateProject}
-                onDeleteProject={handleDeleteProject}
-                onUpsertMemory={handleUpsertMemory}
-                onDeleteMemory={handleDeleteMemory}
-                onUpsertSchedule={handleUpsertSchedule}
-                onDeleteSchedule={handleDeleteSchedule}
-                onTriggerSchedule={handleTriggerSchedule}
-                onRunScript={handleRunScript}
-                onProbeConnection={handleProbeConnection}
-                onResync={handleResync}
-            />
+            {settingsOpen ? (
+                <Suspense fallback={null}>
+                    <LazySettingsModal
+                        open
+                        initialTab={settingsTab}
+                        theme={theme}
+                        connectionState={state.connectionState}
+                        connectionError={state.connectionError}
+                        eventLogId={state.eventLogId}
+                        shellSeq={state.shellSeq}
+                        controlConnected={state.controlConnected}
+                        projects={projects}
+                        drivers={state.drivers}
+                        instances={state.instances}
+                        channels={state.channels}
+                        memories={memories}
+                        schedules={schedules}
+                        activeThread={activeThread}
+                        globalSettings={state.globalSettings}
+                        onClose={() => setSettingsOpen(false)}
+                        onChangeTheme={handleChangeTheme}
+                        onUpdateGlobalSettings={handleUpdateGlobalSettings}
+                        onResetGlobalSettings={handleResetGlobalSettings}
+                        onOpenBots={() => {
+                            setSettingsOpen(false);
+                            setSheetOpen(false);
+                            setActiveView("bots");
+                        }}
+                        onOpenBotsView={() => {
+                            setSettingsOpen(false);
+                            setSheetOpen(false);
+                            setActiveView("bots");
+                        }}
+                        onBrowseDirectories={handleBrowseDirectoriesForSettings}
+                        onUpsertDriver={handleUpsertDriver}
+                        onDeleteDriver={handleDeleteDriver}
+                        onProbeDrivers={handleProbeDrivers}
+                        onRefreshDriverModels={handleRefreshDriverModels}
+                        onRefreshDriverUsage={handleRefreshDriverUsage}
+                        onUpdateProject={handleUpdateProject}
+                        onDeleteProject={handleDeleteProject}
+                        onUpsertMemory={handleUpsertMemory}
+                        onDeleteMemory={handleDeleteMemory}
+                        onUpsertSchedule={handleUpsertSchedule}
+                        onDeleteSchedule={handleDeleteSchedule}
+                        onTriggerSchedule={handleTriggerSchedule}
+                        onRunScript={handleRunScript}
+                        onProbeConnection={handleProbeConnection}
+                        onResync={handleResync}
+                    />
+                </Suspense>
+            ) : null}
 
-            <CommandPalette
-                open={commandPaletteOpen}
-                projects={projects}
-                threads={threads}
-                hasActiveThread={activeThread !== undefined}
-                initialView={commandPaletteInitialView}
-                instances={state.instances}
-                activeThread={activeThread}
-                pinnedThreadIds={pinnedSet}
-                onClose={handleCloseCommandPalette}
-                onSelectThread={handleSelectThread}
-                onOpenNewThread={(projectId) => {
-                    setNewThreadProjectId(projectId);
-                    setNewThreadOpen(true);
-                }}
-                onOpenNewProject={() => setNewProjectOpen(true)}
-                onOpenProjectSettings={(projectId) =>
-                    handleOpenProjectSettings(projectId, "general")
-                }
-                onOpenSpawnModal={() => setSpawnParentThread(activeThread)}
-                onOpenSettings={handleOpenSettings}
-                onToggleTheme={handleToggleTheme}
-                onToggleThreadDetails={() => setDetailsOpen((prev) => !prev)}
-                onToggleTerminalDrawer={handleToggleTerminal}
-                onToggleWorkspaceSheet={handleToggleSheet}
-                onCompactContext={() => {
-                    if (activeThread !== undefined) {
-                        handleCompactThread(activeThread.id);
-                    }
-                }}
-                onToggleSidebar={() => setSidebarCollapsed((prev) => !prev)}
-                onOpenScratchSession={handleOpenScratchSession}
-                onOpenFindInThread={() => {
-                    if (activeThread !== undefined) {
-                        setFindOpen(true);
-                    }
-                }}
-                onBrowseDirectory={handleBrowseDirectory}
-                onCreateProject={handleCreateProjectFromPalette}
-                onInitGitProject={handleInitGitProject}
-                onCloneGitProject={handleCloneGitProject}
-                onSearchMessages={handleSearchMessages}
-                onSearchWorkspaceFiles={
-                    activeThread !== undefined
-                        ? (query) => handleListWorkspaceFiles(activeThread.id, query)
-                        : undefined
-                }
-                onOpenWorkspaceFile={handleOpenFile}
-                onTogglePinThread={handleTogglePinThread}
-                onRenameThread={handleRenameThread}
-                onForkThread={handleForkThread}
-                onClearThread={handleClearThread}
-                onArchiveThread={handleArchiveThread}
-                onCopyPath={handleCopyPath}
-                onCopyThreadLink={handleCopyThreadLink}
-            />
+            {commandPaletteOpen ? (
+                <Suspense fallback={null}>
+                    <LazyCommandPalette
+                        open
+                        projects={projects}
+                        threads={threads}
+                        hasActiveThread={activeThread !== undefined}
+                        initialView={commandPaletteInitialView}
+                        instances={state.instances}
+                        activeThread={activeThread}
+                        pinnedThreadIds={pinnedSet}
+                        onClose={handleCloseCommandPalette}
+                        onSelectThread={handleSelectThread}
+                        onOpenNewThread={(projectId) => {
+                            setNewThreadProjectId(projectId);
+                            setNewThreadOpen(true);
+                        }}
+                        onOpenNewProject={() => setNewProjectOpen(true)}
+                        onOpenProjectSettings={(projectId) =>
+                            handleOpenProjectSettings(projectId, "general")
+                        }
+                        onOpenSpawnModal={() => setSpawnParentThread(activeThread)}
+                        onOpenSettings={handleOpenSettings}
+                        onToggleTheme={handleToggleTheme}
+                        onToggleThreadDetails={() => setDetailsOpen((prev) => !prev)}
+                        onToggleTerminalDrawer={handleToggleTerminal}
+                        onToggleWorkspaceSheet={handleToggleSheet}
+                        onCompactContext={() => {
+                            if (activeThread !== undefined) {
+                                handleCompactThread(activeThread.id);
+                            }
+                        }}
+                        onToggleSidebar={() => setSidebarCollapsed((prev) => !prev)}
+                        onOpenScratchSession={handleOpenScratchSession}
+                        onOpenFindInThread={() => {
+                            if (activeThread !== undefined) {
+                                setFindOpen(true);
+                            }
+                        }}
+                        onOpenShortcuts={() => setShortcutsOpen(true)}
+                        onBrowseDirectory={handleBrowseDirectory}
+                        onCreateProject={handleCreateProjectFromPalette}
+                        onInitGitProject={handleInitGitProject}
+                        onCloneGitProject={handleCloneGitProject}
+                        onSearchMessages={handleSearchMessages}
+                        onSearchWorkspaceFiles={
+                            activeThread !== undefined
+                                ? (query) => handleListWorkspaceFiles(activeThread.id, query)
+                                : undefined
+                        }
+                        onOpenWorkspaceFile={handleOpenFile}
+                        onTogglePinThread={handleTogglePinThread}
+                        onRenameThread={handleRenameThread}
+                        onForkThread={handleForkThread}
+                        onClearThread={handleClearThread}
+                        onArchiveThread={handleArchiveThread}
+                        onCopyPath={handleCopyPath}
+                        onCopyThreadLink={handleCopyThreadLink}
+                    />
+                </Suspense>
+            ) : null}
+
+            {shortcutsOpen ? (
+                <Suspense fallback={null}>
+                    <LazyShortcutsModal open onClose={() => setShortcutsOpen(false)} />
+                </Suspense>
+            ) : null}
 
             <NewProjectModal
                 open={newProjectOpen}
@@ -1933,16 +2053,20 @@ function HarnessWorkspace({ client: injectedClient }: AppProps) {
                 onSubmit={handleCreateProject}
             />
 
-            <NewThreadModal
-                open={newThreadOpen}
-                projects={projects}
-                drivers={state.drivers}
-                globalSettings={state.globalSettings}
-                initialProjectId={newThreadProjectId}
-                onOpenScratchSession={handleOpenScratchSession}
-                onClose={() => setNewThreadOpen(false)}
-                onSubmit={handleCreateThread}
-            />
+            {newThreadOpen ? (
+                <Suspense fallback={null}>
+                    <LazyNewThreadModal
+                        open
+                        projects={projects}
+                        drivers={state.drivers}
+                        globalSettings={state.globalSettings}
+                        initialProjectId={newThreadProjectId}
+                        onOpenScratchSession={handleOpenScratchSession}
+                        onClose={() => setNewThreadOpen(false)}
+                        onSubmit={handleCreateThread}
+                    />
+                </Suspense>
+            ) : null}
 
             <SpawnChildModal
                 open={spawnParentThread !== undefined}

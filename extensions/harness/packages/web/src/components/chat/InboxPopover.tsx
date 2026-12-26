@@ -10,6 +10,9 @@ export interface InboxPopoverProps {
     pendingApprovals: readonly ApprovalRecord[];
     threads: readonly ThreadRecord[];
     activeThreadId?: string;
+    open?: boolean;
+    onOpenChange?: (open: boolean) => void;
+    onBeforeOpen?: () => void;
     onResolveApproval: (payload: ResolveApprovalPayload) => Promise<void>;
     onSelectThread: (threadId: string) => void;
 }
@@ -37,12 +40,28 @@ export function InboxPopover({
     pendingApprovals,
     threads,
     activeThreadId,
+    open: controlledOpen,
+    onOpenChange,
+    onBeforeOpen,
     onResolveApproval,
     onSelectThread,
 }: InboxPopoverProps) {
-    const [open, setOpen] = useState(false);
+    const [uncontrolledOpen, setUncontrolledOpen] = useState(false);
+    const open = controlledOpen ?? uncontrolledOpen;
+    const setOpen = (next: boolean | ((prev: boolean) => boolean)): void => {
+        const resolved = typeof next === "function" ? next(open) : next;
+        if (resolved && !open) {
+            onBeforeOpen?.();
+        }
+        if (controlledOpen === undefined) {
+            setUncontrolledOpen(resolved);
+        }
+        onOpenChange?.(resolved);
+    };
     const [busyApprovalIds, setBusyApprovalIds] = useState<ReadonlySet<string>>(() => new Set());
     const wrapRef = useRef<HTMLDivElement | null>(null);
+    const setOpenRef = useRef(setOpen);
+    setOpenRef.current = setOpen;
 
     const threadById = useMemo(() => {
         const map = new Map<string, ThreadRecord>();
@@ -86,14 +105,14 @@ export function InboxPopover({
         }
         const handleOutside = (event: MouseEvent): void => {
             if (wrapRef.current !== null && !wrapRef.current.contains(event.target as Node)) {
-                setOpen(false);
+                setOpenRef.current(false);
             }
         };
         const handleKeyDown = (event: KeyboardEvent): void => {
             if (event.key === "Escape") {
                 event.preventDefault();
                 event.stopPropagation();
-                setOpen(false);
+                setOpenRef.current(false);
             }
         };
         window.addEventListener("mousedown", handleOutside);

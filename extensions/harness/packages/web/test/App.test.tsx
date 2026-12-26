@@ -895,7 +895,7 @@ describe("DevShell Harness WebUI", () => {
 
             // 2. Bottom TerminalDrawer (▭) opens and executes a command
             fireEvent.click(screen.getByRole("button", { name: "Toggle terminal drawer" }));
-            const terminal = screen.getByTestId("terminal-drawer");
+            const terminal = await screen.findByTestId("terminal-drawer");
             const cmdInput = within(terminal).getByLabelText("Terminal command");
             fireEvent.change(cmdInput, { target: { value: "pnpm test" } });
             fireEvent.submit(cmdInput.closest("form") as HTMLFormElement);
@@ -907,12 +907,12 @@ describe("DevShell Harness WebUI", () => {
 
             // 3. Right WorkspaceSheet (◫) opens to centered "Open Panel" launcher
             fireEvent.click(screen.getByRole("button", { name: "Toggle workspace sheet" }));
-            const sheet = screen.getByTestId("workspace-sheet");
+            const sheet = await screen.findByTestId("workspace-sheet");
             expect(within(sheet).getByTestId("sheet-open-panel")).toBeInTheDocument();
 
             // Open Diff from launcher -> test Unified/Split toggle, inline comments & resolve comment
             fireEvent.click(within(sheet).getByRole("button", { name: /Diff/i }));
-            expect(within(sheet).getByTestId("diff-panel")).toBeInTheDocument();
+            expect(await within(sheet).findByTestId("diff-panel")).toBeInTheDocument();
 
             // Comment on deleted line 11 & added line 11
             fireEvent.click(
@@ -972,7 +972,7 @@ describe("DevShell Harness WebUI", () => {
             fireEvent.click(
                 screen.getByRole("button", { name: "Project settings for portable-devshell" }),
             );
-            const editor = screen.getByTestId("project-settings-editor");
+            const editor = await screen.findByTestId("project-settings-editor");
 
             // General & Runtime: update default model and save
             const modelInput = within(editor).getByLabelText("Default Model");
@@ -1030,7 +1030,7 @@ describe("DevShell Harness WebUI", () => {
             fireEvent.click(
                 screen.getByRole("button", { name: "Project settings for portable-devshell" }),
             );
-            const editor = screen.getByTestId("project-settings-editor");
+            const editor = await screen.findByTestId("project-settings-editor");
 
             // Navigate to Permissions & ACL tab and add an approval rule
             fireEvent.click(within(editor).getByRole("tab", { name: /Permissions & ACL/i }));
@@ -1066,7 +1066,7 @@ describe("DevShell Harness WebUI", () => {
 
             // Mutual exclusion: opening SettingsModal via Ctrl+, closes ProjectSettingsModal
             fireEvent.keyDown(window, { key: ",", ctrlKey: true });
-            expect(screen.getByTestId("settings-modal")).toBeInTheDocument();
+            expect(await screen.findByTestId("settings-modal")).toBeInTheDocument();
             expect(screen.queryByTestId("project-settings-editor")).not.toBeInTheDocument();
         } finally {
             client.disconnect();
@@ -1079,7 +1079,7 @@ describe("DevShell Harness WebUI", () => {
             render(<App client={client} />);
 
             fireEvent.click(screen.getByRole("button", { name: "Providers & Environments" }));
-            const modal = screen.getByTestId("settings-modal");
+            const modal = await screen.findByTestId("settings-modal");
             expect(within(modal).getAllByText("Native Primary").length).toBeGreaterThanOrEqual(1);
             expect(within(modal).getByText("Codex CLI")).toBeInTheDocument();
 
@@ -1129,13 +1129,13 @@ describe("DevShell Harness WebUI", () => {
         }
     });
 
-    it("opens Command Palette on Ctrl+K, searches sessions, and navigates with keyboard", () => {
+    it("opens Command Palette on Ctrl+K, searches sessions, and navigates with keyboard", async () => {
         const { client } = createConnectedTestHarness();
         try {
             render(<App client={client} />);
 
             fireEvent.keyDown(window, { key: "k", ctrlKey: true });
-            const palette = screen.getByTestId("command-palette");
+            const palette = await screen.findByTestId("command-palette");
             const input = within(palette).getByLabelText("Search commands, projects, and sessions");
 
             fireEvent.change(input, { target: { value: "codex-review" } });
@@ -1173,7 +1173,7 @@ describe("DevShell Harness WebUI", () => {
 
             // Click Sidebar empty-state Add project -> opens CommandPalette directly in add-project view
             fireEvent.click(screen.getByRole("button", { name: "Add project" }));
-            const palette = screen.getByTestId("command-palette");
+            const palette = await screen.findByTestId("command-palette");
             expect(within(palette).getByText("Browse folder")).toBeInTheDocument();
 
             // Drill into ~/ directory browser
@@ -1330,7 +1330,7 @@ describe("DevShell Harness WebUI", () => {
         }
     });
 
-    it("defaults ThreadDetailsCard closed on narrow viewports and dismisses drawers via backdrop", () => {
+    it("defaults ThreadDetailsCard closed on narrow viewports and dismisses drawers via backdrop", async () => {
         const { client } = createConnectedTestHarness({ viewportWidth: 768 });
         try {
             render(<App client={client} />);
@@ -1340,7 +1340,7 @@ describe("DevShell Harness WebUI", () => {
 
             // Open workspace sheet and dismiss via backdrop click
             fireEvent.click(screen.getByRole("button", { name: "Toggle workspace sheet" }));
-            expect(screen.getByTestId("workspace-sheet")).toBeInTheDocument();
+            expect(await screen.findByTestId("workspace-sheet")).toBeInTheDocument();
             fireEvent.click(screen.getByTestId("sheet-backdrop"));
             expect(screen.queryByTestId("workspace-sheet")).not.toBeInTheDocument();
 
