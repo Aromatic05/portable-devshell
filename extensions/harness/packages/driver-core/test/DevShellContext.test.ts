@@ -136,7 +136,7 @@ describe("buildDevShellContextBlock", () => {
         );
         assert.match(
             block,
-            /DevShell MCP tools are exposed under the mcp__devshell-harness__ prefix and can be loaded on demand with ToolSearch\./u,
+            /DevShell, event_wait, trigger_\*, and channel_\* MCP tools are exposed under the mcp__devshell-harness__ prefix and can be loaded on demand with ToolSearch\./u,
         );
         assert.doesNotMatch(block, /ds_code_eval/u);
     });

@@ -16,6 +16,7 @@ import type {
     ModelDescriptor,
     ReasoningEffort,
     SlashCommandDescriptor,
+    ThreadPlanStep,
     TokenUsage,
     ToolCallSource,
     UsageQuotaWindow,
@@ -611,6 +612,127 @@ function resolveToolSource(toolName: string, mcpBridge?: DriverMcpInjection): To
         return "mcp";
     }
     return "builtin";
+}
+
+function normalizeClaudePlanStepStatus(raw: unknown): ThreadPlanStep["status"] {
+    if (raw === true) return "done";
+    if (typeof raw !== "string") return "pending";
+    const normalized = raw
+        .trim()
+        .replace(/([a-z0-9])([A-Z])/gu, "$1_$2")
+        .toLowerCase()
+        .replace(/[\s-]+/gu, "_");
+    switch (normalized) {
+        case "done":
+        case "completed":
+        case "complete":
+        case "finished":
+            return "done";
+        case "in_progress":
+        case "inprogress":
+        case "active":
+        case "running":
+        case "working":
+        case "current":
+        case "started":
+            return "in_progress";
+        case "blocked":
+        case "failed":
+        case "error":
+        case "cancelled":
+        case "canceled":
+        case "skipped":
+            return "blocked";
+        case "pending":
+        case "todo":
+        case "open":
+        case "queued":
+        case "not_started":
+        default:
+            return "pending";
+    }
+}
+
+function normalizeClaudePlanToolBaseName(toolName: string): string {
+    const trimmed = toolName.trim();
+    const mcpMatch = /^mcp__.+?__(.+)$/u.exec(trimmed);
+    return (mcpMatch?.[1] ?? trimmed).toLowerCase();
+}
+
+function parseClaudeTodoList(rawInput: JsonValue): ThreadPlanStep[] | undefined {
+    if (!isRecord(rawInput)) return undefined;
+    const rawList =
+        rawInput.todos ?? rawInput.steps ?? rawInput.plan ?? rawInput.entries ?? rawInput.items;
+    if (!Array.isArray(rawList)) return undefined;
+
+    const steps: ThreadPlanStep[] = [];
+    for (let i = 0; i < rawList.length; i += 1) {
+        const entry = rawList[i];
+        if (typeof entry === "string") {
+            const title = entry.trim();
+            if (title) {
+                steps.push({ id: String(i + 1), title, status: "pending" });
+            }
+            continue;
+        }
+        if (!isRecord(entry)) continue;
+        const title =
+            asString(entry.content)?.trim() ||
+            asString(entry.title)?.trim() ||
+            asString(entry.subject)?.trim() ||
+            asString(entry.step)?.trim() ||
+            asString(entry.text)?.trim() ||
+            asString(entry.description)?.trim();
+        if (!title) continue;
+
+        const rawId =
+            asString(entry.id)?.trim() ??
+            (typeof entry.id === "number" && Number.isFinite(entry.id)
+                ? String(entry.id)
+                : undefined);
+        const status = normalizeClaudePlanStepStatus(
+            entry.status ?? entry.state ?? entry.completed,
+        );
+        const activeForm = asString(entry.activeForm)?.trim();
+        const description = asString(entry.description)?.trim();
+        const detail =
+            asString(entry.detail)?.trim() ||
+            asString(entry.notes)?.trim() ||
+            (description && description !== title ? description : undefined) ||
+            (status === "in_progress" && activeForm && activeForm !== title
+                ? activeForm
+                : undefined);
+
+        steps.push({
+            id: rawId || String(i + 1),
+            title,
+            status,
+            ...(detail ? { detail } : {}),
+        });
+    }
+    return steps;
+}
+
+function extractCreatedTaskIdFromResult(content: string): string | undefined {
+    const trimmed = content.trim();
+    if (!trimmed) return undefined;
+    if (trimmed.startsWith("{")) {
+        try {
+            const parsed: unknown = JSON.parse(trimmed);
+            if (isRecord(parsed)) {
+                const direct =
+                    asString(parsed.id)?.trim() ??
+                    asString(parsed.taskId)?.trim() ??
+                    asString(parsed.task_id)?.trim() ??
+                    (typeof parsed.id === "number" ? String(parsed.id) : undefined);
+                if (direct) return direct;
+            }
+        } catch {
+            // Fall through to regex extraction.
+        }
+    }
+    const match = /\bTask\s*#?([A-Za-z0-9_-]+)\b/iu.exec(trimmed);
+    return match?.[1]?.trim() || undefined;
 }
 
 function truncateSnippet(value: string, maxLen = 140): string {
@@ -2026,9 +2148,178 @@ export class ClaudeCodeDriver implements EngineDriver {
 
             const emittedToolCalls = new Set<string>();
             const toolStartTimes = new Map<string, number>();
+            const emittedToolProgressText = new Map<string, string>();
+            let planSteps: ThreadPlanStep[] = [];
+            let nextTaskSeq = 1;
+            const pendingTaskCreateIds = new Map<string, string>();
             const observedRateLimitWindows = new Map<string, UsageQuotaWindow>();
             const pendingControlRequests = new Set<Promise<void>>();
             const approvalController = new AbortController();
+
+            const syncNextTaskSeq = (id: string): void => {
+                const numeric = Number.parseInt(id.replace(/^#/u, ""), 10);
+                if (Number.isFinite(numeric) && numeric >= nextTaskSeq) {
+                    nextTaskSeq = numeric + 1;
+                }
+            };
+
+            const applyPlanToolUse = (block: ClaudeAssistantToolUse): void => {
+                const baseName = normalizeClaudePlanToolBaseName(block.name);
+                if (
+                    baseName === "todowrite" ||
+                    baseName === "todo_write" ||
+                    baseName === "plan_update" ||
+                    baseName === "update_plan" ||
+                    baseName === "update_steps"
+                ) {
+                    const parsedSteps = parseClaudeTodoList(block.input);
+                    if (parsedSteps === undefined) return;
+                    planSteps = parsedSteps;
+                    for (const step of planSteps) {
+                        syncNextTaskSeq(step.id);
+                    }
+                    context.emit({
+                        type: "plan_updated",
+                        steps: [...planSteps],
+                    });
+                    return;
+                }
+
+                if (baseName === "taskcreate" || baseName === "task_create") {
+                    if (!isRecord(block.input)) return;
+                    const title =
+                        asString(block.input.subject)?.trim() ||
+                        asString(block.input.title)?.trim() ||
+                        asString(block.input.content)?.trim() ||
+                        asString(block.input.description)?.trim();
+                    if (!title) return;
+                    const rawId =
+                        asString(block.input.id)?.trim() ??
+                        asString(block.input.taskId)?.trim() ??
+                        asString(block.input.task_id)?.trim() ??
+                        (typeof block.input.id === "number" ? String(block.input.id) : undefined);
+                    const stepId = rawId || String(nextTaskSeq++);
+                    syncNextTaskSeq(stepId);
+                    const status = normalizeClaudePlanStepStatus(block.input.status ?? "pending");
+                    const description = asString(block.input.description)?.trim();
+                    const activeForm = asString(block.input.activeForm)?.trim();
+                    const detail =
+                        asString(block.input.detail)?.trim() ||
+                        (description && description !== title ? description : undefined) ||
+                        (status === "in_progress" && activeForm && activeForm !== title
+                            ? activeForm
+                            : undefined);
+                    const nextStep: ThreadPlanStep = {
+                        id: stepId,
+                        title,
+                        status,
+                        ...(detail ? { detail } : {}),
+                    };
+                    const existingIdx = planSteps.findIndex((s) => s.id === stepId);
+                    if (existingIdx >= 0) {
+                        planSteps[existingIdx] = nextStep;
+                    } else {
+                        planSteps.push(nextStep);
+                    }
+                    pendingTaskCreateIds.set(block.id, stepId);
+                    context.emit({
+                        type: "plan_updated",
+                        steps: [...planSteps],
+                    });
+                    return;
+                }
+
+                if (baseName === "taskupdate" || baseName === "task_update") {
+                    if (!isRecord(block.input)) return;
+                    const rawTaskId =
+                        asString(block.input.taskId)?.trim() ??
+                        asString(block.input.task_id)?.trim() ??
+                        asString(block.input.id)?.trim() ??
+                        (typeof block.input.taskId === "number"
+                            ? String(block.input.taskId)
+                            : typeof block.input.id === "number"
+                              ? String(block.input.id)
+                              : undefined);
+                    if (!rawTaskId) return;
+                    const normalizedTaskId = rawTaskId.replace(/^#/u, "");
+                    const rawStatus = asString(block.input.status)?.trim().toLowerCase();
+
+                    const existingIdx = planSteps.findIndex(
+                        (s) =>
+                            s.id === rawTaskId ||
+                            s.id === normalizedTaskId ||
+                            s.id.replace(/^#/u, "") === normalizedTaskId,
+                    );
+
+                    if (
+                        rawStatus === "deleted" ||
+                        rawStatus === "delete" ||
+                        rawStatus === "removed"
+                    ) {
+                        if (existingIdx >= 0) {
+                            planSteps = planSteps.filter((_, idx) => idx !== existingIdx);
+                            context.emit({
+                                type: "plan_updated",
+                                steps: [...planSteps],
+                            });
+                        }
+                        return;
+                    }
+
+                    const updatedTitle =
+                        asString(block.input.subject)?.trim() ||
+                        asString(block.input.title)?.trim() ||
+                        asString(block.input.content)?.trim();
+                    const updatedStatus =
+                        block.input.status !== undefined
+                            ? normalizeClaudePlanStepStatus(block.input.status)
+                            : undefined;
+                    const updatedDesc = asString(block.input.description)?.trim();
+                    const updatedActiveForm = asString(block.input.activeForm)?.trim();
+                    const explicitDetail =
+                        asString(block.input.detail)?.trim() ||
+                        (updatedDesc && updatedDesc !== updatedTitle ? updatedDesc : undefined) ||
+                        (updatedStatus === "in_progress" &&
+                        updatedActiveForm &&
+                        updatedActiveForm !== updatedTitle
+                            ? updatedActiveForm
+                            : undefined);
+
+                    if (existingIdx >= 0) {
+                        const prev = planSteps[existingIdx];
+                        const nextTitle = updatedTitle || prev.title;
+                        const nextStatus = updatedStatus ?? prev.status;
+                        const nextDetail =
+                            explicitDetail ??
+                            (nextStatus === "in_progress" &&
+                            updatedActiveForm &&
+                            updatedActiveForm !== nextTitle
+                                ? updatedActiveForm
+                                : prev.detail);
+                        planSteps[existingIdx] = {
+                            id: prev.id,
+                            title: nextTitle,
+                            status: nextStatus,
+                            ...(nextDetail ? { detail: nextDetail } : {}),
+                        };
+                    } else {
+                        syncNextTaskSeq(normalizedTaskId);
+                        const title = updatedTitle || `Task ${normalizedTaskId}`;
+                        const status = updatedStatus ?? "pending";
+                        planSteps.push({
+                            id: normalizedTaskId,
+                            title,
+                            status,
+                            ...(explicitDetail ? { detail: explicitDetail } : {}),
+                        });
+                    }
+
+                    context.emit({
+                        type: "plan_updated",
+                        steps: [...planSteps],
+                    });
+                }
+            };
 
             const writeStdinSafely = (payload: string): boolean => {
                 const stdin = child.stdin;
@@ -2377,6 +2668,7 @@ export class ClaudeCodeDriver implements EngineDriver {
                                         source: toolStart.source,
                                         input: toolStart.input,
                                     });
+                                    applyPlanToolUse(block);
                                 }
                             } else if (block.kind === "thinking") {
                                 if (!streamedThinkingInCurrentMessage && block.thinking) {
@@ -2408,8 +2700,63 @@ export class ClaudeCodeDriver implements EngineDriver {
                         currentThinkingItemId = undefined;
                         break;
                     }
+                    case "tool_progress": {
+                        const prev = emittedToolProgressText.get(parsed.toolUseId) ?? "";
+                        let delta: string | undefined;
+                        if (parsed.isCumulative) {
+                            if (!prev) {
+                                delta = parsed.chunk;
+                                emittedToolProgressText.set(parsed.toolUseId, parsed.chunk);
+                            } else if (parsed.chunk === prev || prev.startsWith(parsed.chunk)) {
+                                delta = undefined;
+                            } else if (parsed.chunk.startsWith(prev)) {
+                                delta = parsed.chunk.slice(prev.length);
+                                emittedToolProgressText.set(parsed.toolUseId, parsed.chunk);
+                            } else {
+                                delta = parsed.chunk;
+                                emittedToolProgressText.set(parsed.toolUseId, prev + parsed.chunk);
+                            }
+                        } else {
+                            delta = parsed.chunk;
+                            emittedToolProgressText.set(parsed.toolUseId, prev + parsed.chunk);
+                        }
+                        if (delta) {
+                            context.emit({
+                                type: "tool_progress",
+                                callId: parsed.toolUseId,
+                                chunk: delta,
+                            });
+                        }
+                        break;
+                    }
                     case "user": {
                         for (const toolResult of parsed.toolResults) {
+                            emittedToolProgressText.delete(toolResult.toolUseId);
+                            const createdStepId = pendingTaskCreateIds.get(toolResult.toolUseId);
+                            if (createdStepId !== undefined) {
+                                pendingTaskCreateIds.delete(toolResult.toolUseId);
+                                if (!toolResult.isError) {
+                                    const canonicalId = extractCreatedTaskIdFromResult(
+                                        toolResult.content,
+                                    );
+                                    if (canonicalId && canonicalId !== createdStepId) {
+                                        const idx = planSteps.findIndex(
+                                            (s) => s.id === createdStepId,
+                                        );
+                                        if (idx >= 0) {
+                                            planSteps[idx] = {
+                                                ...planSteps[idx],
+                                                id: canonicalId,
+                                            };
+                                            syncNextTaskSeq(canonicalId);
+                                            context.emit({
+                                                type: "plan_updated",
+                                                steps: [...planSteps],
+                                            });
+                                        }
+                                    }
+                                }
+                            }
                             const startedAt = toolStartTimes.get(toolResult.toolUseId);
                             const durationMs =
                                 startedAt !== undefined

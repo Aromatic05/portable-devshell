@@ -135,6 +135,13 @@ export interface ClaudeControlResponseEvent {
     error?: string;
 }
 
+export interface ClaudeToolProgressEvent {
+    kind: "tool_progress";
+    toolUseId: string;
+    chunk: string;
+    isCumulative?: boolean;
+}
+
 export type ParsedClaudeEvent =
     | ClaudeInitEvent
     | ClaudeStreamDeltaEvent
@@ -144,7 +151,8 @@ export type ParsedClaudeEvent =
     | ClaudeResultEvent
     | ClaudeRateLimitEvent
     | ClaudeControlRequestEvent
-    | ClaudeControlResponseEvent;
+    | ClaudeControlResponseEvent
+    | ClaudeToolProgressEvent;
 
 export interface ClaudeUserImageBlock {
     readonly mediaType: string;
@@ -442,6 +450,74 @@ export function parseSlashCommands(raw: unknown): readonly SlashCommandDescripto
     return commands.length > 0 ? commands : undefined;
 }
 
+function extractProgressTextFromRecord(
+    record: Record<string, unknown>,
+): { readonly chunk: string; readonly isCumulative: boolean } | undefined {
+    const incremental =
+        asString(record.delta) ??
+        asString(record.chunk) ??
+        asString(record.output) ??
+        asString(record.stdout) ??
+        asString(record.stderr) ??
+        asString(record.text) ??
+        asString(record.message);
+    if (incremental && incremental.length > 0) {
+        return { chunk: incremental, isCumulative: false };
+    }
+    if (record.content !== undefined) {
+        const contentText = extractTextContent(record.content);
+        if (contentText.length > 0) {
+            return { chunk: contentText, isCumulative: false };
+        }
+    }
+    const cumulative = asString(record.fullOutput) ?? asString(record.full_output);
+    if (cumulative && cumulative.length > 0) {
+        return { chunk: cumulative, isCumulative: true };
+    }
+    return undefined;
+}
+
+function parseClaudeToolProgressRecord(
+    raw: Record<string, unknown>,
+    preferDataFirst: boolean,
+): ClaudeToolProgressEvent | null {
+    const data = isRecord(raw.data) ? raw.data : undefined;
+    const toolUseId =
+        asString(raw.tool_use_id) ??
+        asString(raw.toolUseId) ??
+        asString(raw.toolUseID) ??
+        asString(raw.parent_tool_use_id) ??
+        asString(raw.parentToolUseId) ??
+        asString(raw.parentToolUseID) ??
+        asString(raw.call_id) ??
+        asString(raw.callId) ??
+        (data
+            ? (asString(data.tool_use_id) ??
+              asString(data.toolUseId) ??
+              asString(data.toolUseID) ??
+              asString(data.parent_tool_use_id) ??
+              asString(data.parentToolUseId) ??
+              asString(data.parentToolUseID) ??
+              asString(data.call_id) ??
+              asString(data.callId))
+            : undefined);
+    if (!toolUseId) return null;
+
+    const extracted = preferDataFirst
+        ? ((data ? extractProgressTextFromRecord(data) : undefined) ??
+          extractProgressTextFromRecord(raw))
+        : (extractProgressTextFromRecord(raw) ??
+          (data ? extractProgressTextFromRecord(data) : undefined));
+
+    if (!extracted) return null;
+    return {
+        kind: "tool_progress",
+        toolUseId,
+        chunk: extracted.chunk,
+        isCumulative: extracted.isCumulative,
+    };
+}
+
 export function parseClaudeStreamLine(
     line: string,
     activeModel?: string,
@@ -460,7 +536,8 @@ export function parseClaudeStreamLine(
     const type = asString(raw.type);
 
     if (type === "system") {
-        if (asString(raw.subtype) === "init") {
+        const subtype = asString(raw.subtype);
+        if (subtype === "init") {
             const slashCommands = parseSlashCommands(raw.slash_commands);
             const model = asString(raw.model)?.trim() || undefined;
             return {
@@ -470,13 +547,28 @@ export function parseClaudeStreamLine(
                 ...(slashCommands ? { slashCommands } : {}),
             };
         }
+        if (
+            subtype === "tool_progress" ||
+            subtype === "task_progress" ||
+            subtype === "mcp_progress"
+        ) {
+            return parseClaudeToolProgressRecord(raw, true);
+        }
         return null;
+    }
+
+    if (type === "tool_progress" || type === "progress") {
+        return parseClaudeToolProgressRecord(raw, type === "progress");
     }
 
     if (type === "stream_event") {
         const event = raw.event;
         if (!isRecord(event)) return null;
         const eventType = asString(event.type);
+
+        if (eventType === "tool_progress" || eventType === "tool_result_delta") {
+            return parseClaudeToolProgressRecord(event, false);
+        }
 
         if (eventType === "content_block_delta") {
             const delta = event.delta;

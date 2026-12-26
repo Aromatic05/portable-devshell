@@ -3161,3 +3161,277 @@ test("AcpDriver routes ask_question (interaction_*) and elicitation/create throu
         cachedTokens: 120,
     });
 });
+
+test("AcpDriver streams deduplicated incremental tool_progress deltas and emits plan_updated from plan updates and update_steps", async () => {
+    const spawner: ProcessSpawner = () =>
+        new FakeProcess({
+            onMessage: (msg, p) => {
+                if (msg.method === "initialize") {
+                    p.sendJson({
+                        jsonrpc: "2.0",
+                        id: msg.id,
+                        result: {
+                            protocolVersion: 1,
+                            agentInfo: { name: "antigravity", version: "1.6.3" },
+                            agentCapabilities: {},
+                        },
+                    });
+                } else if (msg.method === "session/new") {
+                    p.sendJson({
+                        jsonrpc: "2.0",
+                        id: msg.id,
+                        result: { sessionId: "acp-plan-prog-1" },
+                    });
+                } else if (msg.method === "session/prompt") {
+                    // 1. Native ACP sessionUpdate === "plan"
+                    p.sendJson({
+                        jsonrpc: "2.0",
+                        method: "session/update",
+                        params: {
+                            sessionId: "acp-plan-prog-1",
+                            update: {
+                                sessionUpdate: "plan",
+                                entries: [
+                                    {
+                                        content: "Read AcpDriver.ts",
+                                        status: "completed",
+                                        priority: "high",
+                                    },
+                                    {
+                                        content: "Track emitted progress length",
+                                        status: "in_progress",
+                                    },
+                                    { content: "Run tests", status: "pending" },
+                                ],
+                            },
+                        },
+                    });
+
+                    // 2. Tool call with cumulative tool_call_update content snapshots
+                    p.sendJson({
+                        jsonrpc: "2.0",
+                        method: "session/update",
+                        params: {
+                            sessionId: "acp-plan-prog-1",
+                            update: {
+                                sessionUpdate: "tool_call",
+                                toolCallId: "tc-stream-1",
+                                title: "Run ds_bash_run",
+                                toolName: "mcp__devshell__ds_bash_run",
+                                rawInput: { command: "pnpm test" },
+                            },
+                        },
+                    });
+                    p.sendJson({
+                        jsonrpc: "2.0",
+                        method: "session/update",
+                        params: {
+                            sessionId: "acp-plan-prog-1",
+                            update: {
+                                sessionUpdate: "tool_call_update",
+                                toolCallId: "tc-stream-1",
+                                status: "in_progress",
+                                content: [
+                                    {
+                                        type: "content",
+                                        content: { type: "text", text: "line 1\n" },
+                                    },
+                                ],
+                            },
+                        },
+                    });
+                    // Cumulative update with line 1 + line 2 -> should ONLY emit "line 2\n"
+                    p.sendJson({
+                        jsonrpc: "2.0",
+                        method: "session/update",
+                        params: {
+                            sessionId: "acp-plan-prog-1",
+                            update: {
+                                sessionUpdate: "tool_call_update",
+                                toolCallId: "tc-stream-1",
+                                status: "in_progress",
+                                content: [
+                                    {
+                                        type: "content",
+                                        content: { type: "text", text: "line 1\nline 2\n" },
+                                    },
+                                ],
+                            },
+                        },
+                    });
+                    // Unchanged cumulative snapshot -> must NOT emit duplicate chunk
+                    p.sendJson({
+                        jsonrpc: "2.0",
+                        method: "session/update",
+                        params: {
+                            sessionId: "acp-plan-prog-1",
+                            update: {
+                                sessionUpdate: "tool_call_update",
+                                toolCallId: "tc-stream-1",
+                                status: "in_progress",
+                                content: [
+                                    {
+                                        type: "content",
+                                        content: { type: "text", text: "line 1\nline 2\n" },
+                                    },
+                                ],
+                            },
+                        },
+                    });
+                    // Multi-item content array cumulative update -> should ONLY emit "\nline 3"
+                    p.sendJson({
+                        jsonrpc: "2.0",
+                        method: "session/update",
+                        params: {
+                            sessionId: "acp-plan-prog-1",
+                            update: {
+                                sessionUpdate: "tool_call_update",
+                                toolCallId: "tc-stream-1",
+                                status: "in_progress",
+                                content: [
+                                    {
+                                        type: "content",
+                                        content: { type: "text", text: "line 1\nline 2\n" },
+                                    },
+                                    { type: "text", text: "line 3" },
+                                ],
+                            },
+                        },
+                    });
+                    p.sendJson({
+                        jsonrpc: "2.0",
+                        method: "session/update",
+                        params: {
+                            sessionId: "acp-plan-prog-1",
+                            update: {
+                                sessionUpdate: "tool_call_update",
+                                toolCallId: "tc-stream-1",
+                                status: "completed",
+                                rawOutput: "line 1\nline 2\n\nline 3",
+                            },
+                        },
+                    });
+
+                    // 3. Orphan in_progress tool_call_update synthesizes tool_start before tool_progress
+                    p.sendJson({
+                        jsonrpc: "2.0",
+                        method: "session/update",
+                        params: {
+                            sessionId: "acp-plan-prog-1",
+                            update: {
+                                sessionUpdate: "tool_call_update",
+                                toolCallId: "tc-orphan-prog",
+                                title: "Run build",
+                                status: "in_progress",
+                                content: [{ type: "text", text: "building...\n" }],
+                            },
+                        },
+                    });
+                    p.sendJson({
+                        jsonrpc: "2.0",
+                        method: "session/update",
+                        params: {
+                            sessionId: "acp-plan-prog-1",
+                            update: {
+                                sessionUpdate: "tool_call_update",
+                                toolCallId: "tc-orphan-prog",
+                                status: "completed",
+                                rawOutput: "building...\ndone\n",
+                            },
+                        },
+                    });
+
+                    // 4. update_steps tool call (emits plan_updated once even if repeated in tool_call_update)
+                    const stepsInput = {
+                        steps: [
+                            { id: "a", title: "Read AcpDriver.ts", status: "done" },
+                            { id: "b", title: "Track emitted progress length", status: "done" },
+                            { id: "c", title: "Run tests", status: "inProgress" },
+                        ],
+                    };
+                    p.sendJson({
+                        jsonrpc: "2.0",
+                        method: "session/update",
+                        params: {
+                            sessionId: "acp-plan-prog-1",
+                            update: {
+                                sessionUpdate: "tool_call",
+                                toolCallId: "tc-steps-1",
+                                title: "Running update_steps",
+                                rawInput: stepsInput,
+                            },
+                        },
+                    });
+                    p.sendJson({
+                        jsonrpc: "2.0",
+                        method: "session/update",
+                        params: {
+                            sessionId: "acp-plan-prog-1",
+                            update: {
+                                sessionUpdate: "tool_call_update",
+                                toolCallId: "tc-steps-1",
+                                status: "completed",
+                                rawInput: stepsInput,
+                                rawOutput: "Steps updated",
+                            },
+                        },
+                    });
+
+                    p.sendJson({
+                        jsonrpc: "2.0",
+                        id: msg.id,
+                        result: { stopReason: "end_turn" },
+                    });
+                }
+            },
+        });
+
+    const driver = new AcpDriver({
+        spawner,
+        baseEnv: { PATH: "/usr/bin" },
+        warmProcessIdleTtlMs: 0,
+    });
+    const { context, events } = createContext();
+    const res = await driver.runTurn(createInstance({ command: "agy", args: ["acp"] }), context);
+    assert.equal(res.status, "completed");
+
+    const streamProgress = events.filter(
+        (e): e is Extract<DriverTurnEvent, { type: "tool_progress" }> =>
+            e.type === "tool_progress" && e.callId === "tc-stream-1",
+    );
+    assert.deepEqual(streamProgress, [
+        { type: "tool_progress", callId: "tc-stream-1", chunk: "line 1\n" },
+        { type: "tool_progress", callId: "tc-stream-1", chunk: "line 2\n" },
+        { type: "tool_progress", callId: "tc-stream-1", chunk: "\nline 3" },
+    ]);
+
+    const orphanStartIdx = events.findIndex(
+        (e) => e.type === "tool_start" && e.callId === "tc-orphan-prog",
+    );
+    const orphanProgIdx = events.findIndex(
+        (e) => e.type === "tool_progress" && e.callId === "tc-orphan-prog",
+    );
+    const orphanEndIdx = events.findIndex(
+        (e) => e.type === "tool_end" && e.callId === "tc-orphan-prog",
+    );
+    assert.ok(
+        orphanStartIdx >= 0 && orphanProgIdx > orphanStartIdx && orphanEndIdx > orphanProgIdx,
+    );
+
+    const planEvents = events.filter(
+        (e): e is Extract<DriverTurnEvent, { type: "plan_updated" }> => e.type === "plan_updated",
+    );
+    assert.equal(planEvents.length, 2);
+    assert.deepEqual(planEvents[0]?.steps, [
+        { id: "step-1", title: "Read AcpDriver.ts", status: "done" },
+        { id: "step-2", title: "Track emitted progress length", status: "in_progress" },
+        { id: "step-3", title: "Run tests", status: "pending" },
+    ]);
+    assert.deepEqual(planEvents[1]?.steps, [
+        { id: "a", title: "Read AcpDriver.ts", status: "done" },
+        { id: "b", title: "Track emitted progress length", status: "done" },
+        { id: "c", title: "Run tests", status: "in_progress" },
+    ]);
+
+    await driver.dispose();
+});

@@ -11,14 +11,18 @@ import {
     type BoardPostRecord,
     type BotAdapterDescriptor,
     type BotConfigRecord,
+    type BotPersona,
     type BotStatusEntry,
     type CapabilityBoundary,
     type ChannelAdapterStatus,
+    type ChannelReplyMode,
     type DiffCommentRecord,
     type DiffFileRecord,
     type DriverInstanceConfig,
     type DriverKind,
     type DriverStatusEntry,
+    type EventMatcher,
+    type EventWaitMatchMode,
     type ExecutionMode,
     type FavoriteModelRef,
     type GlobalSettings,
@@ -37,6 +41,7 @@ import {
     type ReasoningEffort,
     type RunState,
     type ScheduleRecord,
+    type SessionChannelBinding,
     type SessionRecord,
     type ShellSnapshot,
     type SlashCommandDescriptor,
@@ -47,8 +52,11 @@ import {
     type ThreadDetailSnapshot,
     type ThreadLifecycle,
     type ThreadOrigin,
+    type ThreadPlanStep,
     type ThreadRecord,
     type TokenUsage,
+    type TriggerContextMode,
+    type TriggerRecord,
     type TurnRecord,
     type UserQuestionOption,
     type UserQuestionRecord,
@@ -137,6 +145,41 @@ const BUILTIN_DRIVER_IDS: ReadonlySet<string> = new Set([
 
 const GLOBAL_SETTINGS_ROW_ID = "default";
 const MIGRATION_DRIVER_GLOBAL_DEFAULTS_V1 = "migrated_driver_global_defaults_v1";
+export const MAX_TOOL_CALL_OUTPUT_BYTES = 512 * 1024;
+const TOOL_OUTPUT_HEAD_BYTES = 64 * 1024;
+const TOOL_OUTPUT_TRUNCATION_MARKER =
+    "\n... [tool output truncated to stay within 512KB cap] ...\n";
+
+function sliceUtf8Start(buf: Buffer, maxBytes: number): string {
+    if (buf.byteLength <= maxBytes) return buf.toString("utf8");
+    let end = maxBytes;
+    while (end > 0 && (buf[end]! & 0xc0) === 0x80) {
+        end -= 1;
+    }
+    return buf.subarray(0, end).toString("utf8");
+}
+
+function sliceUtf8End(buf: Buffer, maxBytes: number): string {
+    if (buf.byteLength <= maxBytes) return buf.toString("utf8");
+    let start = buf.byteLength - maxBytes;
+    while (start < buf.byteLength && (buf[start]! & 0xc0) === 0x80) {
+        start += 1;
+    }
+    return buf.subarray(start).toString("utf8");
+}
+
+function capToolCallOutput(text: string): string {
+    const buf = Buffer.from(text, "utf8");
+    if (buf.byteLength <= MAX_TOOL_CALL_OUTPUT_BYTES) {
+        return text;
+    }
+    const markerBytes = Buffer.byteLength(TOOL_OUTPUT_TRUNCATION_MARKER, "utf8");
+    const headBudget = Math.min(TOOL_OUTPUT_HEAD_BYTES, MAX_TOOL_CALL_OUTPUT_BYTES - markerBytes);
+    const tailBudget = Math.max(0, MAX_TOOL_CALL_OUTPUT_BYTES - headBudget - markerBytes);
+    const head = sliceUtf8Start(buf, headBudget);
+    const tail = sliceUtf8End(buf, tailBudget);
+    return `${head}${TOOL_OUTPUT_TRUNCATION_MARKER}${tail}`;
+}
 
 function mergeGlobalSettings(
     raw: Partial<GlobalSettings> | undefined,
@@ -261,7 +304,11 @@ function applyItemDelta(
                 output:
                     (event.field === "output" || event.field === "text") &&
                     event.delta !== undefined
-                        ? `${item.output ?? ""}${event.delta}`
+                        ? capToolCallOutput(
+                              event.replace === true
+                                  ? event.delta
+                                  : `${item.output ?? ""}${event.delta}`,
+                          )
                         : item.output,
                 status: event.status ?? item.status,
                 error:
@@ -711,6 +758,8 @@ export class EventStore {
             globalSettings: this.getGlobalSettings(),
             ...(runtime.bots !== undefined ? { bots: runtime.bots } : {}),
             ...(runtime.botAdapters !== undefined ? { botAdapters: runtime.botAdapters } : {}),
+            triggers: this.listTriggers(),
+            channelBindings: this.listChannelBindings(),
         };
     }
 
@@ -736,6 +785,9 @@ export class EventStore {
             permissionRules: this.listEffectivePermissionRules(thread.projectId, thread.id),
             availableCommands:
                 extras.availableCommands ?? this.getThreadAvailableCommands(threadId),
+            triggers: this.listTriggers({ threadId }),
+            channelBindings: this.listChannelBindings({ threadId }),
+            ...(thread.planSteps !== undefined ? { planSteps: thread.planSteps } : {}),
         };
     }
 
@@ -1430,6 +1482,240 @@ export class EventStore {
         return asNumber(result.changes) > 0;
     }
 
+    // ---- Persistent Async Triggers ----
+
+    listTriggers(filter?: {
+        threadId?: string;
+        enabled?: boolean;
+        callbackId?: string;
+    }): TriggerRecord[] {
+        const clauses: string[] = [];
+        const params: SQLInputValue[] = [];
+        if (filter?.threadId !== undefined) {
+            clauses.push("thread_id = ?");
+            params.push(filter.threadId);
+        }
+        if (filter?.enabled !== undefined) {
+            clauses.push("enabled = ?");
+            params.push(filter.enabled ? 1 : 0);
+        }
+        if (filter?.callbackId !== undefined) {
+            clauses.push("callback_id = ?");
+            params.push(filter.callbackId);
+        }
+        const where = clauses.length > 0 ? `WHERE ${clauses.join(" AND ")}` : "";
+        const rows = this.#db
+            .prepare(`SELECT * FROM triggers ${where} ORDER BY created_at ASC, id ASC`)
+            .all(...params) as DbRow[];
+        return rows.map((row) => this.#rowToTrigger(row));
+    }
+
+    getTrigger(id: string): TriggerRecord | undefined {
+        const row = this.#db.prepare("SELECT * FROM triggers WHERE id = ?").get(id) as
+            DbRow | undefined;
+        return row ? this.#rowToTrigger(row) : undefined;
+    }
+
+    findTriggersByCallbackId(callbackId: string): TriggerRecord[] {
+        const rows = this.#db
+            .prepare(
+                "SELECT * FROM triggers WHERE callback_id = ? AND enabled = 1 ORDER BY created_at ASC, id ASC",
+            )
+            .all(callbackId) as DbRow[];
+        return rows.map((row) => this.#rowToTrigger(row));
+    }
+
+    upsertTrigger(record: TriggerRecord): TriggerRecord {
+        this.#db
+            .prepare(
+                `INSERT INTO triggers (
+                    id, thread_id, label, enabled, once, match_mode, matchers_json,
+                    delivery_mode, context_mode, prompt, callback_id, callback_secret,
+                    next_fire_at, last_triggered_at, trigger_count, last_error,
+                    created_at, updated_at
+                 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                 ON CONFLICT(id) DO UPDATE SET
+                    thread_id = excluded.thread_id,
+                    label = excluded.label,
+                    enabled = excluded.enabled,
+                    once = excluded.once,
+                    match_mode = excluded.match_mode,
+                    matchers_json = excluded.matchers_json,
+                    delivery_mode = excluded.delivery_mode,
+                    context_mode = excluded.context_mode,
+                    prompt = excluded.prompt,
+                    callback_id = excluded.callback_id,
+                    callback_secret = excluded.callback_secret,
+                    next_fire_at = excluded.next_fire_at,
+                    last_triggered_at = excluded.last_triggered_at,
+                    trigger_count = excluded.trigger_count,
+                    last_error = excluded.last_error,
+                    updated_at = excluded.updated_at`,
+            )
+            .run(
+                record.id,
+                record.threadId,
+                record.label,
+                record.enabled ? 1 : 0,
+                record.once ? 1 : 0,
+                record.match,
+                JSON.stringify(record.matchers),
+                record.deliveryMode,
+                record.contextMode,
+                record.prompt ?? null,
+                record.callbackId ?? null,
+                record.callbackSecret ?? null,
+                record.nextFireAt ?? null,
+                record.lastTriggeredAt ?? null,
+                record.triggerCount,
+                record.lastError ?? null,
+                record.createdAt,
+                record.updatedAt,
+            );
+        return record;
+    }
+
+    deleteTrigger(id: string): boolean {
+        const result = this.#db.prepare("DELETE FROM triggers WHERE id = ?").run(id);
+        return asNumber(result.changes) > 0;
+    }
+
+    /**
+     * Atomically marks a trigger as fired, increments `trigger_count`, updates `next_fire_at`,
+     * and atomically disables `once=1` triggers so concurrent events can never double-fire them.
+     */
+    markTriggerFired(
+        id: string,
+        opts: {
+            readonly triggeredAt: string;
+            readonly nextFireAt?: string | null;
+            readonly disableOnce?: boolean;
+            readonly forceWhenDisabled?: boolean;
+        },
+    ): TriggerRecord | undefined {
+        const now = opts.triggeredAt;
+        const result = opts.forceWhenDisabled
+            ? this.#db
+                  .prepare(
+                      `UPDATE triggers
+                       SET enabled = CASE WHEN once = 1 AND ? = 1 THEN 0 ELSE enabled END,
+                           last_triggered_at = ?,
+                           next_fire_at = ?,
+                           trigger_count = trigger_count + 1,
+                           last_error = NULL,
+                           updated_at = ?
+                       WHERE id = ?`,
+                  )
+                  .run(opts.disableOnce === false ? 0 : 1, now, opts.nextFireAt ?? null, now, id)
+            : this.#db
+                  .prepare(
+                      `UPDATE triggers
+                       SET enabled = CASE WHEN once = 1 AND ? = 1 THEN 0 ELSE enabled END,
+                           last_triggered_at = ?,
+                           next_fire_at = ?,
+                           trigger_count = trigger_count + 1,
+                           last_error = NULL,
+                           updated_at = ?
+                       WHERE id = ? AND enabled = 1`,
+                  )
+                  .run(opts.disableOnce === false ? 0 : 1, now, opts.nextFireAt ?? null, now, id);
+        if (asNumber(result.changes) === 0) {
+            return undefined;
+        }
+        return this.getTrigger(id);
+    }
+
+    updateTriggerNextFireAt(id: string, nextFireAt: string | null): TriggerRecord | undefined {
+        const now = new Date().toISOString();
+        const result = this.#db
+            .prepare("UPDATE triggers SET next_fire_at = ?, updated_at = ? WHERE id = ?")
+            .run(nextFireAt, now, id);
+        return asNumber(result.changes) > 0 ? this.getTrigger(id) : undefined;
+    }
+
+    updateTriggerError(id: string, lastError: string | null): TriggerRecord | undefined {
+        const now = new Date().toISOString();
+        const result = this.#db
+            .prepare("UPDATE triggers SET last_error = ?, updated_at = ? WHERE id = ?")
+            .run(lastError, now, id);
+        return asNumber(result.changes) > 0 ? this.getTrigger(id) : undefined;
+    }
+
+    // ---- Session Channel Bindings ----
+
+    listChannelBindings(filter?: {
+        threadId?: string;
+        channelId?: string;
+    }): SessionChannelBinding[] {
+        const clauses: string[] = [];
+        const params: SQLInputValue[] = [];
+        if (filter?.threadId !== undefined) {
+            clauses.push("thread_id = ?");
+            params.push(filter.threadId);
+        }
+        if (filter?.channelId !== undefined) {
+            clauses.push("channel_id = ?");
+            params.push(filter.channelId);
+        }
+        const where = clauses.length > 0 ? `WHERE ${clauses.join(" AND ")}` : "";
+        const rows = this.#db
+            .prepare(`SELECT * FROM channel_bindings ${where} ORDER BY created_at ASC, id ASC`)
+            .all(...params) as DbRow[];
+        return rows.map((row) => this.#rowToChannelBinding(row));
+    }
+
+    getChannelBinding(id: string): SessionChannelBinding | undefined {
+        const row = this.#db.prepare("SELECT * FROM channel_bindings WHERE id = ?").get(id) as
+            DbRow | undefined;
+        return row ? this.#rowToChannelBinding(row) : undefined;
+    }
+
+    upsertChannelBinding(record: SessionChannelBinding): SessionChannelBinding {
+        this.#db
+            .prepare(
+                `INSERT INTO channel_bindings (
+                    id, thread_id, channel_id, label, target_chat_id, allowed_chat_ids_json,
+                    inbound_enabled, outbound_enabled, reply_mode, created_at, updated_at
+                 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                 ON CONFLICT(id) DO UPDATE SET
+                    thread_id = excluded.thread_id,
+                    channel_id = excluded.channel_id,
+                    label = excluded.label,
+                    target_chat_id = excluded.target_chat_id,
+                    allowed_chat_ids_json = excluded.allowed_chat_ids_json,
+                    inbound_enabled = excluded.inbound_enabled,
+                    outbound_enabled = excluded.outbound_enabled,
+                    reply_mode = excluded.reply_mode,
+                    updated_at = excluded.updated_at`,
+            )
+            .run(
+                record.id,
+                record.threadId,
+                record.channelId,
+                record.label ?? null,
+                record.targetChatId ?? null,
+                record.allowedChatIds !== undefined ? JSON.stringify(record.allowedChatIds) : null,
+                record.inboundEnabled ? 1 : 0,
+                record.outboundEnabled ? 1 : 0,
+                record.replyMode,
+                record.createdAt,
+                record.updatedAt,
+            );
+        return record;
+    }
+
+    deleteChannelBinding(id: string): boolean {
+        const result = this.#db.prepare("DELETE FROM channel_bindings WHERE id = ?").run(id);
+        return asNumber(result.changes) > 0;
+    }
+
+    deleteChannelBindingsByChannel(channelId: string): number {
+        const result = this.#db
+            .prepare("DELETE FROM channel_bindings WHERE channel_id = ?")
+            .run(channelId);
+        return asNumber(result.changes);
+    }
+
     // ---- Schedules ----
 
     listSchedules(): ScheduleRecord[] {
@@ -1792,6 +2078,9 @@ export class EventStore {
                 available_commands_json TEXT,
                 compaction_summary TEXT,
                 compacted_up_to_seq INTEGER,
+                is_bot INTEGER NOT NULL DEFAULT 0,
+                bot_persona_json TEXT,
+                plan_steps_json TEXT,
                 created_at TEXT NOT NULL,
                 updated_at TEXT NOT NULL
             );
@@ -1971,6 +2260,46 @@ export class EventStore {
                 created_at TEXT NOT NULL,
                 updated_at TEXT NOT NULL
             );
+
+            CREATE TABLE IF NOT EXISTS triggers (
+                id TEXT PRIMARY KEY,
+                thread_id TEXT NOT NULL,
+                label TEXT NOT NULL,
+                enabled INTEGER NOT NULL DEFAULT 1,
+                once INTEGER NOT NULL DEFAULT 0,
+                match_mode TEXT NOT NULL DEFAULT 'any',
+                matchers_json TEXT NOT NULL,
+                delivery_mode TEXT NOT NULL DEFAULT 'followUp',
+                context_mode TEXT NOT NULL DEFAULT 'shared',
+                prompt TEXT,
+                callback_id TEXT,
+                callback_secret TEXT,
+                next_fire_at TEXT,
+                last_triggered_at TEXT,
+                trigger_count INTEGER NOT NULL DEFAULT 0,
+                last_error TEXT,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_triggers_thread ON triggers(thread_id);
+            CREATE INDEX IF NOT EXISTS idx_triggers_callback ON triggers(callback_id);
+            CREATE INDEX IF NOT EXISTS idx_triggers_enabled ON triggers(enabled, next_fire_at);
+
+            CREATE TABLE IF NOT EXISTS channel_bindings (
+                id TEXT PRIMARY KEY,
+                thread_id TEXT NOT NULL,
+                channel_id TEXT NOT NULL,
+                label TEXT,
+                target_chat_id TEXT,
+                allowed_chat_ids_json TEXT,
+                inbound_enabled INTEGER NOT NULL DEFAULT 1,
+                outbound_enabled INTEGER NOT NULL DEFAULT 1,
+                reply_mode TEXT NOT NULL DEFAULT 'fallback',
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_channel_bindings_thread ON channel_bindings(thread_id);
+            CREATE INDEX IF NOT EXISTS idx_channel_bindings_channel ON channel_bindings(channel_id);
         `);
 
         // Additive migrations for databases created by earlier versions
@@ -1998,6 +2327,9 @@ export class EventStore {
         this.#ensureColumn("threads", "available_commands_json", "TEXT");
         this.#ensureColumn("threads", "compaction_summary", "TEXT");
         this.#ensureColumn("threads", "compacted_up_to_seq", "INTEGER");
+        this.#ensureColumn("threads", "is_bot", "INTEGER NOT NULL DEFAULT 0");
+        this.#ensureColumn("threads", "bot_persona_json", "TEXT");
+        this.#ensureColumn("threads", "plan_steps_json", "TEXT");
 
         this.#ensureColumn("turns", "reasoning_effort", "TEXT");
         this.#ensureColumn("turns", "approval_profile", "TEXT");
@@ -2193,6 +2525,11 @@ export class EventStore {
             case "thread.rolled_back":
             case "thread.commands_updated":
             case "thread.usage_updated":
+            case "thread.plan_updated":
+                threadId ??= event.threadId;
+                break;
+            case "triggers.updated":
+            case "channel_bindings.updated":
                 threadId ??= event.threadId;
                 break;
             case "turn.started":
@@ -2297,6 +2634,8 @@ export class EventStore {
         this.#db.prepare("DELETE FROM diff_comments WHERE thread_id = ?").run(threadId);
         this.#db.prepare("DELETE FROM permission_rules WHERE thread_id = ?").run(threadId);
         this.#db.prepare("DELETE FROM memories WHERE thread_id = ?").run(threadId);
+        this.#db.prepare("DELETE FROM triggers WHERE thread_id = ?").run(threadId);
+        this.#db.prepare("DELETE FROM channel_bindings WHERE thread_id = ?").run(threadId);
         this.#db.prepare("DELETE FROM threads WHERE id = ?").run(threadId);
     }
 
@@ -2427,8 +2766,9 @@ export class EventStore {
                             capability_boundary_json, context_window, total_tokens,
                             latest_input_tokens, latest_cached_tokens, latest_output_tokens,
                             compaction_summary, compacted_up_to_seq,
+                            is_bot, bot_persona_json, plan_steps_json,
                             created_at, updated_at
-                         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                          ON CONFLICT(id) DO UPDATE SET
                             project_id = excluded.project_id,
                             lifecycle = excluded.lifecycle,
@@ -2455,6 +2795,9 @@ export class EventStore {
                             latest_output_tokens = excluded.latest_output_tokens,
                             compaction_summary = excluded.compaction_summary,
                             compacted_up_to_seq = excluded.compacted_up_to_seq,
+                            is_bot = excluded.is_bot,
+                            bot_persona_json = excluded.bot_persona_json,
+                            plan_steps_json = COALESCE(excluded.plan_steps_json, threads.plan_steps_json),
                             updated_at = excluded.updated_at`,
                     )
                     .run(
@@ -2491,6 +2834,9 @@ export class EventStore {
                         t.latestOutputTokens ?? null,
                         t.compactionSummary ?? null,
                         t.compactedUpToSeq ?? null,
+                        t.isBot ? 1 : 0,
+                        t.botPersona !== undefined ? JSON.stringify(t.botPersona) : null,
+                        t.planSteps !== undefined ? JSON.stringify(t.planSteps) : null,
                         t.createdAt,
                         t.updatedAt,
                     );
@@ -3058,6 +3404,17 @@ export class EventStore {
                 return;
             }
 
+            case "thread.plan_updated": {
+                this.#db
+                    .prepare(
+                        `UPDATE threads
+                         SET plan_steps_json = ?, updated_at = ?
+                         WHERE id = ?`,
+                    )
+                    .run(JSON.stringify(event.steps), envelope.timestamp, event.threadId);
+                return;
+            }
+
             case "diff.updated":
             case "drivers.updated":
             case "schedules.updated":
@@ -3065,6 +3422,8 @@ export class EventStore {
             case "instances.updated":
             case "settings.updated":
             case "bots.updated":
+            case "triggers.updated":
+            case "channel_bindings.updated":
                 return;
         }
     }
@@ -3175,6 +3534,9 @@ export class EventStore {
         const latestOutputTokens = asOptionalNumber(row.latest_output_tokens);
         const compactionSummary = asOptionalString(row.compaction_summary);
         const compactedUpToSeq = asOptionalNumber(row.compacted_up_to_seq);
+        const isBot = asNumber(row.is_bot, 0) !== 0;
+        const botPersona = parseOptionalJson<BotPersona>(row.bot_persona_json);
+        const planSteps = parseOptionalJson<ThreadPlanStep[]>(row.plan_steps_json);
 
         return {
             id: asString(row.id),
@@ -3208,6 +3570,9 @@ export class EventStore {
             ...(latestOutputTokens !== undefined ? { latestOutputTokens } : {}),
             ...(compactionSummary !== undefined ? { compactionSummary } : {}),
             ...(compactedUpToSeq !== undefined ? { compactedUpToSeq } : {}),
+            ...(isBot ? { isBot: true } : {}),
+            ...(botPersona !== undefined ? { botPersona } : {}),
+            ...(planSteps !== undefined ? { planSteps } : {}),
             createdAt: asString(row.created_at),
             updatedAt: asString(row.updated_at),
         };
@@ -3366,6 +3731,54 @@ export class EventStore {
             ...(maxSteps !== undefined ? { maxSteps } : {}),
             ...(lastRunAt !== undefined ? { lastRunAt } : {}),
             createdAt: asString(row.created_at),
+        };
+    }
+
+    #rowToTrigger(row: DbRow): TriggerRecord {
+        const prompt = asOptionalString(row.prompt);
+        const callbackId = asOptionalString(row.callback_id);
+        const callbackSecret = asOptionalString(row.callback_secret);
+        const nextFireAt = asOptionalString(row.next_fire_at);
+        const lastTriggeredAt = asOptionalString(row.last_triggered_at);
+        const lastError = asOptionalString(row.last_error);
+        return {
+            id: asString(row.id),
+            threadId: asString(row.thread_id),
+            label: asString(row.label),
+            enabled: asNumber(row.enabled, 1) !== 0,
+            once: asNumber(row.once, 0) !== 0,
+            match: (asOptionalString(row.match_mode) ?? "any") as EventWaitMatchMode,
+            matchers: parseJson<EventMatcher[]>(row.matchers_json),
+            deliveryMode: (asOptionalString(row.delivery_mode) ?? "followUp") as InteractMode,
+            contextMode: (asOptionalString(row.context_mode) ?? "shared") as TriggerContextMode,
+            ...(prompt !== undefined ? { prompt } : {}),
+            ...(callbackId !== undefined ? { callbackId } : {}),
+            ...(callbackSecret !== undefined ? { callbackSecret } : {}),
+            ...(nextFireAt !== undefined ? { nextFireAt } : {}),
+            ...(lastTriggeredAt !== undefined ? { lastTriggeredAt } : {}),
+            triggerCount: asNumber(row.trigger_count, 0),
+            ...(lastError !== undefined ? { lastError } : {}),
+            createdAt: asString(row.created_at),
+            updatedAt: asString(row.updated_at),
+        };
+    }
+
+    #rowToChannelBinding(row: DbRow): SessionChannelBinding {
+        const label = asOptionalString(row.label);
+        const targetChatId = asOptionalString(row.target_chat_id);
+        const allowedChatIds = parseOptionalJson<string[]>(row.allowed_chat_ids_json);
+        return {
+            id: asString(row.id),
+            threadId: asString(row.thread_id),
+            channelId: asString(row.channel_id),
+            ...(label !== undefined ? { label } : {}),
+            ...(targetChatId !== undefined ? { targetChatId } : {}),
+            ...(allowedChatIds !== undefined ? { allowedChatIds } : {}),
+            inboundEnabled: asNumber(row.inbound_enabled, 1) !== 0,
+            outboundEnabled: asNumber(row.outbound_enabled, 1) !== 0,
+            replyMode: (asOptionalString(row.reply_mode) ?? "fallback") as ChannelReplyMode,
+            createdAt: asString(row.created_at),
+            updatedAt: asString(row.updated_at),
         };
     }
 }

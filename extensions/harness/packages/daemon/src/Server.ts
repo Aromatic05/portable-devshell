@@ -753,7 +753,12 @@ export class HarnessDaemonServer {
         }
 
         // B-1: Block browser simple-request CSRF on all POST /api/* & /api/webhooks/* routes
-        if (method === "POST" && routePath.startsWith("/api/")) {
+        // (Exempt /api/callbacks/ which performs its own callbackSecret auth and accepts JSON or empty/text bodies)
+        if (
+            method === "POST" &&
+            routePath.startsWith("/api/") &&
+            !routePath.startsWith("/api/callbacks/")
+        ) {
             if (!isJsonContentType(req)) {
                 writeJson(res, 415, {
                     ok: false,
@@ -762,6 +767,79 @@ export class HarnessDaemonServer {
                 });
                 return;
             }
+        }
+
+        // External HTTP callback ingress for EventKernel waiters & persisted Triggers
+        if ((method === "POST" || method === "GET") && routePath.startsWith("/api/callbacks/")) {
+            const callbackId = decodeURIComponent(routePath.slice("/api/callbacks/".length)).trim();
+            if (!callbackId) {
+                writeJson(res, 404, {
+                    ok: false,
+                    code: "callback.not_found",
+                    message: "Missing callbackId.",
+                });
+                return;
+            }
+
+            let providedSecret = readFirstHeader(req, "x-harness-secret");
+            if (!providedSecret) {
+                const authHeader = readFirstHeader(req, "authorization");
+                if (authHeader) {
+                    const bearerMatch = /^Bearer\s+(.+)$/iu.exec(authHeader);
+                    if (bearerMatch?.[1]) {
+                        providedSecret = bearerMatch[1].trim();
+                    }
+                }
+            }
+            if (!providedSecret) {
+                const querySecret = url.searchParams.get("secret")?.trim();
+                if (querySecret) {
+                    providedSecret = querySecret;
+                }
+            }
+
+            let payload: JsonValue;
+            if (method === "GET") {
+                const queryObj: Record<string, string> = {};
+                for (const [k, v] of url.searchParams.entries()) {
+                    if (k === "secret") continue;
+                    queryObj[k] = v;
+                }
+                payload = Object.keys(queryObj).length > 0 ? { query: queryObj } : {};
+            } else {
+                try {
+                    payload = (await readJsonBody(req)) as JsonValue;
+                } catch (error: unknown) {
+                    const info = extractErrorInfo(error);
+                    writeJson(res, 400, {
+                        ok: false,
+                        code: "invalid_json",
+                        message: info.message,
+                    });
+                    return;
+                }
+            }
+
+            const result = this.#orchestrator.eventKernel.publishCallback(
+                callbackId,
+                payload,
+                providedSecret,
+            );
+            if (result.unauthorized) {
+                writeJson(res, 401, {
+                    ok: false,
+                    code: "unauthorized",
+                    message: "Invalid or missing callback secret.",
+                });
+                return;
+            }
+            writeJson(res, 200, {
+                ok: true,
+                callbackId: result.callbackId,
+                matchedTriggers: result.matchedTriggers,
+                matchedWaiters: result.matchedWaiters,
+            });
+            return;
         }
 
         // Inbound channel webhooks (uses channel-level secret with fail-closed timingSafeEqual)

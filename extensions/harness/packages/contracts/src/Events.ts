@@ -11,11 +11,14 @@ import type {
     ProjectRecord,
     RunState,
     ScheduleRecord,
+    SessionChannelBinding,
     SessionRecord,
     SlashCommandDescriptor,
     StepItem,
+    ThreadPlanStep,
     ThreadRecord,
     ToolCallStatus,
+    TriggerRecord,
     TurnRecord,
     UserQuestionRecord,
 } from "./Domain.js";
@@ -108,6 +111,7 @@ export type HarnessEvent =
           itemId: string;
           field: ItemDeltaField;
           delta?: string;
+          readonly replace?: boolean;
           status?: ToolCallStatus;
           error?: string;
           streaming?: boolean;
@@ -220,6 +224,21 @@ export type HarnessEvent =
     | {
           readonly type: "bots.updated";
           readonly bots: readonly BotStatusEntry[];
+      }
+    | {
+          readonly type: "triggers.updated";
+          readonly threadId?: string;
+          readonly triggers: readonly TriggerRecord[];
+      }
+    | {
+          readonly type: "channel_bindings.updated";
+          readonly threadId?: string;
+          readonly bindings: readonly SessionChannelBinding[];
+      }
+    | {
+          readonly type: "thread.plan_updated";
+          readonly threadId: string;
+          readonly steps: readonly ThreadPlanStep[];
       };
 
 export interface StoredEventEnvelope {

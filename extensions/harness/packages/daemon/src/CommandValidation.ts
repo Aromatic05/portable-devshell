@@ -3,17 +3,22 @@ import type {
     ApprovalDecision,
     ApprovalProfile,
     BotEventSubscription,
+    BotPersona,
     CapabilityBoundary,
     ChannelKind,
+    ChannelReplyMode,
     ChatWidthMode,
     DiffLayoutMode,
     DriverInstanceConfig,
     DriverKind,
+    EventMatcher,
+    EventWaitMatchMode,
     ExecutionMode,
     FollowUpBehavior,
     GlobalSettingsPatch,
     HarnessCommand,
     InteractMode,
+    JsonValue,
     MemoryScope,
     NotificationMode,
     PermissionRule,
@@ -27,6 +32,7 @@ import type {
     TimestampFormatMode,
     ToolCallVisibility,
     ToolDiscoveryMode,
+    TriggerContextMode,
     WorkspaceScope,
 } from "@portable-devshell/harness-contracts";
 
@@ -132,6 +138,17 @@ const VALID_WORKSPACE_SCOPES: ReadonlySet<string> = new Set([
 
 const VALID_PERMISSION_RULE_SCOPES: ReadonlySet<string> = new Set(["session", "project"]);
 const VALID_PERMISSION_RULE_ACTIONS: ReadonlySet<string> = new Set(["allow", "deny"]);
+const VALID_EVENT_WAIT_MATCH_MODES: ReadonlySet<string> = new Set(["any", "all"]);
+const VALID_TRIGGER_CONTEXT_MODES: ReadonlySet<string> = new Set(["shared", "isolated"]);
+const VALID_CHANNEL_REPLY_MODES: ReadonlySet<string> = new Set(["fallback", "explicit_only"]);
+const VALID_TASK_MATCHER_ONS: ReadonlySet<string> = new Set(["exit", "pattern"]);
+const VALID_AGENT_MATCHER_ONS: ReadonlySet<string> = new Set([
+    "idle",
+    "completed",
+    "failed",
+    "message",
+    "approval_needed",
+]);
 
 function fail(message: string): never {
     throw new OrchestratorError("invalid_command", message);
@@ -714,6 +731,118 @@ function validateAttachments(
     return raw as Extract<HarnessCommand, { type: "thread.send" }>["attachments"];
 }
 
+function validateBotPersona(raw: unknown, allowNull: false): BotPersona | undefined;
+function validateBotPersona(raw: unknown, allowNull: true): BotPersona | null | undefined;
+function validateBotPersona(raw: unknown, allowNull: boolean): BotPersona | null | undefined {
+    if (raw === undefined) return undefined;
+    if (allowNull && raw === null) return null;
+    if (!isRecord(raw)) {
+        fail('Field "botPersona" must be an object.');
+    }
+    const name = optionalString(raw, "name");
+    const description = optionalString(raw, "description");
+    const systemPrompt = optionalString(raw, "systemPrompt");
+    const enabled = optionalBoolean(raw, "enabled") ?? true;
+    return {
+        ...(name !== undefined ? { name } : {}),
+        ...(description !== undefined ? { description } : {}),
+        ...(systemPrompt !== undefined ? { systemPrompt } : {}),
+        enabled,
+    };
+}
+
+export function validateEventMatcher(raw: unknown, field = "matcher"): EventMatcher {
+    if (!isRecord(raw) || typeof raw.kind !== "string") {
+        fail(`Field "${field}" must be an object with a string "kind".`);
+    }
+    switch (raw.kind) {
+        case "task": {
+            const taskId = requireNonEmptyString(raw, "taskId").trim();
+            const instance = optionalString(raw, "instance");
+            const on = optionalEnum<"exit" | "pattern">(raw, "on", VALID_TASK_MATCHER_ONS);
+            const pattern = optionalString(raw, "pattern");
+            if (on === "pattern" && (!pattern || pattern.length === 0)) {
+                fail(`Field "${field}.pattern" is required when on="pattern".`);
+            }
+            return {
+                kind: "task",
+                taskId,
+                ...(instance !== undefined ? { instance } : {}),
+                ...(on !== undefined ? { on } : {}),
+                ...(pattern !== undefined ? { pattern } : {}),
+            };
+        }
+        case "agent": {
+            const agent = optionalString(raw, "agent");
+            const threadId = optionalString(raw, "threadId");
+            const on = optionalEnum<
+                "idle" | "completed" | "failed" | "message" | "approval_needed"
+            >(raw, "on", VALID_AGENT_MATCHER_ONS);
+            return {
+                kind: "agent",
+                ...(agent !== undefined ? { agent } : {}),
+                ...(threadId !== undefined ? { threadId } : {}),
+                ...(on !== undefined ? { on } : {}),
+            };
+        }
+        case "timer": {
+            const rawAfter = raw.afterMs;
+            let afterMs: number | undefined;
+            if (rawAfter !== undefined) {
+                if (typeof rawAfter !== "number" || !Number.isFinite(rawAfter) || rawAfter < 0) {
+                    fail(`Field "${field}.afterMs" must be a non-negative finite number.`);
+                }
+                afterMs = rawAfter;
+            }
+            const at = optionalNonEmptyString(raw, "at");
+            const cron = optionalNonEmptyString(raw, "cron");
+            if (afterMs === undefined && at === undefined && cron === undefined) {
+                fail(`Timer matcher "${field}" requires at least one of afterMs, at, or cron.`);
+            }
+            return {
+                kind: "timer",
+                ...(afterMs !== undefined ? { afterMs } : {}),
+                ...(at !== undefined ? { at } : {}),
+                ...(cron !== undefined ? { cron } : {}),
+            };
+        }
+        case "callback": {
+            const callbackId = optionalString(raw, "callbackId")?.trim() ?? "";
+            return {
+                kind: "callback",
+                callbackId,
+            };
+        }
+        case "channel": {
+            const channelId = optionalString(raw, "channelId");
+            const bindingId = optionalString(raw, "bindingId");
+            const from = optionalString(raw, "from");
+            return {
+                kind: "channel",
+                ...(channelId !== undefined ? { channelId } : {}),
+                ...(bindingId !== undefined ? { bindingId } : {}),
+                ...(from !== undefined ? { from } : {}),
+            };
+        }
+        case "board": {
+            const topic = optionalString(raw, "topic");
+            return {
+                kind: "board",
+                ...(topic !== undefined ? { topic } : {}),
+            };
+        }
+        default:
+            fail(`Unsupported EventMatcher kind "${String(raw.kind)}".`);
+    }
+}
+
+function validateEventMatcherArray(raw: unknown, field = "matchers"): EventMatcher[] {
+    if (!Array.isArray(raw) || raw.length === 0) {
+        fail(`Field "${field}" must be a non-empty array of EventMatchers.`);
+    }
+    return raw.map((item, idx) => validateEventMatcher(item, `${field}[${idx}]`));
+}
+
 export function normalizeApprovalDecision(raw: unknown): ApprovalDecision {
     if (typeof raw !== "string" || !VALID_APPROVAL_DECISIONS.has(raw)) {
         fail(
@@ -909,6 +1038,8 @@ export function validateHarnessCommand(raw: unknown): HarnessCommand {
             const capabilityBoundary = validatePartialCapabilityBoundary(raw.capabilityBoundary);
             const target = raw.target !== undefined ? validateTargetSpec(raw.target) : undefined;
             const worktree = optionalBoolean(raw, "worktree");
+            const isBot = optionalBoolean(raw, "isBot");
+            const botPersona = validateBotPersona(raw.botPersona, false);
 
             return {
                 type: "thread.create",
@@ -926,6 +1057,8 @@ export function validateHarnessCommand(raw: unknown): HarnessCommand {
                 ...(capabilityBoundary !== undefined ? { capabilityBoundary } : {}),
                 ...(target !== undefined ? { target } : {}),
                 ...(worktree !== undefined ? { worktree } : {}),
+                ...(isBot !== undefined ? { isBot } : {}),
+                ...(botPersona !== undefined ? { botPersona } : {}),
             };
         }
 
@@ -952,6 +1085,8 @@ export function validateHarnessCommand(raw: unknown): HarnessCommand {
             );
             const capabilityBoundary = validatePartialCapabilityBoundary(raw.capabilityBoundary);
             const propagateToChildren = optionalBoolean(raw, "propagateToChildren");
+            const isBot = optionalBoolean(raw, "isBot");
+            const botPersona = validateBotPersona(raw.botPersona, true);
 
             return {
                 type: "thread.update",
@@ -965,6 +1100,8 @@ export function validateHarnessCommand(raw: unknown): HarnessCommand {
                 ...(reasoningEffort !== undefined ? { reasoningEffort } : {}),
                 ...(capabilityBoundary !== undefined ? { capabilityBoundary } : {}),
                 ...(propagateToChildren !== undefined ? { propagateToChildren } : {}),
+                ...(isBot !== undefined ? { isBot } : {}),
+                ...(botPersona !== undefined ? { botPersona } : {}),
             };
         }
 
@@ -1349,6 +1486,105 @@ export function validateHarnessCommand(raw: unknown): HarnessCommand {
             return {
                 type: "bot.test",
                 botId: requireNonEmptyString(raw, "botId"),
+            };
+
+        case "trigger.upsert": {
+            const id = optionalNonEmptyString(raw, "id");
+            const threadId = requireNonEmptyString(raw, "threadId");
+            const label = requireNonEmptyString(raw, "label").trim();
+            const enabled = optionalBoolean(raw, "enabled");
+            const once = optionalBoolean(raw, "once");
+            const match = optionalEnum<EventWaitMatchMode>(
+                raw,
+                "match",
+                VALID_EVENT_WAIT_MATCH_MODES,
+            );
+            const matchers = validateEventMatcherArray(raw.matchers, "matchers");
+            const deliveryMode = optionalEnum<InteractMode>(
+                raw,
+                "deliveryMode",
+                VALID_INTERACT_MODES,
+            );
+            const contextMode = optionalEnum<TriggerContextMode>(
+                raw,
+                "contextMode",
+                VALID_TRIGGER_CONTEXT_MODES,
+            );
+            const prompt = optionalString(raw, "prompt");
+            const callbackId = optionalString(raw, "callbackId");
+            const callbackSecret = optionalString(raw, "callbackSecret");
+            return {
+                type: "trigger.upsert",
+                ...(id !== undefined ? { id } : {}),
+                threadId,
+                label,
+                ...(enabled !== undefined ? { enabled } : {}),
+                ...(once !== undefined ? { once } : {}),
+                ...(match !== undefined ? { match } : {}),
+                matchers,
+                ...(deliveryMode !== undefined ? { deliveryMode } : {}),
+                ...(contextMode !== undefined ? { contextMode } : {}),
+                ...(prompt !== undefined ? { prompt } : {}),
+                ...(callbackId !== undefined ? { callbackId } : {}),
+                ...(callbackSecret !== undefined ? { callbackSecret } : {}),
+            };
+        }
+
+        case "trigger.delete":
+            return {
+                type: "trigger.delete",
+                triggerId: requireNonEmptyString(raw, "triggerId"),
+            };
+
+        case "trigger.set_enabled":
+            return {
+                type: "trigger.set_enabled",
+                triggerId: requireNonEmptyString(raw, "triggerId"),
+                enabled: requireBoolean(raw, "enabled"),
+            };
+
+        case "trigger.fire": {
+            const triggerId = requireNonEmptyString(raw, "triggerId");
+            const payload = raw.payload as JsonValue | undefined;
+            return {
+                type: "trigger.fire",
+                triggerId,
+                ...(payload !== undefined ? { payload } : {}),
+            };
+        }
+
+        case "channel_binding.upsert": {
+            const id = optionalNonEmptyString(raw, "id");
+            const threadId = requireNonEmptyString(raw, "threadId");
+            const channelId = requireNonEmptyString(raw, "channelId");
+            const label = optionalString(raw, "label");
+            const targetChatId = optionalString(raw, "targetChatId");
+            const allowedChatIds = optionalStringArray(raw, "allowedChatIds");
+            const inboundEnabled = optionalBoolean(raw, "inboundEnabled");
+            const outboundEnabled = optionalBoolean(raw, "outboundEnabled");
+            const replyMode = optionalEnum<ChannelReplyMode>(
+                raw,
+                "replyMode",
+                VALID_CHANNEL_REPLY_MODES,
+            );
+            return {
+                type: "channel_binding.upsert",
+                ...(id !== undefined ? { id } : {}),
+                threadId,
+                channelId,
+                ...(label !== undefined ? { label } : {}),
+                ...(targetChatId !== undefined ? { targetChatId } : {}),
+                ...(allowedChatIds !== undefined ? { allowedChatIds } : {}),
+                ...(inboundEnabled !== undefined ? { inboundEnabled } : {}),
+                ...(outboundEnabled !== undefined ? { outboundEnabled } : {}),
+                ...(replyMode !== undefined ? { replyMode } : {}),
+            };
+        }
+
+        case "channel_binding.delete":
+            return {
+                type: "channel_binding.delete",
+                bindingId: requireNonEmptyString(raw, "bindingId"),
             };
 
         default:

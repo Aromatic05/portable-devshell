@@ -1723,3 +1723,244 @@ test("CodexDriver thread/tokenUsage/updated emits per-step parsed.last fill whil
 
     await driver.dispose();
 });
+
+test("CodexDriver emits tool_progress deltas and plan_updated across notifications, tool calls, and exec todo_list", async () => {
+    const spawner: ProcessSpawner = () =>
+        new FakeProcess({
+            onMessage: (msg, p) => {
+                if (msg.method === "initialize") {
+                    p.sendJson({ jsonrpc: "2.0", id: msg.id, result: {} });
+                } else if (msg.method === "thread/start") {
+                    p.sendJson({
+                        jsonrpc: "2.0",
+                        id: msg.id,
+                        result: { thread: { id: "plan-prog-thr-1" } },
+                    });
+                } else if (msg.method === "turn/start") {
+                    p.sendJson({
+                        jsonrpc: "2.0",
+                        id: msg.id,
+                        result: { turn: { id: "plan-prog-turn-1" } },
+                    });
+
+                    // 1. Native turn/plan/updated notification
+                    p.sendJson({
+                        jsonrpc: "2.0",
+                        method: "turn/plan/updated",
+                        params: {
+                            threadId: "plan-prog-thr-1",
+                            turnId: "plan-prog-turn-1",
+                            plan: [
+                                { step: "Inspect CodexDriver", status: "completed" },
+                                { step: "Stream command output", status: "inProgress" },
+                                { step: "Verify build", status: "pending" },
+                            ],
+                        },
+                    });
+
+                    // 2. Command execution with live outputDelta + legacy exec_command_output_delta (byte array)
+                    p.sendJson({
+                        jsonrpc: "2.0",
+                        method: "item/started",
+                        params: {
+                            item: {
+                                id: "cmd-1",
+                                type: "commandExecution",
+                                command: "pnpm test",
+                            },
+                        },
+                    });
+                    p.sendJson({
+                        jsonrpc: "2.0",
+                        method: "item/commandExecution/outputDelta",
+                        params: {
+                            itemId: "cmd-1",
+                            delta: "chunk-1\n",
+                        },
+                    });
+                    p.sendJson({
+                        jsonrpc: "2.0",
+                        method: "codex/event/exec_command_output_delta",
+                        params: {
+                            msg: {
+                                call_id: "cmd-1",
+                                chunk: Array.from(Buffer.from("chunk-2\n", "utf8")),
+                            },
+                        },
+                    });
+                    p.sendJson({
+                        jsonrpc: "2.0",
+                        method: "item/completed",
+                        params: {
+                            item: {
+                                id: "cmd-1",
+                                type: "commandExecution",
+                                status: "completed",
+                                aggregatedOutput: "chunk-1\nchunk-2\n",
+                            },
+                        },
+                    });
+
+                    // 3. MCP tool call with item/mcpToolCall/progress
+                    p.sendJson({
+                        jsonrpc: "2.0",
+                        method: "item/started",
+                        params: {
+                            item: {
+                                id: "mcp-1",
+                                type: "mcpToolCall",
+                                server: "devshell-harness",
+                                tool: "ds_bash_run",
+                                arguments: { command: "echo hi" },
+                            },
+                        },
+                    });
+                    p.sendJson({
+                        jsonrpc: "2.0",
+                        method: "item/mcpToolCall/progress",
+                        params: {
+                            itemId: "mcp-1",
+                            message: "hi\n",
+                        },
+                    });
+                    p.sendJson({
+                        jsonrpc: "2.0",
+                        method: "item/completed",
+                        params: {
+                            item: {
+                                id: "mcp-1",
+                                type: "mcpToolCall",
+                                server: "devshell-harness",
+                                tool: "ds_bash_run",
+                                status: "completed",
+                                result: "hi\n",
+                            },
+                        },
+                    });
+
+                    // 4. Legacy codex/event/plan_update notification
+                    p.sendJson({
+                        jsonrpc: "2.0",
+                        method: "codex/event/plan_update",
+                        params: {
+                            msg: {
+                                type: "plan_update",
+                                plan: [
+                                    { step: "Inspect CodexDriver", status: "completed" },
+                                    { step: "Stream command output", status: "completed" },
+                                    { step: "Verify build", status: "in_progress" },
+                                ],
+                            },
+                        },
+                    });
+
+                    // 5. update_plan tool call (emitted once even though both started & completed carry same input)
+                    const updatePlanItem = {
+                        id: "plan-tool-1",
+                        type: "toolCall",
+                        name: "update_plan",
+                        input: {
+                            plan: [
+                                { id: "p1", step: "Inspect CodexDriver", status: "done" },
+                                { id: "p2", step: "Stream command output", status: "done" },
+                                { id: "p3", step: "Verify build", status: "done" },
+                            ],
+                        },
+                    };
+                    p.sendJson({
+                        jsonrpc: "2.0",
+                        method: "item/started",
+                        params: { item: updatePlanItem },
+                    });
+                    p.sendJson({
+                        jsonrpc: "2.0",
+                        method: "item/completed",
+                        params: { item: { ...updatePlanItem, status: "completed", output: "ok" } },
+                    });
+
+                    p.sendJson({
+                        jsonrpc: "2.0",
+                        method: "turn/completed",
+                        params: { turn: { id: "plan-prog-turn-1", status: "completed" } },
+                    });
+                }
+            },
+        });
+
+    const driver = new CodexDriver({ spawner, baseEnv: { PATH: "/usr/bin" } });
+    const { context, events } = createContext();
+    const res = await driver.runTurn(createInstance(), context);
+    assert.equal(res.status, "completed");
+
+    const progressEvents = events.filter(
+        (e): e is Extract<DriverTurnEvent, { type: "tool_progress" }> => e.type === "tool_progress",
+    );
+    assert.deepEqual(progressEvents, [
+        { type: "tool_progress", callId: "cmd-1", chunk: "chunk-1\n" },
+        { type: "tool_progress", callId: "cmd-1", chunk: "chunk-2\n" },
+        { type: "tool_progress", callId: "mcp-1", chunk: "hi\n" },
+    ]);
+
+    const planEvents = events.filter(
+        (e): e is Extract<DriverTurnEvent, { type: "plan_updated" }> => e.type === "plan_updated",
+    );
+    assert.equal(planEvents.length, 3);
+    assert.deepEqual(planEvents[0]?.steps, [
+        { id: "step-1", title: "Inspect CodexDriver", status: "done" },
+        { id: "step-2", title: "Stream command output", status: "in_progress" },
+        { id: "step-3", title: "Verify build", status: "pending" },
+    ]);
+    assert.deepEqual(planEvents[1]?.steps, [
+        { id: "step-1", title: "Inspect CodexDriver", status: "done" },
+        { id: "step-2", title: "Stream command output", status: "done" },
+        { id: "step-3", title: "Verify build", status: "in_progress" },
+    ]);
+    assert.deepEqual(planEvents[2]?.steps, [
+        { id: "p1", title: "Inspect CodexDriver", status: "done" },
+        { id: "p2", title: "Stream command output", status: "done" },
+        { id: "p3", title: "Verify build", status: "done" },
+    ]);
+
+    // Exec fallback mode todo_list item emission
+    const execSpawner: ProcessSpawner = () => {
+        const p = new FakeProcess({});
+        queueMicrotask(() => {
+            p.stdout.write(
+                `${JSON.stringify({
+                    type: "item.updated",
+                    item: {
+                        id: "todo-1",
+                        type: "todo_list",
+                        items: [
+                            { text: "Step A", completed: true },
+                            { text: "Step B", completed: false },
+                        ],
+                    },
+                })}\n`,
+            );
+            p.stdout.write(
+                `${JSON.stringify({
+                    type: "item.completed",
+                    item: { id: "msg-1", type: "agent_message", text: "Done." },
+                })}\n`,
+            );
+            p.finish(0);
+        });
+        return p;
+    };
+    const execDriver = new CodexDriver({ spawner: execSpawner, baseEnv: { PATH: "/usr/bin" } });
+    const execCtx = createContext({ thread: createThread({ id: "exec-plan-thr" }) });
+    const execRes = await execDriver.runTurn(createInstance({ args: ["exec"] }), execCtx.context);
+    assert.equal(execRes.status, "completed");
+    const execPlanEvents = execCtx.events.filter(
+        (e): e is Extract<DriverTurnEvent, { type: "plan_updated" }> => e.type === "plan_updated",
+    );
+    assert.equal(execPlanEvents.length, 1);
+    assert.deepEqual(execPlanEvents[0]?.steps, [
+        { id: "step-1", title: "Step A", status: "done" },
+        { id: "step-2", title: "Step B", status: "pending" },
+    ]);
+
+    await driver.dispose();
+    await execDriver.dispose();
+});

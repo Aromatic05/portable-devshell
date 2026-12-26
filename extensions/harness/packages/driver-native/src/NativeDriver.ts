@@ -9,6 +9,7 @@ import type {
     ReasoningEffort,
     SlashCommandDescriptor,
     StepItem,
+    ThreadPlanStep,
     ThreadRecord,
     TokenUsage,
     ToolCallStepItem,
@@ -255,6 +256,148 @@ function getProxiedToolName(toolName: string, input?: JsonValue): string | undef
 function formatDisplayToolName(toolName: string, input?: JsonValue): string {
     const proxied = getProxiedToolName(toolName, input);
     return proxied ? `tool_call -> ${proxied}` : toolName;
+}
+
+const PLAN_UPDATE_TOOL_NAMES: ReadonlySet<string> = new Set([
+    "plan_update",
+    "update_plan",
+    "todo_write",
+    "todowrite",
+    "update_steps",
+]);
+
+function normalizePlanStepStatus(raw: unknown): ThreadPlanStep["status"] {
+    if (raw === true) return "done";
+    if (typeof raw !== "string") return "pending";
+    const normalized = raw
+        .trim()
+        .replace(/([a-z0-9])([A-Z])/gu, "$1_$2")
+        .toLowerCase()
+        .replace(/[\s-]+/gu, "_");
+    switch (normalized) {
+        case "done":
+        case "completed":
+        case "complete":
+        case "finished":
+            return "done";
+        case "in_progress":
+        case "inprogress":
+        case "active":
+        case "running":
+        case "working":
+        case "current":
+        case "started":
+            return "in_progress";
+        case "blocked":
+        case "failed":
+        case "error":
+        case "cancelled":
+        case "canceled":
+        case "skipped":
+            return "blocked";
+        case "pending":
+        case "todo":
+        case "open":
+        case "queued":
+        case "not_started":
+        default:
+            return "pending";
+    }
+}
+
+function normalizePlanToolBaseName(toolName: string): string {
+    const trimmed = toolName.trim();
+    const mcpMatch = /^mcp__.+?__(.+)$/u.exec(trimmed);
+    const stripped = mcpMatch?.[1]
+        ? mcpMatch[1]
+        : trimmed.includes(".")
+          ? trimmed.slice(trimmed.lastIndexOf(".") + 1)
+          : trimmed;
+    return stripped.toLowerCase();
+}
+
+function parsePlanStepsFromToolInput(
+    toolName: string,
+    input: JsonValue,
+): readonly ThreadPlanStep[] | undefined {
+    let effectiveName = toolName;
+    let effectiveInput = input;
+    if (toolName === "tool_call" && isRecord(input)) {
+        const proxied = asString(input.name)?.trim();
+        if (!proxied) return undefined;
+        effectiveName = proxied;
+        effectiveInput = (input.arguments ?? input.input ?? {}) as JsonValue;
+    }
+
+    if (!PLAN_UPDATE_TOOL_NAMES.has(normalizePlanToolBaseName(effectiveName))) {
+        return undefined;
+    }
+    if (!isRecord(effectiveInput)) {
+        return undefined;
+    }
+
+    const rawList =
+        effectiveInput.steps ??
+        effectiveInput.plan ??
+        effectiveInput.todos ??
+        effectiveInput.entries ??
+        effectiveInput.items;
+    if (!Array.isArray(rawList)) {
+        return undefined;
+    }
+
+    const steps: ThreadPlanStep[] = [];
+    for (let i = 0; i < rawList.length; i += 1) {
+        const entry = rawList[i];
+        if (typeof entry === "string") {
+            const title = entry.trim();
+            if (title) {
+                steps.push({
+                    id: `step-${i + 1}`,
+                    title,
+                    status: "pending",
+                });
+            }
+            continue;
+        }
+        if (!isRecord(entry)) continue;
+        const title =
+            asString(entry.title)?.trim() ||
+            asString(entry.step)?.trim() ||
+            asString(entry.content)?.trim() ||
+            asString(entry.subject)?.trim() ||
+            asString(entry.text)?.trim() ||
+            asString(entry.task)?.trim() ||
+            asString(entry.description)?.trim();
+        if (!title) continue;
+
+        const rawId =
+            asString(entry.id)?.trim() ??
+            (typeof entry.id === "number" && Number.isFinite(entry.id)
+                ? String(entry.id)
+                : undefined);
+        const status = normalizePlanStepStatus(entry.status ?? entry.state ?? entry.completed);
+        const explicitDetail =
+            asString(entry.detail)?.trim() ||
+            asString(entry.notes)?.trim() ||
+            (asString(entry.description)?.trim() && asString(entry.description)?.trim() !== title
+                ? asString(entry.description)?.trim()
+                : undefined) ||
+            (status === "in_progress" &&
+            asString(entry.activeForm)?.trim() &&
+            asString(entry.activeForm)?.trim() !== title
+                ? asString(entry.activeForm)?.trim()
+                : undefined);
+
+        steps.push({
+            id: rawId || `step-${i + 1}`,
+            title,
+            status,
+            ...(explicitDetail ? { detail: explicitDetail } : {}),
+        });
+    }
+
+    return steps;
 }
 
 function parseAskUserOptions(raw: unknown): readonly UserQuestionOption[] | undefined {
@@ -1825,6 +1968,14 @@ export class NativeDriver implements EngineDriver {
                                     call.name,
                                     call.arguments,
                                     runController.signal,
+                                    (chunk) => {
+                                        if (!chunk || runController.signal.aborted) return;
+                                        context.emit({
+                                            type: "tool_progress",
+                                            callId: call.id,
+                                            chunk,
+                                        });
+                                    },
                                 );
                                 if (runController.signal.aborted) {
                                     return {
@@ -1875,6 +2026,19 @@ export class NativeDriver implements EngineDriver {
                         ...(outcome.errorText !== undefined ? { error: outcome.errorText } : {}),
                         durationMs: outcome.durationMs,
                     });
+
+                    if (outcome.status === "completed") {
+                        const planSteps = parsePlanStepsFromToolInput(
+                            outcome.call.name,
+                            outcome.call.arguments,
+                        );
+                        if (planSteps !== undefined) {
+                            context.emit({
+                                type: "plan_updated",
+                                steps: planSteps,
+                            });
+                        }
+                    }
 
                     const itemId = `${context.turnId}:tool:${outcome.call.id}`;
                     workingHistory.push({

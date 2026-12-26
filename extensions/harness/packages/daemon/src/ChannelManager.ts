@@ -11,6 +11,7 @@ import type {
     BotStatusEntry,
     ChannelAdapterStatus,
     ChannelKind,
+    ChannelSendResult,
     ExecutionMode,
     HarnessCommand,
     InteractMode,
@@ -146,9 +147,34 @@ export interface ChannelAdapterMetrics {
     readonly recentDeliveries?: readonly BotDeliveryRecord[];
 }
 
+export interface InboundChannelMessageInput {
+    readonly channelId: string;
+    readonly chatId?: string;
+    readonly sender?: string;
+    readonly text: string;
+    readonly mode?: InteractMode;
+    readonly rawPayload?: JsonValue;
+}
+
+export interface InboundChannelMessageRouteResult {
+    readonly handled: boolean;
+    readonly threadId?: string;
+    readonly bindingId?: string;
+    readonly result?: JsonValue;
+}
+
+export interface AdapterOutboundSendResult {
+    readonly ok: boolean;
+    readonly targetChatId?: string;
+    readonly detail: string;
+}
+
 export interface ChannelAdapterHost {
     readonly store: EventStore;
     dispatchCommand(command: HarnessCommand): Promise<JsonValue>;
+    onInboundChannelMessage?(
+        input: InboundChannelMessageInput,
+    ): Promise<InboundChannelMessageRouteResult>;
 }
 
 export interface ChannelAdapter {
@@ -158,6 +184,11 @@ export interface ChannelAdapter {
     start(host: ChannelAdapterHost): Promise<void>;
     stop(): Promise<void>;
     onEvent?(envelope: StoredEventEnvelope): void | Promise<void>;
+    sendMessage?(
+        targetChatId: string | undefined,
+        text: string,
+        parseMode?: "plain" | "markdown",
+    ): Promise<AdapterOutboundSendResult>;
     getStatus(): ChannelAdapterStatus;
     getRuntimeStatus?(): BotRuntimeStatus;
     getMetrics?(): ChannelAdapterMetrics;
@@ -430,6 +461,36 @@ export class WebhookChannelAdapter implements ChannelAdapter {
             }
 
             let threadId = asString(payload.threadId);
+            const inboundChatId = asString(payload.chatId)?.trim() || undefined;
+            const inboundSender =
+                asString(payload.from)?.trim() || asString(payload.sender)?.trim() || inboundChatId;
+            const mode = (asString(payload.mode) as InteractMode | undefined) ?? "followUp";
+
+            // Session-first routing: check SessionChannelBindings before legacy fallback
+            if (!threadId && this.#host.onInboundChannelMessage) {
+                const routed = await this.#host.onInboundChannelMessage({
+                    channelId: this.id,
+                    ...(inboundChatId !== undefined ? { chatId: inboundChatId } : {}),
+                    ...(inboundSender !== undefined ? { sender: inboundSender } : {}),
+                    text: message,
+                    mode,
+                    rawPayload: payload,
+                });
+                if (routed.handled) {
+                    const timestamp = new Date().toISOString();
+                    this.#messagesIn += 1;
+                    this.#lastActivityAt = timestamp;
+                    this.#lastError = undefined;
+                    pushDeliveryRecord(this.#recentDeliveries, {
+                        timestamp,
+                        direction: "in",
+                        ok: true,
+                        summary: `Routed bound message to thread ${routed.threadId ?? "unknown"}`,
+                    });
+                    return routed.result ?? { ok: true, threadId: routed.threadId ?? null };
+                }
+            }
+
             if (!threadId) {
                 const projectId =
                     asString(payload.projectId) ??
@@ -466,7 +527,6 @@ export class WebhookChannelAdapter implements ChannelAdapter {
                 }
             }
 
-            const mode = (asString(payload.mode) as InteractMode | undefined) ?? "followUp";
             const res = await this.#host.dispatchCommand({
                 type: "thread.send",
                 threadId,
@@ -497,9 +557,98 @@ export class WebhookChannelAdapter implements ChannelAdapter {
         }
     }
 
+    async sendMessage(
+        targetChatId: string | undefined,
+        text: string,
+        parseMode?: "plain" | "markdown",
+    ): Promise<AdapterOutboundSendResult> {
+        if (!this.#outboundUrl) {
+            return {
+                ok: false,
+                ...(targetChatId !== undefined ? { targetChatId } : {}),
+                detail: `Webhook channel "${this.id}" has no outboundUrl configured.`,
+            };
+        }
+        try {
+            const response = await this.#fetch(this.#outboundUrl, {
+                method: "POST",
+                headers: {
+                    "content-type": "application/json",
+                    ...(this.#secret ? { "x-webhook-secret": this.#secret } : {}),
+                },
+                body: JSON.stringify({
+                    type: "channel.message",
+                    channelId: this.id,
+                    ...(targetChatId !== undefined ? { chatId: targetChatId } : {}),
+                    text,
+                    ...(parseMode !== undefined ? { parseMode } : {}),
+                    timestamp: new Date().toISOString(),
+                }),
+                signal: AbortSignal.timeout(OUTBOUND_WEBHOOK_TIMEOUT_MS),
+            });
+            const timestamp = new Date().toISOString();
+            this.#lastActivityAt = timestamp;
+            if (response.ok) {
+                this.#messagesOut += 1;
+                this.#lastError = undefined;
+                pushDeliveryRecord(this.#recentDeliveries, {
+                    timestamp,
+                    direction: "out",
+                    ok: true,
+                    summary: `Sent outbound message${targetChatId ? ` (${targetChatId})` : ""}`,
+                    statusCode: response.status,
+                });
+                return {
+                    ok: true,
+                    ...(targetChatId !== undefined ? { targetChatId } : {}),
+                    detail: `Delivered outbound webhook message (HTTP ${response.status}).`,
+                };
+            }
+            const detail = `Outbound webhook returned HTTP ${response.status}`;
+            this.#lastError = detail;
+            pushDeliveryRecord(this.#recentDeliveries, {
+                timestamp,
+                direction: "out",
+                ok: false,
+                summary: detail,
+                statusCode: response.status,
+            });
+            return {
+                ok: false,
+                ...(targetChatId !== undefined ? { targetChatId } : {}),
+                detail,
+            };
+        } catch (error: unknown) {
+            const errMessage = formatErrorMessage(error);
+            this.#lastError = errMessage;
+            pushDeliveryRecord(this.#recentDeliveries, {
+                timestamp: new Date().toISOString(),
+                direction: "out",
+                ok: false,
+                summary: errMessage,
+            });
+            return {
+                ok: false,
+                ...(targetChatId !== undefined ? { targetChatId } : {}),
+                detail: errMessage,
+            };
+        }
+    }
+
     async onEvent(envelope: StoredEventEnvelope): Promise<void> {
         if (!this.#connected || !this.#outboundUrl) return;
         const event = envelope.event;
+        // Session-first bindings own turn.completed reply semantics (avoid duplicate auto-send)
+        if (
+            event.type === "turn.completed" &&
+            this.#host &&
+            this.#host.store.listChannelBindings({
+                threadId: event.turn.threadId,
+                channelId: this.id,
+            }).length > 0
+        ) {
+            return;
+        }
         const matched =
             (event.type === "turn.completed" &&
                 (this.#eventSubscriptions.has("turn.completed") ||
@@ -798,11 +947,60 @@ export class TelegramChannelAdapter implements ChannelAdapter {
         }
     }
 
+    async sendMessage(
+        targetChatId: string | undefined,
+        text: string,
+        parseMode?: "plain" | "markdown",
+    ): Promise<AdapterOutboundSendResult> {
+        const chatId = targetChatId?.trim() || this.#allowedChatIdList[0];
+        if (!chatId) {
+            return {
+                ok: false,
+                detail: `No target chatId available for Telegram channel "${this.id}".`,
+            };
+        }
+        if (!this.#token) {
+            return {
+                ok: false,
+                targetChatId: chatId,
+                detail: "Telegram bot token is not configured.",
+            };
+        }
+        const clipped =
+            text.length > TELEGRAM_MAX_MESSAGE_CHARS
+                ? `${text.slice(0, TELEGRAM_MAX_MESSAGE_CHARS)}...`
+                : text;
+        const ok = await this.#sendTelegramMessage(
+            chatId,
+            clipped,
+            undefined,
+            "Sent outbound message",
+            parseMode,
+        );
+        return {
+            ok,
+            targetChatId: chatId,
+            detail: ok
+                ? `Delivered Telegram message to chat ${chatId}.`
+                : (this.#lastError ?? `Failed to send Telegram message to chat ${chatId}.`),
+        };
+    }
+
     async onEvent(envelope: StoredEventEnvelope): Promise<void> {
         if (!this.#connected || !this.#token) return;
         const event = envelope.event;
 
         if (event.type === "turn.completed") {
+            // Session-first bindings own turn.completed reply semantics (avoid duplicate auto-send)
+            if (
+                this.#host &&
+                this.#host.store.listChannelBindings({
+                    threadId: event.turn.threadId,
+                    channelId: this.id,
+                }).length > 0
+            ) {
+                return;
+            }
             const isFailed = event.turn.state === "failed";
             const subscribed = isFailed
                 ? this.#eventSubscriptions.has("turn.failed") ||
@@ -1068,6 +1266,34 @@ export class TelegramChannelAdapter implements ChannelAdapter {
                 return;
             }
 
+            // Session-first routing: check SessionChannelBindings before legacy #chatToThread fallback
+            if (this.#host.onInboundChannelMessage) {
+                const sender = msg.from?.username
+                    ? `@${msg.from.username}`
+                    : (msg.from?.first_name ??
+                      (msg.from?.id !== undefined ? String(msg.from.id) : chatId));
+                const routed = await this.#host.onInboundChannelMessage({
+                    channelId: this.id,
+                    chatId,
+                    sender,
+                    text,
+                    mode: "followUp",
+                });
+                if (routed.handled) {
+                    const timestamp = new Date().toISOString();
+                    this.#messagesIn += 1;
+                    this.#lastActivityAt = timestamp;
+                    this.#lastError = undefined;
+                    pushDeliveryRecord(this.#recentDeliveries, {
+                        timestamp,
+                        direction: "in",
+                        ok: true,
+                        summary: `Routed message from chat ${chatId} to bound thread ${routed.threadId ?? "unknown"}`,
+                    });
+                    return;
+                }
+            }
+
             let threadId = this.#chatToThread.get(chatId);
             if (threadId) {
                 const existing = this.#host.store.getThread(threadId);
@@ -1139,8 +1365,9 @@ export class TelegramChannelAdapter implements ChannelAdapter {
         text: string,
         replyMarkup?: Record<string, unknown>,
         summaryLabel = "Sent Telegram message",
-    ): Promise<void> {
-        if (!this.#token) return;
+        parseMode?: "plain" | "markdown",
+    ): Promise<boolean> {
+        if (!this.#token) return false;
         try {
             const response = await this.#fetch(
                 `${this.#apiBaseUrl}/bot${this.#token}/sendMessage`,
@@ -1150,6 +1377,7 @@ export class TelegramChannelAdapter implements ChannelAdapter {
                     body: JSON.stringify({
                         chat_id: chatId,
                         text,
+                        ...(parseMode === "markdown" ? { parse_mode: "Markdown" } : {}),
                         ...(replyMarkup !== undefined ? { reply_markup: replyMarkup } : {}),
                     }),
                     signal: AbortSignal.timeout(OUTBOUND_WEBHOOK_TIMEOUT_MS),
@@ -1167,6 +1395,7 @@ export class TelegramChannelAdapter implements ChannelAdapter {
                     summary: `${summaryLabel} (chat ${chatId})`,
                     statusCode: response.status,
                 });
+                return true;
             } else {
                 const detail = `Telegram sendMessage returned HTTP ${response.status}`;
                 this.#lastError = detail;
@@ -1177,6 +1406,7 @@ export class TelegramChannelAdapter implements ChannelAdapter {
                     summary: detail,
                     statusCode: response.status,
                 });
+                return false;
             }
         } catch (error: unknown) {
             const errMessage = formatErrorMessage(error);
@@ -1187,6 +1417,7 @@ export class TelegramChannelAdapter implements ChannelAdapter {
                 ok: false,
                 summary: errMessage,
             });
+            return false;
         }
     }
 
@@ -1548,6 +1779,9 @@ export interface ChannelManagerOptions extends ScheduleRunnerOptions {
     readonly env?: Readonly<Record<string, string | undefined>>;
     readonly fetch?: typeof fetch;
     readonly disableTelegramPolling?: boolean;
+    readonly onInboundChannelMessage?: (
+        input: InboundChannelMessageInput,
+    ) => Promise<InboundChannelMessageRouteResult>;
 }
 
 interface ManagedBotRuntime {
@@ -1590,7 +1824,63 @@ export class ChannelManager {
                     : {}),
             });
         this.#scheduleRunner = new ScheduleRunner(store, dispatchCommand, options);
-        this.#host = { store, dispatchCommand };
+        this.#host = {
+            store,
+            dispatchCommand,
+            ...(options.onInboundChannelMessage !== undefined
+                ? { onInboundChannelMessage: options.onInboundChannelMessage }
+                : {}),
+        };
+    }
+
+    setInboundMessageHandler(
+        handler: (input: InboundChannelMessageInput) => Promise<InboundChannelMessageRouteResult>,
+    ): void {
+        if (this.#host) {
+            this.#host = {
+                ...this.#host,
+                onInboundChannelMessage: handler,
+            };
+        }
+    }
+
+    async sendOutboundMessage(
+        channelId: string,
+        targetChatId: string | undefined,
+        text: string,
+        parseMode?: "plain" | "markdown",
+    ): Promise<ChannelSendResult> {
+        const adapter = this.getAdapter(channelId);
+        if (!adapter) {
+            const config = this.#store.getBotConfig(channelId);
+            return {
+                ok: false,
+                channelId,
+                ...(targetChatId !== undefined ? { targetChatId } : {}),
+                detail: config
+                    ? `Channel "${channelId}" is not currently running (enabled=${config.enabled}).`
+                    : `Channel "${channelId}" not found.`,
+            };
+        }
+        if (!adapter.sendMessage) {
+            return {
+                ok: false,
+                channelId,
+                ...(targetChatId !== undefined ? { targetChatId } : {}),
+                detail: `Channel "${channelId}" (${adapter.kind}) does not support outbound messages.`,
+            };
+        }
+        const res = await adapter.sendMessage(targetChatId, text, parseMode);
+        return {
+            ok: res.ok,
+            channelId,
+            ...(res.targetChatId !== undefined
+                ? { targetChatId: res.targetChatId }
+                : targetChatId !== undefined
+                  ? { targetChatId }
+                  : {}),
+            detail: res.detail,
+        };
     }
 
     get registry(): BotAdapterRegistry {

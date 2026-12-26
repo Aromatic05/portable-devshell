@@ -4116,4 +4116,184 @@ describe("Native Engine v2 Overhaul", () => {
             "next turn should reuse persisted auto-overflow compaction summary",
         );
     });
+
+    it("streams tool_progress chunks live via DriverToolExecutor.callTool onProgress before tool_end", async () => {
+        const replay = await runReplayScenario({
+            name: "streaming-tool-progress",
+            inputText: "Run tests",
+            approvalProfile: "full-auto",
+            scriptedTurns: [
+                [
+                    {
+                        type: "tool_call",
+                        id: "bash-stream-1",
+                        name: "ds_bash_run",
+                        arguments: { command: "pnpm test" },
+                    },
+                    { type: "done" },
+                ],
+                [{ type: "text_delta", delta: "All tests passed." }, { type: "done" }],
+            ],
+            tools: [
+                {
+                    descriptor: {
+                        name: "ds_bash_run",
+                        description: "Run shell command",
+                        inputSchema: { type: "object" },
+                        source: "bridge",
+                    },
+                    handler: async (_input, ctx) => {
+                        assert.equal(typeof ctx.onProgress, "function");
+                        ctx.onProgress?.("PASS test-1\n");
+                        ctx.onProgress?.("");
+                        ctx.onProgress?.("WARN stderr line\n");
+                        ctx.onProgress?.("PASS test-2\n");
+                        return { output: "PASS test-1\nWARN stderr line\nPASS test-2\n" };
+                    },
+                },
+            ],
+        });
+
+        assert.equal(replay.result.status, "completed");
+        const startIdx = replay.events.findIndex(
+            (ev) => ev.type === "tool_start" && ev.callId === "bash-stream-1",
+        );
+        const endIdx = replay.events.findIndex(
+            (ev) => ev.type === "tool_end" && ev.callId === "bash-stream-1",
+        );
+        assert.ok(startIdx >= 0 && endIdx > startIdx);
+
+        const progressEvents = replay.events
+            .map((ev, index) => ({ ev, index }))
+            .filter(
+                (
+                    entry,
+                ): entry is {
+                    ev: Extract<DriverTurnEvent, { type: "tool_progress" }>;
+                    index: number;
+                } => entry.ev.type === "tool_progress",
+            );
+
+        assert.equal(progressEvents.length, 3);
+        assert.deepEqual(
+            progressEvents.map((entry) => entry.ev),
+            [
+                { type: "tool_progress", callId: "bash-stream-1", chunk: "PASS test-1\n" },
+                { type: "tool_progress", callId: "bash-stream-1", chunk: "WARN stderr line\n" },
+                { type: "tool_progress", callId: "bash-stream-1", chunk: "PASS test-2\n" },
+            ],
+        );
+        for (const entry of progressEvents) {
+            assert.ok(entry.index > startIdx && entry.index < endIdx);
+        }
+    });
+
+    it("emits plan_updated when plan_update, todo_write, or proxied tool_call -> update_plan completes", async () => {
+        const replay = await runReplayScenario({
+            name: "plan-updated-tools",
+            inputText: "Track plan steps",
+            approvalProfile: "full-auto",
+            scriptedTurns: [
+                [
+                    {
+                        type: "tool_call",
+                        id: "plan-1",
+                        name: "plan_update",
+                        arguments: {
+                            steps: [
+                                { id: "s1", title: "Inspect driver", status: "completed" },
+                                {
+                                    id: "s2",
+                                    title: "Wire streaming progress",
+                                    status: "inProgress",
+                                    activeForm: "Wiring streaming progress",
+                                },
+                                { id: "s3", title: "Run tests", status: "pending" },
+                            ],
+                        },
+                    },
+                    {
+                        type: "tool_call",
+                        id: "plan-2",
+                        name: "tool_call",
+                        arguments: {
+                            name: "todo_write",
+                            arguments: {
+                                todos: [
+                                    { content: "Inspect driver", status: "done" },
+                                    { content: "Wire streaming progress", status: "done" },
+                                    {
+                                        content: "Run tests",
+                                        status: "blocked",
+                                        detail: "Waiting on CI",
+                                    },
+                                ],
+                            },
+                        },
+                    },
+                    {
+                        type: "tool_call",
+                        id: "plan-fail",
+                        name: "update_plan",
+                        arguments: {
+                            plan: [{ step: "Should not emit on error", status: "pending" }],
+                        },
+                    },
+                    { type: "done" },
+                ],
+                [{ type: "text_delta", delta: "Plan updated." }, { type: "done" }],
+            ],
+            tools: [
+                {
+                    descriptor: {
+                        name: "plan_update",
+                        description: "Update plan",
+                        inputSchema: { type: "object" },
+                        source: "bridge",
+                    },
+                    handler: () => ({ output: "ok" }),
+                },
+                {
+                    descriptor: {
+                        name: "tool_call",
+                        description: "Proxy tool call",
+                        inputSchema: { type: "object" },
+                        source: "bridge",
+                    },
+                    handler: () => ({ output: "ok" }),
+                },
+                {
+                    descriptor: {
+                        name: "update_plan",
+                        description: "Update plan",
+                        inputSchema: { type: "object" },
+                        source: "bridge",
+                    },
+                    handler: () => ({ output: "invalid plan", isError: true }),
+                },
+            ],
+        });
+
+        assert.equal(replay.result.status, "completed");
+        const planEvents = replay.events.filter(
+            (ev): ev is Extract<DriverTurnEvent, { type: "plan_updated" }> =>
+                ev.type === "plan_updated",
+        );
+        assert.equal(planEvents.length, 2);
+        assert.deepEqual(planEvents[0]?.steps, [
+            { id: "s1", title: "Inspect driver", status: "done" },
+            {
+                id: "s2",
+                title: "Wire streaming progress",
+                status: "in_progress",
+                detail: "Wiring streaming progress",
+            },
+            { id: "s3", title: "Run tests", status: "pending" },
+        ]);
+        assert.deepEqual(planEvents[1]?.steps, [
+            { id: "step-1", title: "Inspect driver", status: "done" },
+            { id: "step-2", title: "Wire streaming progress", status: "done" },
+            { id: "step-3", title: "Run tests", status: "blocked", detail: "Waiting on CI" },
+        ]);
+    });
 });

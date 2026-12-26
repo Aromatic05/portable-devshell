@@ -16,6 +16,7 @@ import type {
     ModelDescriptor,
     ReasoningEffort,
     SlashCommandDescriptor,
+    ThreadPlanStep,
     TokenUsage,
     ToolCallSource,
     UsageQuotaWindow,
@@ -1369,7 +1370,7 @@ function extractContentText(content: unknown): string {
         if (isRecord(content.content)) {
             return extractContentText(content.content);
         }
-        return asString(content.text) ?? "";
+        return asString(content.text) ?? asString(content.output) ?? "";
     }
     if (Array.isArray(content)) {
         const parts: string[] = [];
@@ -1382,6 +1383,124 @@ function extractContentText(content: unknown): string {
         return parts.join("\n");
     }
     return "";
+}
+
+const ACP_PLAN_TOOL_NAMES: ReadonlySet<string> = new Set([
+    "update_steps",
+    "plan_update",
+    "update_plan",
+    "todo_write",
+    "todowrite",
+]);
+
+function normalizeAcpPlanStepStatus(raw: unknown): ThreadPlanStep["status"] {
+    if (raw === true) return "done";
+    if (typeof raw !== "string") return "pending";
+    const normalized = raw
+        .trim()
+        .replace(/([a-z0-9])([A-Z])/gu, "$1_$2")
+        .toLowerCase()
+        .replace(/[\s-]+/gu, "_");
+    switch (normalized) {
+        case "done":
+        case "completed":
+        case "complete":
+        case "finished":
+            return "done";
+        case "in_progress":
+        case "inprogress":
+        case "active":
+        case "running":
+        case "working":
+        case "current":
+        case "started":
+            return "in_progress";
+        case "blocked":
+        case "failed":
+        case "error":
+        case "cancelled":
+        case "canceled":
+        case "skipped":
+            return "blocked";
+        case "pending":
+        case "todo":
+        case "open":
+        case "queued":
+        case "not_started":
+        default:
+            return "pending";
+    }
+}
+
+function isAcpPlanToolName(toolName: string): boolean {
+    const trimmed = toolName.trim();
+    const mcpDouble = /^mcp__.+?__(.+)$/u.exec(trimmed);
+    let base = mcpDouble?.[1] ?? trimmed;
+    if (!mcpDouble && base.includes(":")) {
+        base = base.slice(base.lastIndexOf(":") + 1);
+    }
+    if (!mcpDouble && base.includes(".")) {
+        base = base.slice(base.lastIndexOf(".") + 1);
+    }
+    return ACP_PLAN_TOOL_NAMES.has(base.toLowerCase());
+}
+
+export function parseAcpPlanSteps(raw: unknown): readonly ThreadPlanStep[] | undefined {
+    let rawList: unknown;
+    if (Array.isArray(raw)) {
+        rawList = raw;
+    } else if (isRecord(raw)) {
+        rawList = raw.entries ?? raw.steps ?? raw.plan ?? raw.todos ?? raw.items;
+    }
+    if (!Array.isArray(rawList)) {
+        return undefined;
+    }
+
+    const steps: ThreadPlanStep[] = [];
+    for (let i = 0; i < rawList.length; i += 1) {
+        const entry = rawList[i];
+        if (typeof entry === "string") {
+            const title = entry.trim();
+            if (title) {
+                steps.push({
+                    id: `step-${i + 1}`,
+                    title,
+                    status: "pending",
+                });
+            }
+            continue;
+        }
+        if (!isRecord(entry)) continue;
+        const title =
+            asString(entry.content)?.trim() ||
+            asString(entry.title)?.trim() ||
+            asString(entry.step)?.trim() ||
+            asString(entry.subject)?.trim() ||
+            asString(entry.text)?.trim() ||
+            asString(entry.description)?.trim();
+        if (!title) continue;
+
+        const rawId =
+            asString(entry.id)?.trim() ??
+            (typeof entry.id === "number" && Number.isFinite(entry.id)
+                ? String(entry.id)
+                : undefined);
+        const status = normalizeAcpPlanStepStatus(entry.status ?? entry.state ?? entry.completed);
+        const description = asString(entry.description)?.trim();
+        const detail =
+            asString(entry.detail)?.trim() ||
+            asString(entry.notes)?.trim() ||
+            (description && description !== title ? description : undefined);
+
+        steps.push({
+            id: rawId || `step-${i + 1}`,
+            title,
+            status,
+            ...(detail ? { detail } : {}),
+        });
+    }
+
+    return steps;
 }
 
 function formatRawOutput(rawOutput: unknown, content: unknown): string | undefined {
@@ -2607,6 +2726,51 @@ export class AcpDriver implements EngineDriver {
         const startedTools = new Set<string>();
         const endedTools = new Set<string>();
         const toolStartTimes = new Map<string, number>();
+        const toolProgressEmitted = new Map<string, string>();
+        const toolIdentities = new Map<
+            string,
+            { readonly toolName: string; readonly source: ToolCallSource; readonly summary: string }
+        >();
+        const emittedPlanSignatures = new Map<string, string>();
+
+        const computeIncrementalToolProgress = (
+            callId: string,
+            rawText: string,
+        ): string | undefined => {
+            if (!rawText) return undefined;
+            const prev = toolProgressEmitted.get(callId) ?? "";
+            if (!prev) {
+                toolProgressEmitted.set(callId, rawText);
+                return rawText;
+            }
+            if (rawText === prev || prev.startsWith(rawText)) {
+                return undefined;
+            }
+            if (rawText.startsWith(prev)) {
+                const delta = rawText.slice(prev.length);
+                toolProgressEmitted.set(callId, rawText);
+                return delta || undefined;
+            }
+            toolProgressEmitted.set(callId, prev + rawText);
+            return rawText;
+        };
+
+        const maybeEmitPlanFromTool = (
+            callId: string,
+            toolName: string,
+            rawInput: unknown,
+        ): void => {
+            if (!isAcpPlanToolName(toolName)) return;
+            const steps = parseAcpPlanSteps(rawInput);
+            if (steps === undefined) return;
+            const sig = JSON.stringify(steps);
+            if (emittedPlanSignatures.get(callId) === sig) return;
+            emittedPlanSignatures.set(callId, sig);
+            context.emit({
+                type: "plan_updated",
+                steps,
+            });
+        };
 
         let assistantSegment = 0;
         let thinkingSegment = 0;
@@ -2753,10 +2917,22 @@ export class AcpDriver implements EngineDriver {
                 return;
             }
 
+            if (kind === "plan") {
+                const steps = parseAcpPlanSteps(update);
+                if (steps !== undefined) {
+                    context.emit({
+                        type: "plan_updated",
+                        steps,
+                    });
+                }
+                return;
+            }
+
             if (kind === "tool_call") {
                 const callId = asString(update.toolCallId);
                 if (!callId) return;
                 const identity = extractAcpToolIdentity(update, effectiveMcpBridge);
+                toolIdentities.set(callId, identity);
                 const input = buildToolStartInput(identity, update.rawInput);
 
                 if (!startedTools.has(callId)) {
@@ -2771,6 +2947,7 @@ export class AcpDriver implements EngineDriver {
                         input,
                     });
                 }
+                maybeEmitPlanFromTool(callId, identity.toolName, update.rawInput);
                 return;
             }
 
@@ -2778,25 +2955,37 @@ export class AcpDriver implements EngineDriver {
                 const callId = asString(update.toolCallId);
                 if (!callId) return;
                 const status = asString(update.status);
+                const knownIdentity =
+                    toolIdentities.get(callId) ??
+                    extractAcpToolIdentity(update, effectiveMcpBridge);
+                if (!toolIdentities.has(callId)) {
+                    toolIdentities.set(callId, knownIdentity);
+                }
+
+                if (update.rawInput !== undefined) {
+                    maybeEmitPlanFromTool(callId, knownIdentity.toolName, update.rawInput);
+                }
 
                 if (status === "completed" || status === "failed" || status === "cancelled") {
                     if (endedTools.has(callId)) return;
                     if (!startedTools.has(callId)) {
                         rotateMessageSegments();
                         startedTools.add(callId);
-                        const identity = extractAcpToolIdentity(update, effectiveMcpBridge);
-                        const input = buildToolStartInput(identity, update.rawInput);
+                        const input = buildToolStartInput(knownIdentity, update.rawInput);
                         context.emit({
                             type: "tool_start",
                             callId,
-                            toolName: identity.toolName,
-                            source: identity.source,
+                            toolName: knownIdentity.toolName,
+                            source: knownIdentity.source,
                             input,
                         });
                     }
                     endedTools.add(callId);
                     const startedAt = toolStartTimes.get(callId);
                     toolStartTimes.delete(callId);
+                    toolProgressEmitted.delete(callId);
+                    toolIdentities.delete(callId);
+                    emittedPlanSignatures.delete(callId);
                     const durationMs =
                         startedAt !== undefined ? Math.max(0, Date.now() - startedAt) : undefined;
 
@@ -2821,13 +3010,29 @@ export class AcpDriver implements EngineDriver {
                     return;
                 }
 
-                const chunk = formatRawOutput(undefined, update.content);
-                if (chunk) {
-                    context.emit({
-                        type: "tool_progress",
-                        callId,
-                        chunk,
-                    });
+                const rawChunk = formatRawOutput(update.rawOutput, update.content);
+                if (rawChunk) {
+                    const delta = computeIncrementalToolProgress(callId, rawChunk);
+                    if (delta) {
+                        if (!startedTools.has(callId)) {
+                            rotateMessageSegments();
+                            startedTools.add(callId);
+                            toolStartTimes.set(callId, Date.now());
+                            const input = buildToolStartInput(knownIdentity, update.rawInput);
+                            context.emit({
+                                type: "tool_start",
+                                callId,
+                                toolName: knownIdentity.toolName,
+                                source: knownIdentity.source,
+                                input,
+                            });
+                        }
+                        context.emit({
+                            type: "tool_progress",
+                            callId,
+                            chunk: delta,
+                        });
+                    }
                 }
             }
         });

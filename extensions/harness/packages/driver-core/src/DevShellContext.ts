@@ -18,6 +18,8 @@ export interface BuildDevShellContextOptions {
     readonly strictKeepWebSearch?: boolean;
     readonly driverKind?: DriverKind;
     readonly projectInstructions?: string;
+    readonly botSystemPrompt?: string;
+    readonly boundChannelSummary?: string;
     readonly memorySnippets?: readonly MemoryRecord[];
     readonly wrapTag?: boolean;
 }
@@ -81,6 +83,18 @@ export function buildDevShellContextBlock(
     const trimmedInstructions = options.projectInstructions?.trim();
     if (trimmedInstructions) {
         outerSections.push(`## Project Instructions\n${trimmedInstructions}`);
+    }
+
+    const trimmedBotPrompt = options.botSystemPrompt?.trim();
+    if (trimmedBotPrompt) {
+        outerSections.push(`## Bot Session Persona & Instructions\n${trimmedBotPrompt}`);
+    }
+
+    const trimmedBoundChannels = options.boundChannelSummary?.trim();
+    if (trimmedBoundChannels) {
+        outerSections.push(
+            `## Bound Channels & Async Event Tools\n${trimmedBoundChannels}\nUse \`event_wait\` to block on background tasks, subagents, callbacks, or channel events; use \`trigger_upsert\` / \`trigger_list\` / \`trigger_delete\` to schedule timers, cron jobs, or callbacks into this session's message queue; use \`channel_reply\` / \`channel_send\` / \`channel_list\` to message bound channels.`,
+        );
     }
 
     const memorySection = formatMemorySection(options.memorySnippets);
@@ -148,11 +162,11 @@ export function buildDevShellContextBlock(
     const discoveryLines: string[] = [];
     if (options.exposureMode === "deferred-proxy") {
         discoveryLines.push(
-            `Additional DevShell, memory, and collaboration tools are available via ${p}tool_search and ${p}tool_call.`,
+            `Additional DevShell, event waiting (\`event_wait\`), async triggers/timers/callbacks (\`trigger_*\`), channel messaging (\`channel_*\`), memory, and collaboration tools are available via ${p}tool_search and ${p}tool_call.`,
         );
     } else if (options.exposureMode === "eager" && options.driverKind === "claude") {
         discoveryLines.push(
-            `DevShell MCP tools are exposed under the ${p} prefix and can be loaded on demand with ToolSearch.`,
+            `DevShell, event_wait, trigger_*, and channel_* MCP tools are exposed under the ${p} prefix and can be loaded on demand with ToolSearch.`,
         );
     }
 

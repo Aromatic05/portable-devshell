@@ -30,8 +30,15 @@ import {
     type ApprovalDecision,
     type ApprovalProfile,
     type BoardPostRecord,
+    type ChannelKind,
+    type ChannelSendInput,
+    type ChannelSendResult,
     type DriverKind,
     type EffectivePermissionPolicy,
+    type EventMatcher,
+    type EventWaitInput,
+    type EventWaitMatchMode,
+    type EventWaitResult,
     type ExecutionMode,
     type InteractMode,
     type JsonObject,
@@ -40,10 +47,13 @@ import {
     type MemoryRecord,
     type MemoryScope,
     type ReasoningEffort,
+    type SessionChannelBinding,
     type StoredEventEnvelope,
     type SuggestedPermissionRule,
     type ThreadRecord,
     type ThreadToolSurfaceStats,
+    type TriggerContextMode,
+    type TriggerRecord,
 } from "@portable-devshell/harness-contracts";
 import type {
     DriverToolDescriptor,
@@ -51,6 +61,7 @@ import type {
     DriverToolExecutor,
 } from "@portable-devshell/harness-driver-core";
 
+import { validateEventMatcher } from "./CommandValidation.js";
 import type { EventStore } from "./EventStore.js";
 
 export const MAX_AGENT_POLL_TIMEOUT_MS = 25_000;
@@ -144,6 +155,34 @@ export interface BridgeMemoryUpsertInput {
     tags?: readonly string[];
 }
 
+export interface BridgeTriggerUpsertInput {
+    readonly id?: string;
+    readonly label: string;
+    readonly enabled?: boolean;
+    readonly once?: boolean;
+    readonly match?: EventWaitMatchMode;
+    readonly matchers: readonly EventMatcher[];
+    readonly deliveryMode?: InteractMode;
+    readonly contextMode?: TriggerContextMode;
+    readonly prompt?: string;
+    readonly callbackId?: string;
+    readonly callbackSecret?: string;
+}
+
+export interface BridgeTriggerUpsertResult {
+    readonly trigger: TriggerRecord;
+    readonly callbackId?: string;
+    readonly callbackSecret?: string;
+    readonly callbackPath?: string;
+}
+
+export interface BridgeBoundChannelInfo {
+    readonly binding: SessionChannelBinding;
+    readonly channelName: string;
+    readonly channelKind: ChannelKind;
+    readonly connected: boolean;
+}
+
 export interface ScopedBridgeHost {
     readonly store: EventStore;
     spawnAgent(scope: BridgeScopeGrant, input: AgentSpawnInput): Promise<AgentSpawnResult>;
@@ -159,6 +198,26 @@ export interface ScopedBridgeHost {
     ): Promise<AgentManageResult>;
     upsertMemory(scope: BridgeScopeGrant, input: BridgeMemoryUpsertInput): Promise<MemoryRecord>;
     postBoard(scope: BridgeScopeGrant, title: string, content: string): Promise<BoardPostRecord>;
+    waitForEvents?(
+        scope: BridgeScopeGrant,
+        input: EventWaitInput,
+        signal: AbortSignal,
+        onProgress?: (chunk: string) => void,
+    ): Promise<EventWaitResult>;
+    upsertTrigger?(
+        scope: BridgeScopeGrant,
+        input: BridgeTriggerUpsertInput,
+    ): Promise<BridgeTriggerUpsertResult>;
+    listTriggers?(scope: BridgeScopeGrant): readonly TriggerRecord[];
+    deleteTrigger?(
+        scope: BridgeScopeGrant,
+        triggerId: string,
+    ): Promise<{ readonly triggerId: string; readonly deleted: boolean }>;
+    listBoundChannels?(scope: BridgeScopeGrant): readonly BridgeBoundChannelInfo[];
+    sendChannelMessage?(
+        scope: BridgeScopeGrant,
+        input: ChannelSendInput & { readonly isReply?: boolean },
+    ): Promise<ChannelSendResult>;
     isLocalInstance?(instanceName: string): Promise<boolean> | boolean;
     getEffectivePolicy?(scope: BridgeScopeGrant): EffectivePermissionPolicy;
     requestBridgeApproval?(
@@ -339,6 +398,8 @@ function summarizeDeferredCategories(deferredTools: readonly DriverToolDescripto
     let hasMemory = false;
     let hasAgent = false;
     let hasBoard = false;
+    let hasEvents = false;
+    let hasChannels = false;
     let hasOther = false;
 
     for (const tool of deferredTools) {
@@ -361,6 +422,10 @@ function summarizeDeferredCategories(deferredTools: readonly DriverToolDescripto
             hasAgent = true;
         } else if (name.startsWith("board_")) {
             hasBoard = true;
+        } else if (name === "event_wait" || name.startsWith("trigger_")) {
+            hasEvents = true;
+        } else if (name.startsWith("channel_")) {
+            hasChannels = true;
         } else {
             hasOther = true;
         }
@@ -377,6 +442,8 @@ function summarizeDeferredCategories(deferredTools: readonly DriverToolDescripto
     }
     if (hasMemory) categories.push("memory (memory_*, recall_threads)");
     if (hasAgent) categories.push("multi-agent (agent_*)");
+    if (hasEvents) categories.push("events/triggers (event_wait, trigger_*)");
+    if (hasChannels) categories.push("channels (channel_*)");
     if (hasBoard) categories.push("board (board_*)");
     if (hasOther) categories.push("other");
     return categories;
@@ -829,6 +896,194 @@ const AGENT_COLLAB_EXPANDED_DESCRIPTORS: readonly DriverToolDescriptor[] = [
     },
 ];
 
+const EVENT_MATCHER_JSON_SCHEMA: JsonValue = {
+    type: "object",
+    required: ["kind"],
+    properties: {
+        kind: {
+            type: "string",
+            enum: ["task", "agent", "timer", "callback", "channel", "board"],
+        },
+        taskId: { type: "string", description: "For kind=task: DevShell task ID." },
+        instance: { type: "string", description: "For kind=task: optional remote instance." },
+        on: {
+            type: "string",
+            description:
+                "For kind=task: 'exit'|'pattern'. For kind=agent: 'idle'|'completed'|'failed'|'message'|'approval_needed'.",
+        },
+        pattern: { type: "string", description: "For kind=task with on='pattern': regex string." },
+        agent: { type: "string", description: "For kind=agent: target agent path or alias." },
+        threadId: { type: "string", description: "For kind=agent: target thread ID." },
+        afterMs: { type: "number", description: "For kind=timer: relative delay in ms." },
+        at: { type: "string", description: "For kind=timer: ISO-8601 fire timestamp." },
+        cron: {
+            type: "string",
+            description: "For kind=timer: 5-field cron expression or '@every 5m'.",
+        },
+        callbackId: {
+            type: "string",
+            description:
+                "For kind=callback: callback identifier (auto-generated on trigger_upsert if omitted).",
+        },
+        channelId: { type: "string", description: "For kind=channel: channel ID." },
+        bindingId: { type: "string", description: "For kind=channel: session binding ID." },
+        from: { type: "string", description: "For kind=channel: sender filter." },
+        topic: { type: "string", description: "For kind=board: topic substring filter." },
+    },
+};
+
+const EVENT_AND_TRIGGER_TOOL_DESCRIPTORS: readonly DriverToolDescriptor[] = [
+    {
+        name: "event_wait",
+        description:
+            "Block synchronously in the current turn until any/all specified events match (background task exit/pattern, subagent completion/message, timer, HTTP callback, channel message, or board post). Emits periodic progress heartbeats so long waits do not time out.",
+        source: "bridge",
+        inputSchema: {
+            type: "object",
+            required: ["events"],
+            properties: {
+                events: {
+                    type: "array",
+                    items: EVENT_MATCHER_JSON_SCHEMA,
+                    description: "One or more event matchers to wait on.",
+                },
+                match: {
+                    type: "string",
+                    enum: ["any", "all"],
+                    description:
+                        "Resolve on first matching event ('any', default) or wait for all ('all').",
+                },
+                timeoutMs: {
+                    type: "number",
+                    description: "Optional maximum wait duration in milliseconds.",
+                },
+            },
+        },
+    },
+    {
+        name: "trigger_upsert",
+        description:
+            "Create or update a persistent async event trigger for this session (timer/cron, HTTP callback, task, agent, channel, or board). Never blocks; when matched, delivers a wakeup message into this session's message queue.",
+        source: "bridge",
+        inputSchema: {
+            type: "object",
+            required: ["label", "matchers"],
+            properties: {
+                id: { type: "string", description: "Existing trigger ID to update (optional)." },
+                label: { type: "string", description: "Human-readable label for this trigger." },
+                enabled: {
+                    type: "boolean",
+                    description: "Whether trigger is active (default true).",
+                },
+                once: {
+                    type: "boolean",
+                    description: "If true, atomically disables after firing once (default false).",
+                },
+                match: { type: "string", enum: ["any", "all"] },
+                matchers: {
+                    type: "array",
+                    items: EVENT_MATCHER_JSON_SCHEMA,
+                },
+                deliveryMode: {
+                    type: "string",
+                    enum: ["followUp", "steer", "interrupt"],
+                    description: "Queue delivery mode when session is busy (default 'followUp').",
+                },
+                contextMode: {
+                    type: "string",
+                    enum: ["shared", "isolated"],
+                    description:
+                        "Deliver directly into session ('shared', default) or isolated child turn ('isolated').",
+                },
+                prompt: {
+                    type: "string",
+                    description:
+                        "Optional instruction included when the trigger wakes this session.",
+                },
+                callbackId: {
+                    type: "string",
+                    description:
+                        "Optional callback ID for callback matchers (auto-generated if omitted).",
+                },
+                callbackSecret: {
+                    type: "string",
+                    description:
+                        "Optional callback secret (auto-generated for callback triggers if omitted).",
+                },
+            },
+        },
+    },
+    {
+        name: "trigger_list",
+        description: "List persistent async triggers attached to the current session.",
+        source: "bridge",
+        inputSchema: {
+            type: "object",
+            properties: {},
+        },
+    },
+    {
+        name: "trigger_delete",
+        description: "Delete a persistent async trigger belonging to the current session.",
+        source: "bridge",
+        inputSchema: {
+            type: "object",
+            required: ["triggerId"],
+            properties: {
+                triggerId: { type: "string" },
+            },
+        },
+    },
+];
+
+const CHANNEL_TOOL_DESCRIPTORS: readonly DriverToolDescriptor[] = [
+    {
+        name: "channel_list",
+        description:
+            "List IM and webhook channels bound to the current session, including binding IDs, allowed chats, and outbound permissions.",
+        source: "bridge",
+        inputSchema: {
+            type: "object",
+            properties: {},
+        },
+    },
+    {
+        name: "channel_reply",
+        description:
+            "Explicitly reply to the inbound IM/webhook channel that triggered the current turn (prevents duplicate fallback auto-reply).",
+        source: "bridge",
+        inputSchema: {
+            type: "object",
+            required: ["text"],
+            properties: {
+                text: { type: "string", description: "Message text to send." },
+                parseMode: { type: "string", enum: ["plain", "markdown"] },
+            },
+        },
+    },
+    {
+        name: "channel_send",
+        description:
+            "Send an outbound message to a channel bound to this session (enforces outboundEnabled and chatId allowlist).",
+        source: "bridge",
+        inputSchema: {
+            type: "object",
+            required: ["text"],
+            properties: {
+                bindingId: { type: "string", description: "Target SessionChannelBinding ID." },
+                channelId: { type: "string", description: "Target bound channel ID." },
+                chatId: {
+                    type: "string",
+                    description:
+                        "Optional chat ID override (must be in binding/channel allowlist).",
+                },
+                text: { type: "string", description: "Message text to send." },
+                parseMode: { type: "string", enum: ["plain", "markdown"] },
+            },
+        },
+    },
+];
+
 const BOARD_TOOL_DESCRIPTORS: readonly DriverToolDescriptor[] = [
     {
         name: "board_post",
@@ -1005,6 +1260,10 @@ export class ScopedMcpBridge {
             tools.push(...BOARD_TOOL_DESCRIPTORS);
         }
 
+        // 4. Unified Event Wait, Persistent Async Triggers, and Bound Channel Messaging
+        tools.push(...EVENT_AND_TRIGGER_TOOL_DESCRIPTORS);
+        tools.push(...CHANNEL_TOOL_DESCRIPTORS);
+
         return tools;
     }
 
@@ -1152,6 +1411,24 @@ export class ScopedMcpBridge {
                 return await this.#handleBoardPost(scope, input);
             case "board_read":
                 return this.#handleBoardRead(scope, input);
+        }
+
+        // Group 4: Unified EventKernel Wait, Persistent Triggers, and Channel Messaging
+        switch (toolName) {
+            case "event_wait":
+                return await this.#handleEventWait(scope, input, signal, onProgress);
+            case "trigger_upsert":
+                return await this.#handleTriggerUpsert(scope, input);
+            case "trigger_list":
+                return this.#handleTriggerList(scope);
+            case "trigger_delete":
+                return await this.#handleTriggerDelete(scope, input);
+            case "channel_list":
+                return this.#handleChannelList(scope);
+            case "channel_reply":
+                return await this.#handleChannelReply(scope, input);
+            case "channel_send":
+                return await this.#handleChannelSend(scope, input);
         }
 
         return toErrorResult(`Unknown or unavailable bridge tool: ${toolName}`);
@@ -1459,12 +1736,46 @@ export class ScopedMcpBridge {
                         return;
                     }
                     const args = (params.arguments ?? {}) as JsonValue;
+                    const meta = isRecord(params._meta) ? params._meta : undefined;
+                    const progressToken =
+                        meta?.progressToken !== undefined &&
+                        (typeof meta.progressToken === "string" ||
+                            typeof meta.progressToken === "number")
+                            ? meta.progressToken
+                            : undefined;
+                    let progressCounter = 0;
+                    const onProgress =
+                        activeSession !== undefined && progressToken !== undefined
+                            ? (chunk: string) => {
+                                  progressCounter += 1;
+                                  const frame = `data: ${JSON.stringify({
+                                      jsonrpc: "2.0",
+                                      method: "notifications/progress",
+                                      params: {
+                                          progressToken,
+                                          progress: progressCounter,
+                                          message: chunk,
+                                      },
+                                  })}\n\n`;
+                                  for (const stream of [...activeSession.sseStreams]) {
+                                      if (stream.writableEnded) {
+                                          this.#detachSseStream(activeSession, stream);
+                                          continue;
+                                      }
+                                      try {
+                                          stream.write(frame);
+                                      } catch {
+                                          this.#detachSseStream(activeSession, stream);
+                                      }
+                                  }
+                              }
+                            : undefined;
                     const result = await this.callToolForScope(
                         scope,
                         toolName,
                         args,
                         abortController.signal,
-                        undefined,
+                        onProgress,
                         {
                             ...(effectiveExposureMode !== undefined
                                 ? { exposureMode: effectiveExposureMode }
@@ -2485,6 +2796,333 @@ export class ScopedMcpBridge {
         const limit = asNumber(input.limit) ?? 30;
         const posts = this.#host.store.listBoardPosts(scope.sid, limit);
         return toCappedJsonResult({ sid: scope.sid, posts });
+    }
+
+    // ---- EventKernel & Trigger Tools ----
+
+    async #handleEventWait(
+        scope: BridgeScopeGrant,
+        input: Record<string, unknown>,
+        signal: AbortSignal,
+        onProgress?: (chunk: string) => void,
+    ): Promise<DriverToolExecutionResult> {
+        if (!this.#host.waitForEvents) {
+            return toErrorResult("event_wait is not available on this bridge host.");
+        }
+        if (!Array.isArray(input.events) || input.events.length === 0) {
+            return toErrorResult('event_wait requires a non-empty array "events".');
+        }
+        let matchers: EventMatcher[];
+        try {
+            matchers = input.events.map((item, idx) =>
+                validateEventMatcher(item, `events[${idx}]`),
+            );
+        } catch (error: unknown) {
+            return toErrorResult(error instanceof Error ? error.message : String(error));
+        }
+
+        const rawMatch = asString(input.match);
+        if (rawMatch !== undefined && rawMatch !== "any" && rawMatch !== "all") {
+            return toErrorResult('Invalid "match" mode; expected "any" or "all".');
+        }
+
+        const rawTimeout = asNumber(input.timeoutMs);
+        if (rawTimeout !== undefined && rawTimeout < 0) {
+            return toErrorResult('Field "timeoutMs" must be non-negative.');
+        }
+
+        try {
+            const result = await this.#host.waitForEvents(
+                scope,
+                {
+                    events: matchers,
+                    ...(rawMatch !== undefined ? { match: rawMatch } : {}),
+                    ...(rawTimeout !== undefined ? { timeoutMs: rawTimeout } : {}),
+                },
+                signal,
+                onProgress,
+            );
+            return toCappedJsonResult(result);
+        } catch (error: unknown) {
+            return toErrorResult(error instanceof Error ? error.message : String(error));
+        }
+    }
+
+    async #handleTriggerUpsert(
+        scope: BridgeScopeGrant,
+        input: Record<string, unknown>,
+    ): Promise<DriverToolExecutionResult> {
+        if (!this.#host.upsertTrigger) {
+            return toErrorResult("trigger_upsert is not available on this bridge host.");
+        }
+        const label = asString(input.label)?.trim();
+        if (!label) {
+            return toErrorResult('trigger_upsert requires a non-empty "label".');
+        }
+        if (!Array.isArray(input.matchers) || input.matchers.length === 0) {
+            return toErrorResult('trigger_upsert requires a non-empty "matchers" array.');
+        }
+
+        let matchers: EventMatcher[];
+        try {
+            matchers = input.matchers.map((item, idx) =>
+                validateEventMatcher(item, `matchers[${idx}]`),
+            );
+        } catch (error: unknown) {
+            return toErrorResult(error instanceof Error ? error.message : String(error));
+        }
+
+        const rawMatch = asString(input.match);
+        if (rawMatch !== undefined && rawMatch !== "any" && rawMatch !== "all") {
+            return toErrorResult('Invalid "match" mode; expected "any" or "all".');
+        }
+
+        const rawDelivery = asString(input.deliveryMode);
+        if (
+            rawDelivery !== undefined &&
+            rawDelivery !== "followUp" &&
+            rawDelivery !== "steer" &&
+            rawDelivery !== "interrupt"
+        ) {
+            return toErrorResult(
+                'Invalid "deliveryMode"; expected "followUp", "steer", or "interrupt".',
+            );
+        }
+
+        const rawContext = asString(input.contextMode);
+        if (rawContext !== undefined && rawContext !== "shared" && rawContext !== "isolated") {
+            return toErrorResult('Invalid "contextMode"; expected "shared" or "isolated".');
+        }
+
+        // Prevent cross-session IDOR when updating an existing trigger by id
+        const id = asString(input.id)?.trim() || undefined;
+        if (id) {
+            const existing = this.#host.store.getTrigger(id);
+            if (existing && existing.threadId !== scope.threadId) {
+                return toErrorResult("Trigger not found.");
+            }
+        }
+
+        try {
+            const res = await this.#host.upsertTrigger(scope, {
+                ...(id !== undefined ? { id } : {}),
+                label,
+                ...(asBoolean(input.enabled) !== undefined
+                    ? { enabled: asBoolean(input.enabled) }
+                    : {}),
+                ...(asBoolean(input.once) !== undefined ? { once: asBoolean(input.once) } : {}),
+                ...(rawMatch !== undefined ? { match: rawMatch } : {}),
+                matchers,
+                ...(rawDelivery !== undefined ? { deliveryMode: rawDelivery } : {}),
+                ...(rawContext !== undefined
+                    ? { contextMode: rawContext as TriggerContextMode }
+                    : {}),
+                ...(asString(input.prompt) !== undefined ? { prompt: asString(input.prompt) } : {}),
+                ...(asString(input.callbackId) !== undefined
+                    ? { callbackId: asString(input.callbackId) }
+                    : {}),
+                ...(asString(input.callbackSecret) !== undefined
+                    ? { callbackSecret: asString(input.callbackSecret) }
+                    : {}),
+            });
+            return toJsonResult(res);
+        } catch (error: unknown) {
+            return toErrorResult(error instanceof Error ? error.message : String(error));
+        }
+    }
+
+    #handleTriggerList(scope: BridgeScopeGrant): DriverToolExecutionResult {
+        const triggers = this.#host.listTriggers
+            ? this.#host.listTriggers(scope)
+            : this.#host.store.listTriggers({ threadId: scope.threadId });
+        return toCappedJsonResult({
+            threadId: scope.threadId,
+            triggers,
+        });
+    }
+
+    async #handleTriggerDelete(
+        scope: BridgeScopeGrant,
+        input: Record<string, unknown>,
+    ): Promise<DriverToolExecutionResult> {
+        const triggerId = asString(input.triggerId)?.trim();
+        if (!triggerId) {
+            return toErrorResult('trigger_delete requires a non-empty "triggerId".');
+        }
+        const existing = this.#host.store.getTrigger(triggerId);
+        if (!existing || existing.threadId !== scope.threadId) {
+            return toErrorResult("Trigger not found.");
+        }
+        if (this.#host.deleteTrigger) {
+            const res = await this.#host.deleteTrigger(scope, triggerId);
+            return toJsonResult(res);
+        }
+        const deleted = this.#host.store.deleteTrigger(triggerId);
+        return toJsonResult({ triggerId, deleted });
+    }
+
+    // ---- Session-Bound Channel Tools (Strict Allowlist) ----
+
+    #handleChannelList(scope: BridgeScopeGrant): DriverToolExecutionResult {
+        if (this.#host.listBoundChannels) {
+            const channels = this.#host.listBoundChannels(scope);
+            return toCappedJsonResult({
+                threadId: scope.threadId,
+                channels,
+            });
+        }
+        const bindings = this.#host.store.listChannelBindings({ threadId: scope.threadId });
+        const channels = bindings.map((binding) => {
+            const bot = this.#host.store.getBotConfig(binding.channelId);
+            return {
+                binding,
+                channelName: bot?.name ?? binding.channelId,
+                channelKind: bot?.kind ?? "custom",
+                connected: bot?.enabled ?? false,
+            };
+        });
+        return toCappedJsonResult({
+            threadId: scope.threadId,
+            channels,
+        });
+    }
+
+    async #handleChannelReply(
+        scope: BridgeScopeGrant,
+        input: Record<string, unknown>,
+    ): Promise<DriverToolExecutionResult> {
+        const text = asString(input.text);
+        if (!text || text.trim().length === 0) {
+            return toErrorResult('channel_reply requires a non-empty "text".');
+        }
+        const parseMode = asString(input.parseMode);
+        if (parseMode !== undefined && parseMode !== "plain" && parseMode !== "markdown") {
+            return toErrorResult('Invalid "parseMode"; expected "plain" or "markdown".');
+        }
+        if (!this.#host.sendChannelMessage) {
+            return toErrorResult("channel_reply is not available on this bridge host.");
+        }
+        try {
+            const res = await this.#host.sendChannelMessage(scope, {
+                text,
+                ...(parseMode !== undefined ? { parseMode } : {}),
+                isReply: true,
+            });
+            return res.ok ? toJsonResult(res) : toErrorResult(res.detail);
+        } catch (error: unknown) {
+            return toErrorResult(error instanceof Error ? error.message : String(error));
+        }
+    }
+
+    async #handleChannelSend(
+        scope: BridgeScopeGrant,
+        input: Record<string, unknown>,
+    ): Promise<DriverToolExecutionResult> {
+        const text = asString(input.text);
+        if (!text || text.trim().length === 0) {
+            return toErrorResult('channel_send requires a non-empty "text".');
+        }
+        const parseMode = asString(input.parseMode);
+        if (parseMode !== undefined && parseMode !== "plain" && parseMode !== "markdown") {
+            return toErrorResult('Invalid "parseMode"; expected "plain" or "markdown".');
+        }
+
+        const bindingId = asString(input.bindingId)?.trim() || undefined;
+        const channelId = asString(input.channelId)?.trim() || undefined;
+        const requestedChatId = asString(input.chatId)?.trim() || undefined;
+
+        // Strict session-scoped outbound allowlist check (defense-in-depth against exfiltration)
+        const threadBindings = this.#host.store.listChannelBindings({ threadId: scope.threadId });
+        let binding: SessionChannelBinding | undefined;
+        if (bindingId) {
+            binding = threadBindings.find((b) => b.id === bindingId);
+            if (!binding) {
+                return toErrorResult(
+                    `Permission denied: channel binding "${bindingId}" is not bound to this session.`,
+                );
+            }
+        } else if (channelId) {
+            const matching = threadBindings.filter((b) => b.channelId === channelId);
+            if (matching.length === 0) {
+                return toErrorResult(
+                    `Permission denied: channel "${channelId}" is not bound to this session.`,
+                );
+            }
+            if (requestedChatId) {
+                binding =
+                    matching.find(
+                        (b) =>
+                            b.outboundEnabled &&
+                            (b.targetChatId === requestedChatId ||
+                                b.allowedChatIds?.includes(requestedChatId)),
+                    ) ??
+                    matching.find((b) => b.outboundEnabled) ??
+                    matching[0];
+            } else {
+                binding = matching.find((b) => b.outboundEnabled) ?? matching[0];
+            }
+        } else {
+            const outbound = threadBindings.filter((b) => b.outboundEnabled);
+            if (outbound.length === 0) {
+                return toErrorResult(
+                    "Permission denied: this session has no outbound-enabled channel bindings.",
+                );
+            }
+            if (outbound.length > 1) {
+                return toErrorResult(
+                    "Multiple outbound channel bindings exist on this session; specify bindingId or channelId.",
+                );
+            }
+            binding = outbound[0];
+        }
+
+        if (!binding || !binding.outboundEnabled) {
+            return toErrorResult(
+                `Permission denied: outbound messaging is disabled for binding "${binding?.id ?? bindingId ?? channelId ?? ""}".`,
+            );
+        }
+
+        const channelConfig = this.#host.store.getBotConfig(binding.channelId);
+        if (requestedChatId) {
+            const allowedByBinding =
+                binding.targetChatId === requestedChatId ||
+                (binding.allowedChatIds !== undefined &&
+                    binding.allowedChatIds.includes(requestedChatId));
+            const bindingHasExplicitScope =
+                (binding.targetChatId !== undefined && binding.targetChatId.trim().length > 0) ||
+                (binding.allowedChatIds !== undefined && binding.allowedChatIds.length > 0);
+            const allowedByChannel =
+                !bindingHasExplicitScope &&
+                channelConfig?.allowedChatIds !== undefined &&
+                channelConfig.allowedChatIds.includes(requestedChatId);
+            if (!allowedByBinding && !allowedByChannel) {
+                return toErrorResult(
+                    `Permission denied: chatId "${requestedChatId}" is not in the authorized allowlist for channel "${binding.channelId}".`,
+                );
+            }
+        }
+
+        if (!this.#host.sendChannelMessage) {
+            return toErrorResult("channel_send is not available on this bridge host.");
+        }
+
+        try {
+            const res = await this.#host.sendChannelMessage(scope, {
+                bindingId: binding.id,
+                channelId: binding.channelId,
+                ...(requestedChatId !== undefined
+                    ? { chatId: requestedChatId }
+                    : binding.targetChatId !== undefined
+                      ? { chatId: binding.targetChatId }
+                      : {}),
+                text,
+                ...(parseMode !== undefined ? { parseMode } : {}),
+                isReply: false,
+            });
+            return res.ok ? toJsonResult(res) : toErrorResult(res.detail);
+        } catch (error: unknown) {
+            return toErrorResult(error instanceof Error ? error.message : String(error));
+        }
     }
 
     #resolveAuthorizedThread(scope: BridgeScopeGrant, ref: string): ThreadRecord | undefined {

@@ -1,5 +1,5 @@
 import { execFile, spawn } from "node:child_process";
-import { randomUUID } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import { lstat, mkdir, open, readdir, realpath, stat } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { dirname, isAbsolute, join, posix, relative, resolve } from "node:path";
@@ -21,6 +21,7 @@ import {
     generateSessionId,
     isDescendantPath,
     parseAgentPath,
+    resolveAgentReference,
     suggestPermissionRule,
     type AgentInteractInput,
     type AgentInteractResult,
@@ -36,7 +37,11 @@ import {
     type AttachmentRef,
     type BoardPostRecord,
     type BotConfigRecord,
+    type BotPersona,
     type CapabilityBoundary,
+    type ChannelReplyMode,
+    type ChannelSendInput,
+    type ChannelSendResult,
     type DiffCommentRecord,
     type DiffFileRecord,
     type DirectoryBrowseResponse,
@@ -45,8 +50,10 @@ import {
     type DriverKind,
     type DriverStatusEntry,
     type EffectivePermissionPolicy,
+    type EventMatcher,
     type ExecutionMode,
     type HarnessCommand,
+    type HarnessEventMatch,
     type InstanceStatusEntry,
     type InteractMode,
     type JsonValue,
@@ -57,6 +64,7 @@ import {
     type ReasoningEffort,
     type RunState,
     type ScheduleRecord,
+    type SessionChannelBinding,
     type SessionRecord,
     type ShellSnapshot,
     type SlashCommandDescriptor,
@@ -68,6 +76,7 @@ import {
     type ThreadToolSurfaceStats,
     type ToolCallStepItem,
     type ToolDiscoveryMode,
+    type TriggerRecord,
     type TurnRecord,
     type UserQuestionRecord,
     type VcsBranchInfo,
@@ -81,6 +90,7 @@ import {
     DriverCapabilityError,
     DriverRegistry,
     assertCapabilities,
+    buildDevShellContextBlock,
     type DriverMcpInjection,
     type DriverTurnContext,
     type DriverTurnEvent,
@@ -90,15 +100,30 @@ import {
 } from "@portable-devshell/harness-driver-core";
 import { NativeDriver } from "@portable-devshell/harness-driver-native";
 
-import { ChannelManager, WebhookChannelAdapter } from "./ChannelManager.js";
+import {
+    ChannelManager,
+    WebhookChannelAdapter,
+    type InboundChannelMessageInput,
+    type InboundChannelMessageRouteResult,
+} from "./ChannelManager.js";
 import { normalizeApprovalDecision, validateHarnessCommand } from "./CommandValidation.js";
 import { EffectWorker } from "./EffectWorker.js";
+import {
+    EventKernel,
+    computeTriggerInitialNextFireAt,
+    parseTaskInspectToolResult,
+    type TaskInspectObservation,
+    type TaskInspector,
+} from "./EventKernel.js";
 import { EventStore, orderDriverConfigs } from "./EventStore.js";
 import { ProviderStatusStore } from "./ProviderStatusStore.js";
 import {
     ScopedMcpBridge,
+    type BridgeBoundChannelInfo,
     type BridgeMemoryUpsertInput,
     type BridgeScopeGrant,
+    type BridgeTriggerUpsertInput,
+    type BridgeTriggerUpsertResult,
 } from "./ScopedMcpBridge.js";
 import { SkillScanner } from "./SkillScanner.js";
 import { UsageQuotaManager, usageRefreshResultToJson } from "./UsageQuotaManager.js";
@@ -227,12 +252,20 @@ interface QueuedTurnOverrides {
     readonly approvalProfile?: ApprovalProfile;
 }
 
+interface TurnInboundChannelContext {
+    readonly channelId: string;
+    readonly bindingId: string;
+    readonly chatId?: string;
+    readonly replyMode: ChannelReplyMode;
+}
+
 interface QueuedTurnEntry {
     turn: TurnRecord;
     readonly abortEpoch: number;
     readonly overrides?: QueuedTurnOverrides;
     readonly attachments?: readonly (AttachmentRecord | AttachmentRef)[];
     readonly suppressUserItem?: boolean;
+    readonly inboundChannelContext?: TurnInboundChannelContext;
 }
 
 function sanitizeWorktreeName(value: string): string {
@@ -712,6 +745,12 @@ export interface HarnessOrchestratorOptions {
     readonly usageCooldownMs?: number;
     readonly usageMinCooldownMs?: number;
     readonly usageNow?: () => number;
+    readonly eventWaitHeartbeatMs?: number;
+    readonly taskPollInitialMs?: number;
+    readonly taskPollMaxMs?: number;
+    readonly taskInspector?: TaskInspector;
+    readonly channelFetch?: typeof fetch;
+    readonly disableTelegramPolling?: boolean;
 }
 
 export class HarnessOrchestrator {
@@ -723,6 +762,7 @@ export class HarnessOrchestrator {
     readonly questions: QuestionQueue;
     readonly bridge: ScopedMcpBridge;
     readonly channels: ChannelManager;
+    readonly eventKernel: EventKernel;
     readonly usageQuota: UsageQuotaManager;
     readonly providerStatus: ProviderStatusStore;
     readonly skillScanner: SkillScanner;
@@ -733,6 +773,10 @@ export class HarnessOrchestrator {
     readonly #maxAutoWakeups: number;
     readonly #autoBackgroundRefresh: boolean;
     readonly #activeTurnControllers = new Map<string, AbortController>();
+    readonly #activeTurnIds = new Map<string, string>();
+    readonly #activeToolSurfaces = new Map<string, BridgeToolSurface>();
+    readonly #turnInboundChannelContext = new Map<string, TurnInboundChannelContext>();
+    readonly #turnOutboundSends = new Map<string, Set<string>>();
     readonly #busyThreads = new Set<string>();
     readonly #pendingDriverTurns = new Map<string, number>();
     readonly #activeExecThreads = new Set<string>();
@@ -806,6 +850,28 @@ export class HarnessOrchestrator {
 
         this.approvals = new ApprovalQueue(this.store);
         this.questions = new QuestionQueue(this.store);
+
+        this.eventKernel = new EventKernel({
+            store: this.store,
+            onTriggerFire: async (trigger, matches) => {
+                await this.#deliverTriggerEvent(trigger, matches);
+            },
+            inspectTask:
+                options.taskInspector ??
+                (async (params) => await this.#inspectTaskForThread(params)),
+            resolveAgentThread: (callerThreadId, agentRef) =>
+                this.#resolveAgentThreadForKernel(callerThreadId, agentRef),
+            ...(options.eventWaitHeartbeatMs !== undefined
+                ? { heartbeatIntervalMs: options.eventWaitHeartbeatMs }
+                : {}),
+            ...(options.taskPollInitialMs !== undefined
+                ? { taskPollInitialMs: options.taskPollInitialMs }
+                : {}),
+            ...(options.taskPollMaxMs !== undefined
+                ? { taskPollMaxMs: options.taskPollMaxMs }
+                : {}),
+        });
+
         this.bridge = new ScopedMcpBridge({
             store: this.store,
             spawnAgent: async (scope, input) => await this.#bridgeSpawnAgent(scope, input),
@@ -816,6 +882,23 @@ export class HarnessOrchestrator {
             upsertMemory: async (scope, input) => this.#bridgeUpsertMemory(scope, input),
             postBoard: async (scope, title, content) =>
                 this.#bridgePostBoard(scope, title, content),
+            waitForEvents: async (scope, input, signal, onProgress) =>
+                await this.eventKernel.waitForEvents({
+                    threadId: scope.threadId,
+                    sid: scope.sid,
+                    selfPath: scope.selfPath,
+                    events: input.events,
+                    ...(input.match !== undefined ? { match: input.match } : {}),
+                    ...(input.timeoutMs !== undefined ? { timeoutMs: input.timeoutMs } : {}),
+                    signal,
+                    ...(onProgress !== undefined ? { onProgress } : {}),
+                }),
+            upsertTrigger: async (scope, input) => this.#bridgeUpsertTrigger(scope, input),
+            listTriggers: (scope) => this.store.listTriggers({ threadId: scope.threadId }),
+            deleteTrigger: async (scope, triggerId) => this.#bridgeDeleteTrigger(scope, triggerId),
+            listBoundChannels: (scope) => this.#bridgeListBoundChannels(scope),
+            sendChannelMessage: async (scope, input) =>
+                await this.#bridgeSendChannelMessage(scope, input),
             isLocalInstance: async (instanceName) =>
                 (await this.resolveInstanceLocality(instanceName)).isLocalHost,
             getEffectivePolicy: (scope) => {
@@ -874,6 +957,12 @@ export class HarnessOrchestrator {
             {
                 tickIntervalMs: options.scheduleTickIntervalMs,
                 autoStartTimer: options.autoStartSchedules ?? false,
+                ...(options.channelFetch !== undefined ? { fetch: options.channelFetch } : {}),
+                ...(options.disableTelegramPolling !== undefined
+                    ? { disableTelegramPolling: options.disableTelegramPolling }
+                    : {}),
+                onInboundChannelMessage: async (input) =>
+                    await this.#handleInboundChannelMessage(input),
             },
         );
 
@@ -909,9 +998,11 @@ export class HarnessOrchestrator {
             this.providerStatus.scheduleBackgroundRefresh();
         }
         await this.channels.start();
+        this.eventKernel.start();
     }
 
     async close(): Promise<void> {
+        this.eventKernel.close();
         this.providerStatus.close();
         await this.channels.stop();
         this.approvals.cancelAll();
@@ -921,6 +1012,10 @@ export class HarnessOrchestrator {
             controller.abort();
         }
         this.#activeTurnControllers.clear();
+        this.#activeTurnIds.clear();
+        this.#activeToolSurfaces.clear();
+        this.#turnInboundChannelContext.clear();
+        this.#turnOutboundSends.clear();
         this.#busyThreads.clear();
         this.#pendingDriverTurns.clear();
         this.#queuedTurnsByThread.clear();
@@ -2707,6 +2802,13 @@ export class HarnessOrchestrator {
             case "bot.delete": {
                 await this.channels.removeBot(command.botId);
                 const deleted = this.store.deleteBotConfig(command.botId);
+                const removedBindings = this.store.deleteChannelBindingsByChannel(command.botId);
+                if (removedBindings > 0) {
+                    this.store.appendEvent({
+                        type: "channel_bindings.updated",
+                        bindings: this.store.listChannelBindings(),
+                    });
+                }
                 this.store.appendEvent({
                     type: "bots.updated",
                     bots: this.channels.listBotStatuses(),
@@ -2749,6 +2851,18 @@ export class HarnessOrchestrator {
                 });
                 return { botId: command.botId, ...result } as unknown as JsonValue;
             }
+            case "trigger.upsert":
+                return this.#handleTriggerUpsert(command);
+            case "trigger.delete":
+                return this.#handleTriggerDelete(command.triggerId);
+            case "trigger.set_enabled":
+                return this.#handleTriggerSetEnabled(command.triggerId, command.enabled);
+            case "trigger.fire":
+                return await this.#handleTriggerFire(command.triggerId, command.payload);
+            case "channel_binding.upsert":
+                return this.#handleChannelBindingUpsert(command);
+            case "channel_binding.delete":
+                return this.#handleChannelBindingDelete(command.bindingId);
             default: {
                 const exhaustiveCheck: never = command;
                 throw new OrchestratorError(
@@ -3303,6 +3417,8 @@ export class HarnessOrchestrator {
             approvalProfile,
             ...(reasoningEffort !== undefined ? { reasoningEffort } : {}),
             ...(capabilityBoundary !== undefined ? { capabilityBoundary } : {}),
+            ...(cmd.isBot === true ? { isBot: true } : {}),
+            ...(cmd.botPersona !== undefined ? { botPersona: cmd.botPersona } : {}),
             target,
             title: cmd.title?.trim() || parseAgentPath(path).name,
             pendingApprovalCount: 0,
@@ -3353,8 +3469,13 @@ export class HarnessOrchestrator {
                     ? "alive"
                     : existing.lifecycle;
 
+        const nextBotPersona: BotPersona | undefined =
+            cmd.botPersona === null ? undefined : (cmd.botPersona ?? existing.botPersona);
+        const { botPersona: _prevPersona, isBot: _prevIsBot, ...existingWithoutBot } = existing;
+        const nextIsBot = cmd.isBot ?? existing.isBot;
+
         const updated: ThreadRecord = {
-            ...existing,
+            ...existingWithoutBot,
             ...(cmd.title !== undefined ? { title: cmd.title.trim() || existing.title } : {}),
             ...(cmd.pinned !== undefined ? { pinned: cmd.pinned } : {}),
             ...(cmd.unread !== undefined ? { unread: cmd.unread } : {}),
@@ -3363,6 +3484,8 @@ export class HarnessOrchestrator {
             ...(nextApprovalProfile !== undefined ? { approvalProfile: nextApprovalProfile } : {}),
             ...(cmd.reasoningEffort !== undefined ? { reasoningEffort: cmd.reasoningEffort } : {}),
             ...(nextBoundary !== undefined ? { capabilityBoundary: nextBoundary } : {}),
+            ...(nextIsBot === true ? { isBot: true } : {}),
+            ...(nextBotPersona !== undefined ? { botPersona: nextBotPersona } : {}),
             updatedAt: now,
         };
 
@@ -3912,6 +4035,7 @@ export class HarnessOrchestrator {
         cmd: Extract<HarnessCommand, { type: "thread.send" }>,
         isAutoWakeup: boolean,
         suppressUserItem = false,
+        inboundChannelContext?: TurnInboundChannelContext,
     ): Promise<JsonValue> {
         if (cmd.idempotencyKey) {
             const cached = this.store.getIdempotentResult(cmd.idempotencyKey);
@@ -4047,6 +4171,7 @@ export class HarnessOrchestrator {
                 ...(overrides !== undefined ? { overrides } : {}),
                 ...(cmd.attachments !== undefined ? { attachments: cmd.attachments } : {}),
                 ...(suppressUserItem ? { suppressUserItem: true } : {}),
+                ...(inboundChannelContext !== undefined ? { inboundChannelContext } : {}),
             });
             this.#queuedTurnsByThread.set(thread.id, queue);
             this.store.appendEvent({ type: "turn.queued", turn: queuedTurn }, scope);
@@ -4083,6 +4208,9 @@ export class HarnessOrchestrator {
 
         const epoch = this.#getAbortEpoch(thread.id);
         this.#markDriverTurnScheduled(thread.id);
+        if (inboundChannelContext !== undefined) {
+            this.#turnInboundChannelContext.set(turnId, inboundChannelContext);
+        }
 
         const turn: TurnRecord = {
             id: turnId,
@@ -4637,9 +4765,11 @@ export class HarnessOrchestrator {
 
         const abortController = new AbortController();
         this.#activeTurnControllers.set(threadId, abortController);
+        this.#activeTurnIds.set(threadId, turnId);
 
         let controlSession: ControlBridgeSession | undefined;
         let issuedScopeToken: string | undefined;
+        let flushAllToolProgress: (() => void) | undefined;
 
         try {
             const globalSettings = this.store.getGlobalSettings();
@@ -4768,6 +4898,7 @@ export class HarnessOrchestrator {
                             ? { attachedEnvironments: attachedEnvs }
                             : {}),
                     });
+                    this.#activeToolSurfaces.set(threadId, toolSurface);
                 } catch (error) {
                     if (!isControlOfflineError(error)) {
                         // Degrade gracefully if session fails while standalone
@@ -4878,6 +5009,46 @@ export class HarnessOrchestrator {
 
             const createdItems = new Set<string>();
             const toolCallItemIds = new Map<string, string>();
+            const streamedToolOutput = new Map<string, string>();
+            const toolProgressBuffers = new Map<
+                string,
+                { chunk: string; timer?: ReturnType<typeof setTimeout> }
+            >();
+            const TOOL_PROGRESS_THROTTLE_MS = 100;
+
+            const flushToolProgressForCall = (callId: string): void => {
+                const entry = toolProgressBuffers.get(callId);
+                if (!entry) return;
+                if (entry.timer !== undefined) {
+                    clearTimeout(entry.timer);
+                    entry.timer = undefined;
+                }
+                const delta = entry.chunk;
+                entry.chunk = "";
+                toolProgressBuffers.delete(callId);
+                if (delta.length === 0) return;
+                const itemId = toolCallItemIds.get(callId);
+                if (!itemId) return;
+                streamedToolOutput.set(callId, `${streamedToolOutput.get(callId) ?? ""}${delta}`);
+                this.store.appendEvent(
+                    {
+                        type: "item.delta",
+                        threadId,
+                        turnId,
+                        itemId,
+                        field: "output",
+                        delta,
+                    },
+                    eventScope,
+                );
+            };
+
+            flushAllToolProgress = (): void => {
+                for (const callId of [...toolProgressBuffers.keys()]) {
+                    flushToolProgressForCall(callId);
+                }
+            };
+
             const streamingItemIds = new Set<string>();
             const pendingMetadataOps: Promise<void>[] = [];
             let lastStepUsage:
@@ -5010,25 +5181,44 @@ export class HarnessOrchestrator {
                     }
 
                     case "tool_progress": {
-                        const itemId = toolCallItemIds.get(ev.callId);
-                        if (!itemId) return;
-                        this.store.appendEvent(
-                            {
-                                type: "item.delta",
-                                threadId,
-                                turnId,
-                                itemId,
-                                field: "output",
-                                delta: ev.chunk,
-                            },
-                            eventScope,
-                        );
+                        if (!toolCallItemIds.has(ev.callId) || ev.chunk.length === 0) return;
+                        let entry = toolProgressBuffers.get(ev.callId);
+                        if (!entry) {
+                            entry = { chunk: ev.chunk };
+                            toolProgressBuffers.set(ev.callId, entry);
+                        } else {
+                            entry.chunk += ev.chunk;
+                        }
+                        if (entry.timer === undefined) {
+                            const callId = ev.callId;
+                            entry.timer = setTimeout(() => {
+                                flushToolProgressForCall(callId);
+                            }, TOOL_PROGRESS_THROTTLE_MS);
+                            entry.timer.unref?.();
+                        }
                         return;
                     }
 
                     case "tool_end": {
+                        flushToolProgressForCall(ev.callId);
                         const itemId = toolCallItemIds.get(ev.callId);
                         if (!itemId) return;
+                        const priorStreamed = streamedToolOutput.get(ev.callId) ?? "";
+                        streamedToolOutput.delete(ev.callId);
+                        let finalDelta: string | undefined = ev.output;
+                        let replaceOutput = false;
+                        if (finalDelta !== undefined && priorStreamed.length > 0) {
+                            if (finalDelta === priorStreamed) {
+                                finalDelta = undefined;
+                            } else if (finalDelta.startsWith(priorStreamed)) {
+                                const remainder = finalDelta.slice(priorStreamed.length);
+                                finalDelta = remainder.length > 0 ? remainder : undefined;
+                            } else {
+                                // Authoritative final output differs from partial streamed chunks;
+                                // replace rather than duplicating streamed lines.
+                                replaceOutput = true;
+                            }
+                        }
                         this.store.appendEvent(
                             {
                                 type: "item.delta",
@@ -5036,7 +5226,8 @@ export class HarnessOrchestrator {
                                 turnId,
                                 itemId,
                                 field: ev.error ? "error" : "output",
-                                ...(ev.output !== undefined ? { delta: ev.output } : {}),
+                                ...(finalDelta !== undefined ? { delta: finalDelta } : {}),
+                                ...(replaceOutput ? { replace: true } : {}),
                                 status: ev.error ? "failed" : "completed",
                                 ...(ev.error !== undefined ? { error: ev.error } : {}),
                                 ...(ev.durationMs !== undefined
@@ -5189,6 +5380,18 @@ export class HarnessOrchestrator {
                         }
                         return;
                     }
+
+                    case "plan_updated": {
+                        this.store.appendEvent(
+                            {
+                                type: "thread.plan_updated",
+                                threadId,
+                                steps: ev.steps.map((step) => ({ ...step })),
+                            },
+                            eventScope,
+                        );
+                        return;
+                    }
                 }
             };
 
@@ -5218,6 +5421,27 @@ export class HarnessOrchestrator {
                 effectiveInputText = `[Prior Conversation Context]\n${latestThread.compactionSummary.trim()}\n\n---\n\n${effectiveInputText}`;
             }
 
+            const botSystemPrompt =
+                latestThread.botPersona?.enabled !== false
+                    ? latestThread.botPersona?.systemPrompt?.trim() || undefined
+                    : undefined;
+            const boundChannelSummary = this.#buildBoundChannelSummary(threadId);
+            const botContextBlock =
+                botSystemPrompt !== undefined || boundChannelSummary !== undefined
+                    ? buildDevShellContextBlock({
+                          executionMode: "devshell-disabled",
+                          target: latestThread.target,
+                          ...(botSystemPrompt !== undefined ? { botSystemPrompt } : {}),
+                          ...(boundChannelSummary !== undefined ? { boundChannelSummary } : {}),
+                      })
+                    : undefined;
+            const combinedProjectInstructions = [
+                project?.instructions?.trim(),
+                botContextBlock?.trim(),
+            ]
+                .filter((part): part is string => Boolean(part && part.length > 0))
+                .join("\n\n");
+
             const turnContext: DriverTurnContext = {
                 thread: latestThread,
                 turnId,
@@ -5239,8 +5463,8 @@ export class HarnessOrchestrator {
                     : {}),
                 history,
                 memorySnippets,
-                ...(project?.instructions !== undefined
-                    ? { projectInstructions: project.instructions }
+                ...(combinedProjectInstructions.length > 0
+                    ? { projectInstructions: combinedProjectInstructions }
                     : {}),
                 ...(mcpBridge !== undefined ? { mcpBridge } : {}),
                 toolExecutor: directToolExecutor,
@@ -5266,6 +5490,7 @@ export class HarnessOrchestrator {
                 signal: abortController.signal,
             };
             const result = await driver.runTurn(driverConfig, turnContext);
+            flushAllToolProgress?.();
 
             if (pendingMetadataOps.length > 0) {
                 await Promise.allSettled(pendingMetadataOps);
@@ -5332,6 +5557,47 @@ export class HarnessOrchestrator {
                 finishedAt,
             };
             this.store.appendEvent({ type: "turn.completed", turn: completedTurn }, eventScope);
+
+            // Session-first channel fallback auto-reply (ONLY for inbound IM turns with replyMode="fallback"
+            // where the model did NOT explicitly call channel_reply / channel_send for that source channel/chat).
+            const inboundCtx = this.#turnInboundChannelContext.get(turnId);
+            if (
+                inboundCtx !== undefined &&
+                inboundCtx.replyMode === "fallback" &&
+                finalState === "completed"
+            ) {
+                const sentSet = this.#turnOutboundSends.get(turnId);
+                const alreadySentExplicitly =
+                    sentSet !== undefined &&
+                    (sentSet.has(`${inboundCtx.channelId}:${inboundCtx.chatId ?? ""}`) ||
+                        sentSet.has(inboundCtx.channelId));
+                if (!alreadySentExplicitly) {
+                    const binding = this.store.getChannelBinding(inboundCtx.bindingId);
+                    if (!binding || binding.outboundEnabled) {
+                        let replyText = result.assistantText?.trim();
+                        if (!replyText) {
+                            const items = this.store.listItems(threadId);
+                            for (let i = items.length - 1; i >= 0; i -= 1) {
+                                const item = items[i]!;
+                                if (
+                                    item.kind === "assistant_message" &&
+                                    item.turnId === turnId &&
+                                    item.text.trim().length > 0
+                                ) {
+                                    replyText = item.text.trim();
+                                    break;
+                                }
+                            }
+                        }
+                        if (replyText && replyText.length > 0) {
+                            const targetChat = inboundCtx.chatId ?? binding?.targetChatId;
+                            await this.channels
+                                .sendOutboundMessage(inboundCtx.channelId, targetChat, replyText)
+                                .catch(() => undefined);
+                        }
+                    }
+                }
+            }
 
             if (lastStepUsage !== undefined) {
                 const currentForUsage = this.store.getThread(threadId) ?? latestThread;
@@ -5491,12 +5757,19 @@ export class HarnessOrchestrator {
                 );
             }
         } finally {
+            flushAllToolProgress?.();
             if (!abortController.signal.aborted) {
                 abortController.abort();
             }
             if (this.#activeTurnControllers.get(threadId) === abortController) {
                 this.#activeTurnControllers.delete(threadId);
             }
+            if (this.#activeTurnIds.get(threadId) === turnId) {
+                this.#activeTurnIds.delete(threadId);
+            }
+            this.#activeToolSurfaces.delete(threadId);
+            this.#turnInboundChannelContext.delete(turnId);
+            this.#turnOutboundSends.delete(turnId);
             if (issuedScopeToken) {
                 this.bridge.revokeScope(issuedScopeToken);
             }
@@ -5565,6 +5838,9 @@ export class HarnessOrchestrator {
             };
 
             this.#markDriverTurnScheduled(updatedThread.id);
+            if (next.inboundChannelContext !== undefined) {
+                this.#turnInboundChannelContext.set(startedTurn.id, next.inboundChannelContext);
+            }
 
             // P0-2: Emit turn.started directly (atomically deletes matching row from queued_turns)
             this.store.appendEvent({ type: "turn.started", turn: startedTurn }, scope);
@@ -5988,6 +6264,635 @@ export class HarnessOrchestrator {
             { projectId: scope.projectId, sid: scope.sid, threadId: scope.threadId },
         );
         return post;
+    }
+
+    // ---- Trigger & Channel Binding Handlers ----
+
+    #upsertTriggerRecord(input: {
+        readonly id?: string;
+        readonly threadId: string;
+        readonly label: string;
+        readonly enabled?: boolean;
+        readonly once?: boolean;
+        readonly match?: TriggerRecord["match"];
+        readonly matchers: readonly EventMatcher[];
+        readonly deliveryMode?: InteractMode;
+        readonly contextMode?: TriggerRecord["contextMode"];
+        readonly prompt?: string;
+        readonly callbackId?: string;
+        readonly callbackSecret?: string;
+    }): BridgeTriggerUpsertResult {
+        const thread = this.store.getThread(input.threadId);
+        if (!thread) {
+            throw new OrchestratorError(
+                "thread.not_found",
+                `Thread "${input.threadId}" not found.`,
+            );
+        }
+
+        const existing = input.id ? this.store.getTrigger(input.id) : undefined;
+        const hasCallbackMatcher = input.matchers.some((m) => m.kind === "callback");
+
+        const existingCallbackMatcher = input.matchers.find(
+            (m): m is Extract<EventMatcher, { kind: "callback" }> =>
+                m.kind === "callback" && m.callbackId.trim().length > 0,
+        );
+        let resolvedCallbackId =
+            input.callbackId?.trim() ||
+            existingCallbackMatcher?.callbackId.trim() ||
+            existing?.callbackId;
+        if (hasCallbackMatcher && (!resolvedCallbackId || resolvedCallbackId.trim().length === 0)) {
+            resolvedCallbackId = `cb_${randomBytes(12).toString("hex")}`;
+        }
+
+        let resolvedCallbackSecret =
+            input.callbackSecret !== undefined
+                ? input.callbackSecret.trim() || undefined
+                : existing?.callbackSecret;
+        if (hasCallbackMatcher && resolvedCallbackSecret === undefined) {
+            resolvedCallbackSecret = randomBytes(18).toString("base64url");
+        }
+
+        const normalizedMatchers: EventMatcher[] = input.matchers.map((matcher) => {
+            if (matcher.kind === "callback" && resolvedCallbackId) {
+                return {
+                    kind: "callback",
+                    callbackId: matcher.callbackId.trim() || resolvedCallbackId,
+                };
+            }
+            return matcher;
+        });
+
+        const now = new Date().toISOString();
+        const enabled = input.enabled ?? existing?.enabled ?? true;
+        const nextFireAt = enabled
+            ? computeTriggerInitialNextFireAt(normalizedMatchers, Date.now())
+            : undefined;
+
+        const record: TriggerRecord = {
+            id: existing?.id ?? input.id ?? randomUUID(),
+            threadId: thread.id,
+            label: input.label.trim(),
+            enabled,
+            once: input.once ?? existing?.once ?? false,
+            match: input.match ?? existing?.match ?? "any",
+            matchers: normalizedMatchers,
+            deliveryMode: input.deliveryMode ?? existing?.deliveryMode ?? "followUp",
+            contextMode: input.contextMode ?? existing?.contextMode ?? "shared",
+            ...(input.prompt !== undefined
+                ? { prompt: input.prompt }
+                : existing?.prompt !== undefined
+                  ? { prompt: existing.prompt }
+                  : {}),
+            ...(resolvedCallbackId !== undefined ? { callbackId: resolvedCallbackId } : {}),
+            ...(resolvedCallbackSecret !== undefined
+                ? { callbackSecret: resolvedCallbackSecret }
+                : {}),
+            ...(nextFireAt !== undefined ? { nextFireAt } : {}),
+            ...(existing?.lastTriggeredAt !== undefined
+                ? { lastTriggeredAt: existing.lastTriggeredAt }
+                : {}),
+            triggerCount: existing?.triggerCount ?? 0,
+            ...(existing?.lastError !== undefined ? { lastError: existing.lastError } : {}),
+            createdAt: existing?.createdAt ?? now,
+            updatedAt: now,
+        };
+
+        this.store.upsertTrigger(record);
+        this.store.appendEvent(
+            {
+                type: "triggers.updated",
+                threadId: thread.id,
+                triggers: this.store.listTriggers({ threadId: thread.id }),
+            },
+            { projectId: thread.projectId, sid: thread.sid, threadId: thread.id },
+        );
+        this.eventKernel.syncTriggers();
+
+        const callbackPath =
+            resolvedCallbackId !== undefined
+                ? `/api/callbacks/${encodeURIComponent(resolvedCallbackId)}`
+                : undefined;
+
+        return {
+            trigger: record,
+            ...(resolvedCallbackId !== undefined ? { callbackId: resolvedCallbackId } : {}),
+            ...(resolvedCallbackSecret !== undefined
+                ? { callbackSecret: resolvedCallbackSecret }
+                : {}),
+            ...(callbackPath !== undefined ? { callbackPath } : {}),
+        };
+    }
+
+    #handleTriggerUpsert(cmd: Extract<HarnessCommand, { type: "trigger.upsert" }>): JsonValue {
+        const res = this.#upsertTriggerRecord(cmd);
+        return {
+            triggerId: res.trigger.id,
+            trigger: res.trigger,
+            ...(res.callbackId !== undefined ? { callbackId: res.callbackId } : {}),
+            ...(res.callbackSecret !== undefined ? { callbackSecret: res.callbackSecret } : {}),
+            ...(res.callbackPath !== undefined ? { callbackPath: res.callbackPath } : {}),
+        } as unknown as JsonValue;
+    }
+
+    #handleTriggerDelete(triggerId: string): JsonValue {
+        const existing = this.store.getTrigger(triggerId);
+        const deleted = this.store.deleteTrigger(triggerId);
+        if (existing) {
+            const thread = this.store.getThread(existing.threadId);
+            this.store.appendEvent(
+                {
+                    type: "triggers.updated",
+                    threadId: existing.threadId,
+                    triggers: this.store.listTriggers({ threadId: existing.threadId }),
+                },
+                {
+                    ...(thread?.projectId !== undefined ? { projectId: thread.projectId } : {}),
+                    ...(thread?.sid !== undefined ? { sid: thread.sid } : {}),
+                    threadId: existing.threadId,
+                },
+            );
+        }
+        this.eventKernel.syncTriggers();
+        return { triggerId, deleted };
+    }
+
+    #handleTriggerSetEnabled(triggerId: string, enabled: boolean): JsonValue {
+        const existing = this.store.getTrigger(triggerId);
+        if (!existing) {
+            throw new OrchestratorError("trigger.not_found", `Trigger "${triggerId}" not found.`);
+        }
+        const nextFireAt = enabled
+            ? (existing.nextFireAt ??
+              computeTriggerInitialNextFireAt(existing.matchers, Date.now()))
+            : undefined;
+        const { nextFireAt: _prevNext, ...rest } = existing;
+        const updated: TriggerRecord = {
+            ...rest,
+            enabled,
+            ...(nextFireAt !== undefined ? { nextFireAt } : {}),
+            updatedAt: new Date().toISOString(),
+        };
+        this.store.upsertTrigger(updated);
+        const thread = this.store.getThread(updated.threadId);
+        this.store.appendEvent(
+            {
+                type: "triggers.updated",
+                threadId: updated.threadId,
+                triggers: this.store.listTriggers({ threadId: updated.threadId }),
+            },
+            {
+                ...(thread?.projectId !== undefined ? { projectId: thread.projectId } : {}),
+                ...(thread?.sid !== undefined ? { sid: thread.sid } : {}),
+                threadId: updated.threadId,
+            },
+        );
+        this.eventKernel.syncTriggers();
+        return { triggerId: updated.id, enabled: updated.enabled };
+    }
+
+    async #handleTriggerFire(triggerId: string, payload?: JsonValue): Promise<JsonValue> {
+        const existing = this.store.getTrigger(triggerId);
+        if (!existing) {
+            throw new OrchestratorError("trigger.not_found", `Trigger "${triggerId}" not found.`);
+        }
+        const res = await this.eventKernel.fireTriggerNow(triggerId, payload);
+        return {
+            triggerId: res.trigger.id,
+            fired: res.fired,
+            triggerCount: res.trigger.triggerCount,
+        };
+    }
+
+    #handleChannelBindingUpsert(
+        cmd: Extract<HarnessCommand, { type: "channel_binding.upsert" }>,
+    ): JsonValue {
+        const thread = this.store.getThread(cmd.threadId);
+        if (!thread) {
+            throw new OrchestratorError("thread.not_found", `Thread "${cmd.threadId}" not found.`);
+        }
+        const now = new Date().toISOString();
+        const existing = cmd.id ? this.store.getChannelBinding(cmd.id) : undefined;
+        const record: SessionChannelBinding = {
+            id: existing?.id ?? cmd.id ?? randomUUID(),
+            threadId: thread.id,
+            channelId: cmd.channelId.trim(),
+            ...(cmd.label !== undefined
+                ? { label: cmd.label }
+                : existing?.label !== undefined
+                  ? { label: existing.label }
+                  : {}),
+            ...(cmd.targetChatId !== undefined
+                ? { targetChatId: cmd.targetChatId.trim() || undefined }
+                : existing?.targetChatId !== undefined
+                  ? { targetChatId: existing.targetChatId }
+                  : {}),
+            ...(cmd.allowedChatIds !== undefined
+                ? { allowedChatIds: [...cmd.allowedChatIds] }
+                : existing?.allowedChatIds !== undefined
+                  ? { allowedChatIds: [...existing.allowedChatIds] }
+                  : {}),
+            inboundEnabled: cmd.inboundEnabled ?? existing?.inboundEnabled ?? true,
+            outboundEnabled: cmd.outboundEnabled ?? existing?.outboundEnabled ?? true,
+            replyMode: cmd.replyMode ?? existing?.replyMode ?? "fallback",
+            createdAt: existing?.createdAt ?? now,
+            updatedAt: now,
+        };
+        this.store.upsertChannelBinding(record);
+        this.store.appendEvent(
+            {
+                type: "channel_bindings.updated",
+                threadId: thread.id,
+                bindings: this.store.listChannelBindings({ threadId: thread.id }),
+            },
+            { projectId: thread.projectId, sid: thread.sid, threadId: thread.id },
+        );
+        return { bindingId: record.id, binding: record } as unknown as JsonValue;
+    }
+
+    #handleChannelBindingDelete(bindingId: string): JsonValue {
+        const existing = this.store.getChannelBinding(bindingId);
+        const deleted = this.store.deleteChannelBinding(bindingId);
+        if (existing) {
+            const thread = this.store.getThread(existing.threadId);
+            this.store.appendEvent(
+                {
+                    type: "channel_bindings.updated",
+                    threadId: existing.threadId,
+                    bindings: this.store.listChannelBindings({ threadId: existing.threadId }),
+                },
+                {
+                    ...(thread?.projectId !== undefined ? { projectId: thread.projectId } : {}),
+                    ...(thread?.sid !== undefined ? { sid: thread.sid } : {}),
+                    threadId: existing.threadId,
+                },
+            );
+        }
+        return { bindingId, deleted };
+    }
+
+    #bridgeUpsertTrigger(
+        scope: BridgeScopeGrant,
+        input: BridgeTriggerUpsertInput,
+    ): BridgeTriggerUpsertResult {
+        return this.#upsertTriggerRecord({
+            ...input,
+            threadId: scope.threadId,
+        });
+    }
+
+    #bridgeDeleteTrigger(
+        scope: BridgeScopeGrant,
+        triggerId: string,
+    ): { readonly triggerId: string; readonly deleted: boolean } {
+        const existing = this.store.getTrigger(triggerId);
+        if (!existing || existing.threadId !== scope.threadId) {
+            return { triggerId, deleted: false };
+        }
+        this.#handleTriggerDelete(triggerId);
+        return { triggerId, deleted: true };
+    }
+
+    #bridgeListBoundChannels(scope: BridgeScopeGrant): readonly BridgeBoundChannelInfo[] {
+        const bindings = this.store.listChannelBindings({ threadId: scope.threadId });
+        const statuses = new Map(this.channels.listStatuses().map((s) => [s.id, s]));
+        return bindings.map((binding) => {
+            const bot = this.store.getBotConfig(binding.channelId);
+            const status = statuses.get(binding.channelId);
+            return {
+                binding,
+                channelName: bot?.name ?? status?.name ?? binding.channelId,
+                channelKind: bot?.kind ?? status?.kind ?? "custom",
+                connected: status?.connected ?? false,
+            };
+        });
+    }
+
+    async #bridgeSendChannelMessage(
+        scope: BridgeScopeGrant,
+        input: ChannelSendInput & { readonly isReply?: boolean },
+    ): Promise<ChannelSendResult> {
+        const activeTurnId = this.#activeTurnIds.get(scope.threadId);
+        const threadBindings = this.store.listChannelBindings({ threadId: scope.threadId });
+
+        let binding: SessionChannelBinding | undefined;
+        let targetChatId = input.chatId?.trim() || undefined;
+
+        if (input.isReply) {
+            const inboundCtx = activeTurnId
+                ? this.#turnInboundChannelContext.get(activeTurnId)
+                : undefined;
+            if (!inboundCtx) {
+                return {
+                    ok: false,
+                    channelId: input.channelId ?? "",
+                    detail: "No active inbound IM/webhook channel context for this turn; use channel_send with an explicit bindingId or channelId.",
+                };
+            }
+            binding = threadBindings.find((b) => b.id === inboundCtx.bindingId);
+            if (!binding) {
+                return {
+                    ok: false,
+                    channelId: inboundCtx.channelId,
+                    detail: `Permission denied: inbound binding "${inboundCtx.bindingId}" is no longer bound to this session.`,
+                };
+            }
+            if (!binding.outboundEnabled) {
+                return {
+                    ok: false,
+                    channelId: binding.channelId,
+                    bindingId: binding.id,
+                    detail: `Permission denied: outbound messaging is disabled for binding "${binding.id}".`,
+                };
+            }
+            targetChatId = inboundCtx.chatId ?? binding.targetChatId;
+        } else {
+            if (input.bindingId) {
+                binding = threadBindings.find((b) => b.id === input.bindingId);
+            } else if (input.channelId) {
+                binding = threadBindings.find(
+                    (b) => b.channelId === input.channelId && b.outboundEnabled,
+                );
+            } else {
+                const outbound = threadBindings.filter((b) => b.outboundEnabled);
+                if (outbound.length === 1) {
+                    binding = outbound[0];
+                }
+            }
+            if (!binding || !binding.outboundEnabled) {
+                return {
+                    ok: false,
+                    channelId: input.channelId ?? "",
+                    ...(input.bindingId !== undefined ? { bindingId: input.bindingId } : {}),
+                    detail: "Permission denied: target channel is not bound or outbound messaging is disabled.",
+                };
+            }
+            targetChatId = targetChatId ?? binding.targetChatId;
+        }
+
+        const result = await this.channels.sendOutboundMessage(
+            binding.channelId,
+            targetChatId,
+            input.text,
+            input.parseMode,
+        );
+
+        if (result.ok && activeTurnId) {
+            let sentSet = this.#turnOutboundSends.get(activeTurnId);
+            if (!sentSet) {
+                sentSet = new Set();
+                this.#turnOutboundSends.set(activeTurnId, sentSet);
+            }
+            sentSet.add(binding.channelId);
+            sentSet.add(`${binding.channelId}:${result.targetChatId ?? targetChatId ?? ""}`);
+        }
+
+        return {
+            ...result,
+            bindingId: binding.id,
+        };
+    }
+
+    async #handleInboundChannelMessage(
+        input: InboundChannelMessageInput,
+    ): Promise<InboundChannelMessageRouteResult> {
+        const candidates = this.store
+            .listChannelBindings({ channelId: input.channelId })
+            .filter((binding) => {
+                if (!binding.inboundEnabled) return false;
+                const thread = this.store.getThread(binding.threadId);
+                if (!thread || thread.lifecycle !== "alive") return false;
+                if (binding.allowedChatIds && binding.allowedChatIds.length > 0) {
+                    if (!input.chatId) return false;
+                    return (
+                        binding.allowedChatIds.includes(input.chatId) ||
+                        binding.targetChatId === input.chatId
+                    );
+                }
+                if (binding.targetChatId && binding.targetChatId.trim().length > 0) {
+                    if (!input.chatId) return false;
+                    return binding.targetChatId.trim() === input.chatId;
+                }
+                return true;
+            });
+
+        if (candidates.length === 0) {
+            return { handled: false };
+        }
+
+        // Prefer exact chat match over wildcard binding
+        const matchedBinding =
+            candidates.find(
+                (b) =>
+                    input.chatId !== undefined &&
+                    (b.targetChatId === input.chatId ||
+                        b.allowedChatIds?.includes(input.chatId) === true),
+            ) ?? candidates[0]!;
+
+        this.eventKernel.publishChannelEvent({
+            channelId: input.channelId,
+            bindingId: matchedBinding.id,
+            threadId: matchedBinding.threadId,
+            ...(input.chatId !== undefined ? { chatId: input.chatId } : {}),
+            ...(input.sender !== undefined ? { from: input.sender } : {}),
+            text: input.text,
+            ...(input.rawPayload !== undefined ? { payload: input.rawPayload } : {}),
+        });
+
+        const bot = this.store.getBotConfig(input.channelId);
+        const channelLabel = matchedBinding.label ?? bot?.name ?? input.channelId;
+        const sourceTag = [
+            channelLabel,
+            ...(input.chatId ? [`chat=${input.chatId}`] : []),
+            ...(input.sender && input.sender !== input.chatId ? [`from=${input.sender}`] : []),
+        ].join(" | ");
+        const messageText = `[Channel: ${sourceTag}]\n${input.text}`;
+
+        const sendResult = await this.#handleThreadSend(
+            {
+                type: "thread.send",
+                threadId: matchedBinding.threadId,
+                message: messageText,
+                mode: input.mode ?? "followUp",
+            },
+            false,
+            false,
+            {
+                channelId: input.channelId,
+                bindingId: matchedBinding.id,
+                ...(input.chatId !== undefined ? { chatId: input.chatId } : {}),
+                replyMode: matchedBinding.replyMode,
+            },
+        );
+
+        return {
+            handled: true,
+            threadId: matchedBinding.threadId,
+            bindingId: matchedBinding.id,
+            result: sendResult,
+        };
+    }
+
+    async #deliverTriggerEvent(
+        trigger: TriggerRecord,
+        matches: readonly HarnessEventMatch[],
+    ): Promise<void> {
+        const thread = this.store.getThread(trigger.threadId);
+        if (!thread || thread.lifecycle !== "alive") {
+            return;
+        }
+
+        const matchLines = matches.map((m) => {
+            const payloadText =
+                m.payload !== undefined
+                    ? `\n  payload: ${JSON.stringify(m.payload).slice(0, 1000)}`
+                    : "";
+            return `- [${m.kind}] ${m.summary}${payloadText}`;
+        });
+        const wakeupMessage = [
+            `[Async Trigger Fired: ${trigger.label} (id=${trigger.id})]`,
+            ...(trigger.prompt?.trim() ? [`Instruction: ${trigger.prompt.trim()}`] : []),
+            "Matched events:",
+            ...matchLines,
+        ].join("\n");
+
+        if (trigger.contextMode === "isolated") {
+            const childName = `trigger-${trigger.id.slice(0, 6)}-${randomUUID().slice(0, 4)}`;
+            const createdRaw = await this.#handleThreadCreate({
+                type: "thread.create",
+                projectId: thread.projectId,
+                parentThreadId: thread.id,
+                name: childName,
+                title: `[Trigger] ${trigger.label}`,
+                origin: "schedule",
+                driverInstanceId: thread.driverInstanceId,
+                ...(thread.model !== undefined ? { model: thread.model } : {}),
+                executionMode: thread.executionMode,
+                ...(thread.approvalProfile !== undefined
+                    ? { approvalProfile: thread.approvalProfile }
+                    : {}),
+                ...(thread.reasoningEffort !== undefined
+                    ? { reasoningEffort: thread.reasoningEffort }
+                    : {}),
+            });
+            const created = createdRaw as { threadId: string };
+            await this.#handleThreadSend(
+                {
+                    type: "thread.send",
+                    threadId: created.threadId,
+                    message: wakeupMessage,
+                    mode: "followUp",
+                },
+                true,
+            );
+            return;
+        }
+
+        await this.#handleThreadSend(
+            {
+                type: "thread.send",
+                threadId: thread.id,
+                message: wakeupMessage,
+                mode: trigger.deliveryMode,
+            },
+            true,
+        );
+    }
+
+    async #inspectTaskForThread(params: {
+        readonly threadId: string;
+        readonly taskId: string;
+        readonly instance?: string;
+        readonly signal: AbortSignal;
+    }): Promise<TaskInspectObservation | undefined> {
+        const input: JsonValue = {
+            task: params.taskId,
+            ...(params.instance !== undefined ? { instance: params.instance } : {}),
+        };
+
+        const activeSurface = this.#activeToolSurfaces.get(params.threadId);
+        if (activeSurface) {
+            const res = await activeSurface.callTool({
+                toolName: "ds_task_inspect",
+                input,
+                signal: params.signal,
+            });
+            if (
+                res.isError &&
+                /\bpipe|not a pty|task_input\b/iu.test(res.text) &&
+                activeSurface.tools.some((t) => t.name === "ds_task_input")
+            ) {
+                const pipeRes = await activeSurface.callTool({
+                    toolName: "ds_task_input",
+                    input,
+                    signal: params.signal,
+                });
+                return parseTaskInspectToolResult(pipeRes);
+            }
+            return parseTaskInspectToolResult(res);
+        }
+
+        if (!this.#controlClient || !this.#controlClient.isConnected()) {
+            return undefined;
+        }
+        const thread = this.store.getThread(params.threadId);
+        if (!thread) return undefined;
+
+        const targetInstance = params.instance?.trim() || thread.target.instance.trim() || "local";
+        const workPath = thread.target.worktree?.path ?? thread.target.path;
+        return await this.#withRemoteSession(
+            targetInstance,
+            workPath,
+            async (session) => {
+                const res = await session.callTool({
+                    toolName: "ds_task_inspect",
+                    input,
+                    signal: params.signal,
+                });
+                if (res.isError && /\bpipe|not a pty|task_input\b/iu.test(res.text)) {
+                    const pipeRes = await session.callTool({
+                        toolName: "ds_task_input",
+                        input,
+                        signal: params.signal,
+                    });
+                    return parseTaskInspectToolResult(pipeRes);
+                }
+                return parseTaskInspectToolResult(res);
+            },
+            params.signal,
+        ).catch(() => undefined);
+    }
+
+    #resolveAgentThreadForKernel(
+        callerThreadId: string,
+        agentRef: string,
+    ): ThreadRecord | undefined {
+        const caller = this.store.getThread(callerThreadId);
+        if (!caller) return undefined;
+        try {
+            const resolvedPath = resolveAgentReference(agentRef, caller.path);
+            const parsed = parseAgentPath(resolvedPath);
+            if (parsed.sid !== caller.sid) {
+                return undefined;
+            }
+            return this.store.resolveActiveThreadByPath(resolvedPath);
+        } catch {
+            return undefined;
+        }
+    }
+
+    #buildBoundChannelSummary(threadId: string): string | undefined {
+        const bindings = this.store.listChannelBindings({ threadId });
+        if (bindings.length === 0) return undefined;
+        const lines = bindings.map((binding) => {
+            const bot = this.store.getBotConfig(binding.channelId);
+            const name = binding.label ?? bot?.name ?? binding.channelId;
+            const kind = bot?.kind ?? "channel";
+            const chatPart = binding.targetChatId ? ` chat=${binding.targetChatId}` : "";
+            const perms = `inbound=${binding.inboundEnabled ? "on" : "off"}, outbound=${binding.outboundEnabled ? "on" : "off"}, replyMode=${binding.replyMode}`;
+            return `- ${name} (${kind}, bindingId=${binding.id}, channelId=${binding.channelId}${chatPart}; ${perms})`;
+        });
+        return lines.join("\n");
     }
 
     #upsertMemoryRecord(input: {

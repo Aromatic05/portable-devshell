@@ -19,6 +19,7 @@ import type {
     SlashCommandDescriptor,
     StepItem,
     SystemNoticeLevel,
+    ThreadPlanStep,
     ThreadRecord,
     TokenUsage,
     ToolCallSource,
@@ -172,6 +173,10 @@ export type DriverTurnEvent =
           type: "compaction_applied";
           summary: string;
           compactedUpToSeq?: number;
+      }
+    | {
+          type: "plan_updated";
+          steps: readonly ThreadPlanStep[];
       };
 
 export interface DriverTurnContext {

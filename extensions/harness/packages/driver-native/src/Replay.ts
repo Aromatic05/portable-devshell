@@ -28,6 +28,7 @@ import { NativeDriver } from "./NativeDriver.js";
 export interface ReplayToolContext {
     callIndex: number;
     signal: AbortSignal;
+    onProgress?: (chunk: string) => void;
     steer: (message: string) => Promise<boolean>;
     abort: () => Promise<void>;
 }
@@ -156,6 +157,7 @@ export async function runReplayScenario(scenario: ReplayScenario): Promise<Repla
             name: string,
             input: JsonValue,
             signal: AbortSignal,
+            onProgress?: (chunk: string) => void,
         ): Promise<DriverToolExecutionResult> {
             const callIndex = ++callCounter;
             const startedAt = Date.now();
@@ -180,6 +182,7 @@ export async function runReplayScenario(scenario: ReplayScenario): Promise<Repla
             const result = await spec.handler(input, {
                 callIndex,
                 signal,
+                ...(onProgress !== undefined ? { onProgress } : {}),
                 steer: (message) => driver.steer(thread.id, message),
                 abort: () => driver.abort(thread.id),
             });

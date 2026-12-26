@@ -6,17 +6,22 @@ import type {
     AttachmentRef,
     BotAdapterDescriptor,
     BotConfigRecord,
+    BotPersona,
     BotStatusEntry,
     ChannelAdapterStatus,
+    ChannelReplyMode,
     DiffCommentRecord,
     DiffFileRecord,
     DriverInstanceConfig,
     DriverKind,
     DriverStatusEntry,
+    EventMatcher,
+    EventWaitMatchMode,
     ExecutionMode,
     FavoriteModelRef,
     GlobalSettings,
     GlobalSettingsPatch,
+    HarnessEventMatch,
     InteractMode,
     JsonValue,
     MemoryScope,
@@ -26,14 +31,18 @@ import type {
     ReasoningEffort,
     RunState,
     ScheduleRecord,
+    SessionChannelBinding,
     SessionRecord,
     SlashCommandDescriptor,
     StepItem,
     TargetSpec,
     ThreadLifecycle,
     ThreadOrigin,
+    ThreadPlanStep,
     ThreadRecord,
     ThreadToolSurfaceStats,
+    TriggerContextMode,
+    TriggerRecord,
     TurnRecord,
     UserQuestionRecord,
 } from "./Domain.js";
@@ -103,6 +112,8 @@ export interface ShellSnapshot {
     readonly globalSettings?: GlobalSettings;
     readonly bots?: readonly BotStatusEntry[];
     readonly botAdapters?: readonly BotAdapterDescriptor[];
+    readonly triggers?: readonly TriggerRecord[];
+    readonly channelBindings?: readonly SessionChannelBinding[];
 }
 
 export interface ThreadDetailSnapshot {
@@ -120,6 +131,9 @@ export interface ThreadDetailSnapshot {
     readonly permissionRules?: readonly PermissionRule[];
     readonly availableCommands?: readonly SlashCommandDescriptor[];
     readonly toolSurfaceStats?: ThreadToolSurfaceStats;
+    readonly triggers?: readonly TriggerRecord[];
+    readonly channelBindings?: readonly SessionChannelBinding[];
+    readonly planSteps?: readonly ThreadPlanStep[];
 }
 
 export type HarnessCommand =
@@ -195,6 +209,8 @@ export type HarnessCommand =
           capabilityBoundary?: Partial<CapabilityBoundary>;
           target?: TargetSpec;
           worktree?: boolean;
+          isBot?: boolean;
+          botPersona?: BotPersona;
       }
     | {
           type: "thread.update";
@@ -208,6 +224,8 @@ export type HarnessCommand =
           reasoningEffort?: ReasoningEffort;
           capabilityBoundary?: Partial<CapabilityBoundary>;
           propagateToChildren?: boolean;
+          isBot?: boolean;
+          botPersona?: BotPersona | null;
       }
     | {
           type: "thread.delete";
@@ -420,6 +438,51 @@ export type HarnessCommand =
     | {
           type: "bot.test";
           botId: string;
+      }
+    | {
+          type: "trigger.upsert";
+          id?: string;
+          threadId: string;
+          label: string;
+          enabled?: boolean;
+          once?: boolean;
+          match?: EventWaitMatchMode;
+          matchers: readonly EventMatcher[];
+          deliveryMode?: InteractMode;
+          contextMode?: TriggerContextMode;
+          prompt?: string;
+          callbackId?: string;
+          callbackSecret?: string;
+      }
+    | {
+          type: "trigger.delete";
+          triggerId: string;
+      }
+    | {
+          type: "trigger.set_enabled";
+          triggerId: string;
+          enabled: boolean;
+      }
+    | {
+          type: "trigger.fire";
+          triggerId: string;
+          payload?: JsonValue;
+      }
+    | {
+          type: "channel_binding.upsert";
+          id?: string;
+          threadId: string;
+          channelId: string;
+          label?: string;
+          targetChatId?: string;
+          allowedChatIds?: readonly string[];
+          inboundEnabled?: boolean;
+          outboundEnabled?: boolean;
+          replyMode?: ChannelReplyMode;
+      }
+    | {
+          type: "channel_binding.delete";
+          bindingId: string;
       };
 
 export type WsClientKind = "web" | "tui" | "bot" | "cli";
@@ -578,6 +641,38 @@ export interface AgentManageResult {
 export interface ThreadDiffQueryOptions {
     readonly baseRef?: string;
     readonly ignoreWhitespace?: boolean;
+}
+
+export interface EventWaitInput {
+    readonly events: readonly EventMatcher[];
+    readonly match?: EventWaitMatchMode;
+    readonly timeoutMs?: number;
+}
+
+export interface EventWaitResult {
+    readonly self: string;
+    readonly matched: boolean;
+    readonly timedOut: boolean;
+    readonly aborted: boolean;
+    readonly elapsedMs: number;
+    readonly events: readonly HarnessEventMatch[];
+    readonly pendingCount: number;
+}
+
+export interface ChannelSendInput {
+    readonly bindingId?: string;
+    readonly channelId?: string;
+    readonly chatId?: string;
+    readonly text: string;
+    readonly parseMode?: "plain" | "markdown";
+}
+
+export interface ChannelSendResult {
+    readonly ok: boolean;
+    readonly channelId: string;
+    readonly bindingId?: string;
+    readonly targetChatId?: string;
+    readonly detail: string;
 }
 
 export interface BridgeCollabContracts {

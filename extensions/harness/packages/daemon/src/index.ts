@@ -6,12 +6,15 @@ export {
     TelegramChannelAdapter,
     WebhookChannelAdapter,
     isScheduleDue,
+    type AdapterOutboundSendResult,
     type BotAdapterFactory,
     type BotTestResult,
     type ChannelAdapter,
     type ChannelAdapterHost,
     type ChannelAdapterMetrics,
     type ChannelManagerOptions,
+    type InboundChannelMessageInput,
+    type InboundChannelMessageRouteResult,
     type ScheduleRunnerOptions,
     type TelegramCallbackQuery,
     type TelegramChannelAdapterOptions,
@@ -32,11 +35,34 @@ export {
     type DaemonCliSubcommand,
     type RunningHarnessDaemon,
 } from "./Cli.js";
-export { normalizeApprovalDecision, validateHarnessCommand } from "./CommandValidation.js";
+export {
+    normalizeApprovalDecision,
+    validateEventMatcher,
+    validateHarnessCommand,
+} from "./CommandValidation.js";
 export { seedDemoWorkspace, type DemoSeedSummary } from "./DemoSeed.js";
 export { EffectWorker, type EffectLane, type EffectWorkerOptions } from "./EffectWorker.js";
 export {
+    DEFAULT_EVENT_WAIT_HEARTBEAT_MS,
+    DEFAULT_TASK_POLL_INITIAL_MS,
+    DEFAULT_TASK_POLL_MAX_MS,
+    EventKernel,
+    computeNextCronFireAt,
+    computeTimerMatcherFireAt,
+    computeTriggerInitialNextFireAt,
+    computeTriggerRecurringNextFireAt,
+    parseTaskInspectToolResult,
+    type CallbackPublishResult,
+    type EventKernelOptions,
+    type EventWaitRequest,
+    type KernelEvent,
+    type KernelEventInput,
+    type TaskInspectObservation,
+    type TaskInspector,
+} from "./EventKernel.js";
+export {
     EventStore,
+    MAX_TOOL_CALL_OUTPUT_BYTES,
     buildDefaultDriverConfigs,
     compareDriverConfigs,
     orderDriverConfigs,
@@ -92,9 +118,12 @@ export {
     ScopedMcpBridge,
     TOOL_CALL_NAME,
     TOOL_SEARCH_NAME,
+    type BridgeBoundChannelInfo,
     type BridgeMemoryUpsertInput,
     type BridgeScopeGrant,
     type BridgeToolListOptions,
+    type BridgeTriggerUpsertInput,
+    type BridgeTriggerUpsertResult,
     type IssuedBridgeScope,
     type ScopedBridgeHost,
 } from "./ScopedMcpBridge.js";

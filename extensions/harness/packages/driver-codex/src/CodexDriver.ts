@@ -14,6 +14,7 @@ import type {
     ModelDescriptor,
     ReasoningEffort,
     SlashCommandDescriptor,
+    ThreadPlanStep,
     TokenUsage,
     ToolCallSource,
     UsageQuotaWindow,
@@ -418,6 +419,155 @@ const CODEX_DIRECT_COLLAB_ITEM_TYPES = new Set([
     "close_agent",
     "closeAgent",
 ]);
+
+const CODEX_PLAN_TOOL_NAMES: ReadonlySet<string> = new Set([
+    "update_plan",
+    "plan_update",
+    "todo_write",
+    "todowrite",
+    "update_steps",
+]);
+
+function normalizeCodexPlanStepStatus(raw: unknown): ThreadPlanStep["status"] {
+    if (raw === true) return "done";
+    if (typeof raw !== "string") return "pending";
+    const normalized = raw
+        .trim()
+        .replace(/([a-z0-9])([A-Z])/gu, "$1_$2")
+        .toLowerCase()
+        .replace(/[\s-]+/gu, "_");
+    switch (normalized) {
+        case "done":
+        case "completed":
+        case "complete":
+        case "finished":
+            return "done";
+        case "in_progress":
+        case "inprogress":
+        case "active":
+        case "running":
+        case "working":
+        case "current":
+        case "started":
+            return "in_progress";
+        case "blocked":
+        case "failed":
+        case "error":
+        case "cancelled":
+        case "canceled":
+        case "skipped":
+            return "blocked";
+        case "pending":
+        case "todo":
+        case "open":
+        case "queued":
+        case "not_started":
+        default:
+            return "pending";
+    }
+}
+
+function isCodexPlanToolName(toolName: string): boolean {
+    const trimmed = toolName.trim();
+    const mcpMatch = /^mcp__.+?__(.+)$/u.exec(trimmed);
+    const base = mcpMatch?.[1]
+        ? mcpMatch[1]
+        : trimmed.includes(".")
+          ? trimmed.slice(trimmed.lastIndexOf(".") + 1)
+          : trimmed;
+    return CODEX_PLAN_TOOL_NAMES.has(base.toLowerCase());
+}
+
+export function parseCodexPlanSteps(raw: unknown): readonly ThreadPlanStep[] | undefined {
+    let rawList: unknown;
+    let explanation: string | undefined;
+
+    if (Array.isArray(raw)) {
+        rawList = raw;
+    } else if (isRecord(raw)) {
+        const container = isRecord(raw.msg) ? raw.msg : raw;
+        explanation = asString(container.explanation)?.trim() || undefined;
+        rawList =
+            container.plan ??
+            container.steps ??
+            container.items ??
+            container.todos ??
+            container.entries;
+    }
+
+    if (!Array.isArray(rawList)) {
+        return undefined;
+    }
+
+    const steps: ThreadPlanStep[] = [];
+    for (let i = 0; i < rawList.length; i += 1) {
+        const entry = rawList[i];
+        if (typeof entry === "string") {
+            const title = entry.trim();
+            if (title) {
+                steps.push({
+                    id: `step-${i + 1}`,
+                    title,
+                    status: "pending",
+                });
+            }
+            continue;
+        }
+        if (!isRecord(entry)) continue;
+        const title =
+            asString(entry.step)?.trim() ||
+            asString(entry.title)?.trim() ||
+            asString(entry.content)?.trim() ||
+            asString(entry.text)?.trim() ||
+            asString(entry.subject)?.trim() ||
+            asString(entry.description)?.trim();
+        if (!title) continue;
+
+        const rawId =
+            asString(entry.id)?.trim() ??
+            (typeof entry.id === "number" && Number.isFinite(entry.id)
+                ? String(entry.id)
+                : undefined);
+        const status = normalizeCodexPlanStepStatus(entry.status ?? entry.state ?? entry.completed);
+        const detail =
+            asString(entry.detail)?.trim() ||
+            asString(entry.notes)?.trim() ||
+            (asString(entry.description)?.trim() && asString(entry.description)?.trim() !== title
+                ? asString(entry.description)?.trim()
+                : undefined) ||
+            (i === 0 && explanation && rawList.length === 1 ? explanation : undefined);
+
+        steps.push({
+            id: rawId || `step-${i + 1}`,
+            title,
+            status,
+            ...(detail ? { detail } : {}),
+        });
+    }
+
+    return steps;
+}
+
+function extractCodexToolProgressChunk(payload: Record<string, unknown>): string | undefined {
+    const direct =
+        asString(payload.delta) ??
+        asString(payload.chunk) ??
+        asString(payload.output) ??
+        asString(payload.text) ??
+        asString(payload.message);
+    if (direct && direct.length > 0) {
+        return direct;
+    }
+    if (
+        Array.isArray(payload.chunk) &&
+        payload.chunk.length > 0 &&
+        payload.chunk.every((b) => typeof b === "number")
+    ) {
+        const decoded = Buffer.from(payload.chunk).toString("utf8");
+        return decoded.length > 0 ? decoded : undefined;
+    }
+    return undefined;
+}
 
 function truncateSnippet(value: string, maxLen = 140): string {
     const normalized = value.replace(/\s+/gu, " ").trim();
@@ -2304,6 +2454,24 @@ export class CodexDriver implements EngineDriver {
         const streamedItems = new Set<string>();
         const startedTools = new Set<string>();
         const toolStartTimes = new Map<string, number>();
+        const emittedPlanSignatures = new Map<string, string>();
+
+        const maybeEmitPlanFromTool = (
+            callId: string,
+            toolName: string,
+            input: JsonValue,
+        ): void => {
+            if (!isCodexPlanToolName(toolName)) return;
+            const steps = parseCodexPlanSteps(input);
+            if (steps === undefined) return;
+            const sig = JSON.stringify(steps);
+            if (emittedPlanSignatures.get(callId) === sig) return;
+            emittedPlanSignatures.set(callId, sig);
+            context.emit({
+                type: "plan_updated",
+                steps,
+            });
+        };
 
         let resolveTurn!: (result: DriverTurnResult) => void;
         let turnSettled = false;
@@ -2428,10 +2596,29 @@ export class CodexDriver implements EngineDriver {
 
             if (
                 method === "item/commandExecution/outputDelta" ||
-                method === "item/fileChange/outputDelta"
+                method === "item/command_execution/outputDelta" ||
+                method === "item/fileChange/outputDelta" ||
+                method === "item/file_change/outputDelta" ||
+                method === "item/mcpToolCall/progress" ||
+                method === "item/mcp_tool_call/progress" ||
+                method === "item/toolCall/outputDelta" ||
+                method === "item/tool_call/outputDelta" ||
+                method === "codex/event/exec_command_output_delta"
             ) {
-                const callId = asString(payload.itemId) ?? asString(payload.callId);
-                const chunk = asString(payload.delta) ?? asString(payload.chunk);
+                const target =
+                    method.startsWith("codex/event/") && isRecord(payload.msg)
+                        ? payload.msg
+                        : payload;
+                const callId =
+                    asString(target.itemId) ??
+                    asString(target.item_id) ??
+                    asString(target.callId) ??
+                    asString(target.call_id) ??
+                    asString(payload.itemId) ??
+                    asString(payload.item_id) ??
+                    asString(payload.callId) ??
+                    asString(payload.call_id);
+                const chunk = extractCodexToolProgressChunk(target);
                 if (callId && chunk) {
                     context.emit({
                         type: "tool_progress",
@@ -2442,9 +2629,36 @@ export class CodexDriver implements EngineDriver {
                 return;
             }
 
+            if (
+                method === "turn/plan/updated" ||
+                method === "turn/plan/update" ||
+                method === "codex/event/plan_update" ||
+                method === "codex/event/plan_updated"
+            ) {
+                const steps = parseCodexPlanSteps(payload);
+                if (steps !== undefined) {
+                    context.emit({
+                        type: "plan_updated",
+                        steps,
+                    });
+                }
+                return;
+            }
+
             if (method === "item/started") {
                 const item = isRecord(payload.item) ? payload.item : undefined;
                 if (!item) return;
+                const itemType = asString(item.type);
+                if (itemType === "todo_list" || itemType === "todoList") {
+                    const steps = parseCodexPlanSteps(item);
+                    if (steps !== undefined) {
+                        context.emit({
+                            type: "plan_updated",
+                            steps,
+                        });
+                    }
+                    return;
+                }
                 const toolInfo = extractToolInfoFromItem(item, effectiveMcpBridge);
                 if (toolInfo && !startedTools.has(toolInfo.callId)) {
                     startedTools.add(toolInfo.callId);
@@ -2457,6 +2671,9 @@ export class CodexDriver implements EngineDriver {
                         input: toolInfo.input,
                     });
                 }
+                if (toolInfo) {
+                    maybeEmitPlanFromTool(toolInfo.callId, toolInfo.toolName, toolInfo.input);
+                }
                 return;
             }
 
@@ -2464,6 +2681,17 @@ export class CodexDriver implements EngineDriver {
                 const item = isRecord(payload.item) ? payload.item : undefined;
                 if (!item) return;
                 const itemType = asString(item.type);
+
+                if (itemType === "todo_list" || itemType === "todoList") {
+                    const steps = parseCodexPlanSteps(item);
+                    if (steps !== undefined) {
+                        context.emit({
+                            type: "plan_updated",
+                            steps,
+                        });
+                    }
+                    return;
+                }
 
                 if (itemType === "agentMessage" || itemType === "agent_message") {
                     const itemId = asString(item.id) ?? `${context.turnId}:assistant`;
@@ -2492,6 +2720,8 @@ export class CodexDriver implements EngineDriver {
                             input: toolInfo.input,
                         });
                     }
+                    maybeEmitPlanFromTool(toolInfo.callId, toolInfo.toolName, toolInfo.input);
+                    emittedPlanSignatures.delete(toolInfo.callId);
                     const startedAt = toolStartTimes.get(toolInfo.callId);
                     toolStartTimes.delete(toolInfo.callId);
                     const outcome = extractItemOutput(item);
@@ -3221,10 +3451,33 @@ export class CodexDriver implements EngineDriver {
                         externalSessionId = tid;
                         context.emit({ type: "external_session", externalSessionId: tid });
                     }
+                } else if (
+                    (eventType === "item.started" || eventType === "item.updated") &&
+                    isRecord(parsed.item)
+                ) {
+                    const item = parsed.item;
+                    const itemType = asString(item.type);
+                    if (itemType === "todo_list" || itemType === "todoList") {
+                        const steps = parseCodexPlanSteps(item);
+                        if (steps !== undefined) {
+                            context.emit({
+                                type: "plan_updated",
+                                steps,
+                            });
+                        }
+                    }
                 } else if (eventType === "item.completed" && isRecord(parsed.item)) {
                     const item = parsed.item;
                     const itemType = asString(item.type);
-                    if (itemType === "agent_message" || itemType === "agentMessage") {
+                    if (itemType === "todo_list" || itemType === "todoList") {
+                        const steps = parseCodexPlanSteps(item);
+                        if (steps !== undefined) {
+                            context.emit({
+                                type: "plan_updated",
+                                steps,
+                            });
+                        }
+                    } else if (itemType === "agent_message" || itemType === "agentMessage") {
                         const text = asString(item.text);
                         if (text) {
                             assistantText += text;

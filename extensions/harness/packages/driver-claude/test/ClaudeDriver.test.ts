@@ -1733,3 +1733,249 @@ test("ClaudeCodeDriver reuses a warm persistent claude process across consecutiv
     assert.equal(procRef?.killed, true);
     await assert.rejects(access(mcpConfigPath));
 });
+
+test("ClaudeCodeDriver emits plan_updated from TodoWrite, TaskCreate, TaskUpdate and streams deduplicated tool_progress", async () => {
+    const spawner: ProcessSpawner = () =>
+        new FakeProcess({
+            onStdinLine: (line, p) => {
+                const msg = JSON.parse(line) as { type?: string };
+                if (msg.type !== "user") return;
+
+                p.pushStdoutJson({
+                    type: "system",
+                    subtype: "init",
+                    session_id: "plan-prog-claude-1",
+                });
+
+                // 1. TodoWrite tool_use -> replaces plan list
+                p.pushStdoutJson({
+                    type: "assistant",
+                    message: {
+                        content: [
+                            {
+                                type: "tool_use",
+                                id: "tu-todo-1",
+                                name: "TodoWrite",
+                                input: {
+                                    todos: [
+                                        {
+                                            id: "t1",
+                                            content: "Inspect ClaudeDriver",
+                                            status: "completed",
+                                        },
+                                        {
+                                            id: "t2",
+                                            content: "Implement streaming progress",
+                                            status: "in_progress",
+                                            activeForm: "Implementing streaming progress",
+                                        },
+                                    ],
+                                },
+                            },
+                        ],
+                    },
+                });
+                p.pushStdoutJson({
+                    type: "user",
+                    message: {
+                        content: [
+                            {
+                                type: "tool_result",
+                                tool_use_id: "tu-todo-1",
+                                content: "Todos updated",
+                            },
+                        ],
+                    },
+                });
+
+                // 2. Bash tool_use + progress events (incremental output, cumulative fullOutput, MCP tool_progress)
+                p.pushStdoutJson({
+                    type: "assistant",
+                    message: {
+                        content: [
+                            {
+                                type: "tool_use",
+                                id: "tu-bash-1",
+                                name: "Bash",
+                                input: { command: "pnpm test" },
+                            },
+                        ],
+                    },
+                });
+                p.pushStdoutJson({
+                    type: "progress",
+                    toolUseID: "tu-bash-1",
+                    data: {
+                        type: "bash_progress",
+                        output: "line 1\n",
+                    },
+                });
+                // Cumulative fullOutput containing already-emitted "line 1\n" plus new "line 2\n"
+                p.pushStdoutJson({
+                    type: "progress",
+                    toolUseID: "tu-bash-1",
+                    data: {
+                        type: "bash_progress",
+                        fullOutput: "line 1\nline 2\n",
+                    },
+                });
+                // Duplicate cumulative snapshot -> must be ignored
+                p.pushStdoutJson({
+                    type: "progress",
+                    toolUseID: "tu-bash-1",
+                    data: {
+                        type: "bash_progress",
+                        fullOutput: "line 1\nline 2\n",
+                    },
+                });
+                // Direct tool_progress event (e.g. MCP progress message)
+                p.pushStdoutJson({
+                    type: "tool_progress",
+                    tool_use_id: "tu-bash-1",
+                    message: "line 3\n",
+                });
+                p.pushStdoutJson({
+                    type: "user",
+                    message: {
+                        content: [
+                            {
+                                type: "tool_result",
+                                tool_use_id: "tu-bash-1",
+                                content: "line 1\nline 2\nline 3\n",
+                            },
+                        ],
+                    },
+                });
+
+                // 3. TaskCreate + canonical ID reconciliation + TaskUpdate + deletion
+                p.pushStdoutJson({
+                    type: "assistant",
+                    message: {
+                        content: [
+                            {
+                                type: "tool_use",
+                                id: "tu-tc-1",
+                                name: "TaskCreate",
+                                input: {
+                                    subject: "Add unit tests",
+                                    description: "Cover TodoWrite and tool_progress",
+                                },
+                            },
+                        ],
+                    },
+                });
+                p.pushStdoutJson({
+                    type: "user",
+                    message: {
+                        content: [
+                            {
+                                type: "tool_result",
+                                tool_use_id: "tu-tc-1",
+                                content: "Task #10 created successfully",
+                            },
+                        ],
+                    },
+                });
+                p.pushStdoutJson({
+                    type: "assistant",
+                    message: {
+                        content: [
+                            {
+                                type: "tool_use",
+                                id: "tu-tu-1",
+                                name: "TaskUpdate",
+                                input: {
+                                    taskId: "10",
+                                    status: "completed",
+                                },
+                            },
+                            {
+                                type: "tool_use",
+                                id: "tu-tu-2",
+                                name: "TaskUpdate",
+                                input: {
+                                    taskId: "t1",
+                                    status: "deleted",
+                                },
+                            },
+                        ],
+                    },
+                });
+                p.pushStdoutJson({
+                    type: "user",
+                    message: {
+                        content: [
+                            { type: "tool_result", tool_use_id: "tu-tu-1", content: "ok" },
+                            { type: "tool_result", tool_use_id: "tu-tu-2", content: "deleted" },
+                        ],
+                    },
+                });
+
+                p.pushStdoutJson({
+                    type: "result",
+                    subtype: "success",
+                    session_id: "plan-prog-claude-1",
+                    result: "All done",
+                });
+                p.finish(0);
+            },
+        });
+
+    const driver = new ClaudeCodeDriver({
+        spawner,
+        hasManagedMcpConfig: async () => false,
+        baseEnv: { PATH: "/usr/bin" },
+    });
+    const { context, events } = createContext({
+        approvalProfile: "full-auto",
+        thread: createThread({ id: "thread-plan-prog-claude", approvalProfile: "full-auto" }),
+    });
+    const res = await driver.runTurn(createInstance(), context);
+    assert.equal(res.status, "completed");
+
+    const progressEvents = events.filter(
+        (e): e is Extract<DriverTurnEvent, { type: "tool_progress" }> => e.type === "tool_progress",
+    );
+    assert.deepEqual(progressEvents, [
+        { type: "tool_progress", callId: "tu-bash-1", chunk: "line 1\n" },
+        { type: "tool_progress", callId: "tu-bash-1", chunk: "line 2\n" },
+        { type: "tool_progress", callId: "tu-bash-1", chunk: "line 3\n" },
+    ]);
+
+    const planEvents = events.filter(
+        (e): e is Extract<DriverTurnEvent, { type: "plan_updated" }> => e.type === "plan_updated",
+    );
+    assert.equal(planEvents.length, 5);
+    assert.deepEqual(planEvents[0]?.steps, [
+        { id: "t1", title: "Inspect ClaudeDriver", status: "done" },
+        {
+            id: "t2",
+            title: "Implement streaming progress",
+            status: "in_progress",
+            detail: "Implementing streaming progress",
+        },
+    ]);
+    // After TaskCreate (provisional id "1") -> reconciled to "10" from tool_result -> updated to done -> t1 deleted
+    assert.deepEqual(planEvents[2]?.steps[2], {
+        id: "10",
+        title: "Add unit tests",
+        status: "pending",
+        detail: "Cover TodoWrite and tool_progress",
+    });
+    assert.deepEqual(planEvents[4]?.steps, [
+        {
+            id: "t2",
+            title: "Implement streaming progress",
+            status: "in_progress",
+            detail: "Implementing streaming progress",
+        },
+        {
+            id: "10",
+            title: "Add unit tests",
+            status: "done",
+            detail: "Cover TodoWrite and tool_progress",
+        },
+    ]);
+
+    await driver.dispose();
+});
