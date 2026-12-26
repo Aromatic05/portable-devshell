@@ -13,10 +13,15 @@ import {
     type JsonValue,
     type MemoryRecord,
     type ProjectRecord,
+    type ReasoningEffort,
     type RunState,
+    type SlashCommandDescriptor,
     type StepItem,
+    type ThinkingStepItem,
     type ThreadLifecycle,
     type ThreadRecord,
+    type ThreadToolSurfaceStats,
+    type ToolCallStepItem,
 } from "@portable-devshell/harness-contracts";
 import type { HarnessClientState } from "@portable-devshell/harness-client-runtime";
 
@@ -45,6 +50,118 @@ export interface NewThreadDefaults {
     readonly worktree: boolean;
 }
 
+export interface TuiSlashSuggestion {
+    readonly name: string;
+    readonly description: string;
+    readonly argumentHint?: string;
+    readonly source: "builtin" | "harness" | "provider" | "skill";
+}
+
+export const BUILTIN_TUI_SLASH_COMMANDS: readonly TuiSlashSuggestion[] = [
+    {
+        name: "/model",
+        description: "Open driver & model picker",
+        argumentHint: "[filter]",
+        source: "builtin",
+    },
+    {
+        name: "/driver",
+        description: "Switch driver instance & model",
+        argumentHint: "[filter]",
+        source: "builtin",
+    },
+    {
+        name: "/mode",
+        description: "Set execution mode",
+        argumentHint: "[hybrid|strict|off]",
+        source: "builtin",
+    },
+    {
+        name: "/approval",
+        description: "Set approval profile",
+        argumentHint: "[plan|supervised|workspace-auto|full-auto]",
+        source: "builtin",
+    },
+    {
+        name: "/new",
+        description: "Create a new thread in active project",
+        argumentHint: "[title]",
+        source: "builtin",
+    },
+    {
+        name: "/compact",
+        description: "Compact conversation context",
+        source: "builtin",
+    },
+    {
+        name: "/fork",
+        description: "Fork current thread",
+        argumentHint: "[title]",
+        source: "builtin",
+    },
+    {
+        name: "/clear",
+        description: "Clear current thread history",
+        source: "builtin",
+    },
+    {
+        name: "/rollback",
+        description: "Roll back last completed turn checkpoint",
+        source: "builtin",
+    },
+    {
+        name: "/diff",
+        description: "Switch to Diff viewer tab",
+        source: "builtin",
+    },
+    {
+        name: "/approvals",
+        description: "Switch to global Approvals inbox",
+        source: "builtin",
+    },
+    {
+        name: "/board",
+        description: "Switch to Swarm Board, Memories & Hosts",
+        source: "builtin",
+    },
+    {
+        name: "/memory",
+        description: "Switch to Memories & Swarm Board",
+        source: "builtin",
+    },
+    {
+        name: "/host",
+        description: "Inspect DevShell remote hosts & environments",
+        source: "builtin",
+    },
+    {
+        name: "/bots",
+        description: "Show connected bot adapters status",
+        source: "builtin",
+    },
+    {
+        name: "/copy",
+        description: "Copy latest assistant reply or diff (OSC 52)",
+        source: "builtin",
+    },
+    {
+        name: "/mouse",
+        description: "Toggle SGR mouse wheel scrolling",
+        argumentHint: "[on|off]",
+        source: "builtin",
+    },
+    {
+        name: "/help",
+        description: "Show shortcuts and command reference",
+        source: "builtin",
+    },
+    {
+        name: "/quit",
+        description: "Exit Harness TUI",
+        source: "builtin",
+    },
+] as const;
+
 export type TuiSlashCommand =
     | { readonly kind: "bots"; readonly summary: string }
     | { readonly kind: "help"; readonly summary: string }
@@ -52,6 +169,11 @@ export type TuiSlashCommand =
           readonly kind: "set_execution_mode";
           readonly threadId: string;
           readonly executionMode: ExecutionMode;
+      }
+    | {
+          readonly kind: "set_approval_profile";
+          readonly threadId: string;
+          readonly approvalProfile: ApprovalProfile;
       }
     | {
           readonly kind: "create_thread";
@@ -62,6 +184,16 @@ export type TuiSlashCommand =
           readonly worktree: boolean;
           readonly title?: string;
       }
+    | { readonly kind: "open_model_picker"; readonly query?: string }
+    | { readonly kind: "compact_thread"; readonly threadId: string }
+    | { readonly kind: "fork_thread"; readonly threadId: string; readonly title?: string }
+    | { readonly kind: "clear_thread"; readonly threadId: string }
+    | { readonly kind: "rollback_thread"; readonly threadId: string }
+    | { readonly kind: "switch_tab"; readonly tab: DetailTab; readonly notice?: string }
+    | { readonly kind: "copy_latest" }
+    | { readonly kind: "toggle_mouse"; readonly enabled?: boolean }
+    | { readonly kind: "quit" }
+    | { readonly kind: "unknown"; readonly command: string; readonly message: string }
     | { readonly kind: "error"; readonly message: string };
 
 export interface TreeProjectRow {
@@ -69,6 +201,7 @@ export interface TreeProjectRow {
     readonly key: string;
     readonly projectId: string;
     readonly name: string;
+    readonly instance: string;
     readonly targetLabel: string;
     readonly threadCount: number;
     readonly pendingApprovalCount: number;
@@ -449,6 +582,144 @@ export function formatBotsSummary(bots: readonly BotStatusEntry[]): string {
     return `Bots (${connected}/${bots.length} connected): ${details}`;
 }
 
+export function parseApprovalProfileInput(raw: string): ApprovalProfile | undefined {
+    const normalized = raw.trim().toLowerCase();
+    switch (normalized) {
+        case "plan":
+            return "plan";
+        case "supervised":
+        case "ask":
+            return "supervised";
+        case "workspace-auto":
+        case "workspace":
+        case "auto":
+            return "workspace-auto";
+        case "full-auto":
+        case "full":
+        case "yolo":
+            return "full-auto";
+        default:
+            return undefined;
+    }
+}
+
+function normalizeSlashName(name: string): string {
+    const trimmed = name.trim();
+    if (trimmed.length === 0) {
+        return "";
+    }
+    return trimmed.startsWith("/") ? trimmed : `/${trimmed}`;
+}
+
+export function filterSlashSuggestions(
+    query: string,
+    availableCommands?: readonly SlashCommandDescriptor[],
+    skills?: readonly SlashCommandDescriptor[],
+): TuiSlashSuggestion[] {
+    const merged: TuiSlashSuggestion[] = [...BUILTIN_TUI_SLASH_COMMANDS];
+    const seen = new Set<string>(BUILTIN_TUI_SLASH_COMMANDS.map((cmd) => cmd.name.toLowerCase()));
+    seen.add("/exit");
+
+    const addDescriptor = (entry: SlashCommandDescriptor): void => {
+        const normalized = normalizeSlashName(entry.name);
+        if (normalized.length <= 1) {
+            return;
+        }
+        const key = normalized.toLowerCase();
+        if (seen.has(key)) {
+            return;
+        }
+        seen.add(key);
+        merged.push({
+            name: normalized,
+            description: entry.description,
+            ...(entry.argumentHint !== undefined ? { argumentHint: entry.argumentHint } : {}),
+            source: entry.source,
+        });
+    };
+
+    if (availableCommands !== undefined) {
+        for (const cmd of availableCommands) {
+            addDescriptor(cmd);
+        }
+    }
+    if (skills !== undefined) {
+        for (const skill of skills) {
+            addDescriptor(skill);
+        }
+    }
+
+    const trimmed = query.trim().toLowerCase();
+    const token = trimmed.startsWith("/") ? trimmed.slice(1) : trimmed;
+    const firstWord = token.split(/\s+/u)[0] ?? "";
+    if (firstWord.length === 0) {
+        return merged;
+    }
+
+    const prefixMatches: TuiSlashSuggestion[] = [];
+    const substringMatches: TuiSlashSuggestion[] = [];
+    for (const item of merged) {
+        const bareName = item.name.slice(1).toLowerCase();
+        if (bareName.startsWith(firstWord)) {
+            prefixMatches.push(item);
+        } else if (
+            bareName.includes(firstWord) ||
+            item.description.toLowerCase().includes(firstWord)
+        ) {
+            substringMatches.push(item);
+        }
+    }
+    return [...prefixMatches, ...substringMatches];
+}
+
+const KNOWN_BUILTIN_COMMAND_SET = new Set<string>([
+    ...BUILTIN_TUI_SLASH_COMMANDS.map((cmd) => cmd.name.toLowerCase()),
+    "/exit",
+]);
+
+function extractLeadingSlashCommandToken(text: string): string | undefined {
+    const trimmed = text.trim();
+    if (!trimmed.startsWith("/")) {
+        return undefined;
+    }
+    const firstSpace = trimmed.search(/\s/u);
+    const token = firstSpace === -1 ? trimmed : trimmed.slice(0, firstSpace);
+    // Avoid mistaking absolute file paths (e.g. /home/user/file) for slash commands.
+    if (!/^\/[A-Za-z0-9_:-]+$/u.test(token)) {
+        return undefined;
+    }
+    return token.toLowerCase();
+}
+
+export function isUnknownSlashCommand(
+    text: string,
+    availableCommands?: readonly SlashCommandDescriptor[],
+    skills?: readonly SlashCommandDescriptor[],
+): boolean {
+    const command = extractLeadingSlashCommandToken(text);
+    if (command === undefined) {
+        return false;
+    }
+    if (KNOWN_BUILTIN_COMMAND_SET.has(command)) {
+        return false;
+    }
+    if (availableCommands !== undefined) {
+        for (const cmd of availableCommands) {
+            if (normalizeSlashName(cmd.name).toLowerCase() === command) {
+                return false;
+            }
+        }
+    }
+    if (skills !== undefined) {
+        for (const skill of skills) {
+            if (normalizeSlashName(skill.name).toLowerCase() === command) {
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
 export function formatTuiHelpSummary(state: HarnessClientState): string {
     const globalSettings = state.globalSettings ?? DEFAULT_GLOBAL_SETTINGS;
     const defaultModeLabel = formatExecutionModeLabel(
@@ -458,11 +729,34 @@ export function formatTuiHelpSummary(state: HarnessClientState): string {
     const worktreeFlag = globalSettings.defaultWorktree ? "on" : "off";
     const botsBadge = formatBotsStatusBadge(state.bots);
     const parts = [
-        "Commands: /mode [hybrid|strict|off] · /new [title] · /bots · /help",
+        "Commands: /model /mode /approval /new /compact /fork /diff /approvals /board /copy /bots /help /quit",
         `Defaults: ${defaultModeLabel}, ${globalSettings.defaultApprovalProfile}, wt:${worktreeFlag}`,
         ...(botsBadge.length > 0 ? [botsBadge] : []),
     ];
     return parts.join(" · ");
+}
+
+function resolveWritableActiveThread(
+    state: HarnessClientState,
+    actionLabel: string,
+):
+    | { readonly ok: true; readonly thread: ThreadRecord }
+    | { readonly ok: false; readonly message: string } {
+    const activeId = state.activeThreadId;
+    const activeThread = activeId !== undefined ? state.threads[activeId] : undefined;
+    if (activeThread === undefined) {
+        return { ok: false, message: `Select a thread before ${actionLabel}.` };
+    }
+    if (isReadOnlyThread(activeThread)) {
+        return {
+            ok: false,
+            message:
+                activeThread.lifecycle === "archived"
+                    ? "Thread is archived (read-only)."
+                    : "Thread is terminated (read-only).",
+        };
+    }
+    return { ok: true, thread: activeThread };
 }
 
 export function parseTuiSlashCommand(
@@ -474,8 +768,12 @@ export function parseTuiSlashCommand(
         return undefined;
     }
 
+    const command = extractLeadingSlashCommandToken(trimmed);
+    if (command === undefined) {
+        return undefined;
+    }
+
     const firstSpace = trimmed.search(/\s/u);
-    const command = (firstSpace === -1 ? trimmed : trimmed.slice(0, firstSpace)).toLowerCase();
     const arg = firstSpace === -1 ? "" : trimmed.slice(firstSpace).trim();
 
     if (command === "/bots") {
@@ -486,21 +784,56 @@ export function parseTuiSlashCommand(
         return { kind: "help", summary: formatTuiHelpSummary(state) };
     }
 
+    if (command === "/quit" || command === "/exit") {
+        return { kind: "quit" };
+    }
+
+    if (command === "/model" || command === "/driver") {
+        return { kind: "open_model_picker", ...(arg.length > 0 ? { query: arg } : {}) };
+    }
+
+    if (command === "/diff") {
+        return { kind: "switch_tab", tab: "diff" };
+    }
+
+    if (command === "/approvals") {
+        return { kind: "switch_tab", tab: "approvals" };
+    }
+
+    if (command === "/board" || command === "/memory") {
+        return { kind: "switch_tab", tab: "memory" };
+    }
+
+    if (command === "/host") {
+        const readyCount = state.instances.filter((inst) => inst.ready).length;
+        const hostSummary =
+            state.instances.length > 0
+                ? `Hosts (${readyCount}/${state.instances.length} ready): ${state.instances.map((i) => `${i.name}${i.ready ? "●" : "○"}`).join(", ")}`
+                : "No DevShell instances reported.";
+        return { kind: "switch_tab", tab: "memory", notice: hostSummary };
+    }
+
+    if (command === "/copy") {
+        return { kind: "copy_latest" };
+    }
+
+    if (command === "/mouse") {
+        const lower = arg.toLowerCase();
+        if (lower === "on" || lower === "enable" || lower === "true") {
+            return { kind: "toggle_mouse", enabled: true };
+        }
+        if (lower === "off" || lower === "disable" || lower === "false") {
+            return { kind: "toggle_mouse", enabled: false };
+        }
+        return { kind: "toggle_mouse" };
+    }
+
     if (command === "/mode") {
-        const activeId = state.activeThreadId;
-        const activeThread = activeId !== undefined ? state.threads[activeId] : undefined;
-        if (activeThread === undefined) {
-            return { kind: "error", message: "Select a thread before changing execution mode." };
+        const resolved = resolveWritableActiveThread(state, "changing execution mode");
+        if (!resolved.ok) {
+            return { kind: "error", message: resolved.message };
         }
-        if (isReadOnlyThread(activeThread)) {
-            return {
-                kind: "error",
-                message:
-                    activeThread.lifecycle === "archived"
-                        ? "Thread is archived (read-only)."
-                        : "Thread is terminated (read-only).",
-            };
-        }
+        const activeThread = resolved.thread;
         const driver = state.drivers.find(
             (entry) => entry.config.id === activeThread.driverInstanceId,
         );
@@ -535,6 +868,63 @@ export function parseTuiSlashCommand(
         };
     }
 
+    if (command === "/approval") {
+        const resolved = resolveWritableActiveThread(state, "changing approval profile");
+        if (!resolved.ok) {
+            return { kind: "error", message: resolved.message };
+        }
+        const parsed = parseApprovalProfileInput(arg);
+        if (parsed === undefined) {
+            return {
+                kind: "error",
+                message:
+                    'Unknown approval profile. Use: "plan", "supervised", "workspace-auto", or "full-auto".',
+            };
+        }
+        return {
+            kind: "set_approval_profile",
+            threadId: resolved.thread.id,
+            approvalProfile: parsed,
+        };
+    }
+
+    if (command === "/compact") {
+        const resolved = resolveWritableActiveThread(state, "compacting context");
+        if (!resolved.ok) {
+            return { kind: "error", message: resolved.message };
+        }
+        return { kind: "compact_thread", threadId: resolved.thread.id };
+    }
+
+    if (command === "/fork") {
+        const activeId = state.activeThreadId;
+        const activeThread = activeId !== undefined ? state.threads[activeId] : undefined;
+        if (activeThread === undefined) {
+            return { kind: "error", message: "Select a thread before forking." };
+        }
+        return {
+            kind: "fork_thread",
+            threadId: activeThread.id,
+            ...(arg.length > 0 ? { title: arg } : {}),
+        };
+    }
+
+    if (command === "/clear") {
+        const resolved = resolveWritableActiveThread(state, "clearing history");
+        if (!resolved.ok) {
+            return { kind: "error", message: resolved.message };
+        }
+        return { kind: "clear_thread", threadId: resolved.thread.id };
+    }
+
+    if (command === "/rollback") {
+        const resolved = resolveWritableActiveThread(state, "rolling back");
+        if (!resolved.ok) {
+            return { kind: "error", message: resolved.message };
+        }
+        return { kind: "rollback_thread", threadId: resolved.thread.id };
+    }
+
     if (command === "/new") {
         const defaults = resolveNewThreadDefaults(state);
         if (defaults.projectId === undefined) {
@@ -553,7 +943,18 @@ export function parseTuiSlashCommand(
         };
     }
 
-    return undefined;
+    // Allow known provider/skill slash commands to pass through to the agent driver.
+    const activeDetail =
+        state.activeThreadId !== undefined ? state.threadDetails[state.activeThreadId] : undefined;
+    if (!isUnknownSlashCommand(trimmed, activeDetail?.availableCommands, state.skills)) {
+        return undefined;
+    }
+
+    return {
+        kind: "unknown",
+        command,
+        message: `Unknown slash command "${command}". Type /help or / to see available commands.`,
+    };
 }
 
 export function formatKeybindingHelpLine(mode: TuiMode, columns: number): string {
@@ -580,6 +981,328 @@ export function formatCompactTokenCount(tokens: number): string {
         return `${(tokens / 1_000).toFixed(1)}k`;
     }
     return String(Math.round(tokens));
+}
+
+export function formatFriendlyModelLabel(
+    thread?: ThreadRecord,
+    driver?: DriverStatusEntry,
+): string {
+    const selectedId = thread?.model ?? driver?.config.model;
+    const models = driver?.models ?? [];
+    let baseLabel: string | undefined;
+
+    if (selectedId !== undefined && selectedId.trim().length > 0) {
+        const matched = models.find((m) => m.id === selectedId);
+        baseLabel = matched?.label?.trim() || selectedId.trim();
+    } else {
+        const defaultModel = models.find((m) => m.isDefault);
+        if (defaultModel !== undefined) {
+            baseLabel = defaultModel.label?.trim() || defaultModel.id;
+        }
+    }
+
+    if (!baseLabel) {
+        const driverName = driver?.config.name?.trim();
+        if (driverName && driverName.toUpperCase() !== "ACP") {
+            baseLabel = driverName;
+        } else if (thread?.driverKind === "acp") {
+            baseLabel = driverName && driverName.toUpperCase() !== "ACP" ? driverName : "Agent";
+        } else {
+            baseLabel = thread?.driverKind ?? "no model";
+        }
+    }
+
+    const effortSuffix =
+        thread?.reasoningEffort !== undefined && thread.reasoningEffort !== "none"
+            ? ` (${thread.reasoningEffort})`
+            : "";
+    return `${baseLabel}${effortSuffix}`;
+}
+
+export function formatCacheHitRate(
+    thread?: Pick<ThreadRecord, "latestInputTokens" | "latestCachedTokens">,
+): string {
+    if (
+        thread === undefined ||
+        thread.latestCachedTokens === undefined ||
+        thread.latestCachedTokens <= 0
+    ) {
+        return "";
+    }
+    const denom = (thread.latestInputTokens ?? 0) + thread.latestCachedTokens;
+    if (denom <= 0) {
+        return "";
+    }
+    const pct = Math.min(100, Math.max(0, Math.round((thread.latestCachedTokens / denom) * 100)));
+    return `cache ${pct}%`;
+}
+
+export function formatToolSurfaceSummary(stats?: ThreadToolSurfaceStats): string {
+    if (stats === undefined) {
+        return "";
+    }
+    return `tools ${stats.directCount}c/${stats.searchableCount}d`;
+}
+
+export interface TelemetryFooterOptions {
+    readonly columns: number;
+    readonly thread?: ThreadRecord;
+    readonly project?: ProjectRecord;
+    readonly driver?: DriverStatusEntry;
+    readonly executionMode: ExecutionMode;
+    readonly approvalProfile: ApprovalProfile;
+    readonly toolSurfaceStats?: ThreadToolSurfaceStats;
+    readonly bots: readonly BotStatusEntry[];
+    readonly mouseEnabled?: boolean;
+    readonly inlineMode?: boolean;
+}
+
+export function formatTelemetryFooter(opts: TelemetryFooterOptions): string {
+    const budget = Math.max(10, Math.floor(opts.columns) - 2);
+    const wide = opts.columns >= 112;
+    const ctxText = opts.thread !== undefined ? formatThreadContextSummary(opts.thread) : "";
+    const cacheText = formatCacheHitRate(opts.thread);
+    const modeText = formatExecutionModeLabel(opts.executionMode, wide ? "long" : "compact");
+    const approvalText = opts.approvalProfile;
+    const hostInstance = opts.thread?.target.instance ?? opts.project?.target.instance;
+    const hostText =
+        hostInstance !== undefined && hostInstance.length > 0 ? `[${hostInstance}]` : "";
+    const toolsText = formatToolSurfaceSummary(opts.toolSurfaceStats);
+    const botsConnected = countConnectedBots(opts.bots);
+    const botsText = opts.bots.length > 0 ? `Bots ${botsConnected}/${opts.bots.length}` : "";
+    const mouseText = opts.mouseEnabled ? "mouse" : "";
+    const hintsText = wide
+        ? "^B sidebar · ^K palette · ^O tools · ? help"
+        : "^B tree ^K pal ? help";
+
+    // Prioritized segments: always preserve ctx/cache/mode/approval/host first, then append extras as width permits.
+    const prioritized = [
+        ctxText,
+        cacheText,
+        modeText,
+        approvalText,
+        hostText,
+        toolsText,
+        botsText,
+        mouseText,
+        hintsText,
+    ].filter((part) => part.length > 0);
+
+    const sep = " · ";
+    const sepWidth = stringWidth(sep);
+    const chosen: string[] = [];
+    let usedWidth = 0;
+
+    for (const segment of prioritized) {
+        const segWidth = stringWidth(segment);
+        const needed = chosen.length === 0 ? segWidth : sepWidth + segWidth;
+        if (usedWidth + needed <= budget) {
+            chosen.push(segment);
+            usedWidth += needed;
+        }
+    }
+
+    if (chosen.length === 0 && prioritized.length > 0) {
+        return truncateToWidth(prioritized[0], budget);
+    }
+    return chosen.join(sep);
+}
+
+export interface ModelPickerOption {
+    readonly key: string;
+    readonly driverInstanceId: string;
+    readonly driverName: string;
+    readonly driverKind: DriverKind;
+    readonly modelId?: string;
+    readonly modelLabel: string;
+    readonly contextWindow?: number;
+    readonly isFavorite: boolean;
+    readonly isCurrent: boolean;
+    readonly available: boolean;
+    readonly quotaSummary?: string;
+    readonly reasoningLevels?: readonly ReasoningEffort[];
+}
+
+export function getModelPickerOptions(
+    state: HarnessClientState,
+    activeThread?: ThreadRecord,
+): ModelPickerOption[] {
+    const favSet = new Set<string>(
+        state.favoriteModels.map((fav) => `${fav.driverInstanceId}::${fav.model}`),
+    );
+    const options: ModelPickerOption[] = [];
+
+    for (const driver of state.drivers) {
+        if (!driver.config.enabled) {
+            continue;
+        }
+        const discovered = driver.models ?? [];
+        if (discovered.length > 0) {
+            for (const model of discovered) {
+                const isCurrent =
+                    activeThread !== undefined &&
+                    activeThread.driverInstanceId === driver.config.id &&
+                    (activeThread.model === model.id ||
+                        (activeThread.model === undefined && model.isDefault === true));
+                options.push({
+                    key: `${driver.config.id}::${model.id}`,
+                    driverInstanceId: driver.config.id,
+                    driverName: driver.config.name,
+                    driverKind: driver.config.driver,
+                    modelId: model.id,
+                    modelLabel: model.label?.trim() || model.id,
+                    ...(model.contextWindow !== undefined
+                        ? { contextWindow: model.contextWindow }
+                        : {}),
+                    isFavorite: favSet.has(`${driver.config.id}::${model.id}`),
+                    isCurrent,
+                    available: driver.available,
+                    ...(driver.quotaSummary !== undefined
+                        ? { quotaSummary: driver.quotaSummary }
+                        : {}),
+                    ...(model.reasoningLevels !== undefined
+                        ? { reasoningLevels: model.reasoningLevels }
+                        : driver.reasoningLevels !== undefined
+                          ? { reasoningLevels: driver.reasoningLevels }
+                          : {}),
+                });
+            }
+        } else {
+            const fallbackModel = driver.config.model;
+            const isCurrent =
+                activeThread !== undefined && activeThread.driverInstanceId === driver.config.id;
+            options.push({
+                key: `${driver.config.id}::${fallbackModel ?? ""}`,
+                driverInstanceId: driver.config.id,
+                driverName: driver.config.name,
+                driverKind: driver.config.driver,
+                ...(fallbackModel !== undefined ? { modelId: fallbackModel } : {}),
+                modelLabel: fallbackModel ?? driver.config.name,
+                isFavorite:
+                    fallbackModel !== undefined &&
+                    favSet.has(`${driver.config.id}::${fallbackModel}`),
+                isCurrent,
+                available: driver.available,
+                ...(driver.quotaSummary !== undefined ? { quotaSummary: driver.quotaSummary } : {}),
+                ...(driver.reasoningLevels !== undefined
+                    ? { reasoningLevels: driver.reasoningLevels }
+                    : {}),
+            });
+        }
+    }
+
+    options.sort((a, b) => {
+        if (a.isCurrent !== b.isCurrent) {
+            return a.isCurrent ? -1 : 1;
+        }
+        if (a.isFavorite !== b.isFavorite) {
+            return a.isFavorite ? -1 : 1;
+        }
+        if (a.available !== b.available) {
+            return a.available ? -1 : 1;
+        }
+        return (
+            compareStrings(a.driverName, b.driverName) || compareStrings(a.modelLabel, b.modelLabel)
+        );
+    });
+    return options;
+}
+
+export interface AtMentionContext {
+    readonly query: string;
+    readonly startGrapheme: number;
+    readonly endGrapheme: number;
+}
+
+export function extractAtMentionContext(text: string, cursor: number): AtMentionContext | null {
+    const graphemes = splitGraphemes(text);
+    const pos = Math.max(0, Math.min(graphemes.length, Math.floor(cursor)));
+    let i = pos - 1;
+    while (i >= 0) {
+        const g = graphemes[i];
+        if (g === "@") {
+            // Require start of text or whitespace before '@' so emails like a@b.com don't trigger.
+            if (i === 0 || /\s/u.test(graphemes[i - 1])) {
+                const query = graphemes.slice(i + 1, pos).join("");
+                return { query, startGrapheme: i, endGrapheme: pos };
+            }
+            return null;
+        }
+        if (/\s/u.test(g)) {
+            return null;
+        }
+        i -= 1;
+    }
+    return null;
+}
+
+export function formatCollapsedStepSummary(item: ToolCallStepItem | ThinkingStepItem): string {
+    if (item.kind === "thinking") {
+        const preview = previewText(item.text, 72);
+        const tag = item.streaming ? "thinking…" : "thinking";
+        return preview.length > 0 ? `~ ${tag} · ${preview}` : `~ ${tag}`;
+    }
+    const glyph =
+        item.status === "completed"
+            ? "✓"
+            : item.status === "failed"
+              ? "✗"
+              : item.status === "cancelled"
+                ? "⊘"
+                : "●";
+    const dur = item.durationMs !== undefined ? ` (${item.durationMs}ms)` : "";
+    let detail = "";
+    if (item.error && item.error.trim().length > 0) {
+        detail = previewText(item.error, 64);
+    } else if (item.output && item.output.trim().length > 0) {
+        detail = previewText(item.output, 64);
+    } else {
+        const inputStr = previewJson(item.input, 60);
+        if (inputStr.length > 0 && inputStr !== "{}") {
+            detail = inputStr;
+        }
+    }
+    return detail.length > 0
+        ? `${glyph} ${item.toolName}${dur} — ${detail}`
+        : `${glyph} ${item.toolName}${dur}`;
+}
+
+export function formatExpandedStepLines(
+    item: ToolCallStepItem | ThinkingStepItem,
+    width: number,
+): string[] {
+    const bodyWidth = Math.max(8, Math.floor(width) - 2);
+    if (item.kind === "thinking") {
+        const header = item.streaming ? "~ [thinking…]" : "~ [thinking]";
+        const body = wrapLinesToWidth(item.text.split(/\r?\n/u), bodyWidth).map((l) => `  ${l}`);
+        return [header, ...body];
+    }
+    const header = formatCollapsedStepSummary(item);
+    const lines: string[] = [header];
+    try {
+        const formattedInput = JSON.stringify(item.input, null, 2);
+        if (formattedInput && formattedInput !== "{}") {
+            lines.push("  args:");
+            for (const line of wrapLinesToWidth(formattedInput.split(/\r?\n/u), bodyWidth - 2)) {
+                lines.push(`    ${line}`);
+            }
+        }
+    } catch {
+        // ignore unserializable input
+    }
+    if (item.output && item.output.trim().length > 0) {
+        lines.push("  output:");
+        for (const line of wrapLinesToWidth(item.output.split(/\r?\n/u), bodyWidth - 2)) {
+            lines.push(`    ${line}`);
+        }
+    }
+    if (item.error && item.error.trim().length > 0) {
+        lines.push("  error:");
+        for (const line of wrapLinesToWidth(item.error.split(/\r?\n/u), bodyWidth - 2)) {
+            lines.push(`    ${line}`);
+        }
+    }
+    return lines;
 }
 
 export function formatThreadContextSummary(thread: ThreadRecord): string {
@@ -702,6 +1425,7 @@ export function buildTreeRows(
     const projectBuckets: Array<{
         readonly projectId: string;
         readonly name: string;
+        readonly instance: string;
         readonly targetLabel: string;
         readonly threads: ThreadRecord[];
     }> = [];
@@ -711,6 +1435,7 @@ export function buildTreeRows(
         projectBuckets.push({
             projectId: project.id,
             name: project.name,
+            instance: project.target.instance,
             targetLabel: `${project.target.instance}:${project.target.path}`,
             threads: threadsByProject.get(project.id) ?? [],
         });
@@ -725,6 +1450,7 @@ export function buildTreeRows(
         projectBuckets.push({
             projectId,
             name: projectId,
+            instance: firstTarget?.instance ?? "local",
             targetLabel:
                 firstTarget !== undefined ? `${firstTarget.instance}:${firstTarget.path}` : "",
             threads,
@@ -743,6 +1469,7 @@ export function buildTreeRows(
             key: `project:${bucket.projectId}`,
             projectId: bucket.projectId,
             name: bucket.name,
+            instance: bucket.instance,
             targetLabel: bucket.targetLabel,
             threadCount: bucket.threads.length,
             pendingApprovalCount: pendingTotal,
@@ -884,9 +1611,13 @@ export function getSelectableThreadRows(rows: readonly TreeRow[]): TreeThreadRow
     return result;
 }
 
+export function getSelectableTreeRows(rows: readonly TreeRow[]): TreeRow[] {
+    return [...rows];
+}
+
 export function computeTreeWindow(
     rows: readonly TreeRow[],
-    activeThreadId: string | undefined,
+    activeThreadIdOrKey: string | undefined,
     maxVisibleRows: number,
 ): TreeWindow {
     if (rows.length === 0 || maxVisibleRows <= 0) {
@@ -897,8 +1628,13 @@ export function computeTreeWindow(
     }
 
     const activeIndex =
-        activeThreadId !== undefined
-            ? rows.findIndex((row) => row.kind === "thread" && row.threadId === activeThreadId)
+        activeThreadIdOrKey !== undefined
+            ? rows.findIndex(
+                  (row) =>
+                      row.key === activeThreadIdOrKey ||
+                      (row.kind === "thread" && row.threadId === activeThreadIdOrKey) ||
+                      (row.kind === "project" && row.projectId === activeThreadIdOrKey),
+              )
             : -1;
 
     const maxStart = rows.length - maxVisibleRows;

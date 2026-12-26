@@ -21,6 +21,7 @@ import {
 } from "@portable-devshell/harness-client-runtime";
 import {
     APPROVAL_DECISION_PAST_TENSE,
+    BUILTIN_TUI_SLASH_COMMANDS,
     EXECUTION_MODES,
     buildTreeRows,
     computeDetailScrollWindow,
@@ -28,15 +29,27 @@ import {
     countConnectedBots,
     cycleExecutionMode,
     deleteLastGrapheme,
+    extractAtMentionContext,
+    filterSlashSuggestions,
     formatApprovalInputPreview,
     formatBotsStatusBadge,
     formatBotsSummary,
+    formatCacheHitRate,
+    formatCollapsedStepSummary,
     formatExecutionModeLabel,
+    formatExpandedStepLines,
+    formatFriendlyModelLabel,
     formatKeybindingHelpLine,
     formatStepLine,
+    formatTelemetryFooter,
+    formatToolSurfaceSummary,
     formatTuiHelpSummary,
     getAvailableExecutionModes,
+    getModelPickerOptions,
     getSelectableThreadRows,
+    getSelectableTreeRows,
+    isUnknownSlashCommand,
+    parseApprovalProfileInput,
     parseExecutionModeInput,
     parseTuiSlashCommand,
     resolveEffectiveApprovalProfile,
@@ -56,6 +69,8 @@ import {
     NO_RUNNING_DAEMON_MESSAGE,
     createDynamicTokenResolver,
     discoverLocalRuntime,
+    formatCliHelp,
+    formatCliUsage,
     parseCliArgs,
     resolveCliConnection,
     resolveDefaultDataDirs,
@@ -1779,12 +1794,324 @@ describe("globalSettings defaults, thread creation, and /bots status", () => {
             title: "Sprint planning",
         });
 
-        // Unknown / provider slash commands pass through to normal message sending
-        assert.equal(parseTuiSlashCommand("/compact", state), undefined);
+        // /compact is now a first-class built-in command
+        assert.deepEqual(parseTuiSlashCommand("/compact", state), {
+            kind: "compact_thread",
+            threadId: "t-1",
+        });
         assert.equal(parseTuiSlashCommand("hello world", state), undefined);
 
         // Compact 80x24 help lines never exceed columns - 4
         assert.ok(stringWidth(formatKeybindingHelpLine("browse", 80)) <= 76);
         assert.ok(stringWidth(formatKeybindingHelpLine("compose", 80)) <= 76);
+    });
+});
+
+describe("Phase 2 Cockpit ViewModel: unknown slash guard, 0-thread remote projects, telemetry footer, and --inline CLI flag", () => {
+    it("blocks unknown slash commands with unknown guard while passing through registered provider/skill commands and paths", () => {
+        const project = makeProject("p-1", "Workspace");
+        const thread = makeThread({
+            id: "t-1",
+            sid: "a1b2c3",
+            projectId: "p-1",
+            path: "/a1b2c3/main",
+        });
+        const state = makeState({
+            activeThreadId: "t-1",
+            projects: { [project.id]: project },
+            threads: { [thread.id]: thread },
+            skills: [
+                {
+                    name: "/review-pr",
+                    description: "Review a pull request",
+                    source: "skill",
+                },
+            ],
+            threadDetails: {
+                "t-1": {
+                    seq: 1,
+                    eventLogId: "log-1",
+                    turns: [],
+                    queuedTurns: [],
+                    items: [],
+                    diff: [],
+                    diffComments: [],
+                    permissionRules: [],
+                    availableCommands: [
+                        {
+                            name: "plan-mode",
+                            description: "Provider plan mode",
+                            source: "provider",
+                        },
+                    ],
+                },
+            },
+        });
+
+        // Unknown typo commands MUST NOT fall through to LLM
+        assert.equal(isUnknownSlashCommand("/mdoe"), true);
+        assert.equal(isUnknownSlashCommand("/foo bar"), true);
+        const typoResult = parseTuiSlashCommand("/mdoe", state);
+        assert.equal(typoResult?.kind, "unknown");
+        if (typoResult?.kind === "unknown") {
+            assert.equal(typoResult.command, "/mdoe");
+            assert.match(typoResult.message, /Unknown slash command/);
+        }
+
+        // Known built-in commands parse cleanly
+        assert.equal(BUILTIN_TUI_SLASH_COMMANDS.length >= 16, true);
+        assert.deepEqual(parseTuiSlashCommand("/model claude", state), {
+            kind: "open_model_picker",
+            query: "claude",
+        });
+        assert.deepEqual(parseTuiSlashCommand("/approval full-auto", state), {
+            kind: "set_approval_profile",
+            threadId: "t-1",
+            approvalProfile: "full-auto",
+        });
+        assert.equal(parseApprovalProfileInput("workspace-auto"), "workspace-auto");
+        assert.deepEqual(parseTuiSlashCommand("/fork experiment", state), {
+            kind: "fork_thread",
+            threadId: "t-1",
+            title: "experiment",
+        });
+        assert.deepEqual(parseTuiSlashCommand("/diff", state), { kind: "switch_tab", tab: "diff" });
+        assert.deepEqual(parseTuiSlashCommand("/approvals", state), {
+            kind: "switch_tab",
+            tab: "approvals",
+        });
+        assert.deepEqual(parseTuiSlashCommand("/board", state), {
+            kind: "switch_tab",
+            tab: "memory",
+        });
+        assert.deepEqual(parseTuiSlashCommand("/copy", state), { kind: "copy_latest" });
+        assert.deepEqual(parseTuiSlashCommand("/mouse on", state), {
+            kind: "toggle_mouse",
+            enabled: true,
+        });
+        assert.deepEqual(parseTuiSlashCommand("/quit", state), { kind: "quit" });
+        assert.deepEqual(parseTuiSlashCommand("/exit", state), { kind: "quit" });
+
+        // Provider & skill slash commands pass through (return undefined -> sent to agent)
+        assert.equal(
+            isUnknownSlashCommand(
+                "/review-pr 42",
+                state.threadDetails["t-1"].availableCommands,
+                state.skills,
+            ),
+            false,
+        );
+        assert.equal(parseTuiSlashCommand("/review-pr 42", state), undefined);
+        assert.equal(parseTuiSlashCommand("/plan-mode", state), undefined);
+
+        // Absolute filesystem paths are not flagged as unknown slash commands
+        assert.equal(isUnknownSlashCommand("/usr/local/bin/node"), false);
+        assert.equal(parseTuiSlashCommand("/usr/local/bin/node", state), undefined);
+
+        // filterSlashSuggestions merges built-ins + availableCommands + skills
+        const merged = filterSlashSuggestions(
+            "/",
+            state.threadDetails["t-1"].availableCommands,
+            state.skills,
+        );
+        assert.ok(merged.some((s) => s.name === "/model"));
+        assert.ok(merged.some((s) => s.name === "/plan-mode" && s.source === "provider"));
+        assert.ok(merged.some((s) => s.name === "/review-pr" && s.source === "skill"));
+
+        const filtered = filterSlashSuggestions(
+            "/rev",
+            state.threadDetails["t-1"].availableCommands,
+            state.skills,
+        );
+        assert.equal(filtered[0]?.name, "/review-pr");
+    });
+
+    it("makes 0-thread remote DevShell projects selectable in tree rows with targetLabel and instance", () => {
+        const remoteProject: ProjectRecord = {
+            id: "proj-gpu",
+            name: "gpu-training-worker",
+            target: { instance: "ssh-gpu-01", path: "/srv/train" },
+            createdAt: "2026-01-01T00:00:00.000Z",
+            updatedAt: "2026-01-01T00:00:00.000Z",
+        };
+        const localProject = makeProject("proj-local", "api-server", "/workspace/api");
+        const localThread = makeThread({
+            id: "t-api",
+            sid: "a1b2c3",
+            projectId: "proj-local",
+            path: "/a1b2c3/main",
+        });
+
+        const state = makeState({
+            activeThreadId: "t-api",
+            projects: {
+                [remoteProject.id]: remoteProject,
+                [localProject.id]: localProject,
+            },
+            threads: {
+                [localThread.id]: localThread,
+            },
+        });
+
+        const rows = buildTreeRows(state);
+        const selectableAll = getSelectableTreeRows(rows);
+        assert.equal(selectableAll.length, 3);
+
+        const gpuRow = selectableAll.find(
+            (r) => r.kind === "project" && r.projectId === "proj-gpu",
+        );
+        assert.ok(gpuRow !== undefined && gpuRow.kind === "project");
+        if (gpuRow && gpuRow.kind === "project") {
+            assert.equal(gpuRow.instance, "ssh-gpu-01");
+            assert.equal(gpuRow.targetLabel, "ssh-gpu-01:/srv/train");
+            assert.equal(gpuRow.threadCount, 0);
+        }
+
+        // computeTreeWindow anchors cleanly on a project row key
+        const win = computeTreeWindow(rows, "project:proj-gpu", 2);
+        assert.ok(win.rows.some((r) => r.key === "project:proj-gpu"));
+    });
+
+    it("formats friendly model labels (never raw ACP) and DeepSeek-style telemetry footers across 80 and 160 cols", () => {
+        const acpDriver: DriverStatusEntry = {
+            ...makeDriverEntry("drv-acp", { name: "ACP", driver: "acp" }),
+            models: [
+                {
+                    id: "deepseek-r1",
+                    label: "DeepSeek R1",
+                    contextWindow: 200_000,
+                    isDefault: true,
+                },
+                { id: "claude-sonnet-4", label: "Claude Sonnet 4", contextWindow: 200_000 },
+            ],
+            quotaSummary: "92% rem",
+        };
+        const thread = makeThread({
+            id: "t-1",
+            sid: "a1b2c3",
+            projectId: "p-1",
+            path: "/a1b2c3/main",
+            driverInstanceId: "drv-acp",
+            driverKind: "acp",
+            model: "claude-sonnet-4",
+            reasoningEffort: "high",
+            target: { instance: "ssh-gpu-01", path: "/srv/train" },
+            latestInputTokens: 14_200,
+            latestCachedTokens: 74_550,
+            contextWindow: 200_000,
+        });
+
+        assert.equal(formatFriendlyModelLabel(thread, acpDriver), "Claude Sonnet 4 (high)");
+        const defaultThread = { ...thread, model: undefined, reasoningEffort: undefined };
+        assert.equal(formatFriendlyModelLabel(defaultThread, acpDriver), "DeepSeek R1");
+        const bareAcpDriver: DriverStatusEntry = makeDriverEntry("drv-bare", {
+            name: "ACP",
+            driver: "acp",
+        });
+        assert.equal(formatFriendlyModelLabel(defaultThread, bareAcpDriver), "Agent");
+
+        assert.equal(formatCacheHitRate(thread), "cache 84%");
+        const toolStats = {
+            directCount: 3,
+            searchableCount: 6,
+            exposureMode: "deferred" as const,
+            devshellEnabled: true,
+        };
+        assert.equal(formatToolSurfaceSummary(toolStats), "tools 3c/6d");
+
+        const bots: BotStatusEntry[] = [
+            makeBotEntry("b1", "TG", "telegram", true, "running"),
+            makeBotEntry("b2", "DC", "discord", false, "stopped"),
+        ];
+
+        const footer80 = formatTelemetryFooter({
+            columns: 80,
+            thread,
+            driver: acpDriver,
+            executionMode: "local-hybrid",
+            approvalProfile: "full-auto",
+            toolSurfaceStats: toolStats,
+            bots,
+        });
+        assert.ok(stringWidth(footer80) <= 78, `80-col footer overflowed: "${footer80}"`);
+        assert.match(footer80, /ctx 14\.2k\/200\.0k \(7%\)/);
+        assert.match(footer80, /cache 84%/);
+        assert.match(footer80, /Hybrid/);
+        assert.match(footer80, /full-auto/);
+
+        const footer160 = formatTelemetryFooter({
+            columns: 160,
+            thread,
+            driver: acpDriver,
+            executionMode: "devshell-strict",
+            approvalProfile: "workspace-auto",
+            toolSurfaceStats: toolStats,
+            bots,
+            mouseEnabled: true,
+        });
+        assert.ok(stringWidth(footer160) <= 158, `160-col footer overflowed: "${footer160}"`);
+        assert.match(footer160, /Full DevShell/);
+        assert.match(footer160, /\[ssh-gpu-01\]/);
+        assert.match(footer160, /tools 3c\/6d/);
+        assert.match(footer160, /Bots 1\/2/);
+        assert.match(footer160, /mouse/);
+
+        // Model picker sorts active & favorite first
+        const stateWithFavs = makeState({
+            activeThreadId: "t-1",
+            threads: { "t-1": thread },
+            drivers: [acpDriver],
+            favoriteModels: [{ driverInstanceId: "drv-acp", model: "deepseek-r1" }],
+        });
+        const pickerOpts = getModelPickerOptions(stateWithFavs, thread);
+        assert.equal(pickerOpts.length, 2);
+        assert.equal(pickerOpts[0].modelId, "claude-sonnet-4");
+        assert.equal(pickerOpts[0].isCurrent, true);
+        assert.equal(pickerOpts[1].modelId, "deepseek-r1");
+        assert.equal(pickerOpts[1].isFavorite, true);
+    });
+
+    it("formats collapsed & expanded steps and extracts @file mention context cleanly", () => {
+        const toolItem = {
+            kind: "tool_call" as const,
+            id: "s-1",
+            threadId: "t-1",
+            turnId: "turn-1",
+            seq: 1,
+            callId: "c-1",
+            toolName: "ds_bash_run",
+            source: "bridge" as const,
+            input: { command: "pnpm test" },
+            status: "completed" as const,
+            output: "all 42 tests passed",
+            durationMs: 120,
+            createdAt: "2026-01-01T00:00:00.000Z",
+        };
+        const collapsed = formatCollapsedStepSummary(toolItem);
+        assert.equal(collapsed, "✓ ds_bash_run (120ms) — all 42 tests passed");
+
+        const expanded = formatExpandedStepLines(toolItem, 60);
+        assert.ok(expanded.length >= 4);
+        assert.ok(expanded.some((l) => l.includes("args:")));
+        assert.ok(expanded.some((l) => l.includes("output:")));
+
+        assert.deepEqual(extractAtMentionContext("check @src/App", 14), {
+            query: "src/App",
+            startGrapheme: 6,
+            endGrapheme: 14,
+        });
+        assert.equal(extractAtMentionContext("email foo@bar.com", 17), null);
+    });
+
+    it("parses --inline CLI flag and documents it in CLI help", () => {
+        assert.deepEqual(parseCliArgs(["--inline", "--url", "http://127.0.0.1:17920"], {}), {
+            url: "http://127.0.0.1:17920",
+            token: undefined,
+            thread: undefined,
+            inline: true,
+            help: false,
+        });
+        assert.match(formatCliUsage(), /--inline/);
+        assert.equal(formatCliHelp, formatCliUsage);
     });
 });

@@ -8,6 +8,7 @@ import { render } from "ink";
 import { HarnessClient } from "@portable-devshell/harness-client-runtime";
 import { HarnessTuiApp } from "./App.js";
 import { createNodeWebSocketFactory } from "./NodeSocketAdapter.js";
+import { DiffStdoutStream, TerminalScreenSession } from "./TerminalScreen.js";
 
 export const DEFAULT_HARNESS_URL = "http://127.0.0.1:17920";
 export const NO_RUNNING_DAEMON_MESSAGE =
@@ -17,6 +18,7 @@ export interface HarnessTuiCliOptions {
     readonly url: string;
     readonly token?: string;
     readonly thread?: string;
+    readonly inline?: boolean;
     readonly help: boolean;
 }
 
@@ -193,6 +195,10 @@ function detectExplicitConnectionArgs(
         }
         if (arg === "--thread") {
             i += 1;
+            continue;
+        }
+        if (arg === "--inline") {
+            continue;
         }
     }
 
@@ -207,12 +213,17 @@ export function parseCliArgs(
     let token =
         env.DEVSHELL_HARNESS_TOKEN?.trim() || env.DEVSHELL_GATEWAY_TOKEN?.trim() || undefined;
     let thread: string | undefined;
+    let inline = false;
     let help = false;
 
     for (let i = 0; i < argv.length; i += 1) {
         const arg = argv[i];
         if (arg === "--help" || arg === "-h") {
             help = true;
+            continue;
+        }
+        if (arg === "--inline") {
+            inline = true;
             continue;
         }
         if (arg === "--url" || arg.startsWith("--url=")) {
@@ -236,7 +247,7 @@ export function parseCliArgs(
         throw new Error(`Unknown argument: ${arg}`);
     }
 
-    return { url, token, thread, help };
+    return { url, token, thread, ...(inline ? { inline: true } : {}), help };
 }
 
 export function resolveCliConnection(
@@ -291,12 +302,15 @@ export function formatCliUsage(): string {
         `  --url <url>        Harness daemon base URL (default: auto-discover runtime.json, $DEVSHELL_HARNESS_URL, or ${DEFAULT_HARNESS_URL})`,
         "  --token <token>    Loopback/gateway bearer token (default: auto-discover runtime.json or $DEVSHELL_HARNESS_TOKEN)",
         "  --thread <target>  Initial thread ID or canonical /<sid>/... path",
+        "  --inline           Stay in inline terminal mode without alternate screen",
         "  -h, --help         Show this help message",
         "",
         "Environment:",
         "  DEVSHELL_HARNESS_DATA_DIR  Directory containing runtime.json (default: ~/.devshell/extensions/harness)",
     ].join("\n");
 }
+
+export const formatCliHelp = formatCliUsage;
 
 export function createDynamicTokenResolver(
     options: HarnessTuiCliOptions,
@@ -367,40 +381,111 @@ export async function runHarnessTuiCli(
             })(wsUrl),
     });
 
+    const inlineMode = Boolean(options.inline);
+    const diffStdout = new DiffStdoutStream(process.stdout, {
+        mode: inlineMode ? "inline" : "alt-screen",
+    });
+    const screenSession = new TerminalScreenSession({
+        stdout: process.stdout,
+        stdin: process.stdin,
+        diffStream: diffStdout,
+    });
+
     client.connect();
 
-    let cleanedUp = false;
-    const instance = render(
-        React.createElement(HarnessTuiApp, {
-            client,
-            initialThreadId: options.thread,
-            onQuit: () => {
-                shutdown();
-            },
-        }),
-    );
+    screenSession.enter({
+        altScreen: !inlineMode,
+        bracketedPaste: true,
+        kittyKeyboard: !inlineMode,
+        mouse: false,
+    });
 
-    const shutdown = (): void => {
+    let cleanedUp = false;
+    let instance: ReturnType<typeof render> | undefined;
+
+    const cleanup = (): void => {
         if (cleanedUp) {
             return;
         }
         cleanedUp = true;
-        instance.unmount();
+        try {
+            instance?.unmount();
+        } catch {
+            // ignore unmount errors during forced teardown
+        }
+        try {
+            screenSession.leave();
+        } catch {
+            // ignore terminal restore errors
+        }
+        try {
+            diffStdout.end();
+            diffStdout.dispose();
+        } catch {
+            // ignore stream cleanup errors
+        }
+        try {
+            if (
+                process.stdin.isTTY &&
+                process.stdin.isRaw &&
+                typeof process.stdin.setRawMode === "function"
+            ) {
+                process.stdin.setRawMode(false);
+            }
+            if (typeof process.stdin.pause === "function") {
+                process.stdin.pause();
+            }
+            if (typeof process.stdin.unref === "function") {
+                process.stdin.unref();
+            }
+        } catch {
+            // ignore raw mode restore errors
+        }
         client.disconnect();
+    };
+
+    const handleFatalError = (error: unknown): void => {
+        cleanup();
+        const message = error instanceof Error ? (error.stack ?? error.message) : String(error);
+        process.stderr.write(`devshell-harness-tui fatal error: ${message}\n`);
+        process.exitCode = 1;
     };
 
     const signals: readonly NodeJS.Signals[] = ["SIGINT", "SIGTERM", "SIGHUP"];
     for (const signal of signals) {
-        process.on(signal, shutdown);
+        process.on(signal, cleanup);
     }
+    process.on("uncaughtException", handleFatalError);
+    process.on("unhandledRejection", handleFatalError);
 
     try {
+        instance = render(
+            React.createElement(HarnessTuiApp, {
+                client,
+                initialThreadId: options.thread,
+                screenSession,
+                diffStdout,
+                inlineMode,
+                stdin: process.stdin,
+                onQuit: () => {
+                    cleanup();
+                },
+            }),
+            {
+                stdout: diffStdout as unknown as NodeJS.WriteStream,
+                stdin: process.stdin,
+                exitOnCtrlC: false,
+                patchConsole: false,
+            },
+        );
         await instance.waitUntilExit();
     } finally {
         for (const signal of signals) {
-            process.off(signal, shutdown);
+            process.off(signal, cleanup);
         }
-        client.disconnect();
+        process.off("uncaughtException", handleFatalError);
+        process.off("unhandledRejection", handleFatalError);
+        cleanup();
     }
 }
 
