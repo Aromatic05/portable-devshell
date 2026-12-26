@@ -25,6 +25,7 @@ import {
     type ThreadRecord,
     type ThreadToolSurfaceStats,
     type TurnRecord,
+    type VcsMutationResult,
     type WsClientMessage,
     type WsServerMessage,
 } from "@portable-devshell/harness-contracts";
@@ -3227,6 +3228,156 @@ describe("HarnessClient & ConnectionSupervisor", () => {
             });
         }
         await Promise.all(cmdPromises);
+
+        client.disconnect();
+    });
+
+    it("Wave A: supports getThreadDiff ignoreWhitespace options and VCS mutation HTTP endpoints", async () => {
+        const calls: Array<{ url: string; method?: string; body?: unknown }> = [];
+        const fetchMock: FetchLike = async (url, init) => {
+            calls.push({
+                url,
+                method: init?.method,
+                body: init?.body !== undefined ? JSON.parse(init.body) : undefined,
+            });
+            if (url.includes("/diff")) {
+                return {
+                    ok: true,
+                    status: 200,
+                    statusText: "OK",
+                    json: async () => ({
+                        files: [
+                            {
+                                path: "src/index.ts",
+                                status: "modified",
+                                additions: 2,
+                                deletions: 1,
+                                patch: "@@ -1 +1,2 @@",
+                            },
+                        ],
+                    }),
+                    text: async () => "",
+                };
+            }
+            if (url.endsWith("/vcs/commit")) {
+                const res: VcsMutationResult = {
+                    ok: true,
+                    summary: "Committed changes",
+                    commitHash: "abc1234",
+                };
+                return {
+                    ok: true,
+                    status: 200,
+                    statusText: "OK",
+                    json: async () => res,
+                    text: async () => "",
+                };
+            }
+            const res: VcsMutationResult = {
+                ok: true,
+                summary: "Updated working tree",
+            };
+            return {
+                ok: true,
+                status: 200,
+                statusText: "OK",
+                json: async () => res,
+                text: async () => "",
+            };
+        };
+
+        const client = new HarnessClient({
+            baseUrl: "http://127.0.0.1:4310",
+            token: "tok_wa",
+            fetch: fetchMock,
+        });
+
+        const diffIgnoreWs = await client.getThreadDiff("thr_1", { ignoreWhitespace: true });
+        assert.equal(diffIgnoreWs.files.length, 1);
+
+        await client.getThreadDiff("thr_1", {
+            baseRef: "origin/main",
+            ignoreWhitespace: true,
+        });
+        await client.getThreadDiff("thr_1", { ignoreWhitespace: false });
+
+        const stageSelected = await client.stageThreadChanges("thr/1", ["src/a.ts", "src/b.ts"]);
+        assert.deepEqual(stageSelected, { ok: true, summary: "Updated working tree" });
+        await client.stageThreadChanges("thr_1");
+
+        const unstageSelected = await client.unstageThreadChanges("thr_1", ["src/a.ts"]);
+        assert.deepEqual(unstageSelected, { ok: true, summary: "Updated working tree" });
+        await client.unstageThreadChanges("thr_1");
+
+        const discardSelected = await client.discardThreadChanges("thr_1", ["src/a.ts"]);
+        assert.deepEqual(discardSelected, { ok: true, summary: "Updated working tree" });
+
+        const commitDefault = await client.commitThreadChanges("thr_1", "feat: add vcs helpers");
+        assert.deepEqual(commitDefault, {
+            ok: true,
+            summary: "Committed changes",
+            commitHash: "abc1234",
+        });
+        await client.commitThreadChanges("thr_1", "fix: stage all", true);
+        await client.commitThreadChanges("thr_1", "fix: staged only", false);
+
+        assert.deepEqual(calls, [
+            {
+                url: "http://127.0.0.1:4310/api/threads/thr_1/diff?ignoreWhitespace=1",
+                method: "GET",
+                body: undefined,
+            },
+            {
+                url: "http://127.0.0.1:4310/api/threads/thr_1/diff?baseRef=origin%2Fmain&ignoreWhitespace=1",
+                method: "GET",
+                body: undefined,
+            },
+            {
+                url: "http://127.0.0.1:4310/api/threads/thr_1/diff",
+                method: "GET",
+                body: undefined,
+            },
+            {
+                url: "http://127.0.0.1:4310/api/threads/thr%2F1/vcs/stage",
+                method: "POST",
+                body: { paths: ["src/a.ts", "src/b.ts"] },
+            },
+            {
+                url: "http://127.0.0.1:4310/api/threads/thr_1/vcs/stage",
+                method: "POST",
+                body: {},
+            },
+            {
+                url: "http://127.0.0.1:4310/api/threads/thr_1/vcs/unstage",
+                method: "POST",
+                body: { paths: ["src/a.ts"] },
+            },
+            {
+                url: "http://127.0.0.1:4310/api/threads/thr_1/vcs/unstage",
+                method: "POST",
+                body: {},
+            },
+            {
+                url: "http://127.0.0.1:4310/api/threads/thr_1/vcs/discard",
+                method: "POST",
+                body: { paths: ["src/a.ts"] },
+            },
+            {
+                url: "http://127.0.0.1:4310/api/threads/thr_1/vcs/commit",
+                method: "POST",
+                body: { message: "feat: add vcs helpers" },
+            },
+            {
+                url: "http://127.0.0.1:4310/api/threads/thr_1/vcs/commit",
+                method: "POST",
+                body: { message: "fix: stage all", stageAll: true },
+            },
+            {
+                url: "http://127.0.0.1:4310/api/threads/thr_1/vcs/commit",
+                method: "POST",
+                body: { message: "fix: staged only", stageAll: false },
+            },
+        ]);
 
         client.disconnect();
     });

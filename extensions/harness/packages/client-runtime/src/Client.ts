@@ -13,6 +13,7 @@ import type {
     ThreadDetailSnapshot,
     ThreadDiffQueryOptions,
     ThreadSearchHit,
+    VcsMutationResult,
     VcsStatusResponse,
     WsClientKind,
     WsServerMessage,
@@ -892,6 +893,50 @@ export class HarnessClient {
         return (await this.fetchJson(
             `/api/threads/${encodeURIComponent(threadId)}/vcs`,
         )) as VcsStatusResponse;
+    }
+
+    async stageThreadChanges(
+        threadId: string,
+        paths?: readonly string[],
+    ): Promise<VcsMutationResult> {
+        return (await this.fetchJson(`/api/threads/${encodeURIComponent(threadId)}/vcs/stage`, {
+            method: "POST",
+            body: paths !== undefined ? { paths } : {},
+        })) as VcsMutationResult;
+    }
+
+    async unstageThreadChanges(
+        threadId: string,
+        paths?: readonly string[],
+    ): Promise<VcsMutationResult> {
+        return (await this.fetchJson(`/api/threads/${encodeURIComponent(threadId)}/vcs/unstage`, {
+            method: "POST",
+            body: paths !== undefined ? { paths } : {},
+        })) as VcsMutationResult;
+    }
+
+    async discardThreadChanges(
+        threadId: string,
+        paths: readonly string[],
+    ): Promise<VcsMutationResult> {
+        return (await this.fetchJson(`/api/threads/${encodeURIComponent(threadId)}/vcs/discard`, {
+            method: "POST",
+            body: { paths },
+        })) as VcsMutationResult;
+    }
+
+    async commitThreadChanges(
+        threadId: string,
+        message: string,
+        stageAll?: boolean,
+    ): Promise<VcsMutationResult> {
+        return (await this.fetchJson(`/api/threads/${encodeURIComponent(threadId)}/vcs/commit`, {
+            method: "POST",
+            body: {
+                message,
+                ...(stageAll !== undefined ? { stageAll } : {}),
+            },
+        })) as VcsMutationResult;
     }
 
     async getThreadDiff(

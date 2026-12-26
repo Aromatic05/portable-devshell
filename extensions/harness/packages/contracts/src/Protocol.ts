@@ -78,6 +78,12 @@ export interface VcsStatusResponse {
     worktrees?: Array<{ path: string; branch?: string; head?: string }>;
 }
 
+export interface VcsMutationResult {
+    readonly ok: boolean;
+    readonly summary: string;
+    readonly commitHash?: string;
+}
+
 export interface ShellSnapshot {
     eventLogId: string;
     seq: number;

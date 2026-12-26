@@ -110,6 +110,7 @@ export interface BridgeScopeGrant {
     readonly driverKind?: DriverKind;
     readonly executionMode: ExecutionMode;
     readonly exposureMode?: McpToolExposureMode;
+    readonly enableProgrammaticToolCalling?: boolean;
     readonly approvalProfile?: ApprovalProfile;
     readonly policy?: EffectivePermissionPolicy;
     readonly workspacePath?: string;
@@ -126,6 +127,7 @@ export interface BridgeScopeGrant {
 export interface BridgeToolListOptions {
     readonly exposureMode?: McpToolExposureMode;
     readonly sessionId?: string;
+    readonly enableProgrammaticToolCalling?: boolean;
 }
 
 export interface IssuedBridgeScope {
@@ -943,11 +945,14 @@ export class ScopedMcpBridge {
      * In-process `DriverToolExecutor` for NativeDriver (zero HTTP/MCP overhead,
      * invoking the exact same tool definitions & ACL checks as `/mcp/bridge`).
      */
-    createDirectToolExecutor(scope: BridgeScopeGrant): DriverToolExecutor {
+    createDirectToolExecutor(
+        scope: BridgeScopeGrant,
+        options?: BridgeToolListOptions,
+    ): DriverToolExecutor {
         return {
-            listTools: async () => this.listToolsForScope(scope),
+            listTools: async () => this.listToolsForScope(scope, options),
             callTool: async (name, input, signal, onProgress) =>
-                await this.callToolForScope(scope, name, input, signal, onProgress),
+                await this.callToolForScope(scope, name, input, signal, onProgress, options),
         };
     }
 
@@ -1013,7 +1018,11 @@ export class ScopedMcpBridge {
             return allTools;
         }
 
-        const { directTools, deferredTools } = this.#partitionToolsForScope(scope, allTools);
+        const { directTools, deferredTools } = this.#partitionToolsForScope(
+            scope,
+            allTools,
+            options,
+        );
         if (deferredTools.length === 0) {
             return directTools;
         }
@@ -1049,7 +1058,7 @@ export class ScopedMcpBridge {
                 devshellEnabled,
             };
         }
-        const { deferredTools } = this.#partitionToolsForScope(scope, allTools);
+        const { deferredTools } = this.#partitionToolsForScope(scope, allTools, options);
         const listed = this.listToolsForScope(scope, options);
         return {
             directCount: listed.length,
@@ -1523,6 +1532,7 @@ export class ScopedMcpBridge {
     #partitionToolsForScope(
         scope: BridgeScopeGrant,
         allTools: readonly DriverToolDescriptor[],
+        options?: BridgeToolListOptions,
     ): {
         readonly directTools: readonly DriverToolDescriptor[];
         readonly deferredTools: readonly DriverToolDescriptor[];
@@ -1530,13 +1540,19 @@ export class ScopedMcpBridge {
         const includeCoreDevshell =
             scope.executionMode !== "devshell-disabled" &&
             (scope.driverKind === "native" || scope.executionMode === "devshell-strict");
+        const enablePtc =
+            options?.enableProgrammaticToolCalling ?? scope.enableProgrammaticToolCalling ?? false;
 
         const directTools: DriverToolDescriptor[] = [];
         const directNames = new Set<string>();
         for (const tool of allTools) {
             const isCoreDevshell = includeCoreDevshell && DEVSHELL_CORE_DIRECT_TOOLS.has(tool.name);
+            const isPromotedPtc =
+                enablePtc &&
+                scope.executionMode !== "devshell-disabled" &&
+                tool.name === "ds_code_eval";
             const isDirectAgentSpawn = tool.name === AGENT_SPAWN_DESCRIPTOR.name;
-            if (isCoreDevshell || isDirectAgentSpawn) {
+            if (isCoreDevshell || isPromotedPtc || isDirectAgentSpawn) {
                 directTools.push(tool);
                 directNames.add(tool.name);
             }
@@ -1593,7 +1609,7 @@ export class ScopedMcpBridge {
             return false;
         }
         const allTools = this.listAllAvailableTools(scope);
-        const { deferredTools } = this.#partitionToolsForScope(scope, allTools);
+        const { deferredTools } = this.#partitionToolsForScope(scope, allTools, options);
         if (!deferredTools.some((tool) => tool.name === toolName)) {
             return false;
         }
@@ -1619,7 +1635,7 @@ export class ScopedMcpBridge {
         const allTools = this.listAllAvailableTools(scope).filter(
             (tool) => tool.name !== TOOL_SEARCH_NAME && tool.name !== TOOL_CALL_NAME,
         );
-        const { deferredTools } = this.#partitionToolsForScope(scope, allTools);
+        const { deferredTools } = this.#partitionToolsForScope(scope, allTools, options);
 
         const terms = trimmed
             .toLowerCase()

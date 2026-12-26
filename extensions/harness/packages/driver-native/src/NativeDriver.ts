@@ -598,7 +598,12 @@ export interface NativeDriverOptions {
     retryBaseDelayMs?: number;
     idleTimeoutMs?: number;
     systemPrompt?: string;
+    enableProgrammaticToolCalling?: boolean;
     requireApprovalForTools?: readonly string[] | ((tool: DriverToolDescriptor) => boolean);
+}
+
+export interface NativeTurnContext extends DriverTurnContext {
+    readonly enableProgrammaticToolCalling?: boolean;
 }
 
 interface ActiveRunState {
@@ -1018,7 +1023,7 @@ export class NativeDriver implements EngineDriver {
 
     async runTurn(
         instance: DriverInstanceConfig,
-        context: DriverTurnContext,
+        context: NativeTurnContext,
     ): Promise<DriverTurnResult> {
         const runController = new AbortController();
         const onParentAbort = (): void => {
@@ -1092,6 +1097,11 @@ export class NativeDriver implements EngineDriver {
                 allTools.map((tool) => [tool.name, tool]),
             );
 
+            const enableProgrammaticToolCalling =
+                context.enableProgrammaticToolCalling ??
+                this.options.enableProgrammaticToolCalling ??
+                false;
+
             // Build immutable system prompt once per turn to keep KV cache prefix stable across steps.
             const resolvedSystemPrompt = await buildNativeSystemPrompt({
                 baseSystemPrompt: this.options.systemPrompt,
@@ -1099,6 +1109,7 @@ export class NativeDriver implements EngineDriver {
                 tools: visibleTools,
                 attachedEnvironments: context.attachedEnvironments,
                 primaryInstance: context.thread.target.instance,
+                enableProgrammaticToolCalling,
             });
 
             // Never mutate context.history (INV-7): build a turn-local working list.

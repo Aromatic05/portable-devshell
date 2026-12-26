@@ -483,6 +483,7 @@ export interface DiffFileRecord {
     additions: number;
     deletions: number;
     patch: string;
+    readonly staged?: boolean;
 }
 
 export interface DiffCommentRecord {
@@ -541,6 +542,7 @@ export interface GlobalSettings {
     readonly defaultExecutionMode: ExecutionMode;
     readonly toolDiscoveryMode: ToolDiscoveryMode;
     readonly strictKeepWebSearch: boolean;
+    readonly enableProgrammaticToolCalling?: boolean;
     readonly defaultWorktree: boolean;
     readonly autoCompactThresholdPct: number;
     readonly sendShortcut: SendShortcutMode;
@@ -565,6 +567,7 @@ export const DEFAULT_GLOBAL_SETTINGS: GlobalSettings = {
     defaultExecutionMode: "local-hybrid",
     toolDiscoveryMode: "progressive",
     strictKeepWebSearch: true,
+    enableProgrammaticToolCalling: false,
     defaultWorktree: false,
     autoCompactThresholdPct: 75,
     sendShortcut: "enter",
@@ -623,6 +626,14 @@ export interface BotConfigRecord {
     readonly updatedAt: string;
 }
 
+export interface BotDeliveryRecord {
+    readonly timestamp: string;
+    readonly direction: "in" | "out";
+    readonly ok: boolean;
+    readonly summary: string;
+    readonly statusCode?: number;
+}
+
 export interface BotStatusEntry {
     readonly config: BotConfigRecord;
     readonly status: BotRuntimeStatus;
@@ -632,4 +643,5 @@ export interface BotStatusEntry {
     readonly lastActivityAt?: string;
     readonly messagesIn?: number;
     readonly messagesOut?: number;
+    readonly recentDeliveries?: readonly BotDeliveryRecord[];
 }

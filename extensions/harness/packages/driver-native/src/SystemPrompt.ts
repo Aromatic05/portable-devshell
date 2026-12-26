@@ -295,9 +295,17 @@ function buildToolGuidanceSection(tools: readonly DriverToolDescriptor[]): strin
             "- `agent_spawn` / `agent_poll` / `agent_interact` / `agent_manage`: Delegate isolated subtasks to child agents and inspect their progress when helpful.",
         );
     }
-    if (names.has("tool_search") && names.has("tool_call")) {
+    if (names.has("ds_code_eval")) {
         lines.push(
-            "- Additional tools (background tasks `ds_task_*`, `ds_code_eval`, remote/extension tools, memory, board, and subagent management) are discovered via `tool_search` and invoked via `tool_call`.",
+            "- `ds_code_eval`: Run short programmatic scripts to batch multi-file reads, searches, or cross-environment inspections in a single round-trip.",
+        );
+    }
+    if (names.has("tool_search") && names.has("tool_call")) {
+        const deferredExamples = names.has("ds_code_eval")
+            ? "background tasks `ds_task_*`, remote/extension tools, memory, board, and subagent management"
+            : "background tasks `ds_task_*`, `ds_code_eval`, remote/extension tools, memory, board, and subagent management";
+        lines.push(
+            `- Additional tools (${deferredExamples}) are discovered via \`tool_search\` and invoked via \`tool_call\`.`,
         );
     }
 
@@ -335,6 +343,7 @@ export interface BuildNativeSystemPromptOptions {
     attachedEnvironments?: readonly ProjectAttachedEnvironment[];
     primaryInstance?: string;
     discoverWorkspaceFiles?: boolean;
+    enableProgrammaticToolCalling?: boolean;
 }
 
 export async function buildNativeSystemPrompt(
@@ -358,6 +367,15 @@ export async function buildNativeSystemPrompt(
     const toolGuidance = buildToolGuidanceSection(tools);
     if (toolGuidance) {
         sections.push(toolGuidance);
+    }
+
+    if (options.enableProgrammaticToolCalling === true) {
+        sections.push(
+            [
+                "## Batch / Programmatic Tool Calling (PTC)",
+                "When performing repetitive multi-file reads, broad searches, or cross-environment inspections, batch the exploration into a single `ds_code_eval` script (when available) or a single bounded shell script call instead of issuing many sequential one-by-one tool calls. Filter and summarize results in code so only concise, high-signal output enters context.",
+            ].join("\n"),
+        );
     }
 
     const envLines: string[] = [

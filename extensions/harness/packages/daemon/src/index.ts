@@ -3,6 +3,7 @@ export {
     BotAdapterRegistry,
     ChannelManager,
     ScheduleRunner,
+    TelegramChannelAdapter,
     WebhookChannelAdapter,
     isScheduleDue,
     type BotAdapterFactory,
@@ -12,6 +13,12 @@ export {
     type ChannelAdapterMetrics,
     type ChannelManagerOptions,
     type ScheduleRunnerOptions,
+    type TelegramCallbackQuery,
+    type TelegramChannelAdapterOptions,
+    type TelegramChat,
+    type TelegramMessage,
+    type TelegramUpdate,
+    type TelegramUser,
     type WebhookChannelAdapterOptions,
 } from "./ChannelManager.js";
 export {
@@ -142,5 +149,7 @@ export {
     parseGitDiffPatches,
     validateGitCloneUrl,
     validateGitRefName,
+    validateVcsRelativePath,
+    validateVcsRelativePaths,
     type VcsServiceOptions,
 } from "./VcsService.js";

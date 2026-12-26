@@ -865,6 +865,110 @@ export class HarnessDaemonServer {
                 return;
             }
 
+            // Thread VCS mutation routes: POST /api/threads/:id/vcs/(stage|unstage|discard|commit)
+            const threadVcsMutationMatch =
+                /^\/api\/threads\/([^/]+)\/vcs\/(stage|unstage|discard|commit)$/u.exec(routePath);
+            if (method === "POST" && threadVcsMutationMatch) {
+                const threadId = decodeURIComponent(threadVcsMutationMatch[1]);
+                const vcsAction = threadVcsMutationMatch[2];
+                let body: unknown;
+                try {
+                    body = await readJsonBody(req);
+                } catch (error: unknown) {
+                    const info = extractErrorInfo(error);
+                    writeJson(res, 400, {
+                        ok: false,
+                        code: "invalid_json",
+                        message: info.message,
+                    });
+                    return;
+                }
+                if (!isRecord(body)) {
+                    writeJson(res, 400, {
+                        ok: false,
+                        code: "invalid_request",
+                        message: "Request body must be a JSON object.",
+                    });
+                    return;
+                }
+                try {
+                    if (vcsAction === "stage" || vcsAction === "unstage") {
+                        let paths: string[] | undefined;
+                        if (body.paths !== undefined) {
+                            if (
+                                !Array.isArray(body.paths) ||
+                                !body.paths.every((p) => typeof p === "string")
+                            ) {
+                                writeJson(res, 400, {
+                                    ok: false,
+                                    code: "invalid_request",
+                                    message: 'Field "paths" must be an array of strings.',
+                                });
+                                return;
+                            }
+                            paths = body.paths as string[];
+                        }
+                        const result =
+                            vcsAction === "stage"
+                                ? await this.#orchestrator.stageThreadChanges(threadId, paths)
+                                : await this.#orchestrator.unstageThreadChanges(threadId, paths);
+                        writeJson(res, 200, result);
+                        return;
+                    }
+                    if (vcsAction === "discard") {
+                        if (
+                            !Array.isArray(body.paths) ||
+                            body.paths.length === 0 ||
+                            !body.paths.every((p) => typeof p === "string")
+                        ) {
+                            writeJson(res, 400, {
+                                ok: false,
+                                code: "invalid_request",
+                                message: 'Field "paths" must be a non-empty array of strings.',
+                            });
+                            return;
+                        }
+                        const result = await this.#orchestrator.discardThreadChanges(
+                            threadId,
+                            body.paths as string[],
+                        );
+                        writeJson(res, 200, result);
+                        return;
+                    }
+                    // vcsAction === "commit"
+                    if (typeof body.message !== "string" || body.message.trim().length === 0) {
+                        writeJson(res, 400, {
+                            ok: false,
+                            code: "invalid_request",
+                            message: 'Field "message" must be a non-empty string.',
+                        });
+                        return;
+                    }
+                    if (body.stageAll !== undefined && typeof body.stageAll !== "boolean") {
+                        writeJson(res, 400, {
+                            ok: false,
+                            code: "invalid_request",
+                            message: 'Field "stageAll" must be a boolean.',
+                        });
+                        return;
+                    }
+                    const result = await this.#orchestrator.commitThreadChanges(
+                        threadId,
+                        body.message,
+                        body.stageAll,
+                    );
+                    writeJson(res, 200, result);
+                } catch (error: unknown) {
+                    const info = extractErrorInfo(error);
+                    writeJson(res, mapOrchestratorErrorToHttpStatus(info.code), {
+                        ok: false,
+                        code: info.code,
+                        message: info.message,
+                    });
+                }
+                return;
+            }
+
             // Thread sub-routes: /api/threads/:id/(files|file|exec|vcs|diff)
             const threadSubMatch = /^\/api\/threads\/([^/]+)\/(files|file|exec|vcs|diff)$/u.exec(
                 routePath,
@@ -997,8 +1101,13 @@ export class HarnessDaemonServer {
 
                 if (method === "GET" && subAction === "diff") {
                     const baseRef = url.searchParams.get("baseRef") ?? undefined;
+                    const ignoreWhitespaceRaw = url.searchParams.get("ignoreWhitespace");
+                    const ignoreWhitespace =
+                        ignoreWhitespaceRaw === "1" || ignoreWhitespaceRaw === "true";
                     try {
-                        const files = await this.#orchestrator.getThreadDiff(threadId, baseRef);
+                        const files = await this.#orchestrator.getThreadDiff(threadId, baseRef, {
+                            ignoreWhitespace,
+                        });
                         writeJson(res, 200, { files });
                     } catch (error: unknown) {
                         const info = extractErrorInfo(error);

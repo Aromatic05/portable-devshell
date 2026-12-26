@@ -63,12 +63,14 @@ import {
     type StepItem,
     type SuggestedPermissionRule,
     type ThreadDetailSnapshot,
+    type ThreadDiffQueryOptions,
     type ThreadRecord,
     type ThreadToolSurfaceStats,
     type ToolCallStepItem,
     type ToolDiscoveryMode,
     type TurnRecord,
     type VcsBranchInfo,
+    type VcsMutationResult,
     type VcsStatusResponse,
 } from "@portable-devshell/harness-contracts";
 import { AcpDriver } from "@portable-devshell/harness-driver-acp";
@@ -79,6 +81,7 @@ import {
     DriverRegistry,
     assertCapabilities,
     type DriverMcpInjection,
+    type DriverTurnContext,
     type DriverTurnEvent,
     type EngineDriver,
 } from "@portable-devshell/harness-driver-core";
@@ -101,6 +104,7 @@ import {
     parseGitDiffPatches,
     validateGitCloneUrl,
     validateGitRefName,
+    validateVcsRelativePaths,
 } from "./VcsService.js";
 
 const execFileAsync = promisify(execFile);
@@ -231,6 +235,10 @@ interface QueuedTurnEntry {
 function sanitizeWorktreeName(value: string): string {
     const cleaned = value.replace(/[^A-Za-z0-9._-]+/gu, "-").replace(/^-+|-+$/gu, "");
     return cleaned.length > 0 ? cleaned.slice(0, 48) : "agent";
+}
+
+function isMockDriverConfig(cfg: DriverInstanceConfig): boolean {
+    return cfg.apiProtocol === "mock" || cfg.model === "native-mock";
 }
 
 function normalizeAttachments(
@@ -868,6 +876,7 @@ export class HarnessOrchestrator {
             driverKind: thread.driverKind,
             executionMode: effectiveExecutionMode,
             exposureMode,
+            enableProgrammaticToolCalling: globalSettings.enableProgrammaticToolCalling === true,
             approvalProfile: effectivePolicy.approvalProfile,
             policy: effectivePolicy,
             workspacePath: thread.target.worktree?.path ?? thread.target.path,
@@ -1643,11 +1652,17 @@ export class HarnessOrchestrator {
         });
     }
 
-    async getThreadDiff(threadId: string, baseRef?: string): Promise<DiffFileRecord[]> {
+    async getThreadDiff(
+        threadId: string,
+        baseRef?: string,
+        options?: ThreadDiffQueryOptions,
+    ): Promise<DiffFileRecord[]> {
+        const effectiveBaseRef = baseRef ?? options?.baseRef;
+        const ignoreWhitespace = options?.ignoreWhitespace === true;
         let safeBaseRef: string | undefined;
-        if (baseRef !== undefined && baseRef.trim().length > 0) {
+        if (effectiveBaseRef !== undefined && effectiveBaseRef.trim().length > 0) {
             try {
-                safeBaseRef = validateGitRefName("baseRef", baseRef);
+                safeBaseRef = validateGitRefName("baseRef", effectiveBaseRef);
             } catch (error: unknown) {
                 throw new OrchestratorError(
                     "invalid_request",
@@ -1658,7 +1673,9 @@ export class HarnessOrchestrator {
 
         const { workPath, locality } = await this.#resolveThreadWorkspace(threadId);
         if (locality.isLocalHost) {
-            return await this.vcs.getWorkingDiff(workPath, safeBaseRef).catch(() => []);
+            return await this.vcs
+                .getWorkingDiff(workPath, safeBaseRef, { ignoreWhitespace })
+                .catch(() => []);
         }
 
         try {
@@ -1668,10 +1685,11 @@ export class HarnessOrchestrator {
                 async (session) => {
                     const targetArg =
                         safeBaseRef !== undefined ? shellSingleQuote(safeBaseRef) : "HEAD";
+                    const wsFlag = ignoreWhitespace ? "-w " : "";
                     const res = await session.callTool({
                         toolName: "ds_bash_run",
                         input: {
-                            command: `git -c core.quotepath=false diff --no-color ${targetArg}`,
+                            command: `git -c core.quotepath=false diff --no-color ${wsFlag}${targetArg}`,
                         },
                     });
                     if (res.isError) {
@@ -1687,6 +1705,245 @@ export class HarnessOrchestrator {
         } catch {
             return [];
         }
+    }
+
+    async stageThreadChanges(
+        threadId: string,
+        paths?: readonly string[],
+    ): Promise<VcsMutationResult> {
+        let safePaths: string[] | undefined;
+        if (paths !== undefined && paths.length > 0) {
+            try {
+                safePaths = validateVcsRelativePaths(paths, false);
+            } catch (error: unknown) {
+                throw new OrchestratorError(
+                    "invalid_request",
+                    error instanceof Error ? error.message : String(error),
+                );
+            }
+        }
+        const { thread, workPath, locality } = await this.#resolveThreadWorkspace(threadId);
+        let result: VcsMutationResult;
+        if (locality.isLocalHost) {
+            try {
+                result = await this.vcs.stageChanges(workPath, safePaths);
+            } catch (error: unknown) {
+                throw new OrchestratorError(
+                    "vcs.stage_failed",
+                    error instanceof Error ? error.message : String(error),
+                );
+            }
+        } else {
+            const gitCmd =
+                safePaths && safePaths.length > 0
+                    ? `git add -- ${safePaths.map((p) => shellSingleQuote(p)).join(" ")}`
+                    : "git add -A";
+            await this.#withRemoteSession(locality.resolvedName, workPath, async (session) => {
+                const res = await session.callTool({
+                    toolName: "ds_bash_run",
+                    input: { command: gitCmd },
+                });
+                if (res.isError) {
+                    throw new OrchestratorError(
+                        "vcs.stage_failed",
+                        res.text || "Failed to stage changes.",
+                    );
+                }
+            });
+            result = {
+                ok: true,
+                summary:
+                    safePaths && safePaths.length > 0
+                        ? `Staged ${safePaths.length} file(s).`
+                        : "Staged all changes.",
+            };
+        }
+
+        const files = await this.getThreadDiff(thread.id).catch(() => []);
+        this.store.appendEvent(
+            { type: "diff.updated", threadId: thread.id, files },
+            { projectId: thread.projectId, sid: thread.sid, threadId: thread.id },
+        );
+        return result;
+    }
+
+    async unstageThreadChanges(
+        threadId: string,
+        paths?: readonly string[],
+    ): Promise<VcsMutationResult> {
+        let safePaths: string[] | undefined;
+        if (paths !== undefined && paths.length > 0) {
+            try {
+                safePaths = validateVcsRelativePaths(paths, false);
+            } catch (error: unknown) {
+                throw new OrchestratorError(
+                    "invalid_request",
+                    error instanceof Error ? error.message : String(error),
+                );
+            }
+        }
+        const { thread, workPath, locality } = await this.#resolveThreadWorkspace(threadId);
+        let result: VcsMutationResult;
+        if (locality.isLocalHost) {
+            try {
+                result = await this.vcs.unstageChanges(workPath, safePaths);
+            } catch (error: unknown) {
+                throw new OrchestratorError(
+                    "vcs.unstage_failed",
+                    error instanceof Error ? error.message : String(error),
+                );
+            }
+        } else {
+            const gitCmd =
+                safePaths && safePaths.length > 0
+                    ? `git reset HEAD -- ${safePaths.map((p) => shellSingleQuote(p)).join(" ")}`
+                    : "git reset HEAD";
+            await this.#withRemoteSession(locality.resolvedName, workPath, async (session) => {
+                const res = await session.callTool({
+                    toolName: "ds_bash_run",
+                    input: { command: gitCmd },
+                });
+                if (res.isError) {
+                    throw new OrchestratorError(
+                        "vcs.unstage_failed",
+                        res.text || "Failed to unstage changes.",
+                    );
+                }
+            });
+            result = {
+                ok: true,
+                summary:
+                    safePaths && safePaths.length > 0
+                        ? `Unstaged ${safePaths.length} file(s).`
+                        : "Unstaged all changes.",
+            };
+        }
+
+        const files = await this.getThreadDiff(thread.id).catch(() => []);
+        this.store.appendEvent(
+            { type: "diff.updated", threadId: thread.id, files },
+            { projectId: thread.projectId, sid: thread.sid, threadId: thread.id },
+        );
+        return result;
+    }
+
+    async discardThreadChanges(
+        threadId: string,
+        paths: readonly string[],
+    ): Promise<VcsMutationResult> {
+        let safePaths: string[];
+        try {
+            safePaths = validateVcsRelativePaths(paths, true);
+        } catch (error: unknown) {
+            throw new OrchestratorError(
+                "invalid_request",
+                error instanceof Error ? error.message : String(error),
+            );
+        }
+        const { thread, workPath, locality } = await this.#resolveThreadWorkspace(threadId);
+        let result: VcsMutationResult;
+        if (locality.isLocalHost) {
+            try {
+                result = await this.vcs.discardChanges(workPath, safePaths);
+            } catch (error: unknown) {
+                throw new OrchestratorError(
+                    "vcs.discard_failed",
+                    error instanceof Error ? error.message : String(error),
+                );
+            }
+        } else {
+            const quotedPaths = safePaths.map((p) => shellSingleQuote(p)).join(" ");
+            const gitCmd = `git checkout -- ${quotedPaths} 2>/dev/null || true; git clean -fd -- ${quotedPaths}`;
+            await this.#withRemoteSession(locality.resolvedName, workPath, async (session) => {
+                const res = await session.callTool({
+                    toolName: "ds_bash_run",
+                    input: { command: gitCmd },
+                });
+                if (res.isError) {
+                    throw new OrchestratorError(
+                        "vcs.discard_failed",
+                        res.text || "Failed to discard changes.",
+                    );
+                }
+            });
+            result = {
+                ok: true,
+                summary: `Discarded changes for ${safePaths.length} path(s).`,
+            };
+        }
+
+        const files = await this.getThreadDiff(thread.id).catch(() => []);
+        this.store.appendEvent(
+            { type: "diff.updated", threadId: thread.id, files },
+            { projectId: thread.projectId, sid: thread.sid, threadId: thread.id },
+        );
+        return result;
+    }
+
+    async commitThreadChanges(
+        threadId: string,
+        message: string,
+        stageAll?: boolean,
+    ): Promise<VcsMutationResult> {
+        const trimmed = typeof message === "string" ? message.trim() : "";
+        if (trimmed.length === 0) {
+            throw new OrchestratorError("invalid_request", "Commit message must not be empty.");
+        }
+        const { thread, workPath, locality } = await this.#resolveThreadWorkspace(threadId);
+        let result: VcsMutationResult;
+        if (locality.isLocalHost) {
+            try {
+                result = await this.vcs.commitChanges(workPath, trimmed, stageAll);
+            } catch (error: unknown) {
+                throw new OrchestratorError(
+                    "vcs.commit_failed",
+                    error instanceof Error ? error.message : String(error),
+                );
+            }
+        } else {
+            const stagePrefix = stageAll === true ? "git add -A && " : "";
+            const gitCmd = `${stagePrefix}git commit -m ${shellSingleQuote(trimmed)} && git rev-parse --short HEAD`;
+            const commitHash = await this.#withRemoteSession(
+                locality.resolvedName,
+                workPath,
+                async (session) => {
+                    const res = await session.callTool({
+                        toolName: "ds_bash_run",
+                        input: { command: gitCmd },
+                    });
+                    if (res.isError) {
+                        throw new OrchestratorError(
+                            "vcs.commit_failed",
+                            res.text || "Failed to commit changes.",
+                        );
+                    }
+                    const stdout =
+                        isRecord(res.structured) && typeof res.structured.stdout === "string"
+                            ? res.structured.stdout
+                            : res.text;
+                    const lines = stdout
+                        .split(/\r?\n/u)
+                        .map((l) => l.trim())
+                        .filter(Boolean);
+                    return lines[lines.length - 1];
+                },
+            );
+            const firstLine = trimmed.split(/\r?\n/u)[0] ?? trimmed;
+            result = {
+                ok: true,
+                ...(commitHash ? { commitHash } : {}),
+                summary: commitHash
+                    ? `Committed ${commitHash}: ${firstLine}`
+                    : `Committed: ${firstLine}`,
+            };
+        }
+
+        const files = await this.getThreadDiff(thread.id).catch(() => []);
+        this.store.appendEvent(
+            { type: "diff.updated", threadId: thread.id, files },
+            { projectId: thread.projectId, sid: thread.sid, threadId: thread.id },
+        );
+        return result;
     }
 
     async getThreadVcsStatus(threadId: string): Promise<VcsStatusResponse> {
@@ -4221,6 +4478,8 @@ export class HarnessOrchestrator {
                 driverKind: driver.kind,
                 executionMode: effectiveExecutionMode,
                 exposureMode,
+                enableProgrammaticToolCalling:
+                    globalSettings.enableProgrammaticToolCalling === true,
                 approvalProfile: effectivePolicy.approvalProfile,
                 policy: effectivePolicy,
                 workspacePath: workPath,
@@ -4614,7 +4873,9 @@ export class HarnessOrchestrator {
                 effectiveInputText = skillExpansion.expandedPrompt;
             }
 
-            const result = await driver.runTurn(driverConfig, {
+            const turnContext: DriverTurnContext & {
+                readonly enableProgrammaticToolCalling?: boolean;
+            } = {
                 thread: latestThread,
                 turnId,
                 inputText: effectiveInputText,
@@ -4626,6 +4887,8 @@ export class HarnessOrchestrator {
                 capabilityBoundary: effectivePolicy.boundary,
                 toolDiscoveryMode: globalSettings.toolDiscoveryMode,
                 strictKeepWebSearch: globalSettings.strictKeepWebSearch,
+                enableProgrammaticToolCalling:
+                    globalSettings.enableProgrammaticToolCalling === true,
                 ...(attachedEnvs !== undefined ? { attachedEnvironments: attachedEnvs } : {}),
                 ...(normalizedAttachments !== undefined
                     ? { attachments: normalizedAttachments }
@@ -4650,7 +4913,8 @@ export class HarnessOrchestrator {
                     }),
                 emit: emitDriverEvent,
                 signal: abortController.signal,
-            });
+            };
+            const result = await driver.runTurn(driverConfig, turnContext);
 
             if (pendingMetadataOps.length > 0) {
                 await Promise.allSettled(pendingMetadataOps);
@@ -5134,9 +5398,23 @@ export class HarnessOrchestrator {
 
         let driverInstanceId = input.driverInstanceId;
         if (!driverInstanceId && input.driver) {
-            const matching = orderDriverConfigs(this.store.listDriverConfigs()).find(
+            const matchingEnabled = orderDriverConfigs(this.store.listDriverConfigs()).filter(
                 (cfg) => cfg.driver === input.driver && cfg.enabled,
             );
+            const cached = this.providerStatus.getStatuses();
+            const statusById = new Map(cached.map((entry) => [entry.config.id, entry]));
+            const matching =
+                matchingEnabled.find(
+                    (cfg) =>
+                        !isMockDriverConfig(cfg) &&
+                        statusById.get(cfg.id)?.available === true &&
+                        statusById.get(cfg.id)?.status === "ready",
+                ) ??
+                matchingEnabled.find(
+                    (cfg) => !isMockDriverConfig(cfg) && statusById.get(cfg.id)?.available === true,
+                ) ??
+                matchingEnabled.find((cfg) => statusById.get(cfg.id)?.available === true) ??
+                matchingEnabled[0];
             driverInstanceId = matching?.id;
         }
 
@@ -5426,14 +5704,28 @@ export class HarnessOrchestrator {
                 "No enabled driver instances configured.",
             );
         }
+        const nonMockEnabled = enabledConfigs.filter((cfg) => !isMockDriverConfig(cfg));
         const cached = this.providerStatus.getStatuses();
         if (cached.length > 0) {
-            const availableIds = new Set(
-                cached.filter((entry) => entry.available).map((entry) => entry.config.id),
+            const statusById = new Map(cached.map((entry) => [entry.config.id, entry]));
+            const readyNonMock = nonMockEnabled.find((cfg) => {
+                const entry = statusById.get(cfg.id);
+                return entry?.available === true && entry.status === "ready";
+            });
+            if (readyNonMock) {
+                return readyNonMock;
+            }
+            const availableNonMock = nonMockEnabled.find(
+                (cfg) => statusById.get(cfg.id)?.available === true,
             );
-            const availableFirst = enabledConfigs.find((cfg) => availableIds.has(cfg.id));
-            if (availableFirst) {
-                return availableFirst;
+            if (availableNonMock) {
+                return availableNonMock;
+            }
+            const availableAny = enabledConfigs.find(
+                (cfg) => statusById.get(cfg.id)?.available === true,
+            );
+            if (availableAny) {
+                return availableAny;
             }
         }
         return enabledConfigs[0]!;

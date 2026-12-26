@@ -9,6 +9,7 @@ import type {
     DiffFileRecord,
     DiffFileStatus,
     VcsBranchInfo,
+    VcsMutationResult,
     VcsStatusResponse,
     WorktreeSpec,
 } from "@portable-devshell/harness-contracts";
@@ -85,6 +86,63 @@ export function validateGitRefName(label: string, ref: string): string {
         throw new Error(`Invalid ${label}: "${ref}" contains forbidden Git ref characters.`);
     }
     return trimmed;
+}
+
+export function validateVcsRelativePath(rawPath: string): string {
+    if (typeof rawPath !== "string") {
+        throw new Error("Invalid path: must be a non-empty relative path string.");
+    }
+    const trimmed = rawPath.trim();
+    if (trimmed.length === 0) {
+        throw new Error("Invalid path: must not be empty.");
+    }
+    if (hasControlChar(trimmed)) {
+        throw new Error(`Invalid path "${rawPath}": contains control characters.`);
+    }
+    if (trimmed.startsWith("-")) {
+        throw new Error(`Invalid path "${rawPath}": must not start with '-'.`);
+    }
+    if (
+        isAbsolute(trimmed) ||
+        trimmed.startsWith("/") ||
+        trimmed.startsWith("\\") ||
+        /^[A-Za-z]:/u.test(trimmed)
+    ) {
+        throw new Error(`Invalid path "${rawPath}": must be a relative path.`);
+    }
+    const normalized = trimmed.replace(/\\/gu, "/").replace(/\/+$/u, "");
+    if (normalized.length === 0) {
+        throw new Error(`Invalid path "${rawPath}": must not be empty.`);
+    }
+    const segments = normalized.split("/");
+    if (segments.some((seg) => seg === ".." || seg === "." || seg.length === 0)) {
+        throw new Error(
+            `Invalid path "${rawPath}": must not contain '..' traversal or empty/dot segments.`,
+        );
+    }
+    return normalized;
+}
+
+export function validateVcsRelativePaths(
+    paths: readonly string[],
+    requireNonEmpty = false,
+): string[] {
+    if (!Array.isArray(paths)) {
+        throw new Error("Invalid paths: expected an array of relative file paths.");
+    }
+    if (requireNonEmpty && paths.length === 0) {
+        throw new Error("At least one relative file path is required.");
+    }
+    const seen = new Set<string>();
+    const validated: string[] = [];
+    for (const rawPath of paths) {
+        const safe = validateVcsRelativePath(rawPath);
+        if (!seen.has(safe)) {
+            seen.add(safe);
+            validated.push(safe);
+        }
+    }
+    return validated;
 }
 
 export function validateGitCloneUrl(url: string): string {
@@ -685,11 +743,17 @@ export class VcsService {
         return { path: resolved, url: safeUrl };
     }
 
-    async getWorkingDiff(repoPath: string, baseRef?: string): Promise<DiffFileRecord[]> {
+    async getWorkingDiff(
+        repoPath: string,
+        baseRef?: string,
+        options?: { readonly ignoreWhitespace?: boolean },
+    ): Promise<DiffFileRecord[]> {
         const safeBaseRef =
             baseRef !== undefined && baseRef.trim().length > 0
                 ? validateGitRefName("baseRef", baseRef)
                 : undefined;
+        const ignoreWhitespace = options?.ignoreWhitespace === true;
+        const wsArgs = ignoreWhitespace ? ["-w"] : [];
 
         if (!(await this.isGitRepo(repoPath))) {
             return [];
@@ -702,17 +766,35 @@ export class VcsService {
 
         if (safeBaseRef !== undefined) {
             const [diffRes, numstatRes, nameStatusRes, statusRes] = await Promise.all([
-                this.#git(repoPath, [...HARDENED_DIFF_PREFIX_ARGS, safeBaseRef], readOnlyEnv).catch(
-                    () => ({ stdout: "", stderr: "" }),
-                ),
                 this.#git(
                     repoPath,
-                    ["-c", "core.quotepath=false", "diff", "--numstat", "-z", safeBaseRef],
+                    [...HARDENED_DIFF_PREFIX_ARGS, ...wsArgs, safeBaseRef],
                     readOnlyEnv,
                 ).catch(() => ({ stdout: "", stderr: "" })),
                 this.#git(
                     repoPath,
-                    ["-c", "core.quotepath=false", "diff", "--name-status", "-z", safeBaseRef],
+                    [
+                        "-c",
+                        "core.quotepath=false",
+                        "diff",
+                        "--numstat",
+                        "-z",
+                        ...wsArgs,
+                        safeBaseRef,
+                    ],
+                    readOnlyEnv,
+                ).catch(() => ({ stdout: "", stderr: "" })),
+                this.#git(
+                    repoPath,
+                    [
+                        "-c",
+                        "core.quotepath=false",
+                        "diff",
+                        "--name-status",
+                        "-z",
+                        ...wsArgs,
+                        safeBaseRef,
+                    ],
                     readOnlyEnv,
                 ).catch(() => ({ stdout: "", stderr: "" })),
                 this.#git(
@@ -722,12 +804,8 @@ export class VcsService {
                 ).catch(() => ({ stdout: "", stderr: "" })),
             ]);
 
-            const files = parseGitDiffPatches(
-                diffRes.stdout,
-                numstatRes.stdout,
-                nameStatusRes.stdout,
-            );
-            const seen = new Set(files.map((f) => f.path));
+            const stagedByPath = new Map<string, boolean>();
+            const untrackedPaths: string[] = [];
             const rawTokens = statusRes.stdout.split("\0").filter((entry) => entry.length > 0);
             for (let i = 0; i < rawTokens.length; i += 1) {
                 const entry = rawTokens[i];
@@ -738,7 +816,27 @@ export class VcsService {
                 if (x === "R" || x === "C" || y === "R" || y === "C") {
                     i += 1;
                 }
-                if (!(x === "?" && y === "?") || !filePath || seen.has(filePath)) continue;
+                if (!filePath) continue;
+                const isUntracked = x === "?" && y === "?";
+                if (isUntracked) {
+                    untrackedPaths.push(filePath);
+                    stagedByPath.set(filePath, false);
+                } else {
+                    stagedByPath.set(filePath, x !== " " && x !== "!");
+                }
+            }
+
+            const files = parseGitDiffPatches(
+                diffRes.stdout,
+                numstatRes.stdout,
+                nameStatusRes.stdout,
+            ).map((file) => {
+                const staged = stagedByPath.get(file.path);
+                return staged !== undefined ? { ...file, staged } : file;
+            });
+            const seen = new Set(files.map((f) => f.path));
+            for (const filePath of untrackedPaths) {
+                if (seen.has(filePath)) continue;
                 seen.add(filePath);
                 files.push(await this.#buildUntrackedDiffRecord(repoPath, filePath));
             }
@@ -766,7 +864,7 @@ export class VcsService {
         const [diffRes, numstatRes] = await Promise.all([
             this.#git(
                 repoPath,
-                [...HARDENED_DIFF_PREFIX_ARGS, ...diffTargetArgs],
+                [...HARDENED_DIFF_PREFIX_ARGS, ...wsArgs, ...diffTargetArgs],
                 readOnlyEnv,
             ).catch(() => ({
                 stdout: "",
@@ -774,7 +872,15 @@ export class VcsService {
             })),
             this.#git(
                 repoPath,
-                ["-c", "core.quotepath=false", "diff", "--numstat", "-z", ...diffTargetArgs],
+                [
+                    "-c",
+                    "core.quotepath=false",
+                    "diff",
+                    "--numstat",
+                    "-z",
+                    ...wsArgs,
+                    ...diffTargetArgs,
+                ],
                 readOnlyEnv,
             ).catch(() => ({
                 stdout: "",
@@ -803,10 +909,20 @@ export class VcsService {
             seen.add(filePath);
 
             const isUntracked = x === "?" && y === "?";
+            const isStaged = !isUntracked && x !== " " && x !== "!";
             const status = isUntracked ? "added" : parseStatusChar(x !== " " ? x : y);
 
             if (isUntracked) {
                 files.push(await this.#buildUntrackedDiffRecord(repoPath, filePath));
+                continue;
+            }
+
+            if (
+                ignoreWhitespace &&
+                status === "modified" &&
+                !patchByPath.has(filePath) &&
+                !statByPath.has(filePath)
+            ) {
                 continue;
             }
 
@@ -817,10 +933,143 @@ export class VcsService {
                 additions: counts?.additions ?? 0,
                 deletions: counts?.deletions ?? 0,
                 patch: patchByPath.get(filePath) ?? "",
+                staged: isStaged,
             });
         }
 
         return files;
+    }
+
+    async stageChanges(repoPath: string, paths?: readonly string[]): Promise<VcsMutationResult> {
+        if (!(await this.isGitRepo(repoPath))) {
+            throw new Error(`Path "${repoPath}" is not a Git repository.`);
+        }
+        if (paths !== undefined && paths.length > 0) {
+            const safePaths = validateVcsRelativePaths(paths, false);
+            for (const p of safePaths) {
+                if (!isStrictSubpath(resolve(repoPath), resolve(repoPath, p))) {
+                    throw new Error(`Path "${p}" escapes repository root.`);
+                }
+            }
+            await this.#git(repoPath, ["add", "--", ...safePaths]);
+            return {
+                ok: true,
+                summary: `Staged ${safePaths.length} file(s).`,
+            };
+        }
+        await this.#git(repoPath, ["add", "-A"]);
+        return {
+            ok: true,
+            summary: "Staged all changes.",
+        };
+    }
+
+    async unstageChanges(repoPath: string, paths?: readonly string[]): Promise<VcsMutationResult> {
+        if (!(await this.isGitRepo(repoPath))) {
+            throw new Error(`Path "${repoPath}" is not a Git repository.`);
+        }
+        let hasHead = true;
+        try {
+            await this.#git(repoPath, ["rev-parse", "--verify", "HEAD"]);
+        } catch {
+            hasHead = false;
+        }
+        if (paths !== undefined && paths.length > 0) {
+            const safePaths = validateVcsRelativePaths(paths, false);
+            for (const p of safePaths) {
+                if (!isStrictSubpath(resolve(repoPath), resolve(repoPath, p))) {
+                    throw new Error(`Path "${p}" escapes repository root.`);
+                }
+            }
+            if (hasHead) {
+                await this.#git(repoPath, ["reset", "HEAD", "--", ...safePaths]);
+            } else {
+                await this.#git(repoPath, ["rm", "--cached", "-r", "--", ...safePaths]);
+            }
+            return {
+                ok: true,
+                summary: `Unstaged ${safePaths.length} file(s).`,
+            };
+        }
+        if (hasHead) {
+            await this.#git(repoPath, ["reset", "HEAD"]);
+        } else {
+            await this.#git(repoPath, ["rm", "--cached", "-r", "--", "."]).catch(() => undefined);
+        }
+        return {
+            ok: true,
+            summary: "Unstaged all changes.",
+        };
+    }
+
+    async discardChanges(repoPath: string, paths: readonly string[]): Promise<VcsMutationResult> {
+        if (!(await this.isGitRepo(repoPath))) {
+            throw new Error(`Path "${repoPath}" is not a Git repository.`);
+        }
+        const safePaths = validateVcsRelativePaths(paths, true);
+        for (const p of safePaths) {
+            if (!isStrictSubpath(resolve(repoPath), resolve(repoPath, p))) {
+                throw new Error(`Path "${p}" escapes repository root.`);
+            }
+        }
+
+        const trackedRaw = await this.#git(repoPath, ["ls-files", "-z", "--", ...safePaths]).catch(
+            () => ({ stdout: "", stderr: "" }),
+        );
+        const trackedFiles = trackedRaw.stdout.split("\0").filter((entry) => entry.length > 0);
+        const trackedSet = new Set(trackedFiles);
+
+        const trackedTargets: string[] = [];
+        const untrackedTargets: string[] = [];
+        for (const p of safePaths) {
+            const hasTrackedMatch =
+                trackedSet.has(p) || trackedFiles.some((file) => file.startsWith(`${p}/`));
+            if (hasTrackedMatch) {
+                trackedTargets.push(p);
+            } else {
+                untrackedTargets.push(p);
+            }
+        }
+
+        if (trackedTargets.length > 0) {
+            await this.#git(repoPath, ["checkout", "--", ...trackedTargets]).catch(() => undefined);
+        }
+        if (untrackedTargets.length > 0) {
+            await this.#git(repoPath, ["clean", "-fd", "--", ...untrackedTargets]);
+        }
+
+        return {
+            ok: true,
+            summary: `Discarded changes for ${safePaths.length} path(s).`,
+        };
+    }
+
+    async commitChanges(
+        repoPath: string,
+        message: string,
+        stageAll?: boolean,
+    ): Promise<VcsMutationResult> {
+        if (!(await this.isGitRepo(repoPath))) {
+            throw new Error(`Path "${repoPath}" is not a Git repository.`);
+        }
+        const trimmed = typeof message === "string" ? message.trim() : "";
+        if (trimmed.length === 0) {
+            throw new Error("Commit message must not be empty.");
+        }
+        if (stageAll === true) {
+            await this.#git(repoPath, ["add", "-A"]);
+        }
+        await this.#git(repoPath, ["commit", "-m", trimmed]);
+        const hashRes = await this.#git(repoPath, ["rev-parse", "--short", "HEAD"]);
+        const commitHash = hashRes.stdout.trim() || undefined;
+        const firstLine = trimmed.split(/\r?\n/u)[0] ?? trimmed;
+        return {
+            ok: true,
+            ...(commitHash !== undefined ? { commitHash } : {}),
+            summary: commitHash
+                ? `Committed ${commitHash}: ${firstLine}`
+                : `Committed: ${firstLine}`,
+        };
     }
 
     async #buildUntrackedDiffRecord(repoPath: string, filePath: string): Promise<DiffFileRecord> {
@@ -845,6 +1094,7 @@ export class VcsService {
             additions,
             deletions: 0,
             patch,
+            staged: false,
         };
     }
 

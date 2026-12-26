@@ -445,6 +445,7 @@ function validateGlobalSettingsPatch(raw: unknown): GlobalSettingsPatch {
         VALID_TOOL_DISCOVERY_MODES,
     );
     const strictKeepWebSearch = optionalBoolean(raw, "strictKeepWebSearch");
+    const enableProgrammaticToolCalling = optionalBoolean(raw, "enableProgrammaticToolCalling");
     const defaultWorktree = optionalBoolean(raw, "defaultWorktree");
 
     let autoCompactThresholdPct: number | undefined;
@@ -494,6 +495,7 @@ function validateGlobalSettingsPatch(raw: unknown): GlobalSettingsPatch {
         ...(defaultExecutionMode !== undefined ? { defaultExecutionMode } : {}),
         ...(toolDiscoveryMode !== undefined ? { toolDiscoveryMode } : {}),
         ...(strictKeepWebSearch !== undefined ? { strictKeepWebSearch } : {}),
+        ...(enableProgrammaticToolCalling !== undefined ? { enableProgrammaticToolCalling } : {}),
         ...(defaultWorktree !== undefined ? { defaultWorktree } : {}),
         ...(autoCompactThresholdPct !== undefined ? { autoCompactThresholdPct } : {}),
         ...(sendShortcut !== undefined ? { sendShortcut } : {}),

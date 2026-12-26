@@ -835,10 +835,11 @@ describe("Wave 4 Harness Upgrade (Global Settings, Attached Envs, 3-Tier Executi
                     target: { instance: "local", path: tempRoot },
                 })) as { projectId: string };
 
-                // Shell snapshot exposes botAdapters including webhook (implemented) & telegram (slot)
+                // Shell snapshot exposes botAdapters including webhook & telegram (implemented) & discord (slot)
                 const snap0 = await orchestrator.getShellSnapshot();
                 assert.ok(snap0.botAdapters?.some((a) => a.kind === "webhook" && a.implemented));
-                assert.ok(snap0.botAdapters?.some((a) => a.kind === "telegram" && !a.implemented));
+                assert.ok(snap0.botAdapters?.some((a) => a.kind === "telegram" && a.implemented));
+                assert.ok(snap0.botAdapters?.some((a) => a.kind === "discord" && !a.implemented));
 
                 // Create persistent webhook bot
                 const upsertWebhook = (await orchestrator.handleCommand({

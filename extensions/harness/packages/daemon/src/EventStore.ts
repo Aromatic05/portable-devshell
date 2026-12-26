@@ -153,6 +153,9 @@ function mergeGlobalSettings(
         ...(raw?.strictKeepWebSearch !== undefined
             ? { strictKeepWebSearch: raw.strictKeepWebSearch }
             : {}),
+        ...(raw?.enableProgrammaticToolCalling !== undefined
+            ? { enableProgrammaticToolCalling: raw.enableProgrammaticToolCalling }
+            : {}),
         ...(raw?.defaultWorktree !== undefined ? { defaultWorktree: raw.defaultWorktree } : {}),
         ...(raw?.autoCompactThresholdPct !== undefined
             ? { autoCompactThresholdPct: raw.autoCompactThresholdPct }
