@@ -26,6 +26,8 @@ export const PLAN_MODE_SYSTEM_INSTRUCTION =
 
 export const DEFAULT_MAX_CHAR_BUDGET = 64_000;
 export const DEFAULT_MAX_SUMMARY_CHARS = 4_000;
+export const MAX_INLINE_MEMORY_CHARS = 1_800;
+const MAX_MEMORY_EXCERPT_CHARS = 180;
 export const DEFAULT_CONTEXT_WINDOW_TOKENS = 128_000;
 export const DEFAULT_OUTPUT_RESERVE_TOKENS = 16_384;
 export const DEFAULT_CONTEXT_THRESHOLD_RATIO = 0.75;
@@ -68,6 +70,7 @@ export interface ContextCompilerOptions {
     projectInstructions?: string;
     approvalProfile?: ApprovalProfile;
     memorySnippets?: readonly MemoryRecord[];
+    maxInlineMemoryChars?: number;
     compactionSummary?: string;
     maxCharBudget?: number;
     contextWindow?: number;
@@ -197,7 +200,10 @@ export function formatUserMessageWithAttachments(
     return text.length > 0 ? `${text}\n\n${line}` : line;
 }
 
-function formatMemoryMessage(memorySnippets: readonly MemoryRecord[]): CompiledMessage | undefined {
+function formatMemoryMessage(
+    memorySnippets: readonly MemoryRecord[],
+    maxInlineMemoryChars = MAX_INLINE_MEMORY_CHARS,
+): CompiledMessage | undefined {
     if (memorySnippets.length === 0) return undefined;
     // Sort deterministically by (scope, key, id) instead of updatedAt DESC to protect KV cache prefix.
     const sorted = [...memorySnippets].sort(
@@ -206,13 +212,55 @@ function formatMemoryMessage(memorySnippets: readonly MemoryRecord[]): CompiledM
             a.key.localeCompare(b.key) ||
             a.id.localeCompare(b.id),
     );
-    const sections = sorted.map((record) => {
-        const tagLine = record.tags.length > 0 ? ` [${record.tags.join(", ")}]` : "";
-        return `### [${record.scope}/${record.key}] ${record.title}${tagLine}\n${record.content.trim()}`;
-    });
+    const maxChars = Math.max(128, maxInlineMemoryChars);
+    const header = "## Relevant Memory";
+    const lines: string[] = [header];
+    let currentLen = header.length;
+    let omittedCount = 0;
+
+    const buildFooter = (omitted: number): string =>
+        `(+${omitted} more memories; use memory_search/memory_get via tool_search)`;
+
+    for (let i = 0; i < sorted.length; i += 1) {
+        const record = sorted[i];
+        const normalizedContent = record.content.replace(/\s+/gu, " ").trim();
+        const excerpt = truncateText(normalizedContent, MAX_MEMORY_EXCERPT_CHARS);
+        const entry = excerpt
+            ? `- [${record.scope}/${record.key}] ${record.title}: ${excerpt}`
+            : `- [${record.scope}/${record.key}] ${record.title}`;
+
+        const remainingAfterThis = sorted.length - i - 1;
+        const footerReserve =
+            remainingAfterThis > 0 ? 1 + buildFooter(remainingAfterThis).length : 0;
+
+        if (currentLen + 1 + entry.length + footerReserve <= maxChars) {
+            lines.push(entry);
+            currentLen += 1 + entry.length;
+            continue;
+        }
+
+        if (lines.length === 1) {
+            const available = maxChars - currentLen - 1 - footerReserve;
+            if (available >= 24) {
+                const clipped = truncateText(entry, available);
+                lines.push(clipped);
+                currentLen += 1 + clipped.length;
+                omittedCount = remainingAfterThis;
+                break;
+            }
+        }
+
+        omittedCount = sorted.length - i;
+        break;
+    }
+
+    if (omittedCount > 0) {
+        lines.push(buildFooter(omittedCount));
+    }
+
     return {
         role: "system",
-        content: `## Relevant Memory\n${sections.join("\n\n")}`,
+        content: lines.join("\n"),
     };
 }
 
@@ -718,7 +766,7 @@ export function compileContext(
 
     // [2. Memory snippets (deterministically sorted by key)] — immutable stable prefix slot 2
     const memoryMessage = options.memorySnippets
-        ? formatMemoryMessage(options.memorySnippets)
+        ? formatMemoryMessage(options.memorySnippets, options.maxInlineMemoryChars)
         : undefined;
     if (memoryMessage) {
         prefixMessages.push(memoryMessage);

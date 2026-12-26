@@ -12,8 +12,10 @@ import type {
     DriverInstanceConfig,
     DriverUsageLimits,
     ExecutionMode,
+    JsonValue,
     MemoryRecord,
     ModelDescriptor,
+    ProjectAttachedEnvironment,
     ReasoningEffort,
     SlashCommandDescriptor,
     TokenUsage,
@@ -28,6 +30,7 @@ import {
     isRecord,
     stripAmbientCredentials,
     terminateChildProcess,
+    toJsonValue,
     type DriverHealthStatus,
     type DriverMcpInjection,
     type DriverTurnContext,
@@ -43,6 +46,7 @@ import {
     formatClaudeUserMessage,
     parseClaudeStreamLine,
     parseSlashCommands,
+    type ClaudeAssistantToolUse,
     type ClaudeUserImageBlock,
 } from "./StreamJson.js";
 
@@ -214,6 +218,48 @@ export async function hasClaudeManagedMcpConfig(
     }
 }
 
+export const CLAUDE_STRICT_HELPER_TOOLS: readonly string[] = [
+    "AskUserQuestion",
+    "TodoWrite",
+    "Skill",
+    "ToolSearch",
+];
+
+export const CLAUDE_STRICT_WEB_TOOLS: readonly string[] = ["WebSearch", "WebFetch"];
+
+export function buildClaudeStrictToolsWhitelist(strictKeepWebSearch?: boolean): string {
+    return [
+        ...CLAUDE_STRICT_HELPER_TOOLS,
+        ...(strictKeepWebSearch !== false ? CLAUDE_STRICT_WEB_TOOLS : []),
+    ].join(",");
+}
+
+function resolveEffectiveExecutionMode(context: DriverTurnContext): ExecutionMode {
+    if (
+        context.thread.executionMode === "devshell-strict" ||
+        context.capabilityBoundary?.executionMode === "devshell-strict"
+    ) {
+        return "devshell-strict";
+    }
+    if (
+        context.thread.executionMode === "devshell-disabled" ||
+        context.capabilityBoundary?.executionMode === "devshell-disabled"
+    ) {
+        return "devshell-disabled";
+    }
+    return context.thread.executionMode;
+}
+
+function resolveEffectiveMcpBridge(
+    context: DriverTurnContext,
+    effectiveExecutionMode: ExecutionMode,
+): DriverMcpInjection | undefined {
+    if (effectiveExecutionMode === "devshell-disabled") {
+        return undefined;
+    }
+    return context.mcpBridge;
+}
+
 function resolveToolSource(toolName: string, mcpBridge?: DriverMcpInjection): ToolCallSource {
     if (mcpBridge && toolName.startsWith(`mcp__${mcpBridge.serverName}__`)) {
         return "bridge";
@@ -224,14 +270,72 @@ function resolveToolSource(toolName: string, mcpBridge?: DriverMcpInjection): To
     return "builtin";
 }
 
+function truncateSnippet(value: string, maxLen = 140): string {
+    const normalized = value.replace(/\s+/gu, " ").trim();
+    if (normalized.length <= maxLen) return normalized;
+    return `${normalized.slice(0, Math.max(0, maxLen - 1)).trimEnd()}…`;
+}
+
+function formatClaudeToolStart(
+    block: ClaudeAssistantToolUse,
+    mcpBridge?: DriverMcpInjection,
+): {
+    toolName: string;
+    source: ToolCallSource;
+    input: JsonValue;
+} {
+    const source = resolveToolSource(block.name, mcpBridge);
+    if (block.name !== "Agent" && block.name !== "Task") {
+        return {
+            toolName: block.name,
+            source,
+            input: block.input,
+        };
+    }
+
+    const inputObj = isRecord(block.input) ? block.input : {};
+    const subagentType = (
+        asString(inputObj.subagent_type) ?? asString(inputObj.subagentType)
+    )?.trim();
+    const rawDescription = asString(inputObj.description)?.trim();
+    const rawPrompt = asString(inputObj.prompt)?.trim();
+    const description = rawDescription || (rawPrompt ? truncateSnippet(rawPrompt, 140) : undefined);
+
+    const summaryParts: string[] = [];
+    if (subagentType) summaryParts.push(`[${subagentType}]`);
+    if (description) summaryParts.push(description);
+    const summary = summaryParts.length > 0 ? summaryParts.join(" ") : block.name;
+
+    const toolName = subagentType ? `${block.name} (${subagentType})` : block.name;
+    const enrichedInput = toJsonValue({
+        ...inputObj,
+        ...(subagentType ? { subagent_type: subagentType } : {}),
+        ...(description ? { description } : {}),
+        summary,
+    });
+
+    return {
+        toolName,
+        source: "builtin",
+        input: enrichedInput,
+    };
+}
+
 function buildMcpConfigPayload(mcpBridge: DriverMcpInjection): Record<string, unknown> {
     const headers: Record<string, string> = {};
+    let hasExposureHeader = false;
     if (mcpBridge.headers) {
         for (const [key, value] of Object.entries(mcpBridge.headers)) {
-            if (key.toLowerCase() !== "authorization") {
-                headers[key] = value;
+            const lower = key.toLowerCase();
+            if (lower === "authorization") continue;
+            if (lower === "x-harness-tool-exposure") {
+                hasExposureHeader = true;
             }
+            headers[key] = value;
         }
+    }
+    if (!hasExposureHeader) {
+        headers["x-harness-tool-exposure"] = mcpBridge.exposureMode ?? "deferred";
     }
     headers.Authorization = `Bearer ${mcpBridge.bearerToken}`;
 
@@ -324,9 +428,36 @@ function mapReasoningEffortToClaudeEffort(effort: ReasoningEffort | undefined): 
     }
 }
 
+function formatAttachedEnvironmentsLine(
+    target: DriverTurnContext["thread"]["target"],
+    attachedEnvironments?: readonly ProjectAttachedEnvironment[],
+): string | undefined {
+    if (!attachedEnvironments || attachedEnvironments.length === 0) return undefined;
+    const primaryInstance = target.instance;
+    const remoteEnvs = attachedEnvironments.filter(
+        (env) => env.instance && env.instance !== primaryInstance,
+    );
+    if (remoteEnvs.length === 0) return undefined;
+
+    const primaryPath = target.worktree?.path ?? target.path;
+    const primaryDesc = primaryPath ? `${primaryInstance} (${primaryPath})` : primaryInstance;
+    const attachedDesc = remoteEnvs.map((env) => {
+        const details: string[] = [];
+        if (env.label?.trim()) details.push(env.label.trim());
+        if (env.workspace?.trim()) details.push(`workspace: ${env.workspace.trim()}`);
+        return details.length > 0 ? `${env.instance} (${details.join(", ")})` : env.instance;
+    });
+
+    return `Attached environments: primary=${primaryDesc}; attached=${attachedDesc.join(", ")}.`;
+}
+
 function buildClaudeAppendSystemPrompt(
     projectInstructions?: string,
     memorySnippets?: readonly MemoryRecord[],
+    options?: {
+        target?: DriverTurnContext["thread"]["target"];
+        attachedEnvironments?: readonly ProjectAttachedEnvironment[];
+    },
 ): string | undefined {
     const sections: string[] = [];
     const trimmedInstructions = projectInstructions?.trim();
@@ -343,6 +474,16 @@ function buildClaudeAppendSystemPrompt(
         }
         if (lines.length > 0) {
             sections.push(`## Relevant Memory\n${lines.join("\n")}`);
+        }
+    }
+
+    if (options?.target) {
+        const attachedLine = formatAttachedEnvironmentsLine(
+            options.target,
+            options.attachedEnvironments,
+        );
+        if (attachedLine) {
+            sections.push(attachedLine);
         }
     }
 
@@ -1038,6 +1179,8 @@ export class ClaudeCodeDriver implements EngineDriver {
         const command = instance.command ?? "claude";
         const env = buildChildEnv(this.baseEnv, instance);
         const cwd = context.thread.target.worktree?.path ?? context.thread.target.path;
+        const effectiveExecutionMode = resolveEffectiveExecutionMode(context);
+        const effectiveMcpBridge = resolveEffectiveMcpBridge(context, effectiveExecutionMode);
         let mcpHandle: McpConfigHandle | undefined;
 
         try {
@@ -1048,8 +1191,8 @@ export class ClaudeCodeDriver implements EngineDriver {
                 prepareClaudeUserPayload(context.inputText, context.attachments),
             ]);
 
-            if (context.mcpBridge) {
-                mcpHandle = await createTempMcpConfig(this.tempDir, context.mcpBridge);
+            if (effectiveMcpBridge) {
+                mcpHandle = await createTempMcpConfig(this.tempDir, effectiveMcpBridge);
             }
 
             if (context.signal.aborted) {
@@ -1384,11 +1527,7 @@ export class ClaudeCodeDriver implements EngineDriver {
             "--include-partial-messages",
         ];
 
-        const executionMode: ExecutionMode =
-            context.thread.executionMode === "devshell-strict" ||
-            context.capabilityBoundary?.executionMode === "devshell-strict"
-                ? "devshell-strict"
-                : context.thread.executionMode;
+        const executionMode: ExecutionMode = resolveEffectiveExecutionMode(context);
 
         if (!hasCliFlag(instance.args, "--permission-prompt-tool")) {
             args.push("--permission-prompt-tool", "stdio");
@@ -1430,6 +1569,10 @@ export class ClaudeCodeDriver implements EngineDriver {
             const appendPrompt = buildClaudeAppendSystemPrompt(
                 context.projectInstructions,
                 context.memorySnippets,
+                {
+                    target: context.thread.target,
+                    attachedEnvironments: context.attachedEnvironments,
+                },
             );
             if (appendPrompt) {
                 args.push("--append-system-prompt", appendPrompt);
@@ -1451,7 +1594,7 @@ export class ClaudeCodeDriver implements EngineDriver {
 
         if (executionMode === "devshell-strict") {
             if (!hasCliFlag(instance.args, "--tools")) {
-                args.push("--tools", "");
+                args.push("--tools", buildClaudeStrictToolsWhitelist(context.strictKeepWebSearch));
             }
             if (!managedMcpConfig && !hasCliFlag(instance.args, "--strict-mcp-config")) {
                 args.push("--strict-mcp-config");
@@ -1660,17 +1803,26 @@ export class ClaudeCodeDriver implements EngineDriver {
                         break;
                     }
                     case "assistant": {
+                        const effectiveExecutionMode = resolveEffectiveExecutionMode(context);
+                        const effectiveMcpBridge = resolveEffectiveMcpBridge(
+                            context,
+                            effectiveExecutionMode,
+                        );
                         for (const block of parsed.blocks) {
                             if (block.kind === "tool_use") {
                                 if (!emittedToolCalls.has(block.id)) {
                                     emittedToolCalls.add(block.id);
                                     toolStartTimes.set(block.id, Date.now());
+                                    const toolStart = formatClaudeToolStart(
+                                        block,
+                                        effectiveMcpBridge,
+                                    );
                                     context.emit({
                                         type: "tool_start",
                                         callId: block.id,
-                                        toolName: block.name,
-                                        source: resolveToolSource(block.name, context.mcpBridge),
-                                        input: block.input,
+                                        toolName: toolStart.toolName,
+                                        source: toolStart.source,
+                                        input: toolStart.input,
                                     });
                                 }
                             } else if (block.kind === "thinking") {

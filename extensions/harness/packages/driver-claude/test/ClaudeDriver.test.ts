@@ -26,6 +26,7 @@ import type {
 } from "@portable-devshell/harness-driver-core";
 
 import {
+    buildClaudeStrictToolsWhitelist,
     CLAUDE_DRIVER_CAPABILITIES,
     ClaudeCodeDriver,
     formatClaudeControlResponse,
@@ -494,7 +495,7 @@ test("ClaudeCodeDriver probeUsage uses get_usage, parses windows, short-circuits
     assert.equal(unsupUsage.unsupported, true);
 });
 
-test("ClaudeCodeDriver uses --tools '' in devshell-strict, respects managed-mcp.json, passes --append-system-prompt, and cleans up temp MCP dir", async () => {
+test("ClaudeCodeDriver uses selective --tools whitelist in devshell-strict, respects managed-mcp.json, passes --append-system-prompt, x-harness-tool-exposure, and cleans up temp MCP dir", async () => {
     const mcpBridge: DriverMcpInjection = {
         endpointUrl: "http://127.0.0.1:4312/mcp",
         bearerToken: "scoped-secret-token",
@@ -581,9 +582,12 @@ test("ClaudeCodeDriver uses --tools '' in devshell-strict, respects managed-mcp.
     assert.equal(observedEnv?.ANTHROPIC_API_KEY, "kept-key");
     assert.equal(observedEnv?.OPENAI_API_KEY, undefined);
 
-    // Uses --tools "" instead of --disallowedTools!
+    // Uses selective --tools whitelist instead of --disallowedTools!
     assert.equal(observedStrictArgs.includes("--disallowedTools"), false);
-    assert.equal(observedStrictArgs[observedStrictArgs.indexOf("--tools") + 1], "");
+    assert.equal(
+        observedStrictArgs[observedStrictArgs.indexOf("--tools") + 1],
+        "AskUserQuestion,TodoWrite,Skill,ToolSearch,WebSearch,WebFetch",
+    );
     assert.ok(observedStrictArgs.includes("--strict-mcp-config"));
     assert.equal(observedStrictArgs[observedStrictArgs.indexOf("--resume") + 1], "prev-sess-99");
     assert.equal(
@@ -607,6 +611,7 @@ test("ClaudeCodeDriver uses --tools '' in devshell-strict, respects managed-mcp.
                 url: "http://127.0.0.1:4312/mcp",
                 headers: {
                     "X-Thread-Id": "thread-claude-1",
+                    "x-harness-tool-exposure": "deferred",
                     Authorization: "Bearer scoped-secret-token",
                 },
             },
@@ -625,7 +630,10 @@ test("ClaudeCodeDriver uses --tools '' in devshell-strict, respects managed-mcp.
     });
     await managedStrictDriver.runTurn(createInstance(), strictCtx.context);
     assert.equal(observedManagedArgs.includes("--strict-mcp-config"), false);
-    assert.equal(observedManagedArgs[observedManagedArgs.indexOf("--tools") + 1], "");
+    assert.equal(
+        observedManagedArgs[observedManagedArgs.indexOf("--tools") + 1],
+        "AskUserQuestion,TodoWrite,Skill,ToolSearch,WebSearch,WebFetch",
+    );
 
     // local-hybrid omits --tools and --mcp-config
     const hybridCtx = createContext({
@@ -1091,4 +1099,163 @@ test("ClaudeCodeDriver formats control_response cleanly and handles attachments 
     } finally {
         await rm(imgDir, { recursive: true, force: true });
     }
+});
+
+test("ClaudeCodeDriver supports strictKeepWebSearch toggle, custom exposureMode, devshell-disabled, attachedEnvironments, and native Agent/Task subagent tracking", async () => {
+    assert.equal(
+        buildClaudeStrictToolsWhitelist(true),
+        "AskUserQuestion,TodoWrite,Skill,ToolSearch,WebSearch,WebFetch",
+    );
+    assert.equal(
+        buildClaudeStrictToolsWhitelist(false),
+        "AskUserQuestion,TodoWrite,Skill,ToolSearch",
+    );
+
+    let observedArgs: readonly string[] = [];
+    let observedMcpJson = "";
+
+    const spawner: ProcessSpawner = (_cmd, args) => {
+        observedArgs = args;
+        const mcpIdx = args.indexOf("--mcp-config");
+        const mcpPath = mcpIdx !== -1 ? (args[mcpIdx + 1] ?? "") : "";
+        return new FakeProcess({
+            onStdinLine: (_line, p) => {
+                void (async () => {
+                    observedMcpJson = mcpPath ? await readFile(mcpPath, "utf8") : "";
+                    p.pushStdoutJson({
+                        type: "assistant",
+                        message: {
+                            content: [
+                                {
+                                    type: "tool_use",
+                                    id: "subagent-1",
+                                    name: "Agent",
+                                    input: {
+                                        subagent_type: "Explore",
+                                        description: "Inspect MCP bridge headers",
+                                        prompt: "Check how headers are built",
+                                    },
+                                },
+                                {
+                                    type: "tool_use",
+                                    id: "subagent-2",
+                                    name: "Task",
+                                    input: {
+                                        subagent_type: "general-purpose",
+                                        prompt: "Verify test fixtures across driver packages",
+                                    },
+                                },
+                            ],
+                        },
+                    });
+                    p.pushStdoutJson({
+                        type: "user",
+                        message: {
+                            content: [
+                                {
+                                    type: "tool_result",
+                                    tool_use_id: "subagent-1",
+                                    content: "Headers verified",
+                                    is_error: false,
+                                },
+                                {
+                                    type: "tool_result",
+                                    tool_use_id: "subagent-2",
+                                    content: "Fixtures verified",
+                                    is_error: false,
+                                },
+                            ],
+                        },
+                    });
+                    p.pushStdoutJson({
+                        type: "result",
+                        subtype: "success",
+                        result: "All done",
+                    });
+                    p.finish(0);
+                })();
+            },
+        });
+    };
+
+    const driver = new ClaudeCodeDriver({
+        spawner,
+        hasManagedMcpConfig: async () => false,
+        baseEnv: { PATH: "/usr/bin" },
+    });
+
+    // 1) devshell-strict with strictKeepWebSearch: false, eager exposureMode, remote attachedEnvironments
+    const strictNoWebCtx = createContext({
+        strictKeepWebSearch: false,
+        thread: createThread({
+            executionMode: "devshell-strict",
+            target: { instance: "local", path: "/tmp/workspace" },
+        }),
+        attachedEnvironments: [
+            { instance: "local", workspace: "/tmp/workspace" },
+            { instance: "build-vm", workspace: "/srv/build", label: "Builder" },
+        ],
+        mcpBridge: {
+            endpointUrl: "http://127.0.0.1:5000/mcp",
+            bearerToken: "tok-eager",
+            serverName: "devshell",
+            exposureMode: "eager",
+        },
+    });
+    const res1 = await driver.runTurn(createInstance(), strictNoWebCtx.context);
+    assert.equal(res1.status, "completed");
+    assert.equal(
+        observedArgs[observedArgs.indexOf("--tools") + 1],
+        "AskUserQuestion,TodoWrite,Skill,ToolSearch",
+    );
+    const parsedMcp1 = JSON.parse(observedMcpJson) as {
+        mcpServers: { devshell: { headers: Record<string, string> } };
+    };
+    assert.equal(parsedMcp1.mcpServers.devshell.headers["x-harness-tool-exposure"], "eager");
+    const appendIdx = observedArgs.indexOf("--append-system-prompt");
+    assert.ok(appendIdx !== -1);
+    assert.match(
+        observedArgs[appendIdx + 1] ?? "",
+        /Attached environments: primary=local \(\/tmp\/workspace\); attached=build-vm \(Builder, workspace: \/srv\/build\)\./,
+    );
+
+    // Native Agent and Task tool_use blocks carry clear subagent_type and description metadata
+    const agentStart = strictNoWebCtx.events.find(
+        (e): e is Extract<DriverTurnEvent, { type: "tool_start" }> =>
+            e.type === "tool_start" && e.callId === "subagent-1",
+    );
+    assert.ok(agentStart);
+    assert.equal(agentStart.toolName, "Agent (Explore)");
+    assert.equal(agentStart.source, "builtin");
+    assert.equal((agentStart.input as Record<string, unknown>).subagent_type, "Explore");
+    assert.equal(
+        (agentStart.input as Record<string, unknown>).description,
+        "Inspect MCP bridge headers",
+    );
+    assert.equal(
+        (agentStart.input as Record<string, unknown>).summary,
+        "[Explore] Inspect MCP bridge headers",
+    );
+
+    const taskStart = strictNoWebCtx.events.find(
+        (e): e is Extract<DriverTurnEvent, { type: "tool_start" }> =>
+            e.type === "tool_start" && e.callId === "subagent-2",
+    );
+    assert.ok(taskStart);
+    assert.equal(taskStart.toolName, "Task (general-purpose)");
+    assert.equal(
+        (taskStart.input as Record<string, unknown>).description,
+        "Verify test fixtures across driver packages",
+    );
+
+    // 2) devshell-disabled cleanly omits --mcp-config, --tools, and --strict-mcp-config
+    const disabledCtx = createContext({
+        thread: createThread({ executionMode: "devshell-disabled" }),
+        mcpBridge: undefined,
+    });
+    const res2 = await driver.runTurn(createInstance(), disabledCtx.context);
+    assert.equal(res2.status, "completed");
+    assert.equal(observedArgs.includes("--mcp-config"), false);
+    assert.equal(observedArgs.includes("--tools"), false);
+    assert.equal(observedArgs.includes("--strict-mcp-config"), false);
 });

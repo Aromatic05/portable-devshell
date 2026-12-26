@@ -122,6 +122,7 @@ export const NATIVE_SLASH_COMMANDS: readonly SlashCommandDescriptor[] = [
 ];
 
 export const PLAN_MODE_READ_ONLY_TOOLS: ReadonlySet<string> = new Set([
+    "tool_search",
     "ds_file_read",
     "ds_file_glob",
     "ds_file_grep",
@@ -141,6 +142,7 @@ export const WORKSPACE_AUTO_ALLOWED_TOOLS: ReadonlySet<string> = new Set([
 ]);
 
 export const PARALLEL_SAFE_READ_ONLY_TOOLS: ReadonlySet<string> = new Set([
+    "tool_search",
     "ds_file_read",
     "ds_file_glob",
     "ds_file_grep",
@@ -191,8 +193,56 @@ async function sleepWithAbort(ms: number, signal: AbortSignal): Promise<void> {
     });
 }
 
+function getProxiedToolName(toolName: string, input?: JsonValue): string | undefined {
+    if (toolName !== "tool_call" || !isRecord(input)) {
+        return undefined;
+    }
+    const innerName = asString(input.name)?.trim();
+    return innerName && innerName.length > 0 ? innerName : undefined;
+}
+
 function isPlanModeReadOnlyTool(toolName: string): boolean {
     return PLAN_MODE_READ_ONLY_TOOLS.has(toolName);
+}
+
+function isToolVisibleInPlanMode(toolName: string): boolean {
+    return isPlanModeReadOnlyTool(toolName) || toolName === "tool_call";
+}
+
+function isPlanModeAllowedCall(toolName: string, input?: JsonValue): boolean {
+    if (toolName === "tool_call") {
+        const innerName = getProxiedToolName(toolName, input);
+        return (
+            innerName !== undefined &&
+            innerName !== "tool_call" &&
+            PLAN_MODE_READ_ONLY_TOOLS.has(innerName)
+        );
+    }
+    return PLAN_MODE_READ_ONLY_TOOLS.has(toolName);
+}
+
+function isWorkspaceAutoAllowedCall(toolName: string, input?: JsonValue): boolean {
+    if (toolName === "tool_call") {
+        const innerName = getProxiedToolName(toolName, input);
+        return (
+            innerName !== undefined &&
+            innerName !== "tool_call" &&
+            WORKSPACE_AUTO_ALLOWED_TOOLS.has(innerName)
+        );
+    }
+    return WORKSPACE_AUTO_ALLOWED_TOOLS.has(toolName);
+}
+
+function isParallelSafeToolCall(toolName: string, input?: JsonValue): boolean {
+    if (toolName === "tool_call") {
+        const innerName = getProxiedToolName(toolName, input);
+        return (
+            innerName !== undefined &&
+            innerName !== "tool_call" &&
+            PARALLEL_SAFE_READ_ONLY_TOOLS.has(innerName)
+        );
+    }
+    return PARALLEL_SAFE_READ_ONLY_TOOLS.has(toolName);
 }
 
 function isLocalBaseUrl(rawUrl: string): boolean {
@@ -205,18 +255,28 @@ function isLocalBaseUrl(rawUrl: string): boolean {
     }
 }
 
-function findKnownContextWindow(modelId: string): number | undefined {
+export function findKnownContextWindow(modelId: string): number | undefined {
     const builtin = NATIVE_BUILTIN_MODEL_DESCRIPTORS.find((d) => d.id === modelId);
     if (builtin?.contextWindow !== undefined) {
         return builtin.contextWindow;
     }
-    const lower = modelId.toLowerCase();
-    if (lower.startsWith("claude-")) return 200_000;
-    if (lower.startsWith("gpt-5")) return 400_000;
-    if (lower.startsWith("gpt-4.1")) return 1_000_000;
-    if (lower.startsWith("gpt-4o") || lower.startsWith("o3") || lower.startsWith("o4")) {
+    const lower = modelId.trim().toLowerCase();
+    const normalized = lower.includes("/") ? lower.slice(lower.lastIndexOf("/") + 1) : lower;
+    if (normalized.startsWith("claude-")) return 200_000;
+    if (normalized.startsWith("gpt-5")) return 400_000;
+    if (normalized.startsWith("gpt-6")) return 400_000;
+    if (normalized.startsWith("gpt-4.1")) return 1_000_000;
+    if (
+        normalized.startsWith("gpt-4o") ||
+        normalized.startsWith("o3") ||
+        normalized.startsWith("o4")
+    ) {
         return 128_000;
     }
+    if (normalized.startsWith("gemini-")) return 1_000_000;
+    if (normalized.startsWith("deepseek-")) return 128_000;
+    if (normalized.startsWith("qwen")) return 128_000;
+    if (normalized.startsWith("k3") || normalized.startsWith("kimi")) return 262_144;
     return undefined;
 }
 
@@ -237,10 +297,12 @@ function buildNativeModelDescriptors(instance: DriverInstanceConfig): readonly M
         if (!id || seen.has(id)) continue;
         seen.add(id);
         const builtin = NATIVE_BUILTIN_MODEL_DESCRIPTORS.find((d) => d.id === id);
+        const knownContextWindow = builtin?.contextWindow ?? findKnownContextWindow(id);
         descriptors.push(
             builtin ?? {
                 id,
                 label: id,
+                ...(knownContextWindow !== undefined ? { contextWindow: knownContextWindow } : {}),
             },
         );
     }
@@ -288,7 +350,7 @@ function parseDiscoveredModelDescriptor(raw: unknown): ModelDescriptor | undefin
     const contextWindow =
         rawContextWindow !== undefined && rawContextWindow > 0
             ? Math.floor(rawContextWindow)
-            : builtin?.contextWindow;
+            : (builtin?.contextWindow ?? findKnownContextWindow(id));
 
     let supportsVision = asBoolean(raw.supports_vision) ?? asBoolean(raw.supportsVision);
     if (supportsVision === undefined && Array.isArray(raw.input)) {
@@ -1024,7 +1086,7 @@ export class NativeDriver implements EngineDriver {
                 : [];
             let visibleTools: readonly DriverToolDescriptor[] =
                 approvalProfile === "plan"
-                    ? allTools.filter((tool) => isPlanModeReadOnlyTool(tool.name))
+                    ? allTools.filter((tool) => isToolVisibleInPlanMode(tool.name))
                     : allTools;
             let toolMap = new Map<string, DriverToolDescriptor>(
                 allTools.map((tool) => [tool.name, tool]),
@@ -1035,6 +1097,8 @@ export class NativeDriver implements EngineDriver {
                 baseSystemPrompt: this.options.systemPrompt,
                 thread: context.thread,
                 tools: visibleTools,
+                attachedEnvironments: context.attachedEnvironments,
+                primaryInstance: context.thread.target.instance,
             });
 
             // Never mutate context.history (INV-7): build a turn-local working list.
@@ -1443,8 +1507,11 @@ export class NativeDriver implements EngineDriver {
                 // sequential for mutating/shell/approval/error calls, checking steer between batches.
                 const canRunInParallel = (call: PendingToolCall): boolean => {
                     if (call.parseError) return false;
-                    if (!PARALLEL_SAFE_READ_ONLY_TOOLS.has(call.name)) return false;
-                    if (approvalProfile === "plan" && !isPlanModeReadOnlyTool(call.name)) {
+                    if (!isParallelSafeToolCall(call.name, call.arguments)) return false;
+                    if (
+                        approvalProfile === "plan" &&
+                        !isPlanModeAllowedCall(call.name, call.arguments)
+                    ) {
                         return false;
                     }
                     const descriptor = toolMap.get(call.name);
@@ -1454,6 +1521,7 @@ export class NativeDriver implements EngineDriver {
                             descriptor,
                             approvalProfile,
                             hasBridgeToolExecutor,
+                            call.arguments,
                         )
                     ) {
                         return false;
@@ -1485,8 +1553,14 @@ export class NativeDriver implements EngineDriver {
                         errorText = `Malformed arguments for tool "${call.name}": ${call.parseError}${
                             call.rawArguments ? ` (raw: ${call.rawArguments.slice(0, 200)})` : ""
                         }. Please fix the JSON arguments and retry.`;
-                    } else if (approvalProfile === "plan" && !isPlanModeReadOnlyTool(call.name)) {
-                        errorText = `Tool "${call.name}" is blocked in plan mode (read-only)`;
+                    } else if (
+                        approvalProfile === "plan" &&
+                        !isPlanModeAllowedCall(call.name, call.arguments)
+                    ) {
+                        const proxied = getProxiedToolName(call.name, call.arguments);
+                        errorText = proxied
+                            ? `Tool "${proxied}" (via "${call.name}") is blocked in plan mode (read-only)`
+                            : `Tool "${call.name}" is blocked in plan mode (read-only)`;
                     }
 
                     if (
@@ -1496,6 +1570,7 @@ export class NativeDriver implements EngineDriver {
                             descriptor,
                             approvalProfile,
                             hasBridgeToolExecutor,
+                            call.arguments,
                         )
                     ) {
                         let decision: ApprovalDecision;
@@ -1745,12 +1820,15 @@ export class NativeDriver implements EngineDriver {
                 }
 
                 // Dynamic tool refresh after agent_spawn / agent_manage so progressive-disclosure tools
-                // (agent_poll, agent_interact, agent_manage) become visible in the SAME turn!
-                if (shouldRefreshTools && context.toolExecutor) {
+                // (agent_poll, agent_interact, agent_manage) become visible in the SAME turn in eager mode.
+                // In deferred-proxy mode (`tool_call` present), keep `tools[]` immutable across steps
+                // to preserve 100% KV cache prefix stability.
+                const isDeferredProxyMode = toolMap.has("tool_call");
+                if (shouldRefreshTools && !isDeferredProxyMode && context.toolExecutor) {
                     allTools = await context.toolExecutor.listTools();
                     visibleTools =
                         approvalProfile === "plan"
-                            ? allTools.filter((tool) => isPlanModeReadOnlyTool(tool.name))
+                            ? allTools.filter((tool) => isToolVisibleInPlanMode(tool.name))
                             : allTools;
                     toolMap = new Map<string, DriverToolDescriptor>(
                         allTools.map((tool) => [tool.name, tool]),
@@ -1819,11 +1897,15 @@ export class NativeDriver implements EngineDriver {
         }
     }
 
-    private matchesExplicitApprovalRule(tool: DriverToolDescriptor): boolean {
+    private matchesExplicitApprovalRule(
+        tool: DriverToolDescriptor,
+        proxiedToolName?: string,
+    ): boolean {
         const rule = this.options.requireApprovalForTools;
         if (!rule) return false;
         if (typeof rule === "function") return rule(tool);
-        return rule.includes(tool.name);
+        if (rule.includes(tool.name)) return true;
+        return proxiedToolName !== undefined && rule.includes(proxiedToolName);
     }
 
     private requiresApproval(
@@ -1831,12 +1913,16 @@ export class NativeDriver implements EngineDriver {
         descriptor: DriverToolDescriptor | undefined,
         approvalProfile: ApprovalProfile,
         hasBridgeToolExecutor: boolean,
+        input?: JsonValue,
     ): boolean {
         if (approvalProfile === "full-auto") {
             return false;
         }
 
-        if (descriptor && this.matchesExplicitApprovalRule(descriptor)) {
+        if (
+            descriptor &&
+            this.matchesExplicitApprovalRule(descriptor, getProxiedToolName(toolName, input))
+        ) {
             return true;
         }
 
@@ -1852,10 +1938,10 @@ export class NativeDriver implements EngineDriver {
         }
 
         if (approvalProfile === "workspace-auto") {
-            return !WORKSPACE_AUTO_ALLOWED_TOOLS.has(toolName);
+            return !isWorkspaceAutoAllowedCall(toolName, input);
         }
 
-        return !isPlanModeReadOnlyTool(toolName);
+        return !isPlanModeAllowedCall(toolName, input);
     }
 
     private abortedResult(assistantText: string, tokenUsage?: TokenUsage): DriverTurnResult {

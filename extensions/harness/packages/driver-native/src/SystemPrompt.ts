@@ -1,7 +1,10 @@
 import { readdir, readFile, stat } from "node:fs/promises";
 import { join } from "node:path";
 
-import type { ThreadRecord } from "@portable-devshell/harness-contracts";
+import type {
+    ProjectAttachedEnvironment,
+    ThreadRecord,
+} from "@portable-devshell/harness-contracts";
 import type { DriverToolDescriptor } from "@portable-devshell/harness-driver-core";
 
 export const DEFAULT_NATIVE_SYSTEM_PROMPT = [
@@ -11,6 +14,8 @@ export const DEFAULT_NATIVE_SYSTEM_PROMPT = [
     "- Read relevant files before modifying code; never guess file contents or APIs.",
     "- Keep changes minimal, focused, and consistent with repository conventions.",
     "- Prefer dedicated file tools (`ds_file_read`, `ds_file_glob`, `ds_file_grep`) over shell commands (`cat`, `find`, `grep`), and issue independent read-only tool calls in parallel.",
+    "- For multi-step tasks, track progress with `plan_update` (and inspect with `plan_read`) so your checklist persists across turns and compaction.",
+    "- When editing files with `ds_file_edit`, always read the target file first and format patches using `*** Begin Patch` / `*** Update File: <path>` / `*** End Patch` with exact context lines.",
     "- Verify code changes with appropriate build, lint, or test commands when available.",
     "- Report exact file paths, command results, and any unresolved issues clearly and concisely.",
 ].join("\n");
@@ -211,6 +216,46 @@ async function discoverWorkspaceContext(cwd: string): Promise<CachedWorkspaceCon
     return next;
 }
 
+function buildCoreGuidelinesSection(tools: readonly DriverToolDescriptor[]): string {
+    const names = new Set(tools.map((tool) => tool.name));
+    const lines: string[] = [
+        "You are a concise, accurate software engineering assistant running inside Portable DevShell Harness.",
+        "",
+        "## Core Working Guidelines",
+        "- Read relevant files before modifying code; never guess file contents or APIs.",
+        "- Keep changes minimal, focused, and consistent with repository conventions.",
+    ];
+
+    const fileReadTools = ["ds_file_read", "ds_file_glob", "ds_file_grep"].filter((name) =>
+        names.has(name),
+    );
+    if (fileReadTools.length > 0) {
+        const formattedTools = fileReadTools.map((name) => `\`${name}\``).join(", ");
+        lines.push(
+            `- Prefer dedicated file tools (${formattedTools}) over shell commands (\`cat\`, \`find\`, \`grep\`), and issue independent read-only tool calls in parallel.`,
+        );
+    }
+
+    if (names.has("plan_update") || names.has("plan_read")) {
+        lines.push(
+            "- For multi-step tasks, track progress with `plan_update` (and inspect with `plan_read`) so your checklist persists across turns and compaction.",
+        );
+    }
+
+    if (names.has("ds_file_edit")) {
+        lines.push(
+            "- When editing files with `ds_file_edit`, always read the target file first and format patches using `*** Begin Patch` / `*** Update File: <path>` / `*** End Patch` with exact context lines.",
+        );
+    }
+
+    lines.push(
+        "- Verify code changes with appropriate build, lint, or test commands when available.",
+        "- Report exact file paths, command results, and any unresolved issues clearly and concisely.",
+    );
+
+    return lines.join("\n");
+}
+
 function buildToolGuidanceSection(tools: readonly DriverToolDescriptor[]): string | undefined {
     if (tools.length === 0) return undefined;
     const names = new Set(tools.map((tool) => tool.name));
@@ -221,9 +266,13 @@ function buildToolGuidanceSection(tools: readonly DriverToolDescriptor[]): strin
             "- `ds_file_edit`: Apply unified patches wrapped in `*** Begin Patch` / `*** End Patch` using `*** Update File: <path>`, `*** Add File: <path>`, or `*** Delete File: <path>` with accurate context lines.",
         );
     }
-    if (names.has("ds_file_read") || names.has("ds_file_glob") || names.has("ds_file_grep")) {
+    const fileReadTools = ["ds_file_read", "ds_file_glob", "ds_file_grep"].filter((name) =>
+        names.has(name),
+    );
+    if (fileReadTools.length > 0) {
+        const formattedTools = fileReadTools.map((name) => `\`${name}\``).join(" / ");
         lines.push(
-            "- `ds_file_read` / `ds_file_glob` / `ds_file_grep`: Inspect files and search patterns directly; batch independent read-only calls in a single step.",
+            `- ${formattedTools}: Inspect files and search patterns directly; batch independent read-only calls in a single step.`,
         );
     }
     if (names.has("ds_bash_run")) {
@@ -236,9 +285,19 @@ function buildToolGuidanceSection(tools: readonly DriverToolDescriptor[]): strin
             "- `ds_task_inspect` / `ds_task_input` / `ds_task_manage`: Monitor and interact with background tasks cleanly.",
         );
     }
+    if (names.has("plan_update") || names.has("plan_read")) {
+        lines.push(
+            "- `plan_update` / `plan_read`: Maintain a structured step-by-step checklist for multi-step tasks so progress persists across turns and compaction.",
+        );
+    }
     if (names.has("agent_spawn") || names.has("agent_poll")) {
         lines.push(
             "- `agent_spawn` / `agent_poll` / `agent_interact` / `agent_manage`: Delegate isolated subtasks to child agents and inspect their progress when helpful.",
+        );
+    }
+    if (names.has("tool_search") && names.has("tool_call")) {
+        lines.push(
+            "- Additional tools (background tasks `ds_task_*`, `ds_code_eval`, remote/extension tools, memory, board, and subagent management) are discovered via `tool_search` and invoked via `tool_call`.",
         );
     }
 
@@ -246,10 +305,35 @@ function buildToolGuidanceSection(tools: readonly DriverToolDescriptor[]): strin
     return `## Tool Usage Guidance\n${lines.join("\n")}`;
 }
 
+function buildAttachedEnvironmentsSection(
+    primaryInstance: string,
+    primaryWorkspace: string | undefined,
+    attachedEnvironments: readonly ProjectAttachedEnvironment[] | undefined,
+): string | undefined {
+    if (!attachedEnvironments || attachedEnvironments.length === 0) return undefined;
+    const seen = new Set<string>([primaryInstance]);
+    const remotes: ProjectAttachedEnvironment[] = [];
+    for (const env of attachedEnvironments) {
+        const instance = env.instance.trim();
+        if (!instance || seen.has(instance)) continue;
+        seen.add(instance);
+        remotes.push(env);
+    }
+    if (remotes.length === 0) return undefined;
+
+    const primaryEntry = `${primaryInstance}: ${primaryWorkspace?.trim() || "home"} (primary)`;
+    const remoteEntries = remotes.map(
+        (env) => `${env.instance.trim()}: ${env.workspace?.trim() || "home"}`,
+    );
+    return `## Attached Environments\n${[primaryEntry, ...remoteEntries].join(", ")} — pass \`instance\` on supported \`ds_*\` tools to target a remote environment.`;
+}
+
 export interface BuildNativeSystemPromptOptions {
     baseSystemPrompt?: string;
     thread: ThreadRecord;
     tools: readonly DriverToolDescriptor[];
+    attachedEnvironments?: readonly ProjectAttachedEnvironment[];
+    primaryInstance?: string;
     discoverWorkspaceFiles?: boolean;
 }
 
@@ -262,13 +346,14 @@ export async function buildNativeSystemPrompt(
 
     const { thread, tools } = options;
     const cwd = thread.target.worktree?.path ?? thread.target.path;
+    const primaryInstance = options.primaryInstance ?? thread.target.instance;
     const isLocal = thread.target.instance === "local";
     const workspaceCtx =
         options.discoverWorkspaceFiles !== false && isLocal && cwd
             ? await discoverWorkspaceContext(cwd)
             : undefined;
 
-    const sections: string[] = [DEFAULT_NATIVE_SYSTEM_PROMPT];
+    const sections: string[] = [buildCoreGuidelinesSection(tools)];
 
     const toolGuidance = buildToolGuidanceSection(tools);
     if (toolGuidance) {
@@ -290,6 +375,15 @@ export async function buildNativeSystemPrompt(
         envLines.push(`- Git Branch: ${workspaceCtx.gitBranch}`);
     }
     sections.push(`## Workspace & Runtime Context\n${envLines.join("\n")}`);
+
+    const attachedEnvsSection = buildAttachedEnvironmentsSection(
+        primaryInstance,
+        cwd,
+        options.attachedEnvironments,
+    );
+    if (attachedEnvsSection) {
+        sections.push(attachedEnvsSection);
+    }
 
     if (workspaceCtx && workspaceCtx.instructions.length > 0) {
         const docBlocks = workspaceCtx.instructions.map(

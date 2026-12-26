@@ -1,6 +1,7 @@
 import { lstatSync, realpathSync } from "node:fs";
-import { readFile, stat } from "node:fs/promises";
-import { basename, dirname, isAbsolute, relative, resolve, sep } from "node:path";
+import { chmod, mkdir, readFile, rename, stat, unlink, writeFile } from "node:fs/promises";
+import { homedir } from "node:os";
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { StringDecoder } from "node:string_decoder";
 
 import type {
@@ -11,8 +12,10 @@ import type {
     DriverInstanceConfig,
     DriverUsageLimits,
     JsonObject,
+    JsonValue,
     MemoryRecord,
     ModelDescriptor,
+    ProjectAttachedEnvironment,
     ReasoningEffort,
     SlashCommandDescriptor,
     TokenUsage,
@@ -53,7 +56,7 @@ export const ACP_DRIVER_CAPABILITIES: DriverCapabilities = {
     rollbackConversation: false,
     approvalInterception: true,
     mcpInjection: true,
-    disableBuiltinTools: false,
+    disableBuiltinTools: true,
     modelSelection: true,
     reasoningEffort: true,
     planMode: true,
@@ -88,7 +91,7 @@ const EFFORT_CANONICAL_ORDER: readonly ReasoningEffort[] = [
     "max",
 ];
 
-const AGY_MODELS_REFRESH_TIMEOUT_MS = 20_000;
+const AGY_MODELS_REFRESH_TIMEOUT_MS = 30_000;
 const AGY_USAGE_PROBE_TIMEOUT_MS = 15_000;
 const MAX_INLINE_IMAGE_BYTES = 20 * 1024 * 1024;
 const DATA_URL_BASE64_REGEX = /^data:([^;,]+);base64,([A-Za-z0-9+/=\s]+)$/u;
@@ -189,6 +192,79 @@ function isAgyCommand(command: string): boolean {
         .replace(/\.(exe|cmd|bat)$/iu, "")
         .toLowerCase();
     return normalized === "agy";
+}
+
+function hasExplicitAgentArg(args: readonly string[]): boolean {
+    return args.some((arg) => arg === "--agent" || arg.startsWith("--agent="));
+}
+
+function isStrictAllowedHelperTool(toolName: string, keepWebSearch: boolean): boolean {
+    if (toolName === "ask_question" || toolName === "update_steps" || toolName === "update_focus") {
+        return true;
+    }
+    return keepWebSearch && toolName === "search_web";
+}
+
+export async function ensureManagedAgyStrictAgent(
+    keepWebSearch: boolean,
+    homeDir?: string,
+): Promise<string> {
+    const agentName = keepWebSearch ? "devshell-strict" : "devshell-strict-noweb";
+    const resolvedHome = homeDir?.trim() || homedir();
+    const agentsDir = join(resolvedHome, ".gemini", "config", "agents");
+    const targetPath = join(agentsDir, `${agentName}.md`);
+
+    const toolLines = [
+        "  - ask_question",
+        "  - update_steps",
+        "  - update_focus",
+        ...(keepWebSearch ? ["  - search_web"] : []),
+    ];
+
+    const content = [
+        "---",
+        `name: ${agentName}`,
+        "description: Managed strict DevShell agent (disables local filesystem and shell builtins)",
+        "mainAgent: true",
+        "excludeDefaultComponents: true",
+        "tools:",
+        ...toolLines,
+        "---",
+        "You are running inside Portable DevShell Harness in strict DevShell mode.",
+        "Use the DevShell MCP tools (and `tool_search` / `tool_call`) for all file, shell, task, memory, and subagent operations.",
+        "",
+    ].join("\n");
+
+    try {
+        const existing = await readFile(targetPath, "utf8");
+        if (existing === content) {
+            return agentName;
+        }
+    } catch (error) {
+        const code =
+            typeof error === "object" && error !== null && "code" in error
+                ? (error as { code?: unknown }).code
+                : undefined;
+        if (code !== "ENOENT") {
+            throw error;
+        }
+    }
+
+    await mkdir(agentsDir, { recursive: true, mode: 0o700 });
+    const tempPath = join(
+        agentsDir,
+        `.${agentName}.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2, 8)}.tmp`,
+    );
+    try {
+        await writeFile(tempPath, content, { encoding: "utf8", mode: 0o600 });
+        await chmod(tempPath, 0o600);
+        await rename(tempPath, targetPath);
+    } catch (error) {
+        await unlink(tempPath).catch(() => undefined);
+        throw error;
+    }
+
+    return agentName;
 }
 
 function isAgyAgentName(name: string | undefined): boolean {
@@ -294,6 +370,20 @@ interface RawModelEntry {
     readonly description?: string;
 }
 
+export function inferAgyModelContextWindow(modelId: string): number {
+    const lower = modelId.trim().toLowerCase();
+    if (lower.startsWith("gemini-")) {
+        return 1_000_000;
+    }
+    if (lower.startsWith("claude-")) {
+        return 200_000;
+    }
+    if (lower.startsWith("gpt-")) {
+        return 400_000;
+    }
+    return 200_000;
+}
+
 function groupEffortSuffixedModels(entries: readonly RawModelEntry[]): ModelDescriptor[] {
     interface ModelGroup {
         readonly stem: string;
@@ -363,6 +453,8 @@ function groupEffortSuffixedModels(entries: readonly RawModelEntry[]): ModelDesc
                 ...(group.description ? { description: group.description } : {}),
                 reasoningLevels: orderedEfforts,
                 defaultEffort,
+                contextWindow: inferAgyModelContextWindow(group.stem),
+                supportsVision: true,
             });
             continue;
         }
@@ -377,7 +469,21 @@ function groupEffortSuffixedModels(entries: readonly RawModelEntry[]): ModelDesc
             ...(inferredEffort
                 ? { defaultEffort: inferredEffort, reasoningLevels: [inferredEffort] }
                 : {}),
+            contextWindow: inferAgyModelContextWindow(single.id),
+            supportsVision: true,
         });
+    }
+
+    if (descriptors.length > 0 && !descriptors.some((item) => item.isDefault === true)) {
+        const preferredIndex = descriptors.findIndex((item) => item.id === "gemini-4-neon");
+        const defaultIndex = preferredIndex >= 0 ? preferredIndex : 0;
+        const chosen = descriptors[defaultIndex];
+        if (chosen) {
+            descriptors[defaultIndex] = {
+                ...chosen,
+                isDefault: true,
+            };
+        }
     }
 
     return descriptors;
@@ -1205,9 +1311,15 @@ function parseAvailableCommands(raw: unknown): SlashCommandDescriptor[] {
     return commands;
 }
 
-function buildNewSessionContextBlock(
+export function buildNewSessionContextBlock(
     projectInstructions?: string,
     memorySnippets?: readonly MemoryRecord[],
+    options?: {
+        readonly attachedEnvironments?: readonly ProjectAttachedEnvironment[];
+        readonly primaryInstance?: string;
+        readonly primaryWorkspace?: string;
+        readonly mcpBridge?: DriverMcpInjection;
+    },
 ): string | undefined {
     const sections: string[] = [];
 
@@ -1222,6 +1334,34 @@ function buildNewSessionContextBlock(
             return `### [${record.scope}/${record.key}] ${record.title}${tagLine}\n${record.content.trim()}`;
         });
         sections.push(`## Shared Memory\n${renderedMemories.join("\n\n")}`);
+    }
+
+    const primaryInstance = options?.primaryInstance?.trim();
+    const remoteEnvs = (options?.attachedEnvironments ?? []).filter(
+        (env) => env.instance.trim().length > 0 && env.instance !== primaryInstance,
+    );
+    if (remoteEnvs.length > 0) {
+        const primaryEntry = primaryInstance
+            ? options?.attachedEnvironments?.find((env) => env.instance === primaryInstance)
+            : undefined;
+        const primaryWs =
+            primaryEntry?.workspace?.trim() || options?.primaryWorkspace?.trim() || "home";
+        const envParts: string[] = [];
+        if (primaryInstance) {
+            envParts.push(`primary (${primaryInstance}: ${primaryWs})`);
+        }
+        for (const env of remoteEnvs) {
+            envParts.push(`(${env.instance}: ${env.workspace?.trim() || "home"})`);
+        }
+        sections.push(
+            `## Attached Environments\n${envParts.join(", ")}. Pass \`instance\` on \`ds_*\` tools to target a remote environment.`,
+        );
+    }
+
+    if (options?.mcpBridge?.exposureMode === "deferred-proxy") {
+        sections.push(
+            "## DevShell Tool Discovery\nUse `tool_search` and `tool_call` for additional DevShell, memory, and collaboration tools.",
+        );
     }
 
     if (sections.length === 0) return undefined;
@@ -1262,16 +1402,28 @@ function formatRawOutput(rawOutput: unknown, content: unknown): string | undefin
     return JSON.stringify(toJsonValue(rawOutput));
 }
 
-function buildAcpMcpServers(mcpBridge?: DriverMcpInjection): AcpHttpMcpServer[] {
+export function buildAcpMcpServers(mcpBridge?: DriverMcpInjection): AcpHttpMcpServer[] {
     if (!mcpBridge) return [];
 
     const headers: AcpHttpHeader[] = [];
+    let hasExposureHeader = false;
     if (mcpBridge.headers) {
         for (const [name, value] of Object.entries(mcpBridge.headers)) {
-            if (name.toLowerCase() !== "authorization") {
-                headers.push({ name, value });
+            const lower = name.toLowerCase();
+            if (lower === "authorization") {
+                continue;
             }
+            if (lower === "x-harness-tool-exposure") {
+                hasExposureHeader = true;
+            }
+            headers.push({ name, value });
         }
+    }
+    if (!hasExposureHeader) {
+        headers.push({
+            name: "x-harness-tool-exposure",
+            value: mcpBridge.exposureMode ?? "deferred-proxy",
+        });
     }
     headers.push({
         name: "Authorization",
@@ -1374,7 +1526,66 @@ function resolveToolSource(toolName: string, mcpBridge?: DriverMcpInjection): To
 const AGY_DIRECT_MCP_TITLE_REGEX = /^(?:Run|Running)\s+mcp_([A-Za-z0-9_-]+)\??$/u;
 const AGY_NATIVE_TOOL_TITLE_REGEX = /^(?:Run|Running)\s+([a-z][a-z0-9_]*)\??$/u;
 
-function extractAcpToolIdentity(
+function enrichAcpToolSummary(
+    toolName: string,
+    defaultSummary: string,
+    rawInput: Record<string, unknown> | undefined,
+): string {
+    if (toolName === "invoke_subagent") {
+        const role = asString(rawInput?.Role)?.trim() ?? asString(rawInput?.role)?.trim();
+        const typeName =
+            asString(rawInput?.TypeName)?.trim() ?? asString(rawInput?.typeName)?.trim();
+        if (role) {
+            return `Subagent: ${role}`;
+        }
+        if (typeName) {
+            return `Subagent: ${typeName}`;
+        }
+        return defaultSummary;
+    }
+
+    if (toolName === "swarm") {
+        const action = asString(rawInput?.action)?.trim();
+        const name = asString(rawInput?.name)?.trim();
+        const swarmTitle = asString(rawInput?.title)?.trim();
+        if (action && name) {
+            return `Swarm ${action}: ${name}`;
+        }
+        if (action && swarmTitle) {
+            return `Swarm ${action}: ${swarmTitle}`;
+        }
+        if (action) {
+            return `Swarm ${action}`;
+        }
+        if (name) {
+            return `Swarm: ${name}`;
+        }
+        return defaultSummary;
+    }
+
+    return defaultSummary;
+}
+
+function buildToolStartInput(
+    identity: { readonly toolName: string; readonly summary: string },
+    rawInput: unknown,
+): JsonValue {
+    const baseInput: JsonValue = rawInput !== undefined ? toJsonValue(rawInput) : {};
+    if (
+        (identity.toolName === "invoke_subagent" || identity.toolName === "swarm") &&
+        isRecord(baseInput) &&
+        baseInput.agent === undefined &&
+        (identity.summary.startsWith("Subagent:") || identity.summary.startsWith("Swarm"))
+    ) {
+        return {
+            ...baseInput,
+            agent: identity.summary,
+        };
+    }
+    return baseInput;
+}
+
+export function extractAcpToolIdentity(
     toolCall: Record<string, unknown>,
     mcpBridge?: DriverMcpInjection,
     fallbackName = "tool_call",
@@ -1383,6 +1594,20 @@ function extractAcpToolIdentity(
     const kind = asString(toolCall.kind)?.trim();
     const rawInput = isRecord(toolCall.rawInput) ? toolCall.rawInput : undefined;
     const meta = isRecord(toolCall._meta) ? toolCall._meta : undefined;
+
+    const finalize = (
+        toolName: string,
+        source: ToolCallSource,
+        defaultSummary: string,
+    ): {
+        readonly toolName: string;
+        readonly source: ToolCallSource;
+        readonly summary: string;
+    } => ({
+        toolName,
+        source,
+        summary: enrichAcpToolSummary(toolName, defaultSummary, rawInput),
+    });
 
     // 1. Proxied MCP tool call (`call_mcp_tool` / `MCP Tool <name>?`) carries ServerName + ToolName
     if (
@@ -1395,11 +1620,11 @@ function extractAcpToolIdentity(
         const server = rawInput.ServerName.trim();
         const tool = rawInput.ToolName.trim();
         const toolName = `mcp__${server}__${tool}`;
-        return {
+        return finalize(
             toolName,
-            source: resolveToolSource(toolName, mcpBridge),
-            summary: title ?? `Call ${toolName}`,
-        };
+            resolveToolSource(toolName, mcpBridge),
+            title ?? `Call ${toolName}`,
+        );
     }
 
     // 2. Explicit machine tool name in payload or _meta
@@ -1408,11 +1633,11 @@ function extractAcpToolIdentity(
     const metaMcpTool = metaMcp ? asString(metaMcp.tool)?.trim() : undefined;
     if (metaMcpServer && metaMcpTool) {
         const toolName = `mcp__${metaMcpServer}__${metaMcpTool}`;
-        return {
+        return finalize(
             toolName,
-            source: resolveToolSource(toolName, mcpBridge),
-            summary: title ?? `Call ${toolName}`,
-        };
+            resolveToolSource(toolName, mcpBridge),
+            title ?? `Call ${toolName}`,
+        );
     }
 
     const metaClaude = meta && isRecord(meta.claudeCode) ? meta.claudeCode : undefined;
@@ -1424,11 +1649,11 @@ function extractAcpToolIdentity(
             : undefined) ??
         (metaClaude ? asString(metaClaude.toolName)?.trim() : undefined);
     if (explicitName) {
-        return {
-            toolName: explicitName,
-            source: resolveToolSource(explicitName, mcpBridge),
-            summary: title ?? `Approve ACP permission for "${explicitName}"`,
-        };
+        return finalize(
+            explicitName,
+            resolveToolSource(explicitName, mcpBridge),
+            title ?? `Approve ACP permission for "${explicitName}"`,
+        );
     }
 
     // 3. Antigravity direct MCP title (`Run mcp_<server>_<tool>?` / `Running mcp_<server>_<tool>`)
@@ -1440,19 +1665,11 @@ function extractAcpToolIdentity(
                 const tool = rest.slice(mcpBridge.serverName.length + 1);
                 if (tool.length > 0) {
                     const toolName = `mcp__${mcpBridge.serverName}__${tool}`;
-                    return {
-                        toolName,
-                        source: "bridge",
-                        summary: title,
-                    };
+                    return finalize(toolName, "bridge", title);
                 }
             }
             const toolName = `mcp_${rest}`;
-            return {
-                toolName,
-                source: resolveToolSource(toolName, mcpBridge),
-                summary: title,
-            };
+            return finalize(toolName, resolveToolSource(toolName, mcpBridge), title);
         }
     }
 
@@ -1461,20 +1678,16 @@ function extractAcpToolIdentity(
         const nativeMatch = AGY_NATIVE_TOOL_TITLE_REGEX.exec(title);
         if (nativeMatch?.[1]) {
             const toolName = nativeMatch[1];
-            return {
-                toolName,
-                source: resolveToolSource(toolName, mcpBridge),
-                summary: title,
-            };
+            return finalize(toolName, resolveToolSource(toolName, mcpBridge), title);
         }
     }
 
     const toolName = title || kind || fallbackName;
-    return {
+    return finalize(
         toolName,
-        source: resolveToolSource(toolName, mcpBridge),
-        summary: title ?? `Approve ACP permission for "${toolName}"`,
-    };
+        resolveToolSource(toolName, mcpBridge),
+        title ?? `Approve ACP permission for "${toolName}"`,
+    );
 }
 
 function isInteractionQuestionRequest(
@@ -1997,14 +2210,24 @@ export class AcpDriver implements EngineDriver {
             };
         }
 
-        if (
+        const isDevShellStrict =
             context.thread.executionMode === "devshell-strict" ||
             context.capabilityBoundary?.executionMode === "devshell-strict" ||
-            context.thread.capabilityBoundary?.executionMode === "devshell-strict"
-        ) {
+            context.thread.capabilityBoundary?.executionMode === "devshell-strict";
+        const effectiveExecutionMode = isDevShellStrict
+            ? "devshell-strict"
+            : (context.capabilityBoundary?.executionMode ??
+              context.thread.capabilityBoundary?.executionMode ??
+              context.thread.executionMode);
+        const isDevShellDisabled = effectiveExecutionMode === "devshell-disabled";
+        const effectiveMcpBridge = isDevShellDisabled ? undefined : context.mcpBridge;
+        const keepWebSearch = context.strictKeepWebSearch !== false;
+
+        const isAgyCmd = isAgyCommand(instance.command);
+        if (isDevShellStrict && !isAgyCmd) {
             return {
                 status: "failed",
-                error: 'Driver "acp" does not support disabling built-in tools required for "devshell-strict" mode',
+                error: 'Driver "acp" only supports "devshell-strict" mode with Antigravity ("agy")',
             };
         }
 
@@ -2012,8 +2235,24 @@ export class AcpDriver implements EngineDriver {
         const cwd = context.thread.target.worktree?.path ?? context.thread.target.path;
         const sessionCwd = cwd || process.cwd();
         const rawArgs = [...(instance.args ?? [])];
-        const isAgyCmd = isAgyCommand(instance.command);
-        const args = isAgyCmd && !rawArgs.includes("acp") ? ["acp", ...rawArgs] : rawArgs;
+        const args = isAgyCmd && !rawArgs.includes("acp") ? ["acp", ...rawArgs] : [...rawArgs];
+
+        if (isDevShellStrict && isAgyCmd) {
+            try {
+                const agentName = await ensureManagedAgyStrictAgent(
+                    keepWebSearch,
+                    env.HOME || this.baseEnv.HOME || undefined,
+                );
+                if (!hasExplicitAgentArg(rawArgs)) {
+                    args.push("--agent", agentName);
+                }
+            } catch (error) {
+                return {
+                    status: "failed",
+                    error: `Failed to prepare managed Antigravity strict agent: ${error instanceof Error ? error.message : String(error)}`,
+                };
+            }
+        }
 
         const effectiveApprovalProfile =
             context.approvalProfile ??
@@ -2228,8 +2467,8 @@ export class AcpDriver implements EngineDriver {
             if (kind === "tool_call") {
                 const callId = asString(update.toolCallId);
                 if (!callId) return;
-                const identity = extractAcpToolIdentity(update, context.mcpBridge);
-                const input = update.rawInput !== undefined ? toJsonValue(update.rawInput) : {};
+                const identity = extractAcpToolIdentity(update, effectiveMcpBridge);
+                const input = buildToolStartInput(identity, update.rawInput);
 
                 if (!startedTools.has(callId)) {
                     rotateMessageSegments();
@@ -2256,9 +2495,8 @@ export class AcpDriver implements EngineDriver {
                     if (!startedTools.has(callId)) {
                         rotateMessageSegments();
                         startedTools.add(callId);
-                        const identity = extractAcpToolIdentity(update, context.mcpBridge);
-                        const input =
-                            update.rawInput !== undefined ? toJsonValue(update.rawInput) : {};
+                        const identity = extractAcpToolIdentity(update, effectiveMcpBridge);
+                        const input = buildToolStartInput(identity, update.rawInput);
                         context.emit({
                             type: "tool_start",
                             callId,
@@ -2324,7 +2562,7 @@ export class AcpDriver implements EngineDriver {
 
                 const payload = isRecord(params) ? params : {};
                 const toolCall = isRecord(payload.toolCall) ? payload.toolCall : {};
-                const identity = extractAcpToolIdentity(toolCall, context.mcpBridge, "permission");
+                const identity = extractAcpToolIdentity(toolCall, effectiveMcpBridge, "permission");
                 const options = parsePermissionOptions(payload.options);
 
                 // Native interactive questions (`interaction_*` / `ask_question`) share the
@@ -2344,6 +2582,28 @@ export class AcpDriver implements EngineDriver {
                     return { outcome: { outcome: "cancelled" } };
                 }
 
+                // Defense-in-depth for devshell-strict: reject any non-bridge, non-helper tool
+                // automatically without prompting the user.
+                if (effectiveExecutionMode === "devshell-strict") {
+                    const isBridgeTool = isHarnessMcpPermissionRequest(
+                        toolCall,
+                        identity.toolName,
+                        effectiveMcpBridge,
+                    );
+                    const isAllowedHelper = isStrictAllowedHelperTool(
+                        identity.toolName,
+                        keepWebSearch,
+                    );
+                    if (!isBridgeTool && !isAllowedHelper) {
+                        context.emit({
+                            type: "notice",
+                            level: "warning",
+                            text: `Blocked non-DevShell tool "${identity.toolName}" in devshell-strict mode.`,
+                        });
+                        return selectPermissionOutcome("deny", options);
+                    }
+                }
+
                 if (isAgySession) {
                     const disposition = evaluateAntigravityPermissionDisposition({
                         profile: effectiveApprovalProfile,
@@ -2352,7 +2612,7 @@ export class AcpDriver implements EngineDriver {
                         toolName: identity.toolName,
                         workspaceRoot: sessionCwd,
                         workspaceScope: effectiveWorkspaceScope,
-                        mcpBridge: context.mcpBridge,
+                        mcpBridge: effectiveMcpBridge,
                     });
                     if (disposition === "allow") {
                         return selectPermissionOutcome("approve", options);
@@ -2510,10 +2770,10 @@ export class AcpDriver implements EngineDriver {
             const supportsImagePrompt = promptCapabilities?.image === true;
 
             let mcpServers: AcpHttpMcpServer[] = [];
-            if (context.mcpBridge) {
+            if (effectiveMcpBridge) {
                 // agy 1.5.22+ does not advertise mcpCapabilities.http: true, yet accepts HTTP MCP servers.
                 if (supportsHttpMcp || isAgySession) {
-                    mcpServers = buildAcpMcpServers(context.mcpBridge);
+                    mcpServers = buildAcpMcpServers(effectiveMcpBridge);
                 } else {
                     context.emit({
                         type: "notice",
@@ -2526,6 +2786,12 @@ export class AcpDriver implements EngineDriver {
             const systemAppend = buildNewSessionContextBlock(
                 context.projectInstructions,
                 context.memorySnippets,
+                {
+                    attachedEnvironments: context.attachedEnvironments,
+                    primaryInstance: context.thread.target.instance,
+                    primaryWorkspace: context.thread.target.path,
+                    mcpBridge: effectiveMcpBridge,
+                },
             );
             let sessionMeta: Record<string, unknown> | undefined;
             let systemPromptSentViaMeta = false;
@@ -2533,13 +2799,14 @@ export class AcpDriver implements EngineDriver {
                 const parsedAgentVersion = parseAntigravityVersion(agentVersion);
                 const antigravityMeta: Record<string, unknown> = {};
                 if (
-                    context.mcpBridge &&
+                    effectiveMcpBridge &&
+                    effectiveMcpBridge.exposureMode === "eager" &&
                     mcpServers.length > 0 &&
                     (parsedAgentVersion === undefined ||
                         compareAntigravityVersions(parsedAgentVersion, EAGER_MCP_SERVERS_RELEASE) >=
                             0)
                 ) {
-                    antigravityMeta.eagerMcpServers = [context.mcpBridge.serverName];
+                    antigravityMeta.eagerMcpServers = [effectiveMcpBridge.serverName];
                 }
                 if (
                     systemAppend !== undefined &&

@@ -24,10 +24,13 @@ import {
     ContextOverflowError,
     DEFAULT_ANTHROPIC_MAX_TOKENS,
     DEFAULT_MAX_RETRIES,
+    findKnownContextWindow,
     isRetryableModelError,
+    MAX_INLINE_MEMORY_CHARS,
     NATIVE_DRIVER_CAPABILITIES,
     NativeDriver,
     OpenAiResponsesChannel,
+    PARALLEL_SAFE_READ_ONLY_TOOLS,
     parseSseStream,
     PLAN_MODE_READ_ONLY_TOOLS,
     runReplayScenario,
@@ -3320,5 +3323,407 @@ describe("Native Engine v2 Overhaul", () => {
             "tools",
             "messages",
         ]);
+    });
+
+    it("adapts buildNativeSystemPrompt dynamically across devshell-disabled vs devshell-strict/local-hybrid with tool_search/tool_call and attachedEnvironments", async () => {
+        // 1. devshell-disabled: no ds_file_* tools, only plan_update/plan_read
+        const disabledPrompt = await buildNativeSystemPrompt({
+            thread: {
+                ...makeThread("t-prompt-disabled"),
+                executionMode: "devshell-disabled",
+                target: { instance: "local", path: "/repo" },
+            },
+            tools: [
+                {
+                    name: "plan_update",
+                    description: "Update plan",
+                    inputSchema: { type: "object" },
+                    source: "bridge",
+                },
+                {
+                    name: "plan_read",
+                    description: "Read plan",
+                    inputSchema: { type: "object" },
+                    source: "bridge",
+                },
+            ],
+            attachedEnvironments: [{ instance: "local", workspace: "/repo" }],
+            primaryInstance: "local",
+            discoverWorkspaceFiles: false,
+        });
+
+        assert.doesNotMatch(disabledPrompt, /ds_file_read|ds_file_glob|ds_file_grep|ds_file_edit/);
+        assert.doesNotMatch(disabledPrompt, /Begin Patch/);
+        assert.doesNotMatch(disabledPrompt, /ds_environ_info|ds_environ_remote/);
+        assert.doesNotMatch(disabledPrompt, /tool_search/);
+        assert.doesNotMatch(disabledPrompt, /## Attached Environments/);
+        assert.match(disabledPrompt, /plan_update/);
+        assert.match(disabledPrompt, /plan_read/);
+
+        // 2. devshell-strict / local-hybrid: full file tools + tool_search/tool_call + remote attached environments
+        const hybridPrompt = await buildNativeSystemPrompt({
+            thread: {
+                ...makeThread("t-prompt-hybrid"),
+                executionMode: "local-hybrid",
+                target: { instance: "local", path: "/repo" },
+            },
+            tools: [
+                {
+                    name: "ds_file_read",
+                    description: "Read",
+                    inputSchema: { type: "object" },
+                    source: "bridge",
+                },
+                {
+                    name: "ds_file_glob",
+                    description: "Glob",
+                    inputSchema: { type: "object" },
+                    source: "bridge",
+                },
+                {
+                    name: "ds_file_grep",
+                    description: "Grep",
+                    inputSchema: { type: "object" },
+                    source: "bridge",
+                },
+                {
+                    name: "ds_file_edit",
+                    description: "Edit",
+                    inputSchema: { type: "object" },
+                    source: "bridge",
+                },
+                {
+                    name: "plan_update",
+                    description: "Plan",
+                    inputSchema: { type: "object" },
+                    source: "bridge",
+                },
+                {
+                    name: "tool_search",
+                    description: "Search tools",
+                    inputSchema: { type: "object" },
+                    source: "bridge",
+                },
+                {
+                    name: "tool_call",
+                    description: "Call deferred tool",
+                    inputSchema: { type: "object" },
+                    source: "bridge",
+                },
+            ],
+            attachedEnvironments: [
+                { instance: "local", workspace: "/repo" },
+                { instance: "gpu-box", workspace: "/srv/train" },
+                { instance: "staging" },
+            ],
+            primaryInstance: "local",
+            discoverWorkspaceFiles: false,
+        });
+
+        assert.match(hybridPrompt, /`ds_file_read`, `ds_file_glob`, `ds_file_grep`/);
+        assert.match(hybridPrompt, /Begin Patch/);
+        assert.match(hybridPrompt, /plan_update/);
+        assert.doesNotMatch(hybridPrompt, /ds_environ_info|ds_environ_remote/);
+        assert.match(
+            hybridPrompt,
+            /Additional tools \(background tasks `ds_task_\*`, `ds_code_eval`, remote\/extension tools, memory, board, and subagent management\) are discovered via `tool_search` and invoked via `tool_call`\./,
+        );
+        assert.match(hybridPrompt, /## Attached Environments/);
+        assert.match(hybridPrompt, /local: \/repo \(primary\)/);
+        assert.match(hybridPrompt, /gpu-box: \/srv\/train/);
+        assert.match(hybridPrompt, /staging: home/);
+        assert.match(hybridPrompt, /pass `instance` on supported `ds_\*` tools/);
+    });
+
+    it("preserves immutable tools[] prefix in deferred-proxy mode and enforces plan-mode / parallel-safe classification for tool_search and tool_call", async () => {
+        assert.ok(PLAN_MODE_READ_ONLY_TOOLS.has("tool_search"));
+        assert.ok(WORKSPACE_AUTO_ALLOWED_TOOLS.has("tool_search"));
+        assert.ok(PARALLEL_SAFE_READ_ONLY_TOOLS.has("tool_search"));
+        assert.ok(!PLAN_MODE_READ_ONLY_TOOLS.has("tool_call"));
+
+        const toolSearchDesc: DriverToolDescriptor = {
+            name: "tool_search",
+            description: "Discover deferred tools",
+            inputSchema: { type: "object" },
+            source: "bridge",
+        };
+        const toolCallDesc: DriverToolDescriptor = {
+            name: "tool_call",
+            description: "Invoke deferred tool",
+            inputSchema: { type: "object" },
+            source: "bridge",
+        };
+        const agentSpawnDesc: DriverToolDescriptor = {
+            name: "agent_spawn",
+            description: "Spawn subagent",
+            inputSchema: { type: "object" },
+            source: "bridge",
+        };
+
+        // 1. Deferred-proxy KV cache stability: tools[] stays immutable after agent_spawn
+        let spawned = false;
+        let listCalls = 0;
+        const deferredReqs: ModelStreamRequest[] = [];
+        let deferredStep = 0;
+        const deferredDriver = new NativeDriver({
+            channelFactory: () => ({
+                async *stream(req: ModelStreamRequest) {
+                    deferredReqs.push({
+                        ...req,
+                        messages: [...req.messages],
+                        tools: [...req.tools],
+                    });
+                    deferredStep += 1;
+                    if (deferredStep === 1) {
+                        yield {
+                            type: "tool_call",
+                            id: "call_spawn_1",
+                            name: "agent_spawn",
+                            arguments: { task: "subtask" },
+                        };
+                        yield { type: "done" };
+                    } else {
+                        yield { type: "text_delta", delta: "Done without mutating tools." };
+                        yield { type: "done" };
+                    }
+                },
+            }),
+        });
+
+        const deferredRes = await deferredDriver.runTurn(
+            {
+                id: "native-deferred",
+                name: "Deferred",
+                driver: "native",
+                enabled: true,
+                apiProtocol: "mock",
+            },
+            {
+                thread: makeThread("t-deferred-kv"),
+                turnId: "turn-deferred-1",
+                inputText: "Spawn helper",
+                mode: "followUp",
+                history: [],
+                attachedEnvironments: [{ instance: "gpu-1", workspace: "/work" }],
+                toolExecutor: {
+                    listTools: async () => {
+                        listCalls += 1;
+                        return [
+                            toolSearchDesc,
+                            toolCallDesc,
+                            agentSpawnDesc,
+                            ...(spawned
+                                ? [
+                                      {
+                                          name: "agent_poll",
+                                          description: "Poll",
+                                          inputSchema: { type: "object" },
+                                          source: "bridge" as const,
+                                      },
+                                  ]
+                                : []),
+                        ];
+                    },
+                    callTool: async (name) => {
+                        if (name === "agent_spawn") {
+                            spawned = true;
+                            return { output: "spawned c1" };
+                        }
+                        return { output: "ok" };
+                    },
+                },
+                requestApproval: async () => "approve",
+                emit: () => {},
+                signal: new AbortController().signal,
+            },
+        );
+
+        assert.equal(deferredRes.status, "completed");
+        assert.equal(listCalls, 1, "deferred-proxy mode must NOT re-list tools mid-turn");
+        assert.deepEqual(
+            deferredReqs[0].tools.map((t) => t.name),
+            ["tool_search", "tool_call", "agent_spawn"],
+        );
+        assert.deepEqual(
+            deferredReqs[1].tools.map((t) => t.name),
+            ["tool_search", "tool_call", "agent_spawn"],
+        );
+        assert.match(deferredReqs[0].messages[0].content, /## Attached Environments/);
+        assert.match(deferredReqs[0].messages[0].content, /gpu-1: \/work/);
+
+        // 2. Plan mode: allows tool_search + read-only tool_call (and runs them in parallel),
+        //    blocks mutating tool_call without invoking executor, and never double-prompts bridge tools.
+        let planStep = 0;
+        let inFlight = 0;
+        let maxConcurrency = 0;
+        const executedCalls: Array<{ name: string; input: unknown }> = [];
+        let approvalRequests = 0;
+        const planReqs: ModelStreamRequest[] = [];
+
+        const planDriver = new NativeDriver({
+            channelFactory: () => ({
+                async *stream(req: ModelStreamRequest) {
+                    planReqs.push({
+                        ...req,
+                        messages: [...req.messages],
+                        tools: [...req.tools],
+                    });
+                    planStep += 1;
+                    if (planStep === 1) {
+                        yield {
+                            type: "tool_call",
+                            id: "call_ts_1",
+                            name: "tool_search",
+                            arguments: { query: "memory" },
+                        };
+                        yield {
+                            type: "tool_call",
+                            id: "call_tc_ro",
+                            name: "tool_call",
+                            arguments: { name: "memory_search", arguments: { query: "auth" } },
+                        };
+                        yield {
+                            type: "tool_call",
+                            id: "call_tc_mut",
+                            name: "tool_call",
+                            arguments: { name: "ds_bash_run", arguments: { command: "rm -rf /" } },
+                        };
+                        yield { type: "done" };
+                    } else {
+                        yield { type: "text_delta", delta: "Plan complete." };
+                        yield { type: "done" };
+                    }
+                },
+            }),
+        });
+
+        const planEvents: DriverTurnEvent[] = [];
+        const planRes = await planDriver.runTurn(
+            {
+                id: "native-plan-proxy",
+                name: "PlanProxy",
+                driver: "native",
+                enabled: true,
+                apiProtocol: "mock",
+            },
+            {
+                thread: makeThread("t-plan-proxy"),
+                turnId: "turn-plan-proxy-1",
+                inputText: "Research in plan mode",
+                mode: "followUp",
+                approvalProfile: "plan",
+                history: [],
+                toolExecutor: {
+                    listTools: async () => [toolSearchDesc, toolCallDesc, agentSpawnDesc],
+                    callTool: async (name, input) => {
+                        inFlight += 1;
+                        maxConcurrency = Math.max(maxConcurrency, inFlight);
+                        executedCalls.push({ name, input });
+                        await new Promise((resolve) => setTimeout(resolve, 15));
+                        inFlight -= 1;
+                        return { output: `ok:${name}` };
+                    },
+                },
+                requestApproval: async () => {
+                    approvalRequests += 1;
+                    return "approve";
+                },
+                emit: (ev) => planEvents.push(ev),
+                signal: new AbortController().signal,
+            },
+        );
+
+        assert.equal(planRes.status, "completed");
+        assert.equal(approvalRequests, 0);
+        // tool_search and tool_call remain visible in plan mode; agent_spawn is filtered out
+        assert.deepEqual(
+            planReqs[0].tools.map((t) => t.name),
+            ["tool_search", "tool_call"],
+        );
+        // tool_search and read-only tool_call(memory_search) ran in parallel; mutating tool_call(ds_bash_run) was blocked!
+        assert.equal(maxConcurrency, 2);
+        assert.equal(executedCalls.length, 2);
+        assert.deepEqual(
+            executedCalls.map((c) => c.name),
+            ["tool_search", "tool_call"],
+        );
+        const blockedToolEnd = planEvents.find(
+            (ev): ev is Extract<DriverTurnEvent, { type: "tool_end" }> =>
+                ev.type === "tool_end" && ev.callId === "call_tc_mut",
+        );
+        assert.ok(blockedToolEnd?.error);
+        assert.match(blockedToolEnd.error, /ds_bash_run.*blocked in plan mode/i);
+    });
+
+    it("recognizes context windows for gpt-6, deepseek, qwen, kimi/k3, and gemini models", async () => {
+        assert.equal(findKnownContextWindow("gemini-2.5-pro"), 1_000_000);
+        assert.equal(findKnownContextWindow("google/gemini-3-flash"), 1_000_000);
+        assert.equal(findKnownContextWindow("gpt-6"), 400_000);
+        assert.equal(findKnownContextWindow("gpt-6-mini"), 400_000);
+        assert.equal(findKnownContextWindow("deepseek-chat"), 128_000);
+        assert.equal(findKnownContextWindow("deepseek/deepseek-reasoner"), 128_000);
+        assert.equal(findKnownContextWindow("qwen3-coder"), 128_000);
+        assert.equal(findKnownContextWindow("qwen-2.5-72b"), 128_000);
+        assert.equal(findKnownContextWindow("kimi-k2.5"), 262_144);
+        assert.equal(findKnownContextWindow("k3-preview"), 262_144);
+        assert.equal(findKnownContextWindow("unknown-custom-model"), undefined);
+
+        const driver = new NativeDriver();
+        const health = await driver.probe({
+            id: "native-known-ctx",
+            name: "Known Context",
+            driver: "native",
+            enabled: true,
+            apiProtocol: "openai-responses",
+            extraEnv: { OPENAI_API_KEY: "test-key" },
+            models: ["gpt-6", "deepseek-r1", "qwen3-coder", "kimi-k2", "gemini-2.5-pro"],
+        });
+        const byId = new Map(health.modelDescriptors?.map((d) => [d.id, d.contextWindow]));
+        assert.equal(byId.get("gpt-6"), 400_000);
+        assert.equal(byId.get("deepseek-r1"), 128_000);
+        assert.equal(byId.get("qwen3-coder"), 128_000);
+        assert.equal(byId.get("kimi-k2"), 262_144);
+        assert.equal(byId.get("gemini-2.5-pro"), 1_000_000);
+    });
+
+    it("caps ContextCompiler inline memorySnippets to MAX_INLINE_MEMORY_CHARS with a concise index and trailing truncation note", () => {
+        const manyMemories: MemoryRecord[] = Array.from({ length: 30 }, (_, idx) => {
+            const num = String(idx + 1).padStart(2, "0");
+            return {
+                id: `mem-${num}`,
+                scope: "project",
+                projectId: "proj-1",
+                key: `rule-${num}`,
+                title: `Rule ${num}`,
+                content: `Detailed engineering convention ${num}: ${"x".repeat(400)}`,
+                tags: ["policy"],
+                createdAt: "2026-01-01T00:00:00.000Z",
+                updatedAt: "2026-01-01T00:00:00.000Z",
+            };
+        });
+
+        const compiled = compileContext([], {
+            memorySnippets: manyMemories,
+        });
+
+        const memoryMsg = compiled.messages[1];
+        assert.equal(memoryMsg.role, "system");
+        assert.ok(
+            memoryMsg.content.length <= MAX_INLINE_MEMORY_CHARS,
+            `expected memory index <= ${MAX_INLINE_MEMORY_CHARS} chars, got ${memoryMsg.content.length}`,
+        );
+        assert.match(memoryMsg.content, /^- \[project\/rule-01\] Rule 01: /m);
+        assert.match(
+            memoryMsg.content,
+            /\(\+\d+ more memories; use memory_search\/memory_get via tool_search\)$/,
+        );
+
+        // Verify omitted count matches exact remaining entries
+        const renderedLines = memoryMsg.content
+            .split("\n")
+            .filter((line) => line.startsWith("- [project/rule-"));
+        const match = /\(\+(\d+) more memories;/.exec(memoryMsg.content);
+        assert.ok(match);
+        assert.equal(renderedLines.length + Number(match[1]), manyMemories.length);
     });
 });

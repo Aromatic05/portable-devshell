@@ -13,6 +13,7 @@ import type {
     JsonValue,
     MemoryRecord,
     ModelDescriptor,
+    ProjectAttachedEnvironment,
     ReasoningEffort,
     SlashCommandDescriptor,
     TokenUsage,
@@ -118,13 +119,23 @@ export const CODEX_DRIVER_CAPABILITIES: DriverCapabilities = {
     rollbackConversation: false,
     approvalInterception: true,
     mcpInjection: true,
-    disableBuiltinTools: false,
+    disableBuiltinTools: true,
     modelSelection: true,
     reasoningEffort: true,
     planMode: true,
     availableCommands: true,
     vision: true,
 };
+
+export const CODEX_STRICT_DISABLED_FEATURES: readonly string[] = [
+    "shell_tool",
+    "unified_exec",
+    "multi_agent",
+    "browser_use",
+    "computer_use",
+    "image_generation",
+    "sleep_tool",
+];
 
 export interface CodexDriverOptions {
     spawner?: ProcessSpawner;
@@ -304,6 +315,109 @@ function addTokenUsage(base: TokenUsage | undefined, delta: TokenUsage): TokenUs
     };
 }
 
+const CODEX_DIRECT_COLLAB_ITEM_TYPES = new Set([
+    "spawn_agent",
+    "spawnAgent",
+    "wait",
+    "send_input",
+    "sendInput",
+    "resume_agent",
+    "resumeAgent",
+    "close_agent",
+    "closeAgent",
+]);
+
+function truncateSnippet(value: string, maxLen = 140): string {
+    const normalized = value.replace(/\s+/gu, " ").trim();
+    if (normalized.length <= maxLen) return normalized;
+    return `${normalized.slice(0, Math.max(0, maxLen - 1)).trimEnd()}…`;
+}
+
+function normalizeCollabToolName(rawTool: string): string {
+    const trimmed = rawTool.trim();
+    if (!trimmed) return "collab";
+    return trimmed
+        .replace(/([a-z0-9])([A-Z])/gu, "$1_$2")
+        .replace(/[\s-]+/gu, "_")
+        .toLowerCase();
+}
+
+function extractCollabAgentToolInfo(
+    callId: string,
+    rawTool: string,
+    item: Record<string, unknown>,
+): {
+    callId: string;
+    toolName: string;
+    source: ToolCallSource;
+    input: JsonValue;
+} {
+    const normalizedTool = normalizeCollabToolName(rawTool);
+    const role = (
+        asString(item.role) ??
+        asString(item.agentRole) ??
+        asString(item.agent_role) ??
+        asString(item.nickname)
+    )?.trim();
+    const prompt = (asString(item.prompt) ?? asString(item.message) ?? asString(item.task))?.trim();
+    const promptSnippet = prompt ? truncateSnippet(prompt, 140) : undefined;
+    const model = asString(item.model)?.trim() || undefined;
+    const reasoningEffort = (
+        asString(item.reasoningEffort) ?? asString(item.reasoning_effort)
+    )?.trim();
+    const senderThreadId = (
+        asString(item.senderThreadId) ?? asString(item.sender_thread_id)
+    )?.trim();
+    const rawReceivers = Array.isArray(item.receiverThreadIds)
+        ? item.receiverThreadIds
+        : Array.isArray(item.receiver_thread_ids)
+          ? item.receiver_thread_ids
+          : undefined;
+    const receiverThreadIds = rawReceivers
+        ?.filter((entry): entry is string => typeof entry === "string" && entry.trim().length > 0)
+        .map((entry) => entry.trim());
+
+    const summaryParts: string[] = [];
+    if (role) summaryParts.push(`[${role}]`);
+    if (promptSnippet) {
+        summaryParts.push(promptSnippet);
+    } else if (receiverThreadIds && receiverThreadIds.length > 0) {
+        summaryParts.push(`agents: ${receiverThreadIds.join(", ")}`);
+    }
+    const summary = summaryParts.length > 0 ? summaryParts.join(" ") : normalizedTool;
+
+    const toolName = role ? `subagent.${normalizedTool} (${role})` : `subagent.${normalizedTool}`;
+
+    return {
+        callId,
+        toolName,
+        source: "builtin",
+        input: toJsonValue({
+            tool: normalizedTool,
+            ...(role ? { role } : {}),
+            ...(prompt !== undefined ? { prompt } : {}),
+            ...(promptSnippet ? { promptSnippet } : {}),
+            summary,
+            ...(model ? { model } : {}),
+            ...(reasoningEffort ? { reasoningEffort } : {}),
+            ...(senderThreadId ? { senderThreadId } : {}),
+            ...(receiverThreadIds && receiverThreadIds.length > 0 ? { receiverThreadIds } : {}),
+        }),
+    };
+}
+
+function formatCollabAgentsStatesOutput(rawStates: unknown): string | undefined {
+    if (!isRecord(rawStates)) return undefined;
+    const lines: string[] = [];
+    for (const [agentId, rawState] of Object.entries(rawStates)) {
+        if (!isRecord(rawState)) continue;
+        const status = asString(rawState.status)?.trim() ?? "unknown";
+        const message = asString(rawState.message)?.trim();
+        lines.push(message ? `${agentId} (${status}): ${message}` : `${agentId} (${status})`);
+    }
+    return lines.length > 0 ? lines.join("\n") : undefined;
+}
+
 function extractToolInfoFromItem(
     item: Record<string, unknown>,
     mcpBridge?: DriverMcpInjection,
@@ -352,8 +466,21 @@ function extractToolInfoFromItem(
         };
     }
 
+    if (itemType === "collabAgentToolCall" || itemType === "collab_agent_tool_call") {
+        const rawTool = asString(item.tool) ?? asString(item.name) ?? "collab";
+        return extractCollabAgentToolInfo(callId, rawTool, item);
+    }
+
+    if (CODEX_DIRECT_COLLAB_ITEM_TYPES.has(itemType)) {
+        return extractCollabAgentToolInfo(callId, itemType, item);
+    }
+
     if (itemType === "toolCall" || itemType === "tool_call") {
         const name = asString(item.name) ?? asString(item.tool) ?? "tool";
+        if (CODEX_DIRECT_COLLAB_ITEM_TYPES.has(name)) {
+            const merged = isRecord(item.input) ? { ...item, ...item.input } : item;
+            return extractCollabAgentToolInfo(callId, name, merged);
+        }
         return {
             callId,
             toolName: name,
@@ -375,18 +502,27 @@ function extractItemOutput(item: Record<string, unknown>): {
     const errorValue = item.error;
     let errorText: string | undefined;
 
+    const collabStatesOutput = formatCollabAgentsStatesOutput(
+        item.agentsStates ?? item.agents_states,
+    );
+
     if (typeof errorValue === "string") {
         errorText = errorValue;
     } else if (isRecord(errorValue)) {
         errorText = asString(errorValue.message) ?? JSON.stringify(toJsonValue(errorValue));
     } else if (status === "failed" || status === "declined" || status === "cancelled") {
-        errorText = asString(item.stderr) ?? asString(item.aggregatedOutput) ?? `Tool ${status}`;
+        errorText =
+            asString(item.stderr) ??
+            asString(item.aggregatedOutput) ??
+            collabStatesOutput ??
+            `Tool ${status}`;
     }
 
     const rawOutput =
         asString(item.aggregatedOutput) ??
         asString(item.output) ??
         asString(item.stdout) ??
+        collabStatesOutput ??
         (item.result !== undefined
             ? typeof item.result === "string"
                 ? item.result
@@ -452,10 +588,64 @@ function hasConfigOverride(args: readonly string[] | undefined, key: string): bo
     return false;
 }
 
+function hasDisabledFeatureFlag(args: readonly string[] | undefined, feature: string): boolean {
+    if (!args) return false;
+    for (let i = 0; i < args.length; i += 1) {
+        const arg = args[i];
+        if (arg === "--disable" && args[i + 1] === feature) {
+            return true;
+        }
+        if (arg === `--disable=${feature}`) {
+            return true;
+        }
+    }
+    return false;
+}
+
+function resolveEffectiveExecutionMode(context: DriverTurnContext): ExecutionMode {
+    if (
+        context.thread.executionMode === "devshell-strict" ||
+        context.capabilityBoundary?.executionMode === "devshell-strict"
+    ) {
+        return "devshell-strict";
+    }
+    if (
+        context.thread.executionMode === "devshell-disabled" ||
+        context.capabilityBoundary?.executionMode === "devshell-disabled"
+    ) {
+        return "devshell-disabled";
+    }
+    return context.thread.executionMode;
+}
+
+function resolveEffectiveMcpBridge(
+    context: DriverTurnContext,
+    effectiveExecutionMode: ExecutionMode,
+): DriverMcpInjection | undefined {
+    if (effectiveExecutionMode === "devshell-disabled") {
+        return undefined;
+    }
+    return context.mcpBridge;
+}
+
 function mapApprovalProfileToCodexPolicy(
     profile: ApprovalProfile,
     executionMode: ExecutionMode,
 ): CodexTurnPolicy {
+    if (executionMode === "devshell-strict") {
+        return {
+            sandboxMode: "read-only",
+            sandboxPolicy: { type: "readOnly" },
+            approvalPolicy:
+                profile === "plan" || profile === "supervised"
+                    ? "untrusted"
+                    : profile === "workspace-auto"
+                      ? "on-request"
+                      : "never",
+            interactionMode: profile === "plan" ? "plan" : "default",
+        };
+    }
+
     switch (profile) {
         case "plan":
             return {
@@ -479,25 +669,46 @@ function mapApprovalProfileToCodexPolicy(
                 interactionMode: "default",
             };
         case "full-auto":
-            return executionMode === "local-hybrid"
-                ? {
-                      sandboxMode: "danger-full-access",
-                      sandboxPolicy: { type: "dangerFullAccess" },
-                      approvalPolicy: "never",
-                      interactionMode: "default",
-                  }
-                : {
-                      sandboxMode: "workspace-write",
-                      sandboxPolicy: { type: "workspaceWrite" },
-                      approvalPolicy: "never",
-                      interactionMode: "default",
-                  };
+            return {
+                sandboxMode: "danger-full-access",
+                sandboxPolicy: { type: "dangerFullAccess" },
+                approvalPolicy: "never",
+                interactionMode: "default",
+            };
     }
+}
+
+function formatAttachedEnvironmentsLine(
+    target: DriverTurnContext["thread"]["target"],
+    attachedEnvironments?: readonly ProjectAttachedEnvironment[],
+): string | undefined {
+    if (!attachedEnvironments || attachedEnvironments.length === 0) return undefined;
+    const primaryInstance = target.instance;
+    const remoteEnvs = attachedEnvironments.filter(
+        (env) => env.instance && env.instance !== primaryInstance,
+    );
+    if (remoteEnvs.length === 0) return undefined;
+
+    const primaryPath = target.worktree?.path ?? target.path;
+    const primaryDesc = primaryPath ? `${primaryInstance} (${primaryPath})` : primaryInstance;
+    const attachedDesc = remoteEnvs.map((env) => {
+        const details: string[] = [];
+        if (env.label?.trim()) details.push(env.label.trim());
+        if (env.workspace?.trim()) details.push(`workspace: ${env.workspace.trim()}`);
+        return details.length > 0 ? `${env.instance} (${details.join(", ")})` : env.instance;
+    });
+
+    return `Attached environments: primary=${primaryDesc}; attached=${attachedDesc.join(", ")}.`;
 }
 
 function buildCodexDeveloperInstructions(
     projectInstructions?: string,
     memorySnippets?: readonly MemoryRecord[],
+    options?: {
+        target?: DriverTurnContext["thread"]["target"];
+        attachedEnvironments?: readonly ProjectAttachedEnvironment[];
+        mcpBridge?: DriverMcpInjection;
+    },
 ): string | undefined {
     const sections: string[] = [];
     const trimmedInstructions = projectInstructions?.trim();
@@ -515,6 +726,22 @@ function buildCodexDeveloperInstructions(
         if (lines.length > 0) {
             sections.push(`## Relevant Memory\n${lines.join("\n")}`);
         }
+    }
+
+    if (options?.target) {
+        const attachedLine = formatAttachedEnvironmentsLine(
+            options.target,
+            options.attachedEnvironments,
+        );
+        if (attachedLine) {
+            sections.push(attachedLine);
+        }
+    }
+
+    if (options?.mcpBridge?.exposureMode === "deferred-proxy") {
+        sections.push(
+            "DevShell MCP uses deferred-proxy discovery: use tool_search to find tools and tool_call to invoke them.",
+        );
     }
 
     return sections.length > 0 ? sections.join("\n\n") : undefined;
@@ -1117,13 +1344,29 @@ function isUnsupportedRpcError(error: unknown): boolean {
 
 function buildConfigArgs(instance: DriverInstanceConfig, context: DriverTurnContext): string[] {
     const configArgs: string[] = [];
+    const effectiveExecutionMode = resolveEffectiveExecutionMode(context);
+    const effectiveMcpBridge = resolveEffectiveMcpBridge(context, effectiveExecutionMode);
 
     const approvalProfile: ApprovalProfile =
         context.approvalProfile ??
         context.thread.approvalProfile ??
         instance.defaultApprovalProfile ??
         "supervised";
-    const policy = mapApprovalProfileToCodexPolicy(approvalProfile, context.thread.executionMode);
+    const policy = mapApprovalProfileToCodexPolicy(approvalProfile, effectiveExecutionMode);
+
+    if (effectiveExecutionMode === "devshell-strict") {
+        for (const feature of CODEX_STRICT_DISABLED_FEATURES) {
+            if (!hasDisabledFeatureFlag(instance.args, feature)) {
+                configArgs.push("--disable", feature);
+            }
+        }
+        if (
+            context.strictKeepWebSearch === false &&
+            !hasConfigOverride(instance.args, "web_search")
+        ) {
+            configArgs.push("-c", 'web_search="disabled"');
+        }
+    }
 
     if (
         resolveRequestedSandbox(instance.args) === undefined &&
@@ -1148,25 +1391,39 @@ function buildConfigArgs(instance: DriverInstanceConfig, context: DriverTurnCont
         configArgs.push("-c", `model_reasoning_effort=${JSON.stringify(reasoningEffort)}`);
     }
 
-    if (context.mcpBridge) {
-        const serverKey = formatTomlKeySegment(context.mcpBridge.serverName);
+    if (effectiveMcpBridge) {
+        const serverKey = formatTomlKeySegment(effectiveMcpBridge.serverName);
         configArgs.push(
             "-c",
-            `mcp_servers.${serverKey}.url=${JSON.stringify(context.mcpBridge.endpointUrl)}`,
+            `mcp_servers.${serverKey}.url=${JSON.stringify(effectiveMcpBridge.endpointUrl)}`,
             "-c",
             `mcp_servers.${serverKey}.bearer_token_env_var=${JSON.stringify(CODEX_MCP_TOKEN_ENV_VAR)}`,
         );
 
-        if (context.mcpBridge.headers) {
-            const extraEntries = Object.entries(context.mcpBridge.headers).filter(
-                ([key]) => key.toLowerCase() !== "authorization",
-            );
-            for (const [headerName, headerValue] of extraEntries) {
-                configArgs.push(
-                    "-c",
-                    `mcp_servers.${serverKey}.http_headers.${formatTomlKeySegment(headerName)}=${JSON.stringify(headerValue)}`,
-                );
+        const headerEntries: Array<[string, string]> = [];
+        let hasExposureHeader = false;
+        if (effectiveMcpBridge.headers) {
+            for (const [headerName, headerValue] of Object.entries(effectiveMcpBridge.headers)) {
+                const lower = headerName.toLowerCase();
+                if (lower === "authorization") continue;
+                if (lower === "x-harness-tool-exposure") {
+                    hasExposureHeader = true;
+                }
+                headerEntries.push([headerName, headerValue]);
             }
+        }
+        if (!hasExposureHeader) {
+            headerEntries.push([
+                "x-harness-tool-exposure",
+                effectiveMcpBridge.exposureMode ?? "deferred-proxy",
+            ]);
+        }
+
+        for (const [headerName, headerValue] of headerEntries) {
+            configArgs.push(
+                "-c",
+                `mcp_servers.${serverKey}.http_headers.${formatTomlKeySegment(headerName)}=${JSON.stringify(headerValue)}`,
+            );
         }
     }
 
@@ -1531,20 +1788,13 @@ export class CodexDriver implements EngineDriver {
             return { status: "aborted" };
         }
 
-        if (
-            context.thread.executionMode === "devshell-strict" ||
-            context.capabilityBoundary?.executionMode === "devshell-strict"
-        ) {
-            return {
-                status: "failed",
-                error: 'Driver "codex" does not support disabling built-in tools required for "devshell-strict" mode',
-            };
-        }
+        const effectiveExecutionMode = resolveEffectiveExecutionMode(context);
+        const effectiveMcpBridge = resolveEffectiveMcpBridge(context, effectiveExecutionMode);
 
         const command = instance.command ?? "codex";
         const env = buildChildEnv(this.baseEnv, instance);
-        if (context.mcpBridge) {
-            env[CODEX_MCP_TOKEN_ENV_VAR] = context.mcpBridge.bearerToken;
+        if (effectiveMcpBridge) {
+            env[CODEX_MCP_TOKEN_ENV_VAR] = effectiveMcpBridge.bearerToken;
         }
 
         const cwd = context.thread.target.worktree?.path ?? context.thread.target.path;
@@ -1711,6 +1961,8 @@ export class CodexDriver implements EngineDriver {
         env: Record<string, string>,
         cwd: string,
     ): Promise<DriverTurnResult> {
+        const effectiveExecutionMode = resolveEffectiveExecutionMode(context);
+        const effectiveMcpBridge = resolveEffectiveMcpBridge(context, effectiveExecutionMode);
         const args: string[] = [...configArgs, "app-server", ...(instance.args ?? [])];
         context.emit({ type: "startup_phase", phase: "spawning_codex" });
 
@@ -1917,7 +2169,7 @@ export class CodexDriver implements EngineDriver {
             if (method === "item/started") {
                 const item = isRecord(payload.item) ? payload.item : undefined;
                 if (!item) return;
-                const toolInfo = extractToolInfoFromItem(item, context.mcpBridge);
+                const toolInfo = extractToolInfoFromItem(item, effectiveMcpBridge);
                 if (toolInfo && !startedTools.has(toolInfo.callId)) {
                     startedTools.add(toolInfo.callId);
                     toolStartTimes.set(toolInfo.callId, Date.now());
@@ -1952,7 +2204,7 @@ export class CodexDriver implements EngineDriver {
                     return;
                 }
 
-                const toolInfo = extractToolInfoFromItem(item, context.mcpBridge);
+                const toolInfo = extractToolInfoFromItem(item, effectiveMcpBridge);
                 if (toolInfo) {
                     if (!startedTools.has(toolInfo.callId)) {
                         startedTools.add(toolInfo.callId);
@@ -2180,12 +2432,12 @@ export class CodexDriver implements EngineDriver {
                 context.thread.approvalProfile ??
                 instance.defaultApprovalProfile ??
                 "supervised";
-            const policy = mapApprovalProfileToCodexPolicy(
-                approvalProfile,
-                context.thread.executionMode,
-            );
+            const policy = mapApprovalProfileToCodexPolicy(approvalProfile, effectiveExecutionMode);
             const requestedSandbox = resolveRequestedSandbox(instance.args);
-            const effectiveSandbox = requestedSandbox ?? policy.sandboxMode;
+            const effectiveSandbox =
+                effectiveExecutionMode === "devshell-strict"
+                    ? "read-only"
+                    : (requestedSandbox ?? policy.sandboxMode);
             const reasoningEffort =
                 context.reasoningEffort ??
                 context.thread.reasoningEffort ??
@@ -2195,6 +2447,11 @@ export class CodexDriver implements EngineDriver {
             const developerInstructions = buildCodexDeveloperInstructions(
                 context.projectInstructions,
                 context.memorySnippets,
+                {
+                    target: context.thread.target,
+                    attachedEnvironments: context.attachedEnvironments,
+                    mcpBridge: effectiveMcpBridge,
+                },
             );
 
             const threadResponse = context.thread.externalSessionId

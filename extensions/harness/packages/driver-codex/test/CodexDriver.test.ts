@@ -24,6 +24,7 @@ import type {
 import {
     CODEX_DRIVER_CAPABILITIES,
     CODEX_MCP_TOKEN_ENV_VAR,
+    CODEX_STRICT_DISABLED_FEATURES,
     CodexDriver,
     mapApprovalDecisionToCodex,
     parseCodexRateLimits,
@@ -146,24 +147,280 @@ function createContext(overrides: Partial<DriverTurnContext> = {}): {
     return { context, events, approvals, controller };
 }
 
-test("CodexDriver declares honest capabilities (including steer: true) and enforces devshell-strict boundary", async () => {
+test("CodexDriver declares honest capabilities (including steer: true and disableBuiltinTools: true)", async () => {
     const driver = new CodexDriver();
     assert.equal(driver.kind, "codex");
     assert.deepEqual(driver.capabilities, CODEX_DRIVER_CAPABILITIES);
     assert.equal(driver.capabilities.steer, true);
-    assert.equal(driver.capabilities.disableBuiltinTools, false);
+    assert.equal(driver.capabilities.disableBuiltinTools, true);
     assert.equal(driver.capabilities.approvalInterception, true);
     assert.equal(driver.capabilities.mcpInjection, true);
     assert.equal(driver.capabilities.planMode, true);
     assert.equal(driver.capabilities.reasoningEffort, true);
     assert.equal(driver.capabilities.vision, true);
+});
 
-    const { context } = createContext({
-        thread: createThread({ executionMode: "devshell-strict" }),
+test("CodexDriver devshell-strict sets --disable flags before app-server, read-only sandbox, strictKeepWebSearch, x-harness-tool-exposure, attachedEnvironments, and devshell-disabled", async () => {
+    const runStrictTurn = async (options: {
+        executionMode?: "devshell-strict" | "devshell-disabled" | "local-hybrid";
+        strictKeepWebSearch?: boolean;
+        mcpBridge?: DriverMcpInjection;
+        instanceArgs?: string[];
+        attachedEnvironments?: DriverTurnContext["attachedEnvironments"];
+    }) => {
+        let capturedArgs: readonly string[] = [];
+        let capturedEnv: Record<string, string | undefined> | undefined;
+        let threadStartParams: Record<string, unknown> | undefined;
+        let turnStartParams: Record<string, unknown> | undefined;
+
+        const spawner: ProcessSpawner = (_cmd, args, spawnOptions) => {
+            capturedArgs = args;
+            capturedEnv = spawnOptions.env;
+            return new FakeProcess({
+                onMessage: (msg, p) => {
+                    if (msg.method === "initialize") {
+                        p.sendJson({ jsonrpc: "2.0", id: msg.id, result: {} });
+                    } else if (msg.method === "thread/start") {
+                        threadStartParams = msg.params as Record<string, unknown>;
+                        p.sendJson({
+                            jsonrpc: "2.0",
+                            id: msg.id,
+                            result: { thread: { id: "codex-strict-1" } },
+                        });
+                    } else if (msg.method === "turn/start") {
+                        turnStartParams = msg.params as Record<string, unknown>;
+                        p.sendJson({
+                            jsonrpc: "2.0",
+                            id: msg.id,
+                            result: { turn: { id: "turn-strict-1" } },
+                        });
+                        p.sendJson({
+                            jsonrpc: "2.0",
+                            method: "turn/completed",
+                            params: { turn: { id: "turn-strict-1", status: "completed" } },
+                        });
+                    }
+                },
+            });
+        };
+
+        const driver = new CodexDriver({ spawner, baseEnv: { PATH: "/usr/bin" } });
+        const { context } = createContext({
+            approvalProfile: "full-auto",
+            strictKeepWebSearch: options.strictKeepWebSearch,
+            mcpBridge: options.mcpBridge,
+            attachedEnvironments: options.attachedEnvironments,
+            projectInstructions: "Follow AGENTS.md",
+            thread: createThread({
+                executionMode: options.executionMode ?? "devshell-strict",
+                target: { instance: "local", path: "/tmp/codex-repo" },
+            }),
+        });
+        const res = await driver.runTurn(createInstance({ args: options.instanceArgs }), context);
+        return { res, capturedArgs, capturedEnv, threadStartParams, turnStartParams };
+    };
+
+    // 1) devshell-strict with default strictKeepWebSearch (true), deferred-proxy, and remote attached envs
+    const strictDefault = await runStrictTurn({
+        strictKeepWebSearch: true,
+        mcpBridge: {
+            endpointUrl: "http://127.0.0.1:4444/mcp",
+            bearerToken: "strict-secret",
+            serverName: "devshell",
+            exposureMode: "deferred-proxy",
+        },
+        attachedEnvironments: [
+            { instance: "local", workspace: "/tmp/codex-repo" },
+            { instance: "gpu-box", workspace: "/srv/ml", label: "GPU" },
+        ],
     });
-    const strictResult = await driver.runTurn(createInstance(), context);
-    assert.equal(strictResult.status, "failed");
-    assert.match(strictResult.error ?? "", /devshell-strict/);
+    assert.equal(strictDefault.res.status, "completed");
+
+    const appServerIdx = strictDefault.capturedArgs.indexOf("app-server");
+    assert.ok(appServerIdx > 0, "Expected config args before app-server");
+    const preArgs = strictDefault.capturedArgs.slice(0, appServerIdx);
+    for (const feature of CODEX_STRICT_DISABLED_FEATURES) {
+        const idx = preArgs.findIndex(
+            (arg, i) => arg === "--disable" && preArgs[i + 1] === feature,
+        );
+        assert.ok(idx !== -1, `Expected --disable ${feature} before app-server`);
+    }
+    assert.equal(
+        preArgs.includes("view_image"),
+        false,
+        "view_image must stay enabled as lightweight read-only helper",
+    );
+    assert.equal(
+        preArgs.some((arg) => arg.includes("web_search")),
+        false,
+        "strictKeepWebSearch: true must keep native web_search enabled",
+    );
+    assert.ok(preArgs.includes('sandbox_mode="read-only"'));
+    assert.ok(
+        preArgs.includes(
+            'mcp_servers.devshell.http_headers.x-harness-tool-exposure="deferred-proxy"',
+        ),
+    );
+    assert.equal(strictDefault.threadStartParams?.sandbox, "read-only");
+    assert.deepEqual(strictDefault.turnStartParams?.sandboxPolicy, { type: "readOnly" });
+
+    const devInstr = String(strictDefault.threadStartParams?.developerInstructions ?? "");
+    assert.match(
+        devInstr,
+        /Attached environments: primary=local \(\/tmp\/codex-repo\); attached=gpu-box \(GPU, workspace: \/srv\/ml\)\./,
+    );
+    assert.match(devInstr, /tool_search.*tool_call/);
+
+    // 2) strictKeepWebSearch: false disables web_search; avoids duplicate --disable flags; default exposureMode = deferred-proxy
+    const strictNoWeb = await runStrictTurn({
+        strictKeepWebSearch: false,
+        instanceArgs: ["--disable", "shell_tool"],
+        mcpBridge: {
+            endpointUrl: "http://127.0.0.1:4444/mcp",
+            bearerToken: "strict-secret-2",
+            serverName: "devshell",
+        },
+    });
+    assert.equal(strictNoWeb.res.status, "completed");
+    const noWebAppIdx = strictNoWeb.capturedArgs.indexOf("app-server");
+    const noWebPreArgs = strictNoWeb.capturedArgs.slice(0, noWebAppIdx);
+    assert.ok(noWebPreArgs.includes('web_search="disabled"'));
+    assert.equal(
+        noWebPreArgs.filter((arg, i) => arg === "--disable" && noWebPreArgs[i + 1] === "shell_tool")
+            .length,
+        0,
+        "Should not duplicate --disable shell_tool when already present in instance.args",
+    );
+    assert.ok(
+        noWebPreArgs.includes(
+            'mcp_servers.devshell.http_headers.x-harness-tool-exposure="deferred-proxy"',
+        ),
+    );
+
+    // 3) devshell-disabled cleanly omits MCP server config and token env var
+    const disabledRun = await runStrictTurn({
+        executionMode: "devshell-disabled",
+        mcpBridge: undefined,
+    });
+    assert.equal(disabledRun.res.status, "completed");
+    assert.equal(
+        disabledRun.capturedArgs.some((arg) => arg.includes("mcp_servers.")),
+        false,
+    );
+    assert.equal(disabledRun.capturedEnv?.[CODEX_MCP_TOKEN_ENV_VAR], undefined);
+    assert.equal(disabledRun.threadStartParams?.sandbox, "danger-full-access");
+});
+
+test("CodexDriver observes collabAgentToolCall native subagent items in item/started and item/completed", async () => {
+    const spawner: ProcessSpawner = () =>
+        new FakeProcess({
+            onMessage: (msg, p) => {
+                if (msg.method === "initialize") {
+                    p.sendJson({ jsonrpc: "2.0", id: msg.id, result: {} });
+                } else if (msg.method === "thread/start") {
+                    p.sendJson({
+                        jsonrpc: "2.0",
+                        id: msg.id,
+                        result: { thread: { id: "codex-collab-thr" } },
+                    });
+                } else if (msg.method === "turn/start") {
+                    p.sendJson({
+                        jsonrpc: "2.0",
+                        id: msg.id,
+                        result: { turn: { id: "codex-collab-turn" } },
+                    });
+                    p.sendJson({
+                        jsonrpc: "2.0",
+                        method: "item/started",
+                        params: {
+                            item: {
+                                type: "collabAgentToolCall",
+                                id: "collab-1",
+                                tool: "spawnAgent",
+                                role: "explorer",
+                                prompt: "Audit auth token validation across routes",
+                                model: "gpt-5.4-mini",
+                                senderThreadId: "codex-collab-thr",
+                                receiverThreadIds: ["sub-thr-1"],
+                            },
+                        },
+                    });
+                    p.sendJson({
+                        jsonrpc: "2.0",
+                        method: "item/completed",
+                        params: {
+                            item: {
+                                type: "collabAgentToolCall",
+                                id: "collab-1",
+                                tool: "spawnAgent",
+                                role: "explorer",
+                                prompt: "Audit auth token validation across routes",
+                                status: "completed",
+                                agentsStates: {
+                                    "sub-thr-1": {
+                                        status: "completed",
+                                        message: "Found 2 middleware handlers",
+                                    },
+                                },
+                            },
+                        },
+                    });
+                    p.sendJson({
+                        jsonrpc: "2.0",
+                        method: "item/completed",
+                        params: {
+                            item: {
+                                type: "collabAgentToolCall",
+                                id: "collab-2",
+                                tool: "wait",
+                                status: "completed",
+                                receiverThreadIds: ["sub-thr-1"],
+                                agentsStates: {
+                                    "sub-thr-1": { status: "completed", message: "Done" },
+                                },
+                            },
+                        },
+                    });
+                    p.sendJson({
+                        jsonrpc: "2.0",
+                        method: "turn/completed",
+                        params: { turn: { id: "codex-collab-turn", status: "completed" } },
+                    });
+                }
+            },
+        });
+
+    const driver = new CodexDriver({ spawner, baseEnv: { PATH: "/usr/bin" } });
+    const { context, events } = createContext();
+    const result = await driver.runTurn(createInstance(), context);
+    assert.equal(result.status, "completed");
+
+    const spawnStart = events.find(
+        (e): e is Extract<DriverTurnEvent, { type: "tool_start" }> =>
+            e.type === "tool_start" && e.callId === "collab-1",
+    );
+    assert.ok(spawnStart);
+    assert.equal(spawnStart.toolName, "subagent.spawn_agent (explorer)");
+    assert.equal(spawnStart.source, "builtin");
+    assert.equal(
+        (spawnStart.input as Record<string, unknown>).summary,
+        "[explorer] Audit auth token validation across routes",
+    );
+    assert.equal((spawnStart.input as Record<string, unknown>).role, "explorer");
+
+    const spawnEnd = events.find(
+        (e): e is Extract<DriverTurnEvent, { type: "tool_end" }> =>
+            e.type === "tool_end" && e.callId === "collab-1",
+    );
+    assert.ok(spawnEnd);
+    assert.match(spawnEnd.output ?? "", /sub-thr-1 \(completed\): Found 2 middleware handlers/);
+
+    const waitStart = events.find(
+        (e): e is Extract<DriverTurnEvent, { type: "tool_start" }> =>
+            e.type === "tool_start" && e.callId === "collab-2",
+    );
+    assert.ok(waitStart);
+    assert.equal(waitStart.toolName, "subagent.wait");
 });
 
 test("CodexDriver probe uses app-server protocol discovery with pagination, skills, configRequirements, and zero usage calls", async () => {
