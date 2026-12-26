@@ -646,6 +646,7 @@ fn exec_output_stops_at_byte_budget_until_flush_and_cancel_wakes_reader() {
     );
     // Grant only enough credit to finish the first envelope.
     let front = pending.front().unwrap();
+    let released = front._credit.as_ref().unwrap().bytes;
     frame
         .accept_frame(Frame::Window {
             stream_id,
@@ -653,8 +654,18 @@ fn exec_output_stops_at_byte_budget_until_flush_and_cancel_wakes_reader() {
         })
         .unwrap();
     flush_output(&mut frame, stream_id, &mut pending, &mut wire).unwrap();
-    let event = receiver.recv_timeout(Duration::from_secs(2)).unwrap();
-    assert!(matches!(&event, EndpointEvent::StreamData { .. }));
+    let mut refilled = 0;
+    let mut refilled_events = Vec::new();
+    while refilled < released {
+        let event = receiver.recv_timeout(Duration::from_secs(2)).unwrap();
+        let EndpointEvent::StreamData { credit, .. } = &event else {
+            panic!("expected refilled producer output");
+        };
+        refilled += credit.bytes;
+        refilled_events.push(event);
+    }
+    assert_eq!(refilled, released);
+    assert_eq!(budget.reserved_bytes(), OUTPUT_BUFFER_BYTES);
     assert!(receiver.recv_timeout(Duration::from_millis(100)).is_err());
     // Stream cancellation/disconnection drops ActiveStream with no Frame credit.
     drop(active);
@@ -663,7 +674,7 @@ fn exec_output_stops_at_byte_budget_until_flush_and_cancel_wakes_reader() {
         receiver.recv_timeout(Duration::from_secs(2)),
         Err(mpsc::RecvTimeoutError::Disconnected)
     ));
-    drop(event);
+    drop(refilled_events);
     drop(pending);
     assert_eq!(budget.reserved_bytes(), 0);
 }
