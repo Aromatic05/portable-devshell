@@ -1223,8 +1223,10 @@
     }
 
     .composer-perm-popover {
+        left: 0;
         right: 0;
-        width: min(316px, calc(100vw - 24px));
+        width: auto;
+        max-width: calc(100vw - 24px);
         padding: 10px;
     }
 

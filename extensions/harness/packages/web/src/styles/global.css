@@ -2099,12 +2099,13 @@ a:hover {
 }
 
 .transcript-empty {
-    padding-top: 72px;
+    padding: 72px 16px 0;
     display: flex;
     flex-direction: column;
     align-items: center;
     gap: 6px;
     text-align: center;
+    max-width: 100%;
 }
 
 .transcript-empty-title {
@@ -2117,6 +2118,8 @@ a:hover {
 .transcript-empty-path {
     font-size: 12px;
     color: var(--text-muted);
+    max-width: 100%;
+    overflow-wrap: anywhere;
 }
 
 .step-item--highlighted {
