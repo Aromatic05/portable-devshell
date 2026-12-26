@@ -10,6 +10,7 @@ import {
     type ReactNode,
 } from "react";
 import * as Fmt from "../../lib/format.js";
+import { t, useI18n } from "../../lib/i18n.js";
 import { Badge, type BadgeVariant } from "./Badge.js";
 import { Button, type ButtonSize, type ButtonVariant } from "./Button.js";
 import * as Ic from "./Icons.js";
@@ -174,7 +175,7 @@ export const formatCooldown = (s: number): string =>
 
 export const formatCheckedAgo = (iso?: string, nowMs = Date.now()): string | undefined => {
     const r = Fmt.formatRelativeTime(iso, nowMs);
-    return r ? (r === "now" ? "Checked just now" : `Checked ${r} ago`) : undefined;
+    return r ? (r === "now" ? t("Checked just now") : t("Checked {rel} ago", { rel: r })) : undefined;
 };
 
 export const parseCommaList = (raw: string): string[] =>
@@ -194,6 +195,16 @@ export const mkOpts = (
     pairs: ReadonlyArray<readonly [string, string, string?]>,
 ): readonly PopoverMenuOption[] =>
     pairs.map(([value, label, description]) => ({ value, label, description }));
+
+export const translateOpts = (
+    opts: readonly PopoverMenuOption[],
+    tr: (k: string) => string = t,
+): readonly PopoverMenuOption[] =>
+    opts.map((o) => ({
+        ...o,
+        label: tr(o.label),
+        ...(o.description ? { description: tr(o.description) } : {}),
+    }));
 
 export const APPROVAL_OPTS: readonly PopoverMenuOption[] = mkOpts([
     ["plan", "Plan", "Read-only planning"],
@@ -320,6 +331,7 @@ interface ConfirmButtonProps {
 }
 
 export function ConfirmButton(p: ConfirmButtonProps) {
+    const { t } = useI18n();
     const [armed, setArmed] = useState(false);
     const sz = p.size ?? "xs";
     if (armed) {
@@ -331,7 +343,7 @@ export function ConfirmButton(p: ConfirmButtonProps) {
                     disabled={p.disabled}
                     onClick={() => setArmed(false)}
                 >
-                    Cancel
+                    {t("Cancel")}
                 </Btn>
                 <Btn
                     variant="danger"
@@ -343,7 +355,7 @@ export function ConfirmButton(p: ConfirmButtonProps) {
                         void p.onConfirm();
                     }}
                 >
-                    {p.confirmLabel ?? "Confirm"}
+                    {p.confirmLabel ?? t("Confirm")}
                 </Btn>
             </span>
         );
@@ -351,7 +363,7 @@ export function ConfirmButton(p: ConfirmButtonProps) {
     if (p.iconOnly) {
         return (
             <IconBtn
-                label={p.ariaLabel ?? p.label ?? "Delete"}
+                label={p.ariaLabel ?? p.label ?? t("Delete")}
                 title={p.title ?? p.ariaLabel ?? p.label}
                 variant={p.variant ?? "ghost"}
                 disabled={p.disabled}
@@ -391,13 +403,14 @@ interface FieldRowProps {
 }
 
 export function FieldRow(p: FieldRowProps) {
+    const { t } = useI18n();
     const cls = `ui-field${p.inline ? " ui-field--inline" : ""}${p.className ? ` ${p.className}` : ""}`;
     return (
         <div id={p.id} className={cls}>
             {p.label !== undefined && (
                 <label className="ui-field-label" htmlFor={p.htmlFor}>
                     <span>{p.label}</span>
-                    {p.optional && <span className="ui-field-optional">optional</span>}
+                    {p.optional && <span className="ui-field-optional">{t("optional")}</span>}
                 </label>
             )}
             <div className="ui-field-control">{p.children}</div>
@@ -424,8 +437,9 @@ interface CopyButtonProps {
 }
 
 export function CopyButton(p: CopyButtonProps) {
+    const { t } = useI18n();
     const { copied, copy } = useCopyFeedback();
-    const lbl = p.label ?? "Copy";
+    const lbl = p.label ?? t("Copy");
     return (
         <Button
             variant={p.variant ?? "ghost"}
@@ -437,7 +451,7 @@ export function CopyButton(p: CopyButtonProps) {
             onClick={() => copy(p.text)}
         >
             {copied ? <Ic.CheckIcon size={13} /> : <Ic.CopyIcon size={13} />}
-            {!p.iconOnly && <span>{copied ? (p.copiedLabel ?? "Copied") : lbl}</span>}
+            {!p.iconOnly && <span>{copied ? (p.copiedLabel ?? t("Copied")) : lbl}</span>}
         </Button>
     );
 }
@@ -454,6 +468,7 @@ interface EndpointCopyBoxProps {
 }
 
 export function EndpointCopyBox(p: EndpointCopyBoxProps) {
+    const { t } = useI18n();
     return (
         <div
             className={`bots-endpoint-box${p.compact ? " bots-endpoint-box--compact" : ""}`}
@@ -462,20 +477,20 @@ export function EndpointCopyBox(p: EndpointCopyBoxProps) {
             <div className="bots-endpoint-head">
                 <div className="bots-endpoint-label-wrap">
                     <span className="bots-endpoint-label">{p.label}</span>
-                    {p.preview && <Tag>Preview</Tag>}
+                    {p.preview && <Tag>{t("Preview")}</Tag>}
                 </div>
                 <div className="bots-endpoint-actions">
                     <CopyButton
                         text={p.url}
-                        label="Copy URL"
-                        copiedLabel="Copied!"
+                        label={t("Copy URL")}
+                        copiedLabel={t("Copied!")}
                         variant="secondary"
                     />
                     {p.curl && (
                         <CopyButton
                             text={p.curl}
-                            label="Copy curl"
-                            copiedLabel="Copied!"
+                            label={t("Copy curl")}
+                            copiedLabel={t("Copied!")}
                             variant="ghost"
                         />
                     )}
@@ -486,7 +501,7 @@ export function EndpointCopyBox(p: EndpointCopyBoxProps) {
             </code>
             {p.curl && (
                 <details className="bots-curl-details">
-                    <summary className="bots-curl-summary">curl snippet</summary>
+                    <summary className="bots-curl-summary">{t("curl snippet")}</summary>
                     <pre className="bots-curl-code mono">{p.curl}</pre>
                 </details>
             )}
@@ -652,8 +667,8 @@ export function buildInstanceMenuOptions(
         value: i.name,
         label: i.name,
         description: [
-            i.ready ? "Ready" : "Offline",
-            opts?.primaryName === i.name ? "Primary" : "",
+            i.ready ? t("Ready") : t("Offline"),
+            opts?.primaryName === i.name ? t("Primary") : "",
             i.homeDirectory ?? "",
         ]
             .filter(Boolean)
@@ -661,12 +676,12 @@ export function buildInstanceMenuOptions(
         icon: <Dot status={i.ready ? "completed" : "failed"} />,
     }));
     if (opts?.current && !list.some((o) => o.value === opts.current))
-        list.unshift({ value: opts.current, label: opts.current, description: "Custom" });
+        list.unshift({ value: opts.current, label: opts.current, description: t("Custom") });
     if (opts?.includeCustom)
         list.push({
             value: opts.includeCustom,
-            label: "Custom instance…",
-            description: "Type any DevShell instance name",
+            label: t("Custom instance…"),
+            description: t("Type any DevShell instance name"),
         });
     return list;
 }
@@ -678,8 +693,8 @@ export function buildDriverMenuOptions(
     const rich = typeof opts === "object" && opts.rich === true;
     const autoLabel =
         typeof opts === "string"
-            ? opts
-            : (opts?.autoLabel ?? (rich ? "Auto" : "Auto (Workspace default)"));
+            ? t(opts)
+            : t(opts?.autoLabel ?? (rich ? "Auto" : "Auto (Workspace default)"));
     const list = rich
         ? drivers
         : [...drivers].sort((a, b) => Number(b.config.enabled) - Number(a.config.enabled));
@@ -689,9 +704,9 @@ export function buildDriverMenuOptions(
             value: "",
             label: autoLabel,
             description: rich
-                ? "Best available enabled driver"
+                ? t("Best available enabled driver")
                 : first
-                  ? `Defaults to ${first.config.name}`
+                  ? t("Defaults to {name}", { name: first.config.name })
                   : undefined,
         },
         ...list.map((d) => {
@@ -703,13 +718,17 @@ export function buildDriverMenuOptions(
                 />
             );
             const dot = !d.config.enabled ? "idle" : d.available ? "completed" : "failed";
-            const status = !d.config.enabled ? "Disabled" : d.available ? "Ready" : "Unavailable";
+            const status = !d.config.enabled
+                ? t("Disabled")
+                : d.available
+                  ? t("Ready")
+                  : t("Unavailable");
             return {
                 value: d.config.id,
                 label: d.config.name,
                 description: rich
                     ? `${Fmt.formatDriverLabel(d.config.driver)} · ${status}`
-                    : `${Fmt.formatDriverLabel(d.config.driver)}${d.config.enabled ? "" : " · Disabled"}`,
+                    : `${Fmt.formatDriverLabel(d.config.driver)}${d.config.enabled ? "" : ` · ${t("Disabled")}`}`,
                 disabled: rich ? !d.config.enabled : undefined,
                 icon: rich ? (
                     <span style={{ display: "inline-flex", alignItems: "center", gap: 5 }}>
@@ -767,17 +786,18 @@ function MemoryCard(p: {
     onSaveEdit: () => void;
     onDelete: () => void;
 }) {
+    const { t } = useI18n();
     const { item, pfx } = p;
     if (p.editing) {
         const rows = [
-            fld("editTitle", "Title", `${pfx}-edit-title-${item.id}`, undefined, {
+            fld("editTitle", t("Title"), `${pfx}-edit-title-${item.id}`, undefined, {
                 required: true,
             }),
-            fld("editContent", "Content", `${pfx}-edit-content-${item.id}`, undefined, {
+            fld("editContent", t("Content"), `${pfx}-edit-content-${item.id}`, undefined, {
                 type: "textarea",
                 required: true,
             }),
-            fld("editTags", "Tags (comma separated)", `${pfx}-edit-tags-${item.id}`),
+            fld("editTags", t("Tags (comma separated)"), `${pfx}-edit-tags-${item.id}`),
         ];
         return (
             <div className="settings-card memory-card">
@@ -794,10 +814,10 @@ function MemoryCard(p: {
                     <FieldGrid draft={p.draft} patch={p.patch} rows={rows} />
                     <div className="settings-form-actions">
                         <Btn variant="ghost" onClick={() => p.patch({ editingId: "" })}>
-                            Cancel
+                            {t("Cancel")}
                         </Btn>
                         <Btn variant="primary" type="submit" disabled={p.busy}>
-                            {p.busy ? "Saving..." : "Save Changes"}
+                            {p.busy ? t("Saving...") : t("Save Changes")}
                         </Btn>
                     </div>
                 </form>
@@ -809,19 +829,19 @@ function MemoryCard(p: {
             <div className="memory-card-top">
                 <div className="memory-card-title-row">
                     <span className="memory-card-title">{item.title}</span>
-                    <Tag variant={MEM_VARIANT[item.scope]}>{item.scope}</Tag>
+                    <Tag variant={MEM_VARIANT[item.scope]}>{t(item.scope[0]!.toUpperCase() + item.scope.slice(1))}</Tag>
                 </div>
                 <div className="settings-card-actions">
                     <IconBtn
                         label={`Edit ${p.lblScope}memory ${item.key}`}
-                        title="Edit memory"
+                        title={t("Edit memory")}
                         onClick={p.onStartEdit}
                     >
                         <Ic.PencilIcon size={12} />
                     </IconBtn>
                     <IconBtn
                         label={`Delete ${p.lblScope}memory ${item.key}`}
-                        title="Delete memory"
+                        title={t("Delete memory")}
                         onClick={p.onDelete}
                     >
                         <Ic.TrashIcon size={13} />
@@ -851,6 +871,7 @@ function MemoryCard(p: {
 }
 
 export function MemoryManager(p: MemoryManagerProps) {
+    const { t } = useI18n();
     const projects = p.projects ?? [];
     const defPid = p.fixedProject?.id ?? p.activeThread?.projectId ?? projects[0]?.id ?? "";
     const [m, patch] = useDraftState(() => ({
@@ -908,21 +929,21 @@ export function MemoryManager(p: MemoryManagerProps) {
 
     const scopeOpts = useMemo<PopoverMenuOption[]>(
         () => [
-            { value: "global", label: "Global", description: "Shared across all projects" },
+            { value: "global", label: t("Global"), description: t("Shared across all projects") },
             {
                 value: "project",
-                label: "Project",
+                label: t("Project"),
                 disabled: !projects.length,
-                description: projects.length ? "Scoped to selected project" : "Add a project first",
+                description: projects.length ? t("Scoped to selected project") : t("Add a project first"),
             },
             {
                 value: "thread",
-                label: "Thread",
+                label: t("Thread"),
                 disabled: !p.activeThread,
-                description: p.activeThread ? p.activeThread.title : "Requires an active session",
+                description: p.activeThread ? p.activeThread.title : t("Requires an active session"),
             },
         ],
-        [projects.length, p.activeThread],
+        [projects.length, p.activeThread, t],
     );
     const projOpts = useMemo(
         () => projects.map((x) => ({ value: x.id, label: x.name, description: x.target.instance })),
@@ -947,28 +968,28 @@ export function MemoryManager(p: MemoryManagerProps) {
     const lblScope = fp ? "project " : "";
     const addRows: (FieldSpec<typeof m> | readonly FieldSpec<typeof m>[])[] = [
         !fp && [
-            menuFld("scope", "Scope", "mem-scope", scopeOpts, { ariaLabel: "Memory scope" }),
+            menuFld("scope", t("Scope"), "mem-scope", scopeOpts, { ariaLabel: t("Scope") }),
             m.scope === "project" &&
                 projects.length > 0 &&
-                menuFld("projectId", "Project", "mem-project", projOpts, {
-                    ariaLabel: "Memory project",
+                menuFld("projectId", t("Project"), "mem-project", projOpts, {
+                    ariaLabel: t("Project"),
                 }),
         ],
         [
-            fld("key", "Key", `${pfx}-key`, "repo.conventions", { required: true }),
-            fld("title", "Title", `${pfx}-title`, "Workspace conventions", { required: true }),
+            fld("key", t("Key"), `${pfx}-key`, "repo.conventions", { required: true }),
+            fld("title", t("Title"), `${pfx}-title`, t("Workspace conventions"), { required: true }),
         ],
-        fld("content", "Content", `${pfx}-content`, "Details persisted for agents...", {
+        fld("content", t("Content"), `${pfx}-content`, t("Details persisted for agents..."), {
             type: "textarea",
             required: true,
         }),
-        fld("tags", "Tags (comma separated)", `${pfx}-tags`, "style, architecture"),
+        fld("tags", t("Tags (comma separated)"), `${pfx}-tags`, "style, architecture"),
     ];
 
     const submitAdd = () => {
         if (!m.key.trim() || !m.title.trim() || !m.content.trim()) return;
         if (!fp && m.scope === "thread" && !p.activeThread)
-            return action.setError("Thread-scoped memories require an active session.");
+            return action.setError(t("Thread-scoped memories require an active session."));
         runMem(
             async () => {
                 await p.onUpsertMemory({
@@ -987,7 +1008,7 @@ export function MemoryManager(p: MemoryManagerProps) {
                 });
                 patch({ key: "", title: "", content: "", tags: "", showAdd: false });
             },
-            fp ? "Project memory saved" : undefined,
+            fp ? t("Project memory saved") : undefined,
         );
     };
 
@@ -998,8 +1019,8 @@ export function MemoryManager(p: MemoryManagerProps) {
                     <Input
                         type="search"
                         size="sm"
-                        aria-label="Search project memories"
-                        placeholder="Filter project memories..."
+                        aria-label={t("Filter project memories...")}
+                        placeholder={t("Filter project memories...")}
                         value={m.query}
                         onChange={(e) => patch({ query: e.target.value })}
                     />
@@ -1016,7 +1037,7 @@ export function MemoryManager(p: MemoryManagerProps) {
                                 className={`segmented-btn${m.filter === item ? " segmented-btn--active" : ""}`}
                                 onClick={() => patch({ filter: item })}
                             >
-                                {item === "all" ? "All" : item[0]!.toUpperCase() + item.slice(1)}
+                                {t(item === "all" ? "All" : item[0]!.toUpperCase() + item.slice(1))}
                             </button>
                         ))}
                     </div>
@@ -1025,15 +1046,15 @@ export function MemoryManager(p: MemoryManagerProps) {
                     icon={<Ic.PlusIcon size={12} />}
                     onClick={() => patch({ showAdd: !m.showAdd })}
                 >
-                    {m.showAdd ? "Close" : "Add Memory"}
+                    {m.showAdd ? t("Close") : t("Add Memory")}
                 </Btn>
             </div>
             {!fp && (
                 <Input
                     type="search"
                     size="sm"
-                    aria-label="Search memories"
-                    placeholder="Search memory keys, content, tags..."
+                    aria-label={t("Search memories")}
+                    placeholder={t("Search memory keys, content, tags...")}
                     value={m.query}
                     onChange={(e) => patch({ query: e.target.value })}
                 />
@@ -1050,10 +1071,10 @@ export function MemoryManager(p: MemoryManagerProps) {
                     <FieldGrid draft={m} patch={patch} rows={addRows} />
                     <div className="settings-form-actions">
                         <span className="settings-muted">
-                            {fp ? `Bound to project: ${fp.name}` : ""}
+                            {fp ? t("Bound to project: {name}", { name: fp.name }) : ""}
                         </span>
                         <Btn variant="primary" type="submit" disabled={action.busy}>
-                            {action.busy ? "Saving..." : fp ? "Save Project Memory" : "Save Memory"}
+                            {action.busy ? t("Saving...") : fp ? t("Save Project Memory") : t("Save Memory")}
                         </Btn>
                     </div>
                 </form>
@@ -1063,8 +1084,8 @@ export function MemoryManager(p: MemoryManagerProps) {
                     <Ic.BrainIcon size={16} />
                     <span>
                         {fp
-                            ? "No project-scoped memories yet."
-                            : "No saved memories match this filter."}
+                            ? t("No project-scoped memories yet.")
+                            : t("No saved memories match this filter.")}
                     </span>
                 </div>
             ) : (
@@ -1090,10 +1111,10 @@ export function MemoryManager(p: MemoryManagerProps) {
                             }}
                             onSaveEdit={() => {
                                 if (!m.editTitle.trim() || !m.editContent.trim()) {
-                                    action.setError("Memory title and content are required.");
+                                    action.setError(t("Memory title and content are required."));
                                     p.onFeedback?.(
                                         undefined,
-                                        "Memory title and content are required.",
+                                        t("Memory title and content are required."),
                                     );
                                     return;
                                 }
@@ -1109,7 +1130,7 @@ export function MemoryManager(p: MemoryManagerProps) {
                                         sourceThreadPath: fp ? undefined : item.sourceThreadPath,
                                     });
                                     patch({ editingId: "" });
-                                }, "Memory updated");
+                                }, t("Memory updated"));
                             }}
                             onDelete={() =>
                                 runMem(async () => {

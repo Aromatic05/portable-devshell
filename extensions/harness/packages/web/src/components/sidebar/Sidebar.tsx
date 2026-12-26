@@ -6,12 +6,14 @@ import {
     useMemo,
     useRef,
     useState,
+    type DragEvent,
     type FormEvent,
     type KeyboardEvent as ReactKeyboardEvent,
     type MouseEvent,
     type ReactNode,
 } from "react";
 import * as Fmt from "../../lib/format.js";
+import { useI18n } from "../../lib/i18n.js";
 import type { ThemeMode } from "../../lib/theme.js";
 import "../../styles/palette-sidebar.css";
 import type { SettingsTabId } from "../modals/SettingsModal.js";
@@ -50,6 +52,10 @@ export interface SidebarProps {
     onSpawnSubagent: (thread: C.ThreadRecord) => void;
     onArchiveThread: (threadId: string, archived?: boolean) => void;
     onUnarchiveThread?: (threadId: string) => void;
+    onSettleThread?: (threadId: string, unsettle?: boolean) => void;
+    onSnoozeThread?: (threadId: string, snoozedUntil: string | null) => void;
+    onRegenerateTitle?: (threadId: string) => void;
+    onDropFilesOnThread?: (threadId: string, files: File[]) => void;
     onToggleUnread?: (threadId: string, unread: boolean) => void;
     onMoveThreadProject?: (threadId: string, projectId: string) => void;
     onCopyThreadLink?: (thread: C.ThreadRecord) => void;
@@ -112,6 +118,7 @@ function SidebarContextMenu({
     onStartRename: (t: C.ThreadRecord) => void;
     onPendingDel: (d: PendingDel) => void;
 }) {
+    const { t: tr } = useI18n();
     const ref = useRef<HTMLDivElement | null>(null);
     const [moveOpen, setMoveOpen] = useState(false);
     const [pos, setPos] = useState<{ left: number; top: number } | undefined>();
@@ -201,21 +208,21 @@ function SidebarContextMenu({
 
     const renderProjectMenu = (pr: C.ProjectRecord) =>
         renderRows([
-            [<Ic.PlusIcon size={13} />, "New Session", () => p.onOpenNewThread(pr.id)],
+            [<Ic.PlusIcon size={13} />, tr("New Session"), () => p.onOpenNewThread(pr.id)],
             [
                 <Ic.SettingsIcon size={13} />,
-                "Project Settings…",
+                tr("Project Settings…"),
                 () => p.onOpenProjectSettings(pr.id),
             ],
             [
                 <Ic.CopyIcon size={13} />,
-                "Copy Target Path",
+                tr("Copy Target Path"),
                 () => p.onCopyPath(`${pr.target.instance}:${pr.target.path}`),
             ],
             "div",
             [
                 <Ic.TrashIcon size={13} />,
-                "Delete Project",
+                tr("Delete Project"),
                 () => onPendingDel({ kind: "project", project: pr }),
                 "danger",
             ],
@@ -223,21 +230,40 @@ function SidebarContextMenu({
 
     const renderThreadMenu = (t: C.ThreadRecord) => {
         const moveTargets = p.projects.filter((x) => x.id !== t.projectId);
+        const isSnoozed = Boolean(t.snoozedUntil && Date.parse(t.snoozedUntil) > Date.now());
+        const tomorrowIso = () => { const d = new Date(); d.setDate(d.getDate() + 1); d.setHours(9, 0, 0, 0); return d.toISOString(); };
+        const alive = t.lifecycle === "alive";
         return (
             <>
                 {renderRows([
                     [
                         <Ic.PinIcon size={13} />,
-                        t.pinned || p.pinnedThreadIds.has(t.id) ? "Unpin" : "Pin",
+                        t.pinned || p.pinnedThreadIds.has(t.id) ? tr("Unpin") : tr("Pin"),
                         () => p.onTogglePinThread(t),
                     ],
                     p.onToggleUnread && [
                         <Ic.MessageSquareIcon size={13} />,
-                        t.unread ? "Mark Read" : "Mark Unread",
+                        t.unread ? tr("Mark Read") : tr("Mark Unread"),
                         () => p.onToggleUnread!(t.id, !t.unread),
                     ],
-                    [<Ic.PencilIcon size={13} />, "Rename…", () => onStartRename(t)],
-                    [<Ic.PlusIcon size={13} />, "Spawn Subagent", () => p.onSpawnSubagent(t)],
+                    [<Ic.PencilIcon size={13} />, tr("Rename…"), () => onStartRename(t)],
+                    p.onRegenerateTitle && [<Ic.SparklesIcon size={13} />, tr("Regenerate Title"), () => p.onRegenerateTitle!(t.id)],
+                    [<Ic.PlusIcon size={13} />, tr("Spawn Subagent"), () => p.onSpawnSubagent(t)],
+                    p.onSettleThread && (t.lifecycle === "settled" || alive) && [
+                        t.lifecycle === "settled" ? <Ic.RotateCcwIcon size={13} /> : <Ic.CheckIcon size={13} />,
+                        t.lifecycle === "settled" ? tr("Reopen") : tr("Settle"),
+                        () => p.onSettleThread!(t.id, t.lifecycle === "settled"),
+                    ],
+                    p.onSnoozeThread && alive && [
+                        <Ic.ClockIcon size={13} />,
+                        isSnoozed ? tr("Wake from Snooze") : tr("Snooze (1h)"),
+                        () => p.onSnoozeThread!(t.id, isSnoozed ? null : new Date(Date.now() + 3_600_000).toISOString()),
+                    ],
+                    p.onSnoozeThread && alive && !isSnoozed && [
+                        <Ic.ClockIcon size={13} />,
+                        tr("Snooze (Tomorrow)"),
+                        () => p.onSnoozeThread!(t.id, tomorrowIso()),
+                    ],
                 ])}
                 {p.onMoveThreadProject && moveTargets.length > 0 && (
                     <>
@@ -250,7 +276,7 @@ function SidebarContextMenu({
                         >
                             <span className="context-menu-item-left">
                                 <Ic.FolderIcon size={13} />
-                                <span>Move to Project…</span>
+                                <span>{tr("Move to Project…")}</span>
                             </span>
                             <Ic.ChevronRightIcon
                                 size={12}
@@ -277,25 +303,25 @@ function SidebarContextMenu({
                 )}
                 {renderRows([
                     "div",
-                    [<Ic.CopyIcon size={13} />, "Copy Path", () => p.onCopyPath(t.path), "mono"],
+                    [<Ic.CopyIcon size={13} />, tr("Copy Path"), () => p.onCopyPath(t.path), "mono"],
                     [
                         <Ic.CopyIcon size={13} />,
-                        "Copy Link",
+                        tr("Copy Link"),
                         () =>
                             p.onCopyThreadLink
                                 ? p.onCopyThreadLink(t)
                                 : p.onCopyPath(getThreadLink(t)),
                     ],
-                    [<Ic.CopyIcon size={13} />, "Copy Thread ID", () => p.onCopyPath(t.id)],
+                    [<Ic.CopyIcon size={13} />, tr("Copy Thread ID"), () => p.onCopyPath(t.id)],
                     "div",
                     t.lifecycle === "alive" && [
                         <Ic.ArchiveIcon size={13} />,
-                        "Archive",
+                        tr("Archive"),
                         () => p.onArchiveThread(t.id, true),
                     ],
                     t.lifecycle === "archived" && [
                         <Ic.RotateCcwIcon size={13} />,
-                        "Restore / Unarchive",
+                        tr("Restore / Unarchive"),
                         () =>
                             p.onUnarchiveThread
                                 ? p.onUnarchiveThread(t.id)
@@ -303,7 +329,7 @@ function SidebarContextMenu({
                     ],
                     [
                         <Ic.TrashIcon size={13} />,
-                        "Delete",
+                        tr("Delete"),
                         () =>
                             (p.confirmThreadDelete ?? true)
                                 ? onPendingDel({ kind: "thread", thread: t })
@@ -331,6 +357,7 @@ function SidebarContextMenu({
 }
 
 export function Sidebar(props: SidebarProps) {
+    const { t: tr } = useI18n();
     const {
         connectionState,
         projects,
@@ -373,6 +400,12 @@ export function Sidebar(props: SidebarProps) {
             return false;
         }
     });
+    const [snoozedExpanded, setSnoozedExpanded] = useState(false);
+    const [settledExpanded, setSettledExpanded] = useState(false);
+    const [collapsedGroups, setCollapsedGroups] = useState<ReadonlySet<string>>(() => new Set());
+    const [draggingThreadId, setDraggingThreadId] = useState<string | undefined>();
+    const [settleDropOver, setSettleDropOver] = useState(false);
+    const [fileDropThreadId, setFileDropThreadId] = useState<string | undefined>();
     const [menu, setMenu] = useState<MenuState | undefined>();
     const [pendingDel, setPendingDel] = useState<PendingDel | undefined>();
     const [renamingId, setRenamingId] = useState<string | undefined>();
@@ -396,22 +429,34 @@ export function Sidebar(props: SidebarProps) {
         return () => window.removeEventListener("keydown", onKey);
     }, [menu, pendingDel, mobileOpen, onCloseMobile]);
 
-    const { liveThreads, doneThreads } = useMemo(() => {
+    const { liveThreads, snoozedThreads, settledThreads, doneThreads } = useMemo(() => {
         const q = searchQuery.trim().toLowerCase();
+        const now = Date.now();
         const live: C.ThreadRecord[] = [];
+        const snoozed: C.ThreadRecord[] = [];
+        const settled: C.ThreadRecord[] = [];
         const done: C.ThreadRecord[] = [];
         for (const t of threads) {
+            if (t.isSideChat) continue;
             if (filterMode === "active" && !Fmt.isThreadActiveRunState(t.runState)) continue;
             if (filterMode === "approvals" && t.pendingApprovalCount === 0) continue;
             if (q) {
                 const drv = driverById.get(t.driverInstanceId);
                 const hay =
-                    `${t.title} ${t.path} ${t.sid} ${t.driverKind} ${t.model ?? ""} ${drv?.config.name ?? ""} ${t.target.instance} ${t.target.worktree?.branch ?? ""}`.toLowerCase();
+                    `${t.title} ${t.path} ${t.sid} ${t.driverKind} ${t.model ?? ""} ${drv?.config.name ?? ""} ${t.target.instance} ${t.target.worktree?.branch ?? ""} ${t.groupName ?? ""}`.toLowerCase();
                 if (!hay.includes(q)) continue;
             }
-            (t.lifecycle === "terminated" || t.lifecycle === "archived" ? done : live).push(t);
+            if (t.lifecycle === "terminated" || t.lifecycle === "archived") done.push(t);
+            else if (t.lifecycle === "settled") settled.push(t);
+            else if (t.snoozedUntil && Date.parse(t.snoozedUntil) > now) snoozed.push(t);
+            else live.push(t);
         }
-        return { liveThreads: live, doneThreads: done };
+        return {
+            liveThreads: live,
+            snoozedThreads: snoozed,
+            settledThreads: settled,
+            doneThreads: done,
+        };
     }, [threads, searchQuery, filterMode, driverById]);
 
     const groupedProjects = useMemo<ProjGroup[]>(() => {
@@ -437,7 +482,7 @@ export function Sidebar(props: SidebarProps) {
             groups.push({
                 project: {
                     id: "__unassigned__",
-                    name: "Workspace",
+                    name: tr("Workspace"),
                     target: orphans[0].target,
                     createdAt: orphans[0].createdAt,
                     updatedAt: orphans[0].updatedAt,
@@ -448,7 +493,7 @@ export function Sidebar(props: SidebarProps) {
             });
         }
         return groups;
-    }, [projects, liveThreads, searchQuery, filterMode, pinnedThreadIds]);
+    }, [projects, liveThreads, searchQuery, filterMode, pinnedThreadIds, tr]);
 
     const nodeById = useMemo(() => {
         const m = new Map<string, Fmt.ThreadTreeNode>();
@@ -508,7 +553,7 @@ export function Sidebar(props: SidebarProps) {
             <input
                 type="text"
                 className="ui-input ui-input--sm"
-                aria-label={sub ? "Rename subagent" : "Rename session"}
+                aria-label={sub ? tr("Rename subagent") : tr("Rename session")}
                 value={renameDraft}
                 autoFocus
                 onChange={(e) => setRenameDraft(e.target.value)}
@@ -654,14 +699,14 @@ export function Sidebar(props: SidebarProps) {
                                     <Ic.PinIcon
                                         size={10}
                                         className="subagent-pin-icon"
-                                        aria-label="Pinned"
+                                        aria-label={tr("Pinned")}
                                     />
                                 )}
                                 {t.unread && (
                                     <span
                                         className="thread-unread-dot"
-                                        aria-label="Unread"
-                                        title="Unread"
+                                        aria-label={tr("Unread")}
+                                        title={tr("Unread")}
                                     />
                                 )}
                                 <span className="subagent-leaf-name mono" dir="ltr">
@@ -671,7 +716,7 @@ export function Sidebar(props: SidebarProps) {
                                     {t.pendingApprovalCount > 0 ? (
                                         <span
                                             className="thread-approval-dot tabular-nums"
-                                            title={`${t.pendingApprovalCount} pending approval`}
+                                            title={tr("{count} pending approval", { count: t.pendingApprovalCount })}
                                         >
                                             {t.pendingApprovalCount}
                                         </span>
@@ -691,8 +736,8 @@ export function Sidebar(props: SidebarProps) {
                             <button
                                 type="button"
                                 className="thread-more-btn thread-more-btn--compact"
-                                aria-label={`Thread actions for ${t.title}`}
-                                title="Thread actions"
+                                aria-label={tr("Thread actions for {title}", { title: t.title })}
+                                title={tr("Thread actions")}
                                 onClick={openTMenu}
                             >
                                 <Ic.MoreHorizontalIcon size={13} />
@@ -733,7 +778,23 @@ export function Sidebar(props: SidebarProps) {
         return (
             <div key={t.id} className="main-thread-group">
                 <div
-                    className={`thread-row-wrap${active ? " thread-row-wrap--active" : ""}`}
+                    className={`thread-row-wrap${active ? " thread-row-wrap--active" : ""}${fileDropThreadId === t.id ? " thread-row-wrap--file-drop" : ""}`}
+                    draggable={renamingId !== t.id}
+                    onDragStart={(e: DragEvent<HTMLDivElement>) => { e.dataTransfer.setData("application/x-harness-thread-id", t.id); e.dataTransfer.effectAllowed = "move"; setDraggingThreadId(t.id); }}
+                    onDragEnd={() => { setDraggingThreadId(undefined); setSettleDropOver(false); }}
+                    onDragOver={(e: DragEvent<HTMLDivElement>) => {
+                        if (!props.onDropFilesOnThread || !Array.from(e.dataTransfer.types ?? []).includes("Files")) return;
+                        e.preventDefault();
+                        e.dataTransfer.dropEffect = "copy";
+                        if (fileDropThreadId !== t.id) setFileDropThreadId(t.id);
+                    }}
+                    onDragLeave={() => { if (fileDropThreadId === t.id) setFileDropThreadId(undefined); }}
+                    onDrop={(e: DragEvent<HTMLDivElement>) => {
+                        if (!props.onDropFilesOnThread || !e.dataTransfer.files?.length) return;
+                        e.preventDefault();
+                        setFileDropThreadId(undefined);
+                        props.onDropFilesOnThread(t.id, Array.from(e.dataTransfer.files));
+                    }}
                     onContextMenu={openTMenu}
                 >
                     {renamingId === t.id ? (
@@ -757,25 +818,25 @@ export function Sidebar(props: SidebarProps) {
                                         {t.unread && (
                                             <span
                                                 className="thread-unread-dot"
-                                                aria-label="Unread"
-                                                title="Unread"
+                                                aria-label={tr("Unread")}
+                                                title={tr("Unread")}
                                             />
                                         )}
                                         {pinned && (
                                             <Ic.PinIcon
                                                 size={11}
                                                 className="thread-pin-icon"
-                                                aria-label="Pinned"
+                                                aria-label={tr("Pinned")}
                                             />
                                         )}
                                         {isBot && (
                                             <span
                                                 className="thread-bot-badge"
-                                                aria-label="Bot session"
+                                                aria-label={tr("Bot session")}
                                                 title={
                                                     t.botPersona?.name
-                                                        ? `Bot: ${t.botPersona.name}`
-                                                        : "Bot session"
+                                                        ? tr("Bot: {name}", { name: t.botPersona.name })
+                                                        : tr("Bot session")
                                                 }
                                                 data-testid={`thread-bot-badge-${t.id}`}
                                             >
@@ -790,7 +851,7 @@ export function Sidebar(props: SidebarProps) {
                                         {t.pendingApprovalCount > 0 ? (
                                             <span
                                                 className="thread-approval-dot"
-                                                title={`${t.pendingApprovalCount} pending approval`}
+                                                title={tr("{count} pending approval", { count: t.pendingApprovalCount })}
                                             >
                                                 {t.pendingApprovalCount}
                                             </span>
@@ -800,7 +861,7 @@ export function Sidebar(props: SidebarProps) {
                                                 title={t.runState}
                                             />
                                         ) : t.runState === "completed" ? (
-                                            <span className="thread-status-quiet" title="Done">
+                                            <span className="thread-status-quiet" title={tr("Done")}>
                                                 <Ic.CheckIcon size={11} />
                                                 <span>{relTime}</span>
                                             </span>
@@ -814,7 +875,22 @@ export function Sidebar(props: SidebarProps) {
                                         <Ic.MonitorIcon size={11} />
                                         <span>{t.target.instance}</span>
                                         <span className="meta-dot">·</span>
-                                        <span className="thread-row-driver">{driverLabel}</span>
+                                        <span
+                                            className="thread-row-driver"
+                                            title={driverLabel}
+                                            aria-label={driverLabel}
+                                        >
+                                            <Ic.ProviderGlyph
+                                                driver={t.driverKind}
+                                                hint={
+                                                    drv
+                                                        ? `${drv.config.name} ${drv.config.command ?? ""}`
+                                                        : t.driverInstanceId
+                                                }
+                                                accountTag={drv?.config.accountTag}
+                                                size={13}
+                                            />
+                                        </span>
                                     </span>
                                     {hasKids && <span className="thread-children-placeholder" />}
                                 </div>
@@ -831,7 +907,7 @@ export function Sidebar(props: SidebarProps) {
                                     : `Expand subagents for ${t.title}`
                             }
                             aria-expanded={exp}
-                            title={`${childCount} subagent${childCount === 1 ? "" : "s"}`}
+                            title={tr(childCount === 1 ? "{count} subagent" : "{count} subagents", { count: childCount })}
                             onClick={(e) => {
                                 e.stopPropagation();
                                 setExpanded(t.id, !exp);
@@ -848,8 +924,8 @@ export function Sidebar(props: SidebarProps) {
                         <button
                             type="button"
                             className="thread-more-btn"
-                            aria-label={`Thread actions for ${t.title}`}
-                            title="Thread actions"
+                            aria-label={tr("Thread actions for {title}", { title: t.title })}
+                            title={tr("Thread actions")}
                             onClick={openTMenu}
                         >
                             <Ic.MoreHorizontalIcon size={14} />
@@ -914,8 +990,8 @@ export function Sidebar(props: SidebarProps) {
                                 <button
                                     type="button"
                                     className="project-action-btn"
-                                    aria-label={`New session in ${p.name}`}
-                                    title={`New session in ${p.name}`}
+                                    aria-label={tr("New session in {name}", { name: p.name })}
+                                    title={tr("New session in {name}", { name: p.name })}
                                     onClick={() => {
                                         onOpenNewThread(p.id);
                                         onCloseMobile();
@@ -926,8 +1002,8 @@ export function Sidebar(props: SidebarProps) {
                                 <button
                                     type="button"
                                     className="project-action-btn"
-                                    aria-label={`Project settings for ${p.name}`}
-                                    title={`Project settings for ${p.name}`}
+                                    aria-label={tr("Project settings for {name}", { name: p.name })}
+                                    title={tr("Project settings for {name}", { name: p.name })}
                                     onClick={() => {
                                         onOpenProjectSettings(p.id);
                                         onCloseMobile();
@@ -953,9 +1029,31 @@ export function Sidebar(props: SidebarProps) {
                 {!isCol && (
                     <div className="project-group-list">
                         {roots.length === 0 ? (
-                            <div className="project-empty-hint">No sessions yet</div>
+                            <div className="project-empty-hint">{tr("No sessions yet")}</div>
                         ) : (
-                            roots.map(renderMainThread)
+                            (() => {
+                                const byGid = new Map<string, Fmt.ThreadTreeNode[]>();
+                                for (const n of roots) if (n.thread.groupId) byGid.set(n.thread.groupId, [...(byGid.get(n.thread.groupId) ?? []), n]);
+                                const seen = new Set<string>();
+                                return roots.flatMap((n) => {
+                                    const gid = n.thread.groupId, members = gid ? byGid.get(gid) : undefined;
+                                    if (!gid || !members || members.length < 2) return [renderMainThread(n)];
+                                    if (seen.has(gid)) return [];
+                                    seen.add(gid);
+                                    const col = collapsedGroups.has(gid), st = computeProjStatus(members.map((m) => m.thread));
+                                    return [
+                                        <div key={`grp-${gid}`} className="thread-cluster-group" data-testid={`thread-group-${gid}`}>
+                                            <button type="button" className="thread-cluster-header" aria-expanded={!col} onClick={() => setCollapsedGroups((p) => { const nx = new Set(p); if (nx.has(gid)) nx.delete(gid); else nx.add(gid); return nx; })}>
+                                                <Ic.ChevronRightIcon size={11} className={`chevron-rot${!col ? " chevron-rot--open" : ""}`} />
+                                                {st && <Dot status={st} />}
+                                                <span className="thread-cluster-title">{members.find((m) => m.thread.groupName)?.thread.groupName ?? tr("Model Group")}</span>
+                                                <span className="project-count-pill tabular-nums">{members.length}</span>
+                                            </button>
+                                            {!col && <div className="thread-cluster-body">{members.map(renderMainThread)}</div>}
+                                        </div>,
+                                    ];
+                                });
+                            })()
                         )}
                     </div>
                 )}
@@ -967,27 +1065,27 @@ export function Sidebar(props: SidebarProps) {
         <div
             className="sidebar-confirm-bar"
             role="alertdialog"
-            aria-label="Confirm deletion"
+            aria-label={tr("Confirm deletion")}
             data-testid="sidebar-delete-confirm"
         >
             <div className="sidebar-confirm-text">
                 {d.kind === "project" ? (
                     <>
-                        Delete project <strong>{d.project.name}</strong>?
+                        {tr("Delete project")} <strong>{d.project.name}</strong>?
                     </>
                 ) : (
                     <>
-                        Delete session <strong>{d.thread.title}</strong>?
+                        {tr("Delete session")} <strong>{d.thread.title}</strong>?
                     </>
                 )}
             </div>
             <div className="sidebar-confirm-sub">
                 {d.kind === "project"
-                    ? "This permanently removes the project and its associated session records."
-                    : "This permanently removes conversation history and any isolated worktree."}
+                    ? tr("This permanently removes the project and its associated session records.")
+                    : tr("This permanently removes conversation history and any isolated worktree.")}
             </div>
             <div className="sidebar-confirm-actions">
-                <Btn onClick={() => setPendingDel(undefined)}>Cancel</Btn>
+                <Btn onClick={() => setPendingDel(undefined)}>{tr("Cancel")}</Btn>
                 <Btn
                     variant="danger"
                     onClick={() => {
@@ -996,7 +1094,7 @@ export function Sidebar(props: SidebarProps) {
                         setPendingDel(undefined);
                     }}
                 >
-                    Confirm Delete
+                    {tr("Confirm Delete")}
                 </Btn>
             </div>
         </div>
@@ -1015,14 +1113,14 @@ export function Sidebar(props: SidebarProps) {
 
     const filterTitle =
         filterMode === "all"
-            ? "Filter threads (All)"
+            ? tr("Filter threads (All)")
             : filterMode === "active"
-              ? "Filter: Active runs (click to cycle)"
-              : "Filter: Pending approvals (click to reset)";
+              ? tr("Filter: Active runs (click to cycle)")
+              : tr("Filter: Pending approvals (click to reset)");
     const sessionsN = botSessionsCount ?? 0;
     const botsBadge =
         sessionsN > 0 && runningBotsCount > 0
-            ? { text: `${sessionsN} · ${runningBotsCount} live`, live: true }
+            ? { text: tr("{sessions} · {running} live", { sessions: sessionsN, running: runningBotsCount }), live: true }
             : runningBotsCount > 0
               ? { text: String(runningBotsCount), live: true }
               : sessionsN > 0
@@ -1043,12 +1141,12 @@ export function Sidebar(props: SidebarProps) {
             )}
             <aside
                 className={`sidebar${collapsed ? " sidebar--collapsed" : ""}${mobileOpen ? " sidebar--mobile-open" : ""}`}
-                aria-label="Workspace sidebar"
+                aria-label={tr("Workspace sidebar")}
             >
                 <div className="sidebar-header">
                     <div className="sidebar-header-left">
                         <IconBtn
-                            label="Collapse sidebar"
+                            label={tr("Collapse sidebar")}
                             className="desktop-only"
                             onClick={onToggleCollapse}
                         >
@@ -1069,13 +1167,13 @@ export function Sidebar(props: SidebarProps) {
                             <span
                                 className={`status-dot ${connectionState === "reconnecting" || connectionState === "connecting" ? "status-dot--waiting" : "status-dot--failed"}`}
                                 data-testid="connection-alert-dot"
-                                title={`Connection: ${connectionState}`}
+                                title={tr("Connection: {state}", { state: connectionState })}
                             />
                         )}
                     </div>
                     <IconBtn
-                        label="Close sidebar"
-                        title="Close sidebar (Esc)"
+                        label={tr("Close sidebar")}
+                        title={tr("Close sidebar (Esc)")}
                         className="mobile-only"
                         onClick={onCloseMobile}
                     >
@@ -1089,8 +1187,8 @@ export function Sidebar(props: SidebarProps) {
                         <input
                             type="search"
                             className="sidebar-search-input"
-                            aria-label="Search threads"
-                            placeholder="Search..."
+                            aria-label={tr("Search threads")}
+                            placeholder={tr("Search...")}
                             value={searchQuery}
                             onChange={(e) => setSearchQuery(e.target.value)}
                         />
@@ -1107,7 +1205,7 @@ export function Sidebar(props: SidebarProps) {
                         <Ic.FilterIcon size={15} />
                     </IconBtn>
                     <IconBtn
-                        label="Open or create project"
+                        label={tr("Open or create project")}
                         testId="sidebar-add-project-icon-btn"
                         onClick={() => {
                             onOpenNewProject();
@@ -1117,7 +1215,7 @@ export function Sidebar(props: SidebarProps) {
                         <Ic.FolderPlusIcon size={15} />
                     </IconBtn>
                     <IconBtn
-                        label="New session"
+                        label={tr("New session")}
                         onClick={() => {
                             onOpenNewThread();
                             onCloseMobile();
@@ -1140,7 +1238,7 @@ export function Sidebar(props: SidebarProps) {
                             }}
                         >
                             <Ic.BotIcon size={14} className="sidebar-nav-icon" />
-                            <span className="sidebar-nav-label">Bots</span>
+                            <span className="sidebar-nav-label">{tr("Bots")}</span>
                             {botsBadge && (
                                 <span
                                     className={`sidebar-nav-badge tabular-nums${botsBadge.live ? " sidebar-nav-badge--running" : ""}`}
@@ -1153,12 +1251,12 @@ export function Sidebar(props: SidebarProps) {
                 )}
 
                 <div className="sidebar-projects-header" data-testid="sidebar-projects-header">
-                    <span className="sidebar-projects-title">PROJECTS</span>
+                    <span className="sidebar-projects-title">{tr("PROJECTS")}</span>
                     <button
                         type="button"
                         className="sidebar-projects-add-btn"
                         aria-label="+ Project"
-                        title="Open or create project"
+                        title={tr("Open or create project")}
                         data-testid="sidebar-projects-add-btn"
                         onClick={() => {
                             onOpenNewProject();
@@ -1166,7 +1264,7 @@ export function Sidebar(props: SidebarProps) {
                         }}
                     >
                         <Ic.PlusIcon size={11} />
-                        <span>Project</span>
+                        <span>{tr("Project")}</span>
                     </button>
                 </div>
 
@@ -1176,69 +1274,72 @@ export function Sidebar(props: SidebarProps) {
                     ref={treeRef}
                     className="sidebar-tree"
                     role="tree"
-                    aria-label="Session threads"
+                    aria-label={tr("Session threads")}
                     onKeyDown={onTreeKey}
                 >
                     {groupedProjects.length === 0 ? (
                         <div className="sidebar-empty">
-                            <span>No matching sessions</span>
+                            <span>{tr("No matching sessions")}</span>
                             <Btn
                                 icon={<Ic.PlusIcon size={13} />}
                                 onClick={() =>
                                     projects.length === 0 ? onOpenNewProject() : onOpenNewThread()
                                 }
                             >
-                                {projects.length === 0 ? "Add project" : "New session"}
+                                {projects.length === 0 ? tr("Add project") : tr("New session")}
                             </Btn>
                         </div>
                     ) : (
                         groupedProjects.map(renderProjectGroup)
                     )}
-                    {doneThreads.length > 0 && (
-                        <div className="sidebar-done-section">
-                            <button
-                                type="button"
-                                className="sidebar-done-toggle"
-                                aria-expanded={doneExpanded}
-                                onClick={toggleDone}
+                    {[
+                        snoozedThreads.length > 0 && { key: "snoozed", testId: "sidebar-snoozed-section", label: tr("Snoozed ({count})", { count: snoozedThreads.length }), open: snoozedExpanded, toggle: () => setSnoozedExpanded((v) => !v), list: snoozedThreads },
+                        (settledThreads.length > 0 || (draggingThreadId && props.onSettleThread)) && { key: "settled", testId: "sidebar-settled-dropzone", label: draggingThreadId ? tr("Drop here to Settle") : tr("Settled ({count})", { count: settledThreads.length }), open: settledExpanded, toggle: () => setSettledExpanded((v) => !v), list: settledThreads, dropZone: true },
+                        doneThreads.length > 0 && { key: "done", label: tr("Done ({count})", { count: doneThreads.length }), open: doneExpanded, toggle: toggleDone, list: doneThreads },
+                    ].map((s) =>
+                        s ? (
+                            <div
+                                key={s.key}
+                                className={`sidebar-done-section${s.dropZone && settleDropOver ? " sidebar-dropzone--active" : ""}`}
+                                data-testid={s.testId}
+                                onDragOver={s.dropZone ? (e: DragEvent<HTMLDivElement>) => { if (!props.onSettleThread) return; e.preventDefault(); e.dataTransfer.dropEffect = "move"; if (!settleDropOver) setSettleDropOver(true); } : undefined}
+                                onDragLeave={s.dropZone ? () => setSettleDropOver(false) : undefined}
+                                onDrop={s.dropZone ? (e: DragEvent<HTMLDivElement>) => { e.preventDefault(); setSettleDropOver(false); const tid = e.dataTransfer.getData("application/x-harness-thread-id") || draggingThreadId; setDraggingThreadId(undefined); if (tid && props.onSettleThread) props.onSettleThread(tid, false); } : undefined}
                             >
-                                <span className="tabular-nums">Done ({doneThreads.length})</span>
-                                <Ic.ChevronRightIcon
-                                    size={13}
-                                    className={`chevron-rot${doneExpanded ? " chevron-rot--open" : ""}`}
-                                />
-                            </button>
-                            {doneExpanded && (
-                                <div className="project-group-list">
-                                    {Fmt.buildThreadTree(doneThreads, pinnedThreadIds).map(
-                                        renderMainThread,
-                                    )}
-                                </div>
-                            )}
-                        </div>
+                                <button type="button" className="sidebar-done-toggle" aria-expanded={s.open} onClick={s.toggle}>
+                                    <span className="tabular-nums">{s.label}</span>
+                                    <Ic.ChevronRightIcon size={13} className={`chevron-rot${s.open ? " chevron-rot--open" : ""}`} />
+                                </button>
+                                {s.open && s.list.length > 0 && (
+                                    <div className="project-group-list">
+                                        {Fmt.buildThreadTree(s.list, pinnedThreadIds).map(renderMainThread)}
+                                    </div>
+                                )}
+                            </div>
+                        ) : null,
                     )}
                 </div>
 
-                <div className="sidebar-rail" role="toolbar" aria-label="Workspace tools">
+                <div className="sidebar-rail" role="toolbar" aria-label={tr("Workspace tools")}>
                     <IconBtn
-                        label="Settings"
-                        title="Settings (⌘,)"
+                        label={tr("Settings")}
+                        title={tr("Settings (⌘,)")}
                         onClick={() => onOpenSettings("general")}
                     >
                         <Ic.SettingsIcon size={16} />
                     </IconBtn>
-                    <IconBtn label="Memory" onClick={() => onOpenSettings("memory")}>
+                    <IconBtn label={tr("Memory")} onClick={() => onOpenSettings("memory")}>
                         <Ic.BrainIcon size={16} />
                     </IconBtn>
                     <IconBtn
-                        label="Providers & Environments"
+                        label={tr("Providers & Environments")}
                         onClick={() => onOpenSettings("providers")}
                     >
                         <Ic.GlobeIcon size={16} />
                     </IconBtn>
                     <IconBtn
-                        label="Toggle theme"
-                        title={theme === "dark" ? "Switch to light theme" : "Switch to dark theme"}
+                        label={tr("Toggle theme")}
+                        title={theme === "dark" ? tr("Switch to light theme") : tr("Switch to dark theme")}
                         onClick={onToggleTheme}
                     >
                         {theme === "dark" ? <Ic.SunIcon size={16} /> : <Ic.MoonIcon size={16} />}

@@ -2,6 +2,7 @@ import { DEFAULT_GLOBAL_SETTINGS } from "@portable-devshell/harness-contracts";
 import type * as C from "@portable-devshell/harness-contracts";
 import { useEffect, useMemo, useRef, type FormEvent } from "react";
 import * as Fmt from "../../lib/format.js";
+import { useI18n } from "../../lib/i18n.js";
 import { Dialog } from "../ui/Dialog.js";
 import type { PopoverMenuOption } from "../ui/PopoverMenu.js";
 import {
@@ -10,6 +11,7 @@ import {
     EXEC_OPTS,
     field,
     FieldGrid,
+    translateOpts,
     useAsyncAction,
     useDraftState,
 } from "../ui/Primitives.js";
@@ -30,6 +32,7 @@ export interface NewThreadModalProps {
         approvalProfile?: C.ApprovalProfile;
         executionMode: C.ExecutionMode;
         worktree: boolean;
+        parallelTargets?: readonly { driverInstanceId: string; model?: string; label: string }[];
     }) => Promise<void>;
 }
 
@@ -80,13 +83,29 @@ function NewThreadForm({
     onClose,
     onSubmit,
 }: Omit<NewThreadModalProps, "open">) {
+    const { t } = useI18n();
     const gs = globalSettings ?? DEFAULT_GLOBAL_SETTINGS;
     const [d, patch] = useDraftState(() => ({
         title: "",
+        multiModel: false,
+        selectedKeys: [] as string[],
         ...defaultsFor(projects.find((p) => p.id === initialProjectId) ?? projects[0], drivers, gs),
     }));
     const action = useAsyncAction();
     const touchedDrv = useRef(false);
+
+    const parallelChoices = useMemo(() => {
+        const seen = new Set<string>();
+        return drivers.filter((e) => e.config.enabled).flatMap((drv) => {
+            const models = drv.models?.length ? drv.models.map((m) => ({ id: m.id, label: m.label || m.id })) : [{ id: drv.config.model ?? "", label: drv.config.model || drv.config.name }];
+            return models.slice(0, 4).flatMap((m) => {
+                const key = `${drv.config.id}::${m.id}`;
+                if (seen.has(key)) return [];
+                seen.add(key);
+                return [{ key, driverInstanceId: drv.config.id, model: m.id || undefined, label: m.id ? `${drv.config.name} · ${m.label}` : drv.config.name }];
+            });
+        });
+    }, [drivers]);
 
     useEffect(() => {
         if (!d.projectId && projects.length) {
@@ -114,13 +133,14 @@ function NewThreadForm({
         () => projects.find((p) => p.id === d.projectId),
         [projects, d.projectId],
     );
-    const drvOpts = useMemo(() => buildDriverMenuOptions(drivers, { rich: true }), [drivers]);
+    const drvOpts = useMemo(() => buildDriverMenuOptions(drivers, { rich: true }), [drivers, t]);
+    const execOpts = useMemo(() => translateOpts(EXEC_OPTS, t), [t]);
     const modelOpts = useMemo<PopoverMenuOption[]>(() => {
         const opts: PopoverMenuOption[] = [
             {
                 value: "",
-                label: "Default",
-                description: selDrv?.config.model ?? "Driver default model",
+                label: t("Default"),
+                description: selDrv?.config.model ?? t("Driver default model"),
             },
         ];
         const seen = new Set<string>();
@@ -140,14 +160,19 @@ function NewThreadForm({
             }
         if (d.model && !seen.has(d.model)) opts.push({ value: d.model, label: d.model });
         return opts;
-    }, [selDrv, d.model]);
+    }, [selDrv, d.model, t]);
 
     const inheritedApproval =
         selProj?.defaultApprovalProfile ??
         selDrv?.config.defaultApprovalProfile ??
         gs.defaultApprovalProfile;
     const approvalOpts: PopoverMenuOption[] = [
-        { value: "", label: `Default (${Fmt.formatApprovalProfileLabel(inheritedApproval)})` },
+        {
+            value: "",
+            label: t("Default ({label})", {
+                label: Fmt.formatApprovalProfileLabel(inheritedApproval),
+            }),
+        },
         ...APPROVALS.map((p) => ({ value: p, label: Fmt.formatApprovalProfileLabel(p) })),
     ];
     const projOpts = useMemo(
@@ -164,6 +189,10 @@ function NewThreadForm({
     const submit = (e: FormEvent) => {
         e.preventDefault();
         if (!d.projectId) return;
+        const targets = d.multiModel
+            ? parallelChoices.filter((c) => d.selectedKeys.includes(c.key))
+            : [];
+        if (d.multiModel && targets.length < 2) return;
         runAndClose(() =>
             onSubmit({
                 projectId: d.projectId,
@@ -172,7 +201,8 @@ function NewThreadForm({
                 model: d.model.trim() || undefined,
                 approvalProfile: d.approvalProfile !== "" ? d.approvalProfile : inheritedApproval,
                 executionMode: d.executionMode,
-                worktree: d.worktree,
+                worktree: d.multiModel ? true : d.worktree,
+                ...(targets.length >= 2 ? { parallelTargets: targets } : {}),
             }),
         );
     };
@@ -186,8 +216,10 @@ function NewThreadForm({
             {!projects.length && (
                 <div className="form-error">
                     {onOpenScratchSession
-                        ? "No projects configured yet. Start a scratch session without a project, or create a project first."
-                        : "Create a project first before starting a new session."}
+                        ? t(
+                              "No projects configured yet. Start a scratch session without a project, or create a project first.",
+                          )
+                        : t("Create a project first before starting a new session.")}
                 </div>
             )}
             {action.error && <div className="form-error">{action.error}</div>}
@@ -197,7 +229,7 @@ function NewThreadForm({
                 size="md"
                 rows={[
                     projects.length > 0 &&
-                        field("projectId", "Project", {
+                        field("projectId", t("Project"), {
                             id: "thread-project",
                             options: projOpts,
                             onValue: (nextId) => {
@@ -211,12 +243,12 @@ function NewThreadForm({
                                 );
                             },
                         }),
-                    field("title", "Session Title (optional)", {
+                    field("title", t("Session Title (optional)"), {
                         id: "thread-title",
-                        placeholder: "Implement streaming diff review",
+                        placeholder: t("Implement streaming diff review"),
                     }),
                     [
-                        field("driverInstanceId", "Engine Driver", {
+                        field("driverInstanceId", t("Engine Driver"), {
                             id: "thread-driver",
                             options: drvOpts,
                             onValue: (v) => {
@@ -224,25 +256,42 @@ function NewThreadForm({
                                 patch({ driverInstanceId: v, model: "" });
                             },
                         }),
-                        field("executionMode", "Execution Mode", {
+                        field("executionMode", t("Execution Mode"), {
                             id: "thread-exec-mode",
-                            options: EXEC_OPTS,
+                            options: execOpts,
                         }),
                     ],
                     [
-                        field("model", "Model (optional)", {
+                        field("model", t("Model (optional)"), {
                             id: "thread-model",
-                            ariaLabel: "Model",
+                            ariaLabel: t("Model"),
                             options: modelOpts,
                         }),
-                        field("approvalProfile", "Approval Profile", {
+                        field("approvalProfile", t("Approval Profile"), {
                             id: "thread-approval",
                             options: approvalOpts,
                         }),
                     ],
-                    field("worktree", "Create dedicated Git worktree branch", { type: "switch" }),
+                    field("worktree", t("Create dedicated Git worktree branch"), { type: "switch", disabled: d.multiModel }),
+                    parallelChoices.length >= 2 && field("multiModel", t("Multi-model parallel launch (isolated worktrees)"), { type: "switch", id: "thread-multi-model" }),
                 ]}
             />
+            {d.multiModel && (
+                <div className="parallel-model-picker" data-testid="parallel-model-picker">
+                    <div className="ui-field-hint">{t("Select 2 or more models to launch in parallel under a shared group:")}</div>
+                    <div className="parallel-model-list">
+                        {parallelChoices.map((c) => {
+                            const checked = d.selectedKeys.includes(c.key);
+                            return (
+                                <label key={c.key} className={`parallel-model-chip${checked ? " parallel-model-chip--active" : ""}`}>
+                                    <input type="checkbox" checked={checked} onChange={() => patch({ selectedKeys: checked ? d.selectedKeys.filter((k) => k !== c.key) : [...d.selectedKeys, c.key] })} />
+                                    <span>{c.label}</span>
+                                </label>
+                            );
+                        })}
+                    </div>
+                </div>
+            )}
             <div className="modal-inline-footer">
                 {onOpenScratchSession && (
                     <Btn
@@ -251,19 +300,23 @@ function NewThreadForm({
                         disabled={action.busy}
                         onClick={() => runAndClose(onOpenScratchSession)}
                     >
-                        Start without a project
+                        {t("Start without a project")}
                     </Btn>
                 )}
                 <Btn variant="ghost" size="sm" onClick={onClose} disabled={action.busy}>
-                    Cancel
+                    {t("Cancel")}
                 </Btn>
                 <Btn
                     variant="primary"
                     size="sm"
                     type="submit"
-                    disabled={!projects.length || action.busy}
+                    disabled={!projects.length || action.busy || (d.multiModel && d.selectedKeys.length < 2)}
                 >
-                    {action.busy ? "Starting..." : "Start Session"}
+                    {action.busy
+                        ? t("Starting...")
+                        : d.multiModel
+                          ? t("Launch {count} Parallel", { count: d.selectedKeys.length })
+                          : t("Start Session")}
                 </Btn>
             </div>
         </form>
@@ -271,8 +324,9 @@ function NewThreadForm({
 }
 
 export function NewThreadModal({ open, onClose, ...rest }: NewThreadModalProps) {
+    const { t } = useI18n();
     return (
-        <Dialog open={open} title="New Session" onClose={onClose}>
+        <Dialog open={open} title={t("New Session")} onClose={onClose}>
             {open ? <NewThreadForm onClose={onClose} {...rest} /> : null}
         </Dialog>
     );

@@ -137,8 +137,9 @@ describe("AppCore: Endpoints, Sidebar, Composer, Popovers, Shortcuts & Mobile", 
         expect(T.byId("thread-bot-badge-t-bot-1")).toBeInTheDocument();
         T.noId("thread-bot-badge-t-user-1");
         expect(T.byId("sidebar-bots-btn")).toHaveTextContent("1 · 2 live");
-        T.hasTexts(undefined, "Gemini Neon", "Antigravity (agy)");
-        expect(screen.queryByText("ACP")).not.toBeInTheDocument();
+        expect(screen.getByTitle("Gemini Neon")).toBeInTheDocument();
+        expect(screen.getByTitle("Antigravity (agy)")).toBeInTheDocument();
+        expect(screen.queryByTitle("ACP")).not.toBeInTheDocument();
     });
 
     it("supports approval banner overflow rules (approve_rule / approve_project_rule) and queued turn Edit / Cancel", async () => {

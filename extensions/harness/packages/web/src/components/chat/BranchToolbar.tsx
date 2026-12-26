@@ -8,6 +8,7 @@ import {
     type CSSProperties,
     type KeyboardEvent,
 } from "react";
+import { useI18n } from "../../lib/i18n.js";
 import "../../styles/palette-sidebar.css";
 import * as Ic from "../ui/Icons.js";
 
@@ -53,6 +54,7 @@ export function BranchToolbar({
     onToggleWorktree,
     onCopyPath,
 }: BranchToolbarProps) {
+    const { t } = useI18n();
     const [openMenu, setOpenMenu] = useState<"env" | "branch" | null>(null);
     const [q, setQ] = useState("");
     const [activeIdx, setActiveIdx] = useState(0);
@@ -258,18 +260,18 @@ export function BranchToolbar({
                     </span>
                     {remote ? (
                         <span className="branch-popover-badge branch-popover-badge--remote">
-                            remote
+                            {t("remote")}
                         </span>
                     ) : b.current ? (
                         <>
                             <span className="branch-popover-badge branch-popover-badge--current">
-                                current
+                                {t("current")}
                             </span>
                             <Ic.CheckIcon size={12} />
                         </>
                     ) : b.worktreePath ? (
                         <span className="branch-popover-badge branch-popover-badge--worktree">
-                            worktree
+                            {t("worktree")}
                         </span>
                     ) : null}
                 </button>
@@ -289,7 +291,7 @@ export function BranchToolbar({
                     className={`branch-toolbar-pill${openMenu === "env" ? " branch-toolbar-pill--open" : ""}`}
                     aria-expanded={hasEnv ? openMenu === "env" : undefined}
                     aria-haspopup={hasEnv ? "dialog" : undefined}
-                    aria-label="Instance and workspace mode"
+                    aria-label={t("Instance and workspace mode")}
                     disabled={disabled || !hasEnv}
                     title={workspacePath ? `${instanceName}:${workspacePath}` : instanceName}
                     dir="ltr"
@@ -299,7 +301,7 @@ export function BranchToolbar({
                     <span className="branch-toolbar-pill-text">{instanceName}</span>
                     <span className="branch-toolbar-sep">·</span>
                     <Ic.FolderIcon size={12} />
-                    <span>{isWorktree ? "Worktree" : "Local copy"}</span>
+                    <span>{isWorktree ? t("Worktree") : t("Local copy")}</span>
                     {hasEnv && <Ic.ChevronDownIcon size={11} />}
                 </button>
 
@@ -309,7 +311,7 @@ export function BranchToolbar({
                         className={`branch-popover branch-popover--${popoverPlacement}`}
                         style={popStyle}
                         role="dialog"
-                        aria-label="Environment and workspace options"
+                        aria-label={t("Environment and workspace options")}
                         data-testid="branch-toolbar-env-popover"
                     >
                         {workspacePath && (
@@ -325,8 +327,8 @@ export function BranchToolbar({
                                     <button
                                         type="button"
                                         className="branch-popover-refresh"
-                                        aria-label="Copy workspace path"
-                                        title="Copy path"
+                                        aria-label={t("Copy workspace path")}
+                                        title={t("Copy path")}
                                         onClick={() => {
                                             onCopyPath(workspacePath);
                                             setOpenMenu(null);
@@ -340,7 +342,7 @@ export function BranchToolbar({
                         {onToggleWorktree && (
                             <>
                                 {workspacePath && <div className="branch-popover-divider" />}
-                                <div className="branch-popover-section">Workspace Mode</div>
+                                <div className="branch-popover-section">{t("Workspace Mode")}</div>
                                 <div className="branch-popover-list">
                                     {(
                                         [
@@ -367,7 +369,7 @@ export function BranchToolbar({
                                         >
                                             {icon}
                                             <span className="branch-popover-item-name">
-                                                {label}
+                                                {t(label)}
                                             </span>
                                             {isWorktree === val && <Ic.CheckIcon size={12} />}
                                         </button>
@@ -378,7 +380,7 @@ export function BranchToolbar({
                         {onChangeInstance && instances && instances.length > 0 && (
                             <>
                                 <div className="branch-popover-divider" />
-                                <div className="branch-popover-section">Target Instance</div>
+                                <div className="branch-popover-section">{t("Target Instance")}</div>
                                 <div className="branch-popover-list">
                                     {instances.map((e) => {
                                         const cur = e.name === instanceName;
@@ -403,7 +405,7 @@ export function BranchToolbar({
                                                     {e.name}
                                                 </span>
                                                 <span className="branch-popover-badge">
-                                                    {e.ready ? "Ready" : "Offline"}
+                                                    {e.ready ? t("Ready") : t("Offline")}
                                                 </span>
                                                 {cur && <Ic.CheckIcon size={12} />}
                                             </button>
@@ -418,7 +420,7 @@ export function BranchToolbar({
 
             {vcsStatus !== undefined && !vcsStatus.isGitRepo ? (
                 <span className="branch-toolbar-nogit" data-testid="branch-toolbar-nogit">
-                    No git repo
+                    {t("No git repo")}
                 </span>
             ) : isGit && (curBranch !== undefined || vcsLoading) ? (
                 <div className="branch-toolbar-slot">
@@ -428,9 +430,13 @@ export function BranchToolbar({
                         className={`branch-toolbar-pill${openMenu === "branch" ? " branch-toolbar-pill--open" : ""}`}
                         aria-expanded={openMenu === "branch"}
                         aria-haspopup="listbox"
-                        aria-label="Switch git branch"
+                        aria-label={t("Switch git branch")}
                         disabled={!canBranch}
-                        title={curBranch ? `Current branch: ${curBranch}` : "Loading branch..."}
+                        title={
+                            curBranch
+                                ? t("Current branch: {branch}", { branch: curBranch })
+                                : t("Loading branch...")
+                        }
                         dir="ltr"
                         data-testid="branch-picker-trigger"
                         onClick={() =>
@@ -439,7 +445,7 @@ export function BranchToolbar({
                     >
                         <Ic.GitBranchIcon size={12} />
                         <span className="branch-toolbar-pill-text mono">
-                            {curBranch ?? "Loading..."}
+                            {curBranch ?? t("Loading...")}
                         </span>
                         {canBranch && <Ic.ChevronDownIcon size={11} />}
                     </button>
@@ -450,7 +456,7 @@ export function BranchToolbar({
                             className={`branch-popover branch-popover--${popoverPlacement}`}
                             style={popStyle}
                             role="dialog"
-                            aria-label="Select git branch"
+                            aria-label={t("Select git branch")}
                             data-testid="branch-picker-popover"
                         >
                             <div className="branch-popover-search-row">
@@ -463,8 +469,8 @@ export function BranchToolbar({
                                     type="text"
                                     dir="ltr"
                                     className="branch-popover-search"
-                                    aria-label="Search or create branch"
-                                    placeholder="Search or create branch..."
+                                    aria-label={t("Search or create branch")}
+                                    placeholder={t("Search or create branch...")}
                                     value={q}
                                     disabled={switching}
                                     onChange={(e) => {
@@ -478,8 +484,8 @@ export function BranchToolbar({
                                     <button
                                         type="button"
                                         className="branch-popover-refresh"
-                                        aria-label="Refresh branches"
-                                        title="Refresh branches"
+                                        aria-label={t("Refresh branches")}
+                                        title={t("Refresh branches")}
                                         onClick={onRefreshVcs}
                                     >
                                         <Ic.RefreshIcon size={12} />
@@ -489,14 +495,14 @@ export function BranchToolbar({
                             <div className="branch-popover-list" role="listbox">
                                 {!opts.length ? (
                                     <div className="branch-popover-empty">
-                                        {vcsLoading ? "Loading branches..." : "No branches found."}
+                                        {vcsLoading ? t("Loading branches...") : t("No branches found.")}
                                     </div>
                                 ) : (
                                     <>
                                         {localBr.length > 0 && (
                                             <>
                                                 <div className="branch-popover-section">
-                                                    Local branches
+                                                    {t("Local branches")}
                                                 </div>
                                                 {renderList(localBr, false)}
                                             </>
@@ -507,7 +513,7 @@ export function BranchToolbar({
                                                     <div className="branch-popover-divider" />
                                                 )}
                                                 <div className="branch-popover-section">
-                                                    Remote branches
+                                                    {t("Remote branches")}
                                                 </div>
                                                 {renderList(remoteBr, true)}
                                             </>
@@ -531,7 +537,7 @@ export function BranchToolbar({
                                                 >
                                                     <Ic.PlusIcon size={12} />
                                                     <span className="branch-popover-item-name">
-                                                        Create new branch{" "}
+                                                        {t("Create new branch")}{" "}
                                                         <span className="mono" dir="ltr">
                                                             {createOpt.opt.name}
                                                         </span>

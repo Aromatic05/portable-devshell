@@ -2,22 +2,43 @@ import { formatEventMatcherSummary } from "@portable-devshell/harness-client-run
 import type * as C from "@portable-devshell/harness-contracts";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import * as Fmt from "../../lib/format.js";
+import { useI18n } from "../../lib/i18n.js";
 import "../../styles/transcript.css";
 import type { BadgeVariant } from "../ui/Badge.js";
 import * as Ic from "../ui/Icons.js";
 import { Btn, Tag, useCopyFeedback } from "../ui/Primitives.js";
 import { HighlightedCode, MarkdownView } from "./MarkdownView.js";
+import { SandboxVisual, UiRenderView } from "./UiRenderView.js";
+
+function extractMcpAppHtml(output?: string): { html: string; title?: string } | undefined {
+    if (!output || (!output.includes("text/html+mcp") && !output.includes("ui://"))) return undefined;
+    try {
+        const p = JSON.parse(output) as Record<string, unknown>;
+        for (const c of Array.isArray(p.contents) ? p.contents : Array.isArray(p) ? p : [p]) {
+            if (!c || typeof c !== "object") continue;
+            const r = c as Record<string, unknown>;
+            const uri = typeof r.uri === "string" ? r.uri : "", html = typeof r.text === "string" ? r.text : typeof r.html === "string" ? r.html : undefined;
+            if (html && (String(r.mimeType ?? "").toLowerCase().includes("text/html+mcp") || uri.startsWith("ui://")))
+                return { html, title: typeof r.title === "string" ? r.title : uri || "MCP App" };
+        }
+    } catch { /* non-JSON */ }
+    return undefined;
+}
 
 export interface StepItemViewProps {
     item: C.StepItem;
     turn?: C.TurnRecord;
     showTurnFooter?: boolean;
     canRollback?: boolean;
+    hasWorktree?: boolean;
     highlighted?: boolean;
     timestampFormat?: C.TimestampFormatMode;
     onJumpToPath: (path: string) => void;
     onOpenDiffTab: () => void;
     onRollbackTurn?: (turnId: string) => void;
+    onForkFromTurn?: (turnId: string) => void;
+    onEditFromTurn?: (turnId: string, text: string, restoreFiles: boolean) => void;
+    onSendPrompt?: (prompt: string) => void;
     onOpenFile?: (path: string, line?: number) => void;
     onRunCommand?: (command: string) => void;
 }
@@ -60,6 +81,7 @@ function ScrollableOutputViewport({
     exitCode?: number;
     emptyHint?: string;
 }) {
+    const { t } = useI18n();
     const ref = useRef<HTMLPreElement | null>(null);
     const stickyRef = useRef(isRunning);
     const [showPill, setShowPill] = useState(false);
@@ -108,21 +130,25 @@ function ScrollableOutputViewport({
                             }}
                         >
                             <Ic.ArrowDownIcon size={11} />
-                            <span>Scroll to bottom</span>
+                            <span>{t("Scroll to bottom")}</span>
                         </button>
                     )}
                 </div>
             ) : isRunning ? (
                 <div className="tool-output-running" data-testid="tool-output-running">
                     <span className="thinking-pulse-dot" aria-hidden="true" />
-                    <span>Running...</span>
+                    <span>{t("Running...")}</span>
                 </div>
             ) : !error && !nonZero && emptyHint ? (
                 <div className="tool-output-empty">{emptyHint}</div>
             ) : null}
             {(nonZero || error) && (
                 <div className="tool-output-error-box" dir="ltr">
-                    {nonZero && <div className="tool-output-exit-label">Exit code {exitCode}</div>}
+                    {nonZero && (
+                        <div className="tool-output-exit-label">
+                            {t("Exit code {code}", { code: exitCode })}
+                        </div>
+                    )}
                     {error && <pre className="tool-output-error-pre">{error}</pre>}
                 </div>
             )}
@@ -131,6 +157,7 @@ function ScrollableOutputViewport({
 }
 
 function RawParamsToggle({ input }: { input: C.JsonValue | undefined }) {
+    const { t } = useI18n();
     const [open, setOpen] = useState(false);
     const fmt = useMemo(() => Fmt.formatJsonPayload(input), [input]);
     if (!fmt || fmt === "{}") return null;
@@ -146,7 +173,7 @@ function RawParamsToggle({ input }: { input: C.JsonValue | undefined }) {
                     size={11}
                     className={`chevron-rot${open ? " chevron-rot--open" : ""}`}
                 />
-                <span>Raw parameters</span>
+                <span>{t("Raw parameters")}</span>
             </button>
             {open && (
                 <pre className="payload-pre tool-raw-params-pre" dir="ltr">
@@ -296,6 +323,7 @@ function ToolRow({
     highlighted?: boolean;
     children: ReactNode;
 }) {
+    const { t } = useI18n();
     const failed = item.status === "failed";
     const dur = Fmt.formatDurationMs(item.durationMs);
     const hdr = (
@@ -319,8 +347,8 @@ function ToolRow({
                 {(failed || (item.exitCode !== undefined && item.exitCode !== 0)) && (
                     <Tag variant="rose">
                         {item.exitCode !== undefined && item.exitCode !== 0
-                            ? `exit ${item.exitCode}`
-                            : "failed"}
+                            ? t("exit {code}", { code: item.exitCode })
+                            : t("failed")}
                     </Tag>
                 )}
             </span>
@@ -365,6 +393,7 @@ function SemanticToolCallView({
     highlighted?: boolean;
     onOpenFile?: (path: string, line?: number) => void;
 }) {
+    const { t } = useI18n();
     const cat = Fmt.classifySemanticTool(item.toolName);
     const running = item.status === "running";
     const failed = item.status === "failed";
@@ -419,7 +448,7 @@ function SemanticToolCallView({
                         </span>
                     </>
                 }
-                right={runningTag("Running")}
+                right={runningTag(t("Running"))}
             >
                 <div className="tool-shell-card" data-testid="shell-tool-card">
                     <div className="tool-shell-cmd-box" dir="ltr">
@@ -435,7 +464,7 @@ function SemanticToolCallView({
                                     type="button"
                                     className="tool-shell-copy-btn"
                                     aria-label={copied ? "Copied command" : "Copy command"}
-                                    title={copied ? "Copied" : "Copy command"}
+                                    title={copied ? t("Copied") : t("Copy")}
                                     onClick={() => copy(cmd)}
                                 >
                                     {copied ? (
@@ -453,8 +482,8 @@ function SemanticToolCallView({
                                 onClick={() => setShowMore((p) => !p)}
                             >
                                 {showMore
-                                    ? "Show less"
-                                    : `Show more (${cmdLines.length - 4} more lines)`}
+                                    ? t("Show less")
+                                    : t("Show more ({count} more lines)", { count: cmdLines.length - 4 })}
                             </button>
                         )}
                     </div>
@@ -463,7 +492,7 @@ function SemanticToolCallView({
                         isRunning={running}
                         error={item.error}
                         exitCode={item.exitCode}
-                        emptyHint={item.status === "completed" ? "(no output)" : undefined}
+                        emptyHint={item.status === "completed" ? t("(no output)") : undefined}
                     />
                 </div>
             </ToolRow>
@@ -503,7 +532,7 @@ function SemanticToolCallView({
                         )}
                     </>
                 }
-                right={runningTag("Editing")}
+                right={runningTag(t("Editing"))}
             >
                 <div className="tool-semantic-body">
                     {visible.length > 0 && (
@@ -532,8 +561,8 @@ function SemanticToolCallView({
                                     onClick={() => setShowMore((p) => !p)}
                                 >
                                     {showMore
-                                        ? "Show less"
-                                        : `Show more (${diff.lines.length - 40} more lines)`}
+                                        ? t("Show less")
+                                        : t("Show more ({count} more lines)", { count: diff.lines.length - 40 })}
                                 </button>
                             )}
                         </div>
@@ -577,14 +606,14 @@ function SemanticToolCallView({
                     )}
                 </>
             }
-            right={runningTag("Running")}
+            right={runningTag(t("Running"))}
         >
             <div className="tool-semantic-body">
                 {chips.length > 0 && (
                     <div className="tool-kv-grid">
                         {chips.map(([k, v], i) => (
                             <div key={`${k}-${i}`} className="tool-kv-chip">
-                                <span className="tool-kv-key">{k}</span>
+                                <span className="tool-kv-key">{t(k)}</span>
                                 <span className="tool-kv-val mono" dir="ltr">
                                     {v}
                                 </span>
@@ -598,9 +627,10 @@ function SemanticToolCallView({
                     error={item.error}
                     exitCode={item.exitCode}
                     emptyHint={
-                        item.status === "completed" && !chips.length ? "(completed)" : undefined
+                        item.status === "completed" && !chips.length ? t("(completed)") : undefined
                     }
                 />
+                {(() => { const app = extractMcpAppHtml(item.output); return app ? <SandboxVisual node={{ type: "html", content: app.html, title: app.title }} idKey={`mcpapp-${item.id}`} /> : null; })()}
                 <RawParamsToggle input={item.input} />
             </div>
         </ToolRow>
@@ -620,6 +650,7 @@ function ReasoningRowView({
     onOpenFile?: (path: string, line?: number) => void;
     onRunCommand?: (command: string) => void;
 }) {
+    const { t } = useI18n();
     const streaming = item.streaming === true;
     const [expanded, setExpanded] = useState(streaming || highlighted);
     const prevRef = useRef(streaming);
@@ -652,7 +683,7 @@ function ReasoningRowView({
                     <Ic.BrainIcon size={13} className="process-summary-icon" />
                     {streaming && <span className="thinking-pulse-dot" aria-hidden="true" />}
                     <span className="process-reasoning-preview">
-                        {preview || (streaming ? "Thinking..." : "Reasoning")}
+                        {preview || (streaming ? t("Thinking...") : t("Reasoning"))}
                     </span>
                 </span>
                 <span className="process-summary-line-right">
@@ -686,6 +717,7 @@ function ReasoningRowView({
 }
 
 function TasksSummaryRow({ planSteps }: { planSteps: readonly C.ThreadPlanStep[] }) {
+    const { t } = useI18n();
     const [expanded, setExpanded] = useState(() =>
         planSteps.some((s) => s.status === "in_progress" || s.status === "blocked"),
     );
@@ -701,7 +733,7 @@ function TasksSummaryRow({ planSteps }: { planSteps: readonly C.ThreadPlanStep[]
                 <span className="process-summary-line-left">
                     <Ic.ListChecksIcon size={13} className="process-summary-icon" />
                     <span className="process-summary-label tabular-nums">
-                        Tasks {done}/{planSteps.length}
+                        {t("Tasks {done}/{total}", { done, total: planSteps.length })}
                     </span>
                 </span>
                 <span className="process-summary-line-right">
@@ -760,6 +792,7 @@ function ToolSubGroupView({
     highlightedItemId?: string;
     onOpenFile?: (path: string, line?: number) => void;
 }) {
+    const { t } = useI18n();
     const running = items.some((i) => i.status === "running");
     const failedCount = items.filter((i) => i.status === "failed").length;
     const auto =
@@ -796,7 +829,9 @@ function ToolSubGroupView({
                     )}
                     <span className="tool-subgroup-label">{label}</span>
                     {running && <span className="thinking-pulse-dot" aria-hidden="true" />}
-                    {failedCount > 0 && <Tag variant="rose">{failedCount} failed</Tag>}
+                    {failedCount > 0 && (
+                        <Tag variant="rose">{t("{count} failed", { count: failedCount })}</Tag>
+                    )}
                 </span>
                 <Ic.ChevronRightIcon
                     size={12}
@@ -831,36 +866,62 @@ export function StepItemView({
     turn,
     showTurnFooter = false,
     canRollback = false,
+    hasWorktree = false,
     highlighted = false,
     timestampFormat = "locale",
     onJumpToPath,
     onOpenDiffTab,
     onRollbackTurn,
+    onForkFromTurn,
+    onEditFromTurn,
+    onSendPrompt,
     onOpenFile,
     onRunCommand,
 }: StepItemViewProps) {
+    const { t } = useI18n();
     const { copied: copiedMd, copy: copyMd } = useCopyFeedback();
+    const [editMenuOpen, setEditMenuOpen] = useState(false);
     const hl = highlighted ? " step-item--highlighted" : "";
 
     switch (item.kind) {
         case "user_message":
             return (
                 <div className={`step-user${hl}`} data-item-id={item.id} dir="auto">
-                    <div className="step-user-text">{item.text}</div>
-                    {item.attachments && item.attachments.length > 0 && (
-                        <div className="step-user-attachments">
-                            {item.attachments.map((a, i) => (
-                                <Tag key={`${a.name}-${i}`} mono>
-                                    {a.name}
-                                </Tag>
-                            ))}
+                    <div className="step-user-bubble">
+                        <div className="step-user-text">{item.text}</div>
+                        {item.attachments && item.attachments.length > 0 && (
+                            <div className="step-user-attachments">
+                                {item.attachments.map((a, i) => (
+                                    <Tag key={`${a.name}-${i}`} mono>
+                                        {a.name}
+                                    </Tag>
+                                ))}
+                            </div>
+                        )}
+                    </div>
+                    <div className="step-user-footer">
+                        {onEditFromTurn && (
+                            <button type="button" className="step-user-edit-btn" data-testid="user-edit-from-here-btn" aria-label={t("Edit from here")} title={t("Edit from here")} aria-expanded={editMenuOpen} onClick={() => setEditMenuOpen((p) => !p)}>
+                                <Ic.PencilIcon size={13} />
+                            </button>
+                        )}
+                        <div className="step-user-meta tabular-nums">{Fmt.formatTimestamp(item.createdAt, timestampFormat)}</div>
+                    </div>
+                    {editMenuOpen && onEditFromTurn && (
+                        <div className="step-edit-choice" data-testid="edit-from-here-popover">
+                            <span className="step-edit-choice-label">{t("Edit & resend from here:")}</span>
+                            <div className="step-edit-choice-actions">
+                                <Btn size="xs" onClick={() => { setEditMenuOpen(false); onEditFromTurn(item.turnId, item.text, false); }}>{t("Keep files (conversation only)")}</Btn>
+                                <Btn size="xs" disabled={!hasWorktree} title={hasWorktree ? t("Restore worktree files to this turn checkpoint and resend") : t("Restore files is only available in isolated Git worktree threads")} onClick={() => { setEditMenuOpen(false); onEditFromTurn(item.turnId, item.text, true); }}>{t("Restore files too")}</Btn>
+                                <Btn size="xs" variant="ghost" onClick={() => setEditMenuOpen(false)}>{t("Cancel")}</Btn>
+                            </div>
                         </div>
                     )}
-                    <div className="step-user-meta tabular-nums">
-                        {Fmt.formatTimestamp(item.createdAt, timestampFormat)}
-                    </div>
                 </div>
             );
+
+        case "ui_render":
+            return <UiRenderView item={item} highlighted={highlighted} onSendPrompt={onSendPrompt} onOpenFile={onOpenFile} onRunCommand={onRunCommand} />;
 
         case "assistant_message": {
             const streaming = item.streaming === true;
@@ -901,8 +962,8 @@ export function StepItemView({
                                     <button
                                         type="button"
                                         className={`step-assistant-action-btn${copiedMd ? " step-assistant-action-btn--copied" : ""}`}
-                                        aria-label={copiedMd ? "Copied markdown" : "Copy markdown"}
-                                        title={copiedMd ? "Copied markdown" : "Copy markdown"}
+                                        aria-label={copiedMd ? t("Copied markdown") : t("Copy markdown")}
+                                        title={copiedMd ? t("Copied markdown") : t("Copy markdown")}
                                         onClick={() => copyMd(item.text)}
                                     >
                                         {copiedMd ? (
@@ -910,7 +971,12 @@ export function StepItemView({
                                         ) : (
                                             <Ic.CopyIcon size={12} />
                                         )}
-                                        <span>{copiedMd ? "Copied" : "Copy"}</span>
+                                        <span>{copiedMd ? t("Copied") : t("Copy")}</span>
+                                    </button>
+                                )}
+                                {showTurnFooter && turn && onForkFromTurn && (
+                                    <button type="button" className="step-assistant-action-btn" data-testid="turn-fork-btn" title={t("Fork conversation from this turn")} onClick={() => onForkFromTurn(turn.id)}>
+                                        <Ic.GitBranchIcon size={12} /><span>{t("Fork from here")}</span>
                                     </button>
                                 )}
                                 {showRestore && turn && onRollbackTurn && (
@@ -920,13 +986,13 @@ export function StepItemView({
                                         disabled={!canRollback}
                                         title={
                                             canRollback
-                                                ? `Restore checkpoint ${turn.checkpointRef}`
-                                                : "Current driver does not support conversation rollback"
+                                                ? t("Restore checkpoint {ref}", { ref: turn.checkpointRef ?? "" })
+                                                : t("Current driver does not support conversation rollback")
                                         }
                                         onClick={() => onRollbackTurn(turn.id)}
                                     >
                                         <Ic.RotateCcwIcon size={12} />
-                                        <span>Restore checkpoint</span>
+                                        <span>{t("Restore checkpoint")}</span>
                                     </button>
                                 )}
                             </div>
@@ -941,7 +1007,7 @@ export function StepItemView({
                                                 className="turn-telemetry-pill turn-telemetry-pill--cache tabular-nums"
                                                 title={`Prompt cache hit rate: ${cachePct}% (${Fmt.formatCompactNumber(usage.cachedTokens ?? 0)} cached)`}
                                             >
-                                                Cache {cachePct}%
+                                                {t("Cache {pct}%", { pct: cachePct })}
                                             </span>
                                         )}
                                         {tps !== undefined && tps > 0 && (
@@ -1010,8 +1076,9 @@ export function StepItemView({
                         <div className="step-diff-title">
                             <Ic.FileDiffIcon size={13} />
                             <span>
-                                {item.files.length} {item.files.length === 1 ? "file" : "files"}{" "}
-                                changed
+                                {t(item.files.length === 1 ? "{count} file changed" : "{count} files changed", {
+                                    count: item.files.length,
+                                })}
                             </span>
                             <span className="diff-stats tabular-nums">
                                 <span className="diff-add-stat">+{add}</span>
@@ -1019,7 +1086,7 @@ export function StepItemView({
                             </span>
                         </div>
                         <Btn onClick={onOpenDiffTab}>
-                            Inspect Diff <Ic.ArrowUpRightIcon size={12} />
+                            {t("Inspect Diff")} <Ic.ArrowUpRightIcon size={12} />
                         </Btn>
                     </div>
                     {item.files.slice(0, 6).map((f) => (
@@ -1108,6 +1175,7 @@ export function TurnProcessGroup({
     onOpenFile,
     onRunCommand,
 }: TurnProcessGroupProps) {
+    const { locale } = useI18n();
     const visibleItems = useMemo(
         () =>
             toolCallVisibility === "showAll"
@@ -1157,9 +1225,9 @@ export function TurnProcessGroup({
         tick();
         const id = window.setInterval(tick, 1000);
         return () => window.clearInterval(id);
-    }, [isActive, visibleItems.length]);
+    }, [isActive, visibleItems.length, locale]);
 
-    const segments = useMemo(() => Fmt.groupProcessSegments(visibleItems), [visibleItems]);
+    const segments = useMemo(() => Fmt.groupProcessSegments(visibleItems), [visibleItems, locale]);
     if (!visibleItems.length) return null;
 
     const expanded = manualExp || forceExpanded;

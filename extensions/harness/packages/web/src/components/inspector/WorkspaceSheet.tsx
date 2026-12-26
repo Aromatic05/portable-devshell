@@ -25,6 +25,7 @@ import {
     isThreadActiveRunState,
 } from "../../lib/format.js";
 import { inferLanguageFromPath } from "../../lib/syntax.js";
+import { useI18n } from "../../lib/i18n.js";
 import "../../styles/panels.css";
 import { HighlightedCode } from "../chat/MarkdownView.js";
 import * as Ic from "../ui/Icons.js";
@@ -189,6 +190,7 @@ function FilesTab({
     requestedFilePath?: string;
     onConsume?: () => void;
 }) {
+    const { t } = useI18n();
     const [query, setQuery] = useState("");
     const [sel, setSel] = useState<string | undefined>();
     const [content, setContent] = useState<
@@ -265,7 +267,7 @@ function FilesTab({
         return (
             <div className="empty-panel-state">
                 <Ic.FileIcon size={16} />
-                <span>Select a session to browse workspace files.</span>
+                <span>{t("Select a session to browse workspace files.")}</span>
             </div>
         );
     }
@@ -335,8 +337,8 @@ function FilesTab({
                 <input
                     type="search"
                     className="ui-input ui-input--sm sheet-files-input"
-                    aria-label="Filter workspace files"
-                    placeholder="Filter workspace files..."
+                    aria-label={t("Filter workspace files")}
+                    placeholder={t("Filter workspace files...")}
                     value={query}
                     onChange={(e) => setQuery(e.target.value)}
                 />
@@ -344,22 +346,22 @@ function FilesTab({
             {!searching && tree.allDirs.length > 0 && (
                 <div className="sheet-files-toolbar">
                     <span className="tabular-nums">
-                        {files.length} {files.length === 1 ? "file" : "files"}
+                        {t(files.length === 1 ? "{count} file" : "{count} files", { count: files.length })}
                     </span>
                     <button
                         type="button"
                         className="sheet-files-tree-toggle"
                         onClick={() => setColDirs(allCol ? new Set() : new Set(tree.allDirs))}
                     >
-                        {allCol ? "Expand all" : "Collapse all"}
+                        {allCol ? t("Expand all") : t("Collapse all")}
                     </button>
                 </div>
             )}
-            <div className="sheet-files-list" role="listbox" aria-label="Workspace files">
+            <div className="sheet-files-list" role="listbox" aria-label={t("Workspace Files")}>
                 {loadingList && !files.length ? (
-                    <div className="sheet-muted-note">Loading workspace files...</div>
+                    <div className="sheet-muted-note">{t("Loading workspace files...")}</div>
                 ) : !files.length ? (
-                    <div className="sheet-muted-note">No matching files found.</div>
+                    <div className="sheet-muted-note">{t("No matching files found.")}</div>
                 ) : searching ? (
                     files.map((fp) => renderFileRow(fp, fp))
                 ) : (
@@ -372,10 +374,10 @@ function FilesTab({
                         <span className="mono" dir="ltr">
                             {sel}
                         </span>
-                        {content?.truncated && <Tag variant="amber">truncated</Tag>}
+                        {content?.truncated && <Tag variant="amber">{t("truncated")}</Tag>}
                     </div>
                     {loadingFile ? (
-                        <div className="sheet-muted-note">Reading file...</div>
+                        <div className="sheet-muted-note">{t("Reading file...")}</div>
                     ) : err ? (
                         <div className="form-error">{err}</div>
                     ) : content ? (
@@ -409,6 +411,7 @@ function SideChatTab({
     onSelectThread: (id: string) => void;
     onOpenNewThread: (pid?: string) => void;
 }) {
+    const { t } = useI18n();
     const [selId, setSelId] = useState<string | undefined>(sideThreads[0]?.id);
     const [draft, setDraft] = useState("");
     const sendAct = useAsyncAction();
@@ -446,28 +449,28 @@ function SideChatTab({
     return (
         <div className="sidechat-panel" data-testid="sheet-sidechat-panel">
             <div className="sheet-pane-head">
-                <span className="settings-subhead">Side Chat</span>
+                <span className="settings-subhead">{t("Side Chat")}</span>
                 <Btn
                     icon={<Ic.PlusIcon size={12} />}
                     onClick={() => onOpenNewThread(activeProject?.id)}
                 >
-                    New Session
+                    {t("New Session")}
                 </Btn>
             </div>
             {sideThreads.length > 0 && (
-                <div className="sidechat-threads-bar" role="tablist" aria-label="Side threads">
-                    {sideThreads.map((t) => (
+                <div className="sidechat-threads-bar" role="tablist" aria-label={t("Side threads")}>
+                    {sideThreads.map((st) => (
                         <button
-                            key={t.id}
+                            key={st.id}
                             type="button"
                             role="tab"
-                            aria-selected={t.id === activeSide?.id}
-                            className={`sidechat-thread-chip${t.id === activeSide?.id ? " sidechat-thread-chip--active" : ""}`}
-                            onClick={() => setSelId(t.id)}
+                            aria-selected={st.id === activeSide?.id}
+                            className={`sidechat-thread-chip${st.id === activeSide?.id ? " sidechat-thread-chip--active" : ""}`}
+                            onClick={() => setSelId(st.id)}
                         >
-                            <span className={getRunStateDotClass(t.runState)} />
+                            <span className={getRunStateDotClass(st.runState)} />
                             <span className="sidechat-thread-chip-title" dir="auto">
-                                {t.title}
+                                {st.title}
                             </span>
                         </button>
                     ))}
@@ -476,28 +479,27 @@ function SideChatTab({
             <div className="sidechat-status-bar">
                 <span className="sidechat-status-title" dir="auto">
                     {activeSide
-                        ? `Linked: ${activeSide.title}`
+                        ? t("Linked: {title}", { title: activeSide.title })
                         : activeThread
-                          ? "No side thread yet — send a prompt to start one."
-                          : "Select a project session to start a side chat."}
+                          ? t("No side thread yet — send a prompt to start one.")
+                          : t("Select a project session to start a side chat.")}
                 </span>
                 {activeSide && (
                     <Btn
                         variant="ghost"
-                        title="Open in main view"
+                        title={t("Open in main view")}
                         onClick={() => onSelectThread(activeSide.id)}
                     >
-                        Open
+                        {t("Open")}
                     </Btn>
                 )}
             </div>
-            <div className="sidechat-messages" aria-label="Side chat transcript">
+            <div className="sidechat-messages" aria-label={t("Side chat transcript")}>
                 {!msgs.length ? (
                     <div className="sidechat-empty">
                         <Ic.MessageSquareIcon size={16} />
                         <span>
-                            Ask a quick side question, test an idea, or inspect code without
-                            interrupting your main thread.
+                            {t("Ask a quick side question, test an idea, or inspect code without interrupting your main thread.")}
                         </span>
                     </div>
                 ) : (
@@ -505,7 +507,7 @@ function SideChatTab({
                         <div key={m.id} className={`sidechat-msg sidechat-msg--${m.role}`}>
                             {m.role !== "system" && (
                                 <div className="sidechat-msg-meta">
-                                    <span>{m.role === "user" ? "You" : "Assistant"}</span>
+                                    <span>{m.role === "user" ? t("You") : t("Assistant")}</span>
                                     {m.createdAt && <span>{formatTimeShort(m.createdAt)}</span>}
                                 </div>
                             )}
@@ -522,11 +524,11 @@ function SideChatTab({
             <div className="sidechat-composer">
                 <Textarea
                     rows={3}
-                    aria-label="Side chat message"
+                    aria-label={t("Side chat message")}
                     placeholder={
                         activeSide
-                            ? `Message ${activeSide.title}... (Enter to send)`
-                            : "Ask a side question... (Enter to start side chat)"
+                            ? t("Message {title}... (Enter to send)", { title: activeSide.title })
+                            : t("Ask a side question... (Enter to start side chat)")
                     }
                     disabled={sendAct.busy}
                     value={draft}
@@ -534,14 +536,14 @@ function SideChatTab({
                     onKeyDown={onKey}
                 />
                 <div className="sidechat-composer-actions">
-                    <span className="sidechat-hint">Shift+Enter for newline</span>
+                    <span className="sidechat-hint">{t("Shift+Enter for newline")}</span>
                     <Btn
                         variant="primary"
                         icon={<Ic.SendIcon size={11} />}
                         disabled={sendAct.busy || !draft.trim()}
                         onClick={submit}
                     >
-                        {sendAct.busy ? "Sending..." : "Send"}
+                        {sendAct.busy ? t("Sending...") : t("Send")}
                     </Btn>
                 </div>
             </div>
@@ -550,6 +552,7 @@ function SideChatTab({
 }
 
 export function WorkspaceSheet(props: WorkspaceSheetProps) {
+    const { t } = useI18n();
     const {
         open,
         tabs,
@@ -669,7 +672,8 @@ export function WorkspaceSheet(props: WorkspaceSheetProps) {
         client.runTerminalCommand(tid, cmd);
 
     const renderTabPill = (tab: WorkspaceTab) => {
-        const [label, iconFn] = PANELS[tab.kind];
+        const [rawLabel, iconFn] = PANELS[tab.kind];
+        const label = t(rawLabel);
         const active = tab.id === activeTab.id;
         return (
             <div
@@ -700,7 +704,7 @@ export function WorkspaceSheet(props: WorkspaceSheetProps) {
 
     const renderLauncher = () => (
         <div className="sheet-launcher" data-testid="sheet-open-panel">
-            <h3 className="sheet-launcher-title">Open Panel</h3>
+            <h3 className="sheet-launcher-title">{t("Open Panel")}</h3>
             <div className="sheet-launcher-list">
                 {KEYS.map(([kind, key]) => {
                     const [label, iconFn] = PANELS[kind];
@@ -713,7 +717,7 @@ export function WorkspaceSheet(props: WorkspaceSheetProps) {
                         >
                             <span className="sheet-launcher-item-left">
                                 {iconFn(15)}
-                                <span>{label}</span>
+                                <span>{t(label)}</span>
                             </span>
                             <kbd className="kbd">{key}</kbd>
                         </button>
@@ -723,37 +727,37 @@ export function WorkspaceSheet(props: WorkspaceSheetProps) {
         </div>
     );
 
-    const renderSubagentRow = ({ thread: t, depth }: { thread: C.ThreadRecord; depth: number }) => {
-        const running = isThreadActiveRunState(t.runState);
-        const drv = driverById.get(t.driverInstanceId);
-        const modelLabel = t.model ?? drv?.config.model;
-        const actIso = t.lastActivity ?? t.updatedAt;
+    const renderSubagentRow = ({ thread: th, depth }: { thread: C.ThreadRecord; depth: number }) => {
+        const running = isThreadActiveRunState(th.runState);
+        const drv = driverById.get(th.driverInstanceId);
+        const modelLabel = th.model ?? drv?.config.model;
+        const actIso = th.lastActivity ?? th.updatedAt;
         const rel = formatRelativeTime(actIso, nowMs);
         const elapsed = running
-            ? formatElapsedDuration(Math.max(0, nowMs - Date.parse(t.updatedAt || t.createdAt)), {
+            ? formatElapsedDuration(Math.max(0, nowMs - Date.parse(th.updatedAt || th.createdAt)), {
                   live: true,
               })
             : undefined;
         return (
             <div
-                key={t.id}
-                className={`context-subagent-row context-subagent-row--rich${t.id === activeThread?.id ? " context-subagent-row--active" : ""}`}
+                key={th.id}
+                className={`context-subagent-row context-subagent-row--rich${th.id === activeThread?.id ? " context-subagent-row--active" : ""}`}
                 style={{ paddingLeft: 8 + depth * 14 }}
             >
                 <button
                     type="button"
                     className="context-subagent-btn context-subagent-btn--rich"
                     dir="ltr"
-                    onClick={() => onSelectThread(t.id)}
+                    onClick={() => onSelectThread(th.id)}
                 >
                     <div className="context-subagent-top">
-                        <span className={getRunStateDotClass(t.runState)} />
+                        <span className={getRunStateDotClass(th.runState)} />
                         <Ic.ProviderGlyph
-                            driver={t.driverKind}
+                            driver={th.driverKind}
                             hint={drv ? `${drv.config.name} ${drv.config.command ?? ""}` : ""}
                             size={13}
                         />
-                        <span className="context-subagent-path mono">{t.path}</span>
+                        <span className="context-subagent-path mono">{th.path}</span>
                         {rel && (
                             <span
                                 className="context-subagent-time tabular-nums"
@@ -765,7 +769,7 @@ export function WorkspaceSheet(props: WorkspaceSheetProps) {
                     </div>
                     <div className="context-subagent-meta">
                         <Tag mono>
-                            {formatDriverLabel(t.driverKind)}
+                            {formatDriverLabel(th.driverKind)}
                             {modelLabel ? ` · ${modelLabel}` : ""}
                         </Tag>
                         {elapsed && (
@@ -776,12 +780,13 @@ export function WorkspaceSheet(props: WorkspaceSheetProps) {
                                 </span>
                             </Tag>
                         )}
-                        {t.pendingApprovalCount > 0 && (
+                        {th.pendingApprovalCount > 0 && (
                             <Tag variant="amber" mono>
                                 <span className="context-subagent-approval tabular-nums">
                                     <Ic.ShieldAlertIcon size={10} />
-                                    {t.pendingApprovalCount}{" "}
-                                    {t.pendingApprovalCount === 1 ? "approval" : "approvals"}
+                                    {t(th.pendingApprovalCount === 1 ? "{count} approval" : "{count} approvals", {
+                                        count: th.pendingApprovalCount,
+                                    })}
                                 </span>
                             </Tag>
                         )}
@@ -790,17 +795,17 @@ export function WorkspaceSheet(props: WorkspaceSheetProps) {
                 <div className="context-subagent-actions">
                     {running && (
                         <IconBtn
-                            label={`Interrupt ${t.path}`}
-                            onClick={() => void onSafe(client.abortThread(t.id))}
+                            label={`Interrupt ${th.path}`}
+                            onClick={() => void onSafe(client.abortThread(th.id))}
                         >
                             <Ic.StopIcon size={11} />
                         </IconBtn>
                     )}
-                    {t.lifecycle === "alive" && t.parentThreadId && (
+                    {th.lifecycle === "alive" && th.parentThreadId && (
                         <IconBtn
-                            label={`Terminate ${t.path}`}
+                            label={`Terminate ${th.path}`}
                             onClick={() =>
-                                void onSafe(client.terminateThread(t.id, "Terminated from WebUI"))
+                                void onSafe(client.terminateThread(th.id, "Terminated from WebUI"))
                             }
                         >
                             <Ic.TrashIcon size={12} />
@@ -814,19 +819,19 @@ export function WorkspaceSheet(props: WorkspaceSheetProps) {
     const renderSubagents = () => (
         <div className="sheet-pane-scroll" data-testid="sheet-subagents-panel">
             <div className="sheet-pane-head">
-                <span className="settings-subhead">Session Tree ({sessionNodes.length})</span>
+                <span className="settings-subhead">{t("Session Tree ({count})", { count: sessionNodes.length })}</span>
                 <Btn
                     icon={<Ic.PlusIcon size={12} />}
                     disabled={!activeThread}
                     onClick={onOpenSpawnModal}
                 >
-                    Spawn Subagent
+                    {t("Spawn Subagent")}
                 </Btn>
             </div>
             {!sessionNodes.length ? (
                 <div className="empty-panel-state">
                     <Ic.BotIcon size={16} />
-                    <span>Select a session to view its subagent tree.</span>
+                    <span>{t("Select a session to view its subagent tree.")}</span>
                 </div>
             ) : (
                 <div className="context-subagent-list">{sessionNodes.map(renderSubagentRow)}</div>
@@ -837,14 +842,14 @@ export function WorkspaceSheet(props: WorkspaceSheetProps) {
     const renderDevices = () => (
         <div className="sheet-pane-scroll" data-testid="sheet-devices-panel">
             <div className="sheet-pane-head">
-                <span className="settings-subhead">DevShell Control IPC</span>
+                <span className="settings-subhead">{t("DevShell Control IPC")}</span>
                 <Tag variant={controlConnected ? "emerald" : "amber"}>
-                    {controlConnected ? "Connected" : "Standalone"}
+                    {controlConnected ? t("Connected") : t("Standalone")}
                 </Tag>
             </div>
             <div className="settings-list">
                 {!instances.length ? (
-                    <div className="sheet-muted-note">No DevShell worker instances reported.</div>
+                    <div className="sheet-muted-note">{t("No DevShell worker instances reported.")}</div>
                 ) : (
                     instances.map((i) => (
                         <div key={i.name} className="settings-card">
@@ -855,7 +860,7 @@ export function WorkspaceSheet(props: WorkspaceSheetProps) {
                                     {i.kind && <Tag mono>{i.kind}</Tag>}
                                 </div>
                                 <Tag variant={i.ready ? "emerald" : "rose"}>
-                                    {i.ready ? "Ready" : "Offline"}
+                                    {i.ready ? t("Ready") : t("Offline")}
                                 </Tag>
                             </div>
                         </div>
@@ -871,10 +876,10 @@ export function WorkspaceSheet(props: WorkspaceSheetProps) {
                 <div className="settings-card-row">
                     <div className="settings-card-left">
                         <Ic.GlobeIcon size={15} />
-                        <span className="settings-card-name">DevShell Browser Bridge</span>
+                        <span className="settings-card-name">{t("DevShell Browser Bridge")}</span>
                     </div>
                     <Tag variant={controlConnected ? "emerald" : "neutral"}>
-                        {controlConnected ? "Available" : "Local"}
+                        {controlConnected ? t("Available") : t("Local")}
                     </Tag>
                 </div>
                 <p className="sheet-muted-note" style={{ marginTop: 8 }}>
@@ -888,7 +893,7 @@ export function WorkspaceSheet(props: WorkspaceSheetProps) {
                             icon={<Ic.RefreshIcon size={12} />}
                             onClick={() => onRefreshDiff(activeThread.id)}
                         >
-                            Sync Workspace State
+                            {t("Sync Workspace State")}
                         </Btn>
                     </div>
                 )}
@@ -980,16 +985,16 @@ export function WorkspaceSheet(props: WorkspaceSheetProps) {
             />
             <aside
                 className={`workspace-sheet${wide ? " workspace-sheet--wide" : ""}`}
-                aria-label="Workspace sheet"
+                aria-label={t("Workspace sheet")}
                 data-testid="workspace-sheet"
             >
                 <div className="sheet-topbar">
-                    <div className="sheet-tabs-strip" role="tablist" aria-label="Workspace tabs">
+                    <div className="sheet-tabs-strip" role="tablist" aria-label={t("Workspace tabs")}>
                         <button
                             type="button"
                             className="sheet-add-tab-btn"
-                            aria-label="Open new panel tab"
-                            title="New tab"
+                            aria-label={t("Open new panel tab")}
+                            title={t("New tab")}
                             onClick={onAddLauncherTab}
                         >
                             <Ic.PlusIcon size={14} />
@@ -998,12 +1003,12 @@ export function WorkspaceSheet(props: WorkspaceSheetProps) {
                     </div>
                     <div className="sheet-topbar-actions">
                         <IconBtn
-                            label={wide ? "Restore sheet width" : "Expand sheet width"}
+                            label={wide ? t("Restore sheet width") : t("Expand sheet width")}
                             onClick={onToggleWide}
                         >
                             <Ic.MaximizeIcon size={13} />
                         </IconBtn>
-                        <IconBtn label="Close workspace sheet" onClick={onCloseSheet}>
+                        <IconBtn label={t("Close workspace sheet")} onClick={onCloseSheet}>
                             <Ic.XIcon size={14} />
                         </IconBtn>
                     </div>

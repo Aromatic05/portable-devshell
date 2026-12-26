@@ -2,6 +2,7 @@ import type { HarnessClient } from "@portable-devshell/harness-client-runtime";
 import type * as C from "@portable-devshell/harness-contracts";
 import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import * as Fmt from "../../lib/format.js";
+import { useI18n } from "../../lib/i18n.js";
 import "../../styles/settings.css";
 import * as Ic from "../ui/Icons.js";
 import { Input, Textarea } from "../ui/Input.js";
@@ -25,6 +26,7 @@ import {
     Monogram,
     REASONING_OPTS,
     Tag,
+    translateOpts,
     useAsyncAction,
     useDraftState,
     type FieldSpec,
@@ -114,6 +116,7 @@ function PermissionsSection(p: {
     saveList: SaveListFn;
     setError: (e?: string) => void;
 }) {
+    const { t } = useI18n();
     const { project, instances, rules, attached, saving, saveList } = p;
     const [rf, patchRf] = useDraftState({
         action: "allow" as "allow" | "deny",
@@ -140,8 +143,9 @@ function PermissionsSection(p: {
                 primaryName: project.target.instance,
                 includeCustom: CUSTOM_INST,
             }),
-        [instances, project.target.instance],
+        [instances, project.target.instance, t],
     );
+    const ruleActionOpts = useMemo(() => translateOpts(RULE_ACTION_OPTS, t), [t]);
     const useCustom = instances.length === 0 || ef.choice === CUSTOM_INST;
     const resolved = (useCustom ? ef.custom : ef.choice).trim();
 
@@ -161,7 +165,7 @@ function PermissionsSection(p: {
     const addRule = (e: FormEvent) => {
         e.preventDefault();
         const toolName = rf.toolName.trim();
-        if (!toolName) return p.setError("Tool name is required for a permission rule.");
+        if (!toolName) return p.setError(t("Tool name is required for a permission rule."));
         const next: C.PermissionRule[] = [
             ...rules,
             {
@@ -180,18 +184,18 @@ function PermissionsSection(p: {
             next,
             p.setRules,
             { projectId: project.id, approvalRules: next },
-            "Permission rule added",
+            t("Permission rule added"),
         ).then((ok) => ok && patchRf({ toolName: "", pattern: "", label: "" }));
     };
 
     const attachEnv = (e: FormEvent) => {
         e.preventDefault();
-        if (!resolved) return p.setError("Select or enter a DevShell instance name to attach.");
+        if (!resolved) return p.setError(t("Select or enter a DevShell instance name to attach."));
         const ws = ef.workspace.trim();
         if (resolved === project.target.instance && (!ws || ws === project.target.path))
-            return p.setError("Primary workspace is already attached.");
+            return p.setError(t("Primary workspace is already attached."));
         if (attached.some((a) => a.instance === resolved && (a.workspace ?? "") === ws))
-            return p.setError("That environment is already attached to this project.");
+            return p.setError(t("That environment is already attached to this project."));
         const next = [
             ...attached,
             {
@@ -205,7 +209,7 @@ function PermissionsSection(p: {
             next,
             p.setAttached,
             { projectId: project.id, attachedEnvironments: next },
-            "Environment attached",
+            t("Environment attached"),
         ).then((ok) => {
             if (!ok) return;
             patchEf({
@@ -223,33 +227,33 @@ function PermissionsSection(p: {
     const br = ef.browseResult;
     const ruleRows: (FieldSpec<typeof rf> | readonly FieldSpec<typeof rf>[])[] = [
         [
-            menuFld("action", "Action", "pr-action", RULE_ACTION_OPTS),
-            fld("toolName", "Tool Name", "pr-tool", "ds_bash_run or *", {
+            menuFld("action", t("Action"), "pr-action", ruleActionOpts),
+            fld("toolName", t("Tool Name"), "pr-tool", "ds_bash_run or *", {
                 dir: "ltr",
                 required: true,
             }),
-            fld("pattern", "Pattern (optional)", "pr-pattern", "pnpm *", { dir: "ltr" }),
+            fld("pattern", t("Pattern (optional)"), "pr-pattern", "pnpm *", { dir: "ltr" }),
         ],
-        fld("label", "Description / Label (optional)", "pr-label", "Allow workspace package tests"),
+        fld("label", t("Description / Label (optional)"), "pr-label", t("Allow workspace package tests")),
     ];
     const envRows: (FieldSpec<typeof ef> | readonly FieldSpec<typeof ef>[])[] = [
         [
             instances.length > 0
-                ? menuFld("choice", "DevShell Instance", "attach-env-instance", attachOpts, {
+                ? menuFld("choice", t("DevShell Instance"), "attach-env-instance", attachOpts, {
                       ariaLabel: "Attach DevShell instance",
                       onValue: (v) => {
                           patchEf({ choice: v, browseOpen: false, browseResult: undefined });
                           browseAction.clear();
                       },
                   })
-                : fld("custom", "DevShell Instance", "attach-env-instance", "gpu-worker-1", {
+                : fld("custom", t("DevShell Instance"), "attach-env-instance", "gpu-worker-1", {
                       dir: "ltr",
                   }),
             instances.length > 0 &&
                 useCustom &&
                 fld(
                     "custom",
-                    "Custom Instance Name",
+                    t("Custom Instance Name"),
                     "attach-env-custom-instance",
                     "gpu-worker-1",
                     {
@@ -262,7 +266,7 @@ function PermissionsSection(p: {
                 key: "attach-ws",
                 render: (
                     <FieldRow
-                        label="Remote Workspace Path (optional)"
+                        label={t("Remote Workspace Path (optional)")}
                         htmlFor="attach-env-workspace"
                     >
                         <div className="attached-env-path-input-row">
@@ -272,7 +276,7 @@ function PermissionsSection(p: {
                                 dir="ltr"
                                 placeholder={
                                     instByName.get(resolved)?.homeDirectory ??
-                                    "Default (remote home)"
+                                    t("Default (remote home)")
                                 }
                                 value={ef.workspace}
                                 onChange={(e) => patchEf({ workspace: e.target.value })}
@@ -283,13 +287,13 @@ function PermissionsSection(p: {
                                 icon={<Ic.FolderIcon size={12} />}
                                 onClick={() => browseRemote(ef.workspace.trim() || undefined)}
                             >
-                                {browseAction.busy ? "Loading…" : "Browse"}
+                                {browseAction.busy ? t("Loading…") : t("Browse")}
                             </Btn>
                         </div>
                     </FieldRow>
                 ),
             },
-            fld("label", "Label (optional)", "attach-env-label", "GPU build node"),
+            fld("label", t("Label (optional)"), "attach-env-label", t("GPU build node")),
         ],
     ];
 
@@ -297,10 +301,13 @@ function PermissionsSection(p: {
         <div className="settings-stack" data-testid="project-permissions-panel">
             <section id="project-approval-rules" className="settings-group">
                 <div>
-                    <h3 className="settings-section-title">Permission Rules ({rules.length})</h3>
+                    <h3 className="settings-section-title">
+                        {t("Permission Rules ({count})", { count: rules.length })}
+                    </h3>
                     <div className="settings-section-sub">
-                        Persistent allow and deny rules applied to tool calls in this project. Deny
-                        rules always take precedence.
+                        {t(
+                            "Persistent allow and deny rules applied to tool calls in this project. Deny rules always take precedence.",
+                        )}
                     </div>
                 </div>
                 <form className="settings-card settings-form" onSubmit={addRule}>
@@ -312,7 +319,7 @@ function PermissionsSection(p: {
                     />
                     <div className="settings-form-actions">
                         <span className="settings-muted">
-                            Supports glob wildcards (`*` and `?`) on tool name and pattern.
+                            {t("Supports glob wildcards (`*` and `?`) on tool name and pattern.")}
                         </span>
                         <Btn
                             variant="primary"
@@ -320,7 +327,7 @@ function PermissionsSection(p: {
                             disabled={saving || !rf.toolName.trim()}
                             icon={<Ic.PlusIcon size={12} />}
                         >
-                            Add Rule
+                            {t("Add Rule")}
                         </Btn>
                     </div>
                 </form>
@@ -328,7 +335,7 @@ function PermissionsSection(p: {
                     <div className="settings-card settings-muted">
                         <div className="settings-card-left">
                             <Ic.ShieldIcon size={14} />
-                            <span>No project permission rules configured yet.</span>
+                            <span>{t("No project permission rules configured yet.")}</span>
                         </div>
                     </div>
                 ) : (
@@ -336,7 +343,7 @@ function PermissionsSection(p: {
                         {rules.map((r) => (
                             <div key={r.id} className="permission-rule-row">
                                 <Tag variant={r.action === "allow" ? "emerald" : "rose"}>
-                                    {r.action === "allow" ? "Allow" : "Deny"}
+                                    {r.action === "allow" ? t("Allow") : t("Deny")}
                                 </Tag>
                                 <div className="permission-rule-main">
                                     <div className="permission-rule-tool">
@@ -353,9 +360,9 @@ function PermissionsSection(p: {
                                         )}
                                     </div>
                                     <div className="permission-rule-sub">
-                                        {r.label ?? "Custom rule"}
+                                        {r.label ?? t("Custom rule")}
                                         {r.createdAt
-                                            ? ` · Added ${Fmt.formatRelativeTime(r.createdAt)}`
+                                            ? ` · ${Fmt.formatRelativeTime(r.createdAt)}`
                                             : ""}
                                     </div>
                                 </div>
@@ -373,11 +380,11 @@ function PermissionsSection(p: {
                                                 projectId: project.id,
                                                 approvalRules: next.length ? next : null,
                                             },
-                                            "Permission rule revoked",
+                                            t("Permission rule revoked"),
                                         );
                                     }}
                                 >
-                                    Revoke
+                                    {t("Revoke")}
                                 </Btn>
                             </div>
                         ))}
@@ -389,10 +396,10 @@ function PermissionsSection(p: {
                 <div className="settings-card-row">
                     <div>
                         <h3 className="settings-section-title">
-                            Attached Environments ({attached.length})
+                            {t("Attached Environments ({count})", { count: attached.length })}
                         </h3>
                         <div className="settings-section-sub">
-                            Attach remote DevShell worker instances and optional preset workspaces.
+                            {t("Attach remote DevShell worker instances and optional preset workspaces.")}
                         </div>
                     </div>
                     {attached.length > 0 && (
@@ -408,11 +415,11 @@ function PermissionsSection(p: {
                                         attachedEnvironments: null,
                                         allowedInstances: null,
                                     },
-                                    "Attached environments cleared",
+                                    t("Attached environments cleared"),
                                 )
                             }
                         >
-                            Clear all
+                            {t("Clear all")}
                         </Btn>
                     )}
                 </div>
@@ -424,13 +431,13 @@ function PermissionsSection(p: {
                                 <span className="attached-env-instance mono" dir="ltr">
                                     {project.target.instance}
                                 </span>
-                                <Tag variant="blue">Primary</Tag>
+                                <Tag variant="blue">{t("Primary")}</Tag>
                             </div>
                             <div className="attached-env-path mono" dir="ltr">
                                 {project.target.path}
                             </div>
                         </div>
-                        <span className="settings-muted">Immutable</span>
+                        <span className="settings-muted">{t("Immutable")}</span>
                     </div>
                     {attached.map((env, idx) => {
                         const info = instByName.get(env.instance);
@@ -451,16 +458,16 @@ function PermissionsSection(p: {
                                         </span>
                                         {env.label && <Tag>{env.label}</Tag>}
                                         {!info ? (
-                                            <Tag variant="amber">offline</Tag>
+                                            <Tag variant="amber">{t("offline")}</Tag>
                                         ) : !info.ready ? (
-                                            <Tag variant="rose">unavailable</Tag>
+                                            <Tag variant="rose">{t("unavailable")}</Tag>
                                         ) : null}
                                     </div>
                                     <div
                                         className={`attached-env-path${env.workspace ? " mono" : ""}`}
                                         dir={env.workspace ? "ltr" : undefined}
                                     >
-                                        {env.workspace || "Default (remote home)"}
+                                        {env.workspace || t("Default (remote home)")}
                                     </div>
                                 </div>
                                 <Btn
@@ -482,11 +489,11 @@ function PermissionsSection(p: {
                                                 attachedEnvironments: next.length ? next : null,
                                                 ...extra,
                                             },
-                                            "Environment removed",
+                                            t("Environment removed"),
                                         );
                                     }}
                                 >
-                                    Remove
+                                    {t("Remove")}
                                 </Btn>
                             </div>
                         );
@@ -514,7 +521,7 @@ function PermissionsSection(p: {
                                             icon={<Ic.ChevronUpIcon size={12} />}
                                             onClick={() => browseRemote(br.parentPath)}
                                         >
-                                            Up
+                                            {t("Up")}
                                         </Btn>
                                     )}
                                     {br?.path && (
@@ -523,11 +530,11 @@ function PermissionsSection(p: {
                                                 patchEf({ workspace: br.path, browseOpen: false })
                                             }
                                         >
-                                            Use folder
+                                            {t("Use folder")}
                                         </Btn>
                                     )}
                                     <IconBtn
-                                        label="Close directory browser"
+                                        label={t("Close directory browser")}
                                         onClick={() => patchEf({ browseOpen: false })}
                                     >
                                         <Ic.XIcon size={12} />
@@ -537,7 +544,7 @@ function PermissionsSection(p: {
                             {browseAction.error ? (
                                 <div className="form-error">{browseAction.error}</div>
                             ) : browseAction.busy ? (
-                                <div className="settings-muted">Browsing remote directories…</div>
+                                <div className="settings-muted">{t("Browsing remote directories…")}</div>
                             ) : br ? (
                                 <div className="attached-env-browser-list">
                                     {br.entries
@@ -565,8 +572,7 @@ function PermissionsSection(p: {
                     )}
                     <div className="settings-form-actions">
                         <span className="settings-muted">
-                            Leave workspace blank to use the remote instance&apos;s default home
-                            directory.
+                            {t("Leave workspace blank to use the remote instance's default home directory.")}
                         </span>
                         <Btn
                             variant="primary"
@@ -574,7 +580,7 @@ function PermissionsSection(p: {
                             disabled={saving || !resolved}
                             icon={<Ic.PlusIcon size={12} />}
                         >
-                            Attach
+                            {t("Attach")}
                         </Btn>
                     </div>
                 </form>
@@ -584,6 +590,7 @@ function PermissionsSection(p: {
 }
 
 export function ProjectSettingsEditor(p: ProjectSettingsEditorProps) {
+    const { t } = useI18n();
     const {
         client,
         onSafe,
@@ -679,7 +686,7 @@ export function ProjectSettingsEditor(p: ProjectSettingsEditorProps) {
     const models = useMemo(() => collectDriverModels(effDriver), [effDriver]);
     const modelOpts = useMemo<PopoverMenuOption[]>(
         () => [
-            { value: "", label: "Inherit driver default" },
+            { value: "", label: t("Inherit driver default") },
             ...models.map((m) => ({
                 value: m.id,
                 label: m.label ?? m.id,
@@ -692,18 +699,21 @@ export function ProjectSettingsEditor(p: ProjectSettingsEditorProps) {
                         .join(" · ") || undefined,
             })),
         ],
-        [models],
+        [models, t],
     );
     const instOpts = useMemo(
         () => buildInstanceMenuOptions(instances, { current: gen.instance }),
-        [instances, gen.instance],
+        [instances, gen.instance, t],
     );
-    const driverOpts = useMemo(() => buildDriverMenuOptions(drivers), [drivers]);
+    const driverOpts = useMemo(() => buildDriverMenuOptions(drivers), [drivers, t]);
+    const projApprovalOpts = useMemo(() => translateOpts(PROJ_APPROVAL_OPTS, t), [t]);
+    const projExecOpts = useMemo(() => translateOpts(PROJ_EXEC_OPTS, t), [t]);
+    const projReasoningOpts = useMemo(() => translateOpts(PROJ_REASONING_OPTS, t), [t]);
 
     const saveGeneral = async (e: FormEvent) => {
         e.preventDefault();
         if (!gen.name.trim() || !gen.path.trim())
-            return action.setError("Project name and workspace path are required.");
+            return action.setError(t("Project name and workspace path are required."));
         const ok = await runAction(
             () =>
                 client.updateProject({
@@ -718,7 +728,7 @@ export function ProjectSettingsEditor(p: ProjectSettingsEditorProps) {
                     gitWorktreeDefault: gen.gitWorktreeDefault,
                     worktreeBaseRef: gen.worktreeBaseRef.trim() || null,
                 }),
-            "Project settings saved",
+            t("Project settings saved"),
         );
         if (ok) {
             refs.current.genDirty = false;
@@ -734,7 +744,7 @@ export function ProjectSettingsEditor(p: ProjectSettingsEditorProps) {
                     projectId: project.id,
                     instructions: instructions.trim() ? instructions : null,
                 }),
-            "Instructions saved",
+            t("Instructions saved"),
         ).then((ok) => {
             if (ok) {
                 refs.current.instrDirty = false;
@@ -759,19 +769,19 @@ export function ProjectSettingsEditor(p: ProjectSettingsEditorProps) {
             next,
             setScripts,
             { projectId: project.id, scripts: next },
-            "Script added",
+            t("Script added"),
         ).then((ok) => ok && resetScriptForm());
     };
 
     const modelPicker = (
-        <FieldRow label="Default Model" htmlFor="ps-model">
+        <FieldRow label={t("Default Model")} htmlFor="ps-model">
             <div className="model-input-combo">
                 <Input
                     id="ps-model"
                     size="sm"
                     dir="ltr"
                     placeholder={
-                        models[0]?.id ?? effDriver?.config.model ?? "Inherit driver default"
+                        models[0]?.id ?? effDriver?.config.model ?? t("Inherit driver default")
                     }
                     value={gen.defaultModel}
                     onChange={(e) => editGen({ defaultModel: e.target.value })}
@@ -781,7 +791,7 @@ export function ProjectSettingsEditor(p: ProjectSettingsEditorProps) {
                         ariaLabel="Pick model from driver"
                         value={gen.defaultModel}
                         options={modelOpts}
-                        placeholder="Pick discovered model..."
+                        placeholder={t("Pick discovered model...")}
                         searchable
                         onChange={(v) => editGen({ defaultModel: v })}
                     />
@@ -810,37 +820,37 @@ export function ProjectSettingsEditor(p: ProjectSettingsEditorProps) {
 
     const idRows: (FieldSpec<GenDraft> | readonly FieldSpec<GenDraft>[])[] = [
         [
-            fld("name", "Project Name", "ps-name", undefined, { required: true }),
-            menuFld("instance", "Target DevShell Instance", "ps-instance", instOpts),
+            fld("name", t("Project Name"), "ps-name", undefined, { required: true }),
+            menuFld("instance", t("Target DevShell Instance"), "ps-instance", instOpts),
         ],
-        fld("path", "Workspace Path", "ps-path", undefined, { dir: "ltr", required: true }),
+        fld("path", t("Workspace Path"), "ps-path", undefined, { dir: "ltr", required: true }),
     ];
     const runtimeRows: (FieldSpec<GenDraft> | readonly FieldSpec<GenDraft>[])[] = [
         [
-            menuFld("defaultDriverId", "Default Driver", "ps-driver", driverOpts),
+            menuFld("defaultDriverId", t("Default Driver"), "ps-driver", driverOpts),
             { key: "ps-model", render: modelPicker },
         ],
         [
             menuFld(
                 "defaultApprovalProfile",
-                "Default Approval Profile",
+                t("Default Approval Profile"),
                 "ps-approval",
-                PROJ_APPROVAL_OPTS,
+                projApprovalOpts,
                 { wrapperId: "project-approval-profile" },
             ),
             menuFld(
                 "defaultExecutionMode",
-                "Default Execution Mode",
+                t("Default Execution Mode"),
                 "ps-exec-mode",
-                PROJ_EXEC_OPTS,
+                projExecOpts,
                 { wrapperId: "project-execution-mode" },
             ),
         ],
         menuFld(
             "defaultReasoningEffort",
-            "Default Reasoning Effort",
+            t("Default Reasoning Effort"),
             "ps-reasoning-effort",
-            PROJ_REASONING_OPTS,
+            projReasoningOpts,
             { wrapperId: "project-reasoning-effort" },
         ),
     ];
@@ -875,12 +885,12 @@ export function ProjectSettingsEditor(p: ProjectSettingsEditorProps) {
                         <Switch
                             checked={gen.gitWorktreeDefault}
                             onChange={(v) => editGen({ gitWorktreeDefault: v })}
-                            label="Default new sessions to isolated Git worktrees"
-                            description="Automatically create a dedicated worktree branch per session."
+                            label={t("Default new sessions to isolated Git worktrees")}
+                            description={t("Automatically create a dedicated worktree branch per session.")}
                         />
                         {gen.gitWorktreeDefault && (
                             <FieldRow
-                                label="Base Branch / Ref"
+                                label={t("Base Branch / Ref")}
                                 htmlFor="ps-base-ref"
                                 className="mt-10"
                             >
@@ -899,11 +909,11 @@ export function ProjectSettingsEditor(p: ProjectSettingsEditorProps) {
                         <span className="settings-muted">
                             {gen.defaultApprovalProfile
                                 ? Fmt.formatApprovalProfileLabel(gen.defaultApprovalProfile)
-                                : "Inherit"}
+                                : t("Inherit")}
                             {" · "}
                             {gen.defaultExecutionMode
                                 ? Fmt.formatExecutionModeLabel(gen.defaultExecutionMode, "long")
-                                : "Inherit"}
+                                : t("Inherit")}
                             {gen.defaultReasoningEffort
                                 ? ` · ${Fmt.formatReasoningEffortLabel(gen.defaultReasoningEffort)}`
                                 : ""}
@@ -915,11 +925,11 @@ export function ProjectSettingsEditor(p: ProjectSettingsEditorProps) {
                                     disabled={action.busy}
                                     onClick={() => syncGen(project)}
                                 >
-                                    Reset
+                                    {t("Reset")}
                                 </Btn>
                             )}
                             <Btn variant="primary" size="sm" type="submit" disabled={action.busy}>
-                                {action.busy ? "Saving..." : "Save Project Settings"}
+                                {action.busy ? t("Saving...") : t("Save Project Settings")}
                             </Btn>
                         </div>
                     </div>
@@ -947,18 +957,18 @@ export function ProjectSettingsEditor(p: ProjectSettingsEditorProps) {
                                 }}
                             >
                                 <Ic.PlusIcon size={11} />
-                                <span>{label}</span>
+                                <span>{t(label)}</span>
                             </button>
                         ))}
                     </div>
                     <FieldRow
-                        label="Project System Instructions (Markdown)"
+                        label={t("Project System Instructions (Markdown)")}
                         htmlFor="ps-instructions"
                     >
                         <Textarea
                             id="ps-instructions"
                             rows={11}
-                            placeholder="Repository coding rules, architecture notes, test commands..."
+                            placeholder={t("Repository coding rules, architecture notes, test commands...")}
                             value={instructions}
                             onChange={(e) => {
                                 refs.current.instrDirty = true;
@@ -970,8 +980,10 @@ export function ProjectSettingsEditor(p: ProjectSettingsEditorProps) {
                     </FieldRow>
                     <div className="settings-form-actions">
                         <span className="settings-muted mono tabular-nums">
-                            {instructions.length} chars · ~{Math.ceil(instructions.length / 4)}{" "}
-                            tokens
+                            {t("{chars} chars · ~{tokens} tokens", {
+                                chars: instructions.length,
+                                tokens: Math.ceil(instructions.length / 4),
+                            })}
                         </span>
                         <div className="settings-card-actions">
                             {instrDirty && (
@@ -984,11 +996,11 @@ export function ProjectSettingsEditor(p: ProjectSettingsEditorProps) {
                                         setInstrDirty(false);
                                     }}
                                 >
-                                    Reset
+                                    {t("Reset")}
                                 </Btn>
                             )}
                             <Btn variant="primary" size="sm" type="submit" disabled={action.busy}>
-                                {action.busy ? "Saving..." : "Save Instructions"}
+                                {action.busy ? t("Saving...") : t("Save Instructions")}
                             </Btn>
                         </div>
                     </div>
@@ -1028,11 +1040,13 @@ export function ProjectSettingsEditor(p: ProjectSettingsEditorProps) {
             {activeSection === "automation" && (
                 <div className="settings-stack" data-testid="project-automation-panel">
                     <section id="project-scripts" className="settings-group">
-                        <h4 className="settings-subhead">Project Scripts ({scripts.length})</h4>
+                        <h4 className="settings-subhead">
+                            {t("Project Scripts ({count})", { count: scripts.length })}
+                        </h4>
                         <form className="script-add-form" onSubmit={addScript}>
                             <Input
                                 size="sm"
-                                aria-label="Script name"
+                                aria-label={t("Script name")}
                                 placeholder="Test"
                                 value={scriptForm.name}
                                 onChange={(e) => patchScriptForm({ name: e.target.value })}
@@ -1040,7 +1054,7 @@ export function ProjectSettingsEditor(p: ProjectSettingsEditorProps) {
                             <Input
                                 size="sm"
                                 dir="ltr"
-                                aria-label="Script command"
+                                aria-label={t("Script command")}
                                 placeholder="pnpm test"
                                 value={scriptForm.command}
                                 onChange={(e) => patchScriptForm({ command: e.target.value })}
@@ -1055,7 +1069,7 @@ export function ProjectSettingsEditor(p: ProjectSettingsEditorProps) {
                                 }
                                 icon={<Ic.PlusIcon size={12} />}
                             >
-                                Add
+                                {t("Add")}
                             </Btn>
                         </form>
                         {scripts.length > 0 && (
@@ -1076,7 +1090,7 @@ export function ProjectSettingsEditor(p: ProjectSettingsEditorProps) {
                                                         icon={<Ic.PlayIcon size={10} />}
                                                         onClick={() => onRunScript(s)}
                                                     >
-                                                        Run
+                                                        {t("Run")}
                                                     </Btn>
                                                 )}
                                                 <IconBtn
@@ -1093,7 +1107,7 @@ export function ProjectSettingsEditor(p: ProjectSettingsEditorProps) {
                                                                 projectId: project.id,
                                                                 scripts: next,
                                                             },
-                                                            "Script removed",
+                                                            t("Script removed"),
                                                         );
                                                     }}
                                                 >
@@ -1114,15 +1128,15 @@ export function ProjectSettingsEditor(p: ProjectSettingsEditorProps) {
                     className="danger-zone-card"
                     data-testid="project-danger-panel"
                 >
-                    <h3 className="danger-zone-card-title">Remove Project</h3>
+                    <h3 className="danger-zone-card-title">{t("Remove Project")}</h3>
                     <div className="danger-zone-card-row">
                         <span className="settings-muted">
                             Remove <strong>{project.name}</strong> from DevShell Harness. Local
                             repository files and Git history on disk are never deleted.
                         </span>
                         <ConfirmButton
-                            label="Delete Project"
-                            confirmLabel={action.busy ? "Deleting..." : "Confirm Delete Project"}
+                            label={t("Delete Project")}
+                            confirmLabel={action.busy ? t("Deleting...") : t("Confirm Delete Project")}
                             variant="danger"
                             disabled={action.busy}
                             icon={<Ic.TrashIcon size={12} />}

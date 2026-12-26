@@ -1,5 +1,6 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState, type RefObject } from "react";
 import type { TriggerChar, TriggerSourceGroup } from "../../lib/composerTrigger.js";
+import { useI18n } from "../../lib/i18n.js";
 import "../../styles/composer.css";
 import * as Ic from "../ui/Icons.js";
 
@@ -17,7 +18,12 @@ export type TriggerAction =
     | "plan"
     | "clear"
     | "fork"
-    | "usage";
+    | "usage"
+    | "side"
+    | "btw"
+    | "settle"
+    | "snooze"
+    | "title";
 export interface TriggerSuggestion {
     id: string;
     kind: TriggerKind;
@@ -59,6 +65,7 @@ export function ComposerTriggerPopover({
     onSelect,
     onDismiss,
 }: ComposerTriggerPopoverProps) {
+    const { t } = useI18n();
     const genId = useId();
     const listboxId = id ?? `composer-trigger-${genId}`;
     const popRef = useRef<HTMLDivElement | null>(null);
@@ -99,7 +106,8 @@ export function ComposerTriggerPopover({
     }, [open, anchorRef, onDismiss]);
 
     if (!open) return null;
-    const header = kind === "/" ? "Commands" : kind === "$" ? "DevShell Skills" : "Workspace Files";
+    const rawHeader = kind === "/" ? "Commands" : kind === "$" ? "DevShell Skills" : "Workspace Files";
+    const header = t(rawHeader);
     const active = items[activeIndex];
 
     return (
@@ -125,7 +133,7 @@ export function ComposerTriggerPopover({
             <div ref={listRef} className="trigger-popover-list">
                 {!items.length ? (
                     <div className="trigger-popover-empty">
-                        {loading ? "Searching files..." : `No matching ${header.toLowerCase()}.`}
+                        {loading ? t("Searching files...") : t(`No matching ${rawHeader.toLowerCase()}.`)}
                     </div>
                 ) : (
                     items.map((item, idx) => (
@@ -181,7 +189,7 @@ export function ComposerTriggerPopover({
                                     <span
                                         className={`trigger-source-badge trigger-source-badge--${item.sourceBadge.toLowerCase()}`}
                                     >
-                                        {item.sourceBadge}
+                                        {t(item.sourceBadge)}
                                     </span>
                                 )}
                             </span>

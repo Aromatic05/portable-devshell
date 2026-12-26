@@ -14,13 +14,14 @@ import type { SettingsTabId } from "./components/modals/SettingsModal.js";
 import { SpawnChildModal } from "./components/modals/SpawnChildModal.js";
 import { Sidebar } from "./components/sidebar/Sidebar.js";
 import { XIcon } from "./components/ui/Icons.js";
-import { IconBtn } from "./components/ui/Primitives.js";
+import { Btn, IconBtn } from "./components/ui/Primitives.js";
 import { RenderErrorBoundary } from "./components/ui/RenderErrorBoundary.js";
 import { useHarnessClient } from "./hooks/useHarnessClient.js";
 import { useStableCallback } from "./hooks/useStableCallback.js";
-import { loadPinnedThreadIds, savePinnedThreadIds } from "./lib/drafts.js";
+import { loadPinnedThreadIds, loadThreadDraft, savePinnedThreadIds } from "./lib/drafts.js";
 import { getStoredToken, resolveHarnessEndpoints, setStoredToken } from "./lib/endpoint.js";
 import { extractDiffFilesFromItems, pickBestDefaultDriver } from "./lib/format.js";
+import { t, useI18n } from "./lib/i18n.js";
 import { applyTheme, getStoredTheme, type ThemeMode } from "./lib/theme.js";
 
 const LazyBotsView = lazy(() =>
@@ -95,13 +96,13 @@ function notifyThread(
             if (typeof Notification !== "undefined" && Notification.permission === "granted")
                 new Notification(
                     kind === "approval"
-                        ? `Approval needed: ${thread.title}`
-                        : `Completed: ${thread.title}`,
+                        ? t("Approval needed: {title}", { title: thread.title })
+                        : t("Completed: {title}", { title: thread.title }),
                     {
                         body:
                             kind === "approval"
-                                ? "A tool action is waiting for your confirmation."
-                                : "Agent turn finished.",
+                                ? t("A tool action is waiting for your confirmation.")
+                                : t("Agent turn finished."),
                     },
                 );
         } catch {
@@ -138,8 +139,15 @@ function notifyThread(
 
 let tabSeq = 1;
 const makeTab = (kind: WorkspacePanelKind): WorkspaceTab => ({ id: `tab-${++tabSeq}`, kind });
+const F6_REGIONS: readonly [string, string, string][] = [
+    ["sidebar", "aside.sidebar:not(.sidebar--collapsed)", "aside.sidebar"],
+    ["chat", "section.chat-transcript", ".chat-transcript, .chat-workspace"],
+    ["composer", ".composer-textarea", ".composer-dock"],
+    ["right", ".workspace-sheet, .thread-details-card", ".workspace-sheet, .thread-details-card"],
+];
 
 function HarnessWorkspace({ client: injectedClient }: AppProps) {
+    const { t } = useI18n();
     const {
         client,
         state,
@@ -184,12 +192,19 @@ function HarnessWorkspace({ client: injectedClient }: AppProps) {
     const [diffQueryActive, setDiffQueryActive] = useState(false);
     const [comparedDiff, setComparedDiff] = useState<C.DiffFileRecord[] | undefined>();
     const [errorToast, setErrorToast] = useState<string | undefined>();
+    const [undoToast, setUndoToast] = useState<{ id: number; message: string; undo: () => void }>();
+    const [closedThreadIds, setClosedThreadIds] = useState<string[]>([]);
+    const [externalDraft, setExternalDraft] = useState<{ text: string; mode?: "replace" | "append"; nonce: number }>();
+    const [externalFiles, setExternalFiles] = useState<{ files: File[]; nonce: number }>();
 
     const shellRef = useRef<HTMLDivElement | null>(null);
     const mobileOpenRef = useRef(mobileSidebarOpen);
     mobileOpenRef.current = mobileSidebarOpen;
     const reqRef = useRef({ vcs: 0, diff: 0 });
     const prevRunStatesRef = useRef<Map<string, C.RunState> | null>(null);
+    const undoRef = useRef({ timer: 0, seq: 0 });
+    const extNonceRef = useRef(1);
+    const regionFocusRef = useRef<Record<string, HTMLElement | null>>({});
 
     const pinnedSet = useMemo(() => new Set(pinnedIds), [pinnedIds]);
     const projects = useMemo(() => Object.values(state.projects), [state.projects]);
@@ -228,12 +243,62 @@ function HarnessWorkspace({ client: injectedClient }: AppProps) {
         p.then(() => undefined, reportError),
     );
     const closeModal = useStableCallback(() => setModal({ kind: "none" }));
-    const selectThread = useStableCallback((id: string) => {
+    const clearUndoTimer = () => { if (undoRef.current.timer) { window.clearTimeout(undoRef.current.timer); undoRef.current.timer = 0; } };
+    const pushUndoToast = useStableCallback((message: string, undo: () => void) => {
+        clearUndoTimer();
+        const id = ++undoRef.current.seq;
+        setUndoToast({ id, message, undo });
+        undoRef.current.timer = window.setTimeout(() => { setUndoToast((c) => (c?.id === id ? undefined : c)); undoRef.current.timer = 0; }, 5000);
+    });
+    const runUndoToast = useStableCallback(() => {
+        if (!undoToast) return;
+        const fn = undoToast.undo;
+        clearUndoTimer();
+        setUndoToast(undefined);
+        fn();
+    });
+    useEffect(() => clearUndoTimer, []);
+    const pushClosedThread = useStableCallback((id?: string) => {
+        if (id) setClosedThreadIds((p) => [id, ...p.filter((x) => x !== id)].slice(0, 20));
+    });
+    const pushExternalDraft = useStableCallback((text: string, mode: "replace" | "append" = "replace") =>
+        setExternalDraft({ text, mode, nonce: ++extNonceRef.current }),
+    );
+    const selectThread = useStableCallback((id: string, recordClosed = true) => {
+        if (recordClosed && state.activeThreadId && state.activeThreadId !== id) pushClosedThread(state.activeThreadId);
         setActiveView("chat");
         setShowLaunchpad(false);
         setFindOpen(false);
         client.selectThread(id);
     });
+    const reopenClosedThread = useStableCallback(() => {
+        const nextId = closedThreadIds.find((id) => Boolean(state.threads[id]) && id !== activeThreadId);
+        if (!nextId) return;
+        setClosedThreadIds((p) => p.filter((id) => id !== nextId));
+        selectThread(nextId, false);
+    });
+
+    useEffect(() => {
+        if (typeof window === "undefined") return;
+        const params = new URLSearchParams(window.location.search);
+        const draftParam = params.get("draft");
+        if (draftParam === null) return;
+        pushExternalDraft(draftParam);
+        params.delete("draft");
+        try { window.history.replaceState(null, "", `${window.location.pathname}${params.size ? `?${params}` : ""}${window.location.hash}`); } catch { /* ignore */ }
+    }, [pushExternalDraft]);
+
+    useEffect(() => {
+        const el = shellRef.current;
+        if (!el) return undefined;
+        const onFocusIn = (e: FocusEvent) => {
+            const t = e.target as HTMLElement | null;
+            const hit = t && F6_REGIONS.find(([, , trackSel]) => t.closest(trackSel));
+            if (hit) regionFocusRef.current[hit[0]] = t;
+        };
+        el.addEventListener("focusin", onFocusIn);
+        return () => el.removeEventListener("focusin", onFocusIn);
+    }, []);
 
     useEffect(() => {
         const next = new Map(threads.map((t) => [t.id, t.runState]));
@@ -451,9 +516,29 @@ function HarnessWorkspace({ client: injectedClient }: AppProps) {
 
     useEffect(() => {
         const onKey = (e: KeyboardEvent) => {
-            if (e.isComposing || e.keyCode === 229 || !(e.metaKey || e.ctrlKey)) return;
+            if (e.isComposing || e.keyCode === 229) return;
+            if (e.key === "F6") {
+                e.preventDefault();
+                const regions = F6_REGIONS.map(([name, sel]) => ({ name, root: shellRef.current?.querySelector<HTMLElement>(sel) })).filter((r): r is { name: string; root: HTMLElement } => Boolean(r.root));
+                if (!regions.length) return;
+                const activeEl = document.activeElement as HTMLElement | null;
+                const cur = regions.findIndex((r) => activeEl && (r.root === activeEl || r.root.contains(activeEl)));
+                const next = regions[(cur + (e.shiftKey ? -1 : 1) + regions.length) % regions.length]!;
+                const rem = regionFocusRef.current[next.name];
+                (rem?.isConnected && next.root.contains(rem) ? rem : next.root.matches("textarea, input, button, [tabindex]") ? next.root : next.root.querySelector<HTMLElement>('textarea, input, button, [role="treeitem"], [tabindex]') ?? next.root).focus();
+                return;
+            }
+            if (!(e.metaKey || e.ctrlKey)) return;
             const k = e.key.toLowerCase();
-            if (e.altKey && (k === "n" || e.code === "KeyN")) {
+            const ae = document.activeElement as HTMLElement | null;
+            const editable = Boolean(ae && (/^(?:INPUT|TEXTAREA)$/u.test(ae.tagName) || ae.isContentEditable));
+            if (k === "z" && !e.shiftKey && !e.altKey && !editable && undoToast) {
+                e.preventDefault();
+                runUndoToast();
+            } else if (k === "t" && e.shiftKey && !e.altKey) {
+                e.preventDefault();
+                reopenClosedThread();
+            } else if (e.altKey && (k === "n" || e.code === "KeyN")) {
                 e.preventDefault();
                 void openScratch();
             } else if (k === "k") {
@@ -476,7 +561,7 @@ function HarnessWorkspace({ client: injectedClient }: AppProps) {
         };
         window.addEventListener("keydown", onKey);
         return () => window.removeEventListener("keydown", onKey);
-    }, [activeThread, modal.kind, openScratch]);
+    }, [activeThread, modal.kind, openScratch, undoToast, runUndoToast, reopenClosedThread]);
 
     const openSheetKind = useStableCallback((kind: Exclude<WorkspacePanelKind, "launcher">) => {
         setDetailsOpen(false);
@@ -503,7 +588,7 @@ function HarnessWorkspace({ client: injectedClient }: AppProps) {
             p &&
             state.globalSettings.confirmTerminalClose &&
             typeof window !== "undefined" &&
-            !window.confirm?.("Close terminal drawer?")
+            !window.confirm?.(t("Close terminal drawer?"))
                 ? p
                 : !p,
         );
@@ -739,19 +824,50 @@ function HarnessWorkspace({ client: injectedClient }: AppProps) {
     const openSpawnActive = () => {
         if (activeThread) setModal({ kind: "spawn", parentThread: activeThread });
     };
-    const togglePin = (t: C.ThreadRecord) => {
-        const nextPinned = !(t.pinned || pinnedSet.has(t.id));
-        setPinnedIds((prev) => {
-            const next = nextPinned
-                ? prev.includes(t.id)
-                    ? prev
-                    : [...prev, t.id]
-                : prev.filter((id) => id !== t.id);
-            savePinnedThreadIds(next);
-            return next;
-        });
-        void safe(client.updateThread({ threadId: t.id, pinned: nextPinned }));
+    const togglePin = (th: C.ThreadRecord) => {
+        const nextPinned = !(th.pinned || pinnedSet.has(th.id));
+        const applyPin = (val: boolean) => {
+            setPinnedIds((p) => {
+                const nx = val ? (p.includes(th.id) ? p : [...p, th.id]) : p.filter((id) => id !== th.id);
+                savePinnedThreadIds(nx);
+                return nx;
+            });
+            void safe(client.updateThread({ threadId: th.id, pinned: val }));
+        };
+        applyPin(nextPinned);
+        if (!nextPinned) pushUndoToast(t('Unpinned "{title}"', { title: th.title }), () => applyPin(true));
     };
+    const withUndoThread = (threadId: string, hide: boolean, key: string, run: () => Promise<unknown>, undo: () => Promise<unknown>) => {
+        if (hide && threadId === activeThreadId) pushClosedThread(threadId);
+        void safe(run());
+        if (hide) pushUndoToast(t(key, { title: state.threads[threadId]?.title ?? "thread" }), () => void safe(undo()));
+    };
+    const settleThreadAction = useStableCallback((id: string, unsettle: boolean = false) =>
+        withUndoThread(id, !unsettle, 'Settled "{title}"', () => client.settleThread(id, unsettle), () => client.settleThread(id, true)),
+    );
+    const snoozeThreadAction = useStableCallback((id: string, snoozedUntil: string | null) => {
+        const prev = state.threads[id]?.snoozedUntil ?? null;
+        withUndoThread(id, Boolean(snoozedUntil), 'Snoozed "{title}"', () => client.updateThread({ threadId: id, snoozedUntil }), () => client.updateThread({ threadId: id, snoozedUntil: prev }));
+    });
+    const archiveThreadAction = useStableCallback((id: string, archived: boolean = true) =>
+        withUndoThread(id, archived, 'Archived "{title}"', () => client.updateThread({ threadId: id, archived }), () => client.updateThread({ threadId: id, archived: false })),
+    );
+    const copyPromptLink = useStableCallback(() => {
+        const draft = loadThreadDraft(activeThread?.id ?? "launchpad");
+        if (typeof window === "undefined") return copyClip(`?draft=${encodeURIComponent(draft)}`);
+        const u = new URL(window.location.href);
+        u.searchParams.set("draft", draft || "Help me with ");
+        copyClip(u.toString());
+    });
+    const triageIssue = useStableCallback(async () => {
+        let summary = `Connection: ${state.connectionState} · Drivers: ${state.drivers.length} · Instances: ${state.instances.length}`;
+        try {
+            const h = await client.getHealth();
+            summary = `Harness daemon health:\n- ok: ${h.ok}\n- version: ${h.version ?? "unknown"}\n- protocol: ${h.protocolVersion ?? "unknown"}\n- controlConnected: ${h.controlConnected ?? state.controlConnected}\n- drivers: ${state.drivers.map((d) => `${d.config.name}(${d.available ? "ready" : "off"})`).join(", ") || "none"}\n- instances: ${state.instances.map((i) => `${i.name}(${i.ready ? "ready" : "off"})`).join(", ") || "none"}\n- activeThreads: ${threads.filter((t) => t.lifecycle === "alive").length}`;
+        } catch { /* fallback summary */ }
+        await openScratch();
+        pushExternalDraft(`Please help triage an issue with my workspace/daemon.\n\n\`\`\`\n${summary}\n\`\`\`\n\nObserved issue:\n`);
+    });
     const copyThreadLink = (t: C.ThreadRecord) => {
         if (typeof window !== "undefined") {
             const u = new URL(window.location.href);
@@ -774,14 +890,19 @@ function HarnessWorkspace({ client: injectedClient }: AppProps) {
     };
     const resync = () =>
         state.connectionState === "connected" ? client.resync() : client.connect();
-    const forkThread = (id: string) => {
+    const forkThread = (id: string, opts?: { fromTurnId?: string; sideChat?: boolean; initialPrompt?: string; prefillDraft?: string }) =>
         void safe(
-            client.forkThread(id).then((r) => {
-                const fid = extractId(r, "threadId", "thread");
-                if (fid) selectThread(fid);
-            }),
+            client
+                .forkThread(id, opts ? { ...(opts.fromTurnId ? { fromTurnId: opts.fromTurnId } : {}), ...(opts.sideChat ? { sideChat: true } : {}) } : undefined)
+                .then(async (r) => {
+                    const fid = extractId(r, "threadId", "thread");
+                    if (!fid) return;
+                    selectThread(fid);
+                    if (opts?.initialPrompt)
+                        await client.sendMessage({ threadId: fid, message: opts.initialPrompt, mode: "followUp", executionMode: state.threads[id]?.executionMode ?? state.globalSettings.defaultExecutionMode });
+                    else if (opts?.prefillDraft) pushExternalDraft(opts.prefillDraft);
+                }),
         );
-    };
     const toggleSheet = () =>
         setSheetOpen((prev) => {
             if (!prev) {
@@ -850,12 +971,15 @@ function HarnessWorkspace({ client: injectedClient }: AppProps) {
                     void safe(client.updateThread({ threadId, title }))
                 }
                 onSpawnSubagent={(parentThread) => setModal({ kind: "spawn", parentThread })}
-                onArchiveThread={(threadId, archived = true) =>
-                    void safe(client.updateThread({ threadId, archived }))
-                }
-                onUnarchiveThread={(threadId) =>
-                    void safe(client.updateThread({ threadId, archived: false }))
-                }
+                onArchiveThread={archiveThreadAction}
+                onUnarchiveThread={(threadId) => archiveThreadAction(threadId, false)}
+                onSettleThread={settleThreadAction}
+                onSnoozeThread={snoozeThreadAction}
+                onRegenerateTitle={runSafe(client.regenerateTitle)}
+                onDropFilesOnThread={(threadId, files) => {
+                    selectThread(threadId);
+                    setExternalFiles({ files, nonce: ++extNonceRef.current });
+                }}
                 onToggleUnread={(threadId, unread) =>
                     void safe(client.updateThread({ threadId, unread }))
                 }
@@ -943,9 +1067,22 @@ function HarnessWorkspace({ client: injectedClient }: AppProps) {
                         onOpenScratchSession={openScratch}
                         onAbortThread={runSafe(client.abortThread)}
                         onRollbackTurn={runSafe(client.rollbackThread)}
+                        onEditAndResend={runSafe(client.editAndResend)}
                         onCompactThread={runSafe(client.compactThread)}
                         onClearThread={runSafe(client.clearThread)}
                         onForkThread={forkThread}
+                        onSettleThread={settleThreadAction}
+                        onSnoozeThread={snoozeThreadAction}
+                        onRegenerateTitle={runSafe(client.regenerateTitle)}
+                        onLoadOlderItems={(tid, beforeSeq) =>
+                            safe(client.loadOlderItems(tid, beforeSeq))
+                        }
+                        onToggleAutoResume={(threadId, usageLimitAutoResume) =>
+                            void safe(client.updateThread({ threadId, usageLimitAutoResume }))
+                        }
+                        onLoadThreadPorts={(tid) => client.getThreadPorts(tid)}
+                        externalDraft={externalDraft}
+                        externalFiles={externalFiles}
                         onSelectModel={runSafe(client.switchDriver)}
                         onToggleFavoriteModel={runSafe(client.toggleFavoriteModel)}
                         onRefreshDriverModels={(id) => safe(client.refreshDriverModels(id))}
@@ -985,11 +1122,9 @@ function HarnessWorkspace({ client: injectedClient }: AppProps) {
                         }
                         onAnswerQuestion={(p) =>
                             safe(
-                                client.answerQuestion(p.questionId, {
-                                    selectedOptionIds: p.selectedOptionIds,
-                                    answer: p.answer,
-                                    cancelled: p.cancelled,
-                                }),
+                                p.attachments?.length
+                                    ? client.sendCommand({ type: "question.answer", questionId: p.questionId, attachments: p.attachments, ...(p.selectedOptionIds ? { selectedOptionIds: p.selectedOptionIds } : {}), ...(p.answer ? { answer: p.answer } : {}), ...(p.cancelled ? { cancelled: p.cancelled } : {}) })
+                                    : client.answerQuestion(p.questionId, { selectedOptionIds: p.selectedOptionIds, answer: p.answer, cancelled: p.cancelled }),
                             )
                         }
                         onSearchWorkspaceFiles={async (tid, q) =>
@@ -1101,7 +1236,7 @@ function HarnessWorkspace({ client: injectedClient }: AppProps) {
                                 return;
                             }
                             if (!activeThread)
-                                throw new Error("Select a session to start a side chat.");
+                                throw new Error(t("Select a session to start a side chat."));
                             const cid = extractId(
                                 await client.createThread({
                                     projectId: activeThread.projectId,
@@ -1221,6 +1356,14 @@ function HarnessWorkspace({ client: injectedClient }: AppProps) {
                         onOpenWorkspaceFile={openFile}
                         onTogglePinThread={togglePin}
                         onForkThread={forkThread}
+                        onSettleThread={settleThreadAction}
+                        onRegenerateTitle={runSafe(client.regenerateTitle)}
+                        onCopyPromptLink={copyPromptLink}
+                        onTriageIssue={() => void triageIssue()}
+                        onReopenClosedThread={reopenClosedThread}
+                        hasClosedThread={closedThreadIds.some(
+                            (id) => Boolean(state.threads[id]) && id !== activeThreadId,
+                        )}
                         onCopyPath={copyClip}
                         onCopyThreadLink={copyThreadLink}
                     />
@@ -1244,23 +1387,22 @@ function HarnessWorkspace({ client: injectedClient }: AppProps) {
                         onOpenScratchSession={openScratch}
                         onClose={closeModal}
                         onSubmit={async (i) => {
-                            const tid = extractId(
-                                await client.createThread({
-                                    projectId: i.projectId,
-                                    title: i.title,
-                                    driverInstanceId:
-                                        i.driverInstanceId ??
-                                        pickBestDefaultDriver(state.drivers)?.config.id,
-                                    model: i.model,
-                                    approvalProfile: i.approvalProfile,
-                                    executionMode: i.executionMode,
-                                    worktree: i.worktree,
-                                    origin: "user",
-                                }),
-                                "threadId",
-                                "thread",
-                            );
-                            if (tid) selectThread(tid);
+                            const parallel = i.parallelTargets && i.parallelTargets.length >= 2 ? i.parallelTargets : undefined;
+                            const groupId = parallel ? `grp-${Date.now().toString(36)}` : undefined;
+                            const groupName = parallel ? i.title || "Parallel Comparison" : undefined;
+                            const specs = parallel
+                                ? parallel.map((t) => ({ title: i.title ? `${i.title} (${t.label})` : t.label, driverInstanceId: t.driverInstanceId, model: t.model, worktree: true }))
+                                : [{ title: i.title, driverInstanceId: i.driverInstanceId ?? pickBestDefaultDriver(state.drivers)?.config.id, model: i.model, worktree: i.worktree }];
+                            let firstTid: string | undefined;
+                            for (const s of specs) {
+                                const tid = extractId(
+                                    await client.createThread({ projectId: i.projectId, approvalProfile: i.approvalProfile, executionMode: i.executionMode, origin: "user", ...(groupId ? { groupId, groupName } : {}), ...s }),
+                                    "threadId",
+                                    "thread",
+                                );
+                                firstTid ??= tid;
+                            }
+                            if (firstTid) selectThread(firstTid);
                         }}
                     />
                 </Suspense>
@@ -1300,12 +1442,19 @@ function HarnessWorkspace({ client: injectedClient }: AppProps) {
                 }}
             />
 
+            {undoToast && (
+                <div className="toast-undo" role="status" data-testid="undo-toast">
+                    <span>{undoToast.message}</span>
+                    <Btn size="xs" variant="secondary" onClick={runUndoToast}>{t("Undo")}</Btn>
+                    <IconBtn label={t("Dismiss undo")} title={t("Dismiss")} onClick={() => setUndoToast(undefined)}><XIcon size={12} /></IconBtn>
+                </div>
+            )}
             {errorToast && (
                 <div className="toast-error" role="alert">
                     <span style={{ flex: 1 }}>{errorToast}</span>
                     <IconBtn
-                        label="Dismiss error"
-                        title="Dismiss"
+                        label={t("Dismiss error")}
+                        title={t("Dismiss")}
                         onClick={() => setErrorToast(undefined)}
                     >
                         <XIcon size={13} />

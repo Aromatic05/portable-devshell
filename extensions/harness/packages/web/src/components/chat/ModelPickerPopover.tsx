@@ -1,6 +1,7 @@
 import type * as C from "@portable-devshell/harness-contracts";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import * as Fmt from "../../lib/format.js";
+import { t, useI18n } from "../../lib/i18n.js";
 import {
     isModelHidden,
     loadHiddenModelsMap,
@@ -49,16 +50,22 @@ const statusTone = (e: C.DriverStatusEntry) =>
 const unavailReason = (e: C.DriverStatusEntry) =>
     e.detail?.trim() ||
     (!e.config.enabled || e.status === "disabled"
-        ? "This provider is disabled in Harness settings."
+        ? t("This provider is disabled in Harness settings.")
         : e.installed === false
-          ? `${e.config.name} CLI is not installed or not found on PATH.`
+          ? t("{name} CLI is not installed or not found on PATH.", { name: e.config.name })
           : e.auth?.status === "unauthenticated"
-            ? `${e.config.name} is not authenticated. Sign in or add credentials in Provider Settings.`
-            : `${e.config.name} is currently unavailable. Check configuration in Provider Settings.`);
+            ? t("{name} is not authenticated. Sign in or add credentials in Provider Settings.", {
+                  name: e.config.name,
+              })
+            : t("{name} is currently unavailable. Check configuration in Provider Settings.", {
+                  name: e.config.name,
+              }));
 
 function extractModels(e: C.DriverStatusEntry): readonly C.ModelDescriptor[] {
     const models = collectDriverModels(e);
-    return models.length > 0 ? models : [{ id: "default", label: `${e.config.name} Default` }];
+    return models.length > 0
+        ? models
+        : [{ id: "default", label: t("{name} Default", { name: e.config.name }) }];
 }
 
 function clampEffort(
@@ -113,6 +120,7 @@ export function ModelPickerPopover({
     onOpenProvidersSettings,
     onRefreshModels,
 }: ModelPickerPopoverProps) {
+    const { t } = useI18n();
     const [railId, setRailId] = useState(selectedDriverId || "__favorites__");
     const [search, setSearch] = useState("");
     const [focusCol, setFocusCol] = useState<FocusColumn>("models");
@@ -533,21 +541,21 @@ export function ModelPickerPopover({
             ref={popRef}
             className="model-picker-popover"
             role="dialog"
-            aria-label="Model and thinking picker"
+            aria-label={t("Model and thinking picker")}
             data-testid="model-picker-popover"
         >
             <div className="model-picker-body">
                 <div
                     className={`model-picker-rail${focusCol === "rail" ? " model-picker-pane--focused" : ""}`}
                     role="tablist"
-                    aria-label="Agent providers"
+                    aria-label={t("Agent providers")}
                 >
                     <button
                         type="button"
                         role="tab"
                         aria-selected={!isGlobal && railId === "__favorites__"}
-                        aria-label="Favorite models"
-                        title="Favorites"
+                        aria-label={t("Favorite models")}
+                        title={t("Favorites")}
                         className={`model-rail-btn${!isGlobal && railId === "__favorites__" ? " model-rail-btn--active" : ""}`}
                         onClick={() => {
                             setRailId("__favorites__");
@@ -568,8 +576,8 @@ export function ModelPickerPopover({
                     <button
                         type="button"
                         className="model-rail-btn model-rail-add"
-                        aria-label="Configure providers"
-                        title="Add or configure agent providers"
+                        aria-label={t("Configure providers")}
+                        title={t("Add or configure agent providers")}
                         onClick={() => {
                             onClose();
                             onOpenProvidersSettings();
@@ -589,8 +597,8 @@ export function ModelPickerPopover({
                                 ref={searchRef}
                                 type="search"
                                 className="model-picker-search"
-                                aria-label="Search models"
-                                placeholder="Search all models..."
+                                aria-label={t("Search models")}
+                                placeholder={t("Search all models...")}
                                 value={search}
                                 onFocus={() => setFocusCol("models")}
                                 onChange={(e) => {
@@ -604,8 +612,8 @@ export function ModelPickerPopover({
                             <button
                                 type="button"
                                 className="model-picker-refresh-btn"
-                                aria-label={`Refresh models for ${refTgt.config.name}`}
-                                title={`Refresh models for ${refTgt.config.name}`}
+                                aria-label={t("Refresh models for {name}", { name: refTgt.config.name })}
+                                title={t("Refresh models for {name}", { name: refTgt.config.name })}
                                 disabled={refreshing}
                                 onClick={() => {
                                     const tid = refTgt.config.id;
@@ -628,7 +636,7 @@ export function ModelPickerPopover({
                         ref={listRef}
                         className="model-picker-list"
                         role="listbox"
-                        aria-label="Models"
+                        aria-label={t("Models")}
                         tabIndex={-1}
                     >
                         {viewingUnavail && railDrv ? (
@@ -657,16 +665,16 @@ export function ModelPickerPopover({
                                     }}
                                 >
                                     <Ic.SettingsIcon size={12} />
-                                    <span>Configure provider</span>
+                                    <span>{t("Configure provider")}</span>
                                 </button>
                             </div>
                         ) : rows.length === 0 ? (
                             <div className="model-picker-empty">
                                 {isGlobal
-                                    ? "No matching models across enabled providers."
+                                    ? t("No matching models across enabled providers.")
                                     : railId === "__favorites__"
-                                      ? "Star models to pin favorites here."
-                                      : "No matching models."}
+                                      ? t("Star models to pin favorites here.")
+                                      : t("No matching models.")}
                             </div>
                         ) : (
                             rows.map(({ driver, descriptor }, idx) => {
@@ -742,7 +750,7 @@ export function ModelPickerPopover({
                                                         : `Favorite ${descriptor.id}`
                                                 }
                                                 title={
-                                                    isFav ? "Remove favorite" : "Add to favorites"
+                                                    isFav ? t("Remove favorite") : t("Add to favorites")
                                                 }
                                                 onClick={(e) => {
                                                     e.stopPropagation();
@@ -766,7 +774,7 @@ export function ModelPickerPopover({
                     className={`model-picker-thinking${focusCol === "effort" ? " model-picker-pane--focused" : ""}`}
                 >
                     <div className="model-thinking-head">
-                        <span className="model-thinking-title">Thinking Level</span>
+                        <span className="model-thinking-title">{t("Thinking Level")}</span>
                         {bDrv && (
                             <span className="model-thinking-provider">{bDrv.config.name}</span>
                         )}
@@ -780,15 +788,15 @@ export function ModelPickerPopover({
                     {supEffs.length === 0 ? (
                         <div className="model-thinking-unsupported">
                             {bDrv && !isSelectable(bDrv)
-                                ? "Enable and configure this provider to adjust thinking levels."
-                                : "Reasoning effort controls are not exposed by this model."}
+                                ? t("Enable and configure this provider to adjust thinking levels.")
+                                : t("Reasoning effort controls are not exposed by this model.")}
                         </div>
                     ) : (
                         <>
                             <div
                                 className="model-thinking-options"
                                 role="radiogroup"
-                                aria-label="Thinking level"
+                                aria-label={t("Thinking level")}
                             >
                                 {supEffs.map((lvl, idx) => {
                                     const sel = effEff === lvl,
@@ -811,8 +819,10 @@ export function ModelPickerPopover({
                             </div>
                             {effClamped && reasoningEffort && effEff && (
                                 <div className="model-thinking-clamped-note">
-                                    Clamped from {Fmt.formatReasoningEffortLabel(reasoningEffort)}{" "}
-                                    to {Fmt.formatReasoningEffortLabel(effEff)} for this model.
+                                    {t("Clamped from {from} to {to} for this model.", {
+                                        from: Fmt.formatReasoningEffortLabel(reasoningEffort),
+                                        to: Fmt.formatReasoningEffortLabel(effEff),
+                                    })}
                                 </div>
                             )}
                         </>

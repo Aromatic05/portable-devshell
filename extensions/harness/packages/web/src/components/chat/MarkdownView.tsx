@@ -1,4 +1,5 @@
 import { Fragment, memo, useMemo, useState, type ReactNode } from "react";
+import { useI18n } from "../../lib/i18n.js";
 import { tokenizeLine } from "../../lib/syntax.js";
 import "../../styles/transcript.css";
 import * as Ic from "../ui/Icons.js";
@@ -531,6 +532,7 @@ function parseMermaid(src: string) {
 }
 
 function MermaidBlock({ content }: { content: string }) {
+    const { t } = useI18n();
     const [showRaw, setShowRaw] = useState(false);
     const { copied, copy } = useCopyFeedback();
     const parsed = useMemo(() => parseMermaid(content), [content]);
@@ -566,7 +568,7 @@ function MermaidBlock({ content }: { content: string }) {
                             aria-pressed={showRaw}
                             onClick={() => setShowRaw((p) => !p)}
                         >
-                            {showRaw ? "Preview" : "Raw"}
+                            {showRaw ? t("Preview") : t("Raw")}
                         </Btn>
                     )}
                     <Btn
@@ -576,7 +578,7 @@ function MermaidBlock({ content }: { content: string }) {
                         icon={copied ? <Ic.CheckIcon size={12} /> : <Ic.CopyIcon size={12} />}
                         onClick={() => copy(content)}
                     >
-                        {copied ? "Copied" : "Copy"}
+                        {copied ? t("Copied") : t("Copy")}
                     </Btn>
                 </div>
             </div>
@@ -641,6 +643,7 @@ function CodeBlock({
     unclosed?: boolean;
     onRunCommand?: (cmd: string) => void;
 }) {
+    const { t } = useI18n();
     const { copied, copy } = useCopyFeedback();
     const [wrap, setWrap] = useState(false);
     if (lang.trim().toLowerCase() === "mermaid") return <MermaidBlock content={content} />;
@@ -660,25 +663,25 @@ function CodeBlock({
                             variant="ghost"
                             className="md-code-action-btn md-code-action-btn--run"
                             disabled={runDisabled}
-                            aria-label="Run in terminal"
+                            aria-label={t("Run in terminal")}
                             title={
                                 streaming || unclosed
                                     ? "Wait for command to finish streaming"
                                     : !safe
                                       ? "Command contains unsafe control characters or incomplete continuation"
-                                      : "Run in terminal"
+                                      : t("Run in terminal")
                             }
                             icon={<Ic.PlayIcon size={11} />}
                             onClick={() => !runDisabled && onRunCommand(cmd)}
                         >
-                            Run
+                            {t("Run")}
                         </Btn>
                     )}
                     <Btn
                         variant="ghost"
                         className={`md-code-action-btn${wrap ? " md-code-action-btn--active" : ""}`}
                         aria-pressed={wrap}
-                        aria-label={wrap ? "Disable line wrap" : "Enable line wrap"}
+                        aria-label={wrap ? t("Disable line wrap") : t("Enable line wrap")}
                         icon={
                             <svg
                                 width={12}
@@ -696,16 +699,16 @@ function CodeBlock({
                         }
                         onClick={() => setWrap((p) => !p)}
                     >
-                        Wrap
+                        {t("Wrap")}
                     </Btn>
                     <Btn
                         variant="ghost"
                         className="md-code-copy-btn md-code-action-btn"
-                        aria-label={copied ? "Copied code" : "Copy code"}
+                        aria-label={copied ? t("Copied code") : t("Copy code")}
                         icon={copied ? <Ic.CheckIcon size={12} /> : <Ic.CopyIcon size={12} />}
                         onClick={() => copy(content)}
                     >
-                        {copied ? "Copied" : "Copy"}
+                        {copied ? t("Copied") : t("Copy")}
                     </Btn>
                 </div>
             </div>

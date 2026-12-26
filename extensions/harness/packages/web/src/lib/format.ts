@@ -1,15 +1,20 @@
 import {
     classifySemanticTool,
     extractToolFilePath,
+    formatApprovalProfileLabel as rawFormatApprovalProfileLabel,
+    formatExecutionModeLabel as rawFormatExecutionModeLabel,
     type SemanticToolKind,
 } from "@portable-devshell/harness-client-runtime";
+import { extractUiPlainText } from "@portable-devshell/harness-contracts";
 import type {
     AgentEventStepItem,
+    ApprovalProfile,
     ApprovalStepItem,
     AssistantMessageStepItem,
     DiffFileRecord,
     DiffSummaryStepItem,
     DriverStatusEntry,
+    ExecutionMode,
     JsonValue,
     ReasoningEffort,
     RunState,
@@ -19,6 +24,7 @@ import type {
     ToolCallStepItem,
     TurnRecord,
 } from "@portable-devshell/harness-contracts";
+import { getLocale, t } from "./i18n.js";
 
 export {
     buildThreadTree,
@@ -29,12 +35,10 @@ export {
     extractToolArgPreview,
     extractToolFilePath,
     flattenThreadTree,
-    formatApprovalProfileLabel,
     formatCompactNumber,
     formatDriverLabel,
     formatDurationMs,
     formatElapsedDuration,
-    formatExecutionModeLabel,
     formatRelativeTime,
     isThreadActiveRunState,
     isTurnActivelyRunning,
@@ -43,6 +47,13 @@ export {
     type SemanticToolKind,
     type ThreadTreeNode,
 } from "@portable-devshell/harness-client-runtime";
+
+export const formatApprovalProfileLabel = (profile?: ApprovalProfile): string =>
+    t(rawFormatApprovalProfileLabel(profile));
+export const formatExecutionModeLabel = (
+    mode: ExecutionMode,
+    style: "compact" | "long" = "compact",
+): string => t(rawFormatExecutionModeLabel(mode, style));
 
 export type DiffLineKind = "hunk" | "add" | "del" | "context" | "meta";
 export interface ParsedDiffLine {
@@ -112,7 +123,7 @@ const EFFORTS: Record<ReasoningEffort, string> = {
 };
 
 export const formatReasoningEffortLabel = (e?: ReasoningEffort): string =>
-    e ? EFFORTS[e] : "Default";
+    t(e ? EFFORTS[e] : "Default");
 
 export function getProjectMonogram(name: string): string {
     const cleaned = name.trim();
@@ -433,7 +444,6 @@ export function extractFileEditDiffLines(input: JsonValue | undefined): Extracte
     return { path, lines, additions, deletions };
 }
 
-const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
 const SUBGROUP_VERB: Record<SemanticToolKind, [string, string, string]> = {
     shell: ["Ran", "command", "commands"],
     file_read: ["Read", "file", "files"],
@@ -446,7 +456,7 @@ const SUBGROUP_VERB: Record<SemanticToolKind, [string, string, string]> = {
 };
 export const formatToolSubGroupLabel = (cat: SemanticToolKind, n: number): string => {
     const [v, one, many] = SUBGROUP_VERB[cat];
-    return `${v} ${plural(n, one, many)}`;
+    return t(`${v} {n} ${n === 1 ? one : many}`, { n });
 };
 
 export function groupProcessSegments(items: readonly StepItem[]): ProcessSegment[] {
@@ -514,29 +524,32 @@ export function summarizeWorkGroupSemantic(items: readonly StepItem[]): string {
         else if (item.kind === "approval") approvals += 1;
         else if (item.kind === "thinking") thinks += 1;
     }
+    const zh = getLocale() === "zh-CN";
+    const cl = (key: string, n: number, enMany: string) =>
+        zh ? t(key, { n }) : key.replace("{n}", String(n)).replace(/ \w+$/u, ` ${n === 1 ? key.split(" ").pop()! : enMany}`);
     const clauses: string[] = [];
-    if (cmds) clauses.push(`ran ${plural(cmds, "command", "commands")}`);
+    if (cmds) clauses.push(cl("ran {n} command", cmds, "commands"));
     const editN = edited.size || editC;
-    if (editN) clauses.push(`edited ${plural(editN, "file", "files")}`);
-    else if (diffs) clauses.push(`changed ${plural(diffs, "file", "files")}`);
+    if (editN) clauses.push(cl("edited {n} file", editN, "files"));
+    else if (diffs) clauses.push(cl("changed {n} file", diffs, "files"));
     const readN = read.size || readC;
-    if (readN) clauses.push(`read ${plural(readN, "file", "files")}`);
-    if (searches) clauses.push(`searched ${plural(searches, "time", "times")}`);
+    if (readN) clauses.push(cl("read {n} file", readN, "files"));
+    if (searches) clauses.push(cl("searched {n} time", searches, "times"));
     const comb = others + agents + approvals;
     if (comb) {
         clauses.push(
             clauses.length
-                ? `${comb} other ${comb === 1 ? "action" : "actions"}`
+                ? cl("{n} other action", comb, "actions")
                 : agents && !others && !approvals
-                  ? `coordinated ${plural(agents, "subagent", "subagents")}`
+                  ? cl("coordinated {n} subagent", agents, "subagents")
                   : approvals && !others && !agents
-                    ? `checked ${plural(approvals, "approval", "approvals")}`
-                    : `ran ${plural(comb, "action", "actions")}`,
+                    ? cl("checked {n} approval", approvals, "approvals")
+                    : cl("ran {n} action", comb, "actions"),
         );
     }
-    if (!clauses.length && thinks)
-        clauses.push(`reasoned through ${plural(thinks, "step", "steps")}`);
+    if (!clauses.length && thinks) clauses.push(cl("reasoned through {n} step", thinks, "steps"));
     if (!clauses.length) return "";
+    if (zh) return clauses.join("，");
     const j =
         clauses.length === 1
             ? clauses[0]!
@@ -555,18 +568,18 @@ export function summarizeWorkGroup(
     if (think)
         return isLive
             ? elapsed
-                ? `Thinking · ${elapsed}`
-                : "Thinking"
+                ? t("Thinking · {elapsed}", { elapsed })
+                : t("Thinking")
             : elapsed
-              ? `Thought for ${elapsed}`
-              : "Thought";
+              ? t("Thought for {elapsed}", { elapsed })
+              : t("Thought");
     return isLive
         ? elapsed
-            ? `Working · ${elapsed}`
-            : "Working"
+            ? t("Working · {elapsed}", { elapsed })
+            : t("Working")
         : elapsed
-          ? `Worked for ${elapsed}`
-          : "Worked";
+          ? t("Worked for {elapsed}", { elapsed })
+          : t("Worked");
 }
 
 export function groupTranscriptBlocks(
@@ -623,7 +636,12 @@ export function groupTranscriptBlocks(
             cur.push(item);
         } else {
             flush(false);
-            const turn = item.kind === "assistant_message" ? turnById.get(item.turnId) : undefined;
+            const turn =
+                item.kind === "assistant_message" ||
+                item.kind === "ui_render" ||
+                item.kind === "user_message"
+                    ? turnById.get(item.turnId)
+                    : undefined;
             blocks.push({
                 kind: "item",
                 item,
@@ -645,5 +663,6 @@ export function getStepItemSearchableText(item: StepItem): string {
     if (item.kind === "agent_event") return `${item.targetPath} ${item.summary}`;
     if (item.kind === "diff_summary") return item.files.map((f) => f.path).join(" ");
     if (item.kind === "approval") return `${item.toolName} ${item.summary}`;
+    if (item.kind === "ui_render") return item.plainText ?? extractUiPlainText(item.spec);
     return item.text;
 }

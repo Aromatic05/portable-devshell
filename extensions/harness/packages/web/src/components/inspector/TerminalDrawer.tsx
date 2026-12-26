@@ -11,6 +11,7 @@ import {
     type FormEvent,
     type KeyboardEvent,
 } from "react";
+import { useI18n } from "../../lib/i18n.js";
 import "../../styles/panels.css";
 import * as Ic from "../ui/Icons.js";
 import { Btn, IconBtn, Tag } from "../ui/Primitives.js";
@@ -301,6 +302,7 @@ export function TerminalDrawer({
     terminalWsUrl,
     terminalToken,
 }: TerminalDrawerProps) {
+    const { t } = useI18n();
     const threadId = activeThread?.id;
     const [command, setCommand] = useState("");
     const [histIdx, setHistIdx] = useState(-1);
@@ -573,19 +575,19 @@ export function TerminalDrawer({
         ptyState === "connected"
             ? truePty
                 ? "PTY"
-                : "Live"
+                : t("Live")
             : ptyState === "connecting"
-              ? "Connecting"
+              ? t("Connecting")
               : ptyState === "exited"
-                ? "Exited"
-                : "Exec";
+                ? t("Exited")
+                : t("Exec");
     const hasOut = Boolean(curState.ptyOutput || curState.entries.length);
 
     return (
         <section
             className={embedded ? "terminal-embedded" : "terminal-drawer"}
             style={embedded ? undefined : { height }}
-            aria-label="Workspace terminal"
+            aria-label={t("Workspace terminal")}
             data-testid={embedded ? "terminal-tab-view" : "terminal-drawer"}
         >
             {!embedded && (
@@ -593,7 +595,7 @@ export function TerminalDrawer({
                     className="terminal-resize-handle"
                     role="separator"
                     aria-orientation="horizontal"
-                    aria-label="Resize terminal drawer"
+                    aria-label={t("Resize terminal drawer")}
                     onMouseDown={(e) => {
                         resizeRef.current = { startY: e.clientY, startH: height };
                     }}
@@ -602,7 +604,7 @@ export function TerminalDrawer({
             <div className="terminal-header">
                 <div className="terminal-header-left">
                     <Ic.TerminalIcon size={13} />
-                    <span className="terminal-title">Terminal</span>
+                    <span className="terminal-title">{t("Terminal")}</span>
                     <span
                         className={`ui-badge ui-badge--${badgeVariant} ui-badge--xs`}
                         data-testid="terminal-status-badge"
@@ -631,7 +633,7 @@ export function TerminalDrawer({
                         variant="ghost"
                         icon={<Ic.StopIcon size={10} />}
                         className="terminal-ctrl-btn"
-                        aria-label="Send Ctrl+C interrupt"
+                        aria-label={t("Send Ctrl+C interrupt")}
                         disabled={!ptyActive}
                         onClick={() => sendWs({ type: "signal", signal: "SIGINT" })}
                     >
@@ -639,18 +641,18 @@ export function TerminalDrawer({
                     </Btn>
                     {terminalWsUrl && (
                         <IconBtn
-                            label="Reconnect terminal"
+                            label={t("Reconnect terminal")}
                             disabled={!activeThread}
                             onClick={() => setNonce((n) => n + 1)}
                         >
                             <Ic.RefreshIcon size={12} />
                         </IconBtn>
                     )}
-                    <IconBtn label="Clear terminal" onClick={clearOut}>
+                    <IconBtn label={t("Clear terminal")} onClick={clearOut}>
                         <Ic.TrashIcon size={13} />
                     </IconBtn>
                     {!embedded && (
-                        <IconBtn label="Close terminal drawer" onClick={onClose}>
+                        <IconBtn label={t("Close terminal drawer")} onClick={onClose}>
                             <Ic.XIcon size={14} />
                         </IconBtn>
                     )}
@@ -663,7 +665,7 @@ export function TerminalDrawer({
                 dir="ltr"
                 tabIndex={0}
                 role="region"
-                aria-label="Terminal output"
+                aria-label={t("Terminal output")}
                 onKeyDown={(e: KeyboardEvent<HTMLDivElement>) => {
                     if (!ptyActive || e.nativeEvent.isComposing || e.keyCode === 229) return;
                     if (e.ctrlKey && !e.metaKey && !e.altKey) {
@@ -691,10 +693,10 @@ export function TerminalDrawer({
                 {!hasOut ? (
                     <div className="terminal-placeholder">
                         {!activeThread
-                            ? "Select a session to run workspace commands."
+                            ? t("Select a session to run workspace commands.")
                             : ptyActive
-                              ? "Interactive shell connected. Type a command below..."
-                              : "Run a shell command in this workspace..."}
+                              ? t("Interactive shell connected. Type a command below...")
+                              : t("Run a shell command in this workspace...")}
                     </div>
                 ) : (
                     <>
@@ -709,13 +711,13 @@ export function TerminalDrawer({
                                     <span className="terminal-prompt">$</span>
                                     <span>{entry.command}</span>
                                     {entry.running ? (
-                                        <Tag variant="blue">running</Tag>
+                                        <Tag variant="blue">{t("running")}</Tag>
                                     ) : entry.exitCode !== undefined ? (
                                         <Tag
                                             variant={entry.exitCode === 0 ? "emerald" : "rose"}
                                             mono
                                         >
-                                            exit {entry.exitCode}
+                                            {t("exit {code}", { code: entry.exitCode })}
                                         </Tag>
                                     ) : null}
                                 </div>
@@ -736,14 +738,15 @@ export function TerminalDrawer({
                 {ptyState === "exited" && (
                     <div className="terminal-exit-banner">
                         <span>
-                            Shell exited
-                            {curState.exitCode != null ? ` with code ${curState.exitCode}` : ""}.
+                            {curState.exitCode != null
+                                ? t("Shell exited with code {code}.", { code: curState.exitCode })
+                                : t("Shell exited.")}
                         </span>
                         <Btn
                             icon={<Ic.RefreshIcon size={11} />}
                             onClick={() => setNonce((n) => n + 1)}
                         >
-                            Reconnect
+                            {t("Reconnect")}
                         </Btn>
                     </div>
                 )}
@@ -765,13 +768,13 @@ export function TerminalDrawer({
                     type="text"
                     className="terminal-input mono"
                     dir="ltr"
-                    aria-label="Terminal command"
+                    aria-label={t("Terminal command")}
                     placeholder={
                         !activeThread
-                            ? "No active workspace"
+                            ? t("No active workspace")
                             : ptyActive
-                              ? "Send input to shell (↑/↓ history, Ctrl+C interrupt)..."
-                              : "Type a command and press Enter..."
+                              ? t("Send input to shell (↑/↓ history, Ctrl+C interrupt)...")
+                              : t("Type a command and press Enter...")
                     }
                     disabled={!activeThread}
                     value={command}

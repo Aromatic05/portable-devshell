@@ -2,6 +2,7 @@ import type { HarnessClient } from "@portable-devshell/harness-client-runtime";
 import type * as C from "@portable-devshell/harness-contracts";
 import { Fragment, useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { buildSplitDiffRows, parseUnifiedPatch, type ParsedDiffLine } from "../../lib/format.js";
+import { useI18n } from "../../lib/i18n.js";
 import { inferLanguageFromPath, tokenizeLine } from "../../lib/syntax.js";
 import "../../styles/panels.css";
 import type { BadgeVariant } from "../ui/Badge.js";
@@ -84,6 +85,7 @@ export function DiffPanel({
     onRefreshDiffAndVcs,
     onSafe,
 }: DiffPanelProps) {
+    const { t } = useI18n();
     const [selectedPath, setSelectedPath] = useState<string | undefined>(files[0]?.path);
     const [viewMode, setViewMode] = useState<"unified" | "split">(() =>
         globalSettings?.diffLayout === "split" ? "split" : "unified",
@@ -150,8 +152,8 @@ export function DiffPanel({
         const opts: PopoverMenuOption[] = [
             {
                 value: HEAD_REF,
-                label: "Working tree (HEAD)",
-                description: "Uncommitted local changes",
+                label: t("Working tree (HEAD)"),
+                description: t("Uncommitted local changes"),
                 icon: <Ic.GitBranchIcon size={12} />,
             },
         ];
@@ -162,7 +164,7 @@ export function DiffPanel({
             opts.push({
                 value: b.name,
                 label: b.name,
-                description: b.current ? "current branch" : b.remote ? "remote" : "local",
+                description: b.current ? t("current branch") : b.remote ? t("remote") : t("local"),
                 icon: <Ic.GitBranchIcon size={12} />,
             });
         }
@@ -170,11 +172,11 @@ export function DiffPanel({
             opts.push({
                 value: compareBaseRef,
                 label: compareBaseRef,
-                description: "custom ref",
+                description: t("custom ref"),
                 icon: <Ic.GitBranchIcon size={12} />,
             });
         return opts;
-    }, [vcsBranches, compareBaseRef]);
+    }, [vcsBranches, compareBaseRef, t]);
 
     const activeFile = useMemo(
         () => files.find((f) => f.path === selectedPath) ?? files[0],
@@ -223,7 +225,7 @@ export function DiffPanel({
         return (
             <div className="empty-panel-state">
                 <Ic.FileDiffIcon size={16} />
-                <span>Select a session to review file changes.</span>
+                <span>{t("Select a session to review file changes.")}</span>
             </div>
         );
 
@@ -231,13 +233,13 @@ export function DiffPanel({
         onChangeCompareBaseRef || vcsBranches?.length ? (
             <PopoverMenu
                 className="diff-compare-menu"
-                ariaLabel="Compare diff against branch"
+                ariaLabel={t("Compare diff against branch")}
                 value={compareBaseRef || HEAD_REF}
                 options={compareOpts}
                 disabled={!onChangeCompareBaseRef}
                 size="sm"
                 searchable={compareOpts.length > 6}
-                searchPlaceholder="Filter branches..."
+                searchPlaceholder={t("Filter branches...")}
                 onChange={(v) => onChangeCompareBaseRef?.(v === HEAD_REF ? undefined : v)}
             />
         ) : null;
@@ -253,7 +255,7 @@ export function DiffPanel({
                 <button
                     type="button"
                     className="diff-vcs-feedback-close"
-                    aria-label="Dismiss message"
+                    aria-label={t("Dismiss message")}
                     onClick={() => setFeedback(undefined)}
                 >
                     <Ic.XIcon size={11} />
@@ -267,8 +269,8 @@ export function DiffPanel({
                 <Ic.FileDiffIcon size={16} />
                 <span>
                     {compareBaseRef
-                        ? `No differences against ${compareBaseRef}.`
-                        : "No file changes yet."}
+                        ? t("No differences against {ref}.", { ref: compareBaseRef })
+                        : t("No file changes yet.")}
                 </span>
                 {renderFb()}
                 <div className="diff-empty-actions">
@@ -280,14 +282,14 @@ export function DiffPanel({
                             aria-pressed={ignoreWs}
                             onClick={() => onToggleDiffIgnoreWhitespace(!ignoreWs)}
                         >
-                            <span>Ignore WS</span>
+                            <span>{t("Ignore WS")}</span>
                         </button>
                     )}
                     <Btn
                         icon={<Ic.RefreshIcon size={12} />}
                         onClick={() => onRefreshDiff(threadId)}
                     >
-                        Refresh Diff
+                        {t("Refresh Diff")}
                     </Btn>
                 </div>
             </div>
@@ -388,7 +390,7 @@ export function DiffPanel({
                     <Ic.MessageSquareIcon size={11} />
                     <span className="mono tabular-nums">L{c.line}</span>
                     <Tag variant={c.resolved ? "emerald" : "blue"}>
-                        {c.resolved ? "resolved" : "review note"}
+                        {c.resolved ? t("resolved") : t("review note")}
                     </Tag>
                 </div>
                 <div className="diff-comment-actions">
@@ -396,8 +398,8 @@ export function DiffPanel({
                         <button
                             type="button"
                             className="diff-comment-icon-btn"
-                            aria-label="Edit comment"
-                            title="Edit comment"
+                            aria-label={t("Edit comment")}
+                            title={t("Edit comment")}
                             onClick={() => {
                                 setEditId(c.id);
                                 setEditBody(c.body);
@@ -409,8 +411,8 @@ export function DiffPanel({
                     <button
                         type="button"
                         className="diff-comment-icon-btn diff-comment-icon-btn--danger"
-                        aria-label="Delete comment"
-                        title="Delete comment"
+                        aria-label={t("Delete comment")}
+                        title={t("Delete comment")}
                         onClick={() => void onSafe(client.deleteDiffComment(threadId, c.id))}
                     >
                         <Ic.TrashIcon size={11} />
@@ -424,7 +426,7 @@ export function DiffPanel({
                         }
                     >
                         <Ic.CheckIcon size={11} />
-                        <span>{c.resolved ? "Reopen" : "Resolve"}</span>
+                        <span>{c.resolved ? t("Reopen") : t("Resolve")}</span>
                     </button>
                 </div>
             </div>
@@ -433,7 +435,7 @@ export function DiffPanel({
                     <Textarea
                         rows={2}
                         autoFocus
-                        aria-label="Edit diff review comment"
+                        aria-label={t("Edit diff review comment")}
                         value={editBody}
                         onChange={(e) => setEditBody(e.target.value)}
                         onKeyDown={(e) =>
@@ -455,14 +457,14 @@ export function DiffPanel({
                                 setEditBody("");
                             }}
                         >
-                            Cancel
+                            {t("Cancel")}
                         </Btn>
                         <Btn
                             variant="primary"
                             disabled={!editBody.trim()}
                             onClick={() => saveEdit(c.id)}
                         >
-                            Update
+                            {t("Update")}
                         </Btn>
                     </div>
                 </div>
@@ -475,7 +477,7 @@ export function DiffPanel({
     const renderCommentBox = (line: number) => (
         <div className="diff-comment-box" data-testid="diff-comment-box">
             <div className="diff-comment-box-label">
-                Review comment on{" "}
+                {t("Review comment on")}{" "}
                 <code className="mono">
                     {activeFile?.path}:{line}
                 </code>
@@ -483,8 +485,8 @@ export function DiffPanel({
             <Textarea
                 rows={3}
                 autoFocus
-                aria-label="Diff review comment"
-                placeholder="Write review feedback... (⌘Enter to send, Esc to cancel)"
+                aria-label={t("Diff review comment")}
+                placeholder={t("Write review feedback... (⌘Enter to send, Esc to cancel)")}
                 value={commentBody}
                 onChange={(e) => setCommentBody(e.target.value)}
                 onKeyDown={(e) =>
@@ -506,10 +508,10 @@ export function DiffPanel({
                         setCommentBody("");
                     }}
                 >
-                    Cancel
+                    {t("Cancel")}
                 </Btn>
                 <Btn disabled={!commentBody.trim()} onClick={() => submitComment(false)}>
-                    Save
+                    {t("Save")}
                 </Btn>
                 <Btn
                     variant="primary"
@@ -517,7 +519,7 @@ export function DiffPanel({
                     disabled={!commentBody.trim()}
                     onClick={() => submitComment(true)}
                 >
-                    Send to Agent
+                    {t("Send to Agent")}
                 </Btn>
             </div>
         </div>
@@ -533,7 +535,7 @@ export function DiffPanel({
         <div className="diff-panel" data-testid="diff-panel">
             <div className="diff-toolbar diff-toolbar--extended">
                 <div className="diff-toolbar-left">
-                    <div className="segmented-control" role="group" aria-label="Diff view mode">
+                    <div className="segmented-control" role="group" aria-label={t("Diff view mode")}>
                         {(["unified", "split"] as const).map((m) => (
                             <button
                                 key={m}
@@ -541,7 +543,7 @@ export function DiffPanel({
                                 className={`segmented-btn${viewMode === m ? " segmented-btn--active" : ""}`}
                                 onClick={() => setViewMode(m)}
                             >
-                                {m === "unified" ? "Unified" : "Split"}
+                                {m === "unified" ? t("Unified") : t("Split")}
                             </button>
                         ))}
                     </div>
@@ -570,7 +572,7 @@ export function DiffPanel({
                                 )
                             }
                         >
-                            {`Send Review (${unresolved.length})`}
+                            {t("Send Review ({count})", { count: unresolved.length })}
                         </Btn>
                     )}
                     <button
@@ -579,36 +581,36 @@ export function DiffPanel({
                         aria-pressed={ignoreWs}
                         onClick={() => onToggleDiffIgnoreWhitespace?.(!ignoreWs)}
                     >
-                        <span>Ignore WS</span>
+                        <span>{t("Ignore WS")}</span>
                     </button>
                     <button
                         type="button"
                         className={`diff-toggle-btn${wordWrap ? " diff-toggle-btn--active" : ""}`}
                         aria-pressed={wordWrap}
-                        aria-label="Toggle word wrap"
+                        aria-label={t("Toggle word wrap")}
                         onClick={() => setWordWrap((p) => !p)}
                     >
-                        <span>Wrap</span>
+                        <span>{t("Wrap")}</span>
                     </button>
                     <button
                         type="button"
                         className="diff-toggle-btn"
-                        aria-label={allCollapsed ? "Expand all files" : "Collapse all files"}
+                        aria-label={allCollapsed ? t("Expand all files") : t("Collapse all files")}
                         onClick={() =>
                             setCollapsed(
                                 allCollapsed ? new Set() : new Set(files.map((f) => f.path)),
                             )
                         }
                     >
-                        <span>{allCollapsed ? "Expand All" : "Collapse All"}</span>
+                        <span>{allCollapsed ? t("Expand All") : t("Collapse All")}</span>
                     </button>
                     <Btn
                         variant="ghost"
                         icon={<Ic.RefreshIcon size={12} />}
-                        aria-label="Refresh diff"
+                        aria-label={t("Refresh diff")}
                         onClick={() => onRefreshDiff(threadId)}
                     >
-                        Refresh
+                        {t("Refresh")}
                     </Btn>
                 </div>
             </div>
@@ -619,8 +621,16 @@ export function DiffPanel({
                         <Ic.GitBranchIcon size={12} />
                         <span className="tabular-nums">
                             {stagedCount > 0
-                                ? `${stagedCount}/${files.length} staged`
-                                : `${files.length} ${files.length === 1 ? "file" : "files"} changed`}
+                                ? t("{staged}/{total} staged", {
+                                      staged: stagedCount,
+                                      total: files.length,
+                                  })
+                                : t(
+                                      files.length === 1
+                                          ? "{count} file changed"
+                                          : "{count} files changed",
+                                      { count: files.length },
+                                  )}
                         </span>
                     </div>
                     <div className="diff-git-bar-actions">
@@ -630,23 +640,37 @@ export function DiffPanel({
                                 void runVcs(
                                     "stage-all",
                                     () => client.stageThreadChanges(threadId),
-                                    "Staged all changes.",
-                                    "Failed to stage changes.",
+                                    t("Staged all changes."),
+                                    t("Failed to stage changes."),
                                 )
                             }
                         >
-                            {vcsBusy === "stage-all" ? "Staging..." : "Stage All"}
+                            {vcsBusy === "stage-all" ? t("Staging...") : t("Stage All")}
                         </Btn>
                         <Btn
                             variant="ghost"
                             icon={<Ic.SparklesIcon size={11} />}
+                            testId="diff-ai-commit-btn"
                             disabled={Boolean(vcsBusy)}
                             onClick={() => {
-                                setCommitMsg(buildCommitDraft(files));
-                                commitRef.current?.focus();
+                                if (vcsBusy) return;
+                                setVcsBusy("gen-msg");
+                                setFeedback(undefined);
+                                void client.generateCommitMessage(threadId).then((r) => r?.message?.trim(), () => "").then((msg) => {
+                                    if (!mounted.current) return;
+                                    setCommitMsg(msg || buildCommitDraft(files));
+                                    commitRef.current?.focus();
+                                    setVcsBusy(undefined);
+                                });
                             }}
                         >
-                            Draft
+                            {vcsBusy === "gen-msg" ? t("Generating...") : t("AI Commit Msg")}
+                        </Btn>
+                        <Btn variant="ghost" testId="diff-push-btn" disabled={Boolean(vcsBusy)} onClick={() => void runVcs("push", () => client.pushThreadChanges(threadId), t("Pushed changes to remote."), t("Failed to push changes."))}>
+                            {vcsBusy === "push" ? t("Pushing...") : t("Push")}
+                        </Btn>
+                        <Btn variant="ghost" testId="diff-create-pr-btn" disabled={Boolean(vcsBusy)} onClick={() => void runVcs("pr", () => client.createPullRequest(threadId), t("Pull request created."), t("Failed to create pull request."), (r) => (r.prUrl ? `${r.summary || "PR created"} · ${r.prUrl}` : undefined))}>
+                            {vcsBusy === "pr" ? t("Creating PR...") : t("Create PR")}
                         </Btn>
                     </div>
                 </div>
@@ -663,8 +687,8 @@ export function DiffPanel({
                                     commitMsg.trim(),
                                     stagedCount === 0,
                                 ),
-                            "Changes committed.",
-                            "Commit failed.",
+                            t("Changes committed."),
+                            t("Commit failed."),
                             (r) => {
                                 if (mounted.current) setCommitMsg("");
                                 const h = r.commitHash?.slice(0, 7);
@@ -681,8 +705,8 @@ export function DiffPanel({
                         ref={commitRef}
                         type="text"
                         className="ui-input ui-input--sm diff-commit-input"
-                        aria-label="Commit message"
-                        placeholder="Commit message..."
+                        aria-label={t("Commit message")}
+                        placeholder={t("Commit message...")}
                         value={commitMsg}
                         disabled={Boolean(vcsBusy)}
                         onChange={(e) => setCommitMsg(e.target.value)}
@@ -700,13 +724,13 @@ export function DiffPanel({
                             )
                         }
                     >
-                        {vcsBusy === "commit" ? "Committing..." : "Commit"}
+                        {vcsBusy === "commit" ? t("Committing...") : t("Commit")}
                     </Btn>
                 </form>
                 {renderFb()}
             </div>
 
-            <div className="diff-file-list" aria-label="Changed files">
+            <div className="diff-file-list" aria-label={t("Changed files")}>
                 {files.map((f) => {
                     const [letter, variant] = STATUS_META[f.status];
                     const active = f.path === activeFile?.path;
@@ -731,7 +755,7 @@ export function DiffPanel({
                                     <span className="diff-file-path" dir="ltr" title={f.path}>
                                         {f.path}
                                     </span>
-                                    {f.staged && <Tag variant="emerald">Staged</Tag>}
+                                    {f.staged && <Tag variant="emerald">{t("Staged")}</Tag>}
                                 </div>
                                 <div className="diff-stats tabular-nums">
                                     {fc > 0 && (
@@ -744,6 +768,7 @@ export function DiffPanel({
                                 </div>
                             </button>
                             <div className="diff-file-row-actions">
+                                <CopyButton text={f.path} label={t("Copy {path}", { path: f.path })} title={t("Copy file path")} iconOnly className="diff-file-copy-btn" />
                                 <button
                                     type="button"
                                     className="diff-file-action-btn"
@@ -765,8 +790,8 @@ export function DiffPanel({
                                     {vcsBusy === `${f.staged ? "unstage" : "stage"}:${f.path}`
                                         ? "..."
                                         : f.staged
-                                          ? "Unstage"
-                                          : "Stage"}
+                                          ? t("Unstage")
+                                          : t("Stage")}
                                 </button>
                                 {confirmDiscard === f.path ? (
                                     <span className="diff-file-discard-confirm">
@@ -791,13 +816,13 @@ export function DiffPanel({
                                             }
                                         >
                                             {vcsBusy === `discard:${f.path}`
-                                                ? "Discarding..."
-                                                : "Confirm discard?"}
+                                                ? t("Discarding...")
+                                                : t("Confirm discard?")}
                                         </button>
                                         <button
                                             type="button"
                                             className="diff-file-action-btn diff-file-action-btn--cancel"
-                                            aria-label="Cancel discard"
+                                            aria-label={t("Cancel discard")}
                                             disabled={Boolean(vcsBusy)}
                                             onClick={() => setConfirmDiscard(undefined)}
                                         >
@@ -811,7 +836,7 @@ export function DiffPanel({
                                         disabled={Boolean(vcsBusy)}
                                         onClick={() => setConfirmDiscard(f.path)}
                                     >
-                                        Discard
+                                        {t("Discard")}
                                     </button>
                                 )}
                             </div>
@@ -848,7 +873,7 @@ export function DiffPanel({
                         <div className="diff-viewer-header-right">
                             <CopyButton
                                 text={activeFile.path}
-                                label="Copy file path"
+                                label={t("Copy file path")}
                                 iconOnly
                                 className="diff-copy-btn"
                             />
@@ -860,13 +885,17 @@ export function DiffPanel({
                             className="diff-collapsed-notice"
                             onClick={() => toggleCollapse(activeFile.path)}
                         >
-                            Diff collapsed (+{activeFile.additions} -{activeFile.deletions}) · Click
-                            to expand
+                            {t("Diff collapsed (+{add} -{del}) · Click to expand", {
+                                add: activeFile.additions,
+                                del: activeFile.deletions,
+                            })}
                         </button>
                     ) : !parsedLines.length ? (
                         <div className="diff-empty-patch">
-                            Patch preview unavailable (+{activeFile.additions} -
-                            {activeFile.deletions}).
+                            {t("Patch preview unavailable (+{add} -{del}).", {
+                                add: activeFile.additions,
+                                del: activeFile.deletions,
+                            })}
                         </div>
                     ) : viewMode === "split" ? (
                         <div
@@ -998,7 +1027,7 @@ export function DiffPanel({
                     {!activeCollapsed && unmatched.length > 0 && (
                         <div className="diff-unmatched-footer">
                             <div className="diff-unmatched-title">
-                                Additional comments ({unmatched.length})
+                                {t("Additional comments ({count})", { count: unmatched.length })}
                             </div>
                             {unmatched.map(renderComment)}
                         </div>

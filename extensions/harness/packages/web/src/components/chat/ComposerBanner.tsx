@@ -12,6 +12,7 @@ import {
     type KeyboardEvent,
 } from "react";
 import { formatJsonPayload } from "../../lib/format.js";
+import { useI18n } from "../../lib/i18n.js";
 import "../../styles/composer.css";
 import * as Ic from "../ui/Icons.js";
 import { Input } from "../ui/Input.js";
@@ -60,6 +61,7 @@ function ApprovalBannerCard({
     approval: C.ApprovalRecord;
     onResolve: (p: ResolveApprovalPayload) => Promise<void>;
 }) {
+    const { t } = useI18n();
     const [expanded, setExpanded] = useState(false);
     const [menuOpen, setMenuOpen] = useState(false);
     const { busy, run } = useAsyncAction();
@@ -174,7 +176,7 @@ function ApprovalBannerCard({
                                 size={12}
                                 className={`chevron-rot${expanded ? " chevron-rot--open" : ""}`}
                             />
-                            <span>Details</span>
+                            <span>{t("Details")}</span>
                         </button>
                     )}
                     <Btn
@@ -183,7 +185,7 @@ function ApprovalBannerCard({
                         icon={<Ic.CheckIcon size={12} />}
                         onClick={() => decide("approve")}
                     >
-                        Approve
+                        {t("Approve")}
                     </Btn>
                     <Btn
                         variant="danger"
@@ -191,17 +193,17 @@ function ApprovalBannerCard({
                         icon={<Ic.XIcon size={12} />}
                         onClick={() => decide("deny")}
                     >
-                        Deny
+                        {t("Deny")}
                     </Btn>
                     <div ref={wrapRef} className="approval-more-wrap">
                         <button
                             ref={trigRef}
                             type="button"
                             className="approval-more-btn"
-                            aria-label="More approval rules"
+                            aria-label={t("More approval rules")}
                             aria-haspopup="menu"
                             aria-expanded={menuOpen}
-                            title="Persistent approval rules"
+                            title={t("Persistent approval rules")}
                             disabled={busy}
                             onClick={() => setMenuOpen((p) => !p)}
                         >
@@ -213,12 +215,12 @@ function ApprovalBannerCard({
                                 className="approval-more-menu"
                                 style={menuStyle}
                                 role="menu"
-                                aria-label="Persistent approval rules"
+                                aria-label={t("Persistent approval rules")}
                                 data-testid="approval-rules-menu"
                             >
                                 {suggested.label && (
                                     <div className="approval-more-rule-caption">
-                                        Rule: {suggested.label}
+                                        {t("Rule: {label}", { label: suggested.label })}
                                     </div>
                                 )}
                                 {RULE_ITEMS.map(([dec, title, hint, warn]) => (
@@ -230,8 +232,8 @@ function ApprovalBannerCard({
                                         disabled={busy}
                                         onClick={() => decide(dec)}
                                     >
-                                        <span className="approval-more-item-title">{title}</span>
-                                        <span className="approval-more-item-hint">{hint}</span>
+                                        <span className="approval-more-item-title">{t(title)}</span>
+                                        <span className="approval-more-item-hint">{t(hint)}</span>
                                     </button>
                                 ))}
                             </div>
@@ -239,7 +241,9 @@ function ApprovalBannerCard({
                     </div>
                 </div>
             </div>
-            {suggested.label && <div className="banner-rule-hint">Rule: {suggested.label}</div>}
+            {suggested.label && (
+                <div className="banner-rule-hint">{t("Rule: {label}", { label: suggested.label })}</div>
+            )}
             {expanded && payload && (
                 <pre className="payload-pre" dir="ltr" data-testid="approval-input-payload">
                     {payload}
@@ -260,6 +264,7 @@ function QueuedTurnRow({
     onEdit?: (id: string, m: string) => void;
     onCancel?: (id: string) => void;
 }) {
+    const { t } = useI18n();
     const [editing, setEditing] = useState(false);
     const [draft, setDraft] = useState(turn.inputText);
     const taRef = useRef<HTMLTextAreaElement | null>(null);
@@ -308,7 +313,7 @@ function QueuedTurnRow({
                 <textarea
                     ref={taRef}
                     className="queued-turn-textarea"
-                    aria-label="Edit queued message"
+                    aria-label={t("Edit queued message")}
                     value={draft}
                     autoFocus
                     rows={1}
@@ -317,11 +322,11 @@ function QueuedTurnRow({
                 />
                 <div className="queued-turn-edit-bar">
                     <span className="queued-turn-edit-hint">
-                        Shift+Enter newline · ⌘/Ctrl+Enter save · Esc cancel
+                        {t("Shift+Enter newline · ⌘/Ctrl+Enter save · Esc cancel")}
                     </span>
                     <div className="queued-turn-edit-actions">
                         <Btn variant="primary" type="submit" disabled={!draft.trim()}>
-                            Save
+                            {t("Save")}
                         </Btn>
                         <Btn
                             variant="ghost"
@@ -330,7 +335,7 @@ function QueuedTurnRow({
                                 setEditing(false);
                             }}
                         >
-                            Cancel
+                            {t("Cancel")}
                         </Btn>
                     </div>
                 </div>
@@ -359,7 +364,7 @@ function QueuedTurnRow({
                         icon={<Ic.ArrowUpIcon size={11} />}
                         onClick={() => onSteer(turn.id, turn.inputText)}
                     >
-                        Send now
+                        {t("Send now")}
                     </Btn>
                 )}
                 {onEdit && (
@@ -372,7 +377,7 @@ function QueuedTurnRow({
                             setEditing(true);
                         }}
                     >
-                        Edit
+                        {t("Edit")}
                     </Btn>
                 )}
                 {onCancel && (
@@ -382,7 +387,7 @@ function QueuedTurnRow({
                         icon={<Ic.XIcon size={12} />}
                         onClick={() => onCancel(turn.id)}
                     >
-                        Cancel
+                        {t("Cancel")}
                     </Btn>
                 )}
             </div>
@@ -403,6 +408,7 @@ export function ComposerBanner({
     onApplyToken,
     onClearToken,
 }: ComposerBannerProps) {
+    const { t } = useI18n();
     const [tokenInput, setTokenInput] = useState("");
     const [approvalsExpanded, setApprovalsExpanded] = useState(false);
 
@@ -430,10 +436,10 @@ export function ComposerBanner({
                             />
                             <strong style={{ fontSize: 12.5 }}>
                                 {connectionState === "auth_failed"
-                                    ? "Authentication required"
+                                    ? t("Authentication required")
                                     : connectionState === "reconnecting"
-                                      ? "Reconnecting to daemon..."
-                                      : "Disconnected from daemon"}
+                                      ? t("Reconnecting to daemon...")
+                                      : t("Disconnected from daemon")}
                             </strong>
                             {connectionError && (
                                 <span style={{ fontSize: 11.5, color: "var(--text-secondary)" }}>
@@ -443,7 +449,7 @@ export function ComposerBanner({
                         </div>
                         {connectionState !== "auth_failed" && (
                             <Btn icon={<Ic.RefreshIcon size={12} />} onClick={onResync}>
-                                Reconnect
+                                {t("Reconnect")}
                             </Btn>
                         )}
                     </div>
@@ -463,13 +469,13 @@ export function ComposerBanner({
                             <Input
                                 type="password"
                                 size="sm"
-                                aria-label="Daemon access token"
-                                placeholder="Paste access token..."
+                                aria-label={t("Daemon access token")}
+                                placeholder={t("Paste access token...")}
                                 value={tokenInput}
                                 onChange={(e) => setTokenInput(e.target.value)}
                             />
                             <Btn variant="primary" type="submit" disabled={!tokenInput.trim()}>
-                                Apply &amp; Reconnect
+                                {t("Apply & Reconnect")}
                             </Btn>
                             <Btn
                                 variant="ghost"
@@ -478,7 +484,7 @@ export function ComposerBanner({
                                     onClearToken();
                                 }}
                             >
-                                Clear Token
+                                {t("Clear Token")}
                             </Btn>
                         </form>
                     )}
@@ -489,7 +495,7 @@ export function ComposerBanner({
                 <div className="banner-card" data-testid="queued-turns-banner">
                     <div className="banner-card-top">
                         <div className="banner-card-meta">
-                            <Tag variant="blue">Queued ({queuedTurns.length})</Tag>
+                            <Tag variant="blue">{t("Queued ({count})", { count: queuedTurns.length })}</Tag>
                         </div>
                     </div>
                     <div className="queued-turn-list">
@@ -515,7 +521,7 @@ export function ComposerBanner({
                                     size={14}
                                     style={{ color: "var(--accent-amber)", flexShrink: 0 }}
                                 />
-                                <span>{pendingApprovals.length} pending approvals</span>
+                                <span>{t("{count} pending approvals", { count: pendingApprovals.length })}</span>
                             </div>
                             <button
                                 type="button"
@@ -526,12 +532,12 @@ export function ComposerBanner({
                                 {approvalsExpanded ? (
                                     <>
                                         <Ic.ChevronDownIcon size={12} />
-                                        <span>Collapse</span>
+                                        <span>{t("Collapse")}</span>
                                     </>
                                 ) : (
                                     <>
                                         <Ic.ChevronRightIcon size={12} />
-                                        <span>Show all ({pendingApprovals.length})</span>
+                                        <span>{t("Show all ({count})", { count: pendingApprovals.length })}</span>
                                     </>
                                 )}
                             </button>

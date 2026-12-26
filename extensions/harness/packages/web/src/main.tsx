@@ -6,9 +6,11 @@ import "./styles/tokens.css";
 import "./styles/global.css";
 import { createRoot } from "react-dom/client";
 import { App } from "./App.js";
+import { initLocale } from "./lib/i18n.js";
 import { initTheme } from "./lib/theme.js";
 
 initTheme();
+initLocale();
 
 const rootEl = document.getElementById("root");
 if (rootEl !== null) {

@@ -10,6 +10,7 @@ import {
     type ReactNode,
 } from "react";
 import { createPortal } from "react-dom";
+import { useI18n } from "../../lib/i18n.js";
 import "../../styles/settings.css";
 import * as Ic from "./Icons.js";
 
@@ -62,7 +63,7 @@ export function PopoverMenu({
     value,
     options,
     onChange,
-    placeholder = "Select...",
+    placeholder,
     ariaLabel,
     id,
     disabled = false,
@@ -72,8 +73,11 @@ export function PopoverMenu({
     className,
     triggerContent,
     searchable,
-    searchPlaceholder = "Filter...",
+    searchPlaceholder,
 }: PopoverMenuProps) {
+    const { t } = useI18n();
+    const effPlaceholder = placeholder ?? t("Select...");
+    const effSearchPlaceholder = searchPlaceholder ?? t("Filter...");
     const [open, setOpen] = useState(false);
     const [activeIdx, setActiveIdx] = useState(0);
     const [query, setQuery] = useState("");
@@ -266,7 +270,7 @@ export function PopoverMenu({
                         type="text"
                         className="popover-menu-search-input"
                         aria-label={`Filter ${ariaLabel}`}
-                        placeholder={searchPlaceholder}
+                        placeholder={effSearchPlaceholder}
                         value={query}
                         onChange={(e) => {
                             setQuery(e.target.value);
@@ -278,7 +282,7 @@ export function PopoverMenu({
                         <button
                             type="button"
                             className="popover-menu-search-clear"
-                            aria-label="Clear filter"
+                            aria-label={t("Clear filter")}
                             onClick={() => {
                                 setQuery("");
                                 setActiveIdx(0);
@@ -293,7 +297,7 @@ export function PopoverMenu({
             <div className="popover-menu-items">
                 {!filtered.length ? (
                     <div className="popover-menu-empty" role="status">
-                        No matches
+                        {t("No matches")}
                     </div>
                 ) : (
                     filtered.map((opt, idx) => {
@@ -371,7 +375,7 @@ export function PopoverMenu({
                                 <span className="popover-menu-icon">{selected.icon}</span>
                             )}
                             <span className="popover-menu-label">
-                                {selected?.label ?? placeholder}
+                                {selected?.label ?? effPlaceholder}
                             </span>
                         </span>
                         <Ic.ChevronDownIcon
