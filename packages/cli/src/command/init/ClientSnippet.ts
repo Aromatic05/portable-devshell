@@ -89,26 +89,6 @@ export function buildClientSnippet(
                 snippet: baseInstanceEndpoint,
                 title: "OpenAI / ChatGPT",
             };
-        case "agy": {
-            const agyEndpoint = `${baseInstanceEndpoint}/agy-session`;
-            return {
-                client,
-                endpoint: agyEndpoint,
-                note: `${fallbackPrefix}Add to ~/.gemini/config/mcp_config.json (Antigravity MCP settings). Uses /agy-session for automatic per-conversation session binding.`,
-                snippet: JSON.stringify(
-                    {
-                        mcpServers: {
-                            [`devshell-${instanceName}`]: {
-                                url: agyEndpoint,
-                            },
-                        },
-                    },
-                    null,
-                    2,
-                ),
-                title: "Antigravity (agy)",
-            };
-        }
     }
 }
 
