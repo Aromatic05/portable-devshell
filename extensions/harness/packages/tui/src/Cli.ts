@@ -22,78 +22,33 @@ export interface HarnessTuiCliOptions {
     readonly help: boolean;
 }
 
-export interface DiscoveredLocalRuntime {
-    readonly url: string;
-    readonly wsUrl: string;
-    readonly token?: string;
-}
-
-export type ResolvedCliConnection =
-    | {
-          readonly ok: true;
-          readonly options: HarnessTuiCliOptions;
-          readonly discovered: boolean;
-      }
-    | {
-          readonly ok: false;
-          readonly error: string;
-      };
-
-function asNonEmptyString(value: unknown): string | undefined {
-    if (typeof value !== "string") {
-        return undefined;
-    }
-    const trimmed = value.trim();
-    return trimmed.length > 0 ? trimmed : undefined;
-}
-
-function isProcessAlive(pid: number): boolean {
-    if (!Number.isInteger(pid) || pid <= 0) {
-        return false;
-    }
+const nonEmpty = (v: unknown): string | undefined =>
+    typeof v === "string" && v.trim() ? v.trim() : undefined;
+const isProcessAlive = (pid: number): boolean => {
+    if (!Number.isInteger(pid) || pid <= 0) return false;
     try {
         process.kill(pid, 0);
         return true;
-    } catch (error: unknown) {
-        if (
-            typeof error === "object" &&
-            error !== null &&
-            "code" in error &&
-            (error as { readonly code?: unknown }).code === "EPERM"
-        ) {
-            return true;
-        }
-        return false;
+    } catch (e: unknown) {
+        return typeof e === "object" && e !== null && (e as { code?: unknown }).code === "EPERM";
     }
-}
-
-function deriveWsUrl(httpUrl: string): string {
-    const trimmed = httpUrl.replace(/\/+$/u, "");
-    if (trimmed.startsWith("https://")) {
-        return `wss://${trimmed.slice("https://".length)}/ws`;
-    }
-    if (trimmed.startsWith("http://")) {
-        return `ws://${trimmed.slice("http://".length)}/ws`;
-    }
-    if (trimmed.startsWith("ws://") || trimmed.startsWith("wss://")) {
-        return trimmed.endsWith("/ws") ? trimmed : `${trimmed}/ws`;
-    }
-    return `${trimmed}/ws`;
-}
+};
+const deriveWsUrl = (httpUrl: string) => {
+    const t = httpUrl.replace(/\/+$/u, "");
+    if (t.startsWith("https://")) return `wss://${t.slice(8)}/ws`;
+    if (t.startsWith("http://")) return `ws://${t.slice(7)}/ws`;
+    return (t.startsWith("ws://") || t.startsWith("wss://")) && t.endsWith("/ws") ? t : `${t}/ws`;
+};
 
 export function resolveDefaultDataDirs(env: NodeJS.ProcessEnv = process.env): string[] {
     const configured =
-        asNonEmptyString(env.DEVSHELL_HARNESS_DATA_DIR) ??
-        asNonEmptyString(env.DEVSHELL_HARNESS_HOME);
-    if (configured !== undefined) {
-        return [resolve(configured)];
-    }
-    const portableHome = asNonEmptyString(env.PORTABLE_DEVSHELL_HOME);
-    const controlHome =
-        portableHome !== undefined
-            ? join(resolve(portableHome), "control")
-            : join(homedir(), ".devshell", "control");
-    const xdgDataHome = asNonEmptyString(env.XDG_DATA_HOME) ?? join(homedir(), ".local", "share");
+        nonEmpty(env.DEVSHELL_HARNESS_DATA_DIR) ?? nonEmpty(env.DEVSHELL_HARNESS_HOME);
+    if (configured) return [resolve(configured)];
+    const portableHome = nonEmpty(env.PORTABLE_DEVSHELL_HOME);
+    const controlHome = portableHome
+        ? join(resolve(portableHome), "control")
+        : join(homedir(), ".devshell", "control");
+    const xdgDataHome = nonEmpty(env.XDG_DATA_HOME) ?? join(homedir(), ".local", "share");
     return [
         join(controlHome, "extensions", "state", "harness"),
         join(homedir(), ".devshell", "extensions", "harness"),
@@ -101,201 +56,94 @@ export function resolveDefaultDataDirs(env: NodeJS.ProcessEnv = process.env): st
     ];
 }
 
-export function discoverLocalRuntime(
-    dataDir?: string,
-    env: NodeJS.ProcessEnv = process.env,
-): DiscoveredLocalRuntime | undefined {
-    const candidateDirs =
-        dataDir !== undefined && dataDir.trim().length > 0
-            ? [resolve(dataDir.trim())]
-            : resolveDefaultDataDirs(env);
-
-    for (const resolvedDir of candidateDirs) {
-        const runtimeFilePath = join(resolvedDir, "runtime.json");
-
-        let raw: string;
+export function discoverLocalRuntime(dataDir?: string, env: NodeJS.ProcessEnv = process.env) {
+    const dirs = nonEmpty(dataDir) ? [resolve(dataDir!.trim())] : resolveDefaultDataDirs(env);
+    for (const dir of dirs) {
         try {
-            raw = readFileSync(runtimeFilePath, "utf8");
+            const parsed: unknown = JSON.parse(readFileSync(join(dir, "runtime.json"), "utf8"));
+            if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) continue;
+            const rec = parsed as Record<string, unknown>;
+            const url =
+                typeof rec.pid === "number" && isProcessAlive(rec.pid)
+                    ? nonEmpty(rec.url)
+                    : undefined;
+            if (!url) continue;
+            return {
+                url,
+                wsUrl: nonEmpty(rec.wsUrl) ?? deriveWsUrl(url),
+                token: nonEmpty(rec.token) ?? nonEmpty(rec.gatewayToken),
+            };
         } catch {
             continue;
         }
-
-        let parsed: unknown;
-        try {
-            parsed = JSON.parse(raw);
-        } catch {
-            continue;
-        }
-
-        if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
-            continue;
-        }
-
-        const record = parsed as Record<string, unknown>;
-        const pid = record.pid;
-        if (typeof pid !== "number" || !isProcessAlive(pid)) {
-            continue;
-        }
-
-        const url = asNonEmptyString(record.url);
-        if (url === undefined) {
-            continue;
-        }
-
-        const wsUrl = asNonEmptyString(record.wsUrl) ?? deriveWsUrl(url);
-        const token = asNonEmptyString(record.token) ?? asNonEmptyString(record.gatewayToken);
-
-        return { url, wsUrl, token };
     }
-
     return undefined;
 }
 
-function readOptionValue(
-    argv: readonly string[],
-    index: number,
-    flag: string,
-): { readonly value: string; readonly nextIndex: number } {
-    const raw = argv[index];
-    const eqIndex = raw.indexOf("=");
-    if (eqIndex !== -1) {
-        return { value: raw.slice(eqIndex + 1), nextIndex: index };
-    }
-    const next = argv[index + 1];
-    if (next === undefined || next.startsWith("-")) {
+function readOpt(argv: readonly string[], i: number, flag: string) {
+    const eq = argv[i].indexOf("=");
+    if (eq !== -1) return { value: argv[i].slice(eq + 1), next: i };
+    const next = argv[i + 1];
+    if (next === undefined || next.startsWith("-"))
         throw new Error(`Option ${flag} requires a value.`);
-    }
-    return { value: next, nextIndex: index + 1 };
+    return { value: next, next: i + 1 };
 }
 
-function detectExplicitConnectionArgs(
-    argv: readonly string[],
-    env: NodeJS.ProcessEnv,
-): { readonly hasExplicitUrl: boolean; readonly hasExplicitToken: boolean } {
-    let hasExplicitUrl = asNonEmptyString(env.DEVSHELL_HARNESS_URL) !== undefined;
-    let hasExplicitToken =
-        asNonEmptyString(env.DEVSHELL_HARNESS_TOKEN) !== undefined ||
-        asNonEmptyString(env.DEVSHELL_GATEWAY_TOKEN) !== undefined;
-
-    for (let i = 0; i < argv.length; i += 1) {
-        const arg = argv[i];
-        if (arg === "--url" || arg.startsWith("--url=")) {
-            hasExplicitUrl = true;
-            if (arg === "--url") {
-                i += 1;
-            }
-            continue;
-        }
-        if (arg === "--token" || arg.startsWith("--token=")) {
-            hasExplicitToken = true;
-            if (arg === "--token") {
-                i += 1;
-            }
-            continue;
-        }
-        if (arg === "--thread") {
-            i += 1;
-            continue;
-        }
-        if (arg === "--inline") {
-            continue;
-        }
-    }
-
-    return { hasExplicitUrl, hasExplicitToken };
-}
-
-export function parseCliArgs(
-    argv: readonly string[],
-    env: NodeJS.ProcessEnv = process.env,
-): HarnessTuiCliOptions {
-    let url = env.DEVSHELL_HARNESS_URL?.trim() || DEFAULT_HARNESS_URL;
-    let token =
-        env.DEVSHELL_HARNESS_TOKEN?.trim() || env.DEVSHELL_GATEWAY_TOKEN?.trim() || undefined;
+function parseCliWithMeta(argv: readonly string[], env: NodeJS.ProcessEnv = process.env) {
+    let url = nonEmpty(env.DEVSHELL_HARNESS_URL) ?? DEFAULT_HARNESS_URL;
+    let token = nonEmpty(env.DEVSHELL_HARNESS_TOKEN) ?? nonEmpty(env.DEVSHELL_GATEWAY_TOKEN);
+    let hasExplicitUrl = nonEmpty(env.DEVSHELL_HARNESS_URL) !== undefined;
+    let hasExplicitToken = token !== undefined;
     let thread: string | undefined;
-    let inline = false;
-    let help = false;
-
+    let [inline, help] = [false, false];
     for (let i = 0; i < argv.length; i += 1) {
         const arg = argv[i];
-        if (arg === "--help" || arg === "-h") {
-            help = true;
-            continue;
+        if (arg === "--help" || arg === "-h") help = true;
+        else if (arg === "--inline") inline = true;
+        else {
+            const flag = ["--url", "--token", "--thread"].find(
+                (f) => arg === f || arg.startsWith(`${f}=`),
+            );
+            if (!flag) throw new Error(`Unknown argument: ${arg}`);
+            const p = readOpt(argv, i, flag);
+            i = p.next;
+            if (flag === "--url") [url, hasExplicitUrl] = [p.value, true];
+            else if (flag === "--token") [token, hasExplicitToken] = [p.value, true];
+            else thread = p.value;
         }
-        if (arg === "--inline") {
-            inline = true;
-            continue;
-        }
-        if (arg === "--url" || arg.startsWith("--url=")) {
-            const parsed = readOptionValue(argv, i, "--url");
-            url = parsed.value;
-            i = parsed.nextIndex;
-            continue;
-        }
-        if (arg === "--token" || arg.startsWith("--token=")) {
-            const parsed = readOptionValue(argv, i, "--token");
-            token = parsed.value;
-            i = parsed.nextIndex;
-            continue;
-        }
-        if (arg === "--thread" || arg.startsWith("--thread=")) {
-            const parsed = readOptionValue(argv, i, "--thread");
-            thread = parsed.value;
-            i = parsed.nextIndex;
-            continue;
-        }
-        throw new Error(`Unknown argument: ${arg}`);
     }
-
-    return { url, token, thread, ...(inline ? { inline: true } : {}), help };
+    return {
+        options: { url, token, thread, ...(inline ? { inline: true } : {}), help },
+        hasExplicitUrl,
+        hasExplicitToken,
+    };
 }
+
+export const parseCliArgs = (argv: readonly string[], env: NodeJS.ProcessEnv = process.env) =>
+    parseCliWithMeta(argv, env).options;
 
 export function resolveCliConnection(
     argv: readonly string[],
     env: NodeJS.ProcessEnv = process.env,
     dataDir?: string,
-): ResolvedCliConnection {
-    const options = parseCliArgs(argv, env);
-    if (options.help) {
-        return { ok: true, options, discovered: false };
-    }
-
-    const { hasExplicitUrl, hasExplicitToken } = detectExplicitConnectionArgs(argv, env);
-    if (!hasExplicitUrl && !hasExplicitToken) {
-        const discovered = discoverLocalRuntime(dataDir, env);
-        if (discovered === undefined) {
-            return { ok: false, error: NO_RUNNING_DAEMON_MESSAGE };
-        }
-        return {
-            ok: true,
-            options: {
-                ...options,
-                url: discovered.url,
-                token: discovered.token,
-            },
-            discovered: true,
-        };
-    }
-
-    if (!hasExplicitUrl && hasExplicitToken) {
-        const discovered = discoverLocalRuntime(dataDir, env);
-        if (discovered !== undefined) {
-            return {
-                ok: true,
-                options: {
-                    ...options,
-                    url: discovered.url,
-                },
-                discovered: true,
-            };
-        }
-    }
-
-    return { ok: true, options, discovered: false };
+) {
+    const { options, hasExplicitUrl, hasExplicitToken } = parseCliWithMeta(argv, env);
+    if (options.help || hasExplicitUrl) return { ok: true as const, options, discovered: false };
+    const discovered = discoverLocalRuntime(dataDir, env);
+    if (!discovered)
+        return hasExplicitToken
+            ? { ok: true as const, options, discovered: false }
+            : { ok: false as const, error: NO_RUNNING_DAEMON_MESSAGE };
+    const tokenOpt = hasExplicitToken ? {} : { token: discovered.token };
+    return {
+        ok: true as const,
+        options: { ...options, url: discovered.url, ...tokenOpt },
+        discovered: true,
+    };
 }
 
-export function formatCliUsage(): string {
-    return [
+export const formatCliUsage = (): string =>
+    [
         "Usage: devshell-harness-tui [options]",
         "",
         "Options:",
@@ -308,33 +156,14 @@ export function formatCliUsage(): string {
         "Environment:",
         "  DEVSHELL_HARNESS_DATA_DIR  Directory containing runtime.json (default: ~/.devshell/extensions/harness)",
     ].join("\n");
-}
-
 export const formatCliHelp = formatCliUsage;
 
-export function createDynamicTokenResolver(
+export const createDynamicTokenResolver = (
     options: HarnessTuiCliOptions,
-    discoveredToken: boolean,
+    discovered: boolean,
     dataDir?: string,
     env: NodeJS.ProcessEnv = process.env,
-): (() => string | undefined) | undefined {
-    if (!discoveredToken) {
-        return undefined;
-    }
-    return () => discoverLocalRuntime(dataDir, env)?.token ?? options.token;
-}
-
-export function createDynamicUrlResolver(
-    options: HarnessTuiCliOptions,
-    discoveredUrl: boolean,
-    dataDir?: string,
-    env: NodeJS.ProcessEnv = process.env,
-): (() => string) | undefined {
-    if (!discoveredUrl) {
-        return undefined;
-    }
-    return () => discoverLocalRuntime(dataDir, env)?.url ?? options.url;
-}
+) => (discovered ? () => discoverLocalRuntime(dataDir, env)?.token ?? options.token : undefined);
 
 export async function runHarnessTuiCli(
     argv: readonly string[] = process.argv.slice(2),
@@ -346,13 +175,8 @@ export async function runHarnessTuiCli(
         process.exitCode = 1;
         return;
     }
-
-    const { options } = resolved;
-    if (options.help) {
-        process.stdout.write(`${formatCliUsage()}\n`);
-        return;
-    }
-
+    const { options, discovered } = resolved;
+    if (options.help) return void process.stdout.write(`${formatCliUsage()}\n`);
     if (!process.stdin.isTTY) {
         process.stderr.write(
             "devshell-harness-tui requires an interactive TTY (stdin is not a TTY).\n",
@@ -360,39 +184,35 @@ export async function runHarnessTuiCli(
         process.exitCode = 1;
         return;
     }
-
-    const { hasExplicitToken } = detectExplicitConnectionArgs(argv, env);
-    const getBaseUrl = createDynamicUrlResolver(options, resolved.discovered, undefined, env);
+    const hasExplicitToken = parseCliWithMeta(argv, env).hasExplicitToken;
+    const getBaseUrl = discovered
+        ? () => discoverLocalRuntime(undefined, env)?.url ?? options.url
+        : undefined;
     const getToken = createDynamicTokenResolver(
         options,
-        resolved.discovered && !hasExplicitToken,
+        discovered && !hasExplicitToken,
         undefined,
         env,
     );
+    const wsFactory = (wsUrl: string) =>
+        createNodeWebSocketFactory({ token: getToken ? getToken() : options.token })(wsUrl);
     const client = new HarnessClient({
         baseUrl: options.url,
-        ...(getBaseUrl !== undefined ? { getBaseUrl } : {}),
+        ...(getBaseUrl ? { getBaseUrl } : {}),
         token: options.token,
-        ...(getToken !== undefined ? { getToken } : {}),
+        ...(getToken ? { getToken } : {}),
         clientKind: "tui",
-        webSocketFactory: (wsUrl: string) =>
-            createNodeWebSocketFactory({
-                token: getToken !== undefined ? getToken() : options.token,
-            })(wsUrl),
+        webSocketFactory: wsFactory,
     });
-
     const inlineMode = Boolean(options.inline);
-    const diffStdout = new DiffStdoutStream(process.stdout, {
-        mode: inlineMode ? "inline" : "alt-screen",
-    });
+    const mode = inlineMode ? "inline" : "alt-screen";
+    const diffStdout = new DiffStdoutStream(process.stdout, { mode });
     const screenSession = new TerminalScreenSession({
         stdout: process.stdout,
         stdin: process.stdin,
         diffStream: diffStdout,
     });
-
     client.connect();
-
     screenSession.enter({
         altScreen: !inlineMode,
         bracketedPaste: true,
@@ -402,111 +222,77 @@ export async function runHarnessTuiCli(
 
     let cleanedUp = false;
     let instance: ReturnType<typeof render> | undefined;
-
-    const cleanup = (): void => {
-        if (cleanedUp) {
-            return;
+    const safe = (fn: () => void) => {
+        try {
+            fn();
+        } catch {
+            // ignore teardown errors
         }
+    };
+    const cleanup = () => {
+        if (cleanedUp) return;
         cleanedUp = true;
-        try {
-            instance?.unmount();
-        } catch {
-            // ignore unmount errors during forced teardown
-        }
-        try {
-            screenSession.leave();
-        } catch {
-            // ignore terminal restore errors
-        }
-        try {
-            diffStdout.end();
-            diffStdout.dispose();
-        } catch {
-            // ignore stream cleanup errors
-        }
-        try {
-            if (
-                process.stdin.isTTY &&
-                process.stdin.isRaw &&
-                typeof process.stdin.setRawMode === "function"
-            ) {
-                process.stdin.setRawMode(false);
-            }
-            if (typeof process.stdin.pause === "function") {
-                process.stdin.pause();
-            }
-            if (typeof process.stdin.unref === "function") {
-                process.stdin.unref();
-            }
-        } catch {
-            // ignore raw mode restore errors
-        }
+        safe(() => instance?.unmount());
+        safe(() => screenSession.leave());
+        safe(() => (diffStdout.end(), diffStdout.dispose()));
+        safe(() => {
+            if (process.stdin.isTTY && process.stdin.isRaw) process.stdin.setRawMode?.(false);
+            process.stdin.pause?.();
+            process.stdin.unref?.();
+        });
         client.disconnect();
     };
-
-    const handleFatalError = (error: unknown): void => {
+    const onFatal = (error: unknown) => {
         cleanup();
-        const message = error instanceof Error ? (error.stack ?? error.message) : String(error);
-        process.stderr.write(`devshell-harness-tui fatal error: ${message}\n`);
+        const detail = error instanceof Error ? (error.stack ?? error.message) : String(error);
+        process.stderr.write(`devshell-harness-tui fatal error: ${detail}\n`);
         process.exitCode = 1;
     };
-
     const signals: readonly NodeJS.Signals[] = ["SIGINT", "SIGTERM", "SIGHUP"];
-    for (const signal of signals) {
-        process.on(signal, cleanup);
-    }
-    process.on("uncaughtException", handleFatalError);
-    process.on("unhandledRejection", handleFatalError);
-
+    const bind = (m: "on" | "off") => {
+        for (const s of signals) process[m](s, cleanup);
+        process[m]("uncaughtException", onFatal);
+        process[m]("unhandledRejection", onFatal);
+    };
+    bind("on");
     try {
-        instance = render(
-            React.createElement(HarnessTuiApp, {
-                client,
-                initialThreadId: options.thread,
-                screenSession,
-                diffStdout,
-                inlineMode,
-                stdin: process.stdin,
-                onQuit: () => {
-                    cleanup();
-                },
-            }),
-            {
-                stdout: diffStdout as unknown as NodeJS.WriteStream,
-                stdin: process.stdin,
-                exitOnCtrlC: false,
-                patchConsole: false,
-            },
-        );
+        const el = React.createElement(HarnessTuiApp, {
+            client,
+            initialThreadId: options.thread,
+            screenSession,
+            diffStdout,
+            inlineMode,
+            stdin: process.stdin,
+            onQuit: cleanup,
+        });
+        const stdout = diffStdout as unknown as NodeJS.WriteStream;
+        instance = render(el, {
+            stdout,
+            stdin: process.stdin,
+            exitOnCtrlC: false,
+            patchConsole: false,
+        });
         await instance.waitUntilExit();
     } finally {
-        for (const signal of signals) {
-            process.off(signal, cleanup);
-        }
-        process.off("uncaughtException", handleFatalError);
-        process.off("unhandledRejection", handleFatalError);
+        bind("off");
         cleanup();
     }
 }
 
-function isExecutedDirectly(): boolean {
+const isExecutedDirectly = (): boolean => {
     const entry = process.argv[1];
-    if (entry === undefined) {
-        return false;
-    }
+    if (!entry) return false;
     try {
-        const currentFile = realpathSync(fileURLToPath(import.meta.url));
-        const invokedFile = realpathSync(resolve(entry));
-        return currentFile === invokedFile;
+        return realpathSync(fileURLToPath(import.meta.url)) === realpathSync(resolve(entry));
     } catch {
         return false;
     }
-}
-
+};
 if (isExecutedDirectly()) {
     void runHarnessTuiCli().catch((error: unknown) => {
-        const message = error instanceof Error ? error.message : String(error);
-        process.stderr.write(`devshell-harness-tui: ${message}\n`);
+        process.stderr.write(
+            `devshell-harness-tui: ${error instanceof Error ? error.message : String(error)}\n`,
+        );
         process.exitCode = 1;
     });
 }

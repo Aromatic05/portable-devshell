@@ -10,184 +10,79 @@ export interface NodeWebSocketAdapterOptions {
 }
 
 type EventListenerFn = (event: unknown) => void;
-
-function hasHeaderCaseInsensitive(
-    headers: Readonly<Record<string, string>>,
-    name: string,
-): boolean {
-    const target = name.toLowerCase();
-    for (const key of Object.keys(headers)) {
-        if (key.toLowerCase() === target) {
-            return true;
-        }
-    }
-    return false;
-}
+const hasHeader = (h: Readonly<Record<string, string>>, name: string) =>
+    Object.keys(h).some((k) => k.toLowerCase() === name.toLowerCase());
 
 export function buildAuthHeaders(options?: NodeWebSocketAdapterOptions): Record<string, string> {
-    const headers: Record<string, string> = {};
-    if (options?.headers !== undefined) {
-        for (const [key, value] of Object.entries(options.headers)) {
-            headers[key] = value;
-        }
-    }
-
+    const headers: Record<string, string> = { ...options?.headers };
     const token = options?.token?.trim();
-    const gatewayToken = options?.gatewayToken?.trim();
-
-    if (
-        token !== undefined &&
-        token.length > 0 &&
-        !hasHeaderCaseInsensitive(headers, "authorization")
-    ) {
-        headers.Authorization = `Bearer ${token}`;
-    }
-
-    const effectiveGatewayToken =
-        gatewayToken !== undefined && gatewayToken.length > 0 ? gatewayToken : token;
-    if (
-        effectiveGatewayToken !== undefined &&
-        effectiveGatewayToken.length > 0 &&
-        !hasHeaderCaseInsensitive(headers, "x-devshell-gateway-token")
-    ) {
-        headers["x-devshell-gateway-token"] = effectiveGatewayToken;
-    }
-
+    const gwToken = options?.gatewayToken?.trim() || token;
+    if (token && !hasHeader(headers, "authorization")) headers.Authorization = `Bearer ${token}`;
+    if (gwToken && !hasHeader(headers, "x-devshell-gateway-token"))
+        headers["x-devshell-gateway-token"] = gwToken;
     return headers;
 }
 
-function rawDataToString(data: RawData): string {
-    if (typeof data === "string") {
-        return data;
-    }
-    if (Buffer.isBuffer(data)) {
-        return data.toString("utf8");
-    }
-    if (Array.isArray(data)) {
-        return Buffer.concat(data).toString("utf8");
-    }
-    return Buffer.from(data).toString("utf8");
-}
+const rawDataToString = (d: RawData): string =>
+    typeof d === "string"
+        ? d
+        : Buffer.isBuffer(d)
+          ? d.toString("utf8")
+          : Array.isArray(d)
+            ? Buffer.concat(d).toString("utf8")
+            : Buffer.from(d).toString("utf8");
 
 export class NodeWebSocketAdapter implements WebSocketLike {
     private readonly socket: WebSocket;
-    private readonly listenerDetachers = new Map<string, Map<EventListenerFn, () => void>>();
-
+    private readonly detachers = new Map<string, Map<EventListenerFn, () => void>>();
     constructor(url: string, options?: NodeWebSocketAdapterOptions) {
         const headers = buildAuthHeaders(options);
-        const clientOptions: WebSocket.ClientOptions = {
-            ...(Object.keys(headers).length > 0 ? { headers } : {}),
+        const opts: WebSocket.ClientOptions = {
+            ...(Object.keys(headers).length ? { headers } : {}),
             ...(options?.handshakeTimeoutMs !== undefined
                 ? { handshakeTimeout: options.handshakeTimeoutMs }
                 : {}),
         };
-        const protocols = options?.protocols;
+        const p = options?.protocols;
         this.socket =
-            protocols !== undefined
-                ? new WebSocket(
-                      url,
-                      typeof protocols === "string" ? protocols : [...protocols],
-                      clientOptions,
-                  )
-                : new WebSocket(url, clientOptions);
-        // Keep a persistent no-op error listener so detaching external listeners
-        // during disconnect or handshake timeout can never crash Node with an
-        // unhandled EventEmitter error.
+            p !== undefined
+                ? new WebSocket(url, typeof p === "string" ? p : [...p], opts)
+                : new WebSocket(url, opts);
         this.socket.on("error", () => {});
     }
-
-    get readyState(): number {
+    get readyState() {
         return this.socket.readyState;
     }
-
     send(data: string): void {
         this.socket.send(data);
     }
-
     close(code?: number, reason?: string): void {
-        if (this.socket.readyState === WebSocket.CONNECTING) {
-            this.socket.terminate();
-            return;
-        }
-        if (
-            this.socket.readyState === WebSocket.CLOSING ||
-            this.socket.readyState === WebSocket.CLOSED
-        ) {
-            return;
-        }
-        this.socket.close(code, reason);
+        const rs = this.socket.readyState;
+        if (rs === WebSocket.CONNECTING) this.socket.terminate();
+        else if (rs !== WebSocket.CLOSING && rs !== WebSocket.CLOSED)
+            this.socket.close(code, reason);
     }
-
     addEventListener(type: string, listener: EventListenerFn): void {
-        let detachersForType = this.listenerDetachers.get(type);
-        if (detachersForType === undefined) {
-            detachersForType = new Map();
-            this.listenerDetachers.set(type, detachersForType);
-        }
-        if (detachersForType.has(listener)) {
-            return;
-        }
-
-        switch (type) {
-            case "open": {
-                const wrapper = (): void => {
-                    listener({ type: "open" });
-                };
-                detachersForType.set(listener, () => {
-                    this.socket.off("open", wrapper);
-                });
-                this.socket.on("open", wrapper);
-                return;
-            }
-            case "message": {
-                const wrapper = (data: RawData): void => {
-                    listener({ type: "message", data: rawDataToString(data) });
-                };
-                detachersForType.set(listener, () => {
-                    this.socket.off("message", wrapper);
-                });
-                this.socket.on("message", wrapper);
-                return;
-            }
-            case "error": {
-                const wrapper = (error: Error): void => {
-                    listener({ type: "error", error, message: error.message });
-                };
-                detachersForType.set(listener, () => {
-                    this.socket.off("error", wrapper);
-                });
-                this.socket.on("error", wrapper);
-                return;
-            }
-            case "close": {
-                const wrapper = (code: number, reason: Buffer): void => {
-                    listener({
-                        type: "close",
-                        code,
-                        reason: reason.toString("utf8"),
-                    });
-                };
-                detachersForType.set(listener, () => {
-                    this.socket.off("close", wrapper);
-                });
-                this.socket.on("close", wrapper);
-                return;
-            }
-            default:
-                return;
-        }
+        const map = this.detachers.get(type) ?? this.detachers.set(type, new Map()).get(type)!;
+        if (map.has(listener)) return;
+        const handlers: Record<string, (...args: unknown[]) => void> = {
+            open: () => listener({ type: "open" }),
+            message: (d) => listener({ type: "message", data: rawDataToString(d as RawData) }),
+            error: (e) =>
+                listener({ type: "error", error: e as Error, message: (e as Error).message }),
+            close: (code, reason) =>
+                listener({ type: "close", code, reason: (reason as Buffer).toString("utf8") }),
+        };
+        const fn = handlers[type];
+        if (!fn) return;
+        map.set(listener, () => this.socket.off(type, fn));
+        this.socket.on(type, fn);
     }
-
     removeEventListener(type: string, listener: EventListenerFn): void {
-        const detachersForType = this.listenerDetachers.get(type);
-        if (detachersForType === undefined) {
-            return;
-        }
-        const detach = detachersForType.get(listener);
-        if (detach === undefined) {
-            return;
-        }
-        detachersForType.delete(listener);
+        const map = this.detachers.get(type);
+        const detach = map?.get(listener);
+        if (!detach) return;
+        map!.delete(listener);
         detach();
     }
 }

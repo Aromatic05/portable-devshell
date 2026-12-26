@@ -1,957 +1,420 @@
 import stringWidth from "string-width";
+import { splitComposerGraphemes } from "./ComposerState.js";
 
 const ESC = "\x1b";
 const RESET = `${ESC}[0m`;
 const ANSI_SGR_RE = new RegExp(`${ESC}\\[[0-9;]*m`, "gu");
-const graphemeSegmenter = new Intl.Segmenter(undefined, { granularity: "grapheme" });
+const MAX_CACHE = 16;
+const mdCache = new WeakMap<object, Map<string, readonly string[]>>();
+const useColor = (explicit?: boolean) =>
+    explicit ?? !(process.env.NO_COLOR !== undefined && process.env.NO_COLOR !== "");
+const style = (t: string, sgr: string, ansi: boolean) =>
+    !ansi || !t ? t : `${ESC}[${sgr}m${t}${RESET}`;
+const fnv1aHash = (text: string) => {
+    let h = 0x811c9dc5;
+    for (let i = 0; i < text.length; i += 1) h = Math.imul(h ^ text.charCodeAt(i), 0x01000193);
+    return (h >>> 0).toString(16);
+};
 
-const MAX_CACHE_ENTRIES_PER_KEY = 16;
-const markdownRenderCache = new WeakMap<object, Map<string, readonly string[]>>();
-
-export interface RenderMarkdownOptions {
-    readonly cacheKey?: object;
-    readonly ansi?: boolean;
-}
-
-export interface RenderDiffOptions {
-    readonly ansi?: boolean;
-}
-
-function shouldUseAnsi(explicit?: boolean): boolean {
-    if (explicit !== undefined) {
-        return explicit;
-    }
-    return !(process.env.NO_COLOR !== undefined && process.env.NO_COLOR !== "");
-}
-
-function style(text: string, sgrCode: string, useAnsi: boolean): string {
-    if (!useAnsi || text.length === 0) {
-        return text;
-    }
-    return `${ESC}[${sgrCode}m${text}${RESET}`;
-}
-
-function fnv1aHash(text: string): string {
-    let hash = 0x811c9dc5;
-    for (let i = 0; i < text.length; i += 1) {
-        hash ^= text.charCodeAt(i);
-        hash = Math.imul(hash, 0x01000193);
-    }
-    return (hash >>> 0).toString(16);
-}
-
-interface AnsiToken {
-    readonly kind: "ansi" | "grapheme";
-    readonly value: string;
-    readonly width: number;
-}
-
-function tokenizeAnsi(text: string): AnsiToken[] {
-    const tokens: AnsiToken[] = [];
+type Tok = { readonly a: boolean; readonly v: string; readonly w: number };
+function tokenizeAnsi(text: string): Tok[] {
+    const out: Tok[] = [];
     ANSI_SGR_RE.lastIndex = 0;
-    let lastIndex = 0;
-
-    const pushPlain = (segment: string): void => {
-        if (segment.length === 0) {
-            return;
-        }
-        for (const part of graphemeSegmenter.segment(segment)) {
-            tokens.push({
-                kind: "grapheme",
-                value: part.segment,
-                width: Math.max(0, stringWidth(part.segment)),
-            });
-        }
+    let last = 0;
+    const pushPlain = (seg: string) => {
+        for (const v of splitComposerGraphemes(seg))
+            out.push({ a: false, v, w: Math.max(0, stringWidth(v)) });
     };
-
-    let match: RegExpExecArray | null;
-    while ((match = ANSI_SGR_RE.exec(text)) !== null) {
-        if (match.index > lastIndex) {
-            pushPlain(text.slice(lastIndex, match.index));
-        }
-        tokens.push({ kind: "ansi", value: match[0], width: 0 });
-        lastIndex = match.index + match[0].length;
+    let m: RegExpExecArray | null;
+    while ((m = ANSI_SGR_RE.exec(text)) !== null) {
+        if (m.index > last) pushPlain(text.slice(last, m.index));
+        out.push({ a: true, v: m[0], w: 0 });
+        last = m.index + m[0].length;
     }
-    if (lastIndex < text.length) {
-        pushPlain(text.slice(lastIndex));
-    }
-    return tokens;
-}
-
-function updateActiveSgr(active: string[], sgr: string): void {
-    if (sgr === RESET || sgr === `${ESC}[m`) {
-        active.length = 0;
-    } else {
-        active.push(sgr);
-    }
-}
-
-function isWhitespaceToken(token: AnsiToken): boolean {
-    return token.kind === "grapheme" && /^\s+$/u.test(token.value);
-}
-
-function tokensWidth(tokens: readonly AnsiToken[]): number {
-    let total = 0;
-    for (const token of tokens) {
-        total += token.width;
-    }
-    return total;
-}
-
-function tokensToString(tokens: readonly AnsiToken[]): string {
-    let out = "";
-    for (const token of tokens) {
-        out += token.value;
-    }
+    if (last < text.length) pushPlain(text.slice(last));
     return out;
 }
+const updSgr = (active: string[], sgr: string) => {
+    if (sgr === RESET || sgr === `${ESC}[m`) active.length = 0;
+    else active.push(sgr);
+};
+const isWs = (t: Tok) => !t.a && /^\s+$/u.test(t.v);
+const trimEndWs = (ts: Tok[]) => {
+    while (ts.length && isWs(ts[ts.length - 1])) ts.pop();
+};
 
-function trimTrailingWhitespaceTokens(tokens: AnsiToken[]): void {
-    while (tokens.length > 0 && isWhitespaceToken(tokens[tokens.length - 1])) {
-        tokens.pop();
+function truncateAnsi(line: string, maxW: number, ansi: boolean): string {
+    const w = Math.max(0, Math.floor(maxW));
+    if (!w) return "";
+    if (stringWidth(line) <= w) return line;
+    if (w === 1) return "…";
+    const sgr: string[] = [];
+    let [out, used] = ["", 0];
+    for (const t of tokenizeAnsi(line)) {
+        if (t.a) {
+            out += t.v;
+            updSgr(sgr, t.v);
+        } else if (used + t.w <= w - 1) {
+            out += t.v;
+            used += t.w;
+        } else break;
     }
+    return `${out}…${ansi && sgr.length ? RESET : ""}`;
 }
 
-function wrapAnsiLine(
+export function wrapAnsi(
     line: string,
-    maxWidth: number,
-    options?: {
-        readonly firstPrefix?: string;
-        readonly continuationPrefix?: string;
-        readonly useAnsi?: boolean;
-    },
+    maxW: number,
+    ansi = true,
+    firstPfx = "",
+    contPfx = "",
 ): string[] {
-    const safeWidth = Math.max(1, Math.floor(maxWidth));
-    const useAnsi = options?.useAnsi ?? true;
-    const rawFirstPrefix = options?.firstPrefix ?? "";
-    const rawContPrefix = options?.continuationPrefix ?? "";
-
-    const firstPrefix =
-        stringWidth(rawFirstPrefix) >= safeWidth
-            ? truncateAnsiLine(rawFirstPrefix, Math.max(0, safeWidth - 1), useAnsi)
-            : rawFirstPrefix;
-    const contPrefix =
-        stringWidth(rawContPrefix) >= safeWidth
-            ? truncateAnsiLine(rawContPrefix, Math.max(0, safeWidth - 1), useAnsi)
-            : rawContPrefix;
-
-    const firstBudget = Math.max(1, safeWidth - stringWidth(firstPrefix));
-    const contBudget = Math.max(1, safeWidth - stringWidth(contPrefix));
-
-    const expanded = line.replace(/\t/gu, "    ");
-    const tokens = tokenizeAnsi(expanded);
-
-    if (tokens.length === 0) {
-        return [firstPrefix];
-    }
-
-    const lines: string[] = [];
-    let currentTokens: AnsiToken[] = [];
-    let currentWidth = 0;
-    const activeSgr: string[] = [];
-    let isFirstLine = true;
-
-    const getBudget = (): number => (isFirstLine ? firstBudget : contBudget);
-    const getPrefix = (): string => (isFirstLine ? firstPrefix : contPrefix);
-
-    const emitCurrentLine = (reopenSgr: readonly string[]): void => {
-        const prefix = getPrefix();
-        const body = tokensToString(currentTokens);
-        const suffix = useAnsi && reopenSgr.length > 0 ? RESET : "";
-        lines.push(`${prefix}${body}${suffix}`);
-        isFirstLine = false;
-        currentTokens = [];
-        currentWidth = 0;
-        if (useAnsi && reopenSgr.length > 0) {
-            for (const sgr of reopenSgr) {
-                currentTokens.push({ kind: "ansi", value: sgr, width: 0 });
-            }
-        }
+    const safeW = Math.max(1, Math.floor(maxW));
+    const fit = (p: string) =>
+        stringWidth(p) >= safeW ? truncateAnsi(p, Math.max(0, safeW - 1), ansi) : p;
+    const [fp, cp] = [fit(firstPfx), fit(contPfx)];
+    const [fb, cb] = [Math.max(1, safeW - stringWidth(fp)), Math.max(1, safeW - stringWidth(cp))];
+    const toks = tokenizeAnsi(line.replace(/\t/gu, "    "));
+    if (!toks.length) return [fp];
+    const [lines, sgr]: [string[], string[]] = [[], []];
+    let [cur, curW, first]: [Tok[], number, boolean] = [[], 0, true];
+    const bud = () => (first ? fb : cb);
+    const sgrToks = (ss: readonly string[]): Tok[] =>
+        ansi ? ss.map((v) => ({ a: true, v, w: 0 })) : [];
+    const flush = (ts: readonly Tok[], ss: readonly string[]) => {
+        lines.push(
+            `${first ? fp : cp}${ts.map((x) => x.v).join("")}${ansi && ss.length ? RESET : ""}`,
+        );
+        first = false;
     };
-
-    for (const token of tokens) {
-        if (token.kind === "ansi") {
-            currentTokens.push(token);
-            updateActiveSgr(activeSgr, token.value);
+    for (const t of toks) {
+        if (t.a) {
+            cur.push(t);
+            updSgr(sgr, t.v);
             continue;
         }
-
-        const budget = getBudget();
-        if (currentWidth + token.width <= budget) {
-            currentTokens.push(token);
-            currentWidth += token.width;
+        if (curW + t.w <= bud() || !curW) {
+            const c = t.w <= bud() ? t : { a: false, v: "…", w: 1 };
+            cur.push(c);
+            curW += c.w;
             continue;
         }
-
-        // Handle single wide grapheme when line is empty
-        if (currentWidth === 0) {
-            if (token.width <= budget) {
-                currentTokens.push(token);
-                currentWidth += token.width;
-            } else {
-                // Degenerate narrow terminal (e.g. width=1 with width-2 CJK)
-                currentTokens.push({ kind: "grapheme", value: "…", width: 1 });
-                currentWidth = 1;
+        if (isWs(t)) {
+            trimEndWs(cur);
+            flush(cur, sgr);
+            [cur, curW] = [sgrToks(sgr), 0];
+            continue;
+        }
+        let brk = -1;
+        for (let i = 0, vis = false; i < cur.length; i += 1)
+            if (!cur[i].a) {
+                if (isWs(cur[i])) {
+                    if (vis) brk = i;
+                } else vis = true;
             }
-            continue;
-        }
-
-        if (isWhitespaceToken(token)) {
-            trimTrailingWhitespaceTokens(currentTokens);
-            emitCurrentLine(activeSgr);
-            continue;
-        }
-
-        // Try word-boundary break at last whitespace after non-whitespace content
-        let breakIndex = -1;
-        let sawVisible = false;
-        for (let i = 0; i < currentTokens.length; i += 1) {
-            const candidate = currentTokens[i];
-            if (candidate.kind === "ansi") {
-                continue;
-            }
-            if (isWhitespaceToken(candidate)) {
-                if (sawVisible) {
-                    breakIndex = i;
-                }
-            } else {
-                sawVisible = true;
-            }
-        }
-
-        if (breakIndex !== -1) {
-            const head = currentTokens.slice(0, breakIndex);
-            const tail = currentTokens.slice(breakIndex + 1);
-            const tailWidth = tokensWidth(tail);
-
-            if (tailWidth + token.width <= contBudget) {
-                // Compute SGR state at end of head
-                const headSgr: string[] = [];
-                for (const h of head) {
-                    if (h.kind === "ansi") {
-                        updateActiveSgr(headSgr, h.value);
-                    }
-                }
-                trimTrailingWhitespaceTokens(head);
-                const prefix = getPrefix();
-                const suffix = useAnsi && headSgr.length > 0 ? RESET : "";
-                lines.push(`${prefix}${tokensToString(head)}${suffix}`);
-                isFirstLine = false;
-
-                currentTokens = [];
-                if (useAnsi && headSgr.length > 0) {
-                    for (const sgr of headSgr) {
-                        currentTokens.push({ kind: "ansi", value: sgr, width: 0 });
-                    }
-                }
-                for (const t of tail) {
-                    currentTokens.push(t);
-                }
-                currentTokens.push(token);
-                currentWidth = tailWidth + token.width;
+        if (brk !== -1) {
+            const [head, tail] = [cur.slice(0, brk), cur.slice(brk + 1)];
+            const tailW = tail.reduce((s, x) => s + x.w, 0);
+            if (tailW + t.w <= cb) {
+                const hs: string[] = [];
+                for (const h of head) if (h.a) updSgr(hs, h.v);
+                trimEndWs(head);
+                flush(head, hs);
+                [cur, curW] = [[...sgrToks(hs), ...tail, t], tailW + t.w];
                 continue;
             }
         }
-
-        // Hard break
-        emitCurrentLine(activeSgr);
-        if (token.width <= getBudget()) {
-            currentTokens.push(token);
-            currentWidth = token.width;
-        } else {
-            currentTokens.push({ kind: "grapheme", value: "…", width: 1 });
-            currentWidth = 1;
-        }
+        flush(cur, sgr);
+        const c = t.w <= bud() ? t : { a: false, v: "…", w: 1 };
+        [cur, curW] = [[...sgrToks(sgr), c], c.w];
     }
-
-    const prefix = getPrefix();
-    const suffix = useAnsi && activeSgr.length > 0 ? RESET : "";
-    lines.push(`${prefix}${tokensToString(currentTokens)}${suffix}`);
+    flush(cur, sgr);
     return lines;
 }
 
-function truncateAnsiLine(line: string, maxWidth: number, useAnsi: boolean): string {
-    const safeWidth = Math.max(0, Math.floor(maxWidth));
-    if (safeWidth === 0) {
-        return "";
-    }
-    if (stringWidth(line) <= safeWidth) {
-        return line;
-    }
-    if (safeWidth === 1) {
-        return "…";
-    }
-    const tokens = tokenizeAnsi(line);
-    const activeSgr: string[] = [];
-    const budget = safeWidth - 1;
-    let out = "";
-    let used = 0;
-
-    for (const token of tokens) {
-        if (token.kind === "ansi") {
-            out += token.value;
-            updateActiveSgr(activeSgr, token.value);
-            continue;
-        }
-        if (used + token.width > budget) {
-            break;
-        }
-        out += token.value;
-        used += token.width;
-    }
-    const suffix = useAnsi && activeSgr.length > 0 ? RESET : "";
-    return `${out}…${suffix}`;
-}
-
-function padAnsiRight(line: string, targetWidth: number): string {
-    const visible = stringWidth(line);
-    if (visible >= targetWidth) {
-        return line;
-    }
-    return `${line}${" ".repeat(targetWidth - visible)}`;
-}
-
-function formatInlineMarkdown(text: string, useAnsi: boolean): string {
-    if (!useAnsi) {
-        return text
-            .replace(/`([^`]+)`/gu, "$1")
-            .replace(/\*\*([^*]+)\*\*/gu, "$1")
-            .replace(/__([^_]+)__/gu, "$1")
-            .replace(/(?<!\*)\*([^*]+)\*(?!\*)/gu, "$1")
-            .replace(/\[([^\]]+)\]\(([^)]+)\)/gu, "$1 ($2)");
-    }
-
-    // First split by inline code spans so formatting inside backticks is untouched.
-    const parts = text.split(/(`[^`]+`)/gu);
-    return parts
-        .map((part) => {
-            if (part.startsWith("`") && part.endsWith("`") && part.length >= 2) {
-                return style(part.slice(1, -1), "33", true);
-            }
-            let formatted = part;
-            // Links [label](url)
-            formatted = formatted.replace(
-                /\[([^\]]+)\]\(([^)]+)\)/gu,
-                (_m, label: string, url: string) =>
-                    `${ESC}[4;36m${label}${RESET} ${ESC}[2m(${url})${RESET}`,
-            );
-            // Bold **text** or __text__
-            formatted = formatted.replace(
-                /\*\*([^*]+)\*\*/gu,
-                (_m, inner: string) => `${ESC}[1m${inner}${ESC}[22m`,
-            );
-            formatted = formatted.replace(
-                /__([^_]+)__/gu,
-                (_m, inner: string) => `${ESC}[1m${inner}${ESC}[22m`,
-            );
-            // Italic *text*
-            formatted = formatted.replace(
-                /(?<!\*)\*([^*\n]+)\*(?!\*)/gu,
-                (_m, inner: string) => `${ESC}[3m${inner}${ESC}[23m`,
-            );
-            return formatted;
+const padRight = (line: string, w: number) => {
+    const v = stringWidth(line);
+    return v >= w ? line : `${line}${" ".repeat(w - v)}`;
+};
+const fmtInline = (text: string, ansi: boolean) =>
+    text
+        .split(/(`[^`]+`)/gu)
+        .map((p) => {
+            if (p.startsWith("`") && p.endsWith("`") && p.length >= 2)
+                return style(p.slice(1, -1), "33", ansi);
+            return p
+                .replace(/\[([^\]]+)\]\(([^)]+)\)/gu, (_m, l: string, u: string) =>
+                    ansi ? `${ESC}[4;36m${l}${RESET} ${ESC}[2m(${u})${RESET}` : `${l} (${u})`,
+                )
+                .replace(/\*\*([^*]+)\*\*/gu, ansi ? `${ESC}[1m$1${ESC}[22m` : "$1")
+                .replace(/__([^_]+)__/gu, ansi ? `${ESC}[1m$1${ESC}[22m` : "$1")
+                .replace(/(?<!\*)\*([^*\n]+)\*(?!\*)/gu, ansi ? `${ESC}[3m$1${ESC}[23m` : "$1");
         })
         .join("");
-}
 
-const CODE_KEYWORDS = new Set([
-    "abstract",
-    "as",
-    "async",
-    "await",
-    "break",
-    "case",
-    "catch",
-    "class",
-    "const",
-    "continue",
-    "def",
-    "default",
-    "delete",
-    "do",
-    "elif",
-    "else",
-    "enum",
-    "export",
-    "extends",
-    "false",
-    "False",
-    "finally",
-    "fn",
-    "for",
-    "from",
-    "function",
-    "if",
-    "impl",
-    "implements",
-    "import",
-    "in",
-    "interface",
-    "lambda",
-    "let",
-    "match",
-    "mod",
-    "mut",
-    "new",
-    "None",
-    "null",
-    "of",
-    "package",
-    "pass",
-    "private",
-    "protected",
-    "pub",
-    "public",
-    "readonly",
-    "return",
-    "static",
-    "struct",
-    "super",
-    "switch",
-    "this",
-    "throw",
-    "true",
-    "True",
-    "try",
-    "type",
-    "typeof",
-    "undefined",
-    "use",
-    "var",
-    "void",
-    "while",
-    "with",
-    "yield",
-    "SELECT",
-    "FROM",
-    "WHERE",
-    "INSERT",
-    "UPDATE",
-    "DELETE",
-    "CREATE",
-    "TABLE",
-]);
+const CODE_KW = new Set(
+    "abstract as async await break case catch class const continue def default delete do elif else enum export extends false False finally fn for from function if impl implements import in interface lambda let match mod mut new None null of package pass private protected pub public readonly return static struct super switch this throw true True try type typeof undefined use var void while with yield SELECT FROM WHERE INSERT UPDATE DELETE CREATE TABLE".split(
+        " ",
+    ),
+);
+const HASH_LANGS = new Set("py python sh bash zsh shell yaml yml toml rb ruby".split(" "));
 
-function highlightCodeLine(line: string, lang: string, useAnsi: boolean): string {
-    if (!useAnsi || line.length === 0) {
-        return line;
-    }
-
-    const lowerLang = lang.toLowerCase();
-    const hashComments =
-        lowerLang === "py" ||
-        lowerLang === "python" ||
-        lowerLang === "sh" ||
-        lowerLang === "bash" ||
-        lowerLang === "zsh" ||
-        lowerLang === "shell" ||
-        lowerLang === "yaml" ||
-        lowerLang === "yml" ||
-        lowerLang === "toml" ||
-        lowerLang === "rb" ||
-        lowerLang === "ruby";
-
-    let out = "";
-    let i = 0;
+function highlightCode(line: string, lang: string, ansi: boolean): string {
+    if (!ansi || !line) return line;
+    const hash = HASH_LANGS.has(lang.toLowerCase());
+    let [out, i] = ["", 0];
     while (i < line.length) {
         const ch = line[i];
-
-        // Single-line comments
-        if (ch === "/" && line[i + 1] === "/") {
-            out += style(line.slice(i), "2;90", true);
-            break;
-        }
-        if (hashComments && ch === "#") {
-            out += style(line.slice(i), "2;90", true);
-            break;
-        }
-
-        // Quoted strings
+        if ((ch === "/" && line[i + 1] === "/") || (hash && ch === "#"))
+            return out + style(line.slice(i), "2;90", true);
         if (ch === '"' || ch === "'" || ch === "`") {
-            const quote = ch;
             let j = i + 1;
             while (j < line.length) {
-                if (line[j] === "\\" && j + 1 < line.length) {
-                    j += 2;
-                    continue;
-                }
-                if (line[j] === quote) {
-                    j += 1;
-                    break;
-                }
-                j += 1;
+                if (line[j] === "\\" && j + 1 < line.length) j += 2;
+                else if (line[j++] === ch) break;
             }
             out += style(line.slice(i, j), "32", true);
             i = j;
-            continue;
-        }
-
-        // Numbers
-        if (/[0-9]/u.test(ch) && (i === 0 || !/[A-Za-z0-9_]/u.test(line[i - 1]))) {
-            const numMatch = /^(?:0x[0-9a-fA-F]+|\d+(?:\.\d+)?)/u.exec(line.slice(i));
-            if (numMatch) {
-                out += style(numMatch[0], "33", true);
-                i += numMatch[0].length;
-                continue;
-            }
-        }
-
-        // Identifiers / keywords
-        if (/[A-Za-z_]/u.test(ch)) {
+        } else if (/[0-9]/u.test(ch) && (i === 0 || !/[A-Za-z0-9_]/u.test(line[i - 1]))) {
+            const m = /^(?:0x[0-9a-fA-F]+|\d+(?:\.\d+)?)/u.exec(line.slice(i));
+            out += m ? style(m[0], "33", true) : ch;
+            i += m ? m[0].length : 1;
+        } else if (/[A-Za-z_]/u.test(ch)) {
             let j = i + 1;
-            while (j < line.length && /[A-Za-z0-9_]/u.test(line[j])) {
-                j += 1;
-            }
-            const word = line.slice(i, j);
-            if (CODE_KEYWORDS.has(word)) {
-                out += style(word, "35", true);
-            } else {
-                out += word;
-            }
+            while (j < line.length && /[A-Za-z0-9_]/u.test(line[j])) j += 1;
+            const w = line.slice(i, j);
+            out += CODE_KW.has(w) ? style(w, "35", true) : w;
             i = j;
-            continue;
-        }
-
-        out += ch;
-        i += 1;
+        } else out += line[i++];
     }
-
     return out;
 }
 
-function isTableSeparatorLine(line: string): boolean {
-    const trimmed = line.trim();
-    if (!trimmed.includes("|") || !trimmed.includes("-")) {
-        return false;
-    }
-    const stripped = trimmed.replace(/^\|/u, "").replace(/\|$/u, "");
-    const cells = stripped.split("|");
-    if (cells.length === 0) {
-        return false;
-    }
-    return cells.every((cell) => /^\s*:?-{1,}:?\s*$/u.test(cell));
-}
-
+const isTableSep = (line: string) => {
+    const t = line.trim();
+    if (!t.includes("|") || !t.includes("-")) return false;
+    const cells = t.replace(/^\|/u, "").replace(/\|$/u, "").split("|");
+    return cells.length > 0 && cells.every((c) => /^\s*:?-{1,}:?\s*$/u.test(c));
+};
 function parseTableRow(line: string): string[] {
-    let trimmed = line.trim();
-    if (trimmed.startsWith("|")) {
-        trimmed = trimmed.slice(1);
-    }
-    if (trimmed.endsWith("|") && !trimmed.endsWith("\\|")) {
-        trimmed = trimmed.slice(0, -1);
-    }
-
+    const t = line
+        .trim()
+        .replace(/^\|/u, "")
+        .replace(/(?<!\\)\|$/u, "");
     const cells: string[] = [];
-    let current = "";
-    for (let i = 0; i < trimmed.length; i += 1) {
-        if (trimmed[i] === "\\" && trimmed[i + 1] === "|") {
-            current += "|";
-            i += 1;
-            continue;
-        }
-        if (trimmed[i] === "|") {
-            cells.push(current.trim());
-            current = "";
-            continue;
-        }
-        current += trimmed[i];
+    let cur = "";
+    for (let i = 0; i < t.length; i += 1) {
+        if (t[i] === "\\" && t[i + 1] === "|") [cur, i] = [cur + "|", i + 1];
+        else if (t[i] === "|") {
+            cells.push(cur.trim());
+            cur = "";
+        } else cur += t[i];
     }
-    cells.push(current.trim());
+    cells.push(cur.trim());
     return cells;
 }
 
-function computeTableColumnWidths(
+function tableColWidths(
     rows: readonly (readonly string[])[],
-    colCount: number,
-    availContentWidth: number,
+    cols: number,
+    avail: number,
 ): number[] {
-    const natural: number[] = new Array<number>(colCount).fill(1);
-    for (const row of rows) {
-        for (let c = 0; c < colCount; c += 1) {
-            const w = Math.max(1, stringWidth(row[c] ?? ""));
-            if (w > natural[c]) {
-                natural[c] = w;
+    const nat = Array.from({ length: cols }, (_, c) =>
+        Math.max(1, ...rows.map((r) => stringWidth(r[c] ?? ""))),
+    );
+    if (nat.reduce((s, w) => s + w, 0) <= avail) return nat;
+    const widths = new Array<number>(cols).fill(1);
+    const rem = Math.max(0, avail - cols);
+    const extra = nat.map((w) => Math.max(0, w - 1));
+    const totEx = extra.reduce((s, w) => s + w, 0);
+    if (totEx > 0 && rem > 0) {
+        let used = 0;
+        const rems = extra
+            .map((e, i) => {
+                const ex = (e / totEx) * rem;
+                const wh = Math.min(e, Math.floor(ex));
+                widths[i] += wh;
+                used += wh;
+                return { i, f: ex - wh };
+            })
+            .sort((a, b) => b.f - a.f);
+        for (let left = rem - used, k = 0; left > 0 && k < rems.length; k += 1)
+            if (widths[rems[k].i] < nat[rems[k].i]) {
+                widths[rems[k].i] += 1;
+                left -= 1;
             }
-        }
     }
-
-    const totalNatural = natural.reduce((sum, w) => sum + w, 0);
-    if (totalNatural <= availContentWidth) {
-        return natural;
-    }
-
-    // Allocate proportionally while guaranteeing >= 1 column per cell
-    const widths = new Array<number>(colCount).fill(1);
-    const remaining = Math.max(0, availContentWidth - colCount);
-    const extraNeeded = natural.map((w) => Math.max(0, w - 1));
-    const totalExtra = extraNeeded.reduce((sum, w) => sum + w, 0);
-
-    if (totalExtra > 0 && remaining > 0) {
-        let assigned = 0;
-        const remainders: { idx: number; frac: number }[] = [];
-        for (let c = 0; c < colCount; c += 1) {
-            const exact = (extraNeeded[c] / totalExtra) * remaining;
-            const whole = Math.min(extraNeeded[c], Math.floor(exact));
-            widths[c] += whole;
-            assigned += whole;
-            remainders.push({ idx: c, frac: exact - whole });
-        }
-        remainders.sort((a, b) => b.frac - a.frac);
-        let leftover = remaining - assigned;
-        for (const item of remainders) {
-            if (leftover <= 0) {
-                break;
-            }
-            if (widths[item.idx] < natural[item.idx]) {
-                widths[item.idx] += 1;
-                leftover -= 1;
-            }
-        }
-    }
-
-    // Safety guard: ensure sum(widths) <= availContentWidth
-    let sum = widths.reduce((acc, w) => acc + w, 0);
-    while (sum > availContentWidth) {
-        let widestIdx = 0;
-        for (let c = 1; c < colCount; c += 1) {
-            if (widths[c] > widths[widestIdx]) {
-                widestIdx = c;
-            }
-        }
-        if (widths[widestIdx] <= 1) {
-            break;
-        }
-        widths[widestIdx] -= 1;
-        sum -= 1;
+    for (let sum = widths.reduce((a, w) => a + w, 0); sum > avail; sum -= 1) {
+        let hi = 0;
+        for (let c = 1; c < cols; c += 1) if (widths[c] > widths[hi]) hi = c;
+        if (widths[hi] <= 1) break;
+        widths[hi] -= 1;
     }
     return widths;
 }
 
-function renderMarkdownTable(
-    headerCells: readonly string[],
-    bodyRows: readonly (readonly string[])[],
-    width: number,
-    useAnsi: boolean,
-): string[] {
-    const safeWidth = Math.max(1, Math.floor(width));
-    const colCount = Math.max(headerCells.length, ...bodyRows.map((row) => row.length), 1);
-
-    const normalizeRow = (row: readonly string[]): string[] => {
-        const out: string[] = new Array<string>(colCount);
-        for (let c = 0; c < colCount; c += 1) {
-            out[c] = formatInlineMarkdown(row[c] ?? "", useAnsi);
-        }
-        return out;
-    };
-
-    const normHeader = normalizeRow(headerCells);
-    const normBody = bodyRows.map(normalizeRow);
-    const allRows = [normHeader, ...normBody];
-
-    // Standard padded borders: "│ " + cell + " │ " + ... + " │" -> overhead = 3 * colCount + 1
-    // Compact borders: cell + "│" + cell -> overhead = colCount - 1
-    const paddedOverhead = 3 * colCount + 1;
-    const compactOverhead = colCount - 1;
-
-    if (safeWidth < compactOverhead + colCount) {
-        // Extremely narrow viewport: render rows stacked cleanly so width invariant always holds
-        const fallback: string[] = [];
-        for (const row of allRows) {
-            const joined = row.join(" | ");
-            fallback.push(...wrapAnsiLine(joined, safeWidth, { useAnsi }));
-        }
-        return fallback;
-    }
-
-    const usePadded = safeWidth >= paddedOverhead + colCount;
-    const availContentWidth = safeWidth - (usePadded ? paddedOverhead : compactOverhead);
-    const colWidths = computeTableColumnWidths(allRows, colCount, availContentWidth);
-
-    const borderPipe = style("│", "2", useAnsi);
-    const renderRowLines = (cells: readonly string[], isHeader: boolean): string[] => {
-        const wrappedCells = cells.map((cell, idx) =>
-            wrapAnsiLine(cell, colWidths[idx], { useAnsi }).map((part) => {
-                const styledPart = isHeader ? style(part, "1", useAnsi) : part;
-                const fitted =
-                    stringWidth(styledPart) > colWidths[idx]
-                        ? truncateAnsiLine(styledPart, colWidths[idx], useAnsi)
-                        : styledPart;
-                return padAnsiRight(fitted, colWidths[idx]);
+function renderTable(
+    hdr: readonly string[],
+    body: readonly (readonly string[])[],
+    w: number,
+    ansi: boolean,
+) {
+    const cols = Math.max(hdr.length, ...body.map((r) => r.length), 1);
+    const norm = (r: readonly string[]) =>
+        Array.from({ length: cols }, (_, c) => fmtInline(r[c] ?? "", ansi));
+    const [nh, nb] = [norm(hdr), body.map(norm)];
+    const all = [nh, ...nb];
+    const [padOh, cmpOh] = [3 * cols + 1, cols - 1];
+    if (w < cmpOh + cols) return all.flatMap((r) => wrapAnsi(r.join(" | "), w, ansi));
+    const padded = w >= padOh + cols;
+    const cw = tableColWidths(all, cols, w - (padded ? padOh : cmpOh));
+    const pipe = style("│", "2", ansi);
+    const drawRow = (cells: readonly string[], isH: boolean) => {
+        const wr = cells.map((cell, i) =>
+            wrapAnsi(cell, cw[i], ansi).map((p) => {
+                const s = isH ? style(p, "1", ansi) : p;
+                return padRight(stringWidth(s) > cw[i] ? truncateAnsi(s, cw[i], ansi) : s, cw[i]);
             }),
         );
-        const rowHeight = Math.max(1, ...wrappedCells.map((col) => col.length));
-        const rendered: string[] = [];
-        for (let r = 0; r < rowHeight; r += 1) {
-            const slice = wrappedCells.map((col, idx) => col[r] ?? " ".repeat(colWidths[idx]));
-            if (usePadded) {
-                rendered.push(`${borderPipe} ${slice.join(` ${borderPipe} `)} ${borderPipe}`);
-            } else {
-                rendered.push(slice.join(borderPipe));
-            }
-        }
-        return rendered;
+        const h = Math.max(1, ...wr.map((c) => c.length));
+        return Array.from({ length: h }, (_, r) => {
+            const sl = wr.map((c, i) => c[r] ?? " ".repeat(cw[i]));
+            return padded ? `${pipe} ${sl.join(` ${pipe} `)} ${pipe}` : sl.join(pipe);
+        });
     };
-
-    const sepLine = usePadded
-        ? style(`├${colWidths.map((w) => "─".repeat(w + 2)).join("┼")}┤`, "2", useAnsi)
-        : style(colWidths.map((w) => "─".repeat(w)).join("┼"), "2", useAnsi);
-
-    const topBorder = usePadded
-        ? style(`┌${colWidths.map((w) => "─".repeat(w + 2)).join("┬")}┐`, "2", useAnsi)
-        : null;
-    const bottomBorder = usePadded
-        ? style(`└${colWidths.map((w) => "─".repeat(w + 2)).join("┴")}┘`, "2", useAnsi)
-        : null;
-
-    const output: string[] = [];
-    if (topBorder) {
-        output.push(topBorder);
-    }
-    output.push(...renderRowLines(normHeader, true));
-    output.push(sepLine);
-    for (const row of normBody) {
-        output.push(...renderRowLines(row, false));
-    }
-    if (bottomBorder) {
-        output.push(bottomBorder);
-    }
-    return output;
+    const rule = (l: string, m: string, r: string) =>
+        style(`${l}${cw.map((n) => "─".repeat(n + (padded ? 2 : 0))).join(m)}${r}`, "2", ansi);
+    return [
+        ...(padded ? [rule("┌", "┬", "┐")] : []),
+        ...drawRow(nh, true),
+        padded ? rule("├", "┼", "┤") : rule("", "┼", ""),
+        ...nb.flatMap((r) => drawRow(r, false)),
+        ...(padded ? [rule("└", "┴", "┘")] : []),
+    ];
 }
 
-function renderMarkdownUncached(markdown: string, width: number, useAnsi: boolean): string[] {
-    const safeWidth = Math.max(1, Math.floor(width));
-    const sourceLines = markdown.replace(/\r\n/gu, "\n").replace(/\r/gu, "\n").split("\n");
+function renderMdRaw(markdown: string, safeW: number, ansi: boolean): string[] {
+    const lines = markdown.replace(/\r\n?/gu, "\n").split("\n");
     const out: string[] = [];
-
-    let i = 0;
-    while (i < sourceLines.length) {
-        const line = sourceLines[i];
-        const trimmed = line.trim();
-
-        // Blank line
-        if (trimmed.length === 0) {
+    const pushWrap = (s: string, fp = "", cp = "") => out.push(...wrapAnsi(s, safeW, ansi, fp, cp));
+    for (let i = 0; i < lines.length; i += 1) {
+        const [line, trim] = [lines[i], lines[i].trim()];
+        if (!trim) {
             out.push("");
-            i += 1;
             continue;
         }
-
-        // Fenced code block
-        const fenceMatch = /^(`{3,}|~{3,})\s*([^\s`~]*)/u.exec(trimmed);
-        if (fenceMatch) {
-            const fenceChar = fenceMatch[1][0];
-            const fenceLen = fenceMatch[1].length;
-            const lang = fenceMatch[2] ?? "";
-            const closeRe = new RegExp(`^${fenceChar}{${fenceLen},}\\s*$`, "u");
-
-            const headerLabel = lang.length > 0 ? `─ ${lang} ` : "─ code ";
-            const headerBar =
-                stringWidth(headerLabel) >= safeWidth
-                    ? truncateAnsiLine(headerLabel, safeWidth, useAnsi)
-                    : `${headerLabel}${"─".repeat(safeWidth - stringWidth(headerLabel))}`;
-            out.push(style(headerBar, "2;36", useAnsi));
-
-            i += 1;
-            while (i < sourceLines.length && !closeRe.test(sourceLines[i].trim())) {
-                const highlighted = highlightCodeLine(sourceLines[i], lang, useAnsi);
-                out.push(
-                    ...wrapAnsiLine(highlighted, safeWidth, {
-                        firstPrefix: safeWidth >= 4 ? "  " : "",
-                        continuationPrefix: safeWidth >= 4 ? "  " : "",
-                        useAnsi,
-                    }),
-                );
-                i += 1;
-            }
-            if (i < sourceLines.length) {
-                i += 1; // consume closing fence
-            }
-            out.push(style("─".repeat(safeWidth), "2", useAnsi));
+        const fence = /^(`{3,}|~{3,})\s*([^\s`~]*)/u.exec(trim);
+        if (fence) {
+            const closeRe = new RegExp(`^${fence[1][0]}{${fence[1].length},}\\s*$`, "u");
+            const lang = fence[2] ?? "";
+            const hdr = lang ? `─ ${lang} ` : "─ code ";
+            const bar =
+                stringWidth(hdr) >= safeW
+                    ? truncateAnsi(hdr, safeW, ansi)
+                    : `${hdr}${"─".repeat(safeW - stringWidth(hdr))}`;
+            out.push(style(bar, "2;36", ansi));
+            const pad = safeW >= 4 ? "  " : "";
+            for (i += 1; i < lines.length && !closeRe.test(lines[i].trim()); i += 1)
+                pushWrap(highlightCode(lines[i], lang, ansi), pad, pad);
+            out.push(style("─".repeat(safeW), "2", ansi));
             continue;
         }
-
-        // Headings (# .. ######)
-        const headingMatch = /^(#{1,6})\s+(.+)$/u.exec(trimmed);
-        if (headingMatch) {
-            const level = headingMatch[1].length;
-            const content = formatInlineMarkdown(headingMatch[2].trim(), useAnsi);
-            const headingSgr = level === 1 ? "1;96" : level === 2 ? "1;36" : "1;34";
-            const wrapped = wrapAnsiLine(content, safeWidth, { useAnsi });
-            for (const row of wrapped) {
-                out.push(style(row, headingSgr, useAnsi));
-            }
-            i += 1;
-            continue;
-        }
-
-        // Horizontal rule
-        if (/^(?:-{3,}|\*{3,}|_{3,})$/u.test(trimmed)) {
-            out.push(style("─".repeat(safeWidth), "2", useAnsi));
-            i += 1;
-            continue;
-        }
-
-        // Markdown pipe table (header + separator row)
-        if (
-            line.includes("|") &&
-            i + 1 < sourceLines.length &&
-            isTableSeparatorLine(sourceLines[i + 1])
-        ) {
-            const headerCells = parseTableRow(line);
-            i += 2; // skip header & separator
-            const bodyRows: string[][] = [];
-            while (
-                i < sourceLines.length &&
-                sourceLines[i].trim().length > 0 &&
-                sourceLines[i].includes("|")
-            ) {
-                bodyRows.push(parseTableRow(sourceLines[i]));
-                i += 1;
-            }
-            out.push(...renderMarkdownTable(headerCells, bodyRows, safeWidth, useAnsi));
-            continue;
-        }
-
-        // Blockquote
-        if (trimmed.startsWith(">")) {
-            const quoteText = trimmed.replace(/^>\s?/u, "");
-            const formatted = formatInlineMarkdown(quoteText, useAnsi);
-            const prefix = style("│ ", "2;36", useAnsi);
+        const h = /^(#{1,6})\s+(.+)$/u.exec(trim);
+        if (h) {
+            const sgr = h[1].length === 1 ? "1;96" : h[1].length === 2 ? "1;36" : "1;34";
             out.push(
-                ...wrapAnsiLine(formatted, safeWidth, {
-                    firstPrefix: prefix,
-                    continuationPrefix: prefix,
-                    useAnsi,
-                }),
+                ...wrapAnsi(fmtInline(h[2].trim(), ansi), safeW, ansi).map((r) =>
+                    style(r, sgr, ansi),
+                ),
             );
-            i += 1;
             continue;
         }
-
-        // Unordered list item
-        const ulMatch = /^(\s*)[-*+]\s+(.+)$/u.exec(line);
-        if (ulMatch) {
-            const rawIndent = Math.min(ulMatch[1].length, Math.max(0, safeWidth - 4));
-            const indent = " ".repeat(rawIndent);
-            const marker = style("•", "36", useAnsi);
-            const firstPrefix = `${indent}${marker} `;
-            const contPrefix = `${indent}  `;
-            const formatted = formatInlineMarkdown(ulMatch[2], useAnsi);
-            out.push(
-                ...wrapAnsiLine(formatted, safeWidth, {
-                    firstPrefix,
-                    continuationPrefix: contPrefix,
-                    useAnsi,
-                }),
-            );
-            i += 1;
+        if (/^(?:-{3,}|\*{3,}|_{3,})$/u.test(trim)) {
+            out.push(style("─".repeat(safeW), "2", ansi));
             continue;
         }
-
-        // Ordered list item
-        const olMatch = /^(\s*)(\d+[.)])\s+(.+)$/u.exec(line);
-        if (olMatch) {
-            const rawIndent = Math.min(olMatch[1].length, Math.max(0, safeWidth - 5));
-            const indent = " ".repeat(rawIndent);
-            const numLabel = olMatch[2];
-            const firstPrefix = `${indent}${style(numLabel, "36", useAnsi)} `;
-            const contPrefix = `${indent}${" ".repeat(numLabel.length + 1)}`;
-            const formatted = formatInlineMarkdown(olMatch[3], useAnsi);
-            out.push(
-                ...wrapAnsiLine(formatted, safeWidth, {
-                    firstPrefix,
-                    continuationPrefix: contPrefix,
-                    useAnsi,
-                }),
-            );
-            i += 1;
+        if (line.includes("|") && i + 1 < lines.length && isTableSep(lines[i + 1])) {
+            const hdr = parseTableRow(line);
+            const body: string[][] = [];
+            for (i += 2; i < lines.length && lines[i].trim() && lines[i].includes("|"); i += 1)
+                body.push(parseTableRow(lines[i]));
+            i -= 1;
+            out.push(...renderTable(hdr, body, safeW, ansi));
             continue;
         }
-
-        // Standard paragraph line
-        const formatted = formatInlineMarkdown(line, useAnsi);
-        out.push(...wrapAnsiLine(formatted, safeWidth, { useAnsi }));
-        i += 1;
+        if (trim.startsWith(">")) {
+            const pfx = style("│ ", "2;36", ansi);
+            pushWrap(fmtInline(trim.replace(/^>\s?/u, ""), ansi), pfx, pfx);
+            continue;
+        }
+        const list = /^(\s*)(?:([-*+])|(\d+[.)]))\s+(.+)$/u.exec(line);
+        if (list) {
+            const marker = list[3] ?? "•";
+            const ind = " ".repeat(
+                Math.min(list[1].length, Math.max(0, safeW - marker.length - 3)),
+            );
+            pushWrap(
+                fmtInline(list[4], ansi),
+                `${ind}${style(marker, "36", ansi)} `,
+                `${ind}${" ".repeat(marker.length + 1)}`,
+            );
+            continue;
+        }
+        pushWrap(fmtInline(line, ansi));
     }
-
     return out;
 }
 
 export function renderMarkdownLines(
     markdown: string,
     width: number,
-    options?: RenderMarkdownOptions,
+    options?: { readonly cacheKey?: object; readonly ansi?: boolean },
 ): readonly string[] {
-    const safeWidth = Math.max(1, Math.floor(width));
-    const useAnsi = shouldUseAnsi(options?.ansi);
-    const cacheKey = options?.cacheKey;
-
-    if (cacheKey) {
-        let entryMap = markdownRenderCache.get(cacheKey);
-        if (!entryMap) {
-            entryMap = new Map<string, readonly string[]>();
-            markdownRenderCache.set(cacheKey, entryMap);
-        }
-        const key = `${safeWidth}:${useAnsi ? 1 : 0}:${markdown.length}:${fnv1aHash(markdown)}`;
-        const cached = entryMap.get(key);
-        if (cached) {
-            return cached;
-        }
-        const rendered = renderMarkdownUncached(markdown, safeWidth, useAnsi);
-        if (entryMap.size >= MAX_CACHE_ENTRIES_PER_KEY) {
-            const oldestKey = entryMap.keys().next().value;
-            if (oldestKey !== undefined) {
-                entryMap.delete(oldestKey);
-            }
-        }
-        entryMap.set(key, rendered);
-        return rendered;
+    const [safeW, ansi, ck] = [
+        Math.max(1, Math.floor(width)),
+        useColor(options?.ansi),
+        options?.cacheKey,
+    ];
+    if (!ck) return renderMdRaw(markdown, safeW, ansi);
+    const map = mdCache.get(ck) ?? mdCache.set(ck, new Map()).get(ck)!;
+    const key = `${safeW}:${ansi ? 1 : 0}:${markdown.length}:${fnv1aHash(markdown)}`;
+    const hit = map.get(key);
+    if (hit) return hit;
+    const rendered = renderMdRaw(markdown, safeW, ansi);
+    if (map.size >= MAX_CACHE) {
+        const oldest = map.keys().next().value;
+        if (oldest !== undefined) map.delete(oldest);
     }
-
-    return renderMarkdownUncached(markdown, safeWidth, useAnsi);
+    map.set(key, rendered);
+    return rendered;
 }
 
+const DIFF_RULES: readonly (readonly [string, string])[] = [
+    ["diff --git ", "1;2"],
+    ["+++ ", "1;2"],
+    ["--- ", "1;2"],
+    ["index ", "2"],
+    ["new file mode", "2"],
+    ["deleted file mode", "2"],
+    ["rename from ", "2"],
+    ["rename to ", "2"],
+    ["@@", "36"],
+    ["+", "32"],
+    ["-", "31"],
+];
 export function renderUnifiedDiffLines(
     patch: string,
     width: number,
-    options?: RenderDiffOptions,
+    options?: { readonly ansi?: boolean },
 ): readonly string[] {
-    const safeWidth = Math.max(1, Math.floor(width));
-    const useAnsi = shouldUseAnsi(options?.ansi);
-    if (patch.length === 0) {
-        return [];
-    }
-
-    const lines = patch.replace(/\r\n/gu, "\n").replace(/\r/gu, "\n").split("\n");
-    const out: string[] = [];
-
-    for (const rawLine of lines) {
-        let styledLine: string;
-        if (
-            rawLine.startsWith("diff --git ") ||
-            rawLine.startsWith("+++ ") ||
-            rawLine.startsWith("--- ")
-        ) {
-            styledLine = style(rawLine, "1;2", useAnsi);
-        } else if (
-            rawLine.startsWith("index ") ||
-            rawLine.startsWith("new file mode") ||
-            rawLine.startsWith("deleted file mode") ||
-            rawLine.startsWith("rename from ") ||
-            rawLine.startsWith("rename to ")
-        ) {
-            styledLine = style(rawLine, "2", useAnsi);
-        } else if (rawLine.startsWith("@@")) {
-            styledLine = style(rawLine, "36", useAnsi);
-        } else if (rawLine.startsWith("+")) {
-            styledLine = style(rawLine, "32", useAnsi);
-        } else if (rawLine.startsWith("-")) {
-            styledLine = style(rawLine, "31", useAnsi);
-        } else {
-            styledLine = rawLine;
-        }
-
-        out.push(...wrapAnsiLine(styledLine, safeWidth, { useAnsi }));
-    }
-
-    return out;
+    if (!patch) return [];
+    const safeW = Math.max(1, Math.floor(width));
+    const ansi = useColor(options?.ansi);
+    return patch
+        .replace(/\r\n?/gu, "\n")
+        .split("\n")
+        .flatMap((r) => {
+            const s = DIFF_RULES.find(([p]) => r.startsWith(p))?.[1];
+            return wrapAnsi(s ? style(r, s, ansi) : r, safeW, ansi);
+        });
 }

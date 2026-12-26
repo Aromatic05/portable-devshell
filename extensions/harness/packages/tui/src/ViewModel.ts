@@ -1,1699 +1,129 @@
 import stringWidth from "string-width";
-import {
-    DEFAULT_GLOBAL_SETTINGS,
-    parseAgentPath,
-    type ApprovalDecision,
-    type ApprovalProfile,
-    type ApprovalRecord,
-    type BotStatusEntry,
-    type DriverKind,
-    type DriverStatusEntry,
-    type EventMatcher,
-    type ExecutionMode,
-    type InteractMode,
-    type JsonObject,
-    type JsonValue,
-    type MemoryRecord,
-    type ProjectRecord,
-    type ReasoningEffort,
-    type RunState,
-    type SessionChannelBinding,
-    type SlashCommandDescriptor,
-    type StepItem,
-    type ThinkingStepItem,
-    type ThreadLifecycle,
-    type ThreadPlanStep,
-    type ThreadRecord,
-    type ThreadToolSurfaceStats,
-    type ToolCallStepItem,
-    type TriggerRecord,
-    type UserQuestionRecord,
-} from "@portable-devshell/harness-contracts";
-import type {
-    HarnessClientState,
-    ThreadDetailState,
-} from "@portable-devshell/harness-client-runtime";
+import { DEFAULT_GLOBAL_SETTINGS, parseAgentPath } from "@portable-devshell/harness-contracts";
+import type * as K from "@portable-devshell/harness-contracts";
+import * as CR from "@portable-devshell/harness-client-runtime";
+import { splitComposerGraphemes } from "./ComposerState.js";
+import { wrapAnsi } from "./MarkdownRenderer.js";
 
+export const formatExecutionModeLabel = CR.formatExecutionModeLabel;
+export const isAbortableRunState = CR.isThreadActiveRunState;
 export type TuiMode = "browse" | "compose";
-
 export type DetailTab = "transcript" | "approvals" | "memory" | "diff";
-
-export const DETAIL_TABS: readonly DetailTab[] = [
-    "transcript",
-    "approvals",
-    "memory",
-    "diff",
-] as const;
-
-export const EXECUTION_MODES: readonly ExecutionMode[] = [
+export type StepTone = "default" | "accent" | "muted" | "success" | "warning" | "error";
+export const DETAIL_TABS: readonly DetailTab[] = ["transcript", "approvals", "memory", "diff"];
+export const EXECUTION_MODES: readonly K.ExecutionMode[] = [
     "local-hybrid",
     "devshell-strict",
     "devshell-disabled",
-] as const;
-
-export interface NewThreadDefaults {
-    readonly projectId?: string;
-    readonly driverInstanceId?: string;
-    readonly approvalProfile: ApprovalProfile;
-    readonly executionMode: ExecutionMode;
-    readonly worktree: boolean;
-}
-
-export interface TuiSlashSuggestion {
-    readonly name: string;
-    readonly description: string;
-    readonly argumentHint?: string;
-    readonly source: "builtin" | "harness" | "provider" | "skill";
-}
-
-export const BUILTIN_TUI_SLASH_COMMANDS: readonly TuiSlashSuggestion[] = [
-    {
-        name: "/model",
-        description: "Open driver & model picker",
-        argumentHint: "[filter]",
-        source: "builtin",
-    },
-    {
-        name: "/driver",
-        description: "Switch driver instance & model",
-        argumentHint: "[filter]",
-        source: "builtin",
-    },
-    {
-        name: "/mode",
-        description: "Set execution mode",
-        argumentHint: "[hybrid|strict|off]",
-        source: "builtin",
-    },
-    {
-        name: "/approval",
-        description: "Set approval profile",
-        argumentHint: "[plan|supervised|workspace-auto|full-auto]",
-        source: "builtin",
-    },
-    {
-        name: "/new",
-        description: "Create a new thread in active project",
-        argumentHint: "[title]",
-        source: "builtin",
-    },
-    {
-        name: "/compact",
-        description: "Compact conversation context",
-        source: "builtin",
-    },
-    {
-        name: "/fork",
-        description: "Fork current thread",
-        argumentHint: "[title]",
-        source: "builtin",
-    },
-    {
-        name: "/clear",
-        description: "Clear current thread history",
-        source: "builtin",
-    },
-    {
-        name: "/rollback",
-        description: "Roll back last completed turn checkpoint",
-        source: "builtin",
-    },
-    {
-        name: "/diff",
-        description: "Switch to Diff viewer tab",
-        source: "builtin",
-    },
-    {
-        name: "/approvals",
-        description: "Switch to global Approvals inbox",
-        source: "builtin",
-    },
-    {
-        name: "/board",
-        description: "Switch to Swarm Board, Memories & Hosts",
-        source: "builtin",
-    },
-    {
-        name: "/memory",
-        description: "Switch to Memories & Swarm Board",
-        source: "builtin",
-    },
-    {
-        name: "/host",
-        description: "Inspect DevShell remote hosts & environments",
-        source: "builtin",
-    },
-    {
-        name: "/bots",
-        description: "Show bot sessions & global channel adapters",
-        source: "builtin",
-    },
-    {
-        name: "/triggers",
-        description: "Show active triggers & bound channels for current thread",
-        source: "builtin",
-    },
-    {
-        name: "/copy",
-        description: "Copy latest assistant reply or diff (OSC 52)",
-        source: "builtin",
-    },
-    {
-        name: "/mouse",
-        description: "Toggle SGR mouse wheel scrolling",
-        argumentHint: "[on|off]",
-        source: "builtin",
-    },
-    {
-        name: "/help",
-        description: "Show shortcuts and command reference",
-        source: "builtin",
-    },
-    {
-        name: "/quit",
-        description: "Exit Harness TUI",
-        source: "builtin",
-    },
-] as const;
-
-export type TuiSlashCommand =
-    | { readonly kind: "bots"; readonly summary: string }
-    | { readonly kind: "triggers"; readonly summary: string; readonly threadId?: string }
-    | { readonly kind: "help"; readonly summary: string }
-    | {
-          readonly kind: "set_execution_mode";
-          readonly threadId: string;
-          readonly executionMode: ExecutionMode;
-      }
-    | {
-          readonly kind: "set_approval_profile";
-          readonly threadId: string;
-          readonly approvalProfile: ApprovalProfile;
-      }
-    | {
-          readonly kind: "create_thread";
-          readonly projectId: string;
-          readonly driverInstanceId?: string;
-          readonly executionMode: ExecutionMode;
-          readonly approvalProfile: ApprovalProfile;
-          readonly worktree: boolean;
-          readonly title?: string;
-      }
-    | { readonly kind: "open_model_picker"; readonly query?: string }
-    | { readonly kind: "compact_thread"; readonly threadId: string }
-    | { readonly kind: "fork_thread"; readonly threadId: string; readonly title?: string }
-    | { readonly kind: "clear_thread"; readonly threadId: string }
-    | { readonly kind: "rollback_thread"; readonly threadId: string }
-    | { readonly kind: "switch_tab"; readonly tab: DetailTab; readonly notice?: string }
-    | { readonly kind: "copy_latest" }
-    | { readonly kind: "toggle_mouse"; readonly enabled?: boolean }
-    | { readonly kind: "quit" }
-    | { readonly kind: "unknown"; readonly command: string; readonly message: string }
-    | { readonly kind: "error"; readonly message: string };
-
-export interface TreeProjectRow {
-    readonly kind: "project";
-    readonly key: string;
-    readonly projectId: string;
-    readonly name: string;
-    readonly instance: string;
-    readonly targetLabel: string;
-    readonly threadCount: number;
-    readonly pendingApprovalCount: number;
-}
-
-export interface TreeThreadRow {
-    readonly kind: "thread";
-    readonly key: string;
-    readonly threadId: string;
-    readonly projectId: string;
-    readonly sid: string;
-    readonly path: string;
-    readonly parentThreadId?: string;
-    readonly depth: number;
-    readonly label: string;
-    readonly title: string;
-    readonly driverTag: string;
-    readonly driverKind: DriverKind;
-    readonly executionMode: ExecutionMode;
-    readonly runState: RunState;
-    readonly lifecycle: ThreadLifecycle;
-    readonly statusGlyph: string;
-    readonly pendingApprovalCount: number;
-    readonly childCount: number;
-    readonly collapsed: boolean;
-    readonly selected: boolean;
-    readonly isBot: boolean;
-    readonly botPersonaName?: string;
-    readonly channelBindingCount: number;
-    readonly activeTriggerCount: number;
-}
-
-export type TreeRow = TreeProjectRow | TreeThreadRow;
-
-export interface TreeWindow {
-    readonly rows: readonly TreeRow[];
-    readonly startIndex: number;
-    readonly hasAbove: boolean;
-    readonly hasBelow: boolean;
-}
-
-export interface ScrollWindow<T> {
-    readonly items: readonly T[];
-    readonly startIndex: number;
-    readonly endIndex: number;
-    readonly total: number;
-    readonly maxOffset: number;
-    readonly clampedOffset: number;
-    readonly hasAbove: boolean;
-    readonly hasBelow: boolean;
-}
-
-export const APPROVAL_DECISION_PAST_TENSE: Readonly<Record<ApprovalDecision, string>> = {
+];
+export const APPROVAL_DECISION_PAST_TENSE: Readonly<Record<K.ApprovalDecision, string>> = {
     approve: "approved",
     approve_session: "approved for session",
     approve_rule: "approved with rule",
     approve_project_rule: "approved with project rule",
     deny: "denied",
 };
-
-export type StepTone = "default" | "accent" | "muted" | "success" | "warning" | "error";
-
-export interface FormattedStepLine {
-    readonly id: string;
-    readonly kind: StepItem["kind"];
-    readonly prefix: string;
-    readonly header: string;
-    readonly body?: string;
-    readonly line: string;
-    readonly tone: StepTone;
+export interface NewThreadDefaults {
+    projectId?: string;
+    driverInstanceId?: string;
+    approvalProfile: K.ApprovalProfile;
+    executionMode: K.ExecutionMode;
+    worktree: boolean;
 }
-
-export interface KeyEventInput {
-    readonly input?: string;
-    readonly upArrow?: boolean;
-    readonly downArrow?: boolean;
-    readonly pageUp?: boolean;
-    readonly pageDown?: boolean;
-    readonly return?: boolean;
-    readonly escape?: boolean;
-    readonly tab?: boolean;
-    readonly ctrl?: boolean;
-    readonly meta?: boolean;
-    readonly shift?: boolean;
-    readonly backspace?: boolean;
-    readonly delete?: boolean;
+export interface TuiSlashSuggestion {
+    name: string;
+    description: string;
+    argumentHint?: string;
+    source: "builtin" | "harness" | "provider" | "skill";
 }
+export const BUILTIN_TUI_SLASH_COMMANDS: readonly TuiSlashSuggestion[] = (
+    [
+        ["/model", "Open driver & model picker", "[filter]"],
+        ["/driver", "Switch driver instance & model", "[filter]"],
+        ["/mode", "Set execution mode", "[hybrid|strict|off]"],
+        ["/approval", "Set approval profile", "[plan|supervised|workspace-auto|full-auto]"],
+        ["/new", "Create a new thread in active project", "[title]"],
+        ["/compact", "Compact conversation context"],
+        ["/fork", "Fork current thread", "[title]"],
+        ["/clear", "Clear current thread history"],
+        ["/rollback", "Roll back last completed turn checkpoint"],
+        ["/diff", "Switch to Diff viewer tab"],
+        ["/approvals", "Switch to global Approvals inbox"],
+        ["/board", "Switch to Swarm Board, Memories & Hosts"],
+        ["/memory", "Switch to Memories & Swarm Board"],
+        ["/host", "Inspect DevShell remote hosts & environments"],
+        ["/bots", "Show bot sessions & global channel adapters"],
+        ["/triggers", "Show active triggers & bound channels for current thread"],
+        ["/copy", "Copy latest assistant reply or diff (OSC 52)"],
+        ["/mouse", "Toggle SGR mouse wheel scrolling", "[on|off]"],
+        ["/help", "Show shortcuts and command reference"],
+        ["/quit", "Exit Harness TUI"],
+    ] as const
+).map(([name, description, h]) => ({
+    name,
+    description,
+    ...(h ? { argumentHint: h } : {}),
+    source: "builtin",
+}));
 
-export interface TuiViewState {
-    readonly client: HarnessClientState;
-    readonly detailTab: DetailTab;
-    readonly collapsedThreadIds?: ReadonlySet<string>;
-}
+export type TuiSlashCommand =
+    | { kind: "bots" | "help"; summary: string }
+    | { kind: "triggers"; summary: string; threadId?: string }
+    | { kind: "set_execution_mode"; threadId: string; executionMode: K.ExecutionMode }
+    | { kind: "set_approval_profile"; threadId: string; approvalProfile: K.ApprovalProfile }
+    | (NewThreadDefaults & { kind: "create_thread"; projectId: string; title?: string })
+    | { kind: "open_model_picker"; query?: string }
+    | { kind: "compact_thread" | "clear_thread" | "rollback_thread"; threadId: string }
+    | { kind: "fork_thread"; threadId: string; title?: string }
+    | { kind: "switch_tab"; tab: DetailTab; notice?: string }
+    | { kind: "copy_latest" | "quit" }
+    | { kind: "toggle_mouse"; enabled?: boolean }
+    | { kind: "unknown"; command: string; message: string }
+    | { kind: "error"; message: string };
 
-export type KeyAction =
-    | { readonly type: "noop" }
-    | { readonly type: "select_thread"; readonly threadId: string }
+type TR = K.ThreadRecord;
+type PR = K.ProjectRecord;
+type DS = K.DriverStatusEntry;
+type BS = K.BotStatusEntry;
+type CS = CR.HarnessClientState;
+export type TreeRow =
     | {
-          readonly type: "set_thread_collapsed";
-          readonly threadId: string;
-          readonly collapsed: boolean;
-      }
-    | { readonly type: "set_mode"; readonly mode: TuiMode }
-    | { readonly type: "notify"; readonly message: string }
-    | { readonly type: "scroll_detail"; readonly direction: "up" | "down" }
-    | {
-          readonly type: "resolve_approval";
-          readonly approvalId: string;
-          readonly decision: ApprovalDecision;
-          readonly rulePattern?: string;
-          readonly ruleLabel?: string;
-      }
-    | { readonly type: "abort_thread"; readonly threadId: string }
-    | {
-          readonly type: "set_execution_mode";
-          readonly threadId: string;
-          readonly executionMode: ExecutionMode;
+          kind: "project";
+          key: string;
+          projectId: string;
+          name: string;
+          instance: string;
+          targetLabel: string;
+          threadCount: number;
+          pendingApprovalCount: number;
       }
     | {
-          readonly type: "create_thread";
-          readonly projectId: string;
-          readonly driverInstanceId?: string;
-          readonly executionMode: ExecutionMode;
-          readonly approvalProfile: ApprovalProfile;
-          readonly worktree: boolean;
-      }
-    | { readonly type: "set_detail_tab"; readonly tab: DetailTab }
-    | { readonly type: "quit" };
-
-export function getThreadRunStatusGlyph(
-    runState: RunState,
-    lifecycle: ThreadLifecycle,
-    pendingApprovalCount: number,
-): string {
-    if (lifecycle === "terminated") {
-        return "×";
-    }
-    if (lifecycle === "archived") {
-        return "◌";
-    }
-    if (pendingApprovalCount > 0 || runState === "waiting_approval") {
-        return "!";
-    }
-    switch (runState) {
-        case "running":
-        case "starting":
-        case "settling":
-            return "●";
-        case "queued":
-            return "◔";
-        case "failed":
-            return "✗";
-        case "aborted":
-        case "interrupted":
-            return "⊘";
-        case "completed":
-            return "✓";
-        case "idle":
-            return "○";
-    }
-}
-
-export function isAbortableRunState(runState: RunState): boolean {
-    switch (runState) {
-        case "queued":
-        case "starting":
-        case "running":
-        case "waiting_approval":
-        case "settling":
-            return true;
-        default:
-            return false;
-    }
-}
-
-export function isReadOnlyThread(thread: Pick<ThreadRecord, "lifecycle">): boolean {
-    return thread.lifecycle === "terminated" || thread.lifecycle === "archived";
-}
-
-export function formatExecutionModeLabel(
-    mode: ExecutionMode,
-    style: "compact" | "long" = "compact",
-): string {
-    switch (mode) {
-        case "local-hybrid":
-            return "Hybrid";
-        case "devshell-strict":
-            return style === "long" ? "Full DevShell" : "Strict";
-        case "devshell-disabled":
-            return style === "long" ? "No DevShell" : "Off";
-        default: {
-            const exhaustiveCheck: never = mode;
-            throw new Error(`Unhandled execution mode: ${String(exhaustiveCheck)}`);
-        }
-    }
-}
-
-export function parseExecutionModeInput(raw: string): ExecutionMode | undefined {
-    const normalized = raw.trim().toLowerCase();
-    switch (normalized) {
-        case "local-hybrid":
-        case "hybrid":
-            return "local-hybrid";
-        case "devshell-strict":
-        case "strict":
-        case "full":
-        case "full-devshell":
-            return "devshell-strict";
-        case "devshell-disabled":
-        case "off":
-        case "disabled":
-        case "none":
-        case "no-devshell":
-            return "devshell-disabled";
-        default:
-            return undefined;
-    }
-}
-
-export function getAvailableExecutionModes(
-    driver?: Pick<DriverStatusEntry, "capabilities">,
-): readonly ExecutionMode[] {
-    if (driver !== undefined && !driver.capabilities.disableBuiltinTools) {
-        return ["local-hybrid", "devshell-disabled"];
-    }
-    return EXECUTION_MODES;
-}
-
-export function cycleExecutionMode(
-    current: ExecutionMode,
-    driver?: Pick<DriverStatusEntry, "capabilities">,
-): ExecutionMode {
-    const available = getAvailableExecutionModes(driver);
-    const startIdx = EXECUTION_MODES.indexOf(current);
-    const safeStart = startIdx === -1 ? 0 : startIdx;
-    for (let step = 1; step <= EXECUTION_MODES.length; step += 1) {
-        const candidate = EXECUTION_MODES[(safeStart + step) % EXECUTION_MODES.length];
-        if (available.includes(candidate)) {
-            return candidate;
-        }
-    }
-    return available[0] ?? "local-hybrid";
-}
-
-export function resolveEffectiveApprovalProfile(
-    state: HarnessClientState,
-    thread?: ThreadRecord,
-    project?: ProjectRecord,
-    driver?: DriverStatusEntry,
-): ApprovalProfile {
-    const resolvedProject =
-        project ?? (thread !== undefined ? state.projects[thread.projectId] : undefined);
-    const resolvedDriver =
-        driver ??
-        (thread !== undefined
-            ? state.drivers.find((entry) => entry.config.id === thread.driverInstanceId)
-            : undefined);
-    const globalSettings = state.globalSettings ?? DEFAULT_GLOBAL_SETTINGS;
-    return (
-        thread?.approvalProfile ??
-        resolvedProject?.defaultApprovalProfile ??
-        resolvedDriver?.config.defaultApprovalProfile ??
-        globalSettings.defaultApprovalProfile
-    );
-}
-
-export function resolveEffectiveExecutionMode(
-    state: HarnessClientState,
-    thread?: ThreadRecord,
-    project?: ProjectRecord,
-    driver?: DriverStatusEntry,
-): ExecutionMode {
-    const resolvedProject =
-        project ?? (thread !== undefined ? state.projects[thread.projectId] : undefined);
-    const resolvedDriver =
-        driver ??
-        (thread !== undefined
-            ? state.drivers.find((entry) => entry.config.id === thread.driverInstanceId)
-            : undefined);
-    const globalSettings = state.globalSettings ?? DEFAULT_GLOBAL_SETTINGS;
-    return (
-        thread?.executionMode ??
-        resolvedProject?.defaultExecutionMode ??
-        resolvedDriver?.config.defaultExecutionMode ??
-        globalSettings.defaultExecutionMode
-    );
-}
-
-export function resolveNewThreadDefaults(
-    state: HarnessClientState,
-    project?: ProjectRecord,
-    driver?: DriverStatusEntry,
-): NewThreadDefaults {
-    const activeThread =
-        state.activeThreadId !== undefined ? state.threads[state.activeThreadId] : undefined;
-    const targetProject =
-        project ??
-        (activeThread !== undefined ? state.projects[activeThread.projectId] : undefined) ??
-        Object.values(state.projects).sort(compareProjects)[0];
-
-    const resolvedDriver =
-        driver ??
-        (targetProject?.defaultDriverInstanceId !== undefined
-            ? state.drivers.find(
-                  (entry) => entry.config.id === targetProject.defaultDriverInstanceId,
-              )
-            : undefined) ??
-        state.drivers.find((entry) => entry.config.enabled && entry.available) ??
-        state.drivers[0];
-
-    const globalSettings = state.globalSettings ?? DEFAULT_GLOBAL_SETTINGS;
-
-    const approvalProfile: ApprovalProfile =
-        targetProject?.defaultApprovalProfile ??
-        resolvedDriver?.config.defaultApprovalProfile ??
-        globalSettings.defaultApprovalProfile;
-
-    let executionMode: ExecutionMode =
-        targetProject?.defaultExecutionMode ??
-        resolvedDriver?.config.defaultExecutionMode ??
-        globalSettings.defaultExecutionMode;
-
-    if (
-        executionMode === "devshell-strict" &&
-        resolvedDriver !== undefined &&
-        !resolvedDriver.capabilities.disableBuiltinTools
-    ) {
-        executionMode = "local-hybrid";
-    }
-
-    const worktree = targetProject?.gitWorktreeDefault ?? globalSettings.defaultWorktree;
-
-    return {
-        ...(targetProject !== undefined ? { projectId: targetProject.id } : {}),
-        ...(resolvedDriver !== undefined ? { driverInstanceId: resolvedDriver.config.id } : {}),
-        approvalProfile,
-        executionMode,
-        worktree,
-    };
-}
-
-export function resolveSendMode(
-    state: HarnessClientState,
-    activeThread?: ThreadRecord,
-): InteractMode {
-    if (activeThread === undefined || !isAbortableRunState(activeThread.runState)) {
-        return "followUp";
-    }
-    const globalSettings = state.globalSettings ?? DEFAULT_GLOBAL_SETTINGS;
-    if (globalSettings.followUpBehavior === "queue") {
-        return "followUp";
-    }
-    const driverEntry = state.drivers.find(
-        (entry) => entry.config.id === activeThread.driverInstanceId,
-    );
-    return driverEntry?.capabilities.steer === true ? "steer" : "followUp";
-}
-
-export function isBotSessionThread(thread?: Pick<ThreadRecord, "isBot" | "origin">): boolean {
-    if (thread === undefined) {
-        return false;
-    }
-    return thread.isBot === true || thread.origin === "bot";
-}
-
-export function getEffectivePlanSteps(
-    thread?: Pick<ThreadRecord, "planSteps">,
-    detail?: Pick<ThreadDetailState, "planSteps">,
-): readonly ThreadPlanStep[] {
-    if (detail?.planSteps !== undefined && detail.planSteps.length > 0) {
-        return detail.planSteps;
-    }
-    if (thread?.planSteps !== undefined && thread.planSteps.length > 0) {
-        return thread.planSteps;
-    }
-    return [];
-}
-
-export function formatPlanProgressBadge(planSteps?: readonly ThreadPlanStep[]): string {
-    if (planSteps === undefined || planSteps.length === 0) {
-        return "";
-    }
-    const done = planSteps.filter((step) => step.status === "done").length;
-    return `Tasks ${done}/${planSteps.length}`;
-}
-
-export function formatPlanProgressLine(
-    planSteps?: readonly ThreadPlanStep[],
-    maxWidth?: number,
-): string {
-    if (planSteps === undefined || planSteps.length === 0) {
-        return "";
-    }
-    const done = planSteps.filter((step) => step.status === "done").length;
-    const blocked = planSteps.find((step) => step.status === "blocked");
-    const active = planSteps.find((step) => step.status === "in_progress");
-    const badge = `Tasks ${done}/${planSteps.length}`;
-
-    let line: string;
-    if (active !== undefined) {
-        line = `${badge} · ▶ ${collapseWhitespace(active.title)}`;
-    } else if (blocked !== undefined) {
-        line = `${badge} · ! blocked: ${collapseWhitespace(blocked.title)}`;
-    } else if (done === planSteps.length) {
-        line = `${badge} · ✓ all done`;
-    } else {
-        const nextPending = planSteps.find((step) => step.status === "pending");
-        line =
-            nextPending !== undefined
-                ? `${badge} · ○ ${collapseWhitespace(nextPending.title)}`
-                : badge;
-    }
-
-    return maxWidth !== undefined ? truncateToWidth(line, maxWidth) : line;
-}
-
-export function getTriggersForThread(
-    state: HarnessClientState,
-    threadId?: string,
-): readonly TriggerRecord[] {
-    if (threadId === undefined) {
-        return [];
-    }
-    const detail = state.threadDetails[threadId];
-    const source =
-        detail !== undefined && detail.triggers !== undefined
-            ? detail.triggers
-            : state.triggers.filter((trigger) => trigger.threadId === threadId);
-    return [...source].sort(
-        (a, b) =>
-            Number(b.enabled) - Number(a.enabled) ||
-            compareStrings(a.label, b.label) ||
-            compareStrings(a.id, b.id),
-    );
-}
-
-export function getChannelBindingsForThread(
-    state: HarnessClientState,
-    threadId?: string,
-): readonly SessionChannelBinding[] {
-    if (threadId === undefined) {
-        return [];
-    }
-    const detail = state.threadDetails[threadId];
-    const source =
-        detail !== undefined && detail.channelBindings !== undefined
-            ? detail.channelBindings
-            : state.channelBindings.filter((binding) => binding.threadId === threadId);
-    return [...source].sort(
-        (a, b) => compareStrings(a.channelId, b.channelId) || compareStrings(a.id, b.id),
-    );
-}
-
-export function getBotSessionThreads(state: HarnessClientState): ThreadRecord[] {
-    return Object.values(state.threads)
-        .filter((thread) => isBotSessionThread(thread))
-        .sort(
-            (a, b) =>
-                compareStrings(a.botPersona?.name ?? a.title, b.botPersona?.name ?? b.title) ||
-                compareStrings(a.path, b.path) ||
-                compareStrings(a.id, b.id),
-        );
-}
-
-function formatCompactDuration(ms: number): string {
-    if (!Number.isFinite(ms) || ms < 0) {
-        return "0ms";
-    }
-    if (ms < 1000) {
-        return `${Math.round(ms)}ms`;
-    }
-    if (ms < 60_000) {
-        const sec = ms / 1000;
-        return `${Number.isInteger(sec) ? sec : sec.toFixed(1)}s`;
-    }
-    if (ms < 3_600_000) {
-        const totalSec = Math.round(ms / 1000);
-        const mins = Math.floor(totalSec / 60);
-        const remSec = totalSec % 60;
-        return remSec === 0 ? `${mins}m` : `${mins}m${remSec}s`;
-    }
-    const hours = ms / 3_600_000;
-    return `${Number.isInteger(hours) ? hours : hours.toFixed(1)}h`;
-}
-
-function isJsonObject(value: JsonValue | undefined): value is JsonObject {
-    return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-export function formatEventMatcherSummary(matcher: EventMatcher | JsonObject): string {
-    const raw = matcher as Record<string, unknown>;
-    const kind = typeof raw.kind === "string" ? raw.kind : "event";
-    switch (kind) {
-        case "task": {
-            const taskId = typeof raw.taskId === "string" ? raw.taskId : "?";
-            const on = typeof raw.on === "string" ? `(${raw.on})` : "";
-            return `task:${taskId}${on}`;
-        }
-        case "agent": {
-            const target =
-                typeof raw.agent === "string"
-                    ? raw.agent
-                    : typeof raw.threadId === "string"
-                      ? raw.threadId
-                      : "any";
-            const on = typeof raw.on === "string" ? `(${raw.on})` : "";
-            return `agent:${target}${on}`;
-        }
-        case "timer": {
-            if (typeof raw.cron === "string" && raw.cron.trim().length > 0) {
-                return `cron:${raw.cron.trim()}`;
-            }
-            if (typeof raw.afterMs === "number") {
-                return `timer:${formatCompactDuration(raw.afterMs)}`;
-            }
-            if (typeof raw.at === "string" && raw.at.trim().length > 0) {
-                return `at:${raw.at.trim()}`;
-            }
-            return "timer";
-        }
-        case "callback": {
-            const cbId = typeof raw.callbackId === "string" ? raw.callbackId : "auto";
-            return `callback:${cbId}`;
-        }
-        case "channel": {
-            const target =
-                typeof raw.channelId === "string"
-                    ? raw.channelId
-                    : typeof raw.bindingId === "string"
-                      ? raw.bindingId
-                      : "any";
-            const from = typeof raw.from === "string" ? ` from:${raw.from}` : "";
-            return `channel:${target}${from}`;
-        }
-        case "board": {
-            const topic =
-                typeof raw.topic === "string" && raw.topic.trim().length > 0
-                    ? `:${raw.topic.trim()}`
-                    : "";
-            return `board${topic}`;
-        }
-        default:
-            return kind;
-    }
-}
-
-function resolveChannelDisplayLabel(
-    state: HarnessClientState,
-    binding: SessionChannelBinding,
-): string {
-    if (binding.label !== undefined && binding.label.trim().length > 0) {
-        return binding.label.trim();
-    }
-    const bot = state.bots.find((entry) => entry.config.id === binding.channelId);
-    if (bot !== undefined) {
-        return `${bot.config.name}[${bot.config.kind}]`;
-    }
-    const channel = state.channels.find((entry) => entry.id === binding.channelId);
-    if (channel !== undefined) {
-        return `${channel.name}[${channel.kind}]`;
-    }
-    return binding.channelId;
-}
-
-function formatBindingFlags(binding: SessionChannelBinding): string {
-    const dirs: string[] = [];
-    if (binding.inboundEnabled) {
-        dirs.push("in");
-    }
-    if (binding.outboundEnabled) {
-        dirs.push("out");
-    }
-    const dirLabel = dirs.length > 0 ? dirs.join("/") : "off";
-    return binding.replyMode === "explicit_only" ? `${dirLabel},explicit` : dirLabel;
-}
-
-export function formatTriggersSummary(state: HarnessClientState, threadId?: string): string {
-    const targetThreadId = threadId ?? state.activeThreadId;
-    if (targetThreadId === undefined) {
-        const activeGlobal = state.triggers.filter((trigger) => trigger.enabled).length;
-        if (state.triggers.length === 0 && state.channelBindings.length === 0) {
-            return "No active thread selected (no triggers or bound channels).";
-        }
-        return `Global: Triggers (${activeGlobal}/${state.triggers.length} active) · Bound Channels (${state.channelBindings.length})`;
-    }
-
-    const triggers = getTriggersForThread(state, targetThreadId);
-    const bindings = getChannelBindingsForThread(state, targetThreadId);
-    if (triggers.length === 0 && bindings.length === 0) {
-        return "No triggers or bound channels for this thread.";
-    }
-
-    const parts: string[] = [];
-    if (triggers.length > 0) {
-        const activeCount = triggers.filter((trigger) => trigger.enabled).length;
-        const details = triggers
-            .map((trigger) => {
-                const matcherDesc = trigger.matchers
-                    .slice(0, 2)
-                    .map((matcher) => formatEventMatcherSummary(matcher))
-                    .join(",");
-                const extra = trigger.matchers.length > 2 ? `+${trigger.matchers.length - 2}` : "";
-                const stateTag = trigger.enabled ? "on" : "off";
-                const onceTag = trigger.once ? ",once" : "";
-                return `${trigger.label}[${matcherDesc}${extra}:${stateTag}${onceTag}]`;
-            })
-            .join(", ");
-        parts.push(`Triggers (${activeCount}/${triggers.length} active): ${details}`);
-    }
-    if (bindings.length > 0) {
-        const details = bindings
-            .map((binding) => {
-                const label = resolveChannelDisplayLabel(state, binding);
-                const chatSuffix =
-                    binding.targetChatId !== undefined && binding.targetChatId.length > 0
-                        ? `@${binding.targetChatId}`
-                        : "";
-                return `${label}${chatSuffix}[${formatBindingFlags(binding)}]`;
-            })
-            .join(", ");
-        parts.push(`Channels (${bindings.length} bound): ${details}`);
-    }
-    return parts.join(" · ");
-}
-
-export function formatTriggersPanelLines(state: HarnessClientState, threadId?: string): string[] {
-    const targetThreadId = threadId ?? state.activeThreadId;
-    const thread = targetThreadId !== undefined ? state.threads[targetThreadId] : undefined;
-    const triggers =
-        targetThreadId !== undefined ? getTriggersForThread(state, targetThreadId) : state.triggers;
-    const bindings =
-        targetThreadId !== undefined
-            ? getChannelBindingsForThread(state, targetThreadId)
-            : state.channelBindings;
-    const lines: string[] = [];
-
-    if (thread !== undefined) {
-        const botTag = isBotSessionThread(thread) ? "[BOT] " : "";
-        const personaSuffix = thread.botPersona?.name ? ` (${thread.botPersona.name})` : "";
-        lines.push(`SESSION: ${botTag}${thread.path}${personaSuffix}`);
-    } else {
-        lines.push("SESSION: (no active thread — showing global state)");
-    }
-
-    const activeTriggerCount = triggers.filter((t) => t.enabled).length;
-    lines.push(`TRIGGERS (${activeTriggerCount}/${triggers.length} active)`);
-    if (triggers.length === 0) {
-        lines.push("  No triggers registered for this session.");
-    } else {
-        for (const trigger of triggers) {
-            const glyph = trigger.enabled ? "●" : "○";
-            const matchersText = trigger.matchers
-                .map((m) => formatEventMatcherSummary(m))
-                .join(", ");
-            const flags = [
-                trigger.once ? "once" : "repeat",
-                trigger.deliveryMode,
-                ...(trigger.contextMode === "isolated" ? ["isolated"] : []),
-                ...(trigger.triggerCount > 0 ? [`fired:${trigger.triggerCount}`] : []),
-            ].join(", ");
-            lines.push(`  ${glyph} ${trigger.label} [${matchersText || "none"}] (${flags})`);
-            if (trigger.nextFireAt !== undefined) {
-                lines.push(`    next: ${trigger.nextFireAt}`);
-            }
-            if (trigger.lastError !== undefined && trigger.lastError.length > 0) {
-                lines.push(`    error: ${previewText(trigger.lastError, 80)}`);
-            }
-        }
-    }
-
-    lines.push(`MOUNTED CHANNELS (${bindings.length})`);
-    if (bindings.length === 0) {
-        lines.push("  No channels mounted to this session.");
-    } else {
-        for (const binding of bindings) {
-            const label = resolveChannelDisplayLabel(state, binding);
-            const chatInfo =
-                binding.targetChatId !== undefined && binding.targetChatId.length > 0
-                    ? ` · chat:${binding.targetChatId}`
-                    : "";
-            const allowInfo =
-                binding.allowedChatIds !== undefined && binding.allowedChatIds.length > 0
-                    ? ` · allow:${binding.allowedChatIds.length}`
-                    : "";
-            lines.push(`  ▪ ${label} [${formatBindingFlags(binding)}]${chatInfo}${allowInfo}`);
-        }
-    }
-
-    return lines;
-}
-
-export function countConnectedBots(bots: readonly BotStatusEntry[]): number {
-    return bots.filter((bot) => bot.connected).length;
-}
-
-export function formatBotsStatusBadge(bots: readonly BotStatusEntry[]): string {
-    if (bots.length === 0) {
-        return "";
-    }
-    const connected = countConnectedBots(bots);
-    return `Bots:${connected}/${bots.length}`;
-}
-
-export function formatBotsSummary(bots: readonly BotStatusEntry[]): string {
-    if (bots.length === 0) {
-        return "No bots configured.";
-    }
-    const connected = countConnectedBots(bots);
-    const details = bots
-        .map((bot) => {
-            const statusLabel = bot.connected ? "connected" : bot.status;
-            return `${bot.config.name}[${bot.config.kind}:${statusLabel}]`;
-        })
-        .join(", ");
-    return `Bots (${connected}/${bots.length} connected): ${details}`;
-}
-
-export function formatBotsAndSessionsSummary(state: HarnessClientState): string {
-    const botSessions = getBotSessionThreads(state);
-    if (botSessions.length === 0) {
-        return formatBotsSummary(state.bots);
-    }
-
-    const sessionDetails = botSessions
-        .map((thread) => {
-            const name = thread.botPersona?.name?.trim() || thread.title || thread.path;
-            const channelCount = getChannelBindingsForThread(state, thread.id).length;
-            const triggers = getTriggersForThread(state, thread.id);
-            const activeTriggers = triggers.filter((t) => t.enabled).length;
-            const trgLabel =
-                activeTriggers === triggers.length
-                    ? `trg:${triggers.length}`
-                    : `trg:${activeTriggers}/${triggers.length}`;
-            return `${name}[ch:${channelCount},${trgLabel}]`;
-        })
-        .join(", ");
-
-    const parts: string[] = [`Bot Sessions (${botSessions.length}): ${sessionDetails}`];
-    if (state.bots.length > 0) {
-        const connected = countConnectedBots(state.bots);
-        const channelDetails = state.bots
-            .map((bot) => {
-                const statusLabel = bot.connected ? "connected" : bot.status;
-                return `${bot.config.name}[${bot.config.kind}:${statusLabel}]`;
-            })
-            .join(", ");
-        parts.push(`Channels (${connected}/${state.bots.length} connected): ${channelDetails}`);
-    } else {
-        parts.push("Channels: none");
-    }
-    return parts.join(" · ");
-}
-
-export function formatBotsPanelLines(state: HarnessClientState): string[] {
-    const botSessions = getBotSessionThreads(state);
-    const lines: string[] = [];
-
-    lines.push(`BOT SESSIONS (${botSessions.length})`);
-    if (botSessions.length === 0) {
-        lines.push("  No bot sessions found.");
-    } else {
-        for (const thread of botSessions) {
-            const glyph = getThreadRunStatusGlyph(
-                thread.runState,
-                thread.lifecycle,
-                thread.pendingApprovalCount,
-            );
-            const name = thread.botPersona?.name?.trim() || thread.title || thread.path;
-            const channelCount = getChannelBindingsForThread(state, thread.id).length;
-            const triggers = getTriggersForThread(state, thread.id);
-            const activeTriggers = triggers.filter((t) => t.enabled).length;
-            const activeTag = state.activeThreadId === thread.id ? " [active]" : "";
-            lines.push(
-                `  ${glyph} ${name} (${thread.path}) · ch:${channelCount} · trg:${activeTriggers}/${triggers.length}${activeTag}`,
-            );
-        }
-    }
-
-    const connected = countConnectedBots(state.bots);
-    lines.push(`GLOBAL CHANNELS (${connected}/${state.bots.length} connected)`);
-    if (state.bots.length === 0) {
-        lines.push("  No global channel adapters configured.");
-    } else {
-        for (const bot of state.bots) {
-            const glyph = bot.connected ? "●" : bot.status === "error" ? "✗" : "○";
-            const statusLabel = bot.connected ? "connected" : bot.status;
-            const extra =
-                bot.lastError !== undefined && bot.lastError.length > 0
-                    ? ` — ${previewText(bot.lastError, 60)}`
-                    : bot.detail !== undefined && bot.detail.length > 0
-                      ? ` — ${previewText(bot.detail, 60)}`
-                      : "";
-            lines.push(`  ${glyph} ${bot.config.name} [${bot.config.kind}:${statusLabel}]${extra}`);
-        }
-    }
-
-    return lines;
-}
-
-export function parseApprovalProfileInput(raw: string): ApprovalProfile | undefined {
-    const normalized = raw.trim().toLowerCase();
-    switch (normalized) {
-        case "plan":
-            return "plan";
-        case "supervised":
-        case "ask":
-            return "supervised";
-        case "workspace-auto":
-        case "workspace":
-        case "auto":
-            return "workspace-auto";
-        case "full-auto":
-        case "full":
-        case "yolo":
-            return "full-auto";
-        default:
-            return undefined;
-    }
-}
-
-function normalizeSlashName(name: string): string {
-    const trimmed = name.trim();
-    if (trimmed.length === 0) {
-        return "";
-    }
-    return trimmed.startsWith("/") ? trimmed : `/${trimmed}`;
-}
-
-export function filterSlashSuggestions(
-    query: string,
-    availableCommands?: readonly SlashCommandDescriptor[],
-    skills?: readonly SlashCommandDescriptor[],
-): TuiSlashSuggestion[] {
-    const merged: TuiSlashSuggestion[] = [...BUILTIN_TUI_SLASH_COMMANDS];
-    const seen = new Set<string>(BUILTIN_TUI_SLASH_COMMANDS.map((cmd) => cmd.name.toLowerCase()));
-    seen.add("/exit");
-
-    const addDescriptor = (entry: SlashCommandDescriptor): void => {
-        const normalized = normalizeSlashName(entry.name);
-        if (normalized.length <= 1) {
-            return;
-        }
-        const key = normalized.toLowerCase();
-        if (seen.has(key)) {
-            return;
-        }
-        seen.add(key);
-        merged.push({
-            name: normalized,
-            description: entry.description,
-            ...(entry.argumentHint !== undefined ? { argumentHint: entry.argumentHint } : {}),
-            source: entry.source,
-        });
-    };
-
-    if (availableCommands !== undefined) {
-        for (const cmd of availableCommands) {
-            addDescriptor(cmd);
-        }
-    }
-    if (skills !== undefined) {
-        for (const skill of skills) {
-            addDescriptor(skill);
-        }
-    }
-
-    const trimmed = query.trim().toLowerCase();
-    const token = trimmed.startsWith("/") ? trimmed.slice(1) : trimmed;
-    const firstWord = token.split(/\s+/u)[0] ?? "";
-    if (firstWord.length === 0) {
-        return merged;
-    }
-
-    const prefixMatches: TuiSlashSuggestion[] = [];
-    const substringMatches: TuiSlashSuggestion[] = [];
-    for (const item of merged) {
-        const bareName = item.name.slice(1).toLowerCase();
-        if (bareName.startsWith(firstWord)) {
-            prefixMatches.push(item);
-        } else if (
-            bareName.includes(firstWord) ||
-            item.description.toLowerCase().includes(firstWord)
-        ) {
-            substringMatches.push(item);
-        }
-    }
-    return [...prefixMatches, ...substringMatches];
-}
-
-const KNOWN_BUILTIN_COMMAND_SET = new Set<string>([
-    ...BUILTIN_TUI_SLASH_COMMANDS.map((cmd) => cmd.name.toLowerCase()),
-    "/exit",
-]);
-
-function extractLeadingSlashCommandToken(text: string): string | undefined {
-    const trimmed = text.trim();
-    if (!trimmed.startsWith("/")) {
-        return undefined;
-    }
-    const firstSpace = trimmed.search(/\s/u);
-    const token = firstSpace === -1 ? trimmed : trimmed.slice(0, firstSpace);
-    // Avoid mistaking absolute file paths (e.g. /home/user/file) for slash commands.
-    if (!/^\/[A-Za-z0-9_:-]+$/u.test(token)) {
-        return undefined;
-    }
-    return token.toLowerCase();
-}
-
-export function isUnknownSlashCommand(
-    text: string,
-    availableCommands?: readonly SlashCommandDescriptor[],
-    skills?: readonly SlashCommandDescriptor[],
-): boolean {
-    const command = extractLeadingSlashCommandToken(text);
-    if (command === undefined) {
-        return false;
-    }
-    if (KNOWN_BUILTIN_COMMAND_SET.has(command)) {
-        return false;
-    }
-    if (availableCommands !== undefined) {
-        for (const cmd of availableCommands) {
-            if (normalizeSlashName(cmd.name).toLowerCase() === command) {
-                return false;
-            }
-        }
-    }
-    if (skills !== undefined) {
-        for (const skill of skills) {
-            if (normalizeSlashName(skill.name).toLowerCase() === command) {
-                return false;
-            }
-        }
-    }
-    return true;
-}
-
-export function formatTuiHelpSummary(state: HarnessClientState): string {
-    const globalSettings = state.globalSettings ?? DEFAULT_GLOBAL_SETTINGS;
-    const defaultModeLabel = formatExecutionModeLabel(
-        globalSettings.defaultExecutionMode,
-        "compact",
-    );
-    const worktreeFlag = globalSettings.defaultWorktree ? "on" : "off";
-    const botsBadge = formatBotsStatusBadge(state.bots);
-    const parts = [
-        "Commands: /model /mode /approval /new /compact /fork /diff /approvals /board /copy /bots /triggers /help /quit",
-        `Defaults: ${defaultModeLabel}, ${globalSettings.defaultApprovalProfile}, wt:${worktreeFlag}`,
-        ...(botsBadge.length > 0 ? [botsBadge] : []),
-    ];
-    return parts.join(" · ");
-}
-
-function resolveWritableActiveThread(
-    state: HarnessClientState,
-    actionLabel: string,
-):
-    | { readonly ok: true; readonly thread: ThreadRecord }
-    | { readonly ok: false; readonly message: string } {
-    const activeId = state.activeThreadId;
-    const activeThread = activeId !== undefined ? state.threads[activeId] : undefined;
-    if (activeThread === undefined) {
-        return { ok: false, message: `Select a thread before ${actionLabel}.` };
-    }
-    if (isReadOnlyThread(activeThread)) {
-        return {
-            ok: false,
-            message:
-                activeThread.lifecycle === "archived"
-                    ? "Thread is archived (read-only)."
-                    : "Thread is terminated (read-only).",
-        };
-    }
-    return { ok: true, thread: activeThread };
-}
-
-export function parseTuiSlashCommand(
-    rawInput: string,
-    state: HarnessClientState,
-): TuiSlashCommand | undefined {
-    const trimmed = rawInput.trim();
-    if (!trimmed.startsWith("/")) {
-        return undefined;
-    }
-
-    const command = extractLeadingSlashCommandToken(trimmed);
-    if (command === undefined) {
-        return undefined;
-    }
-
-    const firstSpace = trimmed.search(/\s/u);
-    const arg = firstSpace === -1 ? "" : trimmed.slice(firstSpace).trim();
-
-    if (command === "/bots") {
-        return { kind: "bots", summary: formatBotsAndSessionsSummary(state) };
-    }
-
-    if (command === "/triggers") {
-        return {
-            kind: "triggers",
-            summary: formatTriggersSummary(state),
-            ...(state.activeThreadId !== undefined ? { threadId: state.activeThreadId } : {}),
-        };
-    }
-
-    if (command === "/help") {
-        return { kind: "help", summary: formatTuiHelpSummary(state) };
-    }
-
-    if (command === "/quit" || command === "/exit") {
-        return { kind: "quit" };
-    }
-
-    if (command === "/model" || command === "/driver") {
-        return { kind: "open_model_picker", ...(arg.length > 0 ? { query: arg } : {}) };
-    }
-
-    if (command === "/diff") {
-        return { kind: "switch_tab", tab: "diff" };
-    }
-
-    if (command === "/approvals") {
-        return { kind: "switch_tab", tab: "approvals" };
-    }
-
-    if (command === "/board" || command === "/memory") {
-        return { kind: "switch_tab", tab: "memory" };
-    }
-
-    if (command === "/host") {
-        const readyCount = state.instances.filter((inst) => inst.ready).length;
-        const hostSummary =
-            state.instances.length > 0
-                ? `Hosts (${readyCount}/${state.instances.length} ready): ${state.instances.map((i) => `${i.name}${i.ready ? "●" : "○"}`).join(", ")}`
-                : "No DevShell instances reported.";
-        return { kind: "switch_tab", tab: "memory", notice: hostSummary };
-    }
-
-    if (command === "/copy") {
-        return { kind: "copy_latest" };
-    }
-
-    if (command === "/mouse") {
-        const lower = arg.toLowerCase();
-        if (lower === "on" || lower === "enable" || lower === "true") {
-            return { kind: "toggle_mouse", enabled: true };
-        }
-        if (lower === "off" || lower === "disable" || lower === "false") {
-            return { kind: "toggle_mouse", enabled: false };
-        }
-        return { kind: "toggle_mouse" };
-    }
-
-    if (command === "/mode") {
-        const resolved = resolveWritableActiveThread(state, "changing execution mode");
-        if (!resolved.ok) {
-            return { kind: "error", message: resolved.message };
-        }
-        const activeThread = resolved.thread;
-        const driver = state.drivers.find(
-            (entry) => entry.config.id === activeThread.driverInstanceId,
-        );
-        if (arg.length === 0) {
-            return {
-                kind: "set_execution_mode",
-                threadId: activeThread.id,
-                executionMode: cycleExecutionMode(activeThread.executionMode, driver),
-            };
-        }
-        const parsed = parseExecutionModeInput(arg);
-        if (parsed === undefined) {
-            return {
-                kind: "error",
-                message: 'Unknown mode. Use: "hybrid", "strict", or "off".',
-            };
-        }
-        if (
-            parsed === "devshell-strict" &&
-            driver !== undefined &&
-            !driver.capabilities.disableBuiltinTools
-        ) {
-            return {
-                kind: "error",
-                message: `Driver "${driver.config.name}" does not support Full DevShell (devshell-strict).`,
-            };
-        }
-        return {
-            kind: "set_execution_mode",
-            threadId: activeThread.id,
-            executionMode: parsed,
-        };
-    }
-
-    if (command === "/approval") {
-        const resolved = resolveWritableActiveThread(state, "changing approval profile");
-        if (!resolved.ok) {
-            return { kind: "error", message: resolved.message };
-        }
-        const parsed = parseApprovalProfileInput(arg);
-        if (parsed === undefined) {
-            return {
-                kind: "error",
-                message:
-                    'Unknown approval profile. Use: "plan", "supervised", "workspace-auto", or "full-auto".',
-            };
-        }
-        return {
-            kind: "set_approval_profile",
-            threadId: resolved.thread.id,
-            approvalProfile: parsed,
-        };
-    }
-
-    if (command === "/compact") {
-        const resolved = resolveWritableActiveThread(state, "compacting context");
-        if (!resolved.ok) {
-            return { kind: "error", message: resolved.message };
-        }
-        return { kind: "compact_thread", threadId: resolved.thread.id };
-    }
-
-    if (command === "/fork") {
-        const activeId = state.activeThreadId;
-        const activeThread = activeId !== undefined ? state.threads[activeId] : undefined;
-        if (activeThread === undefined) {
-            return { kind: "error", message: "Select a thread before forking." };
-        }
-        return {
-            kind: "fork_thread",
-            threadId: activeThread.id,
-            ...(arg.length > 0 ? { title: arg } : {}),
-        };
-    }
-
-    if (command === "/clear") {
-        const resolved = resolveWritableActiveThread(state, "clearing history");
-        if (!resolved.ok) {
-            return { kind: "error", message: resolved.message };
-        }
-        return { kind: "clear_thread", threadId: resolved.thread.id };
-    }
-
-    if (command === "/rollback") {
-        const resolved = resolveWritableActiveThread(state, "rolling back");
-        if (!resolved.ok) {
-            return { kind: "error", message: resolved.message };
-        }
-        return { kind: "rollback_thread", threadId: resolved.thread.id };
-    }
-
-    if (command === "/new") {
-        const defaults = resolveNewThreadDefaults(state);
-        if (defaults.projectId === undefined) {
-            return { kind: "error", message: "No project available to create a thread." };
-        }
-        return {
-            kind: "create_thread",
-            projectId: defaults.projectId,
-            ...(defaults.driverInstanceId !== undefined
-                ? { driverInstanceId: defaults.driverInstanceId }
-                : {}),
-            executionMode: defaults.executionMode,
-            approvalProfile: defaults.approvalProfile,
-            worktree: defaults.worktree,
-            ...(arg.length > 0 ? { title: arg } : {}),
-        };
-    }
-
-    // Allow known provider/skill slash commands to pass through to the agent driver.
-    const activeDetail =
-        state.activeThreadId !== undefined ? state.threadDetails[state.activeThreadId] : undefined;
-    if (!isUnknownSlashCommand(trimmed, activeDetail?.availableCommands, state.skills)) {
-        return undefined;
-    }
-
-    return {
-        kind: "unknown",
-        command,
-        message: `Unknown slash command "${command}". Type /help or / to see available commands.`,
-    };
-}
-
-export function formatKeybindingHelpLine(mode: TuiMode, columns: number): string {
-    const budget = Math.max(10, columns - 4);
-    const text =
-        mode === "compose"
-            ? columns < 96
-                ? "COMPOSE: Enter send · /mode /new /bots /help · Esc cancel · Ctrl+C quit"
-                : "COMPOSE: Enter submit · /mode /new /bots /help · Esc cancel · Backspace delete · Ctrl+C quit"
-            : columns < 112
-              ? "j/k nav · i msg · n new · m mode · a/r/s/d ok · x stop · Tab · q quit"
-              : "BROWSE: j/k nav · Space/h/l fold · i compose · n new · m mode · a/r/s/d approve · x abort · Tab view · q quit";
-    return truncateToWidth(text, budget);
-}
-
-export function formatCompactTokenCount(tokens: number): string {
-    if (!Number.isFinite(tokens) || tokens < 0) {
-        return "0";
-    }
-    if (tokens >= 1_000_000) {
-        return `${(tokens / 1_000_000).toFixed(1)}M`;
-    }
-    if (tokens >= 1_000) {
-        return `${(tokens / 1_000).toFixed(1)}k`;
-    }
-    return String(Math.round(tokens));
-}
-
-export function formatFriendlyModelLabel(
-    thread?: ThreadRecord,
-    driver?: DriverStatusEntry,
-): string {
-    const selectedId = thread?.model ?? driver?.config.model;
-    const models = driver?.models ?? [];
-    let baseLabel: string | undefined;
-
-    if (selectedId !== undefined && selectedId.trim().length > 0) {
-        const matched = models.find((m) => m.id === selectedId);
-        baseLabel = matched?.label?.trim() || selectedId.trim();
-    } else {
-        const defaultModel = models.find((m) => m.isDefault);
-        if (defaultModel !== undefined) {
-            baseLabel = defaultModel.label?.trim() || defaultModel.id;
-        }
-    }
-
-    if (!baseLabel) {
-        const driverName = driver?.config.name?.trim();
-        if (driverName && driverName.toUpperCase() !== "ACP") {
-            baseLabel = driverName;
-        } else if (thread?.driverKind === "acp") {
-            baseLabel = driverName && driverName.toUpperCase() !== "ACP" ? driverName : "Agent";
-        } else {
-            baseLabel = thread?.driverKind ?? "no model";
-        }
-    }
-
-    const effortSuffix =
-        thread?.reasoningEffort !== undefined && thread.reasoningEffort !== "none"
-            ? ` (${thread.reasoningEffort})`
-            : "";
-    return `${baseLabel}${effortSuffix}`;
-}
-
-export function formatCacheHitRate(
-    thread?: Pick<ThreadRecord, "latestInputTokens" | "latestCachedTokens">,
-): string {
-    if (
-        thread === undefined ||
-        thread.latestCachedTokens === undefined ||
-        thread.latestCachedTokens <= 0
-    ) {
-        return "";
-    }
-    const denom = (thread.latestInputTokens ?? 0) + thread.latestCachedTokens;
-    if (denom <= 0) {
-        return "";
-    }
-    const pct = Math.min(100, Math.max(0, Math.round((thread.latestCachedTokens / denom) * 100)));
-    return `cache ${pct}%`;
-}
-
-export function formatToolSurfaceSummary(stats?: ThreadToolSurfaceStats): string {
-    if (stats === undefined) {
-        return "";
-    }
-    return `tools ${stats.directCount}c/${stats.searchableCount}d`;
-}
-
-export interface TelemetryFooterOptions {
-    readonly columns: number;
-    readonly thread?: ThreadRecord;
-    readonly project?: ProjectRecord;
-    readonly driver?: DriverStatusEntry;
-    readonly executionMode: ExecutionMode;
-    readonly approvalProfile: ApprovalProfile;
-    readonly toolSurfaceStats?: ThreadToolSurfaceStats;
-    readonly bots: readonly BotStatusEntry[];
-    readonly planSteps?: readonly ThreadPlanStep[];
-    readonly activeTriggerCount?: number;
-    readonly channelBindingCount?: number;
-    readonly mouseEnabled?: boolean;
-    readonly inlineMode?: boolean;
-}
-
-export function formatTelemetryFooter(opts: TelemetryFooterOptions): string {
-    const budget = Math.max(10, Math.floor(opts.columns) - 2);
-    const wide = opts.columns >= 112;
-    const ctxText = opts.thread !== undefined ? formatThreadContextSummary(opts.thread) : "";
-    const cacheText = formatCacheHitRate(opts.thread);
-    const tasksText = formatPlanProgressBadge(opts.planSteps);
-    const modeText = formatExecutionModeLabel(opts.executionMode, wide ? "long" : "compact");
-    const approvalText = opts.approvalProfile;
-    const hostInstance = opts.thread?.target.instance ?? opts.project?.target.instance;
-    const hostText =
-        hostInstance !== undefined && hostInstance.length > 0 ? `[${hostInstance}]` : "";
-    const toolsText = formatToolSurfaceSummary(opts.toolSurfaceStats);
-    const triggersText =
-        opts.activeTriggerCount !== undefined && opts.activeTriggerCount > 0
-            ? `trg:${opts.activeTriggerCount}`
-            : "";
-    const channelsText =
-        opts.channelBindingCount !== undefined && opts.channelBindingCount > 0
-            ? `ch:${opts.channelBindingCount}`
-            : "";
-    const botsConnected = countConnectedBots(opts.bots);
-    const botsText = opts.bots.length > 0 ? `Bots ${botsConnected}/${opts.bots.length}` : "";
-    const mouseText = opts.mouseEnabled ? "mouse" : "";
-    const hintsText = wide
-        ? "^B sidebar · ^K palette · ^O tools · ? help"
-        : "^B tree ^K pal ? help";
-
-    // Prioritized segments: always preserve ctx/cache/mode/approval/host first, then append extras as width permits.
-    const prioritized = [
-        ctxText,
-        cacheText,
-        tasksText,
-        modeText,
-        approvalText,
-        hostText,
-        toolsText,
-        channelsText,
-        triggersText,
-        botsText,
-        mouseText,
-        hintsText,
-    ].filter((part) => part.length > 0);
-
-    const sep = " · ";
-    const sepWidth = stringWidth(sep);
-    const chosen: string[] = [];
-    let usedWidth = 0;
-
-    for (const segment of prioritized) {
-        const segWidth = stringWidth(segment);
-        const needed = chosen.length === 0 ? segWidth : sepWidth + segWidth;
-        if (usedWidth + needed <= budget) {
-            chosen.push(segment);
-            usedWidth += needed;
-        }
-    }
-
-    if (chosen.length === 0 && prioritized.length > 0) {
-        return truncateToWidth(prioritized[0], budget);
-    }
-    return chosen.join(sep);
-}
-
-export interface ModelPickerOption {
-    readonly key: string;
-    readonly driverInstanceId: string;
-    readonly driverName: string;
-    readonly driverKind: DriverKind;
-    readonly modelId?: string;
-    readonly modelLabel: string;
-    readonly contextWindow?: number;
-    readonly isFavorite: boolean;
-    readonly isCurrent: boolean;
-    readonly available: boolean;
-    readonly quotaSummary?: string;
-    readonly reasoningLevels?: readonly ReasoningEffort[];
-}
-
-export function getModelPickerOptions(
-    state: HarnessClientState,
-    activeThread?: ThreadRecord,
-): ModelPickerOption[] {
-    const favSet = new Set<string>(
-        state.favoriteModels.map((fav) => `${fav.driverInstanceId}::${fav.model}`),
-    );
-    const options: ModelPickerOption[] = [];
-
-    for (const driver of state.drivers) {
-        if (!driver.config.enabled) {
-            continue;
-        }
-        const discovered = driver.models ?? [];
-        if (discovered.length > 0) {
-            for (const model of discovered) {
-                const isCurrent =
-                    activeThread !== undefined &&
-                    activeThread.driverInstanceId === driver.config.id &&
-                    (activeThread.model === model.id ||
-                        (activeThread.model === undefined && model.isDefault === true));
-                options.push({
-                    key: `${driver.config.id}::${model.id}`,
-                    driverInstanceId: driver.config.id,
-                    driverName: driver.config.name,
-                    driverKind: driver.config.driver,
-                    modelId: model.id,
-                    modelLabel: model.label?.trim() || model.id,
-                    ...(model.contextWindow !== undefined
-                        ? { contextWindow: model.contextWindow }
-                        : {}),
-                    isFavorite: favSet.has(`${driver.config.id}::${model.id}`),
-                    isCurrent,
-                    available: driver.available,
-                    ...(driver.quotaSummary !== undefined
-                        ? { quotaSummary: driver.quotaSummary }
-                        : {}),
-                    ...(model.reasoningLevels !== undefined
-                        ? { reasoningLevels: model.reasoningLevels }
-                        : driver.reasoningLevels !== undefined
-                          ? { reasoningLevels: driver.reasoningLevels }
-                          : {}),
-                });
-            }
-        } else {
-            const fallbackModel = driver.config.model;
-            const isCurrent =
-                activeThread !== undefined && activeThread.driverInstanceId === driver.config.id;
-            options.push({
-                key: `${driver.config.id}::${fallbackModel ?? ""}`,
-                driverInstanceId: driver.config.id,
-                driverName: driver.config.name,
-                driverKind: driver.config.driver,
-                ...(fallbackModel !== undefined ? { modelId: fallbackModel } : {}),
-                modelLabel: fallbackModel ?? driver.config.name,
-                isFavorite:
-                    fallbackModel !== undefined &&
-                    favSet.has(`${driver.config.id}::${fallbackModel}`),
-                isCurrent,
-                available: driver.available,
-                ...(driver.quotaSummary !== undefined ? { quotaSummary: driver.quotaSummary } : {}),
-                ...(driver.reasoningLevels !== undefined
-                    ? { reasoningLevels: driver.reasoningLevels }
-                    : {}),
-            });
-        }
-    }
-
-    options.sort((a, b) => {
-        if (a.isCurrent !== b.isCurrent) {
-            return a.isCurrent ? -1 : 1;
-        }
-        if (a.isFavorite !== b.isFavorite) {
-            return a.isFavorite ? -1 : 1;
-        }
-        if (a.available !== b.available) {
-            return a.available ? -1 : 1;
-        }
-        return (
-            compareStrings(a.driverName, b.driverName) || compareStrings(a.modelLabel, b.modelLabel)
-        );
-    });
-    return options;
-}
-
-export interface AtMentionContext {
-    readonly query: string;
-    readonly startGrapheme: number;
-    readonly endGrapheme: number;
-}
-
-export function extractAtMentionContext(text: string, cursor: number): AtMentionContext | null {
-    const graphemes = splitGraphemes(text);
-    const pos = Math.max(0, Math.min(graphemes.length, Math.floor(cursor)));
-    let i = pos - 1;
-    while (i >= 0) {
-        const g = graphemes[i];
-        if (g === "@") {
-            // Require start of text or whitespace before '@' so emails like a@b.com don't trigger.
-            if (i === 0 || /\s/u.test(graphemes[i - 1])) {
-                const query = graphemes.slice(i + 1, pos).join("");
-                return { query, startGrapheme: i, endGrapheme: pos };
-            }
-            return null;
-        }
-        if (/\s/u.test(g)) {
-            return null;
-        }
-        i -= 1;
-    }
-    return null;
-}
-
-export type TuiSemanticToolKind =
+          kind: "thread";
+          key: string;
+          threadId: string;
+          projectId: string;
+          sid: string;
+          path: string;
+          parentThreadId?: string;
+          depth: number;
+          label: string;
+          title: string;
+          driverTag: string;
+          driverKind: K.DriverKind;
+          executionMode: K.ExecutionMode;
+          runState: K.RunState;
+          lifecycle: K.ThreadLifecycle;
+          statusGlyph: string;
+          pendingApprovalCount: number;
+          childCount: number;
+          collapsed: boolean;
+          selected: boolean;
+          isBot: boolean;
+          botPersonaName?: string;
+          channelBindingCount: number;
+          activeTriggerCount: number;
+      };
+type ToolKind =
     | "shell"
     | "event_wait"
     | "trigger_upsert"
@@ -1704,741 +134,940 @@ export type TuiSemanticToolKind =
     | "channel_list"
     | "other";
 
-const ANSI_ESC = String.fromCharCode(0x1b);
-const ANSI_BEL = String.fromCharCode(0x07);
-const ANSI_ESCAPE_RE = new RegExp(
-    `${ANSI_ESC}(?:\\[[0-?]*[ -/]*[@-~]|\\][^${ANSI_BEL}${ANSI_ESC}]*(?:${ANSI_BEL}|${ANSI_ESC}\\\\)|[@-Z\\\\-_])`,
-    "gu",
-);
-
-function normalizeToolBaseName(toolName: string): string {
-    const lower = toolName.trim().toLowerCase();
-    const afterDoubleUnderscore = lower.includes("__")
-        ? lower.slice(lower.lastIndexOf("__") + 2)
-        : lower;
-    const afterColon = afterDoubleUnderscore.includes(":")
-        ? afterDoubleUnderscore.slice(afterDoubleUnderscore.lastIndexOf(":") + 1)
-        : afterDoubleUnderscore;
-    return afterColon.startsWith("ds_") ? afterColon.slice(3) : afterColon;
-}
-
-export function classifyTuiToolKind(toolName: string): TuiSemanticToolKind {
-    const base = normalizeToolBaseName(toolName);
-    if (base === "event_wait" || base === "wait_event" || base === "wait_for_event") {
-        return "event_wait";
-    }
-    if (base === "trigger_upsert") {
-        return "trigger_upsert";
-    }
-    if (base === "trigger_list") {
-        return "trigger_list";
-    }
-    if (base === "trigger_delete") {
-        return "trigger_delete";
-    }
-    if (base === "channel_send" || base === "send_channel" || base === "bot_send") {
-        return "channel_send";
-    }
-    if (base === "channel_reply") {
-        return "channel_reply";
-    }
-    if (base === "channel_list") {
-        return "channel_list";
-    }
-    if (
-        base.includes("bash") ||
-        base.includes("shell") ||
-        base.includes("exec") ||
-        base.includes("command") ||
-        base.includes("terminal") ||
-        base === "run" ||
-        base.endsWith("_run")
-    ) {
-        return "shell";
-    }
-    return "other";
-}
-
-function sanitizeTerminalOutputLines(raw: string): string[] {
-    const rawLines = raw.replace(/\r\n/gu, "\n").split("\n");
-    const cleaned: string[] = [];
-    for (const line of rawLines) {
-        // Resolve carriage-return progress bar overwrites to their latest frame.
-        let resolved = line;
-        if (resolved.includes("\r")) {
-            const segments = resolved.split("\r");
-            resolved = "";
-            for (let i = segments.length - 1; i >= 0; i -= 1) {
-                if (segments[i].length > 0) {
-                    resolved = segments[i];
-                    break;
-                }
-            }
-        }
-        cleaned.push(resolved.replace(ANSI_ESCAPE_RE, "").replace(/\t/gu, "    "));
-    }
-    // Trim trailing empty lines caused by trailing newlines.
-    while (cleaned.length > 0 && cleaned[cleaned.length - 1].trim().length === 0) {
-        cleaned.pop();
-    }
-    return cleaned;
-}
-
-function extractShellCommandText(input: JsonValue): string | undefined {
-    if (!isJsonObject(input)) {
-        return undefined;
-    }
-    const candidate =
-        typeof input.command === "string"
-            ? input.command
-            : typeof input.cmd === "string"
-              ? input.cmd
-              : typeof input.CommandLine === "string"
-                ? input.CommandLine
-                : typeof input.script === "string"
-                  ? input.script
-                  : undefined;
-    if (candidate === undefined) {
-        return undefined;
-    }
-    const collapsed = collapseWhitespace(candidate);
-    return collapsed.length > 0 ? collapsed : undefined;
-}
-
-function formatToolMeta(item: ToolCallStepItem): string {
-    const parts: string[] = [];
-    if (item.durationMs !== undefined) {
-        parts.push(`${item.durationMs}ms`);
-    }
-    if (item.exitCode !== undefined && item.exitCode !== 0) {
-        parts.push(`exit ${item.exitCode}`);
-    }
-    return parts.length > 0 ? ` (${parts.join(", ")})` : "";
-}
-
-function lastNonEmptyOutputPreview(output: string | undefined, maxChars = 64): string {
-    if (output === undefined || output.trim().length === 0) {
+const cmp = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
+const ws = (s: string) => s.replace(/\s+/gu, " ").trim();
+const prev = (s: string, max = 120) => {
+    const n = ws(s);
+    return n.length <= max ? n : `${n.slice(0, Math.max(1, max - 1))}…`;
+};
+const prevJson = (v: K.JsonValue, max = 80) => {
+    try {
+        return prev(JSON.stringify(v), max);
+    } catch {
         return "";
     }
-    const lines = sanitizeTerminalOutputLines(output);
-    for (let i = lines.length - 1; i >= 0; i -= 1) {
-        const trimmed = lines[i].trim();
-        if (trimmed.length > 0) {
-            return previewText(trimmed, maxChars);
-        }
+};
+const isObj = (v: K.JsonValue | undefined): v is K.JsonObject =>
+    typeof v === "object" && v !== null && !Array.isArray(v);
+const field = (o: K.JsonObject | undefined, ...ks: string[]) => {
+    for (const k of ks) {
+        const v = o?.[k];
+        if (typeof v === "string" && v.trim()) return v.trim();
     }
-    return "";
+    return undefined;
+};
+const fmtDur = (ms: number) =>
+    !Number.isFinite(ms) || ms < 0
+        ? "0ms"
+        : ms < 1000
+          ? CR.formatDurationMs(ms)
+          : CR.formatElapsedDuration(ms).replace(/\s+/gu, "");
+const aliasMap = <V extends string>(spec: readonly (readonly [V, string])[]) => {
+    const out: Record<string, V> = {};
+    for (const [val, keys] of spec) for (const k of keys.split(" ")) out[k] = val;
+    return out;
+};
+const fmtMatchers = (arr: readonly unknown[], max: number, sep: string) => {
+    const one = (m: unknown) =>
+        isObj(m as K.JsonValue) ? formatEventMatcherSummary(m as K.JsonObject) : String(m);
+    const tail = arr.length > max ? `${sep === ", " ? ", " : ""}+${arr.length - max}` : "";
+    return `${arr.slice(0, max).map(one).join(sep)}${tail}`;
+};
+const pushSec = <T>(
+    out: string[],
+    hdr: string,
+    xs: readonly T[],
+    empty: string,
+    fn: (x: T) => void,
+) => {
+    out.push(hdr);
+    if (!xs.length) out.push(`  ${empty}`);
+    else xs.forEach(fn);
+};
+
+export const formatReadOnlyThreadMessage = (t: Pick<TR, "lifecycle">): string =>
+    `Thread is ${t.lifecycle === "archived" ? "archived" : "terminated"} (read-only).`;
+const roMsg = formatReadOnlyThreadMessage;
+const RUN_GLYPHS = aliasMap<string>([
+    ["●", "running starting settling"],
+    ["◔", "queued"],
+    ["!", "waiting_approval"],
+    ["✗", "failed"],
+    ["⊘", "aborted interrupted"],
+    ["✓", "completed"],
+    ["○", "idle"],
+]);
+export const getThreadRunStatusGlyph = (rs: K.RunState, lc: K.ThreadLifecycle, pend: number) =>
+    lc === "terminated" ? "×" : lc === "archived" ? "◌" : pend > 0 ? "!" : (RUN_GLYPHS[rs] ?? "○");
+export const isReadOnlyThread = (t: Pick<TR, "lifecycle">) =>
+    t.lifecycle === "terminated" || t.lifecycle === "archived";
+
+const MODE_ALIASES = aliasMap<K.ExecutionMode>([
+    ["local-hybrid", "local-hybrid hybrid"],
+    ["devshell-strict", "devshell-strict strict full full-devshell"],
+    ["devshell-disabled", "devshell-disabled off disabled none no-devshell"],
+]);
+const APPROVAL_ALIASES = aliasMap<K.ApprovalProfile>([
+    ["plan", "plan"],
+    ["supervised", "supervised ask"],
+    ["workspace-auto", "workspace-auto workspace auto"],
+    ["full-auto", "full-auto full yolo"],
+]);
+export const parseExecutionModeInput = (raw: string) => MODE_ALIASES[raw.trim().toLowerCase()];
+export const parseApprovalProfileInput = (raw: string) =>
+    APPROVAL_ALIASES[raw.trim().toLowerCase()];
+export const getAvailableExecutionModes = (drv?: Pick<DS, "capabilities">) =>
+    drv && !drv.capabilities.disableBuiltinTools
+        ? (["local-hybrid", "devshell-disabled"] as const)
+        : EXECUTION_MODES;
+export function cycleExecutionMode(cur: K.ExecutionMode, drv?: Pick<DS, "capabilities">) {
+    const avail = getAvailableExecutionModes(drv);
+    const start = Math.max(0, EXECUTION_MODES.indexOf(cur));
+    for (let s = 1; s <= EXECUTION_MODES.length; s += 1) {
+        const next = EXECUTION_MODES[(start + s) % EXECUTION_MODES.length];
+        if (avail.includes(next)) return next;
+    }
+    return avail[0] ?? "local-hybrid";
 }
 
-export function formatCollapsedStepSummary(item: ToolCallStepItem | ThinkingStepItem): string {
-    if (item.kind === "thinking") {
-        const preview = previewText(item.text, 72);
-        const tag = item.streaming ? "thinking…" : "thinking";
-        return preview.length > 0 ? `~ ${tag} · ${preview}` : `~ ${tag}`;
-    }
-    const glyph =
-        item.status === "completed"
-            ? "✓"
-            : item.status === "failed"
-              ? "✗"
-              : item.status === "cancelled"
-                ? "⊘"
-                : "●";
-    const meta = formatToolMeta(item);
-    const kind = classifyTuiToolKind(item.toolName);
-    const inputObj = isJsonObject(item.input) ? item.input : undefined;
-    const errorDetail =
-        item.error !== undefined && item.error.trim().length > 0 ? previewText(item.error, 64) : "";
+function resolveSetting<KN extends "defaultApprovalProfile" | "defaultExecutionMode">(
+    st: CS,
+    key: KN,
+    tv: K.GlobalSettings[KN] | undefined,
+    t?: TR,
+    p?: PR,
+    d?: DS,
+) {
+    const proj = p ?? (t ? st.projects[t.projectId] : undefined);
+    const drv = d ?? (t ? st.drivers.find((x) => x.config.id === t.driverInstanceId) : undefined);
+    const gs = st.globalSettings ?? DEFAULT_GLOBAL_SETTINGS;
+    return (tv ?? proj?.[key] ?? drv?.config[key] ?? gs[key]) as K.GlobalSettings[KN];
+}
+export const resolveEffectiveApprovalProfile = (st: CS, t?: TR, p?: PR, d?: DS) =>
+    resolveSetting(st, "defaultApprovalProfile", t?.approvalProfile, t, p, d);
+export const resolveEffectiveExecutionMode = (st: CS, t?: TR, p?: PR, d?: DS) =>
+    resolveSetting(st, "defaultExecutionMode", t?.executionMode, t, p, d);
 
-    if (kind === "shell") {
-        const cmd = extractShellCommandText(item.input);
-        if (cmd !== undefined) {
-            const cmdPreview = previewText(cmd, 72);
-            const detail =
-                errorDetail.length > 0
-                    ? errorDetail
-                    : item.status === "running"
-                      ? ""
-                      : lastNonEmptyOutputPreview(item.output, 64);
-            return detail.length > 0
-                ? `${glyph} $ ${cmdPreview}${meta} — ${detail}`
-                : `${glyph} $ ${cmdPreview}${meta}`;
-        }
-    }
-
-    if (kind === "event_wait") {
-        const mode = typeof inputObj?.match === "string" ? inputObj.match : "any";
-        const eventsArr = Array.isArray(inputObj?.events) ? inputObj.events : [];
-        const described = eventsArr
-            .slice(0, 3)
-            .map((ev) => (isJsonObject(ev) ? formatEventMatcherSummary(ev) : String(ev)));
-        const extra = eventsArr.length > 3 ? `, +${eventsArr.length - 3}` : "";
-        const eventsClause =
-            described.length > 0 ? `${mode} (${described.join(", ")}${extra})` : mode;
-        const timeoutClause =
-            typeof inputObj?.timeoutMs === "number"
-                ? ` [timeout ${formatCompactDuration(inputObj.timeoutMs)}]`
-                : "";
-        const verb =
-            item.status === "running"
-                ? "waiting for"
-                : item.status === "completed"
-                  ? "waited for"
-                  : item.status === "cancelled"
-                    ? "cancelled wait for"
-                    : "wait failed for";
-        const detail =
-            errorDetail.length > 0
-                ? errorDetail
-                : item.status === "running"
-                  ? ""
-                  : lastNonEmptyOutputPreview(item.output, 64);
-        const base = `${glyph} event_wait${meta} · ${verb} ${eventsClause}${timeoutClause}`;
-        return detail.length > 0 ? `${base} — ${detail}` : base;
-    }
-
-    if (kind === "trigger_upsert") {
-        const label =
-            typeof inputObj?.label === "string" && inputObj.label.trim().length > 0
-                ? `"${previewText(inputObj.label, 48)}"`
-                : "trigger";
-        const matchersArr = Array.isArray(inputObj?.matchers) ? inputObj.matchers : [];
-        const matcherSummary = matchersArr
-            .slice(0, 2)
-            .map((m) => (isJsonObject(m) ? formatEventMatcherSummary(m) : String(m)));
-        const extra = matchersArr.length > 2 ? `+${matchersArr.length - 2}` : "";
-        const tags: string[] = [];
-        if (matcherSummary.length > 0) {
-            tags.push(`${matcherSummary.join(",")}${extra}`);
-        } else if (typeof inputObj?.cronExpr === "string" && inputObj.cronExpr.trim().length > 0) {
-            tags.push(`cron:${inputObj.cronExpr.trim()}`);
-        }
-        if (typeof inputObj?.deliveryMode === "string") {
-            tags.push(inputObj.deliveryMode);
-        }
-        if (inputObj?.once === true) {
-            tags.push("once");
-        }
-        if (inputObj?.enabled === false) {
-            tags.push("disabled");
-        }
-        const tagClause = tags.length > 0 ? ` [${tags.join(", ")}]` : "";
-        const base = `${glyph} trigger_upsert${meta} · ${label}${tagClause}`;
-        return errorDetail.length > 0 ? `${base} — ${errorDetail}` : base;
-    }
-
-    if (kind === "trigger_list") {
-        const detail =
-            errorDetail.length > 0 ? errorDetail : lastNonEmptyOutputPreview(item.output, 64);
-        const base = `${glyph} trigger_list${meta} · list triggers`;
-        return detail.length > 0 ? `${base} — ${detail}` : base;
-    }
-
-    if (kind === "trigger_delete") {
-        const triggerId =
-            typeof inputObj?.triggerId === "string"
-                ? inputObj.triggerId
-                : typeof inputObj?.id === "string"
-                  ? inputObj.id
-                  : undefined;
-        const targetClause = triggerId !== undefined ? ` ${triggerId}` : "";
-        const base = `${glyph} trigger_delete${meta} · delete trigger${targetClause}`;
-        return errorDetail.length > 0 ? `${base} — ${errorDetail}` : base;
-    }
-
-    if (kind === "channel_send") {
-        const target =
-            typeof inputObj?.channelId === "string"
-                ? inputObj.channelId
-                : typeof inputObj?.bindingId === "string"
-                  ? inputObj.bindingId
-                  : "channel";
-        const chatSuffix =
-            typeof inputObj?.chatId === "string" && inputObj.chatId.trim().length > 0
-                ? ` (${inputObj.chatId.trim()})`
-                : "";
-        const rawMsg =
-            typeof inputObj?.text === "string"
-                ? inputObj.text
-                : typeof inputObj?.message === "string"
-                  ? inputObj.message
-                  : undefined;
-        const msgClause =
-            rawMsg !== undefined && rawMsg.trim().length > 0
-                ? `: "${previewText(rawMsg, 56)}"`
-                : "";
-        const base = `${glyph} channel_send${meta} · -> ${target}${chatSuffix}${msgClause}`;
-        return errorDetail.length > 0 ? `${base} — ${errorDetail}` : base;
-    }
-
-    if (kind === "channel_reply") {
-        const rawMsg =
-            typeof inputObj?.text === "string"
-                ? inputObj.text
-                : typeof inputObj?.message === "string"
-                  ? inputObj.message
-                  : undefined;
-        const msgClause =
-            rawMsg !== undefined && rawMsg.trim().length > 0
-                ? `: "${previewText(rawMsg, 60)}"`
-                : "";
-        const base = `${glyph} channel_reply${meta} · reply${msgClause}`;
-        return errorDetail.length > 0 ? `${base} — ${errorDetail}` : base;
-    }
-
-    if (kind === "channel_list") {
-        const detail =
-            errorDetail.length > 0 ? errorDetail : lastNonEmptyOutputPreview(item.output, 64);
-        const base = `${glyph} channel_list${meta} · list bound channels`;
-        return detail.length > 0 ? `${base} — ${detail}` : base;
-    }
-
-    let detail = "";
-    if (errorDetail.length > 0) {
-        detail = errorDetail;
-    } else if (item.output && item.output.trim().length > 0) {
-        detail = previewText(item.output, 64);
-    } else {
-        const inputStr = previewJson(item.input, 60);
-        if (inputStr.length > 0 && inputStr !== "{}") {
-            detail = inputStr;
-        }
-    }
-    return detail.length > 0
-        ? `${glyph} ${item.toolName}${meta} — ${detail}`
-        : `${glyph} ${item.toolName}${meta}`;
+export function resolveNewThreadDefaults(st: CS, proj?: PR, drv?: DS): NewThreadDefaults {
+    const o = st.activeThreadId ? st.threads[st.activeThreadId] : undefined;
+    const p =
+        proj ??
+        (o ? st.projects[o.projectId] : undefined) ??
+        Object.values(st.projects).sort((a, b) => cmp(a.name, b.name) || cmp(a.id, b.id))[0];
+    const defId = p?.defaultDriverInstanceId;
+    const d =
+        drv ??
+        (defId ? st.drivers.find((x) => x.config.id === defId) : undefined) ??
+        st.drivers.find((x) => x.config.enabled && x.available) ??
+        st.drivers[0];
+    const gs = st.globalSettings ?? DEFAULT_GLOBAL_SETTINGS;
+    let executionMode =
+        p?.defaultExecutionMode ?? d?.config.defaultExecutionMode ?? gs.defaultExecutionMode;
+    if (executionMode === "devshell-strict" && d && !d.capabilities.disableBuiltinTools)
+        executionMode = "local-hybrid";
+    const approvalProfile =
+        p?.defaultApprovalProfile ?? d?.config.defaultApprovalProfile ?? gs.defaultApprovalProfile;
+    const ids = {
+        ...(p ? { projectId: p.id } : {}),
+        ...(d ? { driverInstanceId: d.config.id } : {}),
+    };
+    return {
+        ...ids,
+        approvalProfile,
+        executionMode,
+        worktree: p?.gitWorktreeDefault ?? gs.defaultWorktree,
+    };
 }
 
-export function formatToolLiveTailLines(
-    item: ToolCallStepItem,
-    width: number,
-    maxLines = 4,
-): string[] {
-    if (item.status !== "running" || item.output === undefined || item.output.length === 0) {
-        return [];
-    }
-    const kind = classifyTuiToolKind(item.toolName);
-    if (kind !== "shell" && kind !== "event_wait") {
-        return [];
-    }
-    const cap = Math.max(1, Math.min(8, Math.floor(maxLines)));
-    const safeWidth = Math.max(8, Math.floor(width));
-    const cleaned = sanitizeTerminalOutputLines(item.output);
-    if (cleaned.length === 0) {
-        return [];
-    }
-    const result: string[] = [];
-    if (cleaned.length > cap) {
-        const omitted = cleaned.length - cap;
-        result.push(
-            truncateToWidth(
-                `  │ … (+${omitted} earlier ${omitted === 1 ? "line" : "lines"})`,
-                safeWidth,
-            ),
-        );
-    }
-    const tail = cleaned.slice(-cap);
-    for (const line of tail) {
-        result.push(truncateToWidth(`  │ ${line}`, safeWidth));
-    }
-    return result;
+export function resolveSendMode(st: CS, act?: TR): K.InteractMode {
+    if (!act || !CR.isThreadActiveRunState(act.runState)) return "followUp";
+    if ((st.globalSettings ?? DEFAULT_GLOBAL_SETTINGS).followUpBehavior === "queue")
+        return "followUp";
+    return st.drivers.find((x) => x.config.id === act.driverInstanceId)?.capabilities.steer
+        ? "steer"
+        : "followUp";
+}
+export const isBotSessionThread = (t?: Pick<TR, "isBot" | "origin">) =>
+    Boolean(t && (t.isBot || t.origin === "bot"));
+export const getEffectivePlanSteps = (
+    t?: Pick<TR, "planSteps">,
+    d?: Pick<CR.ThreadDetailState, "planSteps">,
+) => (d?.planSteps?.length ? d.planSteps : t?.planSteps?.length ? t.planSteps : []);
+export const formatPlanProgressBadge = (steps?: readonly K.ThreadPlanStep[]) =>
+    steps?.length ? `Tasks ${steps.filter((s) => s.status === "done").length}/${steps.length}` : "";
+export function formatPlanProgressLine(steps?: readonly K.ThreadPlanStep[], maxW?: number) {
+    if (!steps?.length) return "";
+    const done = steps.filter((s) => s.status === "done").length;
+    const f = (s: string) => steps.find((x) => x.status === s);
+    const [act, blk, pnd] = [f("in_progress"), f("blocked"), f("pending")];
+    let suf = "";
+    if (act) suf = ` · ▶ ${ws(act.title)}`;
+    else if (blk) suf = ` · ! blocked: ${ws(blk.title)}`;
+    else if (done === steps.length) suf = " · ✓ all done";
+    else if (pnd) suf = ` · ○ ${ws(pnd.title)}`;
+    const line = `Tasks ${done}/${steps.length}${suf}`;
+    return maxW !== undefined ? truncateToWidth(line, maxW) : line;
 }
 
-const MAX_EXPANDED_TOOL_OUTPUT_LINES = 60;
+const threadList = <T extends { threadId: string }>(
+    tid: string | undefined,
+    det: readonly T[] | undefined,
+    all: readonly T[],
+    sortFn: (a: T, b: T) => number,
+): readonly T[] => (tid ? [...(det ?? all.filter((x) => x.threadId === tid))].sort(sortFn) : []);
+export const getTriggersForThread = (st: CS, tid?: string) =>
+    threadList(
+        tid,
+        tid ? st.threadDetails[tid]?.triggers : undefined,
+        st.triggers,
+        (a, b) => Number(b.enabled) - Number(a.enabled) || cmp(a.label, b.label) || cmp(a.id, b.id),
+    );
+export const getChannelBindingsForThread = (st: CS, tid?: string) =>
+    threadList(
+        tid,
+        tid ? st.threadDetails[tid]?.channelBindings : undefined,
+        st.channelBindings,
+        (a, b) => cmp(a.channelId, b.channelId) || cmp(a.id, b.id),
+    );
+const botName = (t: TR) => t.botPersona?.name?.trim() || t.title || t.path;
+export const getBotSessionThreads = (st: CS): TR[] =>
+    Object.values(st.threads)
+        .filter(isBotSessionThread)
+        .sort((a, b) => cmp(botName(a), botName(b)) || cmp(a.path, b.path) || cmp(a.id, b.id));
 
-export function formatExpandedStepLines(
-    item: ToolCallStepItem | ThinkingStepItem,
-    width: number,
-): string[] {
-    const bodyWidth = Math.max(8, Math.floor(width) - 2);
-    if (item.kind === "thinking") {
-        const header = item.streaming ? "~ [thinking…]" : "~ [thinking]";
-        const body = wrapLinesToWidth(item.text.split(/\r?\n/u), bodyWidth).map((l) => `  ${l}`);
-        return [header, ...body];
+export function formatEventMatcherSummary(matcher: K.EventMatcher | K.JsonObject): string {
+    const r = matcher as Record<string, unknown>;
+    const kind = typeof r.kind === "string" ? r.kind : "event";
+    const s = (k: string) => (typeof r[k] === "string" ? r[k].trim() || undefined : undefined);
+    const on = s("on") ? `(${s("on")})` : "";
+    if (kind === "task") return `task:${s("taskId") ?? "?"}${on}`;
+    if (kind === "agent") return `agent:${s("agent") ?? s("threadId") ?? "any"}${on}`;
+    if (kind === "timer") {
+        if (s("cron")) return `cron:${s("cron")}`;
+        if (typeof r.afterMs === "number") return `timer:${fmtDur(r.afterMs)}`;
+        return s("at") ? `at:${s("at")}` : "timer";
     }
-    const header = formatCollapsedStepSummary(item);
-    const lines: string[] = [header];
-    try {
-        const formattedInput = JSON.stringify(item.input, null, 2);
-        if (formattedInput && formattedInput !== "{}") {
-            lines.push("  args:");
-            for (const line of wrapLinesToWidth(formattedInput.split(/\r?\n/u), bodyWidth - 2)) {
-                lines.push(`    ${line}`);
-            }
-        }
-    } catch {
-        // ignore unserializable input
+    if (kind === "callback") return `callback:${s("callbackId") ?? "auto"}`;
+    if (kind === "channel")
+        return `channel:${s("channelId") ?? s("bindingId") ?? "any"}${s("from") ? ` from:${s("from")}` : ""}`;
+    return kind === "board" ? `board${s("topic") ? `:${s("topic")}` : ""}` : kind;
+}
+
+const chLabel = (st: CS, b: K.SessionChannelBinding) => {
+    if (b.label?.trim()) return b.label.trim();
+    const bot = st.bots.find((e) => e.config.id === b.channelId);
+    if (bot) return `${bot.config.name}[${bot.config.kind}]`;
+    const ch = st.channels.find((e) => e.id === b.channelId);
+    return ch ? `${ch.name}[${ch.kind}]` : b.channelId;
+};
+const chFlags = (b: K.SessionChannelBinding) => {
+    const dir = [b.inboundEnabled && "in", b.outboundEnabled && "out"].filter(Boolean).join("/");
+    return `${dir || "off"}${b.replyMode === "explicit_only" ? ",explicit" : ""}`;
+};
+const actTrgs = (trgs: readonly K.TriggerRecord[]) => trgs.filter((t) => t.enabled).length;
+const connStr = (bots: readonly BS[]) => `${countConnectedBots(bots)}/${bots.length} connected`;
+
+export function formatTriggersSummary(st: CS, threadId?: string): string {
+    const tid = threadId ?? st.activeThreadId;
+    if (!tid)
+        return !st.triggers.length && !st.channelBindings.length
+            ? "No active thread selected (no triggers or bound channels)."
+            : `Global: Triggers (${actTrgs(st.triggers)}/${st.triggers.length} active) · Bound Channels (${st.channelBindings.length})`;
+    const [trgs, binds] = [getTriggersForThread(st, tid), getChannelBindingsForThread(st, tid)];
+    if (!trgs.length && !binds.length) return "No triggers or bound channels for this thread.";
+    const parts: string[] = [];
+    if (trgs.length) {
+        const f = (t: K.TriggerRecord) =>
+            `${t.label}[${fmtMatchers(t.matchers, 2, ",")}:${t.enabled ? "on" : "off"}${t.once ? ",once" : ""}]`;
+        parts.push(`Triggers (${actTrgs(trgs)}/${trgs.length} active): ${trgs.map(f).join(", ")}`);
     }
-    if (item.output && item.output.trim().length > 0) {
-        lines.push("  output:");
-        const sanitized = sanitizeTerminalOutputLines(item.output);
-        const omitted = Math.max(0, sanitized.length - MAX_EXPANDED_TOOL_OUTPUT_LINES);
-        if (omitted > 0) {
-            lines.push(`    … (${omitted} earlier ${omitted === 1 ? "line" : "lines"} omitted)`);
-        }
-        const visible = omitted > 0 ? sanitized.slice(-MAX_EXPANDED_TOOL_OUTPUT_LINES) : sanitized;
-        for (const line of wrapLinesToWidth(visible, bodyWidth - 2)) {
-            lines.push(`    ${line}`);
-        }
+    if (binds.length) {
+        const f = (b: K.SessionChannelBinding) =>
+            `${chLabel(st, b)}${b.targetChatId ? `@${b.targetChatId}` : ""}[${chFlags(b)}]`;
+        parts.push(`Channels (${binds.length} bound): ${binds.map(f).join(", ")}`);
     }
-    if (item.error && item.error.trim().length > 0) {
-        lines.push("  error:");
-        for (const line of wrapLinesToWidth(item.error.split(/\r?\n/u), bodyWidth - 2)) {
-            lines.push(`    ${line}`);
-        }
-    }
+    return parts.join(" · ");
+}
+
+export function formatTriggersPanelLines(st: CS, threadId?: string): string[] {
+    const tid = threadId ?? st.activeThreadId;
+    const t = tid ? st.threads[tid] : undefined;
+    const trgs = tid ? getTriggersForThread(st, tid) : st.triggers;
+    const binds = tid ? getChannelBindingsForThread(st, tid) : st.channelBindings;
+    const pn = t?.botPersona?.name ? ` (${t.botPersona.name})` : "";
+    const sess = t
+        ? `${isBotSessionThread(t) ? "[BOT] " : ""}${t.path}${pn}`
+        : "(no active thread — showing global state)";
+    const lines = [`SESSION: ${sess}`];
+    const fmtTrg = (x: K.TriggerRecord) => {
+        const fl = [
+            x.once ? "once" : "repeat",
+            x.deliveryMode,
+            x.contextMode === "isolated" && "isolated",
+            x.triggerCount > 0 && `fired:${x.triggerCount}`,
+        ].filter(Boolean);
+        const ms = x.matchers.map(formatEventMatcherSummary).join(", ") || "none";
+        lines.push(`  ${x.enabled ? "●" : "○"} ${x.label} [${ms}] (${fl.join(", ")})`);
+        if (x.nextFireAt) lines.push(`    next: ${x.nextFireAt}`);
+        if (x.lastError) lines.push(`    error: ${prev(x.lastError, 80)}`);
+    };
+    const fmtBind = (b: K.SessionChannelBinding) => {
+        const c = b.targetChatId ? ` · chat:${b.targetChatId}` : "";
+        const a = b.allowedChatIds?.length ? ` · allow:${b.allowedChatIds.length}` : "";
+        lines.push(`  ▪ ${chLabel(st, b)} [${chFlags(b)}]${c}${a}`);
+    };
+    const actTrgH = `TRIGGERS (${actTrgs(trgs)}/${trgs.length} active)`;
+    pushSec(lines, actTrgH, trgs, "No triggers registered for this session.", fmtTrg);
+    const chH = `MOUNTED CHANNELS (${binds.length})`;
+    pushSec(lines, chH, binds, "No channels mounted to this session.", fmtBind);
     return lines;
 }
 
-export function formatThreadContextSummary(thread: ThreadRecord): string {
-    const activeInput = thread.latestInputTokens;
-    const contextWindow = thread.contextWindow;
-    if (activeInput !== undefined && contextWindow !== undefined && contextWindow > 0) {
-        const pct = Math.min(100, Math.round((activeInput / contextWindow) * 100));
-        return `ctx ${formatCompactTokenCount(activeInput)}/${formatCompactTokenCount(contextWindow)} (${pct}%)`;
-    }
-    if (activeInput !== undefined) {
-        return `ctx ${formatCompactTokenCount(activeInput)}`;
-    }
-    if (thread.totalTokens !== undefined && thread.totalTokens > 0) {
-        return `${formatCompactTokenCount(thread.totalTokens)} tok`;
-    }
-    return "";
+export const countConnectedBots = (bots: readonly BS[]) => bots.filter((b) => b.connected).length;
+export const formatBotsStatusBadge = (bots: readonly BS[]) =>
+    bots.length ? `Bots:${countConnectedBots(bots)}/${bots.length}` : "";
+const botEntry = (b: BS) =>
+    `${b.config.name}[${b.config.kind}:${b.connected ? "connected" : b.status}]`;
+export const formatBotsSummary = (bots: readonly BS[]) =>
+    bots.length
+        ? `Bots (${connStr(bots)}): ${bots.map(botEntry).join(", ")}`
+        : "No bots configured.";
+
+export function formatBotsAndSessionsSummary(st: CS): string {
+    const sessions = getBotSessionThreads(st);
+    if (!sessions.length) return formatBotsSummary(st.bots);
+    const sessStr = sessions
+        .map((t) => {
+            const [ch, trgs] = [
+                getChannelBindingsForThread(st, t.id).length,
+                getTriggersForThread(st, t.id),
+            ];
+            const act = actTrgs(trgs);
+            return `${botName(t)}[ch:${ch},trg:${act === trgs.length ? trgs.length : `${act}/${trgs.length}`}]`;
+        })
+        .join(", ");
+    const chStr = st.bots.length
+        ? `Channels (${connStr(st.bots)}): ${st.bots.map(botEntry).join(", ")}`
+        : "Channels: none";
+    return `Bot Sessions (${sessions.length}): ${sessStr} · ${chStr}`;
 }
 
-function compareStrings(a: string, b: string): number {
-    if (a < b) {
-        return -1;
-    }
-    if (a > b) {
-        return 1;
-    }
-    return 0;
-}
-
-function compareProjects(a: ProjectRecord, b: ProjectRecord): number {
-    return compareStrings(a.name, b.name) || compareStrings(a.id, b.id);
-}
-
-function compareRootThreads(a: ThreadRecord, b: ThreadRecord): number {
-    return (
-        compareStrings(a.createdAt, b.createdAt) ||
-        compareStrings(a.path, b.path) ||
-        compareStrings(a.id, b.id)
-    );
-}
-
-function compareChildThreads(a: ThreadRecord, b: ThreadRecord): number {
-    return (
-        compareStrings(a.path, b.path) ||
-        compareStrings(a.createdAt, b.createdAt) ||
-        compareStrings(a.id, b.id)
-    );
-}
-
-function resolveThreadParentId(
-    thread: ThreadRecord,
-    byId: ReadonlyMap<string, ThreadRecord>,
-    byPath: ReadonlyMap<string, ThreadRecord>,
-): string | undefined {
-    if (
-        thread.parentThreadId !== undefined &&
-        thread.parentThreadId !== thread.id &&
-        byId.has(thread.parentThreadId)
-    ) {
-        return thread.parentThreadId;
-    }
-    if (thread.parentPath !== undefined) {
-        const candidate = byPath.get(thread.parentPath);
-        if (candidate !== undefined && candidate.id !== thread.id) {
-            return candidate.id;
-        }
-    }
-    try {
-        const parsed = parseAgentPath(thread.path);
-        if (parsed.parentPath !== undefined) {
-            const candidate = byPath.get(parsed.parentPath);
-            if (candidate !== undefined && candidate.id !== thread.id) {
-                return candidate.id;
-            }
-        }
-    } catch {
-        // Non-canonical path; treat as root.
-    }
-    return undefined;
-}
-
-function deriveThreadLabel(thread: ThreadRecord, depth: number): string {
-    if (depth === 0) {
-        return thread.path;
-    }
-    try {
-        const parsed = parseAgentPath(thread.path);
-        return parsed.name;
-    } catch {
-        const lastSlash = thread.path.lastIndexOf("/");
-        return lastSlash >= 0 ? thread.path.slice(lastSlash + 1) : thread.path;
-    }
-}
-
-function countThreadPendingApprovals(state: HarnessClientState, thread: ThreadRecord): number {
-    let liveCount = 0;
-    for (const approval of Object.values(state.pendingApprovals)) {
-        if (approval.threadId === thread.id && approval.status === "pending") {
-            liveCount += 1;
-        }
-    }
-    return Math.max(liveCount, thread.pendingApprovalCount);
-}
-
-export function buildTreeRows(
-    state: HarnessClientState,
-    collapsedThreadIds?: ReadonlySet<string>,
-): TreeRow[] {
-    const threadsByProject = new Map<string, ThreadRecord[]>();
-    for (const thread of Object.values(state.threads)) {
-        let list = threadsByProject.get(thread.projectId);
-        if (list === undefined) {
-            list = [];
-            threadsByProject.set(thread.projectId, list);
-        }
-        list.push(thread);
-    }
-
-    const orderedProjects = Object.values(state.projects).sort(compareProjects);
-    const seenProjectIds = new Set<string>();
-    const projectBuckets: Array<{
-        readonly projectId: string;
-        readonly name: string;
-        readonly instance: string;
-        readonly targetLabel: string;
-        readonly threads: ThreadRecord[];
-    }> = [];
-
-    for (const project of orderedProjects) {
-        seenProjectIds.add(project.id);
-        projectBuckets.push({
-            projectId: project.id,
-            name: project.name,
-            instance: project.target.instance,
-            targetLabel: `${project.target.instance}:${project.target.path}`,
-            threads: threadsByProject.get(project.id) ?? [],
-        });
-    }
-
-    const orphanProjectIds = Array.from(threadsByProject.keys())
-        .filter((projectId) => !seenProjectIds.has(projectId))
-        .sort(compareStrings);
-    for (const projectId of orphanProjectIds) {
-        const threads = threadsByProject.get(projectId) ?? [];
-        const firstTarget = threads[0]?.target;
-        projectBuckets.push({
-            projectId,
-            name: projectId,
-            instance: firstTarget?.instance ?? "local",
-            targetLabel:
-                firstTarget !== undefined ? `${firstTarget.instance}:${firstTarget.path}` : "",
-            threads,
-        });
-    }
-
-    const rows: TreeRow[] = [];
-
-    for (const bucket of projectBuckets) {
-        const pendingTotal = bucket.threads.reduce(
-            (sum, thread) => sum + countThreadPendingApprovals(state, thread),
-            0,
+export function formatBotsPanelLines(st: CS): string[] {
+    const sessions = getBotSessionThreads(st);
+    const lines: string[] = [];
+    const fmtSess = (t: TR) => {
+        const g = getThreadRunStatusGlyph(t.runState, t.lifecycle, t.pendingApprovalCount);
+        const ch = getChannelBindingsForThread(st, t.id).length;
+        const trgs = getTriggersForThread(st, t.id);
+        const tag = st.activeThreadId === t.id ? " [active]" : "";
+        lines.push(
+            `  ${g} ${botName(t)} (${t.path}) · ch:${ch} · trg:${actTrgs(trgs)}/${trgs.length}${tag}`,
         );
+    };
+    const fmtBot = (b: BS) => {
+        const g = b.connected ? "●" : b.status === "error" ? "✗" : "○";
+        const ex = b.lastError || b.detail;
+        lines.push(
+            `  ${g} ${b.config.name} [${b.config.kind}:${b.connected ? "connected" : b.status}]${ex ? ` — ${prev(ex, 60)}` : ""}`,
+        );
+    };
+    pushSec(
+        lines,
+        `BOT SESSIONS (${sessions.length})`,
+        sessions,
+        "No bot sessions found.",
+        fmtSess,
+    );
+    const gcH = `GLOBAL CHANNELS (${connStr(st.bots)})`;
+    pushSec(lines, gcH, st.bots, "No global channel adapters configured.", fmtBot);
+    return lines;
+}
+
+const normSlash = (n: string) => {
+    const t = n.trim();
+    return !t ? "" : t.startsWith("/") ? t : `/${t}`;
+};
+const KNOWN_BUILTINS = new Set([
+    ...BUILTIN_TUI_SLASH_COMMANDS.map((c) => c.name.toLowerCase()),
+    "/exit",
+]);
+const slashToken = (text: string) => {
+    const t = text.trim();
+    if (!t.startsWith("/")) return undefined;
+    const sp = t.search(/\s/u);
+    const tok = sp === -1 ? t : t.slice(0, sp);
+    return /^\/[A-Za-z0-9_:-]+$/u.test(tok) ? tok.toLowerCase() : undefined;
+};
+
+export function filterSlashSuggestions(
+    query: string,
+    cmds?: readonly K.SlashCommandDescriptor[],
+    skills?: readonly K.SlashCommandDescriptor[],
+): TuiSlashSuggestion[] {
+    const merged: TuiSlashSuggestion[] = [...BUILTIN_TUI_SLASH_COMMANDS];
+    const seen = new Set(KNOWN_BUILTINS);
+    for (const e of [...(cmds ?? []), ...(skills ?? [])]) {
+        const name = normSlash(e.name);
+        if (name.length <= 1 || seen.has(name.toLowerCase())) continue;
+        seen.add(name.toLowerCase());
+        const h = e.argumentHint ? { argumentHint: e.argumentHint } : {};
+        merged.push({ name, description: e.description, ...h, source: e.source });
+    }
+    const word = query.trim().toLowerCase().replace(/^\//u, "").split(/\s+/u)[0] ?? "";
+    if (!word) return merged;
+    const [pre, sub]: [TuiSlashSuggestion[], TuiSlashSuggestion[]] = [[], []];
+    for (const it of merged) {
+        const bare = it.name.slice(1).toLowerCase();
+        if (bare.startsWith(word)) pre.push(it);
+        else if (bare.includes(word) || it.description.toLowerCase().includes(word)) sub.push(it);
+    }
+    return [...pre, ...sub];
+}
+export const isUnknownSlashCommand = (
+    text: string,
+    cmds?: readonly K.SlashCommandDescriptor[],
+    skills?: readonly K.SlashCommandDescriptor[],
+) => {
+    const tok = slashToken(text);
+    return Boolean(
+        tok &&
+        !KNOWN_BUILTINS.has(tok) &&
+        ![...(cmds ?? []), ...(skills ?? [])].some((e) => normSlash(e.name).toLowerCase() === tok),
+    );
+};
+export function formatTuiHelpSummary(st: CS): string {
+    const gs = st.globalSettings ?? DEFAULT_GLOBAL_SETTINGS;
+    const mode = CR.formatExecutionModeLabel(gs.defaultExecutionMode, "compact");
+    const bots = formatBotsStatusBadge(st.bots);
+    return [
+        "Commands: /model /mode /approval /new /compact /fork /diff /approvals /board /copy /bots /triggers /help /quit",
+        `Defaults: ${mode}, ${gs.defaultApprovalProfile}, wt:${gs.defaultWorktree ? "on" : "off"}`,
+        ...(bots ? [bots] : []),
+    ].join(" · ");
+}
+
+const TAB_CMDS = aliasMap<DetailTab>([
+    ["diff", "/diff"],
+    ["approvals", "/approvals"],
+    ["memory", "/board /memory"],
+]);
+const WRITABLE_CMDS = {
+    "/compact": ["compacting context", "compact_thread"],
+    "/clear": ["clearing history", "clear_thread"],
+    "/rollback": ["rolling back", "rollback_thread"],
+} as const;
+const BOOL_ON = new Set(["on", "enable", "true"]);
+const BOOL_OFF = new Set(["off", "disable", "false"]);
+
+export function parseTuiSlashCommand(raw: string, st: CS): TuiSlashCommand | undefined {
+    const trimmed = raw.trim();
+    const cmd = slashToken(trimmed);
+    if (!cmd) return undefined;
+    const sp = trimmed.search(/\s/u);
+    const arg = sp === -1 ? "" : trimmed.slice(sp).trim();
+    const err = (message: string): TuiSlashCommand => ({ kind: "error", message });
+    const titleOpt = arg ? { title: arg } : {};
+
+    if (cmd === "/bots") return { kind: "bots", summary: formatBotsAndSessionsSummary(st) };
+    if (cmd === "/triggers") {
+        const tid = st.activeThreadId ? { threadId: st.activeThreadId } : {};
+        return { kind: "triggers", summary: formatTriggersSummary(st), ...tid };
+    }
+    if (cmd === "/help") return { kind: "help", summary: formatTuiHelpSummary(st) };
+    if (cmd === "/quit" || cmd === "/exit") return { kind: "quit" };
+    if (cmd === "/copy") return { kind: "copy_latest" };
+    if (cmd === "/model" || cmd === "/driver")
+        return { kind: "open_model_picker", ...(arg ? { query: arg } : {}) };
+    if (TAB_CMDS[cmd]) return { kind: "switch_tab", tab: TAB_CMDS[cmd] };
+    if (cmd === "/mouse") {
+        const low = arg.toLowerCase();
+        const enabled = BOOL_ON.has(low) ? true : BOOL_OFF.has(low) ? false : undefined;
+        return enabled === undefined ? { kind: "toggle_mouse" } : { kind: "toggle_mouse", enabled };
+    }
+    if (cmd === "/host") {
+        const ready = st.instances.filter((i) => i.ready).length;
+        const list = st.instances.map((i) => `${i.name}${i.ready ? "●" : "○"}`).join(", ");
+        const notice = st.instances.length
+            ? `Hosts (${ready}/${st.instances.length} ready): ${list}`
+            : "No DevShell instances reported.";
+        return { kind: "switch_tab", tab: "memory", notice };
+    }
+    if (cmd === "/new") {
+        const d = resolveNewThreadDefaults(st);
+        return d.projectId
+            ? { kind: "create_thread", ...d, projectId: d.projectId, ...titleOpt }
+            : err("No project available to create a thread.");
+    }
+
+    const act = st.activeThreadId ? st.threads[st.activeThreadId] : undefined;
+    const chk = (l: string) =>
+        !act ? err(`Select a thread before ${l}.`) : isReadOnlyThread(act) ? err(roMsg(act)) : null;
+    if (cmd === "/mode") {
+        const e = chk("changing execution mode");
+        if (e) return e;
+        const drv = st.drivers.find((d) => d.config.id === act!.driverInstanceId);
+        const mode = arg
+            ? parseExecutionModeInput(arg)
+            : cycleExecutionMode(act!.executionMode, drv);
+        if (!mode) return err('Unknown mode. Use: "hybrid", "strict", or "off".');
+        if (mode === "devshell-strict" && drv && !drv.capabilities.disableBuiltinTools)
+            return err(
+                `Driver "${drv.config.name}" does not support Full DevShell (devshell-strict).`,
+            );
+        return { kind: "set_execution_mode", threadId: act!.id, executionMode: mode };
+    }
+    if (cmd === "/approval") {
+        const e = chk("changing approval profile");
+        if (e) return e;
+        const p = parseApprovalProfileInput(arg);
+        const m =
+            'Unknown approval profile. Use: "plan", "supervised", "workspace-auto", or "full-auto".';
+        return p ? { kind: "set_approval_profile", threadId: act!.id, approvalProfile: p } : err(m);
+    }
+    if (cmd in WRITABLE_CMDS) {
+        const [label, kind] = WRITABLE_CMDS[cmd as keyof typeof WRITABLE_CMDS];
+        return chk(label) ?? { kind, threadId: act!.id };
+    }
+    if (cmd === "/fork")
+        return act
+            ? { kind: "fork_thread", threadId: act.id, ...titleOpt }
+            : err("Select a thread before forking.");
+    const det = st.activeThreadId ? st.threadDetails[st.activeThreadId] : undefined;
+    if (!isUnknownSlashCommand(trimmed, det?.availableCommands, st.skills)) return undefined;
+    const message = `Unknown slash command "${cmd}". Type /help or / to see available commands.`;
+    return { kind: "unknown", command: cmd, message };
+}
+
+export const formatKeybindingHelpLine = (mode: TuiMode, cols: number) =>
+    truncateToWidth(
+        mode === "compose"
+            ? cols < 96
+                ? "COMPOSE: Enter send · /mode /new /bots /help · Esc cancel · Ctrl+C quit"
+                : "COMPOSE: Enter submit · /mode /new /bots /help · Esc cancel · Backspace delete · Ctrl+C quit"
+            : cols < 112
+              ? "j/k nav · i msg · n new · m mode · a/r/s/d ok · x stop · Tab · q quit"
+              : "BROWSE: j/k nav · Space/h/l fold · i compose · n new · m mode · a/r/s/d approve · x abort · Tab view · q quit",
+        Math.max(10, cols - 4),
+    );
+export const formatCompactTokenCount = (n: number): string =>
+    !Number.isFinite(n) || n < 0
+        ? "0"
+        : n >= 1_000 && n < 1_000_000
+          ? `${(n / 1_000).toFixed(1)}k`
+          : CR.formatCompactNumber(Math.round(n));
+export function formatFriendlyModelLabel(t?: TR, d?: DS): string {
+    const dName = d?.config.name?.trim();
+    let base =
+        t?.model || d?.config.model || d?.models?.length
+            ? CR.resolveFriendlyModelLabel(d, t?.model, t?.driverKind)
+            : dName && dName.toUpperCase() !== "ACP"
+              ? dName
+              : t?.driverKind === "acp"
+                ? "Agent"
+                : (t?.driverKind ?? "no model");
+    if (base.toUpperCase() === "ACP") base = "Agent";
+    return `${base}${t?.reasoningEffort && t.reasoningEffort !== "none" ? ` (${t.reasoningEffort})` : ""}`;
+}
+export const formatCacheHitRate = (t?: Pick<TR, "latestInputTokens" | "latestCachedTokens">) => {
+    const pct = CR.computeCacheHitPct(t?.latestInputTokens, t?.latestCachedTokens);
+    return pct !== undefined ? `cache ${pct}%` : "";
+};
+export const formatToolSurfaceSummary = (s?: K.ThreadToolSurfaceStats) =>
+    s ? `tools ${s.directCount}c/${s.searchableCount}d` : "";
+export function formatThreadContextSummary(t: TR): string {
+    const [inp, win] = [t.latestInputTokens, t.contextWindow];
+    if (inp !== undefined && win && win > 0)
+        return `ctx ${formatCompactTokenCount(inp)}/${formatCompactTokenCount(win)} (${Math.min(100, Math.round((inp / win) * 100))}%)`;
+    if (inp !== undefined) return `ctx ${formatCompactTokenCount(inp)}`;
+    return t.totalTokens && t.totalTokens > 0
+        ? `${formatCompactTokenCount(t.totalTokens)} tok`
+        : "";
+}
+
+export function formatTelemetryFooter(o: {
+    columns: number;
+    thread?: TR;
+    project?: PR;
+    driver?: DS;
+    executionMode: K.ExecutionMode;
+    approvalProfile: K.ApprovalProfile;
+    toolSurfaceStats?: K.ThreadToolSurfaceStats;
+    bots: readonly BS[];
+    planSteps?: readonly K.ThreadPlanStep[];
+    activeTriggerCount?: number;
+    channelBindingCount?: number;
+    mouseEnabled?: boolean;
+    inlineMode?: boolean;
+}): string {
+    const [budget, wide] = [Math.max(10, Math.floor(o.columns) - 2), o.columns >= 112];
+    const host = o.thread?.target.instance ?? o.project?.target.instance;
+    const segs = [
+        o.thread && formatThreadContextSummary(o.thread),
+        formatCacheHitRate(o.thread),
+        formatPlanProgressBadge(o.planSteps),
+        CR.formatExecutionModeLabel(o.executionMode, wide ? "long" : "compact"),
+        o.approvalProfile,
+        host && `[${host}]`,
+        formatToolSurfaceSummary(o.toolSurfaceStats),
+        o.channelBindingCount && `ch:${o.channelBindingCount}`,
+        o.activeTriggerCount && `trg:${o.activeTriggerCount}`,
+        o.bots.length && `Bots ${countConnectedBots(o.bots)}/${o.bots.length}`,
+        o.mouseEnabled && "mouse",
+        wide ? "^B sidebar · ^K palette · ^O tools · ? help" : "^B tree ^K pal ? help",
+    ].filter((x): x is string => Boolean(x));
+    const chosen: string[] = [];
+    for (let used = 0, i = 0; i < segs.length; i += 1) {
+        const need = (chosen.length ? 3 : 0) + stringWidth(segs[i]);
+        if (used + need <= budget) {
+            chosen.push(segs[i]);
+            used += need;
+        }
+    }
+    return chosen.length ? chosen.join(" · ") : segs[0] ? truncateToWidth(segs[0], budget) : "";
+}
+
+export function getModelPickerOptions(st: CS, act?: TR) {
+    const favs = new Set(st.favoriteModels.map((f) => `${f.driverInstanceId}::${f.model}`));
+    const mapDriver = (d: DS) => {
+        const { id: did, name: dname, driver: dkind, model: dmod } = d.config;
+        const models = d.models?.length
+            ? d.models
+            : [{ id: dmod, label: dmod ?? dname, isDefault: true }];
+        return models.map((m) => {
+            const key = `${did}::${m.id ?? ""}`;
+            const cur =
+                act?.driverInstanceId === did &&
+                (!d.models?.length || act.model === m.id || (!act.model && m.isDefault === true));
+            const rl =
+                "reasoningLevels" in m
+                    ? (m.reasoningLevels ?? d.reasoningLevels)
+                    : d.reasoningLevels;
+            const cw = "contextWindow" in m ? m.contextWindow : undefined;
+            return {
+                key,
+                driverInstanceId: did,
+                driverName: dname,
+                driverKind: dkind,
+                ...(m.id !== undefined ? { modelId: m.id } : {}),
+                modelLabel: m.label?.trim() || m.id || dname,
+                isFavorite: m.id !== undefined && favs.has(key),
+                isCurrent: Boolean(cur),
+                available: d.available,
+                ...(cw !== undefined ? { contextWindow: cw } : {}),
+                ...(d.quotaSummary ? { quotaSummary: d.quotaSummary } : {}),
+                ...(rl ? { reasoningLevels: rl } : {}),
+            };
+        });
+    };
+    const bd = (a: boolean, b: boolean) => Number(b) - Number(a);
+    return st.drivers
+        .filter((d) => d.config.enabled)
+        .flatMap(mapDriver)
+        .sort(
+            (a, b) =>
+                bd(a.isCurrent, b.isCurrent) ||
+                bd(a.isFavorite, b.isFavorite) ||
+                bd(a.available, b.available) ||
+                cmp(a.driverName, b.driverName) ||
+                cmp(a.modelLabel, b.modelLabel),
+        );
+}
+
+export function extractAtMentionContext(text: string, cursor: number) {
+    const g = splitGraphemes(text);
+    const pos = Math.max(0, Math.min(g.length, Math.floor(cursor)));
+    for (let i = pos - 1; i >= 0; i -= 1) {
+        if (g[i] === "@")
+            return i === 0 || /\s/u.test(g[i - 1])
+                ? { query: g.slice(i + 1, pos).join(""), startGrapheme: i, endGrapheme: pos }
+                : null;
+        if (/\s/u.test(g[i])) return null;
+    }
+    return null;
+}
+
+const ANSI_ESC_RE = new RegExp(
+    `\x1b(?:\\[[0-?]*[ -/]*[@-~]|\\][^\x07\x1b]*(?:\x07|\x1b\\\\)|[@-Z\\\\-_])`,
+    "gu",
+);
+const SUBKIND_TOOLS = aliasMap<ToolKind>([
+    ["trigger_upsert", "trigger_upsert"],
+    ["trigger_list", "trigger_list"],
+    ["trigger_delete", "trigger_delete"],
+    ["channel_send", "channel_send send_channel bot_send"],
+    ["channel_reply", "channel_reply"],
+    ["channel_list", "channel_list"],
+]);
+export const classifyTuiToolKind = (toolName: string): ToolKind => {
+    const sem = CR.classifySemanticTool(toolName);
+    if (sem === "shell" || sem === "event_wait") return sem;
+    return sem === "trigger" || sem === "channel"
+        ? (SUBKIND_TOOLS[CR.normalizeToolBaseName(toolName)] ?? "other")
+        : "other";
+};
+function sanitizeOutput(raw: string): string[] {
+    const lines = raw
+        .replace(/\r\n/gu, "\n")
+        .split("\n")
+        .map((l) => (l.includes("\r") ? (l.split("\r").reverse().find(Boolean) ?? "") : l))
+        .map((l) => l.replace(ANSI_ESC_RE, "").replace(/\t/gu, "    "));
+    while (lines.length && !lines[lines.length - 1].trim()) lines.pop();
+    return lines;
+}
+const tailPrev = (out?: string) => {
+    const last = out?.trim()
+        ? sanitizeOutput(out)
+              .reverse()
+              .find((l) => l.trim())
+        : undefined;
+    return last ? prev(last, 64) : "";
+};
+const TOOL_GLYPH = { completed: "✓", failed: "✗", cancelled: "⊘", running: "●" } as const;
+const WAIT_VERB = {
+    running: "waiting for",
+    completed: "waited for",
+    cancelled: "cancelled wait for",
+    failed: "wait failed for",
+} as const;
+
+export function formatCollapsedStepSummary(item: K.ToolCallStepItem | K.ThinkingStepItem): string {
+    if (item.kind === "thinking") {
+        const p = prev(item.text, 72);
+        return `~ ${item.streaming ? "thinking…" : "thinking"}${p ? ` · ${p}` : ""}`;
+    }
+    const g = TOOL_GLYPH[item.status] ?? "●";
+    const meta = [
+        item.durationMs !== undefined && `${item.durationMs}ms`,
+        item.exitCode && `exit ${item.exitCode}`,
+    ].filter(Boolean);
+    const mStr = meta.length ? ` (${meta.join(", ")})` : "";
+    const inp = isObj(item.input) ? item.input : undefined;
+    const err = item.error?.trim() ? prev(item.error, 64) : "";
+    const outDet = err || (item.status === "running" ? "" : tailPrev(item.output));
+    const listTail = err || tailPrev(item.output);
+    const done = (base: string, d = err) => (d ? `${base} — ${d}` : base);
+    const kind = classifyTuiToolKind(item.toolName);
+    const pfx = `${g} ${kind}${mStr} · `;
+    if (kind === "shell") {
+        const cmd = ws(CR.extractShellCommand(item.input));
+        if (cmd) return done(`${g} $ ${prev(cmd, 72)}${mStr}`, outDet);
+    }
+    if (kind === "event_wait") {
+        const mode = field(inp, "match") ?? "any";
+        const arr = Array.isArray(inp?.events) ? inp.events : [];
+        const clause = arr.length ? `${mode} (${fmtMatchers(arr, 3, ", ")})` : mode;
+        const to = typeof inp?.timeoutMs === "number" ? ` [timeout ${fmtDur(inp.timeoutMs)}]` : "";
+        return done(`${pfx}${WAIT_VERB[item.status]} ${clause}${to}`, outDet);
+    }
+    if (kind === "trigger_upsert") {
+        const lbl = field(inp, "label");
+        const ms = Array.isArray(inp?.matchers) ? inp.matchers : [];
+        const cron = field(inp, "cronExpr");
+        const tags = [
+            ms.length ? fmtMatchers(ms, 2, ",") : cron ? `cron:${cron}` : "",
+            field(inp, "deliveryMode"),
+            inp?.once === true && "once",
+            inp?.enabled === false && "disabled",
+        ].filter(Boolean);
+        const head = lbl ? `"${prev(lbl, 48)}"` : "trigger";
+        return done(`${pfx}${head}${tags.length ? ` [${tags.join(", ")}]` : ""}`);
+    }
+    if (kind === "trigger_list") return done(`${pfx}list triggers`, listTail);
+    if (kind === "channel_list") return done(`${pfx}list bound channels`, listTail);
+    if (kind === "trigger_delete") {
+        const tid = field(inp, "triggerId", "id");
+        return done(`${pfx}delete trigger${tid ? ` ${tid}` : ""}`);
+    }
+    if (kind === "channel_send") {
+        const tgt = field(inp, "channelId", "bindingId") ?? "channel";
+        const c = field(inp, "chatId");
+        const msg = field(inp, "text", "message");
+        return done(`${pfx}-> ${tgt}${c ? ` (${c})` : ""}${msg ? `: "${prev(msg, 56)}"` : ""}`);
+    }
+    if (kind === "channel_reply") {
+        const msg = field(inp, "text", "message");
+        return done(`${pfx}reply${msg ? `: "${prev(msg, 60)}"` : ""}`);
+    }
+    const ip = prevJson(item.input, 60);
+    const tail = err || (item.output?.trim() ? prev(item.output, 64) : ip !== "{}" ? ip : "");
+    return done(`${g} ${item.toolName}${mStr}`, tail);
+}
+
+export function formatToolLiveTailLines(item: K.ToolCallStepItem, width: number, maxLines = 4) {
+    if (item.status !== "running" || !item.output) return [];
+    const kind = classifyTuiToolKind(item.toolName);
+    if (kind !== "shell" && kind !== "event_wait") return [];
+    const clean = sanitizeOutput(item.output);
+    if (!clean.length) return [];
+    const [cap, w] = [
+        Math.max(1, Math.min(8, Math.floor(maxLines))),
+        Math.max(8, Math.floor(width)),
+    ];
+    const omit = Math.max(0, clean.length - cap);
+    const hdr = omit
+        ? [truncateToWidth(`  │ … (+${omit} earlier ${omit === 1 ? "line" : "lines"})`, w)]
+        : [];
+    return [...hdr, ...clean.slice(-cap).map((l) => truncateToWidth(`  │ ${l}`, w))];
+}
+
+export function formatExpandedStepLines(
+    item: K.ToolCallStepItem | K.ThinkingStepItem,
+    width: number,
+) {
+    const bw = Math.max(8, Math.floor(width) - 2);
+    if (item.kind === "thinking")
+        return [
+            item.streaming ? "~ [thinking…]" : "~ [thinking]",
+            ...wrapLinesToWidth(item.text.split(/\r?\n/u), bw).map((l) => `  ${l}`),
+        ];
+    const out = [formatCollapsedStepSummary(item)];
+    const sec = (title: string, raw: readonly string[]) =>
+        out.push(title, ...wrapLinesToWidth(raw, bw - 2).map((l) => `    ${l}`));
+    try {
+        const p = JSON.stringify(item.input, null, 2);
+        if (p && p !== "{}") sec("  args:", p.split(/\r?\n/u));
+    } catch {
+        // ignore
+    }
+    if (item.output?.trim()) {
+        const clean = sanitizeOutput(item.output);
+        const omit = Math.max(0, clean.length - 60);
+        out.push("  output:");
+        if (omit) out.push(`    … (${omit} earlier ${omit === 1 ? "line" : "lines"} omitted)`);
+        out.push(
+            ...wrapLinesToWidth(omit ? clean.slice(-60) : clean, bw - 2).map((l) => `    ${l}`),
+        );
+    }
+    if (item.error?.trim()) sec("  error:", item.error.split(/\r?\n/u));
+    return out;
+}
+
+const threadLabel = (path: string, depth: number) => {
+    if (depth === 0) return path;
+    try {
+        return parseAgentPath(path).name;
+    } catch {
+        return path.slice(path.lastIndexOf("/") + 1);
+    }
+};
+const prepTreeThread = (t: TR): TR => {
+    const selfP = t.parentThreadId === t.id;
+    if (!selfP && (t.parentThreadId || t.parentPath)) return t;
+    let pp: string | undefined;
+    try {
+        if (!t.parentPath) pp = parseAgentPath(t.path).parentPath;
+    } catch {
+        pp = undefined;
+    }
+    return {
+        ...t,
+        ...(selfP ? { parentThreadId: undefined } : {}),
+        ...(pp ? { parentPath: pp } : {}),
+    };
+};
+
+export function buildTreeRows(st: CS, collapsedIds?: ReadonlySet<string>): TreeRow[] {
+    const byProj = new Map<string, TR[]>();
+    for (const t of Object.values(st.threads))
+        (byProj.get(t.projectId) ?? byProj.set(t.projectId, []).get(t.projectId)!).push(t);
+    const pendMap = new Map<string, number>();
+    for (const a of Object.values(st.pendingApprovals))
+        if (a.status === "pending") pendMap.set(a.threadId, (pendMap.get(a.threadId) ?? 0) + 1);
+    const pendFor = (t: TR) => Math.max(pendMap.get(t.id) ?? 0, t.pendingApprovalCount);
+    const groups: (readonly [string, string, string, string])[] = Object.values(st.projects)
+        .sort((a, b) => cmp(a.name, b.name) || cmp(a.id, b.id))
+        .map((p) => [p.id, p.name, p.target.instance, `${p.target.instance}:${p.target.path}`]);
+    for (const id of [...byProj.keys()].filter((k) => !st.projects[k]).sort(cmp)) {
+        const tg = byProj.get(id)?.[0]?.target;
+        groups.push([id, id, tg?.instance ?? "local", tg ? `${tg.instance}:${tg.path}` : ""]);
+    }
+    const sortNodes = (list: readonly CR.ThreadTreeNode[], byPath: boolean) =>
+        [...list].sort(({ thread: a }, { thread: b }) =>
+            byPath
+                ? cmp(a.path, b.path) || cmp(a.createdAt, b.createdAt) || cmp(a.id, b.id)
+                : cmp(a.createdAt, b.createdAt) || cmp(a.path, b.path) || cmp(a.id, b.id),
+        );
+    const rows: TreeRow[] = [];
+    for (const [id, name, instance, targetLabel] of groups) {
+        const threads = byProj.get(id) ?? [];
+        const pendingApprovalCount = threads.reduce((s, t) => s + pendFor(t), 0);
         rows.push({
             kind: "project",
-            key: `project:${bucket.projectId}`,
-            projectId: bucket.projectId,
-            name: bucket.name,
-            instance: bucket.instance,
-            targetLabel: bucket.targetLabel,
-            threadCount: bucket.threads.length,
-            pendingApprovalCount: pendingTotal,
+            key: `project:${id}`,
+            projectId: id,
+            name,
+            instance,
+            targetLabel,
+            threadCount: threads.length,
+            pendingApprovalCount,
         });
-
-        const byId = new Map<string, ThreadRecord>();
-        const byPath = new Map<string, ThreadRecord>();
-        for (const thread of bucket.threads) {
-            byId.set(thread.id, thread);
-            const existingAtPath = byPath.get(thread.path);
-            if (
-                existingAtPath === undefined ||
-                (existingAtPath.lifecycle !== "alive" && thread.lifecycle === "alive")
-            ) {
-                byPath.set(thread.path, thread);
-            }
-        }
-
-        const childrenByParent = new Map<string, ThreadRecord[]>();
-        const roots: ThreadRecord[] = [];
-        for (const thread of bucket.threads) {
-            const parentId = resolveThreadParentId(thread, byId, byPath);
-            if (parentId === undefined) {
-                roots.push(thread);
-            } else {
-                let children = childrenByParent.get(parentId);
-                if (children === undefined) {
-                    children = [];
-                    childrenByParent.set(parentId, children);
-                }
-                children.push(thread);
-            }
-        }
-
-        roots.sort(compareRootThreads);
-        for (const children of childrenByParent.values()) {
-            children.sort(compareChildThreads);
-        }
-
-        const countDescendants = (threadId: string, seen: Set<string>): number => {
-            const children = childrenByParent.get(threadId);
-            if (children === undefined || children.length === 0) {
-                return 0;
-            }
-            let total = 0;
-            for (const child of children) {
-                if (seen.has(child.id)) {
-                    continue;
-                }
-                seen.add(child.id);
-                total += 1 + countDescendants(child.id, seen);
-            }
-            return total;
-        };
-
-        const visited = new Set<string>();
-        const markDescendantsVisited = (threadId: string): void => {
-            const children = childrenByParent.get(threadId);
-            if (children === undefined) {
-                return;
-            }
-            for (const child of children) {
-                if (visited.has(child.id)) {
-                    continue;
-                }
-                visited.add(child.id);
-                markDescendantsVisited(child.id);
-            }
-        };
-
-        const visit = (thread: ThreadRecord, depth: number): void => {
-            if (visited.has(thread.id)) {
-                return;
-            }
-            visited.add(thread.id);
-            const pendingApprovalCount = countThreadPendingApprovals(state, thread);
-            const childCount = countDescendants(thread.id, new Set([thread.id]));
-            const collapsed = childCount > 0 && (collapsedThreadIds?.has(thread.id) ?? false);
-            const isBot = isBotSessionThread(thread);
-            const botPersonaName = thread.botPersona?.name?.trim();
-            const channelBindingCount = getChannelBindingsForThread(state, thread.id).length;
-            const activeTriggerCount = getTriggersForThread(state, thread.id).filter(
-                (trigger) => trigger.enabled,
-            ).length;
+        const prep = [...threads]
+            .sort((a, b) => Number(a.lifecycle === "alive") - Number(b.lifecycle === "alive"))
+            .map(prepTreeThread);
+        const visit = (node: CR.ThreadTreeNode) => {
+            const { thread: t, depth } = node;
+            const pend = pendFor(t);
+            const childCount = CR.countDescendants(node);
+            const collapsed = childCount > 0 && Boolean(collapsedIds?.has(t.id));
+            const persona = t.botPersona?.name?.trim();
             rows.push({
                 kind: "thread",
-                key: `thread:${thread.id}`,
-                threadId: thread.id,
-                projectId: thread.projectId,
-                sid: thread.sid,
-                path: thread.path,
-                parentThreadId: thread.parentThreadId,
+                key: `thread:${t.id}`,
+                threadId: t.id,
+                projectId: t.projectId,
+                sid: t.sid,
+                path: t.path,
+                parentThreadId: t.parentThreadId,
                 depth,
-                label: deriveThreadLabel(thread, depth),
-                title: thread.title,
-                driverTag: `[${thread.driverKind}]`,
-                driverKind: thread.driverKind,
-                executionMode: thread.executionMode,
-                runState: thread.runState,
-                lifecycle: thread.lifecycle,
-                statusGlyph: getThreadRunStatusGlyph(
-                    thread.runState,
-                    thread.lifecycle,
-                    pendingApprovalCount,
-                ),
-                pendingApprovalCount,
+                label: threadLabel(t.path, depth),
+                title: t.title,
+                driverTag: `[${t.driverKind}]`,
+                driverKind: t.driverKind,
+                executionMode: t.executionMode,
+                runState: t.runState,
+                lifecycle: t.lifecycle,
+                statusGlyph: getThreadRunStatusGlyph(t.runState, t.lifecycle, pend),
+                pendingApprovalCount: pend,
                 childCount,
                 collapsed,
-                selected: state.activeThreadId === thread.id,
-                isBot,
-                ...(botPersonaName !== undefined && botPersonaName.length > 0
-                    ? { botPersonaName }
-                    : {}),
-                channelBindingCount,
-                activeTriggerCount,
+                selected: st.activeThreadId === t.id,
+                isBot: isBotSessionThread(t),
+                ...(persona ? { botPersonaName: persona } : {}),
+                channelBindingCount: getChannelBindingsForThread(st, t.id).length,
+                activeTriggerCount: actTrgs(getTriggersForThread(st, t.id)),
             });
-            if (collapsed) {
-                markDescendantsVisited(thread.id);
-                return;
-            }
-            const children = childrenByParent.get(thread.id);
-            if (children !== undefined) {
-                for (const child of children) {
-                    visit(child, depth + 1);
-                }
-            }
+            if (!collapsed) for (const c of sortNodes(node.children, true)) visit(c);
         };
-
-        for (const root of roots) {
-            visit(root, 0);
-        }
-
-        // Guard against any cyclic parent links so no thread is ever dropped.
-        for (const thread of bucket.threads) {
-            if (!visited.has(thread.id)) {
-                visit(thread, 0);
-            }
-        }
+        for (const root of sortNodes(CR.buildThreadTree(prep), false)) visit(root);
     }
-
     return rows;
 }
 
-export function getSelectableThreadRows(rows: readonly TreeRow[]): TreeThreadRow[] {
-    const result: TreeThreadRow[] = [];
-    for (const row of rows) {
-        if (row.kind === "thread") {
-            result.push(row);
-        }
-    }
-    return result;
-}
-
-export function getSelectableTreeRows(rows: readonly TreeRow[]): TreeRow[] {
-    return [...rows];
-}
-
+export const getSelectableThreadRows = (rows: readonly TreeRow[]) =>
+    rows.filter((r): r is Extract<TreeRow, { kind: "thread" }> => r.kind === "thread");
+export const getSelectableTreeRows = (rows: readonly TreeRow[]): TreeRow[] => [...rows];
 export function computeTreeWindow(
     rows: readonly TreeRow[],
-    activeThreadIdOrKey: string | undefined,
-    maxVisibleRows: number,
-): TreeWindow {
-    if (rows.length === 0 || maxVisibleRows <= 0) {
-        return { rows: [], startIndex: 0, hasAbove: false, hasBelow: false };
-    }
-    if (rows.length <= maxVisibleRows) {
-        return { rows: [...rows], startIndex: 0, hasAbove: false, hasBelow: false };
-    }
-
-    const activeIndex =
-        activeThreadIdOrKey !== undefined
-            ? rows.findIndex(
-                  (row) =>
-                      row.key === activeThreadIdOrKey ||
-                      (row.kind === "thread" && row.threadId === activeThreadIdOrKey) ||
-                      (row.kind === "project" && row.projectId === activeThreadIdOrKey),
-              )
-            : -1;
-
-    const maxStart = rows.length - maxVisibleRows;
-    const rawStart = activeIndex === -1 ? 0 : activeIndex - Math.floor(maxVisibleRows / 2);
-    const startIndex = Math.max(0, Math.min(maxStart, rawStart));
-    const sliced = rows.slice(startIndex, startIndex + maxVisibleRows);
-
+    key: string | undefined,
+    maxRows: number,
+) {
+    if (maxRows <= 0 || rows.length <= maxRows)
+        return {
+            rows: maxRows > 0 ? [...rows] : [],
+            startIndex: 0,
+            hasAbove: false,
+            hasBelow: false,
+        };
+    const idx = key
+        ? rows.findIndex(
+              (r) => r.key === key || (r.kind === "thread" ? r.threadId : r.projectId) === key,
+          )
+        : -1;
+    const startIndex = Math.max(
+        0,
+        Math.min(rows.length - maxRows, idx === -1 ? 0 : idx - Math.floor(maxRows / 2)),
+    );
+    const sliced = rows.slice(startIndex, startIndex + maxRows);
     return {
         rows: sliced,
         startIndex,
@@ -2446,785 +1075,303 @@ export function computeTreeWindow(
         hasBelow: startIndex + sliced.length < rows.length,
     };
 }
-
 export function computeDetailScrollWindow<T>(
     items: readonly T[],
     maxLines: number,
-    scrollOffset: number,
+    offset: number,
     anchor: "bottom" | "top",
-): ScrollWindow<T> {
-    if (items.length === 0 || maxLines <= 0) {
-        return {
-            items: [],
-            startIndex: 0,
-            endIndex: 0,
-            total: items.length,
-            maxOffset: 0,
-            clampedOffset: 0,
-            hasAbove: false,
-            hasBelow: false,
-        };
-    }
-    const maxOffset = Math.max(0, items.length - maxLines);
-    const clampedOffset = Math.max(0, Math.min(maxOffset, scrollOffset));
-    const startIndex = anchor === "bottom" ? maxOffset - clampedOffset : clampedOffset;
-    const endIndex = Math.min(items.length, startIndex + maxLines);
+) {
+    const total = items.length;
+    const maxOffset = total && maxLines > 0 ? Math.max(0, total - maxLines) : 0;
+    const clampedOffset = Math.max(0, Math.min(maxOffset, offset));
+    const startIndex =
+        maxLines > 0 ? (anchor === "bottom" ? maxOffset - clampedOffset : clampedOffset) : 0;
+    const endIndex = maxLines > 0 ? Math.min(total, startIndex + maxLines) : 0;
+    const [hasAbove, hasBelow] = [startIndex > 0, maxLines > 0 && endIndex < total];
     return {
         items: items.slice(startIndex, endIndex),
         startIndex,
         endIndex,
-        total: items.length,
+        total,
         maxOffset,
         clampedOffset,
-        hasAbove: startIndex > 0,
-        hasBelow: endIndex < items.length,
+        hasAbove,
+        hasBelow,
     };
 }
+export const formatApprovalInputPreview = (input: K.JsonValue | undefined, maxChars = 80) => {
+    const p = input === undefined ? "" : prevJson(input, maxChars);
+    return p === "{}" ? "" : p;
+};
 
-function collapseWhitespace(text: string): string {
-    return text.replace(/\s+/gu, " ").trim();
-}
-
-function previewText(text: string, maxChars = 120): string {
-    const normalized = collapseWhitespace(text);
-    if (normalized.length <= maxChars) {
-        return normalized;
+const STEP_TONES = aliasMap<StepTone>([
+    ["error", "failed denied error"],
+    ["success", "completed approved"],
+    ["warning", "pending interrupted warning running cancelled"],
+]);
+export function formatStepLine(item: K.StepItem) {
+    const mk = (
+        prefix: string,
+        header: string,
+        tone: StepTone,
+        body?: string,
+        sum = body,
+        sep = " ",
+    ) => ({
+        id: item.id,
+        kind: item.kind,
+        prefix,
+        header,
+        ...(body !== undefined ? { body } : {}),
+        line: sum ? `${prefix} ${header}${sep}${sum}` : `${prefix} ${header}`,
+        tone,
+    });
+    if (item.kind === "user_message") {
+        const n = item.attachments?.length ?? 0;
+        const h = `[user]${n ? ` (${n} attachment${n === 1 ? "" : "s"})` : ""}`;
+        return mk(">", h, "accent", item.text, prev(item.text));
     }
-    return `${normalized.slice(0, Math.max(1, maxChars - 1))}…`;
-}
-
-function previewJson(value: JsonValue, maxChars = 80): string {
-    try {
-        return previewText(JSON.stringify(value), maxChars);
-    } catch {
-        return "";
+    if (item.kind === "assistant_message")
+        return mk(
+            "<",
+            item.streaming ? "[assistant…]" : "[assistant]",
+            "default",
+            item.text,
+            prev(item.text),
+        );
+    if (item.kind === "thinking")
+        return mk(
+            "~",
+            item.streaming ? "[thinking…]" : "[thinking]",
+            "muted",
+            prev(item.text, 100),
+        );
+    if (item.kind === "tool_call") {
+        const raw = item.error
+            ? prev(item.error, 100)
+            : item.output
+              ? prev(item.output, 100)
+              : prevJson(item.input, 80);
+        const d = raw && raw !== "{}" ? raw : undefined;
+        const dur = item.durationMs !== undefined ? ` (${item.durationMs}ms)` : "";
+        const h = `[tool:${item.source}:${item.status}] ${item.toolName}${dur}`;
+        return mk("*", h, STEP_TONES[item.status] ?? "warning", d, d, " — ");
     }
-}
-
-export function formatApprovalInputPreview(input: JsonValue | undefined, maxChars = 80): string {
-    if (input === undefined) {
-        return "";
+    if (item.kind === "agent_event") {
+        const s = prev(item.summary, 100);
+        const h = `[agent:${item.eventKind}] ${item.targetPath}`;
+        return mk("@", h, STEP_TONES[item.eventKind] ?? "accent", s, s, " — ");
     }
-    const preview = previewJson(input, maxChars);
-    return preview === "{}" ? "" : preview;
+    if (item.kind === "diff_summary") {
+        const add = item.files.reduce((s, f) => s + f.additions, 0);
+        const del = item.files.reduce((s, f) => s + f.deletions, 0);
+        const cp = item.checkpointRef ? ` [${item.checkpointRef}]` : "";
+        const h = `[diff] ${item.files.length} file${item.files.length === 1 ? "" : "s"} (+${add} -${del})${cp}`;
+        const ns = item.files
+            .slice(0, 4)
+            .map((f) => f.path)
+            .join(", ");
+        const b =
+            (item.files.length > 4 ? `${ns}, +${item.files.length - 4} more` : ns) || undefined;
+        return mk("±", h, "accent", b, b, ": ");
+    }
+    if (item.kind === "approval") {
+        const dec = item.decision ? ` (${item.decision})` : "";
+        const s = prev(item.summary, 100);
+        const h = `[approval:${item.status}] ${item.source}:${item.toolName}${dec}`;
+        return mk("!", h, STEP_TONES[item.status] ?? "error", s, s, " — ");
+    }
+    const t = STEP_TONES[item.level] ?? "muted";
+    return mk("#", `[notice:${item.level}]`, t, item.text, prev(item.text, 120));
 }
 
-export function formatStepLine(item: StepItem): FormattedStepLine {
-    switch (item.kind) {
-        case "user_message": {
-            const attachSuffix =
-                item.attachments !== undefined && item.attachments.length > 0
-                    ? ` (${item.attachments.length} attachment${item.attachments.length === 1 ? "" : "s"})`
-                    : "";
-            const header = `[user]${attachSuffix}`;
-            const body = item.text;
-            const summary = previewText(item.text);
-            return {
-                id: item.id,
-                kind: item.kind,
-                prefix: ">",
-                header,
-                body,
-                line: summary.length > 0 ? `> ${header} ${summary}` : `> ${header}`,
-                tone: "accent",
-            };
-        }
-        case "assistant_message": {
-            const header = item.streaming ? "[assistant…]" : "[assistant]";
-            const body = item.text;
-            const summary = previewText(item.text);
-            return {
-                id: item.id,
-                kind: item.kind,
-                prefix: "<",
-                header,
-                body,
-                line: summary.length > 0 ? `< ${header} ${summary}` : `< ${header}`,
-                tone: "default",
-            };
-        }
-        case "thinking": {
-            const header = item.streaming ? "[thinking…]" : "[thinking]";
-            const summary = previewText(item.text, 100);
-            return {
-                id: item.id,
-                kind: item.kind,
-                prefix: "~",
-                header,
-                body: summary,
-                line: summary.length > 0 ? `~ ${header} ${summary}` : `~ ${header}`,
-                tone: "muted",
-            };
-        }
-        case "tool_call": {
-            const durationSuffix = item.durationMs !== undefined ? ` (${item.durationMs}ms)` : "";
-            const header = `[tool:${item.source}:${item.status}] ${item.toolName}${durationSuffix}`;
-            let detail: string | undefined;
-            if (item.error !== undefined && item.error.length > 0) {
-                detail = previewText(item.error, 100);
-            } else if (item.output !== undefined && item.output.length > 0) {
-                detail = previewText(item.output, 100);
-            } else {
-                const inputPreview = previewJson(item.input, 80);
-                if (inputPreview.length > 0 && inputPreview !== "{}") {
-                    detail = inputPreview;
-                }
+const byCreated = <T extends { createdAt: string; id: string }>(arr: T[]) =>
+    arr.sort((a, b) => cmp(a.createdAt, b.createdAt) || cmp(a.id, b.id));
+export const getAllPendingApprovals = (st: CS) =>
+    byCreated(Object.values(st.pendingApprovals).filter((a) => a.status === "pending"));
+export const getPendingApprovalsForThread = (st: CS, tid?: string) =>
+    tid ? byCreated(getAllPendingApprovals(st).filter((a) => a.threadId === tid)) : [];
+export const getPendingQuestionsForThread = (st: CS, tid?: string) =>
+    tid
+        ? byCreated(st.pendingQuestions.filter((q) => q.threadId === tid && q.status === "pending"))
+        : [];
+
+export function resolvePendingQuestionComposerInput(question: K.UserQuestionRecord, raw: string) {
+    const t = raw.trim();
+    const err = (message: string) => ({ kind: "error" as const, message });
+    const ans = (payload: Record<string, unknown>, summary: string) => ({
+        kind: "answer" as const,
+        payload,
+        summary,
+    });
+    if (t === "/cancel" || t === "/dismiss")
+        return ans({ cancelled: true }, "Dismissing question…");
+    const text = t.startsWith("/answer ") ? t.slice(8).trim() : t;
+    if (t === "/answer" || (t.startsWith("/answer ") && !text))
+        return err("Usage: /answer <option number or reply> (or /cancel to dismiss).");
+    const opts = question.options ?? [];
+    if (opts.length) {
+        const toks = question.multiSelect ? text.split(/[\s,]+/u).filter(Boolean) : [text];
+        if (toks.length && toks.every((x) => /^\d+$/u.test(x))) {
+            const ids: string[] = [];
+            for (const tok of toks) {
+                const idx = Number.parseInt(tok, 10) - 1;
+                if (idx < 0 || idx >= opts.length)
+                    return err(`Option number out of range (1–${opts.length}).`);
+                if (!ids.includes(opts[idx].id)) ids.push(opts[idx].id);
             }
-            const tone: StepTone =
-                item.status === "failed"
-                    ? "error"
-                    : item.status === "completed"
-                      ? "success"
-                      : "warning";
-            return {
-                id: item.id,
-                kind: item.kind,
-                prefix: "*",
-                header,
-                body: detail,
-                line: detail !== undefined ? `* ${header} — ${detail}` : `* ${header}`,
-                tone,
-            };
+            const sum = question.multiSelect
+                ? `Sending ${ids.length} selection${ids.length === 1 ? "" : "s"}…`
+                : `Selected "${opts[Number.parseInt(toks[0], 10) - 1].label}"…`;
+            return ans({ selectedOptionIds: ids }, sum);
         }
-        case "agent_event": {
-            const header = `[agent:${item.eventKind}] ${item.targetPath}`;
-            const summary = previewText(item.summary, 100);
-            const tone: StepTone =
-                item.eventKind === "failed"
-                    ? "error"
-                    : item.eventKind === "interrupted"
-                      ? "warning"
-                      : item.eventKind === "completed"
-                        ? "success"
-                        : "accent";
-            return {
-                id: item.id,
-                kind: item.kind,
-                prefix: "@",
-                header,
-                body: summary,
-                line: summary.length > 0 ? `@ ${header} — ${summary}` : `@ ${header}`,
-                tone,
-            };
-        }
-        case "diff_summary": {
-            const additions = item.files.reduce((sum, file) => sum + file.additions, 0);
-            const deletions = item.files.reduce((sum, file) => sum + file.deletions, 0);
-            const fileCount = item.files.length;
-            const checkpoint = item.checkpointRef !== undefined ? ` [${item.checkpointRef}]` : "";
-            const header = `[diff] ${fileCount} file${fileCount === 1 ? "" : "s"} (+${additions} -${deletions})${checkpoint}`;
-            const fileNames = item.files
-                .slice(0, 4)
-                .map((file) => file.path)
-                .join(", ");
-            const body =
-                item.files.length > 4 ? `${fileNames}, +${item.files.length - 4} more` : fileNames;
-            return {
-                id: item.id,
-                kind: item.kind,
-                prefix: "±",
-                header,
-                body: body.length > 0 ? body : undefined,
-                line: body.length > 0 ? `± ${header}: ${body}` : `± ${header}`,
-                tone: "accent",
-            };
-        }
-        case "approval": {
-            const decisionSuffix = item.decision !== undefined ? ` (${item.decision})` : "";
-            const header = `[approval:${item.status}] ${item.source}:${item.toolName}${decisionSuffix}`;
-            const summary = previewText(item.summary, 100);
-            const tone: StepTone =
-                item.status === "pending"
-                    ? "warning"
-                    : item.status === "approved"
-                      ? "success"
-                      : "error";
-            return {
-                id: item.id,
-                kind: item.kind,
-                prefix: "!",
-                header,
-                body: summary,
-                line: summary.length > 0 ? `! ${header} — ${summary}` : `! ${header}`,
-                tone,
-            };
-        }
-        case "system_notice": {
-            const header = `[notice:${item.level}]`;
-            const summary = previewText(item.text, 120);
-            const tone: StepTone =
-                item.level === "error" ? "error" : item.level === "warning" ? "warning" : "muted";
-            return {
-                id: item.id,
-                kind: item.kind,
-                prefix: "#",
-                header,
-                body: item.text,
-                line: summary.length > 0 ? `# ${header} ${summary}` : `# ${header}`,
-                tone,
-            };
-        }
-        default: {
-            const exhaustiveCheck: never = item;
-            throw new Error(`Unhandled step item kind: ${String(exhaustiveCheck)}`);
-        }
+        if (question.allowFreeText === false)
+            return err(`Enter an option number (1–${opts.length}) or /cancel to dismiss.`);
     }
+    return ans({ answer: text }, "Submitting answer…");
 }
 
-export function getPendingApprovalsForThread(
-    state: HarnessClientState,
-    threadId?: string,
-): ApprovalRecord[] {
-    if (threadId === undefined) {
-        return [];
-    }
-    return Object.values(state.pendingApprovals)
-        .filter((approval) => approval.threadId === threadId && approval.status === "pending")
-        .sort((a, b) => compareStrings(a.createdAt, b.createdAt) || compareStrings(a.id, b.id));
-}
+export const getVisibleMemories = (mems: readonly K.MemoryRecord[], act?: TR) =>
+    mems
+        .filter(
+            (m) =>
+                m.scope === "global" ||
+                (act &&
+                    (m.scope === "project"
+                        ? m.projectId === act.projectId
+                        : m.threadId === act.id)),
+        )
+        .sort((a, b) => cmp(b.updatedAt, a.updatedAt) || cmp(a.key, b.key));
+export const cycleDetailTab = (cur: DetailTab, rev = false) =>
+    DETAIL_TABS[
+        (Math.max(0, DETAIL_TABS.indexOf(cur)) + (rev ? -1 : 1) + DETAIL_TABS.length) %
+            DETAIL_TABS.length
+    ];
 
-export function getAllPendingApprovals(state: HarnessClientState): ApprovalRecord[] {
-    return Object.values(state.pendingApprovals)
-        .filter((approval) => approval.status === "pending")
-        .sort((a, b) => compareStrings(a.createdAt, b.createdAt) || compareStrings(a.id, b.id));
-}
-
-export function getPendingQuestionsForThread(
-    state: HarnessClientState,
-    threadId?: string,
-): UserQuestionRecord[] {
-    if (threadId === undefined) {
-        return [];
-    }
-    return state.pendingQuestions
-        .filter((question) => question.threadId === threadId && question.status === "pending")
-        .sort((a, b) => compareStrings(a.createdAt, b.createdAt) || compareStrings(a.id, b.id));
-}
-
-export function getAllPendingQuestions(state: HarnessClientState): UserQuestionRecord[] {
-    return state.pendingQuestions
-        .filter((question) => question.status === "pending")
-        .sort((a, b) => compareStrings(a.createdAt, b.createdAt) || compareStrings(a.id, b.id));
-}
-
-export type ResolvedQuestionComposerInput =
-    | {
-          readonly kind: "answer";
-          readonly payload: {
-              readonly selectedOptionIds?: readonly string[];
-              readonly answer?: string;
-              readonly cancelled?: boolean;
-          };
-          readonly summary: string;
-      }
-    | {
-          readonly kind: "error";
-          readonly message: string;
-      };
-
-export function resolvePendingQuestionComposerInput(
-    question: UserQuestionRecord,
-    rawMessage: string,
-): ResolvedQuestionComposerInput {
-    const trimmed = rawMessage.trim();
-    if (trimmed === "/cancel" || trimmed === "/dismiss") {
-        return {
-            kind: "answer",
-            payload: { cancelled: true },
-            summary: "Dismissing question…",
-        };
-    }
-
-    let text = trimmed;
-    if (text === "/answer") {
-        return {
-            kind: "error",
-            message: "Usage: /answer <option number or reply> (or /cancel to dismiss).",
-        };
-    }
-    if (text.startsWith("/answer ")) {
-        text = text.slice("/answer ".length).trim();
-        if (text.length === 0) {
-            return {
-                kind: "error",
-                message: "Usage: /answer <option number or reply> (or /cancel to dismiss).",
-            };
-        }
-    }
-
-    const options = question.options ?? [];
-    if (options.length > 0) {
-        if (question.multiSelect === true) {
-            const tokens = text
-                .split(/[\s,]+/u)
-                .map((token) => token.trim())
-                .filter((token) => token.length > 0);
-            if (tokens.length > 0 && tokens.every((token) => /^\d+$/u.test(token))) {
-                const selectedOptionIds: string[] = [];
-                for (const token of tokens) {
-                    const index = Number.parseInt(token, 10) - 1;
-                    if (index < 0 || index >= options.length) {
-                        return {
-                            kind: "error",
-                            message: `Option number out of range (1–${options.length}).`,
-                        };
-                    }
-                    const optId = options[index].id;
-                    if (!selectedOptionIds.includes(optId)) {
-                        selectedOptionIds.push(optId);
-                    }
-                }
-                return {
-                    kind: "answer",
-                    payload: { selectedOptionIds },
-                    summary: `Sending ${selectedOptionIds.length} selection${selectedOptionIds.length === 1 ? "" : "s"}…`,
-                };
-            }
-        } else if (/^\d+$/u.test(text)) {
-            const index = Number.parseInt(text, 10) - 1;
-            if (index >= 0 && index < options.length) {
-                const chosen = options[index];
-                return {
-                    kind: "answer",
-                    payload: { selectedOptionIds: [chosen.id] },
-                    summary: `Selected "${chosen.label}"…`,
-                };
-            }
-            return {
-                kind: "error",
-                message: `Option number out of range (1–${options.length}).`,
-            };
-        }
-
-        if (question.allowFreeText === false) {
-            return {
-                kind: "error",
-                message: `Enter an option number (1–${options.length}) or /cancel to dismiss.`,
-            };
-        }
-    }
-
-    return {
-        kind: "answer",
-        payload: { answer: text },
-        summary: "Submitting answer…",
-    };
-}
-
-export function getVisibleMemories(
-    memories: readonly MemoryRecord[],
-    activeThread?: ThreadRecord,
-): MemoryRecord[] {
-    return memories
-        .filter((memory) => {
-            if (memory.scope === "global") {
-                return true;
-            }
-            if (activeThread === undefined) {
-                return false;
-            }
-            if (memory.scope === "project") {
-                return memory.projectId === activeThread.projectId;
-            }
-            return memory.threadId === activeThread.id;
-        })
-        .sort((a, b) => compareStrings(b.updatedAt, a.updatedAt) || compareStrings(a.key, b.key));
-}
-
-export function cycleDetailTab(current: DetailTab, reverse = false): DetailTab {
-    const index = DETAIL_TABS.indexOf(current);
-    const safeIndex = index === -1 ? 0 : index;
-    const delta = reverse ? -1 : 1;
-    const nextIndex = (safeIndex + delta + DETAIL_TABS.length) % DETAIL_TABS.length;
-    return DETAIL_TABS[nextIndex];
-}
-
+const BROWSE_APPR: Record<string, K.ApprovalDecision> = {
+    a: "approve",
+    s: "approve_session",
+    d: "deny",
+};
+type KeyFlags =
+    | "upArrow"
+    | "downArrow"
+    | "pageUp"
+    | "pageDown"
+    | "return"
+    | "escape"
+    | "tab"
+    | "ctrl"
+    | "meta"
+    | "shift";
 export function resolveKeyAction(
-    key: KeyEventInput,
+    key: Partial<Record<KeyFlags, boolean>> & { input?: string },
     mode: TuiMode,
-    state: TuiViewState,
-): KeyAction {
-    if (key.ctrl && key.input === "c") {
-        return { type: "quit" };
-    }
-
-    if (mode === "compose") {
-        if (key.escape) {
-            return { type: "set_mode", mode: "browse" };
-        }
-        return { type: "noop" };
-    }
-
-    if (key.pageUp || (key.ctrl && key.input === "u")) {
-        return { type: "scroll_detail", direction: "up" };
-    }
-
-    if (key.pageDown || (key.ctrl && key.input === "d")) {
-        return { type: "scroll_detail", direction: "down" };
-    }
-
-    if (key.ctrl || key.meta) {
-        return { type: "noop" };
-    }
-
-    if (key.input === "q") {
-        return { type: "quit" };
-    }
-
-    if (key.tab) {
+    st: { client: CS; detailTab: DetailTab; collapsedThreadIds?: ReadonlySet<string> },
+) {
+    const noop = { type: "noop" as const };
+    const k = key.input;
+    if (key.ctrl && k === "c") return { type: "quit" as const };
+    if (mode === "compose")
+        return key.escape ? { type: "set_mode" as const, mode: "browse" as const } : noop;
+    if (key.pageUp || (key.ctrl && k === "u"))
+        return { type: "scroll_detail" as const, direction: "up" as const };
+    if (key.pageDown || (key.ctrl && k === "d"))
+        return { type: "scroll_detail" as const, direction: "down" as const };
+    if (key.ctrl || key.meta) return noop;
+    if (k === "q") return { type: "quit" as const };
+    if (key.tab)
         return {
-            type: "set_detail_tab",
-            tab: cycleDetailTab(state.detailTab, Boolean(key.shift)),
+            type: "set_detail_tab" as const,
+            tab: cycleDetailTab(st.detailTab, Boolean(key.shift)),
         };
+    const activeId = st.client.activeThreadId;
+    const act = activeId ? st.client.threads[activeId] : undefined;
+    const list = () => getSelectableThreadRows(buildTreeRows(st.client, st.collapsedThreadIds));
+    if (key.return || k === "i")
+        return act && isReadOnlyThread(act)
+            ? { type: "notify" as const, message: roMsg(act) }
+            : { type: "set_mode" as const, mode: "compose" as const };
+    if (k === "j" || key.downArrow || k === "k" || key.upArrow) {
+        const rows = list();
+        if (!rows.length) return noop;
+        const idx = rows.findIndex((r) => r.threadId === activeId);
+        const dn = k === "j" || Boolean(key.downArrow);
+        const nextIdx =
+            idx === -1 ? 0 : dn ? Math.min(rows.length - 1, idx + 1) : Math.max(0, idx - 1);
+        const nxt = rows[nextIdx];
+        return nxt.threadId === activeId
+            ? noop
+            : { type: "select_thread" as const, threadId: nxt.threadId };
     }
-
-    if (key.return || key.input === "i") {
-        const activeId = state.client.activeThreadId;
-        const activeThread = activeId !== undefined ? state.client.threads[activeId] : undefined;
-        if (activeThread !== undefined && isReadOnlyThread(activeThread)) {
+    if (k === " " || k === "h" || k === "l") {
+        const row = activeId ? list().find((r) => r.threadId === activeId) : undefined;
+        if (!row?.childCount) return noop;
+        const collapsed = k === " " ? !row.collapsed : k === "h";
+        return collapsed === row.collapsed
+            ? noop
+            : { type: "set_thread_collapsed" as const, threadId: row.threadId, collapsed };
+    }
+    if (k === "r" || (k && BROWSE_APPR[k])) {
+        const top = getPendingApprovalsForThread(st.client, activeId)[0];
+        if (!top) return noop;
+        if (k !== "r")
             return {
-                type: "notify",
-                message:
-                    activeThread.lifecycle === "archived"
-                        ? "Thread is archived (read-only)."
-                        : "Thread is terminated (read-only).",
+                type: "resolve_approval" as const,
+                approvalId: top.id,
+                decision: BROWSE_APPR[k],
             };
-        }
-        return { type: "set_mode", mode: "compose" };
-    }
-
-    if (key.input === "j" || key.downArrow) {
-        const threads = getSelectableThreadRows(
-            buildTreeRows(state.client, state.collapsedThreadIds),
-        );
-        if (threads.length === 0) {
-            return { type: "noop" };
-        }
-        const activeId = state.client.activeThreadId;
-        const currentIndex = threads.findIndex((row) => row.threadId === activeId);
-        const nextRow =
-            currentIndex === -1
-                ? threads[0]
-                : threads[Math.min(threads.length - 1, currentIndex + 1)];
-        if (nextRow.threadId === activeId) {
-            return { type: "noop" };
-        }
-        return { type: "select_thread", threadId: nextRow.threadId };
-    }
-
-    if (key.input === "k" || key.upArrow) {
-        const threads = getSelectableThreadRows(
-            buildTreeRows(state.client, state.collapsedThreadIds),
-        );
-        if (threads.length === 0) {
-            return { type: "noop" };
-        }
-        const activeId = state.client.activeThreadId;
-        const currentIndex = threads.findIndex((row) => row.threadId === activeId);
-        const nextRow = currentIndex === -1 ? threads[0] : threads[Math.max(0, currentIndex - 1)];
-        if (nextRow.threadId === activeId) {
-            return { type: "noop" };
-        }
-        return { type: "select_thread", threadId: nextRow.threadId };
-    }
-
-    if (key.input === " " || key.input === "h" || key.input === "l") {
-        const activeId = state.client.activeThreadId;
-        if (activeId === undefined) {
-            return { type: "noop" };
-        }
-        const threads = getSelectableThreadRows(
-            buildTreeRows(state.client, state.collapsedThreadIds),
-        );
-        const activeRow = threads.find((row) => row.threadId === activeId);
-        if (activeRow === undefined || activeRow.childCount === 0) {
-            return { type: "noop" };
-        }
-        if (key.input === " ") {
-            return {
-                type: "set_thread_collapsed",
-                threadId: activeRow.threadId,
-                collapsed: !activeRow.collapsed,
-            };
-        }
-        if (key.input === "h") {
-            if (activeRow.collapsed) {
-                return { type: "noop" };
-            }
-            return {
-                type: "set_thread_collapsed",
-                threadId: activeRow.threadId,
-                collapsed: true,
-            };
-        }
-        if (!activeRow.collapsed) {
-            return { type: "noop" };
-        }
+        const sr = top.suggestedRule;
+        if (!sr) return noop;
         return {
-            type: "set_thread_collapsed",
-            threadId: activeRow.threadId,
-            collapsed: false,
-        };
-    }
-
-    if (key.input === "r") {
-        const pending = getPendingApprovalsForThread(state.client, state.client.activeThreadId);
-        const top = pending[0];
-        if (top === undefined || top.suggestedRule === undefined) {
-            return { type: "noop" };
-        }
-        return {
-            type: "resolve_approval",
+            type: "resolve_approval" as const,
             approvalId: top.id,
-            decision: "approve_rule",
-            ...(top.suggestedRule.pattern !== undefined
-                ? { rulePattern: top.suggestedRule.pattern }
-                : {}),
-            ...(top.suggestedRule.label !== undefined
-                ? { ruleLabel: top.suggestedRule.label }
-                : {}),
+            decision: "approve_rule" as const,
+            ...(sr.pattern ? { rulePattern: sr.pattern } : {}),
+            ...(sr.label ? { ruleLabel: sr.label } : {}),
         };
     }
-
-    if (key.input === "a" || key.input === "s" || key.input === "d") {
-        const pending = getPendingApprovalsForThread(state.client, state.client.activeThreadId);
-        const top = pending[0];
-        if (top === undefined) {
-            return { type: "noop" };
-        }
-        const decision: ApprovalDecision =
-            key.input === "a" ? "approve" : key.input === "s" ? "approve_session" : "deny";
-        return {
-            type: "resolve_approval",
-            approvalId: top.id,
-            decision,
-        };
+    if (k === "m" && act) {
+        if (isReadOnlyThread(act)) return { type: "notify" as const, message: roMsg(act) };
+        const drv = st.client.drivers.find((d) => d.config.id === act.driverInstanceId);
+        const next = cycleExecutionMode(act.executionMode, drv);
+        return next === act.executionMode
+            ? noop
+            : { type: "set_execution_mode" as const, threadId: act.id, executionMode: next };
     }
-
-    if (key.input === "m") {
-        const activeId = state.client.activeThreadId;
-        if (activeId === undefined) {
-            return { type: "noop" };
-        }
-        const activeThread = state.client.threads[activeId];
-        if (activeThread === undefined) {
-            return { type: "noop" };
-        }
-        if (isReadOnlyThread(activeThread)) {
-            return {
-                type: "notify",
-                message:
-                    activeThread.lifecycle === "archived"
-                        ? "Thread is archived (read-only)."
-                        : "Thread is terminated (read-only).",
-            };
-        }
-        const driverEntry = state.client.drivers.find(
-            (entry) => entry.config.id === activeThread.driverInstanceId,
-        );
-        const nextMode = cycleExecutionMode(activeThread.executionMode, driverEntry);
-        if (nextMode === activeThread.executionMode) {
-            return { type: "noop" };
-        }
-        return {
-            type: "set_execution_mode",
-            threadId: activeThread.id,
-            executionMode: nextMode,
-        };
+    if (k === "n") {
+        const d = resolveNewThreadDefaults(st.client);
+        return d.projectId
+            ? { type: "create_thread" as const, ...d, projectId: d.projectId }
+            : { type: "notify" as const, message: "No project available to create a thread." };
     }
-
-    if (key.input === "n") {
-        const defaults = resolveNewThreadDefaults(state.client);
-        if (defaults.projectId === undefined) {
-            return {
-                type: "notify",
-                message: "No project available to create a thread.",
-            };
-        }
-        return {
-            type: "create_thread",
-            projectId: defaults.projectId,
-            ...(defaults.driverInstanceId !== undefined
-                ? { driverInstanceId: defaults.driverInstanceId }
-                : {}),
-            executionMode: defaults.executionMode,
-            approvalProfile: defaults.approvalProfile,
-            worktree: defaults.worktree,
-        };
-    }
-
-    if (key.input === "x") {
-        const activeId = state.client.activeThreadId;
-        if (activeId === undefined) {
-            return { type: "noop" };
-        }
-        const activeThread = state.client.threads[activeId];
-        if (activeThread === undefined || !isAbortableRunState(activeThread.runState)) {
-            return { type: "noop" };
-        }
-        return { type: "abort_thread", threadId: activeThread.id };
-    }
-
-    return { type: "noop" };
+    return k === "x" && act && CR.isThreadActiveRunState(act.runState)
+        ? { type: "abort_thread" as const, threadId: act.id }
+        : noop;
 }
 
-const graphemeSegmenter = new Intl.Segmenter(undefined, { granularity: "grapheme" });
-
-export function splitGraphemes(text: string): string[] {
-    const segments: string[] = [];
-    for (const { segment } of graphemeSegmenter.segment(text)) {
-        segments.push(segment);
-    }
-    return segments;
-}
-
-export function deleteLastGrapheme(text: string): string {
-    const segments = splitGraphemes(text);
-    if (segments.length <= 1) {
-        return "";
-    }
-    return segments.slice(0, -1).join("");
-}
-
-export function truncateToWidth(text: string, maxWidth: number): string {
-    if (maxWidth <= 0) {
-        return "";
-    }
-    if (stringWidth(text) <= maxWidth) {
-        return text;
-    }
-    if (maxWidth === 1) {
-        return "…";
-    }
-    let result = "";
-    let usedWidth = 0;
-    const budget = maxWidth - 1;
-    for (const { segment } of graphemeSegmenter.segment(text)) {
-        const segmentWidth = stringWidth(segment);
-        if (usedWidth + segmentWidth > budget) {
-            break;
-        }
-        result += segment;
-        usedWidth += segmentWidth;
-    }
-    return `${result}…`;
-}
-
-export function truncateHeadToWidth(text: string, maxWidth: number): string {
-    if (maxWidth <= 0) {
-        return "";
-    }
-    if (stringWidth(text) <= maxWidth) {
-        return text;
-    }
-    if (maxWidth === 1) {
-        return "…";
-    }
-    const segments = splitGraphemes(text);
+export const splitGraphemes = splitComposerGraphemes;
+export const deleteLastGrapheme = (text: string) => splitGraphemes(text).slice(0, -1).join("");
+function truncateEdges(text: string, maxW: number, fromHead: boolean): string {
+    if (maxW <= 0) return "";
+    if (stringWidth(text) <= maxW) return text;
+    if (maxW === 1) return "…";
+    const segs = splitGraphemes(text);
     const kept: string[] = [];
-    let usedWidth = 0;
-    const budget = maxWidth - 1;
-    for (let i = segments.length - 1; i >= 0; i -= 1) {
-        const segment = segments[i];
-        const segmentWidth = stringWidth(segment);
-        if (usedWidth + segmentWidth > budget) {
-            break;
-        }
-        kept.push(segment);
-        usedWidth += segmentWidth;
+    for (let used = 0, i = 0, xs = fromHead ? segs.reverse() : segs; i < xs.length; i += 1) {
+        const w = stringWidth(xs[i]);
+        if (used + w > maxW - 1) break;
+        kept.push(xs[i]);
+        used += w;
     }
-    kept.reverse();
-    return `…${kept.join("")}`;
+    return fromHead ? `…${kept.reverse().join("")}` : `${kept.join("")}…`;
 }
-
-function isWhitespaceGrapheme(segment: string): boolean {
-    return /^\s+$/u.test(segment);
-}
-
-function wrapSingleLogicalLine(logicalLine: string, maxWidth: number): string[] {
-    const expanded = logicalLine.replace(/\t/gu, "    ");
-    if (expanded.length === 0) {
-        return [""];
-    }
-    if (stringWidth(expanded) <= maxWidth) {
-        return [expanded];
-    }
-
-    const segments = splitGraphemes(expanded);
-    const wrapped: string[] = [];
-    let currentSegments: string[] = [];
-    let currentWidth = 0;
-
-    for (const segment of segments) {
-        const segmentWidth = stringWidth(segment);
-        if (currentWidth + segmentWidth <= maxWidth) {
-            currentSegments.push(segment);
-            currentWidth += segmentWidth;
-            continue;
-        }
-
-        if (currentSegments.length === 0) {
-            // Single grapheme wider than maxWidth (e.g., wide CJK/emoji at maxWidth === 1).
-            wrapped.push(segment);
-            continue;
-        }
-
-        if (isWhitespaceGrapheme(segment)) {
-            wrapped.push(currentSegments.join("").trimEnd());
-            currentSegments = [];
-            currentWidth = 0;
-            continue;
-        }
-
-        // Prefer breaking at the last whitespace that has non-whitespace content before it.
-        let breakIndex = -1;
-        let sawNonWhitespace = false;
-        for (let i = 0; i < currentSegments.length; i += 1) {
-            if (isWhitespaceGrapheme(currentSegments[i])) {
-                if (sawNonWhitespace) {
-                    breakIndex = i;
-                }
-            } else {
-                sawNonWhitespace = true;
-            }
-        }
-
-        if (breakIndex !== -1) {
-            const head = currentSegments.slice(0, breakIndex).join("").trimEnd();
-            const tail = currentSegments.slice(breakIndex + 1);
-            const tailWidth = tail.reduce((sum, item) => sum + stringWidth(item), 0);
-            if (tailWidth + segmentWidth <= maxWidth) {
-                wrapped.push(head);
-                currentSegments = [...tail, segment];
-                currentWidth = tailWidth + segmentWidth;
-                continue;
-            }
-        }
-
-        wrapped.push(currentSegments.join(""));
-        currentSegments = [segment];
-        currentWidth = segmentWidth;
-    }
-
-    if (currentSegments.length > 0) {
-        wrapped.push(currentSegments.join(""));
-    }
-
-    return wrapped;
-}
-
-export function wrapLinesToWidth(lines: readonly string[], maxWidth: number): string[] {
-    if (maxWidth <= 0) {
-        return [];
-    }
-    const result: string[] = [];
-    for (const rawLine of lines) {
-        const logicalLines = rawLine.split(/\r?\n/u);
-        for (const logicalLine of logicalLines) {
-            for (const wrapped of wrapSingleLogicalLine(logicalLine, maxWidth)) {
-                result.push(wrapped);
-            }
-        }
-    }
-    return result;
+export const truncateToWidth = (text: string, maxW: number) => truncateEdges(text, maxW, false);
+export const truncateHeadToWidth = (text: string, maxW: number) => truncateEdges(text, maxW, true);
+export function wrapLinesToWidth(lines: readonly string[], maxW: number): string[] {
+    if (maxW <= 0) return [];
+    const out: string[] = [];
+    for (const raw of lines)
+        for (const logical of raw.split(/\r?\n/u)) out.push(...wrapAnsi(logical, maxW, false));
+    return out;
 }
