@@ -1,0 +1,28 @@
+{
+    "name": "@portable-devshell/harness-extension",
+    "version": "0.1.0",
+    "private": true,
+    "type": "module",
+    "main": "./dist/index.js",
+    "types": "./dist/index.d.ts",
+    "exports": {
+        ".": {
+            "types": "./dist/index.d.ts",
+            "default": "./dist/index.js"
+        }
+    },
+    "files": [
+        "dist/**/*.js",
+        "dist/**/*.d.ts",
+        "dist/devshell-extension.json",
+        "devshell-extension.json"
+    ],
+    "dependencies": {
+        "@portable-devshell/extension": "workspace:*"
+    },
+    "scripts": {
+        "build": "node -e \"require('node:fs').rmSync('dist',{recursive:true,force:true})\" && tsc -b && node ../../scripts/write-extension-manifest.mjs devshell-extension.json dist/devshell-extension.json --entry index.js",
+        "typecheck": "tsc --noEmit -p ../../tsconfig.typecheck.json",
+        "test": "TSX_TSCONFIG_PATH=../../tsconfig.test.json node --import tsx --test \"test/**/*.test.ts\""
+    }
+}

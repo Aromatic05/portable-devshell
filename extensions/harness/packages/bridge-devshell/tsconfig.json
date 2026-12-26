@@ -1,0 +1,15 @@
+{
+    "extends": "../../../../tsconfig.base.json",
+    "compilerOptions": {
+        "composite": true,
+        "outDir": "dist",
+        "rootDir": "src",
+        "tsBuildInfoFile": "dist/.tsbuildinfo",
+        "paths": {
+            "@portable-devshell/harness-contracts": ["../contracts/dist/index.d.ts"],
+            "@portable-devshell/shared": ["../../../../packages/shared/dist/index.d.ts"]
+        }
+    },
+    "include": ["src/**/*.ts"],
+    "references": [{ "path": "../contracts" }, { "path": "../../../../packages/shared" }]
+}

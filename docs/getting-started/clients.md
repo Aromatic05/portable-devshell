@@ -3,7 +3,7 @@
 最快的方式是在初始化时直接生成对应客户端的复制即用配置：
 
 ```bash
-devshell init --preset local-coding --client claude   # 支持 claude | cursor | codex | gemini | openai
+devshell init --preset local-coding --client claude   # 支持 claude | cursor | codex | gemini | openai | agy
 ```
 
 ## 先选对接入方式
@@ -95,6 +95,28 @@ ChatGPT 无法直连 `127.0.0.1`，需使用公网 HTTPS（Cloudflare Tunnel / N
 2. 填写完整实例 URL：`https://<your-domain>/local-pc/mcp`（不要省略 `/local-pc/mcp`）；
 3. 选择 OAuth 认证，执行 tool scan 并完成浏览器授权审批；
 4. 保存并启用 App。若后续更新了扩展或工具 schema，需在 ChatGPT 管理界面重新刷新 tool scan。
+
+## Antigravity (agy)
+
+最快捷的方式是直接生成 Antigravity（`agy`）的复制即用 MCP 配置：
+
+```bash
+devshell init --preset local-coding --client agy
+```
+
+将生成的配置加入 `~/.gemini/config/mcp_config.json`（Antigravity 全局 MCP 配置；远程访问时将地址替换为你的 HTTPS `publicBaseUrl`）：
+
+```json
+{
+  "mcpServers": {
+    "devshell-local-pc": {
+      "url": "http://127.0.0.1:17890/local-pc/mcp/agy-session"
+    }
+  }
+}
+```
+
+`/local-pc/mcp/agy-session` 会基于 Antigravity 对话元数据（`antigravity.google/conversation_id`）自动绑定独立的 DevShell Context，无需手工传递 `ctxId`，同时完整保留 `environ_info` / `environ_remote` 工作区与跨机路由能力。首次连接 OAuth2 实例时按提示完成浏览器授权审批即可；如果只需无状态基础工具，也可改用 `/local-pc/mcp/stateless`。
 
 ## 无状态模式 (`/stateless`)
 

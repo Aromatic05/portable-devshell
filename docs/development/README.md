@@ -12,6 +12,7 @@
 - [Object-Capability 权限与空间投影设计](object-capability-design.md)：Root Namespace、非传递 `bind mount`、两层权限裁决、`ObjectCore`、`capability.objects` IR 与 `RevocationLease`。
 - [Object & Space Explorer 前端架构设计](object-explorer-design.md)：内核/用户态边界、函数式渲染器注册表、8 大管理分区映射与交互规范。
 - [Extension 架构与 ABI 设计](extension-design.md)：Capability、Extension Point、依赖 DAG 与 generation 生命周期。
+- [Native Agent Harness（双进程多包架构）设计](harness-design.md)：独立 `harness-daemon` 双进程隔离、事件源编排、Per-Thread Scoped MCP Bridge、Native/Claude/Codex/ACP 驱动、统一记忆与 Bot 渠道。
 - [Extension Database Capability](extension-database.md)：Host 托管 SQLite、事务租约与路径隔离。
 - [DevShell Code Mode 设计](code-mode-design.md)：QuickJS-NG 对象模型与程序化编排。
 - [Extension Code Mode 统一 ABI 设计](extension-code-mode-unified-design.md)：注入对象规范与动态 Lark CFG（原 `code.objects` 已在 `v1.4.0` 收敛至 `capability.objects`）。

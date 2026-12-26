@@ -1,0 +1,289 @@
+import { readdir, readFile, stat } from "node:fs/promises";
+import { join } from "node:path";
+
+import type {
+    ProjectAttachedEnvironment,
+    ThreadRecord,
+} from "@portable-devshell/harness-contracts";
+import {
+    collectRemoteAttachedEnvironments,
+    compactObj,
+    setBoundedMapEntry,
+    type DriverToolDescriptor,
+} from "@portable-devshell/harness-driver-core";
+
+export { setBoundedMapEntry };
+
+const FILE_READ_TOOLS = ["ds_file_read", "ds_file_glob", "ds_file_grep"] as const;
+
+type WorkspaceCtx = {
+    readonly checkedAtMs: number;
+    readonly instructions: readonly { readonly filename: string; readonly content: string }[];
+    readonly skills: readonly {
+        readonly name: string;
+        readonly description: string;
+        readonly path: string;
+    }[];
+    readonly gitBranch?: string;
+};
+
+const workspaceCache = new Map<string, WorkspaceCtx>();
+const fileMtimeCache = new Map<string, { readonly mtimeMs: number; readonly content: string }>();
+
+export function clearWorkspacePromptCache(): void {
+    workspaceCache.clear();
+    fileMtimeCache.clear();
+}
+
+async function readBoundedFile(path: string, maxChars: number): Promise<string | undefined> {
+    try {
+        const st = await stat(path);
+        if (!st.isFile() || st.size <= 0) return undefined;
+        const hit = fileMtimeCache.get(path);
+        if (hit?.mtimeMs === st.mtimeMs) return hit.content;
+        const trimmed = (await readFile(path, "utf8")).trim();
+        if (!trimmed) return undefined;
+        const content =
+            trimmed.length > maxChars ? `${trimmed.slice(0, maxChars)}\n... [truncated]` : trimmed;
+        setBoundedMapEntry(fileMtimeCache, path, { mtimeMs: st.mtimeMs, content }, 128);
+        return content;
+    } catch {
+        return undefined;
+    }
+}
+
+async function readLocalGitBranch(cwd: string): Promise<string | undefined> {
+    try {
+        const dotGit = join(cwd, ".git");
+        const st = await stat(dotGit);
+        let headPath = st.isDirectory() ? join(dotGit, "HEAD") : undefined;
+        if (!headPath && st.isFile()) {
+            const dir = /^gitdir:\s*(.+)$/mu
+                .exec((await readFile(dotGit, "utf8")).trim())?.[1]
+                ?.trim();
+            if (dir) headPath = dir.startsWith("/") ? join(dir, "HEAD") : join(cwd, dir, "HEAD");
+        }
+        const head = headPath ? (await readFile(headPath, "utf8")).trim() : "";
+        return (
+            /^ref:\s*refs\/heads\/(.+)$/u.exec(head)?.[1]?.trim() || head.slice(0, 12) || undefined
+        );
+    } catch {
+        return undefined;
+    }
+}
+
+function parseFrontmatter(raw: string, fallback: string) {
+    const t = raw.trimStart();
+    const end = t.startsWith("---") ? t.indexOf("\n---", 3) : -1;
+    if (end === -1) return { name: fallback, description: "" };
+    const hdr = t.slice(3, end);
+    const get = (k: string) =>
+        new RegExp(`^${k}:\\s*(.+)$`, "imu")
+            .exec(hdr)?.[1]
+            ?.trim()
+            .replace(/^["']|["']$/gu, "");
+    return { name: get("name") || fallback, description: get("description") ?? "" };
+}
+
+async function discoverWorkspaceContext(cwd: string): Promise<WorkspaceCtx> {
+    const now = Date.now();
+    const cached = workspaceCache.get(cwd);
+    if (cached && now - cached.checkedAtMs < 30_000) return cached;
+
+    const instructions: Array<{ filename: string; content: string }> = [];
+    const seen = new Set<string>();
+    for (const filename of ["AGENTS.md", "CLAUDE.md"]) {
+        const content = await readBoundedFile(join(cwd, filename), 16_384);
+        if (content && !seen.has(content)) {
+            seen.add(content);
+            instructions.push({ filename, content });
+        }
+    }
+
+    const skillsMap = new Map<string, { name: string; description: string; path: string }>();
+    const [gitBranch] = await Promise.all([
+        readLocalGitBranch(cwd),
+        (async () => {
+            for (const root of [join(cwd, ".agents", "skills"), join(cwd, ".claude", "skills")]) {
+                for (const entry of [...(await readdir(root).catch(() => [] as string[]))].sort()) {
+                    if (skillsMap.size >= 24) break;
+                    const path = join(root, entry, "SKILL.md");
+                    const raw = await readBoundedFile(path, 2_048);
+                    if (!raw) continue;
+                    const p = parseFrontmatter(raw, entry);
+                    if (!skillsMap.has(p.name)) skillsMap.set(p.name, { ...p, path });
+                }
+            }
+        })(),
+    ]);
+
+    const next: WorkspaceCtx = {
+        checkedAtMs: now,
+        instructions,
+        skills: [...skillsMap.values()].sort((a, b) => a.name.localeCompare(b.name)),
+        ...compactObj({ gitBranch }),
+    };
+    setBoundedMapEntry(workspaceCache, cwd, next, 64);
+    return next;
+}
+
+function buildCoreGuidelines(names: ReadonlySet<string>): string {
+    const reads = FILE_READ_TOOLS.filter((n) => names.has(n));
+    return [
+        "You are a concise, accurate software engineering assistant running inside Portable DevShell Harness.",
+        "",
+        "## Core Working Guidelines",
+        "- Read relevant files before modifying code; never guess file contents or APIs.",
+        "- Keep changes minimal, focused, and consistent with repository conventions.",
+        reads.length
+            ? `- Prefer dedicated file tools (${reads.map((n) => `\`${n}\``).join(", ")}) over shell commands (\`cat\`, \`find\`, \`grep\`), and issue independent read-only tool calls in parallel.`
+            : "",
+        names.has("plan_update") || names.has("plan_read")
+            ? "- For multi-step tasks, track progress with `plan_update` (and inspect with `plan_read`) so your checklist persists across turns and compaction."
+            : "",
+        names.has("ds_file_edit")
+            ? "- When editing files with `ds_file_edit`, always read the target file first and format patches using `*** Begin Patch` / `*** Update File: <path>` / `*** End Patch` with exact context lines."
+            : "",
+        "- Verify code changes with appropriate build, lint, or test commands when available.",
+        "- Report exact file paths, command results, and any unresolved issues clearly and concisely.",
+    ]
+        .filter((l, i) => i === 1 || Boolean(l))
+        .join("\n");
+}
+
+export const DEFAULT_NATIVE_SYSTEM_PROMPT = buildCoreGuidelines(
+    new Set([...FILE_READ_TOOLS, "ds_file_edit"]),
+);
+
+const STATIC_TOOL_GUIDANCE: ReadonlyArray<readonly [string, string]> = [
+    [
+        "ds_file_edit",
+        "- `ds_file_edit`: Apply unified patches wrapped in `*** Begin Patch` / `*** End Patch` using `*** Update File: <path>`, `*** Add File: <path>`, or `*** Delete File: <path>` with accurate context lines.",
+    ],
+    [
+        "ds_bash_run",
+        "- `ds_bash_run`: Run bounded build, test, lint, and git commands in the workspace; avoid long-running hangs or destructive actions without explicit instruction.",
+    ],
+    [
+        "ds_task_inspect|ds_task_input|ds_task_manage",
+        "- `ds_task_inspect` / `ds_task_input` / `ds_task_manage`: Monitor and interact with background tasks cleanly.",
+    ],
+    [
+        "plan_update|plan_read",
+        "- `plan_update` / `plan_read`: Maintain a structured step-by-step checklist for multi-step tasks so progress persists across turns and compaction.",
+    ],
+    [
+        "agent_spawn|agent_poll",
+        "- `agent_spawn` / `agent_poll` / `agent_interact` / `agent_manage`: Delegate isolated subtasks to child agents and inspect their progress when helpful.",
+    ],
+    [
+        "ds_code_eval",
+        "- `ds_code_eval`: Run short programmatic scripts to batch multi-file reads, searches, or cross-environment inspections in a single round-trip.",
+    ],
+    [
+        "ask_user",
+        "- `ask_user`: Ask the user a concise clarifying question (with optional choices) when blocked by genuine ambiguity.",
+    ],
+];
+
+function buildToolGuidance(names: ReadonlySet<string>): string | undefined {
+    if (!names.size) return undefined;
+    const reads = FILE_READ_TOOLS.filter((n) => names.has(n));
+    const lines = STATIC_TOOL_GUIDANCE.flatMap(([keys, text]) =>
+        keys.split("|").some((k) => names.has(k)) ? [text] : [],
+    );
+    if (reads.length)
+        lines.splice(
+            names.has("ds_file_edit") ? 1 : 0,
+            0,
+            `- ${reads.map((n) => `\`${n}\``).join(" / ")}: Inspect files and search patterns directly; batch independent read-only calls in a single step.`,
+        );
+    if (names.has("tool_search") && names.has("tool_call")) {
+        const extra = names.has("ds_code_eval") ? "" : "`ds_code_eval`, ";
+        lines.push(
+            `- Additional tools (background tasks \`ds_task_*\`, ${extra}remote/extension tools, memory, board, and subagent management) are discovered via \`tool_search\` and invoked via \`tool_call\`.`,
+        );
+    }
+    return lines.length ? `## Tool Usage Guidance\n${lines.join("\n")}` : undefined;
+}
+
+function buildAttachedEnvs(
+    primaryInst: string,
+    primaryWs: string | undefined,
+    attached?: readonly ProjectAttachedEnvironment[],
+    remotes?: readonly string[],
+): string | undefined {
+    const primary = `${primaryInst}: ${primaryWs?.trim() || "home"} (primary)`;
+    const remoteAttached = collectRemoteAttachedEnvironments(primaryInst, attached).map(
+        (e) => `${e.instance}: ${e.workspace || "home"}`,
+    );
+    const list =
+        remoteAttached.length > 0
+            ? remoteAttached
+            : [
+                  ...new Set(
+                      (remotes ?? [])
+                          .map((r) => r.trim())
+                          .filter((name) => name.length > 0 && name !== primaryInst),
+                  ),
+              ];
+    if (!list.length) return undefined;
+    return `## Attached Environments\n${[primary, ...list].join(", ")} — pass \`instance\` on supported \`ds_*\` tools to target a remote environment (omit \`instance\` for the primary workspace; never pass a filesystem path as \`instance\`).`;
+}
+
+export interface BuildNativeSystemPromptOptions {
+    baseSystemPrompt?: string;
+    thread: ThreadRecord;
+    tools: readonly DriverToolDescriptor[];
+    attachedEnvironments?: readonly ProjectAttachedEnvironment[];
+    availableRemoteInstances?: readonly string[];
+    primaryInstance?: string;
+    discoverWorkspaceFiles?: boolean;
+    enableProgrammaticToolCalling?: boolean;
+}
+
+export async function buildNativeSystemPrompt(
+    opts: BuildNativeSystemPromptOptions,
+): Promise<string> {
+    if (opts.baseSystemPrompt !== undefined) return opts.baseSystemPrompt;
+    const { thread, tools } = opts;
+    const cwd = thread.target.worktree?.path ?? thread.target.path;
+    const ctx =
+        opts.discoverWorkspaceFiles !== false && thread.target.instance === "local" && cwd
+            ? await discoverWorkspaceContext(cwd)
+            : undefined;
+    const names = new Set(tools.map((t) => t.name));
+    const disabled = thread.executionMode === "devshell-disabled";
+    const wt = thread.target.worktree;
+    const envLines = [
+        `- Working Directory (cwd): ${cwd}`,
+        `- Target Instance: ${thread.target.instance}`,
+        `- Execution Mode: ${thread.executionMode}`,
+        `- Thread Path: ${thread.path} (origin: ${thread.origin}${thread.parentPath ? `, parent: ${thread.parentPath}` : ""})`,
+        wt
+            ? `- Git Worktree: branch=${wt.branch}, path=${wt.path}${wt.baseRef ? `, baseRef=${wt.baseRef}` : ""}`
+            : ctx?.gitBranch && `- Git Branch: ${ctx.gitBranch}`,
+    ].filter(Boolean);
+
+    return [
+        buildCoreGuidelines(names),
+        buildToolGuidance(names),
+        !disabled &&
+            opts.enableProgrammaticToolCalling === true &&
+            "## Batch / Programmatic Tool Calling (PTC)\nWhen performing repetitive multi-file reads, broad searches, or cross-environment inspections, batch the exploration into a single `ds_code_eval` script (when available) or a single bounded shell script call instead of issuing many sequential one-by-one tool calls. Filter and summarize results in code so only concise, high-signal output enters context.",
+        `## Workspace & Runtime Context\n${envLines.join("\n")}`,
+        !disabled &&
+            buildAttachedEnvs(
+                opts.primaryInstance ?? thread.target.instance,
+                cwd,
+                opts.attachedEnvironments,
+                opts.availableRemoteInstances,
+            ),
+        ctx?.instructions.length &&
+            `## Workspace Instructions\n${ctx.instructions.map((d) => `<workspace_instructions file="${d.filename}">\n${d.content}\n</workspace_instructions>`).join("\n\n")}`,
+        ctx?.skills.length &&
+            `## Available Workspace Skills\nInvoke or reference relevant skills when matching tasks arise:\n${ctx.skills.map((s) => (s.description ? `- \`$${s.name}\`: ${s.description}` : `- \`$${s.name}\` (${s.path})`)).join("\n")}`,
+    ]
+        .filter((s): s is string => Boolean(s))
+        .join("\n\n");
+}

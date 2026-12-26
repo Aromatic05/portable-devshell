@@ -1,0 +1,16 @@
+{
+    "extends": "../../../../tsconfig.base.json",
+    "compilerOptions": {
+        "lib": ["ES2022", "DOM"],
+        "composite": true,
+        "outDir": "dist",
+        "rootDir": "src",
+        "tsBuildInfoFile": "dist/.tsbuildinfo",
+        "paths": {
+            "@portable-devshell/harness-contracts": ["../contracts/dist/index.d.ts"],
+            "@portable-devshell/shared": ["../../../../packages/shared/dist/index.d.ts"]
+        }
+    },
+    "references": [{ "path": "../contracts" }, { "path": "../../../../packages/shared" }],
+    "include": ["src/**/*.ts"]
+}

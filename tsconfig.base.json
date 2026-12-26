@@ -33,7 +33,34 @@
             "@portable-devshell/extension/toolcall": [
                 "./packages/extension/dist/domain/toolcall.d.ts"
             ],
-            "@portable-devshell/extension/secret": ["./packages/extension/dist/domain/secret.d.ts"]
+            "@portable-devshell/extension/secret": ["./packages/extension/dist/domain/secret.d.ts"],
+            "@portable-devshell/harness-contracts": [
+                "./extensions/harness/packages/contracts/dist/index.d.ts"
+            ],
+            "@portable-devshell/harness-driver-core": [
+                "./extensions/harness/packages/driver-core/dist/index.d.ts"
+            ],
+            "@portable-devshell/harness-bridge-devshell": [
+                "./extensions/harness/packages/bridge-devshell/dist/index.d.ts"
+            ],
+            "@portable-devshell/harness-driver-native": [
+                "./extensions/harness/packages/driver-native/dist/index.d.ts"
+            ],
+            "@portable-devshell/harness-driver-claude": [
+                "./extensions/harness/packages/driver-claude/dist/index.d.ts"
+            ],
+            "@portable-devshell/harness-driver-codex": [
+                "./extensions/harness/packages/driver-codex/dist/index.d.ts"
+            ],
+            "@portable-devshell/harness-driver-acp": [
+                "./extensions/harness/packages/driver-acp/dist/index.d.ts"
+            ],
+            "@portable-devshell/harness-daemon": [
+                "./extensions/harness/packages/daemon/dist/index.d.ts"
+            ],
+            "@portable-devshell/harness-client-runtime": [
+                "./extensions/harness/packages/client-runtime/dist/index.d.ts"
+            ]
         },
         "types": ["node"],
         "strict": true,

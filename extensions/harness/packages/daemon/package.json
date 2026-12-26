@@ -1,0 +1,39 @@
+{
+    "name": "@portable-devshell/harness-daemon",
+    "version": "0.1.0",
+    "private": true,
+    "type": "module",
+    "main": "./dist/index.js",
+    "types": "./dist/index.d.ts",
+    "bin": {
+        "devshell-harness-daemon": "./dist/Cli.js"
+    },
+    "exports": {
+        ".": {
+            "types": "./dist/index.d.ts",
+            "default": "./dist/index.js"
+        }
+    },
+    "files": [
+        "dist"
+    ],
+    "dependencies": {
+        "@portable-devshell/harness-bridge-devshell": "workspace:*",
+        "@portable-devshell/harness-contracts": "workspace:*",
+        "@portable-devshell/harness-driver-acp": "workspace:*",
+        "@portable-devshell/harness-driver-claude": "workspace:*",
+        "@portable-devshell/harness-driver-codex": "workspace:*",
+        "@portable-devshell/harness-driver-core": "workspace:*",
+        "@portable-devshell/harness-driver-native": "workspace:*",
+        "@portable-devshell/shared": "workspace:*",
+        "ws": "8.21.3"
+    },
+    "devDependencies": {
+        "@types/ws": "8.18.1"
+    },
+    "scripts": {
+        "build": "node -e \"require('node:fs').rmSync('dist',{recursive:true,force:true})\" && tsc -b",
+        "typecheck": "tsc --noEmit -p ../../../../tsconfig.typecheck.json",
+        "test": "TSX_TSCONFIG_PATH=../../../../tsconfig.test.json node --import tsx --test \"test/**/*.test.ts\""
+    }
+}

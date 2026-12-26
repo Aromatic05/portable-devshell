@@ -224,6 +224,70 @@ rules.push(
     },
 );
 
+// Harness multi-package DAG & dual-process isolation boundaries (docs/development/harness-design.md).
+const harnessDriverNames = ["driver-native", "driver-claude", "driver-codex", "driver-acp"];
+rules.push(
+    {
+        name: "harness-contracts-browser-safe-and-zero-internal-deps",
+        roots: [domain("extensions/harness/packages/contracts/src")],
+        forbidden: (candidate) =>
+            (typeof candidate === "string" && candidate.startsWith("node:")) ||
+            packageTarget("@portable-devshell/")(candidate),
+    },
+    {
+        name: "harness-client-runtime-browser-safe-and-no-server-deps",
+        roots: [domain("extensions/harness/packages/client-runtime/src")],
+        forbidden: anyTarget(
+            (candidate) => typeof candidate === "string" && candidate.startsWith("node:"),
+            packageTarget("@portable-devshell/harness-daemon"),
+            packageTarget("@portable-devshell/harness-driver-core"),
+            packageTarget("@portable-devshell/harness-bridge-devshell"),
+            ...harnessDriverNames.map((name) =>
+                packageTarget(`@portable-devshell/harness-${name}`),
+            ),
+            packageTarget("@portable-devshell/control"),
+        ),
+    },
+    {
+        name: "harness-ui-clients-do-not-import-daemon-or-drivers",
+        roots: [
+            domain("extensions/harness/packages/web/src"),
+            domain("extensions/harness/packages/tui/src"),
+        ],
+        forbidden: anyTarget(
+            packageTarget("@portable-devshell/harness-daemon"),
+            packageTarget("@portable-devshell/harness-driver-core"),
+            packageTarget("@portable-devshell/harness-bridge-devshell"),
+            ...harnessDriverNames.map((name) =>
+                packageTarget(`@portable-devshell/harness-${name}`),
+            ),
+            packageTarget("@portable-devshell/control"),
+            packageTarget("@portable-devshell/tui"),
+        ),
+    },
+    {
+        name: "core-control-and-main-tui-do-not-depend-on-harness",
+        roots: [domain("packages/control/src"), domain("packages/tui/src")],
+        forbidden: anyTarget(
+            packageTarget("@portable-devshell/harness-"),
+            pathTarget("extensions/harness"),
+        ),
+    },
+);
+for (const driverName of harnessDriverNames) {
+    const otherDrivers = harnessDriverNames.filter((name) => name !== driverName);
+    rules.push({
+        name: `harness-${driverName}-does-not-import-sibling-drivers-or-daemon`,
+        roots: [domain(`extensions/harness/packages/${driverName}/src`)],
+        forbidden: anyTarget(
+            packageTarget("@portable-devshell/harness-daemon"),
+            packageTarget("@portable-devshell/harness-bridge-devshell"),
+            packageTarget("@portable-devshell/harness-client-runtime"),
+            ...otherDrivers.map((name) => packageTarget(`@portable-devshell/harness-${name}`)),
+        ),
+    });
+}
+
 const sourceExtensions = new Set([".ts", ".tsx", ".mts", ".cts"]);
 
 for (const sourceRoot of rules.flatMap((rule) => rule.roots)) {

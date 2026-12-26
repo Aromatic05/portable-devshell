@@ -1,0 +1,37 @@
+{
+    "name": "@portable-devshell/harness-tui",
+    "version": "0.1.0",
+    "private": true,
+    "type": "module",
+    "main": "./dist/index.js",
+    "types": "./dist/index.d.ts",
+    "bin": {
+        "devshell-harness-tui": "./dist/Cli.js"
+    },
+    "exports": {
+        ".": {
+            "types": "./dist/index.d.ts",
+            "default": "./dist/index.js"
+        }
+    },
+    "files": [
+        "dist"
+    ],
+    "dependencies": {
+        "@portable-devshell/harness-client-runtime": "workspace:*",
+        "@portable-devshell/harness-contracts": "workspace:*",
+        "ink": "^5.2.1",
+        "react": "^18.3.1",
+        "string-width": "^7.2.0",
+        "ws": "8.21.3"
+    },
+    "devDependencies": {
+        "@types/react": "^18.3.31",
+        "@types/ws": "8.18.1"
+    },
+    "scripts": {
+        "build": "node -e \"require('node:fs').rmSync('dist',{recursive:true,force:true})\" && tsc -b",
+        "typecheck": "tsc --noEmit -p ../../../../tsconfig.typecheck.json",
+        "test": "TSX_TSCONFIG_PATH=../../../../tsconfig.test.json node --import tsx --test \"test/**/*.test.ts\""
+    }
+}

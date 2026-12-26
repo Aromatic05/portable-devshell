@@ -1,0 +1,1092 @@
+:where(.sheet-launcher, .sidechat-msg-meta, .details-breakdown-modes, .sidechat-threads-bar),
+:where(.diff-lines-inner, .diff-split-inner, .details-quota-header, .details-quota-item),
+:where(.details-quota-item-top, .diff-comment-edit-box, .composer-perm-popover),
+:where(.composer-perm-section, .composer-perm-seg-wrap, .composer-perm-warning) {
+    display: flex;
+}
+:where(.sheet-tab-close, .sidechat-empty, .details-quota-header, .details-quota-title-group),
+:where(.details-quota-refresh-btn, .diff-collapse-btn, .diff-vcs-feedback-close),
+.composer-perm-seg-icon {
+    align-items: center;
+}
+:where(.sheet-launcher, .diff-lines-inner, .diff-split-inner, .details-quota-item),
+:where(.context-subagent-btn--rich, .diff-comment-edit-box, .composer-perm-popover),
+.composer-perm-section {
+    flex-direction: column;
+}
+:where(.diff-file-btn, .sidechat-msg-meta, .details-quota-header, .details-quota-item-top) {
+    justify-content: space-between;
+}
+:where(.sheet-tab-close, .sheet-add-tab-btn, .diff-collapse-btn, .diff-vcs-feedback-close),
+.composer-perm-seg-icon {
+    justify-content: center;
+}
+:where(.diff-panel, .context-subagent-btn, .workspace-sheet, .details-quota-title-group),
+:where(.sidechat-status-title, .diff-vcs-feedback-text, .composer-perm-section),
+.composer-perm-seg-wrap {
+    min-width: 0;
+}
+:where(.diff-copy-btn, .details-quota-label, .details-quota-refresh-btn, .diff-collapse-btn),
+:where(.diff-commit-submit-btn, .diff-vcs-feedback-close, .composer-perm-seg-icon),
+.composer-perm-warning-icon {
+    flex-shrink: 0;
+}
+:where(.details-quota-checked, .details-quota-refresh-btn, .details-quota-window-label),
+:where(.sidechat-thread-chip-title, .sidechat-status-title, .diff-send-review-btn),
+:where(.diff-commit-submit-btn, .composer-perm-seg-label) {
+    white-space: nowrap;
+}
+:where(.sheet-file-viewer, .workspace-sheet, .diff-viewer, .diff-split-cell),
+:where(.details-quota-checked, .details-quota-window-label, .sidechat-thread-chip-title),
+:where(.sidechat-status-title, .diff-vcs-feedback-text, .composer-perm-seg-label),
+.composer-perm-desc {
+    overflow: hidden;
+}
+:where(.details-quota-checked, .details-quota-window-label, .sidechat-thread-chip-title),
+:where(.sidechat-status-title, .diff-vcs-feedback-text, .composer-perm-seg-label) {
+    text-overflow: ellipsis;
+}
+:where(.details-quota-refresh-btn, .diff-collapse-btn, .diff-vcs-feedback-close) {
+    cursor: pointer;
+}
+:where(.terminal-input, .diff-collapse-btn, .diff-vcs-feedback-close) {
+    background: transparent;
+}
+:where(.details-action-row, .diff-line, .details-breakdown-compact-btn) {
+    width: 100%;
+}
+:is(.diff-stats, .diff-comment-edit-actions, .context-subagent-approval),
+:is(.diff-file-discard-confirm, .diff-comment-box-actions, .diff-toolbar),
+:is(.context-subagent-elapsed, .context-subagent-actions, .diff-file-btn),
+:is(.diff-viewer-header-right, .diff-viewer-header-left, .diff-comment-meta-left),
+:is(.context-subagent-meta, .diff-file-row-actions, .diff-file-row, .terminal-header-right),
+:is(.context-subagent-top, .diff-comment-actions, .diff-git-bar-actions),
+:is(.terminal-header-left, .diff-git-bar-status, .diff-file-btn-left, .diff-git-bar-top),
+:is(.diff-empty-actions, .diff-toolbar-right, .diff-viewer-header, .diff-commit-form),
+:is(.diff-toolbar-left, .sheet-tabs-strip, .diff-comment-meta) {
+    align-items: center;
+    display: flex;
+    min-width: 0;
+}
+:where(.diff-stats, .diff-file-discard-confirm, .diff-comment-edit-actions, .details-quota-list),
+:where(.sheet-topbar, .diff-viewer-header-right, .diff-comment-box-actions, .diff-viewer-header),
+:where(.diff-toolbar, .diff-viewer-header-left, .diff-comment-meta-left, .terminal-header-right),
+:where(.diff-file-row, .diff-file-row-actions, .details-scripts-list),
+:where(.details-block, .context-subagent-row, .terminal-header-left, .diff-git-bar-actions),
+:where(.sidechat-empty, .diff-comment-actions, .diff-comment-thread, .diff-git-bar-status),
+:where(.diff-git-bar-top, .diff-toolbar-right, .diff-empty-actions, .diff-file-btn-left),
+:where(.diff-commit-form, .terminal-entry-cmd, .terminal-input-row),
+:where(.diff-comment-box, .sidechat-composer, .diff-comment-meta, .diff-toolbar-left) {
+    gap: 6px;
+}
+:where(.sheet-body, .details-context-breakdown, .details-context-trigger, .details-scripts-list),
+:where(.diff-panel, .context-subagent-list, .context-subagent-btn),
+:where(.thread-details-card, .sheet-launcher-list, .diff-comment-thread),
+:where(.diff-git-bar, .details-quota-list, .sidechat-composer, .terminal-embedded),
+:where(.details-block, .sheet-pane-scroll, .sheet-files-panel, .sheet-file-viewer),
+:where(.sidechat-empty, .sidechat-messages, .sheet-files-list),
+:where(.diff-file-list, .diff-comment-box, .terminal-drawer, .workspace-sheet, .sidechat-panel) {
+    display: flex;
+    flex-direction: column;
+}
+:is(.sheet-topbar, .sidechat-composer-actions),
+:is(.sheet-file-viewer-head, .details-breakdown-row, .context-subagent-row),
+:is(.terminal-exit-banner, .terminal-header, .sidechat-status-bar, .sheet-files-toolbar),
+:is(.sheet-pane-head, .sheet-launcher-item, .details-context-row, .details-info-row),
+:is(.details-action-row, .diff-vcs-feedback) {
+    align-items: center;
+    display: flex;
+    justify-content: space-between;
+}
+:where(.terminal-cwd, .context-subagent-path, .diff-viewer-filename, .details-script-cmd),
+:where(.sheet-dir-name, .details-row-text, .sheet-file-path, .diff-file-path) {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+:is(.details-breakdown-row, .details-context-row),
+.details-info-row {
+    color: var(--text-secondary);
+    font-size: 11.5px;
+    gap: 8px;
+}
+.details-row-icon,
+:where(.terminal-cwd, .details-context-compact-icon-btn, .sheet-files-search-icon),
+:where(.sidechat-hint, .diff-collapsed-notice, .context-subagent-time),
+:where(.diff-line-num, .details-breakdown-key, .details-context-label, .diff-unmatched-title),
+:where(.sidechat-empty, .sheet-launcher-title, .terminal-placeholder, .details-row-chevron),
+:where(.sheet-tab-close, .sheet-files-toolbar, .sidechat-status-bar, .details-script-cmd),
+:where(.sheet-dir-count, .sheet-add-tab-btn, .sidechat-msg-meta, .sheet-dir-chevron),
+:where(.diff-split-meta, .sheet-muted-note, .diff-empty-patch),
+:is(.diff-line--meta, .details-action-row--muted) {
+    color: var(--text-muted);
+}
+:where(.sheet-body, .context-subagent-path, .context-subagent-btn, .diff-commit-input),
+:where(.diff-file-btn, .terminal-embedded, .sheet-pane-scroll, .sheet-files-panel),
+:where(.sidechat-panel, .sheet-file-viewer, .sidechat-messages, .details-row-text),
+:where(.sheet-dir-name, .sheet-files-list, .sheet-tabs-strip, .sheet-file-code, .terminal-input),
+:where(.sheet-file-path, .terminal-output) {
+    flex: 1;
+}
+:where(.diff-toolbar, .diff-viewer-header, .diff-comment-meta, .diff-git-bar-top) {
+    flex-wrap: wrap;
+    justify-content: space-between;
+}
+:where(.terminal-cwd, .sheet-files-tree-toggle, .diff-comment-icon-btn, .diff-file-action-btn),
+:where(.sidechat-hint, .diff-unmatched-title, .sheet-files-toolbar),
+:where(.diff-del-stat, .diff-resolve-btn, .diff-toggle-btn, .diff-add-stat) {
+    font-size: 11px;
+}
+.sidechat-thread-chip,
+:where(.sheet-dir-row, .details-context-breakdown, .context-subagent-approval, .sheet-file-row),
+:where(.sheet-tab-select, .context-subagent-actions, .context-subagent-elapsed),
+:where(.context-subagent-top, .details-context-trigger, .context-subagent-meta) {
+    gap: 5px;
+}
+:where(.sheet-dir-row, .diff-comment-icon-btn, .diff-file-action-btn, .diff-resolve-btn),
+:where(.sheet-file-row, .diff-toggle-btn) {
+    align-items: center;
+    border-radius: var(--radius-xs);
+    color: var(--text-secondary);
+}
+:where(.terminal-stderr, .terminal-pty-stream, .terminal-stdout) {
+    font: inherit;
+    white-space: pre-wrap;
+    word-break: break-word;
+}
+:where(.sheet-body, .terminal-embedded, .sheet-files-panel, .terminal-drawer, .sidechat-panel) {
+    min-height: 0;
+    overflow: hidden;
+}
+:where(.sheet-topbar, .context-subagent-time, .sheet-topbar-actions, .details-row-chevron),
+:where(.sheet-tab-pill, .terminal-input-row, .sheet-add-tab-btn, .sheet-dir-chevron),
+:where(.terminal-header, .details-row-icon, .terminal-drawer) {
+    flex-shrink: 0;
+}
+:where(.sheet-dir-count, .details-breakdown-mode-btn, .context-subagent-time),
+:where(.sidechat-msg-meta, .details-cache-badge, .details-script-cmd) {
+    font-size: 10.5px;
+}
+:where(.diff-git-bar, .details-context-breakdown, .context-subagent-row, .sheet-launcher-item) {
+    background: var(--bg-card);
+    border: 1px solid var(--border-hairline);
+    border-radius: var(--radius-sm);
+}
+:where(.diff-toggle-btn, .diff-comment-icon-btn, .diff-file-action-btn, .diff-resolve-btn) {
+    border: 1px solid var(--border-subtle);
+    display: inline-flex;
+    gap: 4px;
+}
+:where(.terminal-input, .context-subagent-path, .diff-comment-text),
+:where(.terminal-title, .terminal-output) {
+    color: var(--text-primary);
+    font-size: 12px;
+}
+:where(.sheet-tab-pill, .diff-comment-box-label, .sheet-file-viewer-head, .diff-viewer-filename),
+:where(.diff-file-path, .sidechat-thread-chip, .terminal-exit-banner, .sidechat-status-bar),
+:where(.sidechat-error, .details-action-row, .diff-vcs-feedback, .sheet-file-code) {
+    font-size: 11.5px;
+}
+:where(.sheet-dir-row, .details-context-trigger, .sheet-file-row) {
+    padding: 4px 6px;
+    text-align: left;
+    width: 100%;
+}
+:where(.diff-comment-box, .diff-comment-thread, .sheet-file-viewer) {
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--radius-sm);
+}
+:where(.diff-git-bar, .sheet-launcher-item-left, .terminal-exit-banner, .details-action-row),
+:where(.diff-file-btn, .sheet-files-panel, .sidechat-messages, .diff-vcs-feedback),
+:where(.sidechat-panel, .sheet-pane-head, .terminal-header) {
+    gap: 8px;
+}
+:where(.sheet-files-search, .sheet-launcher-item-left, .sheet-topbar-actions),
+:where(.terminal-input-row, .terminal-entry-cmd) {
+    align-items: center;
+    display: flex;
+}
+:where(.sheet-tabs-strip, .details-breakdown-modes, .context-subagent-list),
+:where(.sheet-launcher-list, .sidechat-threads-bar, .context-subagent-btn) {
+    gap: 4px;
+}
+:where(.terminal-title, .diff-unmatched-title, .sheet-launcher-title) {
+    font-weight: 600;
+}
+:where(.sheet-tab-pill, .sidechat-thread-chip, .sheet-add-tab-btn, .sheet-tab-select) {
+    align-items: center;
+    display: inline-flex;
+}
+.sheet-tab-close {
+    display: inline-flex;
+}
+:where(.terminal-header, .sheet-file-viewer-head, .diff-viewer-header) {
+    border-bottom: 1px solid var(--border-hairline);
+    padding: 6px 10px;
+}
+.sheet-tab-pill,
+:where(.sidechat-msg, .sheet-file-viewer-head, .sidechat-thread-chip, .diff-viewer-header) {
+    background: var(--bg-card);
+}
+:where(.sidechat-empty, .diff-collapsed-notice, .diff-empty-patch) {
+    font-size: 12px;
+    text-align: center;
+}
+:where(.thread-details-card, .sheet-pane-scroll) {
+    gap: 10px;
+    padding: 12px;
+}
+:where(.diff-file-list, .thread-details-card, .sheet-pane-scroll, .sidechat-messages),
+:where(.terminal-output, .sheet-files-list) {
+    overflow-y: auto;
+}
+:where(.terminal-header, .thread-details-card, .diff-comment-thread, .terminal-input-row),
+:where(.workspace-sheet, .diff-comment-box) {
+    background: var(--bg-panel);
+}
+:where(.diff-comment-box-actions, .diff-comment-edit-actions) {
+    justify-content: flex-end;
+}
+.sheet-topbar {
+    height: var(--topbar-height);
+    padding: 0 8px;
+    border-bottom: 1px solid var(--border-hairline);
+}
+.diff-file-btn {
+    padding: 5px 7px;
+    text-align: left;
+}
+:where(.sheet-dir-row, .sheet-file-row) {
+    display: flex;
+    font-size: 12px;
+}
+.diff-file-row {
+    border-radius: var(--radius-xs);
+    padding-right: 4px;
+}
+.sidechat-empty {
+    padding: 24px 12px;
+}
+.sheet-topbar-actions {
+    gap: 2px;
+}
+.context-subagent-row {
+    padding: 6px 8px;
+}
+.terminal-exit-banner {
+    padding: 6px 8px;
+    margin-top: 6px;
+    border-radius: var(--radius-xs);
+    background: var(--accent-amber-soft);
+    color: var(--accent-amber);
+}
+.sheet-launcher-item {
+    padding: 9px 12px;
+    font-size: 12.5px;
+    color: var(--text-primary);
+}
+.sheet-files-search {
+    position: relative;
+}
+.terminal-input-row {
+    padding: 6px 12px;
+    border-top: 1px solid var(--border-hairline);
+}
+.terminal-entry-cmd {
+    font-weight: 500;
+}
+.details-action-row {
+    text-align: left;
+    color: var(--text-primary);
+    padding: 5px 6px;
+    border-radius: var(--radius-xs);
+}
+.diff-vcs-feedback {
+    padding: 6px 8px;
+    border-radius: var(--radius-xs);
+}
+:is(.sheet-tabs-strip, .sidechat-threads-bar) {
+    overflow-x: auto;
+}
+.details-context-breakdown {
+    padding: 8px;
+}
+.details-context-trigger {
+    margin: -4px -6px;
+    border-radius: var(--radius-xs);
+}
+.diff-panel {
+    gap: 10px;
+}
+.context-subagent-btn {
+    text-align: left;
+}
+:where(.diff-comment-box, .diff-comment-thread) {
+    margin: 6px 10px;
+    padding: 8px 10px;
+    font-family: var(--font-sans);
+}
+.thread-details-card {
+    position: absolute;
+    top: 12px;
+    right: 16px;
+    width: 276px;
+    max-height: calc(100% - 24px);
+    z-index: 25;
+    border-radius: var(--radius-lg);
+    border: 1px solid var(--border-subtle);
+    box-shadow: var(--shadow-float);
+    animation: details-fade-in 120ms ease;
+}
+.diff-file-list {
+    gap: 2px;
+    max-height: 180px;
+}
+.diff-git-bar {
+    padding: 8px 10px;
+}
+.sheet-file-viewer {
+    min-height: 160px;
+    background: var(--bg-code);
+}
+:where(.sidechat-panel, .sheet-files-panel) {
+    padding: 10px 12px;
+}
+.sheet-launcher {
+    padding: 18px 16px;
+    gap: 10px;
+}
+.terminal-embedded {
+    background: var(--bg-code);
+    height: 100%;
+}
+.sheet-files-list {
+    min-height: 100px;
+    gap: 1px;
+}
+.workspace-sheet {
+    height: 100%;
+    border-left: 1px solid var(--border-subtle);
+}
+.terminal-drawer {
+    background: var(--bg-code);
+    border-top: 1px solid var(--border-strong);
+    position: relative;
+}
+.details-context-compact-icon-btn {
+    padding: 2px 5px;
+    border-radius: var(--radius-xs);
+}
+.sheet-files-search-icon {
+    position: absolute;
+    left: 8px;
+}
+.diff-line-num {
+    text-align: right;
+    padding-right: 6px;
+    user-select: none;
+}
+:where(.diff-empty-patch, .diff-collapsed-notice) {
+    width: 100%;
+    padding: 14px;
+}
+.sheet-launcher-title {
+    font-size: 12px;
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+}
+.diff-unmatched-title {
+    margin-bottom: 4px;
+}
+.sheet-tab-close {
+    border-radius: var(--radius-xs);
+}
+.sidechat-msg-meta {
+    margin-bottom: 3px;
+}
+.sheet-add-tab-btn {
+    border-radius: var(--radius-xs);
+    width: 24px;
+    height: 24px;
+}
+.sheet-muted-note {
+    font-size: 12px;
+    padding: 8px 4px;
+}
+.sheet-tab-pill {
+    color: var(--text-secondary);
+    border-radius: var(--radius-sm);
+    gap: 2px;
+    padding: 2px 4px 2px 8px;
+    border: 1px solid transparent;
+}
+.diff-comment-box-label {
+    color: var(--text-secondary);
+}
+.sidechat-thread-chip {
+    color: var(--text-secondary);
+    padding: 3px 8px;
+    border-radius: 999px;
+    border: 1px solid var(--border-subtle);
+}
+:where(.diff-file-path, .diff-viewer-filename) {
+    font-family: var(--font-mono);
+}
+:where(.diff-toggle-btn, .diff-comment-icon-btn, .diff-file-action-btn, .diff-resolve-btn) {
+    padding: 3px 7px;
+}
+.sheet-tab-select {
+    padding: 2px 2px;
+}
+.details-breakdown-mode-btn {
+    border-radius: var(--radius-xs);
+    color: var(--text-secondary);
+    padding: 2px 6px;
+    border: 1px solid var(--border-subtle);
+}
+.details-cache-badge {
+    padding: 1px 6px;
+    border-radius: 999px;
+    background: var(--accent-emerald-soft);
+    color: var(--accent-emerald);
+}
+.sidechat-msg {
+    border-radius: var(--radius-sm);
+    padding: 8px 10px;
+    font-size: 12.5px;
+    line-height: 1.45;
+}
+.terminal-input {
+    outline: 0;
+    border: 0;
+}
+.diff-comment-text {
+    white-space: pre-wrap;
+}
+.terminal-output {
+    padding: 8px 12px;
+    line-height: 1.5;
+    outline: 0;
+}
+.diff-line {
+    text-align: left;
+    display: grid;
+    grid-template-columns: 38px 38px 18px 1fr;
+    padding: 0 8px 0 4px;
+    white-space: pre;
+}
+.diff-viewer {
+    border-radius: var(--radius-md);
+    border: 1px solid var(--border-subtle);
+    background: var(--bg-code);
+}
+:where(.details-quota-bar, .details-context-bar) {
+    overflow: hidden;
+    position: relative;
+    height: 5px;
+    border-radius: 999px;
+    background: var(--bg-hover);
+}
+.diff-split-cell {
+    display: grid;
+    grid-template-columns: 36px 1fr;
+    text-align: left;
+    padding: 0 6px;
+    border-right: 1px solid var(--border-hairline);
+    white-space: pre;
+}
+.sheet-files-tree-toggle {
+    color: var(--accent-blue);
+}
+:is(.details-context-val--danger, .details-quota-window-pct--danger),
+.details-context-compact-icon-btn--danger,
+:where(.diff-del-stat, .terminal-stderr, .sidechat-error) {
+    color: var(--accent-rose);
+}
+.diff-add-stat {
+    color: var(--accent-emerald);
+}
+.sheet-file-code {
+    overflow: auto;
+    padding: 10px;
+    line-height: 1.5;
+}
+.details-breakdown-modes {
+    flex-wrap: wrap;
+}
+.details-divider {
+    height: 1px;
+    background: var(--border-hairline);
+}
+.details-context-tick {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    width: 1.5px;
+    background: var(--text-muted);
+    opacity: 0.7;
+}
+.details-breakdown-divider {
+    height: 1px;
+    background: var(--border-hairline);
+    margin: 2px 0;
+}
+.details-breakdown-ptc-badge {
+    padding: 1px 5px;
+    border-radius: 4px;
+    background: var(--accent-violet-soft);
+    color: var(--accent-violet);
+    font-size: 10px;
+}
+.details-breakdown-compact-btn {
+    margin-top: 2px;
+}
+.terminal-resize-handle {
+    position: absolute;
+    top: -3px;
+    left: 0;
+    right: 0;
+    height: 6px;
+    cursor: ns-resize;
+    z-index: 4;
+}
+.terminal-entry {
+    margin-bottom: 8px;
+}
+.terminal-prompt {
+    color: var(--accent-emerald);
+    user-select: none;
+}
+.ansi-bold {
+    font-weight: 700;
+}
+.ansi-italic {
+    font-style: italic;
+}
+.ansi-underline {
+    text-decoration: underline;
+}
+.ansi-inverse {
+    background: var(--text-primary);
+    color: var(--bg-canvas);
+}
+.ansi-fg-black {
+    color: #475569;
+}
+.ansi-bg-black {
+    background: rgba(15, 23, 42, 0.35);
+}
+.ansi-bg-red {
+    background: rgb(239 68 68 / 25%);
+}
+.ansi-bg-green {
+    background: rgb(16 185 129 / 25%);
+}
+.ansi-bg-yellow {
+    background: rgb(245 158 11 / 25%);
+}
+.ansi-bg-blue {
+    background: rgb(59 130 246 / 25%);
+}
+.ansi-bg-magenta {
+    background: rgb(168 85 247 / 25%);
+}
+.ansi-bg-cyan {
+    background: rgb(6 182 212 / 25%);
+}
+.ansi-bg-white {
+    background: rgba(226, 232, 240, 0.2);
+}
+[data-theme="light"] .ansi-bg-black {
+    background: rgba(15, 23, 42, 0.14);
+}
+[data-theme="light"] .ansi-bg-white {
+    background: rgba(15, 23, 42, 0.08);
+}
+.sheet-files-input {
+    padding-left: 28px !important;
+}
+.diff-spinner {
+    width: 11px;
+    height: 11px;
+    border-radius: 50%;
+    border: 1.5px solid currentColor;
+    border-top-color: transparent;
+    animation: spin 650ms linear infinite;
+}
+.diff-lines {
+    overflow: auto;
+    max-height: 460px;
+    font: 11.5px/1.5 var(--font-mono);
+}
+.diff-line-add-btn {
+    color: var(--accent-blue);
+    opacity: 0;
+    text-align: center;
+}
+.diff-split-row {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+}
+.diff-unmatched-footer {
+    padding: 8px 10px;
+    border-top: 1px solid var(--border-hairline);
+}
+:where(.details-context-val, .details-breakdown-val) {
+    color: var(--text-primary);
+    font-weight: 500;
+}
+:where(.details-quota-fill, .details-context-fill) {
+    height: 100%;
+    border-radius: 999px;
+    background: var(--accent-blue);
+    transition: width 160ms ease;
+}
+:is(.ansi-dim, .diff-comment-thread--resolved) {
+    opacity: 0.65;
+}
+:where(.ansi-fg-red, .ansi-fg-bright-red) {
+    color: #f87171;
+}
+:where(.ansi-fg-green, .ansi-fg-bright-green) {
+    color: #34d399;
+}
+:where(.ansi-fg-yellow, .ansi-fg-bright-yellow) {
+    color: #fbbf24;
+}
+:where(.ansi-fg-blue, .ansi-fg-bright-blue) {
+    color: #60a5fa;
+}
+:where(.ansi-fg-magenta, .ansi-fg-bright-magenta) {
+    color: #c084fc;
+}
+:where(.ansi-fg-cyan, .ansi-fg-bright-cyan) {
+    color: #22d3ee;
+}
+:where(.ansi-fg-white, .ansi-fg-bright-white) {
+    color: #f8fafc;
+}
+:is(.diff-split-hunk, .diff-line--hunk) {
+    background: var(--accent-blue-soft);
+    color: var(--accent-blue);
+    padding: 2px 8px;
+}
+.sheet-launcher-item:hover {
+    background: var(--bg-hover);
+    border-color: var(--border-strong);
+}
+.sheet-launcher-item--muted {
+    opacity: 0.72;
+}
+.sheet-tab-pill--active {
+    background: var(--bg-elevated);
+    border-color: var(--border-subtle);
+    color: var(--text-primary);
+}
+.sidechat-thread-chip--active {
+    border-color: var(--accent-blue);
+    color: var(--text-primary);
+}
+.diff-lines--wrap .diff-line-code {
+    white-space: pre-wrap;
+    word-break: break-word;
+}
+.diff-line--add {
+    background: var(--diff-add-bg);
+}
+.diff-line--del {
+    background: var(--diff-del-bg);
+}
+.diff-line:hover:not(:disabled) {
+    filter: brightness(1.08);
+}
+.diff-line:hover .diff-line-add-btn {
+    opacity: 1;
+}
+.diff-split-cell--empty {
+    background: var(--bg-panel);
+    opacity: 0.45;
+}
+:is(.diff-file-row:hover, .details-context-trigger--open, .details-context-trigger:hover),
+:is(.diff-file-row--active, .details-action-row:hover) {
+    background: var(--bg-hover);
+}
+:is(.details-context-val--warn, .details-quota-window-pct--warn),
+.details-context-compact-icon-btn--warn {
+    color: var(--accent-amber);
+}
+:is(.details-quota-fill--warn, .details-context-fill--warn) {
+    background: var(--accent-amber);
+}
+:is(.details-quota-fill--danger, .details-context-fill--danger) {
+    background: var(--accent-rose);
+}
+:is(.diff-toggle-btn--active, .details-breakdown-mode-btn--active) {
+    border-color: var(--accent-blue);
+    background: var(--accent-blue-soft);
+    color: var(--accent-blue);
+}
+.context-subagent-row--active {
+    border-color: var(--accent-blue);
+    background: var(--accent-blue-soft);
+}
+:is([data-theme="light"] .ansi-fg-red, [data-theme="light"] .ansi-fg-bright-red) {
+    color: #b91c1c;
+}
+:is([data-theme="light"] .ansi-fg-green, [data-theme="light"] .ansi-fg-bright-green) {
+    color: #047857;
+}
+:is([data-theme="light"] .ansi-fg-yellow, [data-theme="light"] .ansi-fg-bright-yellow) {
+    color: #b45309;
+}
+:is([data-theme="light"] .ansi-fg-blue, [data-theme="light"] .ansi-fg-bright-blue) {
+    color: #1d4ed8;
+}
+:is([data-theme="light"] .ansi-fg-magenta, [data-theme="light"] .ansi-fg-bright-magenta) {
+    color: #7e22ce;
+}
+:is([data-theme="light"] .ansi-fg-cyan, [data-theme="light"] .ansi-fg-bright-cyan) {
+    color: #0e7490;
+}
+:is([data-theme="light"] .ansi-fg-white, [data-theme="light"] .ansi-fg-bright-white) {
+    color: #1f2937;
+}
+:is(.sheet-dir-row:hover, .diff-comment-icon-btn:hover, .diff-file-action-btn:hover),
+:is(.sheet-file-row:hover, .sheet-add-tab-btn:hover, .diff-resolve-btn:hover),
+:is(.sheet-tab-close:hover, .sheet-file-row--active, .diff-toggle-btn:hover) {
+    background: var(--bg-hover);
+    color: var(--text-primary);
+}
+:is(.diff-file-action-btn--danger, .diff-file-action-btn--confirm),
+.diff-comment-icon-btn--danger:hover {
+    color: var(--accent-rose);
+    border-color: var(--accent-rose);
+}
+@media (min-width: 1181px) {
+    .chat-stage--details-open .chat-transcript {
+        padding-right: 304px;
+    }
+}
+.diff-copy-btn {
+    width: 24px;
+    height: 24px;
+}
+.diff-lines-inner {
+    min-width: 100%;
+    width: max-content;
+}
+.diff-prefix {
+    opacity: 0.65;
+}
+.diff-split-inner {
+    min-width: 100%;
+}
+.details-branch-wrap {
+    padding: 2px 4px;
+}
+.details-branch-wrap .branch-toolbar {
+    width: 100%;
+    flex-direction: column;
+    align-items: stretch;
+    gap: 3px;
+}
+:is(.details-branch-wrap .branch-toolbar-slot, .diff-lines--wrap .diff-lines-inner) {
+    width: 100%;
+}
+.details-branch-wrap .branch-toolbar-pill {
+    width: 100%;
+    max-width: 100%;
+    justify-content: flex-start;
+    height: 26px;
+    padding: 0 6px;
+}
+.details-branch-wrap .branch-toolbar-pill-text {
+    flex: 1;
+    min-width: 0;
+    text-align: left;
+}
+.details-branch-wrap .branch-popover {
+    width: 268px;
+}
+.details-quota-header {
+    gap: 6px;
+    padding: 3px 6px 2px;
+}
+.details-quota-title-group {
+    display: inline-flex;
+    gap: 6px;
+}
+.details-quota-label {
+    font-size: 11.5px;
+    font-weight: 500;
+    color: var(--text-muted);
+}
+.details-quota-checked {
+    font-size: 10.5px;
+    color: var(--text-muted);
+}
+.details-quota-refresh-btn {
+    display: inline-flex;
+    gap: 4px;
+    height: 22px;
+    padding: 0 7px;
+    border: 1px solid var(--border-hairline);
+    border-radius: var(--radius-xs);
+    background: var(--bg-elevated);
+    color: var(--text-secondary);
+    font-size: 10.5px;
+    font-weight: 500;
+    transition:
+        background-color 110ms ease,
+        border-color 110ms ease,
+        color 110ms ease;
+}
+.details-quota-refresh-btn:hover:not(:disabled) {
+    background: var(--bg-hover);
+    border-color: var(--border-strong);
+    color: var(--text-primary);
+}
+.details-quota-refresh-btn:disabled {
+    opacity: 0.55;
+    cursor: not-allowed;
+}
+.details-quota-item {
+    gap: 3px;
+}
+.details-quota-item-top {
+    align-items: baseline;
+    gap: 6px;
+    font-size: 11px;
+}
+.details-quota-window-label {
+    color: var(--text-secondary);
+}
+.details-quota-reset {
+    font-size: 10px;
+    color: var(--text-muted);
+}
+.details-quota-note {
+    padding: 2px 6px;
+    font-size: 11px;
+    color: var(--text-muted);
+    line-height: 1.4;
+}
+.terminal-ctrl-btn {
+    font-family: var(--font-mono);
+    font-size: 10.5px;
+}
+.context-subagent-btn--rich {
+    align-items: stretch;
+    gap: 3px;
+    padding: 4px;
+}
+.diff-toolbar--extended {
+    flex-wrap: wrap;
+    gap: 6px;
+}
+.diff-compare-menu {
+    max-width: 190px;
+}
+.diff-compare-menu .popover-menu-trigger {
+    height: 26px;
+    padding: 0 7px;
+    font-size: 11.5px;
+}
+.diff-collapse-btn {
+    display: inline-flex;
+    width: 20px;
+    height: 20px;
+    border: none;
+    border-radius: var(--radius-xs);
+    color: var(--text-muted);
+}
+.diff-collapse-btn:hover {
+    background: var(--bg-hover);
+    color: var(--text-primary);
+}
+:is(.diff-comment-edit-box, .composer-perm-section) {
+    gap: 6px;
+}
+.diff-vcs-feedback-text {
+    word-break: break-word;
+}
+.diff-vcs-feedback-close {
+    display: inline-flex;
+    width: 20px;
+    height: 20px;
+    padding: 0;
+    border: none;
+    border-radius: var(--radius-xs);
+    color: inherit;
+    opacity: 0.75;
+}
+.diff-vcs-feedback-close:hover {
+    opacity: 1;
+    background: rgba(255, 255, 255, 0.08);
+}
+.diff-file-action-btn--cancel {
+    width: 22px;
+    padding: 0;
+}
+.composer-perm-popover {
+    position: absolute;
+    right: 0;
+    bottom: calc(100% + 8px);
+    z-index: 65;
+    width: min(316px, calc(100vw - 24px));
+    padding: 12px;
+    border-radius: var(--radius-lg);
+    background: var(--bg-panel);
+    border: 1px solid var(--border-subtle);
+    box-shadow: var(--specular-top), var(--shadow-float);
+    gap: 10px;
+    animation: popover-in 120ms ease-out;
+}
+.composer-perm-section-label {
+    font-size: 11px;
+    font-weight: 600;
+    letter-spacing: 0.03em;
+    text-transform: uppercase;
+    color: var(--text-muted);
+}
+.composer-perm-segmented {
+    display: grid;
+    gap: 3px;
+    padding: 3px;
+    border-radius: var(--radius-md);
+    background: var(--bg-canvas);
+    border: 1px solid var(--border-hairline);
+}
+.composer-perm-segmented--4 {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+.composer-perm-segmented--3 {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+.composer-perm-seg-btn {
+    display: inline-flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 3px;
+    width: 100%;
+    min-width: 0;
+    padding: 6px 4px;
+    border: 1px solid transparent;
+    border-radius: var(--radius-sm);
+    background: transparent;
+    color: var(--text-secondary);
+    font-size: 10.5px;
+    font-weight: 500;
+    line-height: 1.2;
+    cursor: pointer;
+    transition:
+        background-color 110ms ease,
+        border-color 110ms ease,
+        color 110ms ease;
+}
+.composer-perm-seg-btn:hover:not(:disabled) {
+    background: var(--bg-hover);
+    color: var(--text-primary);
+}
+.composer-perm-seg-btn--active {
+    background: var(--bg-elevated);
+    border-color: var(--border-subtle);
+    color: var(--text-primary);
+    box-shadow: var(--shadow-sm);
+}
+.composer-perm-seg-btn--disabled,
+.composer-perm-seg-btn:disabled {
+    opacity: 0.42;
+    cursor: not-allowed;
+}
+.composer-perm-seg-icon {
+    display: inline-flex;
+}
+.composer-perm-seg-label {
+    max-width: 100%;
+}
+.composer-perm-desc {
+    margin: 0;
+    height: 30px;
+    font-size: 11px;
+    line-height: 15px;
+    color: var(--text-muted);
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+}
+.composer-perm-divider {
+    height: 1px;
+    background: var(--border-hairline);
+}
+.composer-perm-warning {
+    align-items: flex-start;
+    gap: 6px;
+    padding: 6px 8px;
+    border-radius: var(--radius-sm);
+    background: var(--accent-amber-soft);
+    border: 1px solid var(--accent-amber-border);
+    color: var(--accent-amber-text);
+    font-size: 11px;
+    line-height: 1.38;
+}
+.composer-perm-warning-icon {
+    margin-top: 1px;
+}
+@media (max-width: 640px) {
+    .thread-details-card {
+        top: 8px;
+        left: 8px;
+        right: 8px;
+        width: auto;
+        max-width: calc(100vw - 16px);
+        max-height: calc(100% - 16px);
+    }
+    .details-action-row {
+        min-height: 36px;
+        padding: 7px 8px;
+    }
+    .details-branch-wrap .branch-toolbar-pill {
+        min-height: 36px;
+        height: auto;
+        padding: 6px 8px;
+    }
+    .details-branch-wrap .branch-popover {
+        width: min(296px, calc(100vw - 32px));
+    }
+    .details-quota-refresh-btn {
+        min-height: 32px;
+        padding: 0 10px;
+    }
+    .details-context-compact-icon-btn {
+        width: 32px;
+        height: 32px;
+    }
+    .diff-toolbar--extended {
+        flex-wrap: wrap;
+        gap: 6px;
+        max-width: 100%;
+    }
+    .diff-compare-menu {
+        max-width: 100%;
+    }
+    :is(.diff-send-review-btn, .diff-commit-submit-btn) {
+        min-height: 36px;
+    }
+    .diff-file-action-btn--cancel {
+        width: 32px;
+        padding: 0;
+    }
+    .composer-perm-popover {
+        left: 0;
+        right: 0;
+        width: auto;
+        max-width: calc(100vw - 24px);
+        padding: 10px;
+    }
+    .composer-perm-seg-btn {
+        min-height: 40px;
+        padding: 6px 3px;
+    }
+}
