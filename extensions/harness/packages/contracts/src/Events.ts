@@ -1,10 +1,12 @@
 import type {
     ApprovalRecord,
     BoardPostRecord,
+    BotStatusEntry,
     DiffCommentRecord,
     DiffFileRecord,
     DriverStatusEntry,
     FavoriteModelRef,
+    GlobalSettings,
     MemoryRecord,
     ProjectRecord,
     RunState,
@@ -201,6 +203,14 @@ export type HarnessEvent =
           readonly latestInputTokens?: number;
           readonly latestCachedTokens?: number;
           readonly latestOutputTokens?: number;
+      }
+    | {
+          readonly type: "settings.updated";
+          readonly settings: GlobalSettings;
+      }
+    | {
+          readonly type: "bots.updated";
+          readonly bots: readonly BotStatusEntry[];
       };
 
 export interface StoredEventEnvelope {

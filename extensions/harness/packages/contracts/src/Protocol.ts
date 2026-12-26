@@ -4,6 +4,9 @@ import type {
     ApprovalRecord,
     AttachmentRecord,
     AttachmentRef,
+    BotAdapterDescriptor,
+    BotConfigRecord,
+    BotStatusEntry,
     ChannelAdapterStatus,
     DiffCommentRecord,
     DiffFileRecord,
@@ -12,9 +15,12 @@ import type {
     DriverStatusEntry,
     ExecutionMode,
     FavoriteModelRef,
+    GlobalSettings,
+    GlobalSettingsPatch,
     InteractMode,
     JsonValue,
     MemoryScope,
+    ProjectAttachedEnvironment,
     ProjectRecord,
     ProjectScriptRecord,
     ReasoningEffort,
@@ -27,6 +33,7 @@ import type {
     ThreadLifecycle,
     ThreadOrigin,
     ThreadRecord,
+    ThreadToolSurfaceStats,
     TurnRecord,
 } from "./Domain.js";
 import type { ReplayCursor, StoredEventEnvelope } from "./Events.js";
@@ -85,6 +92,9 @@ export interface ShellSnapshot {
     readonly schedules?: readonly ScheduleRecord[];
     readonly favoriteModels?: readonly FavoriteModelRef[];
     readonly skills?: readonly SlashCommandDescriptor[];
+    readonly globalSettings?: GlobalSettings;
+    readonly bots?: readonly BotStatusEntry[];
+    readonly botAdapters?: readonly BotAdapterDescriptor[];
 }
 
 export interface ThreadDetailSnapshot {
@@ -100,6 +110,7 @@ export interface ThreadDetailSnapshot {
     readonly queuedTurns?: readonly TurnRecord[];
     readonly permissionRules?: readonly PermissionRule[];
     readonly availableCommands?: readonly SlashCommandDescriptor[];
+    readonly toolSurfaceStats?: ThreadToolSurfaceStats;
 }
 
 export type HarnessCommand =
@@ -115,6 +126,7 @@ export type HarnessCommand =
           defaultApprovalProfile?: ApprovalProfile;
           defaultReasoningEffort?: ReasoningEffort;
           allowedInstances?: readonly string[];
+          attachedEnvironments?: readonly ProjectAttachedEnvironment[];
           worktreeBaseRef?: string;
           approvalRules?: readonly PermissionRule[];
           scripts?: readonly ProjectScriptRecord[];
@@ -132,6 +144,7 @@ export type HarnessCommand =
           defaultApprovalProfile?: ApprovalProfile | null;
           defaultReasoningEffort?: ReasoningEffort | null;
           allowedInstances?: readonly string[] | null;
+          attachedEnvironments?: readonly ProjectAttachedEnvironment[] | null;
           worktreeBaseRef?: string | null;
           approvalRules?: readonly PermissionRule[] | null;
           scripts?: readonly ProjectScriptRecord[] | null;
@@ -367,6 +380,30 @@ export type HarnessCommand =
     | {
           type: "schedule.trigger";
           scheduleId: string;
+      }
+    | {
+          type: "settings.update";
+          patch: GlobalSettingsPatch;
+      }
+    | {
+          type: "settings.reset";
+      }
+    | {
+          type: "bot.upsert";
+          bot: Omit<BotConfigRecord, "id" | "createdAt" | "updatedAt"> & { readonly id?: string };
+      }
+    | {
+          type: "bot.delete";
+          botId: string;
+      }
+    | {
+          type: "bot.set_enabled";
+          botId: string;
+          enabled: boolean;
+      }
+    | {
+          type: "bot.test";
+          botId: string;
       };
 
 export type WsClientKind = "web" | "tui" | "bot" | "cli";
@@ -520,6 +557,11 @@ export interface AgentManageResult {
     action: AgentManageAction;
     lifecycle: ThreadLifecycle;
     runState: RunState;
+}
+
+export interface ThreadDiffQueryOptions {
+    readonly baseRef?: string;
+    readonly ignoreWhitespace?: boolean;
 }
 
 export interface BridgeCollabContracts {

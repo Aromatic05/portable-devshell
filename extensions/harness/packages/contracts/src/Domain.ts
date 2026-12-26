@@ -13,7 +13,25 @@ export type DriverKind = "native" | "claude" | "codex" | "acp";
 
 export type ApiProtocol = "openai-responses" | "anthropic-messages" | "openai-chat" | "mock";
 
-export type ExecutionMode = "local-hybrid" | "devshell-strict";
+export type ExecutionMode = "local-hybrid" | "devshell-strict" | "devshell-disabled";
+
+export type ToolDiscoveryMode = "progressive" | "eager";
+
+export type McpToolExposureMode = "eager" | "deferred" | "deferred-proxy";
+
+export type SendShortcutMode = "enter" | "mod-enter-multiline" | "mod-enter";
+
+export type FollowUpBehavior = "steer" | "queue";
+
+export type ToolCallVisibility = "showAll" | "hideSuccessful" | "hideAll" | "zen";
+
+export type NotificationMode = "off" | "notifications" | "sound" | "notifications-and-sound";
+
+export type ChatWidthMode = "comfortable" | "wide" | "full";
+
+export type DiffLayoutMode = "stacked" | "split";
+
+export type TimestampFormatMode = "locale" | "12-hour" | "24-hour";
 
 export type ReasoningEffort = "none" | "low" | "medium" | "high" | "xhigh" | "max";
 
@@ -198,6 +216,12 @@ export interface DriverStatusEntry {
     readonly usageLimits?: DriverUsageLimits;
 }
 
+export interface ProjectAttachedEnvironment {
+    readonly instance: string;
+    readonly workspace?: string;
+    readonly label?: string;
+}
+
 export interface ProjectRecord {
     id: string;
     name: string;
@@ -211,6 +235,7 @@ export interface ProjectRecord {
     readonly defaultApprovalProfile?: ApprovalProfile;
     readonly defaultReasoningEffort?: ReasoningEffort;
     readonly allowedInstances?: readonly string[];
+    readonly attachedEnvironments?: readonly ProjectAttachedEnvironment[];
     readonly worktreeBaseRef?: string;
     readonly approvalRules?: readonly PermissionRule[];
     readonly scripts?: readonly ProjectScriptRecord[];
@@ -490,4 +515,121 @@ export interface ChannelAdapterStatus {
     name: string;
     connected: boolean;
     detail?: string;
+}
+
+export interface ThreadSearchHit extends ThreadRecord {
+    readonly matchExcerpt?: string;
+    readonly matchSource?: "title" | "path" | "message";
+}
+
+export interface ThreadPlanStep {
+    readonly id: string;
+    readonly title: string;
+    readonly status: "pending" | "in_progress" | "done" | "blocked";
+    readonly detail?: string;
+}
+
+export interface ThreadToolSurfaceStats {
+    readonly directCount: number;
+    readonly searchableCount: number;
+    readonly exposureMode: McpToolExposureMode;
+    readonly devshellEnabled: boolean;
+}
+
+export interface GlobalSettings {
+    readonly defaultApprovalProfile: ApprovalProfile;
+    readonly defaultExecutionMode: ExecutionMode;
+    readonly toolDiscoveryMode: ToolDiscoveryMode;
+    readonly strictKeepWebSearch: boolean;
+    readonly defaultWorktree: boolean;
+    readonly autoCompactThresholdPct: number;
+    readonly sendShortcut: SendShortcutMode;
+    readonly followUpBehavior: FollowUpBehavior;
+    readonly toolCallVisibility: ToolCallVisibility;
+    readonly notificationMode: NotificationMode;
+    readonly notificationsOnlyWhenNeeded: boolean;
+    readonly confirmThreadDelete: boolean;
+    readonly confirmTerminalClose: boolean;
+    readonly chatWidth: ChatWidthMode;
+    readonly diffLayout: DiffLayoutMode;
+    readonly diffIgnoreWhitespace: boolean;
+    readonly wordWrap: boolean;
+    readonly timestampFormat: TimestampFormatMode;
+    readonly updatedAt?: string;
+}
+
+export type GlobalSettingsPatch = Partial<Omit<GlobalSettings, "updatedAt">>;
+
+export const DEFAULT_GLOBAL_SETTINGS: GlobalSettings = {
+    defaultApprovalProfile: "workspace-auto",
+    defaultExecutionMode: "local-hybrid",
+    toolDiscoveryMode: "progressive",
+    strictKeepWebSearch: true,
+    defaultWorktree: false,
+    autoCompactThresholdPct: 75,
+    sendShortcut: "enter",
+    followUpBehavior: "steer",
+    toolCallVisibility: "showAll",
+    notificationMode: "off",
+    notificationsOnlyWhenNeeded: false,
+    confirmThreadDelete: true,
+    confirmTerminalClose: false,
+    chatWidth: "comfortable",
+    diffLayout: "stacked",
+    diffIgnoreWhitespace: true,
+    wordWrap: true,
+    timestampFormat: "locale",
+};
+
+export type BotEventSubscription =
+    "turn.completed" | "approval.requested" | "schedule.triggered" | "turn.failed";
+
+export type BotRuntimeStatus = "running" | "stopped" | "error" | "unconfigured";
+
+export interface BotAdapterConfigField {
+    readonly key: string;
+    readonly label: string;
+    readonly placeholder?: string;
+    readonly secret?: boolean;
+    readonly required?: boolean;
+}
+
+export interface BotAdapterDescriptor {
+    readonly kind: ChannelKind;
+    readonly label: string;
+    readonly description: string;
+    readonly implemented: boolean;
+    readonly supportsInbound: boolean;
+    readonly supportsOutbound: boolean;
+    readonly supportsApprovals: boolean;
+    readonly configFields?: readonly BotAdapterConfigField[];
+}
+
+export interface BotConfigRecord {
+    readonly id: string;
+    readonly name: string;
+    readonly kind: ChannelKind;
+    readonly enabled: boolean;
+    readonly defaultProjectId?: string;
+    readonly defaultDriverInstanceId?: string;
+    readonly defaultApprovalProfile?: ApprovalProfile;
+    readonly defaultExecutionMode?: ExecutionMode;
+    readonly outboundUrl?: string;
+    readonly secretRef?: string;
+    readonly allowedChatIds?: readonly string[];
+    readonly eventSubscriptions: readonly BotEventSubscription[];
+    readonly config?: Readonly<Record<string, string>>;
+    readonly createdAt: string;
+    readonly updatedAt: string;
+}
+
+export interface BotStatusEntry {
+    readonly config: BotConfigRecord;
+    readonly status: BotRuntimeStatus;
+    readonly connected: boolean;
+    readonly detail?: string;
+    readonly lastError?: string;
+    readonly lastActivityAt?: string;
+    readonly messagesIn?: number;
+    readonly messagesOut?: number;
 }

@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 
-import type { JsonValue } from "@portable-devshell/harness-contracts";
+import type { JsonValue, ProjectAttachedEnvironment } from "@portable-devshell/harness-contracts";
 import {
     AgentTaskHandleRegistry,
     AutoContextSession,
@@ -10,6 +10,7 @@ import {
     createConfigTransport,
     createContextTransport,
     createInstanceTransport,
+    createObjectClient,
     createProcessTransport,
     createServerTransport,
     createToolTransport,
@@ -28,10 +29,12 @@ import {
 } from "@portable-devshell/shared";
 
 import {
+    HIDDEN_INTERNAL_BRIDGE_TOOLS,
     InstanceAccessDeniedError,
     assertInstanceAllowed,
     extractRequestedInstance,
     hasAllowedRemoteTarget,
+    resolveEffectiveAllowedInstances,
     stripInstanceFromInputSchema,
     toBridgeToolName,
     toDevshellToolName,
@@ -39,6 +42,8 @@ import {
 
 export const DEFAULT_SESSION_CLOSE_TIMEOUT_MS = 3_000;
 export const DEFAULT_REPROBE_INTERVAL_MS = 5_000;
+export const MAX_BRIDGE_RESULT_IMAGES = 4;
+export const MAX_BRIDGE_IMAGE_BYTES = 5 * 1024 * 1024;
 
 export interface ControlConnectionConfig {
     readonly controlUrl?: string;
@@ -68,10 +73,16 @@ export interface BridgeToolDefinition {
     readonly supportsRemote: boolean;
 }
 
+export interface BridgeToolResultImage {
+    readonly dataUrl: string;
+    readonly mimeType?: string;
+}
+
 export interface BridgeToolResult {
     readonly text: string;
     readonly isError?: boolean;
     readonly structured?: JsonValue;
+    readonly images?: readonly BridgeToolResultImage[];
 }
 
 export interface OpenWorkspaceSessionOptions {
@@ -79,6 +90,7 @@ export interface OpenWorkspaceSessionOptions {
     readonly workspace: string;
     readonly remoteManagement?: boolean;
     readonly allowedInstances?: readonly string[];
+    readonly attachedEnvironments?: readonly ProjectAttachedEnvironment[];
     readonly codeMode?: boolean;
     readonly taskHandles?: boolean;
     readonly signal?: AbortSignal;
@@ -390,8 +402,23 @@ export class ControlIpcConnector implements ControlClientLike {
                 throw new Error(`Unknown devshell instance: ${selectedInstance}`);
             }
 
-            const allowedInstances =
-                options.allowedInstances === undefined ? undefined : [...options.allowedInstances];
+            const hasRemoteAttached =
+                options.attachedEnvironments?.some((env) => {
+                    const name = env.instance.trim();
+                    return name.length > 0 && name !== selectedInstance;
+                }) ?? false;
+            const explicitRemoteOverride =
+                options.attachedEnvironments !== undefined &&
+                !hasRemoteAttached &&
+                options.remoteManagement === true &&
+                options.allowedInstances !== undefined &&
+                hasAllowedRemoteTarget(options.allowedInstances, selectedInstance);
+            const allowedInstances = resolveEffectiveAllowedInstances(
+                options.allowedInstances,
+                options.attachedEnvironments,
+                selectedInstance,
+                explicitRemoteOverride,
+            );
             assertInstanceAllowed(selectedInstance, {
                 ...(allowedInstances === undefined ? {} : { allowedInstances }),
                 primaryInstance: selectedInstance,
@@ -405,8 +432,30 @@ export class ControlIpcConnector implements ControlClientLike {
                 allowedInstances,
                 selectedInstance,
             );
+            const requestedRemoteManagement =
+                options.attachedEnvironments !== undefined
+                    ? (options.remoteManagement ?? hasRemoteAttached)
+                    : (options.remoteManagement ?? true);
             const remoteManagement =
-                (options.remoteManagement ?? true) && aclAllowsRemote && allowlistPermitsRemote;
+                requestedRemoteManagement &&
+                aclAllowsRemote &&
+                allowlistPermitsRemote &&
+                (options.attachedEnvironments === undefined ||
+                    hasRemoteAttached ||
+                    explicitRemoteOverride);
+
+            const presetRemoteWorkspaces = new Map<string, string>();
+            for (const env of options.attachedEnvironments ?? []) {
+                const instanceName = env.instance.trim();
+                const workspacePath = env.workspace?.trim();
+                if (
+                    instanceName.length > 0 &&
+                    workspacePath !== undefined &&
+                    workspacePath.length > 0
+                ) {
+                    presetRemoteWorkspaces.set(instanceName, workspacePath);
+                }
+            }
 
             const runtime = createProcessTransport(endpoint, selectedInstance);
             if (!selected.snapshot.ready) {
@@ -445,20 +494,25 @@ export class ControlIpcConnector implements ControlClientLike {
                 remoteManagement,
                 taskHandles: useTaskHandles,
             });
-            const bridgeTools: readonly BridgeToolDefinition[] = projectedTools.map((tool) => {
-                const supportsRemote = remoteManagement && toolSupportsRemoteInstance(tool.name);
-                return {
-                    name: toBridgeToolName(tool.name),
-                    devshellName: tool.name,
-                    description: tool.description,
-                    inputSchema: supportsRemote
-                        ? tool.inputSchema
-                        : stripInstanceFromInputSchema(tool.inputSchema),
-                    supportsRemote,
-                };
-            });
+            const bridgeTools: readonly BridgeToolDefinition[] = projectedTools
+                .filter((tool) => !HIDDEN_INTERNAL_BRIDGE_TOOLS.has(toBridgeToolName(tool.name)))
+                .map((tool) => {
+                    const supportsRemote =
+                        remoteManagement && toolSupportsRemoteInstance(tool.name);
+                    return {
+                        name: toBridgeToolName(tool.name),
+                        devshellName: tool.name,
+                        description: tool.description,
+                        inputSchema: supportsRemote
+                            ? tool.inputSchema
+                            : stripInstanceFromInputSchema(tool.inputSchema),
+                        supportsRemote,
+                    };
+                });
 
             const context = createContextTransport(endpoint);
+            const objects = createObjectClient(endpoint);
+            const attachedWorkspacesByCtx = new Map<string, string>();
             const taskHandles = useTaskHandles ? new AgentTaskHandleRegistry() : undefined;
             const createAutoSession = (boundWorkspace: string): AutoContextSession =>
                 new AutoContextSession({
@@ -479,14 +533,45 @@ export class ControlIpcConnector implements ControlClientLike {
                     primaryInstance: selectedInstance,
                     primaryWorkspace: boundWorkspace,
                     remoteEnabled: remoteManagement,
-                    resolveRemoteWorkspace: async (ctxId, entryInstance, targetInstance, signal) =>
-                        await resolveAutoRemoteWorkspace(
+                    resolveRemoteWorkspace: async (
+                        ctxId,
+                        entryInstance,
+                        targetInstance,
+                        signal,
+                    ) => {
+                        const presetWorkspace = presetRemoteWorkspaces.get(targetInstance);
+                        if (presetWorkspace !== undefined) {
+                            const cacheKey = `${ctxId}\0${targetInstance}`;
+                            const desiredWorkspace =
+                                attachedWorkspacesByCtx.get(cacheKey) ?? presetWorkspace;
+                            const attached = await objects.invoke<JsonValue>(
+                                `/contexts/${ctxId}`,
+                                "attach",
+                                {
+                                    instance: targetInstance,
+                                    workspace: desiredWorkspace,
+                                },
+                                signal === undefined ? {} : { signal },
+                            );
+                            const attachedWorkspace =
+                                typeof attached === "object" &&
+                                attached !== null &&
+                                !Array.isArray(attached) &&
+                                typeof attached.workspace === "string" &&
+                                attached.workspace.trim().length > 0
+                                    ? attached.workspace.trim()
+                                    : desiredWorkspace;
+                            attachedWorkspacesByCtx.set(cacheKey, attachedWorkspace);
+                            return attachedWorkspace;
+                        }
+                        return await resolveAutoRemoteWorkspace(
                             context,
                             ctxId,
                             entryInstance,
                             targetInstance,
                             signal,
-                        ),
+                        );
+                    },
                 });
 
             let currentWorkspace = opened.workspace;
@@ -702,6 +787,10 @@ export class ControlIpcConnector implements ControlClientLike {
                                         throw callError;
                                     }
                                     const extracted = extractToolResultPresentation(rawResult);
+                                    const images = extractBridgeToolImages(
+                                        rawResult,
+                                        extracted.images,
+                                    );
                                     const projectedText = projectAgentModelToolResult(
                                         devshellName,
                                         extracted.structured,
@@ -732,6 +821,7 @@ export class ControlIpcConnector implements ControlClientLike {
                                         text,
                                         ...(isError ? { isError: true } : {}),
                                         structured: extracted.structured,
+                                        ...(images.length > 0 ? { images } : {}),
                                     };
                                 },
                                 request.signal,
@@ -1029,4 +1119,119 @@ function hasStructuredErrorField(value: JsonValue): boolean {
         return value.error.trim().length > 0;
     }
     return typeof value.error === "object" && value.error !== null && !Array.isArray(value.error);
+}
+
+const IMAGE_DATA_URL_REGEX = /^data:([^;,]+);base64,([A-Za-z0-9+/=\s]+)$/u;
+
+function estimateBase64Bytes(cleanBase64: string): number {
+    let padding = 0;
+    if (cleanBase64.endsWith("==")) {
+        padding = 2;
+    } else if (cleanBase64.endsWith("=")) {
+        padding = 1;
+    }
+    return Math.max(0, Math.floor((cleanBase64.length * 3) / 4) - padding);
+}
+
+function normalizeBridgeToolImage(
+    rawData: string,
+    explicitMimeType?: string,
+): BridgeToolResultImage | undefined {
+    const trimmed = rawData.trim();
+    if (trimmed.length === 0) return undefined;
+
+    const dataUrlMatch = IMAGE_DATA_URL_REGEX.exec(trimmed);
+    if (dataUrlMatch?.[1] && dataUrlMatch[2]) {
+        const mimeType = (explicitMimeType?.trim() || dataUrlMatch[1].trim()).toLowerCase();
+        if (!mimeType.startsWith("image/")) return undefined;
+        const cleanBase64 = dataUrlMatch[2].replace(/\s+/gu, "");
+        if (cleanBase64.length === 0 || estimateBase64Bytes(cleanBase64) > MAX_BRIDGE_IMAGE_BYTES) {
+            return undefined;
+        }
+        return {
+            dataUrl: `data:${mimeType};base64,${cleanBase64}`,
+            mimeType,
+        };
+    }
+
+    const mimeType = explicitMimeType?.trim().toLowerCase();
+    if (!mimeType || !mimeType.startsWith("image/")) {
+        return undefined;
+    }
+    const cleanBase64 = trimmed.replace(/\s+/gu, "");
+    if (
+        cleanBase64.length === 0 ||
+        !/^[A-Za-z0-9+/=]+$/u.test(cleanBase64) ||
+        estimateBase64Bytes(cleanBase64) > MAX_BRIDGE_IMAGE_BYTES
+    ) {
+        return undefined;
+    }
+    return {
+        dataUrl: `data:${mimeType};base64,${cleanBase64}`,
+        mimeType,
+    };
+}
+
+export function extractBridgeToolImages(
+    rawResult: JsonValue,
+    extractedImages?: readonly { readonly data: string; readonly mimeType: string }[],
+): readonly BridgeToolResultImage[] {
+    const collected: BridgeToolResultImage[] = [];
+    const seen = new Set<string>();
+
+    const pushCandidate = (rawData: string, mimeType?: string): void => {
+        if (collected.length >= MAX_BRIDGE_RESULT_IMAGES) return;
+        const normalized = normalizeBridgeToolImage(rawData, mimeType);
+        if (!normalized || seen.has(normalized.dataUrl)) return;
+        seen.add(normalized.dataUrl);
+        collected.push(normalized);
+    };
+
+    if (extractedImages && extractedImages.length > 0) {
+        for (const image of extractedImages) {
+            pushCandidate(image.data, image.mimeType);
+            if (collected.length >= MAX_BRIDGE_RESULT_IMAGES) {
+                return collected;
+            }
+        }
+        return collected;
+    }
+
+    if (
+        typeof rawResult === "object" &&
+        rawResult !== null &&
+        !Array.isArray(rawResult) &&
+        Array.isArray(rawResult.content)
+    ) {
+        for (const entry of rawResult.content) {
+            if (collected.length >= MAX_BRIDGE_RESULT_IMAGES) break;
+            if (typeof entry !== "object" || entry === null || Array.isArray(entry)) {
+                continue;
+            }
+            const entryType = typeof entry.type === "string" ? entry.type : undefined;
+            if (entryType === "image") {
+                const mimeType =
+                    typeof entry.mimeType === "string"
+                        ? entry.mimeType
+                        : typeof entry.mediaType === "string"
+                          ? entry.mediaType
+                          : undefined;
+                if (typeof entry.data === "string") {
+                    pushCandidate(entry.data, mimeType);
+                } else if (typeof entry.dataUrl === "string") {
+                    pushCandidate(entry.dataUrl, mimeType);
+                }
+            } else if (
+                entryType === "image_url" &&
+                typeof entry.image_url === "object" &&
+                entry.image_url !== null &&
+                !Array.isArray(entry.image_url) &&
+                typeof entry.image_url.url === "string"
+            ) {
+                pushCandidate(entry.image_url.url);
+            }
+        }
+    }
+
+    return collected;
 }

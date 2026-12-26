@@ -1,13 +1,17 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import {
+    DEFAULT_GLOBAL_SETTINGS,
     HARNESS_PROTOCOL_VERSION,
     type ApprovalRecord,
+    type BotAdapterDescriptor,
+    type BotStatusEntry,
     type CapabilityBoundary,
     type DiffCommentRecord,
     type DiffFileRecord,
     type DriverStatusEntry,
     type FavoriteModelRef,
+    type GlobalSettings,
     type MemoryRecord,
     type PermissionRule,
     type ProjectRecord,
@@ -19,6 +23,7 @@ import {
     type StoredEventEnvelope,
     type ThreadDetailSnapshot,
     type ThreadRecord,
+    type ThreadToolSurfaceStats,
     type TurnRecord,
     type WsClientMessage,
     type WsServerMessage,
@@ -2996,6 +3001,232 @@ describe("HarnessClient & ConnectionSupervisor", () => {
         // resync() sets needsResync = true
         client.resync();
         assert.equal(client.getSnapshot().needsResync, true);
+
+        client.disconnect();
+    });
+
+    it("Wave 2B: hydrates globalSettings, bots, botAdapters, toolSurfaceStats, and handles settings/bots events", () => {
+        const initial = createInitialHarnessClientState();
+        assert.deepEqual(initial.globalSettings, DEFAULT_GLOBAL_SETTINGS);
+        assert.deepEqual(initial.bots, []);
+        assert.deepEqual(initial.botAdapters, []);
+
+        const adapter: BotAdapterDescriptor = {
+            kind: "telegram",
+            label: "Telegram",
+            description: "Telegram Bot API adapter",
+            implemented: true,
+            supportsInbound: true,
+            supportsOutbound: true,
+            supportsApprovals: true,
+            configFields: [{ key: "botToken", label: "Bot Token", secret: true, required: true }],
+        };
+        const botEntry: BotStatusEntry = {
+            config: {
+                id: "bot_1",
+                name: "Ops Telegram",
+                kind: "telegram",
+                enabled: true,
+                defaultProjectId: "proj_1",
+                eventSubscriptions: ["turn.completed", "approval.requested"],
+                createdAt: "2026-01-01T00:00:00.000Z",
+                updatedAt: "2026-01-01T00:00:00.000Z",
+            },
+            status: "running",
+            connected: true,
+            messagesIn: 3,
+            messagesOut: 5,
+        };
+
+        // Defensive merge over partial globalSettings in shell snapshot
+        const partialSettings = {
+            defaultWorktree: true,
+            chatWidth: "wide",
+            updatedAt: "2026-01-02T00:00:00.000Z",
+        } as unknown as GlobalSettings;
+
+        const afterShell = applyShellSnapshot(
+            initial,
+            makeShellSnapshot({
+                seq: 20,
+                globalSettings: partialSettings,
+                bots: [botEntry],
+                botAdapters: [adapter],
+            }),
+        );
+        assert.deepEqual(afterShell.globalSettings, {
+            ...DEFAULT_GLOBAL_SETTINGS,
+            defaultWorktree: true,
+            chatWidth: "wide",
+            updatedAt: "2026-01-02T00:00:00.000Z",
+        });
+        assert.deepEqual(afterShell.bots, [botEntry]);
+        assert.deepEqual(afterShell.botAdapters, [adapter]);
+
+        // Shell snapshot omitting optional settings/bots/botAdapters falls back to defaults
+        const afterFallbackShell = applyShellSnapshot(initial, makeShellSnapshot({ seq: 5 }));
+        assert.deepEqual(afterFallbackShell.globalSettings, DEFAULT_GLOBAL_SETTINGS);
+        assert.deepEqual(afterFallbackShell.bots, []);
+        assert.deepEqual(afterFallbackShell.botAdapters, []);
+
+        // settings.updated event updates globalSettings
+        const updatedSettings: GlobalSettings = {
+            ...DEFAULT_GLOBAL_SETTINGS,
+            toolDiscoveryMode: "eager",
+            diffLayout: "split",
+            autoCompactThresholdPct: 85,
+            updatedAt: "2026-01-03T00:00:00.000Z",
+        };
+        const afterSettingsEvent = applyEventEnvelope(afterShell, {
+            seq: 21,
+            eventLogId: "log_v1",
+            timestamp: "2026-01-03T00:00:00.000Z",
+            event: {
+                type: "settings.updated",
+                settings: updatedSettings,
+            },
+        });
+        assert.deepEqual(afterSettingsEvent.globalSettings, updatedSettings);
+        assert.equal(afterSettingsEvent.shellSeq, 21);
+
+        // bots.updated event updates bots
+        const stoppedBot: BotStatusEntry = {
+            ...botEntry,
+            config: { ...botEntry.config, enabled: false },
+            status: "stopped",
+            connected: false,
+        };
+        const afterBotsEvent = applyEventEnvelope(afterSettingsEvent, {
+            seq: 22,
+            eventLogId: "log_v1",
+            timestamp: "2026-01-03T00:01:00.000Z",
+            event: {
+                type: "bots.updated",
+                bots: [stoppedBot],
+            },
+        });
+        assert.deepEqual(afterBotsEvent.bots, [stoppedBot]);
+        assert.equal(afterBotsEvent.shellSeq, 22);
+
+        // applyThreadSnapshot hydrates toolSurfaceStats
+        const toolSurfaceStats: ThreadToolSurfaceStats = {
+            directCount: 6,
+            searchableCount: 24,
+            exposureMode: "deferred",
+            devshellEnabled: true,
+        };
+        const afterThread = applyThreadSnapshot(
+            afterBotsEvent,
+            makeThreadSnapshot({
+                seq: 22,
+                toolSurfaceStats,
+            }),
+        );
+        assert.deepEqual(afterThread.threadDetails.thr_1?.toolSurfaceStats, toolSurfaceStats);
+
+        const afterThreadWithoutStats = applyThreadSnapshot(
+            afterBotsEvent,
+            makeThreadSnapshot({
+                seq: 23,
+                thread: makeThread("thr_2"),
+            }),
+        );
+        assert.equal(afterThreadWithoutStats.threadDetails.thr_2?.toolSurfaceStats, undefined);
+    });
+
+    it("Wave 2B: sends exact command payloads for settings, bot, and attachedEnvironments helpers", async () => {
+        const sockets: FakeWebSocket[] = [];
+        const client = new HarnessClient({
+            baseUrl: "http://127.0.0.1:4310",
+            token: "tok_w2b",
+            webSocketFactory: (url) => {
+                const ws = new FakeWebSocket(url);
+                sockets.push(ws);
+                return ws;
+            },
+        });
+
+        client.connect();
+        completeHandshake(sockets[0]);
+
+        const botInput = {
+            name: "Webhook Relay",
+            kind: "webhook" as const,
+            enabled: true,
+            defaultProjectId: "proj_1",
+            outboundUrl: "https://hooks.example.test/harness",
+            eventSubscriptions: ["turn.completed" as const, "turn.failed" as const],
+        };
+
+        const cmdPromises = [
+            client.updateGlobalSettings({
+                toolDiscoveryMode: "eager",
+                strictKeepWebSearch: false,
+                diffLayout: "split",
+            }),
+            client.resetGlobalSettings(),
+            client.upsertBot(botInput),
+            client.deleteBot("bot_1"),
+            client.setBotEnabled("bot_1", false),
+            client.testBot("bot_1"),
+            client.createProject({
+                name: "Multi-env Project",
+                target: { instance: "local", path: "/workspace" },
+                attachedEnvironments: [{ instance: "gpu-box", workspace: "/srv/ml", label: "GPU" }],
+            }),
+            client.updateProject({
+                projectId: "proj_1",
+                attachedEnvironments: [
+                    { instance: "staging", workspace: "/opt/app", label: "Staging" },
+                ],
+            }),
+        ];
+
+        const frames = sockets[0].sent.filter(
+            (m): m is Extract<WsClientMessage, { type: "command" }> => m.type === "command",
+        );
+        assert.deepEqual(
+            frames.map((f) => f.command),
+            [
+                {
+                    type: "settings.update",
+                    patch: {
+                        toolDiscoveryMode: "eager",
+                        strictKeepWebSearch: false,
+                        diffLayout: "split",
+                    },
+                },
+                { type: "settings.reset" },
+                { type: "bot.upsert", bot: botInput },
+                { type: "bot.delete", botId: "bot_1" },
+                { type: "bot.set_enabled", botId: "bot_1", enabled: false },
+                { type: "bot.test", botId: "bot_1" },
+                {
+                    type: "project.create",
+                    name: "Multi-env Project",
+                    target: { instance: "local", path: "/workspace" },
+                    attachedEnvironments: [
+                        { instance: "gpu-box", workspace: "/srv/ml", label: "GPU" },
+                    ],
+                },
+                {
+                    type: "project.update",
+                    projectId: "proj_1",
+                    attachedEnvironments: [
+                        { instance: "staging", workspace: "/opt/app", label: "Staging" },
+                    ],
+                },
+            ],
+        );
+
+        for (const frame of frames) {
+            sockets[0].receiveServer({
+                type: "command_ack",
+                requestId: frame.requestId,
+                result: { ok: true },
+            });
+        }
+        await Promise.all(cmdPromises);
 
         client.disconnect();
     });

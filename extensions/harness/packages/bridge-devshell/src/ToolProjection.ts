@@ -1,4 +1,8 @@
-import type { ExecutionMode, JsonValue } from "@portable-devshell/harness-contracts";
+import type {
+    ExecutionMode,
+    JsonValue,
+    ProjectAttachedEnvironment,
+} from "@portable-devshell/harness-contracts";
 
 import type {
     BridgeToolCallRequest,
@@ -46,6 +50,28 @@ export const LOCAL_BUILTIN_BRIDGE_TOOLS: ReadonlySet<string> = new Set([
     "ds_file_grep",
 ]);
 
+/**
+ * Core direct DevShell tools exposed eagerly in strict mode and separated from
+ * deferred tools (`ds_task_*`, `ds_code_eval`, extensions, etc.) in progressive
+ * discovery mode.
+ */
+export const DEVSHELL_CORE_DIRECT_TOOLS: ReadonlySet<string> = new Set([
+    "ds_file_read",
+    "ds_file_edit",
+    "ds_file_glob",
+    "ds_file_grep",
+    "ds_bash_run",
+]);
+
+/**
+ * Internal DevShell control/session tools that must NEVER be exposed to models
+ * through the harness bridge tool surface.
+ */
+export const HIDDEN_INTERNAL_BRIDGE_TOOLS: ReadonlySet<string> = new Set([
+    "ds_environ_info",
+    "ds_environ_remote",
+]);
+
 export interface ToolProjectionOptions {
     readonly executionMode: ExecutionMode;
     /**
@@ -59,10 +85,16 @@ export interface ToolProjectionOptions {
     readonly remoteManagement?: boolean;
     /** Whether `ds_code_eval` is permitted by policy (defaults to true). */
     readonly codeMode?: boolean;
-    /** Whether to include the synthetic `ds_instance_list` tool (defaults to true). */
+    /**
+     * Whether to include the synthetic `ds_instance_list` tool.
+     * Defaults to `true` when remote routing is enabled and `false` when remote
+     * routing is disabled (unless explicitly set to `true`).
+     */
     readonly includeInstanceList?: boolean;
     /** Optional allowlist of instance names accessible to this thread/session. */
     readonly allowedInstances?: readonly string[];
+    /** Project-configured attached remote environments (with optional preset workspaces). */
+    readonly attachedEnvironments?: readonly ProjectAttachedEnvironment[];
     /** Primary instance bound to the workspace session. */
     readonly primaryInstance?: string;
 }
@@ -80,6 +112,7 @@ export interface BridgeToolSurfaceOptions {
     readonly codeMode?: boolean;
     readonly includeInstanceList?: boolean;
     readonly allowedInstances?: readonly string[];
+    readonly attachedEnvironments?: readonly ProjectAttachedEnvironment[];
 }
 
 export class InstanceAccessDeniedError extends Error {
@@ -182,15 +215,89 @@ export function createInstanceListToolDefinition(): BridgeToolDefinition {
     };
 }
 
+export function resolveEffectiveAllowedInstances(
+    allowedInstances: readonly string[] | undefined,
+    attachedEnvironments: readonly ProjectAttachedEnvironment[] | undefined,
+    primaryInstance: string | undefined,
+    preserveExplicitRemoteAllowlist = false,
+): readonly string[] | undefined {
+    if (attachedEnvironments === undefined) {
+        return allowedInstances === undefined ? undefined : [...allowedInstances];
+    }
+    if (
+        preserveExplicitRemoteAllowlist &&
+        allowedInstances !== undefined &&
+        hasAllowedRemoteTarget(allowedInstances, primaryInstance)
+    ) {
+        return [...allowedInstances];
+    }
+    const normalizedPrimary = primaryInstance?.trim();
+    const attachedSet = new Set<string>();
+    if (normalizedPrimary !== undefined && normalizedPrimary.length > 0) {
+        attachedSet.add(normalizedPrimary);
+    }
+    for (const env of attachedEnvironments) {
+        const name = env.instance.trim();
+        if (name.length > 0) {
+            attachedSet.add(name);
+        }
+    }
+    if (allowedInstances === undefined) {
+        return [...attachedSet];
+    }
+    const filtered: string[] = [];
+    const seen = new Set<string>();
+    for (const candidate of allowedInstances) {
+        const trimmed = candidate.trim();
+        if (trimmed.length > 0 && attachedSet.has(trimmed) && !seen.has(trimmed)) {
+            seen.add(trimmed);
+            filtered.push(trimmed);
+        }
+    }
+    return filtered;
+}
+
 export function projectBridgeTools(
     tools: readonly BridgeToolDefinition[],
     options: ToolProjectionOptions,
 ): readonly BridgeToolDefinition[] {
+    if (options.executionMode === "devshell-disabled") {
+        return [];
+    }
+
+    const normalizedPrimary = options.primaryInstance?.trim() || undefined;
+    const hasRemoteAttached =
+        options.attachedEnvironments?.some((env) => {
+            const name = env.instance.trim();
+            return name.length > 0 && name !== normalizedPrimary;
+        }) ?? false;
+    const explicitRemoteOverride =
+        options.attachedEnvironments !== undefined &&
+        !hasRemoteAttached &&
+        options.remoteManagement === true &&
+        options.allowedInstances !== undefined &&
+        hasAllowedRemoteTarget(options.allowedInstances, normalizedPrimary);
+    const effectiveAllowedInstances = resolveEffectiveAllowedInstances(
+        options.allowedInstances,
+        options.attachedEnvironments,
+        normalizedPrimary,
+        explicitRemoteOverride,
+    );
+
     const remoteEnabled =
-        (options.remoteManagement ?? true) &&
-        hasAllowedRemoteTarget(options.allowedInstances, options.primaryInstance);
+        options.attachedEnvironments !== undefined
+            ? hasRemoteAttached
+                ? (options.remoteManagement ?? true) &&
+                  hasAllowedRemoteTarget(effectiveAllowedInstances, normalizedPrimary)
+                : explicitRemoteOverride
+            : (options.remoteManagement ?? true) &&
+              hasAllowedRemoteTarget(effectiveAllowedInstances, normalizedPrimary);
+
     const excludeLocalOnly =
         options.executionMode === "local-hybrid" && options.excludeLocalBuiltins === true;
+    const shouldIncludeInstanceList =
+        options.includeInstanceList === true ||
+        (options.includeInstanceList !== false && remoteEnabled);
 
     const projected: BridgeToolDefinition[] = [];
     const seen = new Set<string>();
@@ -199,16 +306,26 @@ export function projectBridgeTools(
         const bridgeName = toBridgeToolName(tool.name);
         if (seen.has(bridgeName)) continue;
 
+        if (
+            HIDDEN_INTERNAL_BRIDGE_TOOLS.has(bridgeName) ||
+            HIDDEN_INTERNAL_BRIDGE_TOOLS.has(toBridgeToolName(tool.devshellName))
+        ) {
+            continue;
+        }
+
+        if (bridgeName === BRIDGE_INSTANCE_LIST_TOOL_NAME && !shouldIncludeInstanceList) {
+            continue;
+        }
+
         if (options.codeMode === false && bridgeName === "ds_code_eval") {
             continue;
         }
 
-        const effectiveSupportsRemote =
-            remoteEnabled && (tool.supportsRemote || bridgeName === "ds_environ_remote");
+        const effectiveSupportsRemote = remoteEnabled && tool.supportsRemote;
         if (
             excludeLocalOnly &&
             LOCAL_BUILTIN_BRIDGE_TOOLS.has(bridgeName) &&
-            !effectiveSupportsRemote
+            (!remoteEnabled || !effectiveSupportsRemote)
         ) {
             continue;
         }
@@ -232,7 +349,7 @@ export function projectBridgeTools(
         seen.add(bridgeName);
     }
 
-    if (options.includeInstanceList !== false && !seen.has(BRIDGE_INSTANCE_LIST_TOOL_NAME)) {
+    if (shouldIncludeInstanceList && !seen.has(BRIDGE_INSTANCE_LIST_TOOL_NAME)) {
         projected.push(createInstanceListToolDefinition());
     }
 
@@ -392,7 +509,24 @@ export class BridgeToolSurface {
     constructor(options: BridgeToolSurfaceOptions) {
         this.#client = options.client;
         this.#session = options.session;
-        this.#allowedInstances = options.allowedInstances;
+        const normalizedPrimary = options.session.instance.trim() || undefined;
+        const hasRemoteAttached =
+            options.attachedEnvironments?.some((env) => {
+                const name = env.instance.trim();
+                return name.length > 0 && name !== normalizedPrimary;
+            }) ?? false;
+        const explicitRemoteOverride =
+            options.attachedEnvironments !== undefined &&
+            !hasRemoteAttached &&
+            options.session.remoteManagement === true &&
+            options.allowedInstances !== undefined &&
+            hasAllowedRemoteTarget(options.allowedInstances, normalizedPrimary);
+        this.#allowedInstances = resolveEffectiveAllowedInstances(
+            options.allowedInstances,
+            options.attachedEnvironments,
+            options.session.instance,
+            explicitRemoteOverride,
+        );
         const projected = projectBridgeTools(options.session.tools, {
             executionMode: options.executionMode,
             ...(options.excludeLocalBuiltins === undefined
@@ -406,6 +540,9 @@ export class BridgeToolSurface {
             ...(options.allowedInstances === undefined
                 ? {}
                 : { allowedInstances: options.allowedInstances }),
+            ...(options.attachedEnvironments === undefined
+                ? {}
+                : { attachedEnvironments: options.attachedEnvironments }),
             primaryInstance: options.session.instance,
         });
         this.#tools = projected;

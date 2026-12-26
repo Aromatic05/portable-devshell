@@ -11,8 +11,10 @@ import type {
     DriverUsageLimits,
     InteractMode,
     JsonValue,
+    McpToolExposureMode,
     MemoryRecord,
     ModelDescriptor,
+    ProjectAttachedEnvironment,
     ReasoningEffort,
     SlashCommandDescriptor,
     StepItem,
@@ -20,6 +22,7 @@ import type {
     ThreadRecord,
     TokenUsage,
     ToolCallSource,
+    ToolDiscoveryMode,
 } from "@portable-devshell/harness-contracts";
 
 export function isApprovalAllowed(decision: ApprovalDecision): boolean {
@@ -41,10 +44,16 @@ export interface DriverToolDescriptor {
     source: ToolCallSource;
 }
 
+export interface DriverToolResultImage {
+    readonly dataUrl: string;
+    readonly mimeType?: string;
+}
+
 export interface DriverToolExecutionResult {
     output: string;
     isError?: boolean;
     raw?: JsonValue;
+    readonly images?: readonly DriverToolResultImage[];
 }
 
 export interface DriverToolExecutor {
@@ -72,6 +81,7 @@ export interface DriverMcpInjection {
     bearerToken: string;
     serverName: string;
     headers?: Record<string, string>;
+    exposureMode?: McpToolExposureMode;
 }
 
 export type DriverTurnEvent =
@@ -147,6 +157,9 @@ export interface DriverTurnContext {
     approvalProfile?: ApprovalProfile;
     reasoningEffort?: ReasoningEffort;
     capabilityBoundary?: CapabilityBoundary;
+    toolDiscoveryMode?: ToolDiscoveryMode;
+    strictKeepWebSearch?: boolean;
+    attachedEnvironments?: readonly ProjectAttachedEnvironment[];
     attachments?: readonly AttachmentRecord[];
     history: readonly StepItem[];
     memorySnippets?: readonly MemoryRecord[];

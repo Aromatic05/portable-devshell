@@ -1,24 +1,29 @@
-import type {
-    ApprovalRecord,
-    BoardPostRecord,
-    ChannelAdapterStatus,
-    DiffCommentRecord,
-    DiffFileRecord,
-    FavoriteModelRef,
-    HarnessEvent,
-    MemoryRecord,
-    PermissionRule,
-    ProjectRecord,
-    RunState,
-    ScheduleRecord,
-    SessionRecord,
-    ShellSnapshot,
-    SlashCommandDescriptor,
-    StepItem,
-    StoredEventEnvelope,
-    ThreadDetailSnapshot,
-    ThreadRecord,
-    TurnRecord,
+import {
+    DEFAULT_GLOBAL_SETTINGS,
+    type ApprovalRecord,
+    type BoardPostRecord,
+    type BotAdapterDescriptor,
+    type BotStatusEntry,
+    type ChannelAdapterStatus,
+    type DiffCommentRecord,
+    type DiffFileRecord,
+    type FavoriteModelRef,
+    type GlobalSettings,
+    type HarnessEvent,
+    type MemoryRecord,
+    type PermissionRule,
+    type ProjectRecord,
+    type RunState,
+    type ScheduleRecord,
+    type SessionRecord,
+    type ShellSnapshot,
+    type SlashCommandDescriptor,
+    type StepItem,
+    type StoredEventEnvelope,
+    type ThreadDetailSnapshot,
+    type ThreadRecord,
+    type ThreadToolSurfaceStats,
+    type TurnRecord,
 } from "@portable-devshell/harness-contracts";
 import type { ConnectionState } from "./Transport.js";
 
@@ -34,6 +39,7 @@ export interface ThreadDetailState {
     diffComments: DiffCommentRecord[];
     permissionRules: PermissionRule[];
     availableCommands: SlashCommandDescriptor[];
+    readonly toolSurfaceStats?: ThreadToolSurfaceStats;
     unsubscribed?: boolean;
 }
 
@@ -53,6 +59,9 @@ export interface HarnessClientState {
     schedules: Record<string, ScheduleRecord>;
     favoriteModels: FavoriteModelRef[];
     skills: SlashCommandDescriptor[];
+    readonly globalSettings: GlobalSettings;
+    readonly bots: readonly BotStatusEntry[];
+    readonly botAdapters: readonly BotAdapterDescriptor[];
     controlConnected: boolean;
     pendingApprovals: Record<string, ApprovalRecord>;
     memories: Record<string, MemoryRecord>;
@@ -76,6 +85,9 @@ export function createInitialHarnessClientState(): HarnessClientState {
         schedules: {},
         favoriteModels: [],
         skills: [],
+        globalSettings: DEFAULT_GLOBAL_SETTINGS,
+        bots: [],
+        botAdapters: [],
         controlConnected: false,
         pendingApprovals: {},
         memories: {},
@@ -295,6 +307,9 @@ export function applyShellSnapshot(
                   : state.favoriteModels,
         skills:
             snapshot.skills !== undefined ? [...snapshot.skills] : logChanged ? [] : state.skills,
+        globalSettings: { ...DEFAULT_GLOBAL_SETTINGS, ...(snapshot.globalSettings ?? {}) },
+        bots: [...(snapshot.bots ?? [])],
+        botAdapters: [...(snapshot.botAdapters ?? [])],
         controlConnected: snapshot.controlConnected,
         pendingApprovals: indexById(snapshot.pendingApprovals),
         memories: logChanged ? {} : state.memories,
@@ -389,6 +404,9 @@ export function applyThreadSnapshot(
         diffComments: [...snapshot.diffComments],
         permissionRules: [...(snapshot.permissionRules ?? [])],
         availableCommands: [...(snapshot.availableCommands ?? [])],
+        ...(snapshot.toolSurfaceStats !== undefined
+            ? { toolSurfaceStats: snapshot.toolSurfaceStats }
+            : {}),
         ...(state.activeThreadId !== undefined && state.activeThreadId !== snapshot.thread.id
             ? { unsubscribed: true }
             : {}),
@@ -1361,6 +1379,18 @@ function applyShellEvent(
                         updatedAt: envelope.timestamp,
                     },
                 },
+            };
+        }
+        case "settings.updated": {
+            return {
+                ...state,
+                globalSettings: { ...DEFAULT_GLOBAL_SETTINGS, ...event.settings },
+            };
+        }
+        case "bots.updated": {
+            return {
+                ...state,
+                bots: [...event.bots],
             };
         }
         case "thread.commands_updated":

@@ -99,7 +99,9 @@ export function attenuateCapabilityBoundary(
     const executionMode: ExecutionMode =
         parent.executionMode === "devshell-strict"
             ? "devshell-strict"
-            : (requested?.executionMode ?? parent.executionMode);
+            : parent.executionMode === "devshell-disabled"
+              ? "devshell-disabled"
+              : (requested?.executionMode ?? parent.executionMode);
 
     const workspaceScope: WorkspaceScope =
         requested?.workspaceScope !== undefined &&

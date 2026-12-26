@@ -8,6 +8,7 @@ import type {
     DriverInstanceConfig,
     DriverUsageLimits,
     ModelDescriptor,
+    ProjectAttachedEnvironment,
 } from "@portable-devshell/harness-contracts";
 
 import {
@@ -26,6 +27,7 @@ import {
     terminateChildProcess,
     toJsonValue,
     type DriverHealthStatus,
+    type DriverMcpInjection,
     type DriverTurnContext,
     type DriverTurnEvent,
     type DriverTurnResult,
@@ -483,5 +485,65 @@ describe("StdioJsonRpcClient & JsonUtils", () => {
         ];
         assert.equal(events[0]?.type, "rate_limit_update");
         assert.equal(events[1]?.type, "driver_metadata_discovered");
+    });
+
+    it("supports optional MCP exposureMode and turn discovery/attachedEnvironments fields on Driver contracts", async () => {
+        const attached: readonly ProjectAttachedEnvironment[] = [
+            { instance: "gpu-box", workspace: "/data/train", label: "GPU" },
+        ];
+        const mcpBridge: DriverMcpInjection = {
+            endpointUrl: "http://127.0.0.1:4321/mcp",
+            bearerToken: "tok-1",
+            serverName: "devshell-harness",
+            exposureMode: "deferred-proxy",
+        };
+        const legacyMcpBridge: DriverMcpInjection = {
+            endpointUrl: "http://127.0.0.1:4321/mcp",
+            bearerToken: "tok-2",
+            serverName: "devshell-harness",
+        };
+        assert.equal(mcpBridge.exposureMode, "deferred-proxy");
+        assert.equal(legacyMcpBridge.exposureMode, undefined);
+
+        const driver = createFakeDriver("claude");
+        const ac = new AbortController();
+        const turnContext: DriverTurnContext = {
+            thread: {
+                id: "thread-1",
+                sid: "sid-1",
+                projectId: "proj-1",
+                path: "/root",
+                origin: "user",
+                lifecycle: "alive",
+                runState: "running",
+                driverInstanceId: "claude-1",
+                driverKind: "claude",
+                executionMode: "local-hybrid",
+                target: { instance: "local", path: "/repo" },
+                title: "Test",
+                pendingApprovalCount: 0,
+                createdAt: "2026-12-26T00:00:00.000Z",
+                updatedAt: "2026-12-26T00:00:00.000Z",
+            },
+            turnId: "turn-1",
+            inputText: "hello",
+            mode: "followUp",
+            toolDiscoveryMode: "progressive",
+            strictKeepWebSearch: true,
+            attachedEnvironments: attached,
+            history: [],
+            mcpBridge,
+            requestApproval: async () => "approve",
+            emit: () => undefined,
+            signal: ac.signal,
+        };
+        const result = await driver.runTurn(
+            { id: "claude-1", name: "Claude", driver: "claude", enabled: true },
+            turnContext,
+        );
+        assert.equal(result.status, "completed");
+        assert.equal(turnContext.toolDiscoveryMode, "progressive");
+        assert.equal(turnContext.strictKeepWebSearch, true);
+        assert.deepEqual(turnContext.attachedEnvironments, attached);
     });
 });

@@ -14,6 +14,8 @@ import {
     BridgeToolSurface,
     ControlIpcConnector,
     ControlOfflineError,
+    DEVSHELL_CORE_DIRECT_TOOLS,
+    HIDDEN_INTERNAL_BRIDGE_TOOLS,
     InstanceAccessDeniedError,
     ToolUnavailableError,
     assertInstanceAllowed,
@@ -22,6 +24,7 @@ import {
     isControlOfflineError,
     isLocalBuiltinBridgeTool,
     projectBridgeTools,
+    resolveEffectiveAllowedInstances,
     toBridgeToolName,
     toDevshellToolName,
     type BridgeToolCallRequest,
@@ -225,9 +228,9 @@ describe("ToolProjection ExecutionMode filtering", () => {
             "ds_task_inspect",
             "ds_task_manage",
             "ds_code_eval",
-            "ds_instance_list",
         ]);
         // When supportsRemote === false, `instance` property must be stripped from inputSchema
+        // and `ds_instance_list` is omitted unless `includeInstanceList: true` is explicitly set.
         const bashTool = projected.find((tool) => tool.name === "ds_bash_run");
         assert.equal(bashTool?.supportsRemote, false);
         const bashProps = (bashTool?.inputSchema as { properties?: Record<string, unknown> })
@@ -235,6 +238,15 @@ describe("ToolProjection ExecutionMode filtering", () => {
         assert.ok(bashProps);
         assert.equal("instance" in bashProps, false);
         assert.equal("command" in bashProps, true);
+
+        const withExplicitList = projectBridgeTools(tools, {
+            executionMode: "devshell-strict",
+            excludeLocalBuiltins: true,
+            remoteManagement: false,
+            includeInstanceList: true,
+            primaryInstance: "local",
+        });
+        assert.ok(withExplicitList.some((tool) => tool.name === "ds_instance_list"));
     });
 
     it("filters out local-only file/bash tools in local-hybrid mode when excludeLocalBuiltins is true", () => {
@@ -260,7 +272,6 @@ describe("ToolProjection ExecutionMode filtering", () => {
             "ds_task_manage",
             "ds_code_eval",
             "ds_browser_navigate",
-            "ds_instance_list",
         ]);
     });
 
@@ -280,7 +291,6 @@ describe("ToolProjection ExecutionMode filtering", () => {
             "ds_task_inspect",
             "ds_task_manage",
             "ds_code_eval",
-            "ds_instance_list",
         ]);
     });
 
@@ -493,7 +503,14 @@ describe("allowedInstances ACL enforcement", () => {
             verifyNoLeak,
         );
 
-        // ds_environ_remote enforces allowedInstances on handle/instance and blocks unauthorized targets
+        // ds_environ_info and ds_environ_remote are ALWAYS hard-hidden even if upstream returns them
+        const envInfoTool: BridgeToolDefinition = {
+            name: "ds_environ_info",
+            devshellName: "environ_info",
+            description: "Inspect environment",
+            inputSchema: { type: "object", properties: {} },
+            supportsRemote: false,
+        };
         const envRemoteTool: BridgeToolDefinition = {
             name: "ds_environ_remote",
             devshellName: "environ_remote",
@@ -508,7 +525,7 @@ describe("allowedInstances ACL enforcement", () => {
             instance: "local",
             workspace: "/repo",
             remoteManagement: true,
-            extraTools: [envRemoteTool],
+            extraTools: [envInfoTool, envRemoteTool],
         });
         const envRemoteSurface = new BridgeToolSurface({
             client,
@@ -516,19 +533,30 @@ describe("allowedInstances ACL enforcement", () => {
             executionMode: "devshell-strict",
             allowedInstances: ["local", "gpu-box"],
         });
+        assert.equal(
+            envRemoteSurface.tools.some((tool) => tool.name === "ds_environ_info"),
+            false,
+        );
+        assert.equal(
+            envRemoteSurface.tools.some((tool) => tool.name === "ds_environ_remote"),
+            false,
+        );
         await assert.rejects(
             () =>
                 envRemoteSurface.callTool({
                     toolName: "ds_environ_remote",
-                    input: { command: "attach", handle: "prod-secret", workspace: "/app" },
+                    input: { command: "attach", handle: "gpu-box", workspace: "/app" },
                 }),
-            verifyNoLeak,
+            ToolUnavailableError,
         );
-        const allowedRemoteEnv = await envRemoteSurface.callTool({
-            toolName: "ds_environ_remote",
-            input: { command: "attach", handle: "gpu-box", workspace: "/app" },
-        });
-        assert.equal(allowedRemoteEnv.text, "ok:ds_environ_remote@local");
+        await assert.rejects(
+            () =>
+                envRemoteSurface.callTool({
+                    toolName: "ds_environ_info",
+                    input: {},
+                }),
+            ToolUnavailableError,
+        );
 
         // Local-only session with allowedInstances still exposes ds_code_eval, and rejects remote instance on it
         const localOnlySession = new FakeControlSession({
@@ -1189,5 +1217,407 @@ describe("Graceful offline Control IPC behavior", () => {
         objectRpc.close();
         serverRpc.close();
         serverEndpoint.close();
+    });
+});
+
+describe("Wave 2A tool projection, hidden internal tools, and attachedEnvironments", () => {
+    it("exports DEVSHELL_CORE_DIRECT_TOOLS and HIDDEN_INTERNAL_BRIDGE_TOOLS and hard-hides environ_info / environ_remote", () => {
+        assert.deepEqual([...DEVSHELL_CORE_DIRECT_TOOLS].sort(), [
+            "ds_bash_run",
+            "ds_file_edit",
+            "ds_file_glob",
+            "ds_file_grep",
+            "ds_file_read",
+        ]);
+        assert.deepEqual([...HIDDEN_INTERNAL_BRIDGE_TOOLS].sort(), [
+            "ds_environ_info",
+            "ds_environ_remote",
+        ]);
+
+        const rawTools: BridgeToolDefinition[] = [
+            ...makeStandardTools(true),
+            {
+                name: "environ_info",
+                devshellName: "environ_info",
+                description: "Internal env info",
+                inputSchema: { type: "object", properties: {} },
+                supportsRemote: false,
+            },
+            {
+                name: "ds_environ_remote",
+                devshellName: "environ_remote",
+                description: "Internal remote env",
+                inputSchema: { type: "object", properties: {} },
+                supportsRemote: true,
+            },
+            {
+                name: "devshell_environ_info",
+                devshellName: "environ_info",
+                description: "Prefixed internal env info",
+                inputSchema: { type: "object", properties: {} },
+                supportsRemote: false,
+            },
+        ];
+
+        for (const executionMode of ["devshell-strict", "local-hybrid"] as const) {
+            const projected = projectBridgeTools(rawTools, {
+                executionMode,
+                remoteManagement: true,
+                allowedInstances: ["local", "gpu-box"],
+                primaryInstance: "local",
+            });
+            const names = projected.map((t) => t.name);
+            assert.equal(names.includes("ds_environ_info"), false);
+            assert.equal(names.includes("ds_environ_remote"), false);
+        }
+    });
+
+    it("returns [] immediately for devshell-disabled executionMode", () => {
+        const tools = makeStandardTools(true);
+        const projected = projectBridgeTools(tools, {
+            executionMode: "devshell-disabled",
+            includeInstanceList: true,
+            remoteManagement: true,
+            attachedEnvironments: [{ instance: "gpu-box", workspace: "/data" }],
+            primaryInstance: "local",
+        });
+        assert.deepEqual(projected, []);
+    });
+
+    it("excludes all 5 local builtins, strips instance, and omits ds_instance_list in local-hybrid single-env projects", () => {
+        const tools = makeStandardTools(true);
+        for (const attachedEnvironments of [[], [{ instance: "local", workspace: "/repo" }]]) {
+            const projected = projectBridgeTools(tools, {
+                executionMode: "local-hybrid",
+                excludeLocalBuiltins: true,
+                remoteManagement: true,
+                attachedEnvironments,
+                primaryInstance: "local",
+            });
+            const names = projected.map((t) => t.name);
+            assert.deepEqual(names, [
+                "ds_task_input",
+                "ds_task_inspect",
+                "ds_task_manage",
+                "ds_code_eval",
+            ]);
+            for (const tool of projected) {
+                assert.equal(tool.supportsRemote, false);
+                const props = (tool.inputSchema as { properties?: Record<string, unknown> })
+                    ?.properties;
+                if (props) {
+                    assert.equal("instance" in props, false);
+                }
+            }
+        }
+
+        // Explicit remoteManagement: true + non-empty remote allowedInstances still permits override
+        const overridden = projectBridgeTools(tools, {
+            executionMode: "local-hybrid",
+            excludeLocalBuiltins: true,
+            remoteManagement: true,
+            attachedEnvironments: [],
+            allowedInstances: ["local", "gpu-box"],
+            primaryInstance: "local",
+        });
+        assert.ok(overridden.some((t) => t.name === "ds_bash_run" && t.supportsRemote));
+        assert.ok(overridden.some((t) => t.name === "ds_instance_list"));
+    });
+
+    it("enforces strict primary + attached ACL in BridgeToolSurface and resolveEffectiveAllowedInstances", async () => {
+        assert.deepEqual(resolveEffectiveAllowedInstances(undefined, [], "local"), ["local"]);
+        assert.deepEqual(
+            resolveEffectiveAllowedInstances(
+                undefined,
+                [{ instance: "gpu-box", workspace: "/data" }],
+                "local",
+            ),
+            ["local", "gpu-box"],
+        );
+
+        const client = new FakeControlClient();
+        const session = new FakeControlSession({
+            instance: "local",
+            workspace: "/repo",
+            remoteManagement: true,
+        });
+        const surface = new BridgeToolSurface({
+            client,
+            session,
+            executionMode: "local-hybrid",
+            excludeLocalBuiltins: true,
+            attachedEnvironments: [{ instance: "gpu-box", workspace: "/data/train" }],
+        });
+
+        // Remote-capable builtins + ds_instance_list are exposed when remote attached env exists
+        assert.ok(surface.tools.some((t) => t.name === "ds_bash_run" && t.supportsRemote));
+        assert.ok(surface.tools.some((t) => t.name === "ds_instance_list"));
+
+        // Primary and attached remote succeed
+        const okRes = await surface.callTool({
+            toolName: "ds_bash_run",
+            input: { command: "nvidia-smi" },
+            instance: "gpu-box",
+        });
+        assert.equal(okRes.text, "ok:ds_bash_run@gpu-box");
+
+        // Unattached remote is strictly rejected
+        await assert.rejects(
+            () =>
+                surface.callTool({
+                    toolName: "ds_bash_run",
+                    input: { command: "id" },
+                    instance: "prod-secret",
+                }),
+            InstanceAccessDeniedError,
+        );
+
+        // ds_instance_list only returns primary + attached
+        const listRes = await surface.callTool({ toolName: "ds_instance_list", input: {} });
+        assert.ok(listRes.text.includes("local"));
+        assert.ok(listRes.text.includes("gpu-box"));
+        assert.equal(listRes.text.includes("prod-secret"), false);
+    });
+
+    it("routes attachedEnvironments preset workspaces via Control context attach, enforces ACL, and disables remote on empty attachedEnvironments", async () => {
+        class MemoryChannel extends ChannelBase {
+            #peer?: MemoryChannel;
+
+            link(peer: MemoryChannel): void {
+                this.#peer = peer;
+            }
+
+            async write(data: Uint8Array): Promise<void> {
+                if (this.closed) {
+                    throw new Error("Channel closed");
+                }
+                const copy = Uint8Array.from(data);
+                queueMicrotask(() => {
+                    this.#peer?.emitData(copy);
+                });
+            }
+
+            close(error?: Error): void {
+                if (this.closed) return;
+                this.finish(error);
+                this.#peer?.finish(error);
+            }
+        }
+
+        const serverEndpoint = new Endpoint({ host: TEST_CONTROL_HOST });
+        const serverRpc = new Rpc(serverEndpoint.bind("server"));
+        serverRpc.handle("hello", async () => ({
+            protocolVersion: CONTROL_PROTOCOL_VERSION,
+            serverVersion: "0.1.0",
+        }));
+
+        const attachRequests: Array<{ path?: string; input?: Record<string, unknown> }> = [];
+        const resolveRequests: Array<Record<string, unknown>> = [];
+        const gpuObservedWorkspaces: string[] = [];
+        const cpuObservedWorkspaces: string[] = [];
+
+        const objectRpc = new Rpc(serverEndpoint.bind("object"));
+        objectRpc.handle("invoke", async (req) => {
+            const payload = req as {
+                path?: string;
+                method?: string;
+                input?: Record<string, unknown>;
+            };
+            if (payload.path === "/instances" && payload.method === "list") {
+                return [
+                    {
+                        name: "local",
+                        provider: "local",
+                        homeDirectory: "/home/dev",
+                        snapshot: { ready: true },
+                    },
+                    {
+                        name: "gpu-box",
+                        provider: "ssh",
+                        homeDirectory: "/home/gpu",
+                        snapshot: { ready: true },
+                    },
+                    {
+                        name: "cpu-box",
+                        provider: "ssh",
+                        homeDirectory: "/home/cpu",
+                        snapshot: { ready: true },
+                    },
+                    {
+                        name: "prod-secret",
+                        provider: "ssh",
+                        homeDirectory: "/home/prod",
+                        snapshot: { ready: true },
+                    },
+                ];
+            }
+            if (payload.path === "/config" && payload.method === "get") {
+                return {
+                    instances: [
+                        { name: "local", provider: "local", security: { remote: "allow" } },
+                        { name: "gpu-box", provider: "ssh", security: { remote: "allow" } },
+                        { name: "cpu-box", provider: "ssh", security: { remote: "allow" } },
+                        { name: "prod-secret", provider: "ssh", security: { remote: "allow" } },
+                    ],
+                };
+            }
+            if (payload.path === "/contexts" && payload.method === "ensureAutoSession") {
+                return { ctxId: "ctx-preset-1" };
+            }
+            if (payload.path === "/contexts/ctx-preset-1" && payload.method === "attach") {
+                attachRequests.push({
+                    ...(payload.path === undefined ? {} : { path: payload.path }),
+                    ...(payload.input === undefined ? {} : { input: payload.input }),
+                });
+                const ws =
+                    typeof payload.input?.workspace === "string"
+                        ? payload.input.workspace
+                        : "/home/gpu";
+                return {
+                    instance: payload.input?.instance,
+                    workspace: ws,
+                    workspaceBound: true,
+                };
+            }
+            if (payload.path === "/contexts" && payload.method === "resolve") {
+                if (payload.input) resolveRequests.push(payload.input);
+                return {
+                    environments: [{ instance: "cpu-box", workspace: "/home/cpu" }],
+                };
+            }
+            return {};
+        });
+
+        const localToolPort = serverEndpoint.bind("tool", "local");
+        const localToolRpc = new Rpc(localToolPort);
+        localToolRpc.handle("openSession", async (req) => ({
+            workspace: (req as { workspace: string }).workspace,
+            tools: [
+                {
+                    name: "bash_run",
+                    description: "Run bash",
+                    inputSchema: {
+                        type: "object",
+                        properties: {
+                            command: { type: "string" },
+                            instance: { type: "string" },
+                        },
+                    },
+                },
+            ],
+        }));
+        localToolRpc.handle("closeSession", async () => ({}));
+
+        const { Stream } = await import("@portable-devshell/shared");
+        const gpuToolStream = new Stream(serverEndpoint.bind("tool", "gpu-box"));
+        gpuToolStream.onOpen(async (stream, name, payload) => {
+            if (name !== "callStream") return;
+            const rec = payload as { workspace?: string };
+            if (typeof rec.workspace === "string") gpuObservedWorkspaces.push(rec.workspace);
+            await stream.close({ exitCode: 0, stdout: `gpu@${rec.workspace}` });
+        });
+        const cpuToolStream = new Stream(serverEndpoint.bind("tool", "cpu-box"));
+        cpuToolStream.onOpen(async (stream, name, payload) => {
+            if (name !== "callStream") return;
+            const rec = payload as { workspace?: string };
+            if (typeof rec.workspace === "string") cpuObservedWorkspaces.push(rec.workspace);
+            await stream.close({ exitCode: 0, stdout: `cpu@${rec.workspace}` });
+        });
+
+        const connector = new ControlIpcConnector({
+            sessionCloseTimeoutMs: 50,
+            connectChannel: async () => {
+                const a = new MemoryChannel();
+                const b = new MemoryChannel();
+                a.link(b);
+                b.link(a);
+                void serverEndpoint.accept(b);
+                return a;
+            },
+        });
+
+        try {
+            // 1. Empty attachedEnvironments disables remoteManagement and enforces primary-only ACL
+            const singleSession = await connector.openWorkspaceSession({
+                instance: "local",
+                workspace: "/repo",
+                attachedEnvironments: [],
+            });
+            assert.equal(singleSession.remoteManagement, false);
+            const singleBash = singleSession.tools.find((t) => t.name === "ds_bash_run");
+            assert.equal(singleBash?.supportsRemote, false);
+            const singleProps = (
+                singleBash?.inputSchema as { properties?: Record<string, unknown> }
+            )?.properties;
+            assert.equal(singleProps && "instance" in singleProps, false);
+            await assert.rejects(
+                () =>
+                    singleSession.callTool({
+                        toolName: "ds_bash_run",
+                        input: { command: "id" },
+                        instance: "gpu-box",
+                    }),
+                InstanceAccessDeniedError,
+            );
+            await singleSession.close();
+
+            // 2. Remote attachedEnvironments enables remoteManagement, routes preset workspace via attach,
+            //    falls back to resolveAutoRemoteWorkspace when workspace is omitted, and blocks unattached instances
+            const multiSession = await connector.openWorkspaceSession({
+                instance: "local",
+                workspace: "/repo",
+                attachedEnvironments: [
+                    { instance: "gpu-box", workspace: "  /data/train  " },
+                    { instance: "cpu-box" },
+                ],
+            });
+            assert.equal(multiSession.remoteManagement, true);
+
+            const gpuRes = await multiSession.callTool({
+                toolName: "ds_bash_run",
+                input: { command: "pwd" },
+                instance: "gpu-box",
+            });
+            assert.match(gpuRes.text, /gpu@\/data\/train/u);
+            assert.deepEqual(gpuObservedWorkspaces, ["/data/train"]);
+            assert.equal(attachRequests.length, 1);
+            assert.equal(attachRequests[0]?.path, "/contexts/ctx-preset-1");
+            assert.deepEqual(attachRequests[0]?.input, {
+                instance: "gpu-box",
+                workspace: "/data/train",
+            });
+
+            // Fallback to resolveAutoRemoteWorkspace when attached env has no preset workspace
+            const cpuRes = await multiSession.callTool({
+                toolName: "ds_bash_run",
+                input: { command: "pwd" },
+                instance: "cpu-box",
+            });
+            assert.match(cpuRes.text, /cpu@\/home\/cpu/u);
+            assert.deepEqual(cpuObservedWorkspaces, ["/home/cpu"]);
+            assert.equal(resolveRequests.length, 1);
+            assert.equal(resolveRequests[0]?.instance, "cpu-box");
+
+            // Unattached remote instance is rejected by ACL
+            await assert.rejects(
+                () =>
+                    multiSession.callTool({
+                        toolName: "ds_bash_run",
+                        input: { command: "id" },
+                        instance: "prod-secret",
+                    }),
+                InstanceAccessDeniedError,
+            );
+
+            await multiSession.close();
+        } finally {
+            await connector.close();
+            cpuToolStream.close();
+            gpuToolStream.close();
+            localToolRpc.close();
+            objectRpc.close();
+            serverRpc.close();
+            serverEndpoint.close();
+        }
     });
 });

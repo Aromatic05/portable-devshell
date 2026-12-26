@@ -4,13 +4,15 @@ import type {
     DiffFileRecord,
     DirectoryBrowseResponse,
     DriverInstanceConfig,
+    GlobalSettingsPatch,
     HarnessCommand,
     JsonValue,
     MemoryRecord,
     MemoryScope,
     ReplayCursor,
     ThreadDetailSnapshot,
-    ThreadRecord,
+    ThreadDiffQueryOptions,
+    ThreadSearchHit,
     VcsStatusResponse,
     WsClientKind,
     WsServerMessage,
@@ -708,6 +710,40 @@ export class HarnessClient {
         return this.sendCommand({ type: "schedule.trigger", scheduleId }, options);
     }
 
+    updateGlobalSettings(
+        patch: GlobalSettingsPatch,
+        options?: SendCommandOptions,
+    ): Promise<JsonValue> {
+        return this.sendCommand({ type: "settings.update", patch }, options);
+    }
+
+    resetGlobalSettings(options?: SendCommandOptions): Promise<JsonValue> {
+        return this.sendCommand({ type: "settings.reset" }, options);
+    }
+
+    upsertBot(
+        bot: Extract<HarnessCommand, { type: "bot.upsert" }>["bot"],
+        options?: SendCommandOptions,
+    ): Promise<JsonValue> {
+        return this.sendCommand({ type: "bot.upsert", bot }, options);
+    }
+
+    deleteBot(botId: string, options?: SendCommandOptions): Promise<JsonValue> {
+        return this.sendCommand({ type: "bot.delete", botId }, options);
+    }
+
+    setBotEnabled(
+        botId: string,
+        enabled: boolean,
+        options?: SendCommandOptions,
+    ): Promise<JsonValue> {
+        return this.sendCommand({ type: "bot.set_enabled", botId, enabled }, options);
+    }
+
+    testBot(botId: string, options?: SendCommandOptions): Promise<JsonValue> {
+        return this.sendCommand({ type: "bot.test", botId }, options);
+    }
+
     // ---- HTTP Helpers ----
 
     async getHealth(): Promise<HarnessHealthResponse> {
@@ -761,7 +797,7 @@ export class HarnessClient {
         return [];
     }
 
-    async searchThreads(query: SearchThreadsQuery): Promise<ThreadRecord[]> {
+    async searchThreads(query: SearchThreadsQuery): Promise<ThreadSearchHit[]> {
         const params = new URLSearchParams();
         params.set("q", query.query);
         if (query.projectId !== undefined) {
@@ -775,10 +811,10 @@ export class HarnessClient {
         }
         const data = await this.fetchJson(`/api/threads/search?${params.toString()}`);
         if (Array.isArray(data)) {
-            return data as ThreadRecord[];
+            return data as ThreadSearchHit[];
         }
         if (isRecord(data) && Array.isArray(data.threads)) {
-            return data.threads as ThreadRecord[];
+            return data.threads as ThreadSearchHit[];
         }
         return [];
     }
@@ -858,10 +894,22 @@ export class HarnessClient {
         )) as VcsStatusResponse;
     }
 
-    async getThreadDiff(threadId: string, baseRef?: string): Promise<{ files: DiffFileRecord[] }> {
+    async getThreadDiff(
+        threadId: string,
+        baseRefOrOptions?: string | ThreadDiffQueryOptions,
+    ): Promise<{ files: DiffFileRecord[] }> {
         const params = new URLSearchParams();
+        const baseRef =
+            typeof baseRefOrOptions === "string" ? baseRefOrOptions : baseRefOrOptions?.baseRef;
+        const ignoreWhitespace =
+            typeof baseRefOrOptions === "object" && baseRefOrOptions !== null
+                ? baseRefOrOptions.ignoreWhitespace === true
+                : false;
         if (baseRef !== undefined && baseRef.length > 0) {
             params.set("baseRef", baseRef);
+        }
+        if (ignoreWhitespace) {
+            params.set("ignoreWhitespace", "1");
         }
         const qs = params.toString();
         const basePath = `/api/threads/${encodeURIComponent(threadId)}/diff`;
