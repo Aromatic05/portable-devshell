@@ -1,7 +1,9 @@
-import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { request as httpRequest } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
+import { brotliDecompressSync, gunzipSync } from "node:zlib";
 
 import {
     DEFAULT_GLOBAL_SETTINGS,
@@ -18,7 +20,7 @@ import {
 } from "../src/index.js";
 
 import {
-    createDaemonHarness, createMockDriver, deq, eq, gate, initGitRepo, match,
+    createDaemonHarness, createFakeControlClient, createMockDriver, deq, eq, gate, initGitRepo, match,
     mkSampleThread, ok, openWs, postJson, rejects, sleep, waitFor,
 } from "./DaemonTestSupport.js";
 
@@ -301,5 +303,132 @@ describe("Harness Daemon Enhancements: ContextLifecycle, Ops, VCS, FTS5, UI Rend
         await h.drain(child.threadId);
         await orch.effects.drain();
         ok(Boolean(store.getThread(child.threadId)?.suggestedPrompt));
+    });
+
+    it("6. Performance: non-blocking diff cache, diff_summary patch strip, itemLimit=60, SWR shell snapshot, & HTTP br/gzip", async (t) => {
+        const webDistDir = await mkdtemp(join(tmpdir(), "harness-webdist-"));
+        t.after(() => rm(webDistDir, { recursive: true, force: true }));
+        await mkdir(join(webDistDir, "assets"), { recursive: true });
+        const bigJs = `export const payload = ${JSON.stringify("alpha-beta-gamma-".repeat(200))};\n`;
+        await writeFile(join(webDistDir, "index.html"), `<!doctype html><html><head><title>App</title></head><body>${"<div>ok</div>".repeat(120)}</body></html>`, "utf8");
+        await writeFile(join(webDistDir, "assets", "app.abc123.js"), bigJs, "utf8");
+
+        const instGate = gate();
+        const control = createFakeControlClient({
+            connected: true,
+            instances: [
+                { name: "local", ready: true, kind: "local", homeDirectory: tmpdir() },
+                { name: "remote-1", ready: true, kind: "ssh", homeDirectory: "/home/r1" },
+            ],
+        });
+        const origListInstances = control.listInstances.bind(control);
+        control.listInstances = async () => {
+            await instGate.p;
+            return await origListInstances();
+        };
+
+        const h = await createDaemonHarness(t, {
+            drivers: [createMockDriver("native")],
+            orchestrator: { controlClient: control },
+            server: { webDistDir },
+        });
+        const { orch, store } = h;
+
+        // 1) SWR shell snapshot must NOT block on cold Control listInstances(), then emits instances.updated
+        const wInst = h.watch("instances.updated");
+        const snap0 = await orch.getShellSnapshot();
+        eq(snap0.instances[0]?.name, "local");
+        instGate.resolve();
+        await waitFor(() => wInst.list.length >= 1);
+        const snap1 = await orch.getShellSnapshot();
+        ok(snap1.instances.some((i) => i.name === "remote-1"));
+        wInst.unsub();
+
+        const repoDir = join(h.tempDir, "perf-repo");
+        await initGitRepo(repoDir, { "README.md": "hello\n" });
+        const proj = await h.mkProj("PerfRepo", repoDir);
+        const { threadId: tid } = await h.mkThread(proj);
+
+        // 2) Historical diff_summary patch stripped + default itemLimit = 60
+        const now = new Date().toISOString();
+        for (let i = 1; i <= 75; i += 1) {
+            store.appendEvent(
+                {
+                    type: "item.appended",
+                    item: i === 75
+                        ? {
+                              kind: "diff_summary",
+                              id: `ds:${i}`,
+                              threadId: tid,
+                              turnId: "t-old",
+                              seq: i,
+                              files: [{ path: "big.ts", additions: 500, deletions: 10, patch: "+line\n".repeat(1000) }],
+                              createdAt: now,
+                          }
+                        : { kind: "assistant_message", id: `m:${i}`, threadId: tid, turnId: "t-old", seq: i, text: `msg-${i} ${"z".repeat(40)}`, createdAt: now },
+                },
+                { projectId: proj, threadId: tid },
+            );
+        }
+        await writeFile(join(repoDir, "README.md"), "hello\nworld\n", "utf8");
+
+        // 3) getThreadDetail returns immediately without blocking on git diff, then emits diff.updated asynchronously
+        const diffGate = gate();
+        const origDiff = orch.getThreadDiff.bind(orch);
+        let diffCalls = 0;
+        orch.getThreadDiff = async (...args) => {
+            diffCalls += 1;
+            await diffGate.p;
+            return await origDiff(...args);
+        };
+        const wDiff = h.watch("diff.updated");
+        const det0 = await orch.getThreadDetail(tid);
+        ok(det0 !== undefined);
+        eq(det0.items.length, 60);
+        eq(det0.hasMoreItems, true);
+        eq(det0.oldestItemSeq, 16);
+        const lastItem = det0.items.at(-1);
+        ok(lastItem?.kind === "diff_summary" && lastItem.files[0]?.patch === undefined && lastItem.files[0]?.additions === 500);
+        eq(det0.diff.length, 0);
+        diffGate.resolve();
+        await waitFor(() => wDiff.list.length === 1);
+        eq(diffCalls, 1);
+        // Subsequent call within TTL hits warm diff cache with zero extra git calls
+        const det1 = await orch.getThreadDetail(tid);
+        eq(det1?.diff.length, 1);
+        eq(diffCalls, 1);
+        // Explicit diff.refresh still fetches fresh diff
+        await h.run({ type: "diff.refresh", threadId: tid });
+        eq(diffCalls, 2);
+        wDiff.unsub();
+
+        // 4) Static br/gzip compression + Vary + JSON gzip compression (>=2048B)
+        const rawGet = (path: string, headers: Record<string, string> = {}) =>
+            new Promise<{ status: number; headers: Record<string, string | string[] | undefined>; body: Buffer }>((resolve, reject) => {
+                const req = httpRequest(`${h.started!.url}${path}`, { method: "GET", headers }, (res) => {
+                    const chunks: Buffer[] = [];
+                    res.on("data", (c: Buffer) => chunks.push(c));
+                    res.on("end", () => resolve({ status: res.statusCode ?? 0, headers: res.headers, body: Buffer.concat(chunks) }));
+                });
+                req.on("error", reject);
+                req.end();
+            });
+
+        const brRes = await rawGet("/assets/app.abc123.js", { "accept-encoding": "br, gzip" });
+        deq([brRes.status, brRes.headers["content-encoding"], brRes.headers.vary], [200, "br", "Accept-Encoding"]);
+        eq(brotliDecompressSync(brRes.body).toString("utf8"), bigJs);
+
+        const gzRes = await rawGet("/assets/app.abc123.js", { "accept-encoding": "gzip" });
+        deq([gzRes.status, gzRes.headers["content-encoding"], gzRes.headers.vary], [200, "gzip", "Accept-Encoding"]);
+        eq(gunzipSync(gzRes.body).toString("utf8"), bigJs);
+
+        const spaRes = await rawGet("/my-project/thr-123", { "accept-encoding": "gzip" });
+        deq([spaRes.status, spaRes.headers["content-encoding"], spaRes.headers.vary], [200, "gzip", "Accept-Encoding"]);
+        ok(gunzipSync(spaRes.body).toString("utf8").includes('<base href="/" />'));
+
+        const apiRes = await rawGet(`/api/threads/${tid}`, { "accept-encoding": "gzip" });
+        deq([apiRes.status, apiRes.headers["content-encoding"], apiRes.headers.vary], [200, "gzip", "Accept-Encoding"]);
+        const parsedApi = JSON.parse(gunzipSync(apiRes.body).toString("utf8")) as { items: StepItem[] };
+        eq(parsedApi.items.length, 60);
     });
 });

@@ -45,7 +45,7 @@ import {
 
 export type HarnessTransportMode = "devshell-rpc" | "ws";
 export const DEFAULT_THREAD_CACHE_TTL_MS = 60_000;
-export const DEFAULT_MAX_CACHED_THREADS = 12;
+export const DEFAULT_MAX_CACHED_THREADS = 24;
 
 export type StateListener = (state: HarnessClientState) => void;
 

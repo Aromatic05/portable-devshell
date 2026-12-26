@@ -98,6 +98,8 @@ export const DEFAULT_MAX_AGENT_DEPTH = 2;
 export const DEFAULT_MAX_AUTO_WAKEUPS = 16;
 const MAX_WAKEUP_SUMMARY_CHARS = 4_000;
 const INSTANCE_CACHE_TTL_MS = 15_000;
+const DIFF_CACHE_TTL_MS = 15_000;
+const COLD_SKILLS_WAIT_MS = 150;
 const MAX_WORKSPACE_FILE_READ_BYTES = 256 * 1024;
 const MAX_WORKSPACE_BFS_ENTRIES = 20_000;
 const TERMINAL_EXEC_TIMEOUT_MS = 30_000;
@@ -714,6 +716,8 @@ export class HarnessOrchestrator {
     readonly #autoWakeupCounts = new Map<string, number>();
     readonly #threadAvailableCommands = new Map<string, readonly C.SlashCommandDescriptor[]>();
     readonly #threadToolSurfaceStats = new Map<string, C.ThreadToolSurfaceStats>();
+    readonly #diffCache = new Map<string, { diff: C.DiffFileRecord[]; fetchedAt: number }>();
+    readonly #diffInFlight = new Map<string, Promise<C.DiffFileRecord[]>>();
     readonly #bgCompaction = new BackgroundCompactionCache();
     readonly #timers = new Map<string, ReturnType<typeof setTimeout>>();
     readonly #keepAwake: KeepAwake;
@@ -722,8 +726,10 @@ export class HarnessOrchestrator {
         entries: ControlInstanceInfo[];
         controlConnected: boolean;
     };
+    #instancesInFlight?: Promise<C.InstanceStatusEntry[]>;
     #lastBroadcastInstancesKey?: string;
     #bridgeEndpointUrl?: string;
+    #closed = false;
     constructor(opts: HarnessOrchestratorOptions) {
         this.store = opts.store;
         this.effects = opts.effects ?? new EffectWorker();
@@ -884,8 +890,10 @@ export class HarnessOrchestrator {
         thread: C.ThreadRecord,
         type: "thread.created" | "thread.updated" = "thread.updated",
     ) => this.#emit({ type, thread }, threadScope(thread));
-    #emitDiff = (t: Pick<C.ThreadRecord, "projectId" | "sid" | "id">, files: C.DiffFileRecord[]) =>
-        this.#emit({ type: "diff.updated", threadId: t.id, files }, threadScope(t));
+    #emitDiff = (t: Pick<C.ThreadRecord, "projectId" | "sid" | "id">, files: C.DiffFileRecord[]) => {
+        this.#diffCache.set(t.id, { diff: files, fetchedAt: Date.now() });
+        return this.#emit({ type: "diff.updated", threadId: t.id, files }, threadScope(t));
+    };
     #emitItem = (
         t: Pick<C.ThreadRecord, "projectId" | "sid" | "id">,
         item: Record<string, unknown>,
@@ -997,9 +1005,14 @@ export class HarnessOrchestrator {
     #clearTimer(key: string): void { const t = this.#timers.get(key); if (t) { clearTimeout(t); this.#timers.delete(key); } }
     #clearThreadTimers(threadId: string): void { for (const p of ["idle-compact", "limit-resume", "snooze"]) this.#clearTimer(`${p}:${threadId}`); }
     async start(): Promise<void> {
+        this.#closed = false;
         this.store.recoverInterruptedRuns();
         await this.providerStatus.hydrate();
-        if (this.#autoBackgroundRefresh) this.providerStatus.scheduleBackgroundRefresh();
+        if (this.#autoBackgroundRefresh) {
+            this.providerStatus.scheduleBackgroundRefresh();
+            this.#refreshInstancesInBackground();
+            void this.getDiscoveredSkills().catch(() => undefined);
+        }
         await this.channels.start();
         this.eventKernel.start();
         this.#setTimer("step-retention", 500, () => { try { this.store.runStepRetention(); } catch { /* ignore */ } });
@@ -1036,6 +1049,8 @@ export class HarnessOrchestrator {
         return { fetched, settledPrs };
     }
     async close(): Promise<void> {
+        this.#closed = true;
+        this.#instancesInFlight = undefined;
         for (const t of this.#timers.values()) clearTimeout(t);
         this.#timers.clear();
         this.#keepAwake.dispose();
@@ -1059,6 +1074,8 @@ export class HarnessOrchestrator {
             this.#pendingDriverTurns,
             this.#queuedTurnsByThread,
             this.#threadToolSurfaceStats,
+            this.#diffCache,
+            this.#diffInFlight,
         ])
             m.clear();
         await this.effects.close();
@@ -1181,11 +1198,9 @@ export class HarnessOrchestrator {
         }) as BridgeScopeGrant;
     }
     async getShellSnapshot(): Promise<C.ShellSnapshot> {
-        const [drivers, instances, skills] = await Promise.all([
-            this.getDriverStatuses(),
-            this.getInstanceStatuses(),
-            this.getDiscoveredSkills(),
-        ]);
+        const drivers = this.providerStatus.getStatuses();
+        const instances = this.#getInstancesForSnapshot();
+        const skills = await this.#getSkillsForSnapshot();
         return this.store.getShellSnapshot({
             drivers,
             instances,
@@ -1199,7 +1214,11 @@ export class HarnessOrchestrator {
     async getThreadDetail(threadId: string): Promise<C.ThreadDetailSnapshot | undefined> {
         const thread = this.store.getThread(threadId);
         if (!thread) return undefined;
-        const diff = await this.getThreadDiff(threadId).catch(() => []);
+        const cached = this.#diffCache.get(threadId);
+        const diff = cached?.diff ?? [];
+        if (!cached || Date.now() - cached.fetchedAt >= DIFF_CACHE_TTL_MS) {
+            this.#refreshDiffInBackground(thread);
+        }
         const base = this.store.getThreadDetail(threadId, diff, {
             availableCommands:
                 this.#threadAvailableCommands.get(threadId) ??
@@ -1217,6 +1236,46 @@ export class HarnessOrchestrator {
                     this.isControlConnected(),
             },
         };
+    }
+    #refreshDiffInBackground(thread: C.ThreadRecord): void {
+        if (this.#closed || this.#diffInFlight.has(thread.id)) return;
+        const prevJson = JSON.stringify(this.#diffCache.get(thread.id)?.diff ?? []);
+        const task = this.getThreadDiff(thread.id)
+            .then((files) => {
+                if (this.#closed) return files;
+                this.#diffCache.set(thread.id, { diff: files, fetchedAt: Date.now() });
+                if (JSON.stringify(files) !== prevJson) {
+                    const latest = this.store.getThread(thread.id);
+                    if (latest) this.#emitDiff(latest, files);
+                }
+                return files;
+            })
+            .catch(() => [] as C.DiffFileRecord[])
+            .finally(() => {
+                if (this.#diffInFlight.get(thread.id) === task) this.#diffInFlight.delete(thread.id);
+            });
+        this.#diffInFlight.set(thread.id, task);
+    }
+    async #getSkillsForSnapshot(): Promise<C.SlashCommandDescriptor[]> {
+        const roots = this.#listLocalProjectRoots();
+        const cached = this.skillScanner.getCached(roots);
+        if (cached) {
+            if (!cached.fresh && !this.#closed)
+                void this.skillScanner.scan(roots, true).catch(() => undefined);
+            return cached.skills;
+        }
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        try {
+            return await Promise.race([
+                this.skillScanner.scan(roots).catch(() => [] as C.SlashCommandDescriptor[]),
+                new Promise<C.SlashCommandDescriptor[]>((resolve) => {
+                    timer = setTimeout(() => resolve([]), COLD_SKILLS_WAIT_MS);
+                    timer.unref?.();
+                }),
+            ]);
+        } finally {
+            if (timer !== undefined) clearTimeout(timer);
+        }
     }
     invalidateDriverStatusCache = (): void => this.providerStatus.invalidateMemoryCache();
     getDriverStatuses = (force = false): Promise<C.DriverStatusEntry[]> =>
@@ -1298,23 +1357,57 @@ export class HarnessOrchestrator {
             ? { isLocalHost: true, resolvedName: "local", kind: "local", homeDirectory: homedir() }
             : { isLocalHost: false, resolvedName: trimmed };
     }
+    #toInstanceStatuses(
+        entries: readonly ControlInstanceInfo[],
+        controlConnected: boolean,
+    ): C.InstanceStatusEntry[] {
+        return controlConnected && entries.length
+            ? entries.map(
+                  (e) =>
+                      compactObj({
+                          name: e.name,
+                          ready: e.ready,
+                          kind: e.kind,
+                          homeDirectory: e.homeDirectory,
+                          remoteAllowed: e.remoteAllowed,
+                      }) as C.InstanceStatusEntry,
+              )
+            : [{ name: "local", ready: true, kind: "local", homeDirectory: homedir() }];
+    }
+    #refreshInstancesInBackground(): void {
+        if (this.#closed || !this.#controlClient || this.#instancesInFlight) return;
+        const task = this.getInstanceStatuses()
+            .catch(() => this.#toInstanceStatuses([], false))
+            .finally(() => {
+                if (this.#instancesInFlight === task) this.#instancesInFlight = undefined;
+            });
+        this.#instancesInFlight = task;
+    }
+    #getInstancesForSnapshot(): C.InstanceStatusEntry[] {
+        if (!this.#controlClient) return this.#toInstanceStatuses([], false);
+        if (this.#instanceCache) {
+            if (Date.now() >= this.#instanceCache.expiresAt) this.#refreshInstancesInBackground();
+            return this.#toInstanceStatuses(
+                this.#instanceCache.entries,
+                this.#instanceCache.controlConnected,
+            );
+        }
+        const fallback = this.#toInstanceStatuses([], false);
+        if (this.#lastBroadcastInstancesKey === undefined) {
+            this.#lastBroadcastInstancesKey = JSON.stringify({
+                controlConnected: false,
+                statuses: fallback,
+            });
+        }
+        this.#refreshInstancesInBackground();
+        return fallback;
+    }
     async getInstanceStatuses(): Promise<C.InstanceStatusEntry[]> {
         const { entries, controlConnected } = await this.#fetchControlInstances(true);
-        const statuses: C.InstanceStatusEntry[] =
-            controlConnected && entries.length
-                ? entries.map(
-                      (e) =>
-                          compactObj({
-                              name: e.name,
-                              ready: e.ready,
-                              kind: e.kind,
-                              homeDirectory: e.homeDirectory,
-                              remoteAllowed: e.remoteAllowed,
-                          }) as C.InstanceStatusEntry,
-                  )
-                : [{ name: "local", ready: true, kind: "local", homeDirectory: homedir() }];
+        const statuses = this.#toInstanceStatuses(entries, controlConnected);
         const key = JSON.stringify({ controlConnected, statuses });
         if (
+            !this.#closed &&
             this.#lastBroadcastInstancesKey !== undefined &&
             this.#lastBroadcastInstancesKey !== key
         ) {
@@ -1698,9 +1791,13 @@ export class HarnessOrchestrator {
                 fail("invalid_request", formatErrorMessage(e));
             }
         }
-        return await this.#withThreadVcs(threadId, (vcs, wp) =>
+        const files = await this.#withThreadVcs(threadId, (vcs, wp) =>
             vcs.getWorkingDiff(wp, safeBase, { ignoreWhitespace }),
         ).catch(() => []);
+        if (!safeBase && !ignoreWhitespace && !this.#closed) {
+            this.#diffCache.set(threadId, { diff: files, fetchedAt: Date.now() });
+        }
+        return files;
     }
     async #runVcsMutation(
         threadId: string,
@@ -2383,6 +2480,7 @@ export class HarnessOrchestrator {
         this.#abortEpochs.delete(thread.id);
         this.#threadAvailableCommands.delete(thread.id);
         this.#threadToolSurfaceStats.delete(thread.id);
+        this.#diffCache.delete(thread.id);
         if (
             thread.target.worktree &&
             (await this.resolveInstanceLocality(thread.target.instance)).isLocalHost
@@ -3718,11 +3816,10 @@ export class HarnessOrchestrator {
                             kind: "diff_summary",
                             id: `diff:${turnId}`,
                             turnId,
-                            files: diff.map(({ path, additions, deletions, patch }) => ({
+                            files: diff.map(({ path, additions, deletions }) => ({
                                 path,
                                 additions,
                                 deletions,
-                                patch,
                             })),
                             checkpointRef,
                         }),

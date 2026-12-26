@@ -87,6 +87,7 @@ const BUILTIN_DRIVER_IDS = new Set([
     "acp-generic",
 ]);
 const GLOBAL_SETTINGS_ROW_ID = "default";
+const DEFAULT_THREAD_DETAIL_ITEM_LIMIT = 60;
 const MIGRATION_DRIVER_GLOBAL_DEFAULTS_V1 = "migrated_driver_global_defaults_v1";
 export const MAX_TOOL_CALL_OUTPUT_BYTES = 512 * 1024;
 const TOOL_OUTPUT_HEAD_BYTES = 64 * 1024;
@@ -113,6 +114,13 @@ const toFtsQuery = (q: string): string =>
                 : (word ?? "").replace(/[^\p{L}\p{N}_]+/gu, " ").trim().split(/\s+/u).filter(Boolean).map((t) => `"${t}"*`),
         )
         .join(" AND ");
+function stripDiffSummaryPatch(item: C.StepItem): C.StepItem {
+    if (item.kind !== "diff_summary" || !item.files.some((f) => f.patch !== undefined)) return item;
+    return {
+        ...item,
+        files: item.files.map(({ path, additions, deletions }) => ({ path, additions, deletions })),
+    };
+}
 function extractItemIndexText(item: C.StepItem): string {
     if (item.kind === "tool_call") return `${item.toolName} ${item.output ?? ""} ${item.error ?? ""}`.slice(0, 8_000);
     if (item.kind === "agent_event") return `${item.targetPath} ${item.summary}`;
@@ -430,6 +438,7 @@ CREATE TABLE IF NOT EXISTS threads (id TEXT PRIMARY KEY, sid TEXT NOT NULL, proj
 CREATE INDEX IF NOT EXISTS idx_threads_sid_path ON threads(sid, path);
 CREATE INDEX IF NOT EXISTS idx_threads_parent ON threads(parent_thread_id);
 CREATE INDEX IF NOT EXISTS idx_threads_project ON threads(project_id);
+CREATE INDEX IF NOT EXISTS idx_threads_lifecycle_updated ON threads(lifecycle, updated_at);
 CREATE TABLE IF NOT EXISTS turns (id TEXT PRIMARY KEY, thread_id TEXT NOT NULL, state TEXT NOT NULL, input_text TEXT NOT NULL, mode TEXT NOT NULL, reasoning_effort TEXT, approval_profile TEXT, checkpoint_ref TEXT, error TEXT, token_usage_json TEXT, started_at TEXT NOT NULL, finished_at TEXT);
 CREATE INDEX IF NOT EXISTS idx_turns_thread ON turns(thread_id, started_at);
 CREATE TABLE IF NOT EXISTS queued_turns (id TEXT PRIMARY KEY, thread_id TEXT NOT NULL, state TEXT NOT NULL, input_text TEXT NOT NULL, mode TEXT NOT NULL, reasoning_effort TEXT, approval_profile TEXT, started_at TEXT NOT NULL);
@@ -479,7 +488,7 @@ export class EventStore {
         this.#maxEvents = options.maxEvents ?? 50_000;
         this.#db = new DatabaseSync(dbPath);
         this.#db.exec(
-            "PRAGMA busy_timeout = 5000; PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA foreign_keys = ON;",
+            "PRAGMA busy_timeout = 5000; PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA temp_store = MEMORY; PRAGMA foreign_keys = ON;",
         );
         this.#initSchema();
         this.#loadMeta();
@@ -660,7 +669,9 @@ export class EventStore {
     ): C.ThreadDetailSnapshot | undefined {
         const thread = this.getThread(threadId);
         if (!thread) return undefined;
-        const page = this.listItemsPage(threadId, { limit: extras.itemLimit ?? 200 });
+        const page = this.listItemsPage(threadId, {
+            limit: extras.itemLimit ?? DEFAULT_THREAD_DETAIL_ITEM_LIMIT,
+        });
         return {
             eventLogId: this.#eventLogId,
             seq: this.#seq,
@@ -784,7 +795,9 @@ export class EventStore {
             ...(before ? [threadId, opts.beforeSeq!, limit + 1] : [threadId, limit + 1]),
         );
         const hasMore = rows.length > limit;
-        const items = (hasMore ? rows.slice(0, limit) : rows).reverse().map((r) => json<C.StepItem>(r.payload_json));
+        const items = (hasMore ? rows.slice(0, limit) : rows)
+            .reverse()
+            .map((r) => stripDiffSummaryPatch(json<C.StepItem>(r.payload_json)));
         return { items, hasMore, ...compactObj({ oldestSeq: items[0]?.seq }) };
     }
     runStepRetention(nowMs = Date.now()): { prunedItems: number } {

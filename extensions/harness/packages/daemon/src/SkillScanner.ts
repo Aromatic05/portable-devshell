@@ -171,6 +171,7 @@ export class SkillScanner {
     readonly #maxInjectBytes: number;
     readonly #maxSkillsPerTurn: number;
     readonly #cache = new Map<string, { expiresAt: number; skills: SlashCommandDescriptor[] }>();
+    readonly #inFlight = new Map<string, Promise<SlashCommandDescriptor[]>>();
     constructor(options: SkillScannerOptions = {}) {
         this.#homeDir = options.homeDir ?? homedir();
         this.#cacheTtlMs = options.cacheTtlMs ?? 60_000;
@@ -182,6 +183,28 @@ export class SkillScanner {
     invalidateCache = (): void => {
         this.#cache.clear();
     };
+    #normalizeRoots(workspaceRoots: readonly string[] = []): {
+        readonly normRoots: string[];
+        readonly key: string;
+    } {
+        const normRoots = [
+            ...new Set(
+                workspaceRoots
+                    .map((s) => s.trim())
+                    .filter(Boolean)
+                    .map((s) => resolve(s)),
+            ),
+        ];
+        return { normRoots, key: JSON.stringify(normRoots) };
+    }
+    getCached(
+        workspaceRoots: readonly string[] = [],
+    ): { readonly skills: SlashCommandDescriptor[]; readonly fresh: boolean } | undefined {
+        if (this.#cacheTtlMs <= 0) return undefined;
+        const { key } = this.#normalizeRoots(workspaceRoots);
+        const cached = this.#cache.get(key);
+        return cached ? { skills: cached.skills, fresh: Date.now() < cached.expiresAt } : undefined;
+    }
     buildScanRoots(workspaceRoots: readonly string[] = []): SkillScanRoot[] {
         const roots: SkillScanRoot[] = [];
         const seen = new Set<string>();
@@ -219,62 +242,62 @@ export class SkillScanner {
         workspaceRoots: readonly string[] = [],
         forceRefresh = false,
     ): Promise<SlashCommandDescriptor[]> {
-        const normRoots = [
-            ...new Set(
-                workspaceRoots
-                    .map((s) => s.trim())
-                    .filter(Boolean)
-                    .map((s) => resolve(s)),
-            ),
-        ];
-        const key = JSON.stringify(normRoots);
+        const { normRoots, key } = this.#normalizeRoots(workspaceRoots);
         const cached = !forceRefresh && this.#cacheTtlMs > 0 ? this.#cache.get(key) : undefined;
         if (cached && Date.now() < cached.expiresAt) return cached.skills;
-        const byName = new Map<string, SlashCommandDescriptor>();
-        let scanned = 0;
-        for (const root of this.buildScanRoots(normRoots)) {
-            if (scanned >= this.#maxEntries) break;
-            const realRoot = await realpath(root.dir).catch(() => undefined);
-            const dirents = realRoot
-                ? await readdir(root.dir, { withFileTypes: true }).catch(() => undefined)
-                : undefined;
-            if (!realRoot || !dirents) continue;
-            for (const entry of dirents.sort((a, b) => a.name.localeCompare(b.name))) {
+        const existing = !forceRefresh ? this.#inFlight.get(key) : undefined;
+        if (existing) return existing;
+        const run = (async (): Promise<SlashCommandDescriptor[]> => {
+            const byName = new Map<string, SlashCommandDescriptor>();
+            let scanned = 0;
+            for (const root of this.buildScanRoots(normRoots)) {
                 if (scanned >= this.#maxEntries) break;
-                if (entry.isSymbolicLink() || !entry.isDirectory()) continue;
-                scanned += 1;
-                const dirPath = join(root.dir, entry.name);
-                const okDir = await lstat(dirPath)
-                    .then(
-                        async (st) =>
-                            !st.isSymbolicLink() &&
-                            st.isDirectory() &&
-                            isPathWithinRoot(realRoot, await realpath(dirPath)),
-                    )
-                    .catch(() => false);
-                if (!okDir) continue;
-                const skillPath = join(dirPath, "SKILL.md");
-                const raw = await readSafeSkillFile(skillPath, [realRoot], this.#maxFileBytes);
-                if (raw === undefined) continue;
-                const meta = parseSkillFrontmatter(raw);
-                if (!meta.userInvocable) continue;
-                const name = meta.name || entry.name;
-                if (!byName.has(name.toLowerCase())) {
-                    byName.set(name.toLowerCase(), {
-                        name,
-                        description: meta.description || `Skill ${name}`,
-                        source: "skill",
-                        scope: root.scope,
-                        skillPath,
-                        ...compactObj({ argumentHint: meta.argumentHint }),
-                    });
+                const realRoot = await realpath(root.dir).catch(() => undefined);
+                const dirents = realRoot
+                    ? await readdir(root.dir, { withFileTypes: true }).catch(() => undefined)
+                    : undefined;
+                if (!realRoot || !dirents) continue;
+                for (const entry of dirents.sort((a, b) => a.name.localeCompare(b.name))) {
+                    if (scanned >= this.#maxEntries) break;
+                    if (entry.isSymbolicLink() || !entry.isDirectory()) continue;
+                    scanned += 1;
+                    const dirPath = join(root.dir, entry.name);
+                    const okDir = await lstat(dirPath)
+                        .then(
+                            async (st) =>
+                                !st.isSymbolicLink() &&
+                                st.isDirectory() &&
+                                isPathWithinRoot(realRoot, await realpath(dirPath)),
+                        )
+                        .catch(() => false);
+                    if (!okDir) continue;
+                    const skillPath = join(dirPath, "SKILL.md");
+                    const raw = await readSafeSkillFile(skillPath, [realRoot], this.#maxFileBytes);
+                    if (raw === undefined) continue;
+                    const meta = parseSkillFrontmatter(raw);
+                    if (!meta.userInvocable) continue;
+                    const name = meta.name || entry.name;
+                    if (!byName.has(name.toLowerCase())) {
+                        byName.set(name.toLowerCase(), {
+                            name,
+                            description: meta.description || `Skill ${name}`,
+                            source: "skill",
+                            scope: root.scope,
+                            skillPath,
+                            ...compactObj({ argumentHint: meta.argumentHint }),
+                        });
+                    }
                 }
             }
-        }
-        const skills = [...byName.values()];
-        if (this.#cacheTtlMs > 0)
-            this.#cache.set(key, { expiresAt: Date.now() + this.#cacheTtlMs, skills });
-        return skills;
+            const skills = [...byName.values()];
+            if (this.#cacheTtlMs > 0)
+                this.#cache.set(key, { expiresAt: Date.now() + this.#cacheTtlMs, skills });
+            return skills;
+        })().finally(() => {
+            if (this.#inFlight.get(key) === run) this.#inFlight.delete(key);
+        });
+        this.#inFlight.set(key, run);
+        return run;
     }
     async expandSkillsForPrompt(
         inputText: string,

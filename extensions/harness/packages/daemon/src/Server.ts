@@ -4,6 +4,8 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import type { AddressInfo } from "node:net";
 import { extname, join, resolve } from "node:path";
 import type { Duplex } from "node:stream";
+import { promisify } from "node:util";
+import { brotliCompress, constants as zlibConstants, gzip, gzipSync } from "node:zlib";
 
 import { HARNESS_PROTOCOL_VERSION } from "@portable-devshell/harness-contracts";
 import type * as C from "@portable-devshell/harness-contracts";
@@ -43,7 +45,25 @@ const ATT_TOKEN_TTL_MS = 86_400_000;
 const MAX_REPLAY_EVENTS = 1_000;
 const MAX_REPLAY_BYTES = 2 * 1024 * 1024;
 const WS_CHUNK_BYTES = 1 * 1024 * 1024;
+const WS_DEFLATE_THRESHOLD = 1024;
+const JSON_GZIP_MIN_BYTES = 2048;
+const STATIC_COMPRESS_MIN_BYTES = 1024;
+const STATIC_CACHE_MAX_ENTRIES = 128;
+const STATIC_CACHE_MAX_BYTES = 32 * 1024 * 1024;
+const STATIC_CACHE_MAX_FILE_BYTES = 8 * 1024 * 1024;
 const DELTA_COALESCE_MS = 32;
+const gzipAsync = promisify(gzip);
+const brotliAsync = promisify(brotliCompress);
+const COMPRESSIBLE_EXTS = new Set([
+    ".html",
+    ".js",
+    ".mjs",
+    ".css",
+    ".json",
+    ".svg",
+    ".txt",
+    ".map",
+]);
 const SAFE_ATT_ID = /^[A-Za-z0-9-]+$/u;
 const SAFE_MIME_RE = /^[a-z0-9][a-z0-9!#$&^_.+-]{0,63}\/[a-z0-9][a-z0-9!#$&^_.+-]{0,63}$/u;
 const SAFE_INLINE_MIMES = new Set([
@@ -113,6 +133,12 @@ interface StoredAttachmentMeta {
     readonly mimeType: string;
     readonly size: number;
 }
+interface StaticCacheEntry {
+    readonly mtimeMs: number;
+    readonly raw: Buffer;
+    br?: Buffer;
+    gzip?: Buffer;
+}
 const constEq = constantTimeEqual;
 const firstHeader = (req: IncomingMessage, name: string): string | undefined => {
     const v = firstHeaderRaw(req.headers, name);
@@ -173,12 +199,34 @@ function stripBasePrefix(pathname: string, basePath?: string): string {
     }
     return pathname;
 }
-function writeJson(res: ServerResponse, status: number, payload: unknown): void {
-    const body = JSON.stringify(payload);
+function acceptsEncoding(header: string | undefined, enc: "br" | "gzip"): boolean {
+    if (!header) return false;
+    for (const part of header.split(",")) {
+        const [rawName, ...params] = part.trim().toLowerCase().split(";");
+        if (rawName?.trim() !== enc) continue;
+        const qParam = params.find((p) => p.trim().startsWith("q="));
+        if (qParam) {
+            const q = Number.parseFloat(qParam.split("=")[1] ?? "1");
+            if (!Number.isFinite(q) || q <= 0) return false;
+        }
+        return true;
+    }
+    return false;
+}
+function writeJson(
+    res: ServerResponse,
+    status: number,
+    payload: unknown,
+    acceptEncoding?: string,
+): void {
+    const raw = Buffer.from(JSON.stringify(payload), "utf8");
+    const useGzip = raw.byteLength >= JSON_GZIP_MIN_BYTES && acceptsEncoding(acceptEncoding, "gzip");
+    const body = useGzip ? gzipSync(raw, { level: 1 }) : raw;
     res.writeHead(status, {
         "content-type": "application/json; charset=utf-8",
-        "content-length": Buffer.byteLength(body),
+        "content-length": body.byteLength,
         "cache-control": "no-store",
+        ...(useGzip ? { "content-encoding": "gzip", vary: "Accept-Encoding" } : {}),
     });
     res.end(body);
 }
@@ -240,6 +288,8 @@ export class HarnessDaemonServer {
     readonly #clients = new Set<WsClientSession>();
     readonly #rpcClients = new Set<RpcClientSession>();
     readonly #terminalClients = new Set<{ readonly socket: WebSocket; alive: boolean }>();
+    readonly #staticCache = new Map<string, StaticCacheEntry>();
+    #staticCacheBytes = 0;
     #unsubscribeStore?: () => void;
     constructor(opts: HarnessDaemonServerOptions) {
         this.#orch = opts.orchestrator;
@@ -256,10 +306,15 @@ export class HarnessDaemonServer {
                 if (!res.headersSent) writeJson(res, 500, { ok: false, ...errInfo(err) });
             });
         });
-        const wss = new WebSocketServer({ noServer: true, maxPayload: WS_MAX_PAYLOAD });
+        const wss = new WebSocketServer({
+            noServer: true,
+            maxPayload: WS_MAX_PAYLOAD,
+            perMessageDeflate: { threshold: WS_DEFLATE_THRESHOLD },
+        });
         const rpcWss = new WebSocketServer({
             noServer: true,
             maxPayload: WS_MAX_PAYLOAD,
+            perMessageDeflate: { threshold: WS_DEFLATE_THRESHOLD },
             handleProtocols: (p) =>
                 p.has(HARNESS_DEVSHELL_RPC_SUBPROTOCOL) ? HARNESS_DEVSHELL_RPC_SUBPROTOCOL : false,
         });
@@ -360,6 +415,8 @@ export class HarnessDaemonServer {
         }
         this.#clients.clear();
         this.#terminalClients.clear();
+        this.#staticCache.clear();
+        this.#staticCacheBytes = 0;
         for (const rc of [...this.#rpcClients]) rc.close();
         this.#rpcClients.clear();
         for (const server of [this.#wss, this.#rpcWss, this.#terminalWss]) {
@@ -425,10 +482,11 @@ export class HarnessDaemonServer {
         res: ServerResponse,
         fn: () => Promise<unknown>,
         defaultStatus = 400,
+        acceptEncoding?: string,
     ): Promise<void> {
         try {
             const payload = await fn();
-            if (!res.headersSent) writeJson(res, 200, payload);
+            if (!res.headersSent) writeJson(res, 200, payload, acceptEncoding);
         } catch (err) {
             if (!res.headersSent) {
                 const info = errInfo(err);
@@ -500,7 +558,7 @@ export class HarnessDaemonServer {
                     return;
                 }
             }
-            if (await this.#serveStatic(route, method === "HEAD", res, fwdPrefix)) return;
+            if (await this.#serveStatic(req, route, method === "HEAD", res, fwdPrefix)) return;
         }
         writeErr(res, 404, "not_found", `Not found: ${route}`);
     }
@@ -582,38 +640,53 @@ export class HarnessDaemonServer {
               )
             : this.#isAuthorized(req, url);
         if (!authed) return writeErr(res, 401, "unauthorized", "Unauthorized");
+        const ae = firstHeader(req, "accept-encoding");
         if (method === "GET" && route === "/api/shell")
-            return writeJson(res, 200, await this.#orch.getShellSnapshot());
+            return writeJson(res, 200, await this.#orch.getShellSnapshot(), ae);
         if (method === "GET" && route === "/api/bots") {
-            return writeJson(res, 200, {
-                bots: this.#orch.channels.listBotStatuses(),
-                botAdapters: this.#orch.channels.listAdapterDescriptors(),
-            });
+            return writeJson(
+                res,
+                200,
+                {
+                    bots: this.#orch.channels.listBotStatuses(),
+                    botAdapters: this.#orch.channels.listAdapterDescriptors(),
+                },
+                ae,
+            );
         }
         if (method === "GET" && route === "/api/fs/dirs") {
             const ih = url.searchParams.get("includeHidden");
-            return await this.#runApi(res, () =>
-                this.#orch.browseDirectory({
-                    includeHidden: ih === "true" || ih === "1",
-                    ...compactObj({
-                        instance: url.searchParams.get("instance") ?? undefined,
-                        path: url.searchParams.get("path") ?? undefined,
+            return await this.#runApi(
+                res,
+                () =>
+                    this.#orch.browseDirectory({
+                        includeHidden: ih === "true" || ih === "1",
+                        ...compactObj({
+                            instance: url.searchParams.get("instance") ?? undefined,
+                            path: url.searchParams.get("path") ?? undefined,
+                        }),
                     }),
-                }),
+                400,
+                ae,
             );
         }
         if (method === "GET" && route === "/api/threads/search") {
             const lim = Number.parseInt(url.searchParams.get("limit") ?? "", 10);
-            return writeJson(res, 200, {
-                threads: this.#orch.store.searchThreads(
-                    url.searchParams.get("q") ?? "",
-                    compactObj({
-                        projectId: url.searchParams.get("projectId") || undefined,
-                        sid: url.searchParams.get("sid") || undefined,
-                        limit: Number.isFinite(lim) ? lim : undefined,
-                    }),
-                ),
-            });
+            return writeJson(
+                res,
+                200,
+                {
+                    threads: this.#orch.store.searchThreads(
+                        url.searchParams.get("q") ?? "",
+                        compactObj({
+                            projectId: url.searchParams.get("projectId") || undefined,
+                            sid: url.searchParams.get("sid") || undefined,
+                            limit: Number.isFinite(lim) ? lim : undefined,
+                        }),
+                    ),
+                },
+                ae,
+            );
         }
         const vcsM =
             method === "POST"
@@ -639,14 +712,14 @@ export class HarnessDaemonServer {
             const tid = decodeURIComponent(route.slice("/api/threads/".length));
             const detail = await this.#orch.getThreadDetail(tid);
             return detail
-                ? writeJson(res, 200, detail)
+                ? writeJson(res, 200, detail, ae)
                 : writeErr(res, 404, "thread.not_found", `Thread "${tid}" not found.`);
         }
         if (method === "POST" && route === "/api/attachments")
             return await this.#handleAttachmentUpload(req, res);
         if (isAttGet && attId) return await this.#handleAttachmentDownload(res, attId);
         if (method === "GET" && route === "/api/memories")
-            return writeJson(res, 200, { memories: this.#queryMemories(url) });
+            return writeJson(res, 200, { memories: this.#queryMemories(url) }, ae);
         if (method === "POST" && route === "/api/commands") {
             const r = await this.#readBodyOr400(req, res);
             if (!r.ok) return;
@@ -747,18 +820,24 @@ export class HarnessDaemonServer {
         threadId: string,
         action: string,
     ): Promise<void> {
+        const ae = firstHeader(req, "accept-encoding");
         if (method === "GET" && action === "files") {
             const raw = Number.parseInt(url.searchParams.get("limit") ?? "100", 10);
             const limit = Math.min(Math.max(1, Number.isFinite(raw) ? raw : 100), 500);
             const inc = url.searchParams.get("includeDirs");
-            return await this.#runApi(res, async () => ({
-                files: await this.#orch.listThreadFiles(
-                    threadId,
-                    url.searchParams.get("q") ?? "",
-                    limit,
-                    { includeDirs: inc === "true" || inc === "1" },
-                ),
-            }));
+            return await this.#runApi(
+                res,
+                async () => ({
+                    files: await this.#orch.listThreadFiles(
+                        threadId,
+                        url.searchParams.get("q") ?? "",
+                        limit,
+                        { includeDirs: inc === "true" || inc === "1" },
+                    ),
+                }),
+                400,
+                ae,
+            );
         }
         if (method === "GET" && action === "file") {
             const p = url.searchParams.get("path");
@@ -769,7 +848,7 @@ export class HarnessDaemonServer {
                     "invalid_request",
                     "Missing required 'path' query parameter.",
                 );
-            return await this.#runApi(res, () => this.#orch.readThreadFile(threadId, p));
+            return await this.#runApi(res, () => this.#orch.readThreadFile(threadId, p), 400, ae);
         }
         if (method === "POST" && action === "exec") {
             const r = await this.#readBodyOr400(req, res);
@@ -803,19 +882,29 @@ export class HarnessDaemonServer {
             if (action === "ports")
                 return await this.#runApi(res, async () => ({ ports: await scanListeningPorts(this.#terminals.getThreadPids(threadId)) }));
             const intParam = (k: string) => { const n = Number.parseInt(url.searchParams.get(k) ?? "", 10); return Number.isFinite(n) ? n : undefined; };
-            return writeJson(res, 200, this.#orch.store.listItemsPage(threadId, compactObj({ beforeSeq: intParam("beforeSeq"), limit: intParam("limit") })));
+            return writeJson(
+                res,
+                200,
+                this.#orch.store.listItemsPage(threadId, compactObj({ beforeSeq: intParam("beforeSeq"), limit: intParam("limit") })),
+                ae,
+            );
         }
         if (method === "GET" && action === "vcs")
-            return await this.#runApi(res, () => this.#orch.getThreadVcsStatus(threadId));
+            return await this.#runApi(res, () => this.#orch.getThreadVcsStatus(threadId), 400, ae);
         if (method === "GET" && action === "diff") {
             const iw = url.searchParams.get("ignoreWhitespace");
-            return await this.#runApi(res, async () => ({
-                files: await this.#orch.getThreadDiff(
-                    threadId,
-                    url.searchParams.get("baseRef") ?? undefined,
-                    { ignoreWhitespace: iw === "1" || iw === "true" },
-                ),
-            }));
+            return await this.#runApi(
+                res,
+                async () => ({
+                    files: await this.#orch.getThreadDiff(
+                        threadId,
+                        url.searchParams.get("baseRef") ?? undefined,
+                        { ignoreWhitespace: iw === "1" || iw === "true" },
+                    ),
+                }),
+                400,
+                ae,
+            );
         }
         writeErr(res, 404, "not_found", `Unknown route: ${action}`);
     }
@@ -921,7 +1010,32 @@ export class HarnessDaemonServer {
             }),
         });
     }
+    #entryBytes = (e: StaticCacheEntry): number =>
+        e.raw.byteLength + (e.br?.byteLength ?? 0) + (e.gzip?.byteLength ?? 0);
+    #evictStaticCache(): void {
+        while (
+            this.#staticCache.size > STATIC_CACHE_MAX_ENTRIES ||
+            this.#staticCacheBytes > STATIC_CACHE_MAX_BYTES
+        ) {
+            const oldestKey = this.#staticCache.keys().next().value as string | undefined;
+            if (oldestKey === undefined) break;
+            const evicted = this.#staticCache.get(oldestKey);
+            this.#staticCache.delete(oldestKey);
+            if (evicted) this.#staticCacheBytes -= this.#entryBytes(evicted);
+        }
+    }
+    #putStaticCache(key: string, entry: StaticCacheEntry): void {
+        const prev = this.#staticCache.get(key);
+        if (prev) {
+            this.#staticCacheBytes -= this.#entryBytes(prev);
+            this.#staticCache.delete(key);
+        }
+        this.#staticCache.set(key, entry);
+        this.#staticCacheBytes += this.#entryBytes(entry);
+        this.#evictStaticCache();
+    }
     async #serveStatic(
+        req: IncomingMessage,
         route: string,
         headOnly: boolean,
         res: ServerResponse,
@@ -931,29 +1045,82 @@ export class HarnessDaemonServer {
         const rel = route === "/" ? "index.html" : route.replace(/^\/+/u, "");
         const candidate = resolve(this.#webDistDir, rel);
         if (!isPathWithinRoot(this.#webDistDir, candidate)) return false;
-        const isFile = async (p: string): Promise<boolean> =>
+        const statFile = async (p: string) =>
             await stat(p)
-                .then((s) => s.isFile())
-                .catch(() => false);
-        let target: string | undefined = (await isFile(candidate)) ? candidate : undefined;
-        if (!target && !extname(rel)) {
+                .then((s) => (s.isFile() ? s : undefined))
+                .catch(() => undefined);
+        let target: string | undefined;
+        let fileStat = await statFile(candidate);
+        if (fileStat) {
+            target = candidate;
+        } else if (!extname(rel)) {
             const fb = join(this.#webDistDir, "index.html");
-            if (await isFile(fb)) target = fb;
+            fileStat = await statFile(fb);
+            if (fileStat) target = fb;
         }
-        if (!target) return false;
-        let data: Buffer = await readFile(target);
+        if (!target || !fileStat) return false;
         const ext = extname(target).toLowerCase();
-        if (fwdPrefix && ext === ".html")
-            data = Buffer.from(injectBaseHref(data.toString("utf8"), `${fwdPrefix}/`), "utf8");
+        const cacheKey = ext === ".html" ? `${target}\0${fwdPrefix ?? ""}` : target;
+        let entry = this.#staticCache.get(cacheKey);
+        const cacheable = fileStat.size <= STATIC_CACHE_MAX_FILE_BYTES;
+        if (entry && entry.mtimeMs === fileStat.mtimeMs) {
+            this.#staticCache.delete(cacheKey);
+            this.#staticCache.set(cacheKey, entry);
+        } else {
+            let raw: Buffer = await readFile(target);
+            if (ext === ".html")
+                raw = Buffer.from(
+                    injectBaseHref(raw.toString("utf8"), fwdPrefix ? `${fwdPrefix}/` : "/"),
+                    "utf8",
+                );
+            entry = { mtimeMs: fileStat.mtimeMs, raw };
+            if (cacheable) this.#putStaticCache(cacheKey, entry);
+        }
+        const compressible =
+            COMPRESSIBLE_EXTS.has(ext) && entry.raw.byteLength >= STATIC_COMPRESS_MIN_BYTES;
+        let encoding: "br" | "gzip" | undefined;
+        let body = entry.raw;
+        if (compressible) {
+            const ae = firstHeader(req, "accept-encoding");
+            if (acceptsEncoding(ae, "br")) {
+                if (!entry.br) {
+                    entry.br = await brotliAsync(entry.raw, {
+                        params: { [zlibConstants.BROTLI_PARAM_QUALITY]: 4 },
+                    });
+                    if (cacheable && this.#staticCache.get(cacheKey) === entry) {
+                        this.#staticCacheBytes += entry.br.byteLength;
+                        this.#evictStaticCache();
+                    }
+                }
+                if (entry.br.byteLength < entry.raw.byteLength) {
+                    encoding = "br";
+                    body = entry.br;
+                }
+            } else if (acceptsEncoding(ae, "gzip")) {
+                if (!entry.gzip) {
+                    entry.gzip = await gzipAsync(entry.raw, { level: 6 });
+                    if (cacheable && this.#staticCache.get(cacheKey) === entry) {
+                        this.#staticCacheBytes += entry.gzip.byteLength;
+                        this.#evictStaticCache();
+                    }
+                }
+                if (entry.gzip.byteLength < entry.raw.byteLength) {
+                    encoding = "gzip";
+                    body = entry.gzip;
+                }
+            }
+        }
         res.writeHead(200, {
             "content-type": MIME_TYPES[ext] ?? "application/octet-stream",
-            "content-length": data.byteLength,
+            "content-length": body.byteLength,
             "cache-control": target.includes("/assets/")
                 ? "public, max-age=31536000, immutable"
                 : "no-cache",
+            ...(compressible ? { vary: "Accept-Encoding" } : {}),
+            ...(encoding ? { "content-encoding": encoding } : {}),
         });
         if (headOnly) res.end();
-        else res.end(data);
+        else res.end(body);
         return true;
     }
     #listReplayable(
