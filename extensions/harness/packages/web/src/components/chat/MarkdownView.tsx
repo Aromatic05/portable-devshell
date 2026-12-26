@@ -93,8 +93,49 @@ function isSafeRunnable(cmd: string): boolean {
     return true;
 }
 
+function safeDecodeUriComponent(raw: string): string {
+    try {
+        return decodeURIComponent(raw);
+    } catch {
+        return raw;
+    }
+}
+
 export function parseWorkspaceFileRef(raw: string): ParsedFileRef | null {
     const t = raw.trim();
+    if (/^file:\/\//iu.test(t)) {
+        if (t.length > 1024 || /[\r\n\t\x00-\x1f\x7f]/u.test(t)) return null;
+        let rawBody = t.replace(/^file:\/\/(?:localhost(?=\/))?/iu, "");
+        let line: number | undefined;
+        const hashIdx = rawBody.indexOf("#");
+        if (hashIdx !== -1) {
+            const frag = rawBody.slice(hashIdx + 1);
+            const lm = /^L(\d+)(?:-L?\d+)?$/iu.exec(frag);
+            if (lm) {
+                const n = Number.parseInt(lm[1], 10);
+                if (n > 0) line = n;
+            }
+            rawBody = rawBody.slice(0, hashIdx);
+        }
+        const queryIdx = rawBody.indexOf("?");
+        if (queryIdx !== -1) rawBody = rawBody.slice(0, queryIdx);
+        let p = safeDecodeUriComponent(rawBody).replace(/\\/gu, "/");
+        if (line === undefined) {
+            const cm = /:(\d+)(?::\d+)?$/u.exec(p);
+            if (cm) {
+                const n = Number.parseInt(cm[1], 10);
+                if (n > 0) {
+                    line = n;
+                    p = p.slice(0, cm.index);
+                }
+            }
+        }
+        if (/^\/[A-Za-z]:\//u.test(p)) p = p.slice(1);
+        if (!p || p.endsWith("/") || /[\x00-\x1f\x7f]/u.test(p)) return null;
+        const slash = p.lastIndexOf("/");
+        const name = slash === -1 ? p : p.slice(slash + 1);
+        return name ? { path: p, line } : null;
+    }
     if (
         t.length < 3 ||
         t.length > 260 ||

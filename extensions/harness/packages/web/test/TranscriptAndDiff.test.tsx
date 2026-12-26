@@ -1,7 +1,8 @@
+import type { HarnessClient } from "@portable-devshell/harness-client-runtime";
 import type { ThreadPlanStep } from "@portable-devshell/harness-contracts";
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
-import { MarkdownView } from "../src/components/chat/MarkdownView.js";
+import { MarkdownView, parseWorkspaceFileRef } from "../src/components/chat/MarkdownView.js";
 import {
     StepItemView,
     TurnProcessGroup,
@@ -9,6 +10,7 @@ import {
 } from "../src/components/chat/StepItemView.js";
 import { parseAnsiSegments } from "../src/components/inspector/TerminalDrawer.js";
 import { ThreadDetailsCard } from "../src/components/inspector/ThreadDetailsCard.js";
+import { WorkspaceSheet } from "../src/components/inspector/WorkspaceSheet.js";
 import { resolveHarnessEndpoints } from "../src/lib/endpoint.js";
 import {
     formatReasoningEffortLabel,
@@ -74,7 +76,7 @@ describe("Codex / T3 Code Style Transcript & Streaming Tool Output", () => {
         T.idHas("process-commentary", "Found failing spec in src/format.ts; fixing.", grp);
     });
 
-    it("sub-groups consecutive reads/searches/commands and auto-expands latest live command", () => {
+    it("sub-groups consecutive reads/searches/commands and defaults tool calls to compact 1-line rows until clicked", () => {
         const items = [
             T.toolStep(
                 "r1",
@@ -119,15 +121,127 @@ describe("Codex / T3 Code Style Transcript & Streaming Tool Output", () => {
         );
         const grp = T.byId("turn-work-group");
         T.hasTexts(grp, /Working/i, "Read 2 files", "Searched 2 times", "Ran 2 commands");
+        // Compact 1-line summary: running shell command row is visible, but details card is collapsed by default
+        T.noId("shell-tool-card", grp);
+        T.hasTexts(grp, "pnpm --filter web test", "Running");
+        expect(within(grp).queryByText("completed")).not.toBeInTheDocument();
+        // Clicking the 1-line row expands the shell card and output viewport
+        T.clickBtn(/pnpm --filter web test/i, grp);
         const shellCard = T.byId("shell-tool-card", grp);
         T.hasTexts(shellCard, "$");
         expect(T.byId("tool-output-viewport", shellCard)).toHaveTextContent(
             "PASS test/App.test.tsx",
         );
-        expect(within(grp).queryByText("completed")).not.toBeInTheDocument();
     });
 
-    it("renders shell Show more/less toggle, floating Scroll to bottom pill, and exit code on failure", () => {
+    it("keeps single-item tool rows collapsed when expanding a process group and expands on click or search highlight", () => {
+        const items = [
+            T.toolStep(
+                "single-cmd",
+                "ds_bash_run",
+                { command: "echo hello" },
+                { seq: 1, output: "hello", durationMs: 25 },
+            ),
+        ];
+        const { rerender } = render(
+            <TurnProcessGroup {...STEP_CB} groupId="grp-single" items={items} isLive={false} />,
+        );
+        const grp = T.byId("turn-work-group");
+        T.clickBtn(/Worked for/i, grp);
+        // Subgroup toggle inside process group
+        T.clickBtn(/Ran 1 command/i, T.byId("tool-subgroup-shell", grp));
+        T.noId("shell-tool-card", grp);
+        T.clickBtn(/echo hello/i, grp);
+        expect(T.byId("tool-output-viewport", grp)).toHaveTextContent("hello");
+
+        rerender(
+            <TurnProcessGroup
+                {...STEP_CB}
+                groupId="grp-single"
+                items={[
+                    T.toolStep(
+                        "hl-cmd",
+                        "ds_bash_run",
+                        { command: "echo matched" },
+                        { seq: 2, output: "matched-output", durationMs: 12 },
+                    ),
+                ]}
+                isLive={false}
+                forceExpanded
+                highlightedItemId="hl-cmd"
+            />,
+        );
+        expect(T.byId("tool-output-viewport", grp)).toHaveTextContent("matched-output");
+    });
+
+    it("auto-collapses overly long user and historical assistant messages with toggle, while keeping latest/streaming/highlighted expanded", () => {
+        const longUserText = Array.from({ length: 18 }, (_, i) => `User line ${i + 1}`).join("\n");
+        const { unmount } = render(
+            <StepItemView
+                {...STEP_CB}
+                item={T.msgStep("user_message", "u-long", longUserText, 1, T0)}
+            />,
+        );
+        const userToggle = T.byId("message-collapse-toggle");
+        expect(userToggle).toHaveTextContent("Show more");
+        expect(userToggle).toHaveAttribute("aria-expanded", "false");
+        expect(document.querySelector(".step-msg-collapsible--collapsed")).not.toBeNull();
+        T.click(userToggle);
+        expect(userToggle).toHaveTextContent("Show less");
+        expect(userToggle).toHaveAttribute("aria-expanded", "true");
+        expect(document.querySelector(".step-msg-collapsible--collapsed")).toBeNull();
+        unmount();
+
+        const longAssistantText = Array.from(
+            { length: 45 },
+            (_, i) => `Assistant paragraph line ${i + 1} with extra detail.`,
+        ).join("\n");
+        const { rerender } = render(
+            <StepItemView
+                {...STEP_CB}
+                item={T.msgStep("assistant_message", "a-long", longAssistantText, 2, T1)}
+            />,
+        );
+        const asstToggle = T.byId("message-collapse-toggle");
+        expect(asstToggle).toHaveTextContent("Show full response");
+        expect(asstToggle).toHaveAttribute("aria-expanded", "false");
+        T.click(asstToggle);
+        expect(asstToggle).toHaveTextContent("Collapse");
+        expect(asstToggle).toHaveAttribute("aria-expanded", "true");
+
+        // Latest assistant message or streaming message does not collapse
+        rerender(
+            <StepItemView
+                {...STEP_CB}
+                isLatestAssistant
+                item={T.msgStep("assistant_message", "a-long-latest", longAssistantText, 3, T1)}
+            />,
+        );
+        T.noId("message-collapse-toggle");
+
+        rerender(
+            <StepItemView
+                {...STEP_CB}
+                item={{
+                    ...T.msgStep("assistant_message", "a-long-stream", longAssistantText, 4, T1),
+                    streaming: true,
+                }}
+            />,
+        );
+        T.noId("message-collapse-toggle");
+
+        // Highlighted historical assistant message is not collapsed
+        rerender(
+            <StepItemView
+                {...STEP_CB}
+                highlighted
+                item={T.msgStep("assistant_message", "a-long-hl", longAssistantText, 5, T1)}
+            />,
+        );
+        expect(document.querySelector(".step-msg-collapsible--collapsed")).toBeNull();
+    });
+
+    it("renders shell Show more/less toggle and exit code on failure", () => {
         const longCmd = Array.from({ length: 6 }, (_, i) => `echo line${i + 1}`).join("\n");
         render(
             <StepItemView
@@ -155,17 +269,6 @@ describe("Codex / T3 Code Style Transcript & Streaming Tool Output", () => {
         expect(within(card).getByRole("button", { name: /Show less/i })).toBeInTheDocument();
         T.hasTexts(undefined, "exit 2");
         T.hasTexts(card, "Exit code 2", "Command failed");
-        const vp = T.byId("tool-output-viewport", card);
-        Object.defineProperties(vp, {
-            scrollHeight: { value: 600, configurable: true },
-            clientHeight: { value: 280, configurable: true },
-            scrollTop: { value: 40, writable: true, configurable: true },
-        });
-        fireEvent.scroll(vp);
-        T.idHas("tool-output-scroll-pill", "Scroll to bottom", card);
-        T.clickId("tool-output-scroll-pill", card);
-        expect(vp.scrollTop).toBe(600);
-        T.noId("tool-output-scroll-pill", card);
     });
 
     it("renders file-edit inline diff preview, Raw parameters toggle, Tasks x/y checklist, and event/channel sub-groups", () => {
@@ -255,12 +358,9 @@ describe("WorkspaceSheet Diff/Files, TerminalDrawer, BranchToolbar & ThreadDetai
                 (l) => l.kind === "meta",
             ),
         ).toBe(true);
-        T.hasTexts(
-            await screen.findByTestId("thread-details-card"),
-            "feat/harness-web",
-            "1 subagent",
-            "18k / 200k",
-        );
+        const cardEl = await screen.findByTestId("thread-details-card");
+        T.hasTexts(cardEl, "Subagents", /18k \/ 200k/);
+        expect(screen.getByText("feat/harness-web")).toBeInTheDocument();
         T.noId("workspace-sheet");
 
         T.clickBtn("Toggle terminal drawer");
@@ -339,13 +439,14 @@ describe("WorkspaceSheet Diff/Files, TerminalDrawer, BranchToolbar & ThreadDetai
             expect(screen.getAllByTestId("branch-picker-trigger").length).toBeGreaterThanOrEqual(1),
         );
         const details = await screen.findByTestId("thread-details-card");
+        T.clickId("details-quota-toggle-btn", details);
         const quota = T.byId("details-quota-block", details);
         T.hasTexts(quota, "5h window", "62% left");
         const refreshBtn = within(quota).getByRole("button", { name: "Refresh Quota" });
         expect(refreshBtn).toBeDisabled();
         expect(refreshBtn.textContent).toMatch(/1m/i);
-        T.clickId("branch-picker-trigger", details);
-        T.clickRole("option", /main/i, T.byId("branch-picker-popover", details));
+        T.clickId("branch-picker-trigger");
+        T.clickRole("option", /main/i, T.byId("branch-picker-popover"));
         await socket.wait({
             type: "vcs.switch_branch",
             threadId: "t-main",
@@ -377,19 +478,23 @@ describe("WorkspaceSheet Diff/Files, TerminalDrawer, BranchToolbar & ThreadDetai
         const { rerender, unmount } = render(<ThreadDetailsCard {...base} />);
         const card = T.byId("thread-details-card");
         const meter = T.byId("details-context-meter", card);
-        expect(meter).toHaveTextContent("82k / 100k");
+        expect(meter).toHaveTextContent("70k / 100k");
+        expect(meter).toHaveTextContent("Cache hit 17% · 12k");
         expect(meter.getAttribute("title")).toContain(
             "Tools: 3 direct · 24 searchable (deferred-proxy) · DevShell on",
         );
         expect(card.querySelector<HTMLElement>(".details-context-tick")?.style.left).toBe("75%");
-        const compactBtn = within(card).getByRole("button", { name: "Compact context" });
-        expect(compactBtn.textContent?.trim()).toBe("");
-        T.click(compactBtn);
-        expect(onCompact).toHaveBeenCalledTimes(1);
+        // Compact context is a deliberate action and must NOT be exposed on Layer 1
+        expect(
+            within(card).queryByRole("button", { name: "Compact context" }),
+        ).not.toBeInTheDocument();
         T.clickBtn("Toggle context breakdown");
         const bd = T.byId("details-context-breakdown");
         T.hasTexts(bd, "Progressive (proxy)");
         expect(within(bd).queryByText(/deferred-proxy/i)).not.toBeInTheDocument();
+        T.clickBtn("Compact Context", bd);
+        expect(onCompact).toHaveBeenCalledTimes(1);
+        T.clickBtn("Toggle context breakdown");
         rerender(
             <ThreadDetailsCard
                 {...base}
@@ -414,15 +519,129 @@ describe("WorkspaceSheet Diff/Files, TerminalDrawer, BranchToolbar & ThreadDetai
                         totalTokens: 1200,
                         target: { instance: "local", path: "/tmp/scratch" },
                     }),
-                    vcsStatus: { isGitRepo: false, branches: [] },
                 })}
             />,
         );
         const noGit = T.byId("thread-details-card");
-        T.idHas("branch-toolbar-nogit", "No git repo", noGit);
         expect(within(noGit).queryByText("main")).not.toBeInTheDocument();
         T.idHas("details-context-meter", "1.2k tok", noGit);
         expect(T.byId("details-context-meter", noGit)).not.toHaveTextContent("200k");
+    });
+
+    it("renders native invoke_subagent and running event_wait activity in ThreadDetailsCard and WorkspaceSheet", () => {
+        const onOpenSubagentsSheet = vi.fn();
+        const items = [
+            T.toolStep(
+                "sub-done",
+                "invoke_subagent",
+                { Role: "Test Runner", TypeName: "self" },
+                {
+                    seq: 1,
+                    status: "completed",
+                    output: '{"conversationId":"conv-done-9999"}',
+                },
+            ),
+            T.msgStep("user_message", "u-reply", "Result from sender=conv-done-9999", 2, T0),
+            T.toolStep(
+                "sub-wait",
+                "invoke_subagent",
+                { Role: "Codebase Researcher", TypeName: "research" },
+                {
+                    seq: 3,
+                    status: "completed",
+                    output: '{"conversationId":"conv-wait-12345678"}',
+                },
+            ),
+            T.toolStep(
+                "ev-run",
+                "ds_event_wait",
+                { events: [{ kind: "task", taskId: "build-1", on: "exit" }] },
+                { seq: 4, status: "running" },
+            ),
+        ];
+
+        const { unmount } = render(
+            <ThreadDetailsCard
+                {...T.makeThreadDetailsProps({
+                    activeThread: T.makeThread({ id: "t-native-sub", runState: "running" }),
+                    items: [
+                        ...items,
+                        // Foreground read_file must NOT appear in Background Tasks
+                        T.toolStep(
+                            "fg-read",
+                            "read_file",
+                            { Path: "README.md" },
+                            { seq: 5, status: "running" },
+                        ),
+                        // Claude & Codex subagents
+                        T.toolStep(
+                            "claude-sub",
+                            "Agent (Explore)",
+                            { description: "Claude Explorer" },
+                            { seq: 6, status: "running" },
+                        ),
+                        T.toolStep(
+                            "codex-sub",
+                            "subagent.spawn_agent (worker)",
+                            { name: "Codex Worker" },
+                            { seq: 7, status: "completed" },
+                        ),
+                    ],
+                    onOpenSubagentsSheet,
+                })}
+            />,
+        );
+        const card = T.byId("thread-details-card");
+        const waits = T.byId("details-active-waits", card);
+        expect(waits).toHaveTextContent("task build-1 (exit)");
+        expect(waits).not.toHaveTextContent("README.md");
+        const nativeBox = T.byId("details-native-subagents", card);
+        T.hasTexts(
+            nativeBox,
+            "Codebase Researcher",
+            "Claude Explorer",
+            "Codex Worker",
+            "Test Runner",
+            "Done",
+        );
+        expect(within(nativeBox).getAllByText("Running").length).toBe(3);
+        T.clickBtn(/Codebase Researcher/i, nativeBox);
+        expect(onOpenSubagentsSheet).toHaveBeenCalledTimes(1);
+        unmount();
+
+        const subThread = T.makeThread({ id: "t-native-sub" });
+        const { rerender } = render(
+            <WorkspaceSheet
+                {...T.makeWorkspaceSheetProps({
+                    activeThread: subThread,
+                    allThreads: [subThread],
+                    activeItems: items,
+                })}
+            />,
+        );
+        const subBtn = screen.getByRole("button", { name: /Subagents/i });
+        expect(subBtn.className).not.toContain("sheet-launcher-item--muted");
+
+        const runningSubThread = T.makeThread({ id: "t-native-sub", runState: "running" });
+        rerender(
+            <WorkspaceSheet
+                {...T.makeWorkspaceSheetProps({
+                    tabs: [{ id: "tab-sub", kind: "subagents" }],
+                    activeTabId: "tab-sub",
+                    activeThread: runningSubThread,
+                    allThreads: [runningSubThread],
+                    activeItems: items,
+                })}
+            />,
+        );
+        const sheetNative = T.byId("sheet-native-subagents");
+        T.hasTexts(
+            sheetNative,
+            "Native Subagents (2)",
+            "Codebase Researcher",
+            "conv-wai",
+            "running",
+        );
     });
 
     it("covers Markdown file-links/streaming safety, ANSI CR/256-color, failed tool auto-expand, and formatting helpers", () => {
@@ -433,7 +652,15 @@ describe("WorkspaceSheet Diff/Files, TerminalDrawer, BranchToolbar & ThreadDetai
         const openedFiles: Array<{ path: string; line?: number }> = [];
         const ranCommands: string[] = [];
         const md =
-            "See [syntax helper](src/lib/syntax.ts#L42) and **`src/App.tsx`**.\n\n```bash\necho safe\n```\n\n```bash\necho trailing \\\n```";
+            "See [syntax helper](src/lib/syntax.ts#L42), [factors.py](file:///home/aromatic/proj/factors.py#L857-L866), and **`src/App.tsx`**.\n\n```bash\necho safe\n```\n\n```bash\necho trailing \\\n```";
+        expect(parseWorkspaceFileRef("file:///home/user/my%20proj/a.py#L10-L20")).toEqual({
+            path: "/home/user/my proj/a.py",
+            line: 10,
+        });
+        expect(parseWorkspaceFileRef("file:///C:/Users/dev/app.ts:15")).toEqual({
+            path: "C:/Users/dev/app.ts",
+            line: 15,
+        });
         const { rerender } = render(
             <MarkdownView
                 text={md}
@@ -444,6 +671,14 @@ describe("WorkspaceSheet Diff/Files, TerminalDrawer, BranchToolbar & ThreadDetai
         );
         T.clickBtn(/syntax helper/i);
         expect(openedFiles).toContainEqual({ path: "src/lib/syntax.ts", line: 42 });
+        const factorsBtn = screen.getByRole("button", { name: "factors.py" });
+        expect(factorsBtn).toHaveClass("md-file-chip");
+        expect(factorsBtn.getAttribute("title")).toContain("857");
+        T.click(factorsBtn);
+        expect(openedFiles).toContainEqual({
+            path: "/home/aromatic/proj/factors.py",
+            line: 857,
+        });
         expect(
             screen.getByRole("button", { name: "src/App.tsx" }).closest("strong"),
         ).not.toBeNull();
@@ -477,5 +712,73 @@ describe("WorkspaceSheet Diff/Files, TerminalDrawer, BranchToolbar & ThreadDetai
             />,
         );
         T.hasTexts(T.byId("turn-work-group"), "Command exited with code 1");
+    });
+
+    it("highlights and scrolls to requestedFileLine in WorkspaceSheet FilesTab, and formats 404 errors with Filter in workspace", async () => {
+        const scrollSpy = vi.fn();
+        const origScroll = Element.prototype.scrollIntoView;
+        Element.prototype.scrollIntoView = scrollSpy;
+        try {
+            const listWorkspaceFiles = vi.fn(async (_tid: string, query?: string) => ({
+                files: query
+                    ? ["src/factors.py"].filter((f) => f.includes(query))
+                    : ["src/factors.py", "src/App.tsx"],
+            }));
+            const readWorkspaceFile = vi.fn(async (_tid: string, path: string) => {
+                if (path.includes("missing.py")) {
+                    throw new Error(
+                        "HTTP 404 for https://devshell.example.com/api/threads/t1/files?path=%2Fabs%2Fmissing.py",
+                    );
+                }
+                return {
+                    path: "src/factors.py",
+                    content: "line 1\nline 2\nconst answer = 42;\nline 4",
+                };
+            });
+            const mockClient = {
+                listWorkspaceFiles,
+                readWorkspaceFile,
+            } as unknown as HarnessClient;
+            const onConsume = vi.fn();
+            const baseProps = T.makeWorkspaceSheetProps({
+                tabs: [{ id: "tab-files", kind: "files" }],
+                activeTabId: "tab-files",
+                client: mockClient,
+                activeThread: T.makeThread({ id: "t-file-1" }),
+                onConsumeRequestedFile: onConsume,
+            });
+            const { rerender } = render(
+                <WorkspaceSheet
+                    {...baseProps}
+                    requestedFilePath="/home/aromatic/proj/src/factors.py"
+                    requestedFileLine={3}
+                />,
+            );
+            const viewer = await screen.findByTestId("sheet-file-viewer");
+            await waitFor(() => {
+                const hl = viewer.querySelector('[data-line="3"][data-highlighted="true"]');
+                expect(hl).not.toBeNull();
+                expect(hl).toHaveTextContent("const answer = 42;");
+            });
+            expect(scrollSpy).toHaveBeenCalled();
+            expect(onConsume).toHaveBeenCalled();
+
+            // Trigger 404 error and verify clean error + Filter in workspace action
+            rerender(
+                <WorkspaceSheet
+                    {...baseProps}
+                    requestedFilePath="/home/aromatic/other/missing.py"
+                    requestedFileLine={12}
+                />,
+            );
+            const errBox = await screen.findByTestId("sheet-file-error");
+            expect(errBox).toHaveTextContent("Could not open missing.py");
+            expect(errBox).not.toHaveTextContent("https://devshell.example.com");
+            T.clickBtn("Filter in workspace", errBox);
+            const searchInput = screen.getByLabelText("Filter workspace files") as HTMLInputElement;
+            expect(searchInput.value).toBe("missing.py");
+        } finally {
+            Element.prototype.scrollIntoView = origScroll;
+        }
     });
 });

@@ -121,7 +121,6 @@ export interface ChatViewProps {
         dataBase64: string;
     }) => Promise<C.AttachmentRecord>;
     onRunTerminalCommand: (threadId: string, command: string) => Promise<TerminalExecResponse>;
-    onRunScript: (script: C.ProjectScriptRecord) => void;
     onConsumePendingScript: () => void;
     onSwitchBranch: (branch: string, options?: { create?: boolean }) => Promise<void>;
     onRefreshVcs: () => void;
@@ -234,7 +233,6 @@ export function ChatView(p: ChatViewProps) {
         onSearchWorkspaceFiles,
         onUploadAttachment,
         onRunTerminalCommand,
-        onRunScript,
         onConsumePendingScript,
         onSwitchBranch,
         onRefreshVcs,
@@ -1099,24 +1097,13 @@ export function ChatView(p: ChatViewProps) {
                         <LazyThreadDetailsCard
                             open={detailsOpen}
                             activeThread={activeThread}
-                            activeProject={activeProject}
                             allThreads={allThreads}
                             drivers={drivers}
                             turns={turns}
                             diffFiles={diffFiles}
-                            vcsStatus={vcsStatus}
-                            vcsLoading={vcsLoading}
-                            instances={instances}
-                            onOpenProjectSettings={onOpenProjectSettings}
                             onOpenDiffSheet={onOpenDiffSheet}
                             onOpenSubagentsSheet={onOpenSubagentsSheet}
-                            onRunScript={onRunScript}
                             onCompactContext={() => onCompactThread(activeThread.id)}
-                            onSwitchBranch={onSwitchBranch}
-                            onRefreshVcs={onRefreshVcs}
-                            onSwitchInstance={onSwitchInstance}
-                            onToggleWorktree={onToggleWorktree}
-                            onCopyPath={onCopyPath}
                             onRefreshDriverUsage={onRefreshDriverUsage}
                             autoCompactThresholdPct={gs.autoCompactThresholdPct}
                             toolSurfaceStats={toolSurfaceStats ?? threadDetail?.toolSurfaceStats}
@@ -1127,11 +1114,6 @@ export function ChatView(p: ChatViewProps) {
                             }
                             onChangeExecutionMode={(m) => onChangeExecutionMode(activeThread.id, m)}
                             onSelectThread={onSelectThread}
-                            onRegenerateTitle={
-                                onRegenerateTitle
-                                    ? () => onRegenerateTitle(activeThread.id)
-                                    : undefined
-                            }
                             onLoadThreadPorts={onLoadThreadPorts}
                         />
                     </Suspense>

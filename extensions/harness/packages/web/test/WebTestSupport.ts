@@ -16,6 +16,7 @@ import { App } from "../src/App.js";
 import type { BotsViewProps } from "../src/components/bots/BotsView.js";
 import type { ChatViewProps } from "../src/components/chat/ChatView.js";
 import type { ThreadDetailsCardProps } from "../src/components/inspector/ThreadDetailsCard.js";
+import type { WorkspaceSheetProps } from "../src/components/inspector/WorkspaceSheet.js";
 import type { SidebarProps } from "../src/components/sidebar/Sidebar.js";
 
 export const NOW = "2026-12-26T06:00:00.000Z";
@@ -356,19 +357,32 @@ export const makeBotsViewProps = (o?: Partial<BotsViewProps>): BotsViewProps => 
 export const makeThreadDetailsProps = (
     o?: Partial<ThreadDetailsCardProps>,
 ): ThreadDetailsCardProps => ({
-    ...fnMap<ThreadDetailsCardProps>(
-        "onOpenProjectSettings onOpenDiffSheet onOpenSubagentsSheet onRunScript onCompactContext",
-    ),
+    ...fnMap<ThreadDetailsCardProps>("onOpenDiffSheet onOpenSubagentsSheet onCompactContext"),
     ...mapVal<ThreadDetailsCardProps>("allThreads drivers turns diffFiles", () => []),
     open: true,
     activeThread: makeThread(),
+    ...o,
+});
+export const makeWorkspaceSheetProps = (o?: Partial<WorkspaceSheetProps>): WorkspaceSheetProps => ({
+    ...fnMap<WorkspaceSheetProps>(
+        "onSelectTab onAddLauncherTab onOpenPanelInActiveTab onCloseTab onToggleWide onCloseSheet onSelectThread onOpenSpawnModal onOpenNewThread onRefreshDiffAndVcs onRefreshDiff",
+    ),
+    ...mapVal<WorkspaceSheetProps>("allThreads drivers instances diffFiles diffComments", () => []),
+    open: true,
+    tabs: [{ id: "tab-launch", kind: "launcher" }],
+    activeTabId: "tab-launch",
+    wide: false,
+    client: {} as unknown as HarnessClient,
+    controlConnected: true,
+    onSendSideChat: vi.fn(async () => undefined),
+    onSafe: vi.fn(async (p) => p) as WorkspaceSheetProps["onSafe"],
     ...o,
 });
 export const makeChatViewProps = (o?: Partial<ChatViewProps>): ChatViewProps => {
     const thread = makeThread();
     return {
         ...fnMap<ChatViewProps>(
-            "onCloseFind onSelectThread onSendMessage onLaunchpadSend onOpenScratchSession onAbortThread onRollbackTurn onCompactThread onClearThread onForkThread onSelectModel onToggleFavoriteModel onRefreshDriverModels onChangeReasoningEffort onChangeApprovalProfile onChangeExecutionMode onSteerQueuedTurn onEditQueuedTurn onCancelQueuedTurn onRunScript onConsumePendingScript onRefreshVcs onSwitchInstance onToggleWorktree onOpenFile onRunCommand onResync onApplyToken onClearToken onOpenSpawnModal onOpenNewProject onOpenProjectSettings onOpenSettings onOpenCommandPalette onToggleSidebarCollapse onToggleDetails onCloseDetails onToggleTerminal onToggleSheet onOpenDiffSheet onOpenSubagentsSheet onToggleMobileSidebar onCopyPath onRefreshDriverUsage onResolveApproval onSwitchBranch onSearchWorkspaceFiles onUploadAttachment onRunTerminalCommand",
+            "onCloseFind onSelectThread onSendMessage onLaunchpadSend onOpenScratchSession onAbortThread onRollbackTurn onCompactThread onClearThread onForkThread onSelectModel onToggleFavoriteModel onRefreshDriverModels onChangeReasoningEffort onChangeApprovalProfile onChangeExecutionMode onSteerQueuedTurn onEditQueuedTurn onCancelQueuedTurn onConsumePendingScript onRefreshVcs onSwitchInstance onToggleWorktree onOpenFile onRunCommand onResync onApplyToken onClearToken onOpenSpawnModal onOpenNewProject onOpenProjectSettings onOpenSettings onOpenCommandPalette onToggleSidebarCollapse onToggleDetails onCloseDetails onToggleTerminal onToggleSheet onOpenDiffSheet onOpenSubagentsSheet onToggleMobileSidebar onCopyPath onRefreshDriverUsage onResolveApproval onSwitchBranch onSearchWorkspaceFiles onUploadAttachment onRunTerminalCommand",
         ),
         ...mapVal<ChatViewProps>("favoriteModels skills pendingApprovals diffFiles", () => []),
         ...mapVal<ChatViewProps>("sidebarCollapsed terminalOpen sheetOpen findOpen", () => false),

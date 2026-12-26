@@ -4,11 +4,11 @@ import * as Fmt from "../../lib/format.js";
 import { t, useI18n } from "../../lib/i18n.js";
 import "../../styles/bots.css";
 import "../../styles/panels.css";
-import { BranchToolbar } from "../chat/BranchToolbar.js";
 import * as Ic from "../ui/Icons.js";
 import {
     formatCheckedAgo,
     formatCooldown,
+    Tag,
     useDebouncedQuery,
     useQuotaCooldown,
 } from "../ui/Primitives.js";
@@ -22,24 +22,22 @@ export { ThreadAutomationContext, type ThreadAutomationContextValue };
 export interface ThreadDetailsCardProps {
     open: boolean;
     activeThread?: C.ThreadRecord;
-    activeProject?: C.ProjectRecord;
     allThreads: readonly C.ThreadRecord[];
     drivers: readonly C.DriverStatusEntry[];
     turns: readonly C.TurnRecord[];
+    queuedTurns?: readonly C.TurnRecord[];
+    pendingApprovals?: readonly C.ApprovalRecord[];
+    pendingQuestions?: readonly C.UserQuestionRecord[];
     diffFiles: readonly C.DiffFileRecord[];
-    onOpenProjectSettings: (projectId: string, tab?: "general" | "automation") => void;
+    items?: readonly C.StepItem[];
+    planSteps?: readonly C.ThreadPlanStep[];
     onOpenDiffSheet: () => void;
+    onOpenFilesSheet?: () => void;
+    onOpenBrowserSheet?: () => void;
+    onToggleTerminal?: () => void;
     onOpenSubagentsSheet: () => void;
-    onRunScript: (script: C.ProjectScriptRecord) => void;
+    onClose?: () => void;
     onCompactContext: () => void;
-    vcsStatus?: C.VcsStatusResponse;
-    vcsLoading?: boolean;
-    instances?: readonly C.InstanceStatusEntry[];
-    onSwitchBranch?: (branch: string, options?: { create?: boolean }) => void | Promise<void>;
-    onRefreshVcs?: () => void;
-    onSwitchInstance?: (instanceName: string) => void;
-    onToggleWorktree?: (useWorktree: boolean) => void;
-    onCopyPath?: (path: string) => void;
     onRefreshDriverUsage?: (driverInstanceId: string) => Promise<void>;
     autoCompactThresholdPct?: number;
     toolSurfaceStats?: C.ThreadToolSurfaceStats;
@@ -48,9 +46,29 @@ export interface ThreadDetailsCardProps {
     enableProgrammaticToolCalling?: boolean;
     onChangeExecutionMode?: (mode: C.ExecutionMode) => void;
     onSelectThread?: (threadId: string) => void;
-    onRegenerateTitle?: () => void;
     onLoadThreadPorts?: (threadId: string) => Promise<C.ListeningPortEntry[]>;
+    onLoadThreadActivity?: (threadId: string) => Promise<C.ThreadActivitySnapshot>;
 }
+
+const EMPTY_ITEMS: readonly C.StepItem[] = [];
+const EMPTY_TURNS: readonly C.TurnRecord[] = [];
+const EMPTY_APPROVALS: readonly C.ApprovalRecord[] = [];
+const EMPTY_QUESTIONS: readonly C.UserQuestionRecord[] = [];
+const EMPTY_PLAN_STEPS: readonly C.ThreadPlanStep[] = [];
+const EMPTY_PORTS: readonly C.ListeningPortEntry[] = [];
+const ESC_BLOCKING_OVERLAY_SEL =
+    '.ui-dialog, [role="dialog"], [role="menu"], .find-bar, .fv-find-bar, .popover-menu-panel, .trigger-popover, .step-edit-choice';
+
+const bgStatusLabel = (status: C.ThreadBackgroundStatus, tr: (k: string) => string): string =>
+    status === "running"
+        ? tr("Running")
+        : status === "waiting"
+          ? tr("Waiting")
+          : status === "queued"
+            ? tr("Queued")
+            : status === "failed"
+              ? tr("Failed")
+              : tr("Done");
 
 const EXEC_MODES: readonly [C.ExecutionMode, string][] = [
     ["devshell-strict", "Full DevShell"],
@@ -71,6 +89,7 @@ const triggerKind = (m?: C.EventMatcher) =>
               ? "Cron"
               : "Timer"
           : m.kind[0]!.toUpperCase() + m.kind.slice(1);
+
 const resetLabel = (iso: string | undefined, nowMs: number) => {
     if (!iso) return undefined;
     const ms = Date.parse(iso);
@@ -87,29 +106,30 @@ const resetLabel = (iso: string | undefined, nowMs: number) => {
     return s ? t("Resets {time}", { time: s }) : undefined;
 };
 
+const isActiveStatus = (s: C.ThreadBackgroundStatus): boolean =>
+    s === "running" || s === "waiting" || s === "queued";
+
 export function ThreadDetailsCard(p: ThreadDetailsCardProps) {
     const { t } = useI18n();
     const {
         open,
         activeThread,
-        activeProject,
         allThreads,
         drivers,
         turns,
+        queuedTurns = EMPTY_TURNS,
+        pendingApprovals = EMPTY_APPROVALS,
+        pendingQuestions = EMPTY_QUESTIONS,
         diffFiles,
-        onOpenProjectSettings,
+        items = EMPTY_ITEMS,
+        planSteps: propPlanSteps,
         onOpenDiffSheet,
+        onOpenFilesSheet,
+        onOpenBrowserSheet,
+        onToggleTerminal,
         onOpenSubagentsSheet,
-        onRunScript,
+        onClose,
         onCompactContext,
-        vcsStatus,
-        vcsLoading,
-        instances,
-        onSwitchBranch,
-        onRefreshVcs,
-        onSwitchInstance,
-        onToggleWorktree,
-        onCopyPath,
         onRefreshDriverUsage,
         autoCompactThresholdPct = 75,
         toolSurfaceStats,
@@ -118,49 +138,145 @@ export function ThreadDetailsCard(p: ThreadDetailsCardProps) {
         enableProgrammaticToolCalling = false,
         onChangeExecutionMode,
         onSelectThread,
-        onRegenerateTitle,
         onLoadThreadPorts,
+        onLoadThreadActivity,
     } = p;
 
     const ctx = useContext(ThreadAutomationContext);
     const [refIds, setRefIds] = useState<ReadonlySet<string>>(() => new Set());
     const [bdOpen, setBdOpen] = useState(false);
+    const [quotaOpen, setQuotaOpen] = useState(false);
+    const [bgOpen, setBgOpen] = useState(true);
+    const [confirmTrigDelId, setConfirmTrigDelId] = useState<string | undefined>();
+    const [activityTick, setActivityTick] = useState(0);
 
     useEffect(() => {
         setBdOpen(false);
+        setQuotaOpen(false);
+        setConfirmTrigDelId(undefined);
     }, [activeThread?.id, open]);
 
-    const tokSum = useMemo(() => Fmt.computeTokenUsageSummary(turns), [turns]);
-    const subCount = useMemo(
-        () =>
-            activeThread
-                ? allThreads.filter(
-                      (t) => t.sid === activeThread.sid && t.parentThreadId && !t.isSideChat,
-                  ).length
-                : 0,
-        [activeThread, allThreads],
+    // Escape closes floating details card (unless focused in editable/terminal or higher overlay is open)
+    useEffect(() => {
+        if (!open || !onClose) return undefined;
+        const onKey = (e: globalThis.KeyboardEvent) => {
+            if (e.defaultPrevented || e.isComposing || e.keyCode === 229 || e.key !== "Escape")
+                return;
+            const target =
+                e.target instanceof HTMLElement
+                    ? e.target
+                    : document.activeElement instanceof HTMLElement
+                      ? document.activeElement
+                      : null;
+            if (
+                target &&
+                (target.tagName === "INPUT" ||
+                    target.tagName === "TEXTAREA" ||
+                    target.tagName === "SELECT" ||
+                    target.isContentEditable ||
+                    Boolean(target.closest(".terminal-drawer, .terminal-embedded, .xterm")))
+            ) {
+                return;
+            }
+            if (document.querySelector(ESC_BLOCKING_OVERLAY_SEL)) return;
+            e.preventDefault();
+            onClose();
+        };
+        window.addEventListener("keydown", onKey);
+        return () => window.removeEventListener("keydown", onKey);
+    }, [open, onClose]);
+
+    const threadRunning = Boolean(
+        activeThread && Fmt.isThreadActiveRunState(activeThread.runState),
     );
-    const sideChats = useMemo(
-        () =>
-            activeThread
-                ? allThreads.filter((t) => t.parentThreadId === activeThread.id && t.isSideChat)
-                : [],
-        [activeThread, allThreads],
+
+    // Refresh daemon full-thread activity every 4s while open and thread is active
+    useEffect(() => {
+        if (!open || !activeThread || !onLoadThreadActivity || !threadRunning) return undefined;
+        const id = window.setInterval(() => setActivityTick((n) => n + 1), 4_000);
+        return () => window.clearInterval(id);
+    }, [open, activeThread?.id, onLoadThreadActivity, threadRunning]);
+
+    const { data: daemonActivityEntry } = useDebouncedQuery(
+        open && Boolean(activeThread && onLoadThreadActivity),
+        [
+            activeThread?.id,
+            onLoadThreadActivity,
+            activityTick,
+            items.length,
+            activeThread?.runState,
+        ],
+        async () => {
+            const tid = activeThread!.id;
+            return { threadId: tid, data: await onLoadThreadActivity!(tid) };
+        },
+        120,
     );
-    const { data: ports = [] } = useDebouncedQuery(
-        open && Boolean(activeThread && onLoadThreadPorts),
+    const daemonActivity =
+        activeThread && daemonActivityEntry?.threadId === activeThread.id
+            ? daemonActivityEntry.data
+            : undefined;
+
+    const { data: fallbackPortsEntry } = useDebouncedQuery(
+        open && Boolean(activeThread && !onLoadThreadActivity && onLoadThreadPorts),
         [activeThread?.id, onLoadThreadPorts],
-        () => onLoadThreadPorts!(activeThread!.id),
+        async () => {
+            const tid = activeThread!.id;
+            return { threadId: tid, data: await onLoadThreadPorts!(tid) };
+        },
     );
-    const drv = useMemo(
+    const fallbackPorts =
+        activeThread && fallbackPortsEntry?.threadId === activeThread.id
+            ? fallbackPortsEntry.data
+            : EMPTY_PORTS;
+
+    const ports = daemonActivity?.ports ?? fallbackPorts;
+
+    const tokSum = useMemo(() => Fmt.computeTokenUsageSummary(turns), [turns]);
+    const localActivity = useMemo(
         () =>
-            activeThread
-                ? drivers.find((d) => d.config.id === activeThread.driverInstanceId)
-                : undefined,
-        [activeThread, drivers],
+            Fmt.extractThreadActivityFromItems(items, {
+                turns,
+                threadRunState: activeThread?.runState,
+            }),
+        [items, turns, activeThread?.runState],
     );
-    const ul = drv?.usageLimits;
-    const { cooldownSec: cdSec, nowMs, refreshNow } = useQuotaCooldown(ul, open);
+
+    // Merge Harness child threads + daemon full-thread native subagents + live client items
+    const allSubagents = useMemo<C.ThreadBackgroundItem[]>(() => {
+        if (!activeThread) return [];
+        const byId = new Map<string, C.ThreadBackgroundItem>();
+        // 1. Harness child threads in this session
+        for (const th of allThreads) {
+            if (th.sid !== activeThread.sid || !th.parentThreadId || th.isSideChat) continue;
+            const st: C.ThreadBackgroundStatus = Fmt.isThreadActiveRunState(th.runState)
+                ? th.runState === "waiting_approval"
+                    ? "waiting"
+                    : "running"
+                : th.runState === "failed"
+                  ? "failed"
+                  : "done";
+            byId.set(`child:${th.id}`, {
+                id: `child:${th.id}`,
+                kind: "subagent",
+                status: st,
+                label: th.title || th.path,
+                detail: th.model ?? Fmt.formatDriverLabel(th.driverKind),
+                startedAt: th.createdAt,
+                threadId: th.id,
+            });
+        }
+        // 2. Daemon full-thread native subagents (no 60-item cutoff!)
+        for (const s of daemonActivity?.subagents ?? []) byId.set(s.id, s);
+        // 3. Live client overlay for 0ms instant updates
+        for (const s of localActivity.subagents) byId.set(s.id, s);
+        // Active first, then newest first
+        return [...byId.values()].reverse().sort((a, b) => {
+            const aa = isActiveStatus(a.status) ? 0 : 1;
+            const ba = isActiveStatus(b.status) ? 0 : 1;
+            return aa - ba;
+        });
+    }, [activeThread, allThreads, daemonActivity?.subagents, localActivity.subagents]);
 
     const effTrigs = useMemo(
         () =>
@@ -174,6 +290,103 @@ export function ThreadDetailsCard(p: ThreadDetailsCardProps) {
                 : [],
         [activeThread, ctx?.channelBindings],
     );
+
+    // Strictly true background / async / waiting tasks ONLY (never ordinary foreground tool calls)
+    const backgroundTasks = useMemo<C.ThreadBackgroundItem[]>(() => {
+        if (!activeThread) return [];
+        const byId = new Map<string, C.ThreadBackgroundItem>();
+        for (const a of pendingApprovals) {
+            if (a.threadId !== activeThread.id || a.status !== "pending") continue;
+            byId.set(`approval:${a.id}`, {
+                id: `approval:${a.id}`,
+                kind: "approval",
+                status: "waiting",
+                label: a.summary || a.toolName,
+                detail: t("Approval"),
+                startedAt: a.createdAt,
+            });
+        }
+        for (const q of pendingQuestions) {
+            if (q.threadId !== activeThread.id || q.status !== "pending") continue;
+            byId.set(`question:${q.id}`, {
+                id: `question:${q.id}`,
+                kind: "question",
+                status: "waiting",
+                label: q.header || q.prompt,
+                detail: t("Question"),
+                startedAt: q.createdAt,
+            });
+        }
+        for (const qt of queuedTurns) {
+            byId.set(`queue:${qt.id}`, {
+                id: `queue:${qt.id}`,
+                kind: "queue",
+                status: "queued",
+                label: qt.inputText.trim() || t("Queued message"),
+                detail: t("Queued"),
+                startedAt: qt.startedAt,
+            });
+        }
+        const daemonTasks = daemonActivity?.backgroundTasks ?? [];
+        const hasLiveEventWaits = daemonTasks.some(
+            (b) => b.kind === "wait" && b.detail === "event_wait",
+        );
+        for (const b of daemonTasks) byId.set(b.id, b);
+        for (const b of localActivity.backgroundTasks) {
+            if (hasLiveEventWaits && b.kind === "wait" && b.detail === "event_wait") continue;
+            byId.set(b.id, b);
+        }
+        for (const tr of effTrigs) {
+            if (!tr.enabled) continue;
+            byId.set(`trigger:${tr.id}`, {
+                id: `trigger:${tr.id}`,
+                kind: "schedule",
+                status: "waiting",
+                label: tr.label,
+                detail: triggerKind(tr.matchers[0]),
+            });
+        }
+        for (const pt of ports) {
+            byId.set(`port:${pt.port}`, {
+                id: `port:${pt.port}`,
+                kind: "port",
+                status: "running",
+                label: pt.command ? `:${pt.port} · ${pt.command}` : `:${pt.port}`,
+                detail: "port",
+                url: pt.url,
+            });
+        }
+        return [...byId.values()];
+    }, [
+        activeThread,
+        pendingApprovals,
+        pendingQuestions,
+        queuedTurns,
+        daemonActivity?.backgroundTasks,
+        localActivity.backgroundTasks,
+        effTrigs,
+        ports,
+        t,
+    ]);
+
+    const sideChats = useMemo(
+        () =>
+            activeThread
+                ? allThreads.filter((t) => t.parentThreadId === activeThread.id && t.isSideChat)
+                : [],
+        [activeThread, allThreads],
+    );
+
+    const drv = useMemo(
+        () =>
+            activeThread
+                ? drivers.find((d) => d.config.id === activeThread.driverInstanceId)
+                : undefined,
+        [activeThread, drivers],
+    );
+    const ul = drv?.usageLimits;
+    const { cooldownSec: cdSec, nowMs, refreshNow } = useQuotaCooldown(ul, open);
+
     const effBots = ctx?.bots ?? [];
     const onSetTrig = ctx?.onSetTriggerEnabled;
     const onFireTrig = ctx?.onFireTrigger;
@@ -185,12 +398,7 @@ export function ThreadDetailsCard(p: ThreadDetailsCardProps) {
     if (!open || !activeThread) return null;
 
     const isBot = activeThread.isBot === true || activeThread.origin === "bot";
-    const showAuto =
-        isBot ||
-        effTrigs.length > 0 ||
-        effBinds.length > 0 ||
-        onPromote !== undefined ||
-        onManage !== undefined;
+    const showAuto = isBot || effTrigs.length > 0 || effBinds.length > 0;
     const totalAdd = diffFiles.reduce((s, f) => s + f.additions, 0);
     const totalDel = diffFiles.reduce((s, f) => s + f.deletions, 0);
     const rawM = activeThread.model ?? drv?.config.model;
@@ -201,9 +409,10 @@ export function ThreadDetailsCard(p: ThreadDetailsCardProps) {
     const drvName = drv?.config.name ?? Fmt.formatDriverLabel(activeThread.driverKind);
     const mName = Fmt.resolveFriendlyModelLabel(drv, activeThread.model, activeThread.driverKind);
     const ctxWin = activeThread.contextWindow ?? mDesc?.contextWindow;
+    // All drivers include cached tokens inside latestInputTokens — do not add latestCachedTokens again.
     const used =
         activeThread.latestInputTokens !== undefined
-            ? activeThread.latestInputTokens + (activeThread.latestCachedTokens ?? 0)
+            ? activeThread.latestInputTokens
             : (activeThread.totalTokens ?? tokSum.totalTokens);
     const hasWin = ctxWin !== undefined && ctxWin > 0;
     const pct = hasWin ? Math.min(100, Math.round((used / ctxWin) * 100)) : undefined;
@@ -245,8 +454,25 @@ export function ThreadDetailsCard(p: ThreadDetailsCardProps) {
             : []),
     ].join("\n");
 
-    const scripts = activeProject?.scripts ?? [];
     const refQuota = drv !== undefined && refIds.has(drv.config.id);
+    const allQuotaWindows = ul?.windows ?? [];
+    const lowestQuotaRem =
+        allQuotaWindows.length > 0
+            ? Math.min(
+                  ...allQuotaWindows.map((w) =>
+                      Math.max(0, Math.min(100, Math.round(w.remainingPercent))),
+                  ),
+              )
+            : undefined;
+    const lowestQuotaTone =
+        lowestQuotaRem !== undefined
+            ? lowestQuotaRem <= 15
+                ? "--danger"
+                : lowestQuotaRem <= 35
+                  ? "--warn"
+                  : ""
+            : "";
+
     const bdRows: readonly [string, string, boolean?][] = [
         [
             t("Window"),
@@ -268,114 +494,73 @@ export function ThreadDetailsCard(p: ThreadDetailsCardProps) {
         ],
     ];
 
+    const planSteps = propPlanSteps ?? activeThread.planSteps ?? EMPTY_PLAN_STEPS;
+    const doneSteps = planSteps.filter((s) => s.status === "done").length;
+    const planPct = planSteps.length > 0 ? Math.round((doneSteps / planSteps.length) * 100) : 0;
+    const activeSubCount = allSubagents.filter((s) => isActiveStatus(s.status)).length;
+    const totalToolCalls = Math.max(
+        daemonActivity?.totalToolCalls ?? 0,
+        localActivity.totalToolCalls,
+    );
+    const latestTurn = turns[turns.length - 1];
+    const latestElapsedMs = latestTurn
+        ? Math.max(
+              0,
+              (latestTurn.finishedAt ? Date.parse(latestTurn.finishedAt) : nowMs) -
+                  Date.parse(latestTurn.startedAt),
+          )
+        : undefined;
+    const showProgress = planSteps.length > 0 || threadRunning || totalToolCalls > 0;
+
     return (
         <aside
             className="thread-details-card"
             aria-label={t("Thread details")}
             data-testid="thread-details-card"
         >
+            {/* 1. Model header + collapsible quota + close button */}
             <div className="details-block">
-                <div className="details-branch-wrap">
-                    <BranchToolbar
-                        instanceName={activeThread.target.instance}
-                        workspacePath={activeThread.target.path}
-                        isWorktree={activeThread.target.worktree !== undefined}
-                        worktreeBranch={activeThread.target.worktree?.branch}
-                        vcsStatus={vcsStatus}
-                        vcsLoading={vcsLoading}
-                        instances={instances}
-                        compact
-                        popoverPlacement="bottom"
-                        onSwitchBranch={onSwitchBranch}
-                        onRefreshVcs={onRefreshVcs}
-                        onChangeInstance={onSwitchInstance}
-                        onToggleWorktree={onToggleWorktree}
-                        onCopyPath={onCopyPath}
-                    />
-                </div>
-                <button type="button" className="details-action-row" onClick={onOpenDiffSheet}>
-                    <Ic.FileDiffIcon size={13} className="details-row-icon" />
-                    <span className="details-row-text">{t("Changes")}</span>
-                    <span className="diff-stats tabular-nums">
-                        <span className="diff-add-stat">+{totalAdd}</span>
-                        <span className="diff-del-stat">-{totalDel}</span>
-                    </span>
-                    <Ic.ChevronRightIcon size={12} className="details-row-chevron" />
-                </button>
-                {onRegenerateTitle && (
-                    <button
-                        type="button"
-                        className="details-action-row"
-                        data-testid="details-regen-title-btn"
-                        onClick={onRegenerateTitle}
-                    >
-                        <Ic.SparklesIcon size={13} className="details-row-icon" />
-                        <span className="details-row-text">{t("Regenerate Title")}</span>
-                    </button>
-                )}
-            </div>
-            <div className="details-divider" />
-
-            {activeProject && (
-                <>
-                    <div className="details-block">
-                        <button
-                            type="button"
-                            className="details-action-row"
-                            onClick={() => onOpenProjectSettings(activeProject.id, "general")}
+                <div className="details-head-row">
+                    <div className="details-info-row details-info-row--grow">
+                        <Ic.ProviderGlyph
+                            driver={activeThread.driverKind}
+                            hint={drv ? `${drv.config.name} ${drv.config.command ?? ""}` : ""}
+                            accountTag={drv?.config.accountTag}
+                            size={14}
+                        />
+                        <span
+                            className="details-row-text"
+                            title={`${drvName}${mName ? ` · ${mName}` : ""}`}
                         >
-                            <Ic.SettingsIcon size={13} className="details-row-icon" />
-                            <span className="details-row-text">{t("Project Settings")}</span>
-                            <Ic.ChevronRightIcon size={12} className="details-row-chevron" />
-                        </button>
-                        {scripts.length > 0 && (
-                            <div className="details-scripts-list">
-                                {scripts.slice(0, 4).map((s) => (
-                                    <button
-                                        key={s.id}
-                                        type="button"
-                                        className="details-action-row"
-                                        title={s.command}
-                                        onClick={() => onRunScript(s)}
-                                    >
-                                        <Ic.PlayIcon size={11} className="details-row-icon" />
-                                        <span className="details-row-text">{s.name}</span>
-                                        <span className="details-script-cmd mono" dir="ltr">
-                                            {s.command}
-                                        </span>
-                                    </button>
-                                ))}
-                            </div>
-                        )}
-                        <button
-                            type="button"
-                            className="details-action-row details-action-row--muted"
-                            onClick={() => onOpenProjectSettings(activeProject.id, "automation")}
-                        >
-                            <Ic.PlusIcon size={13} className="details-row-icon" />
-                            <span className="details-row-text">
-                                {scripts.length > 0 ? t("Manage Scripts") : t("Project Scripts")}
-                            </span>
-                        </button>
+                            {mName || drvName}
+                        </span>
                     </div>
-                    <div className="details-divider" />
-                </>
-            )}
-
-            <div className="details-block">
-                <div className="details-info-row">
-                    <Ic.ProviderGlyph
-                        driver={activeThread.driverKind}
-                        hint={drv ? `${drv.config.name} ${drv.config.command ?? ""}` : ""}
-                        accountTag={drv?.config.accountTag}
-                        size={14}
-                    />
-                    <span className="details-row-text">
-                        {drvName}
-                        {mName && mName !== drvName ? ` · ${mName}` : ""}
-                    </span>
+                    {drv && (allQuotaWindows.length > 0 || onRefreshDriverUsage) && (
+                        <button
+                            type="button"
+                            className={`details-quota-pill mono tabular-nums${lowestQuotaTone ? ` details-quota-pill${lowestQuotaTone}` : ""}`}
+                            aria-expanded={quotaOpen}
+                            title={t("Quota")}
+                            data-testid="details-quota-toggle-btn"
+                            onClick={() => setQuotaOpen((v) => !v)}
+                        >
+                            {lowestQuotaRem !== undefined ? `${lowestQuotaRem}%` : t("Quota")}
+                        </button>
+                    )}
+                    {onClose && (
+                        <button
+                            type="button"
+                            className="details-close-btn"
+                            aria-label={t("Close")}
+                            title={t("Close (Esc)")}
+                            onClick={onClose}
+                        >
+                            <Ic.XIcon size={12} />
+                        </button>
+                    )}
                 </div>
-                {drv && (ul || onRefreshDriverUsage) && (
+
+                {quotaOpen && drv && (
                     <div className="details-quota-block" data-testid="details-quota-block">
                         <div className="details-quota-header">
                             <div className="details-quota-title-group">
@@ -426,9 +611,9 @@ export function ThreadDetailsCard(p: ThreadDetailsCardProps) {
                                 </button>
                             )}
                         </div>
-                        {ul && ul.windows.length > 0 ? (
+                        {allQuotaWindows.length > 0 ? (
                             <div className="details-quota-list">
-                                {ul.windows.map((w) => {
+                                {allQuotaWindows.map((w) => {
                                     const rem = Math.max(
                                         0,
                                         Math.min(100, Math.round(w.remainingPercent)),
@@ -467,67 +652,8 @@ export function ThreadDetailsCard(p: ThreadDetailsCardProps) {
                         ) : null}
                     </div>
                 )}
-                {subCount > 0 && (
-                    <button
-                        type="button"
-                        className="details-action-row"
-                        onClick={onOpenSubagentsSheet}
-                    >
-                        <Ic.BotIcon size={13} className="details-row-icon" />
-                        <span className="details-row-text tabular-nums">
-                            {t(subCount === 1 ? "{count} subagent" : "{count} subagents", {
-                                count: subCount,
-                            })}
-                        </span>
-                        <Ic.ChevronRightIcon size={12} className="details-row-chevron" />
-                    </button>
-                )}
-                {sideChats.length > 0 && (
-                    <div className="details-sublist" data-testid="details-side-chats">
-                        <div className="details-quota-label">
-                            {t("Side Chats ({count})", { count: sideChats.length })}
-                        </div>
-                        {sideChats.map((sc) => (
-                            <button
-                                key={sc.id}
-                                type="button"
-                                className="details-action-row"
-                                onClick={() => onSelectThread?.(sc.id)}
-                            >
-                                <Ic.MessageSquareIcon size={12} className="details-row-icon" />
-                                <span className="details-row-text">{sc.title}</span>
-                                <Ic.ChevronRightIcon size={12} className="details-row-chevron" />
-                            </button>
-                        ))}
-                    </div>
-                )}
-                {ports.length > 0 && (
-                    <div className="details-sublist" data-testid="details-ports-list">
-                        <div className="details-quota-label">{t("Listening Ports")}</div>
-                        {ports.map((pt) => (
-                            <a
-                                key={pt.port}
-                                href={pt.url}
-                                target="_blank"
-                                rel="noreferrer noopener"
-                                className="details-action-row details-port-link"
-                            >
-                                <Ic.GlobeIcon size={12} className="details-row-icon" />
-                                <span className="details-row-text mono tabular-nums">
-                                    :{pt.port}
-                                </span>
-                                {pt.command && (
-                                    <span className="details-script-cmd mono">{pt.command}</span>
-                                )}
-                                <Ic.ArrowUpRightIcon size={11} className="details-row-chevron" />
-                            </a>
-                        ))}
-                    </div>
-                )}
-            </div>
-            <div className="details-divider" />
 
-            <div className="details-block">
+                {/* Context progress bar (read-only Layer 1; compact button only inside Layer 2 drawer) */}
                 <div
                     className="details-context-row"
                     title={tooltip}
@@ -540,7 +666,16 @@ export function ThreadDetailsCard(p: ThreadDetailsCardProps) {
                         aria-label={t("Toggle context breakdown")}
                         onClick={() => setBdOpen((x) => !x)}
                     >
-                        <span className="details-context-label">{t("Context")}</span>
+                        <div className="details-context-head">
+                            <span className="details-context-label">{t("Context")}</span>
+                            <span
+                                className={`details-context-val mono tabular-nums${tone ? ` details-context-val${tone}` : ""}`}
+                            >
+                                {hasWin && pct !== undefined
+                                    ? `${Fmt.formatCompactNumber(used)} / ${Fmt.formatCompactNumber(ctxWin)} · ${pct}%`
+                                    : `${Fmt.formatCompactNumber(used)} tok`}
+                            </span>
+                        </div>
                         <div className="details-context-bar" aria-hidden="true">
                             <div
                                 className={`details-context-fill${tone ? ` details-context-fill${tone}` : ""}`}
@@ -555,44 +690,27 @@ export function ThreadDetailsCard(p: ThreadDetailsCardProps) {
                                 />
                             )}
                         </div>
-                        <span
-                            className={`details-context-val mono tabular-nums${tone ? ` details-context-val${tone}` : ""}`}
-                        >
-                            {hasWin
-                                ? `${Fmt.formatCompactNumber(used)} / ${Fmt.formatCompactNumber(ctxWin)}`
-                                : `${Fmt.formatCompactNumber(used)} tok`}
-                        </span>
-                        {cachePct !== undefined && (
-                            <span
-                                className="details-cache-badge mono tabular-nums"
-                                title={`Prompt cache hit rate: ${cachePct}% (${caTok.toLocaleString()} cached tokens)`}
-                            >
-                                {t("Cache {pct}%", { pct: cachePct })}
+                        <div className="details-context-cache-note">
+                            <span>
+                                {cachePct !== undefined
+                                    ? t("Cache hit {pct}% · {cached}", {
+                                          pct: cachePct,
+                                          cached: Fmt.formatCompactNumber(caTok),
+                                      })
+                                    : t("No prompt cache")}
                             </span>
-                        )}
-                    </button>
-                    <button
-                        type="button"
-                        className={`details-context-compact-icon-btn${tone ? ` details-context-compact-icon-btn${tone}` : ""}`}
-                        aria-label={t("Compact context")}
-                        title={t("Compact context (/compact)")}
-                        onClick={onCompactContext}
-                    >
-                        <Ic.SparklesIcon size={12} />
+                            {cacheTtlLabel && (
+                                <span className="mono tabular-nums">{cacheTtlLabel}</span>
+                            )}
+                        </div>
                     </button>
                 </div>
-                {(cacheTtlLabel || preparedCompactionReady) && (
+
+                {preparedCompactionReady && (
                     <div className="details-cache-meta-row" data-testid="details-cache-badges">
-                        {cacheTtlLabel && (
-                            <span className="details-cache-badge mono tabular-nums">
-                                {cacheTtlLabel}
-                            </span>
-                        )}
-                        {preparedCompactionReady && (
-                            <span className="details-cache-badge details-cache-badge--ready">
-                                {t("Prepared compaction ready")}
-                            </span>
-                        )}
+                        <span className="details-cache-badge details-cache-badge--ready">
+                            {t("Prepared compaction ready")}
+                        </span>
                     </div>
                 )}
 
@@ -685,6 +803,276 @@ export function ThreadDetailsCard(p: ThreadDetailsCardProps) {
                 )}
             </div>
 
+            <div className="details-divider" />
+
+            {/* 2. Overview quick navigation */}
+            <div className="details-block" data-testid="details-overview-nav">
+                <div className="details-section-head">
+                    <span className="details-quota-label">{t("Overview")}</span>
+                </div>
+                <button type="button" className="details-action-row" onClick={onOpenDiffSheet}>
+                    <Ic.FileDiffIcon size={13} className="details-row-icon" />
+                    <span className="details-row-text">{t("Changes")}</span>
+                    {(totalAdd > 0 || totalDel > 0 || diffFiles.length > 0) && (
+                        <span className="diff-stats tabular-nums">
+                            <span className="diff-add-stat">+{totalAdd}</span>
+                            <span className="diff-del-stat">-{totalDel}</span>
+                        </span>
+                    )}
+                </button>
+                {onOpenFilesSheet && (
+                    <button type="button" className="details-action-row" onClick={onOpenFilesSheet}>
+                        <Ic.FileIcon size={13} className="details-row-icon" />
+                        <span className="details-row-text">{t("Files")}</span>
+                    </button>
+                )}
+                {onToggleTerminal && (
+                    <button type="button" className="details-action-row" onClick={onToggleTerminal}>
+                        <Ic.TerminalIcon size={13} className="details-row-icon" />
+                        <span className="details-row-text">{t("Terminal")}</span>
+                    </button>
+                )}
+                {onOpenBrowserSheet && (
+                    <button
+                        type="button"
+                        className="details-action-row"
+                        onClick={onOpenBrowserSheet}
+                    >
+                        <Ic.GlobeIcon size={13} className="details-row-icon" />
+                        <span className="details-row-text">{t("Browser")}</span>
+                    </button>
+                )}
+            </div>
+
+            {/* 3. Subagents (full-thread, active first) */}
+            {allSubagents.length > 0 && (
+                <>
+                    <div className="details-divider" />
+                    <div className="details-block" data-testid="details-native-subagents">
+                        <div className="details-section-head">
+                            <span className="details-quota-label">{t("Subagents")}</span>
+                            <span className="details-count-pill mono tabular-nums">
+                                {allSubagents.length}
+                            </span>
+                        </div>
+                        <div className="details-sublist">
+                            {allSubagents.slice(0, 5).map((sub) => (
+                                <button
+                                    key={sub.id}
+                                    type="button"
+                                    className="details-action-row"
+                                    data-testid="details-native-subagent-row"
+                                    title={
+                                        sub.conversationId
+                                            ? `${sub.label} (${sub.conversationId})`
+                                            : sub.label
+                                    }
+                                    onClick={() =>
+                                        sub.threadId && onSelectThread
+                                            ? onSelectThread(sub.threadId)
+                                            : onOpenSubagentsSheet()
+                                    }
+                                >
+                                    <span className={Fmt.getBackgroundStatusDotClass(sub.status)} />
+                                    <span className="details-row-text">{sub.label}</span>
+                                    <Tag
+                                        variant={Fmt.getBackgroundStatusTagVariant(sub.status)}
+                                        mono
+                                    >
+                                        {bgStatusLabel(sub.status, t)}
+                                    </Tag>
+                                </button>
+                            ))}
+                            {allSubagents.length > 5 && (
+                                <button
+                                    type="button"
+                                    className="details-quota-toggle-btn"
+                                    onClick={onOpenSubagentsSheet}
+                                >
+                                    {t("View all ({count})", { count: allSubagents.length })}
+                                </button>
+                            )}
+                        </div>
+                    </div>
+                </>
+            )}
+
+            {/* 4. Background tasks (collapsible; strictly async/background/waiting tasks) */}
+            {backgroundTasks.length > 0 && (
+                <>
+                    <div className="details-divider" />
+                    <div className="details-block" data-testid="details-background-tasks">
+                        <button
+                            type="button"
+                            className="details-section-toggle"
+                            aria-expanded={bgOpen}
+                            onClick={() => setBgOpen((v) => !v)}
+                        >
+                            <span className="details-quota-label">{t("Background Tasks")}</span>
+                            <span className="details-count-pill mono tabular-nums">
+                                {backgroundTasks.length}
+                            </span>
+                            {bgOpen ? (
+                                <Ic.ChevronDownIcon size={11} className="details-row-chevron" />
+                            ) : (
+                                <Ic.ChevronRightIcon size={11} className="details-row-chevron" />
+                            )}
+                        </button>
+                        {bgOpen && (
+                            <div className="details-sublist" data-testid="details-active-waits">
+                                {backgroundTasks.map((task) =>
+                                    task.url ? (
+                                        <a
+                                            key={task.id}
+                                            href={task.url}
+                                            target="_blank"
+                                            rel="noreferrer noopener"
+                                            className="details-action-row details-port-link"
+                                            data-testid="details-background-task-row"
+                                            title={task.label}
+                                        >
+                                            <Ic.GlobeIcon size={12} className="details-row-icon" />
+                                            <span className="details-row-text mono tabular-nums">
+                                                {task.label}
+                                            </span>
+                                            <Ic.ArrowUpRightIcon
+                                                size={11}
+                                                className="details-row-chevron"
+                                            />
+                                        </a>
+                                    ) : (
+                                        <div
+                                            key={task.id}
+                                            className="details-info-row"
+                                            data-testid="details-background-task-row"
+                                            title={
+                                                task.detail
+                                                    ? `${task.label} (${task.detail})`
+                                                    : task.label
+                                            }
+                                        >
+                                            <span
+                                                className={Fmt.getBackgroundStatusDotClass(
+                                                    task.status,
+                                                )}
+                                            />
+                                            <span className="details-row-text">{task.label}</span>
+                                            {task.detail && (
+                                                <span className="details-task-detail mono">
+                                                    {task.detail}
+                                                </span>
+                                            )}
+                                        </div>
+                                    ),
+                                )}
+                            </div>
+                        )}
+                    </div>
+                </>
+            )}
+
+            {/* 5. Task progress (planSteps + tool call & elapsed footer) */}
+            {showProgress && (
+                <>
+                    <div className="details-divider" />
+                    <div className="details-block" data-testid="details-task-progress">
+                        {planSteps.length > 0 && (
+                            <>
+                                <div className="details-section-head">
+                                    <span className="details-quota-label">
+                                        {t("Task Progress")}
+                                    </span>
+                                    <span className="details-count-pill mono tabular-nums">
+                                        {doneSteps}/{planSteps.length}
+                                    </span>
+                                    <span className="details-progress-pct mono tabular-nums">
+                                        {planPct}%
+                                    </span>
+                                </div>
+                                {activeSubCount > 0 && (
+                                    <div className="details-progress-status">
+                                        <span className="status-dot status-dot--running" />
+                                        <span>
+                                            {t("Subagents running ({count})", {
+                                                count: activeSubCount,
+                                            })}
+                                        </span>
+                                    </div>
+                                )}
+                                <div className="details-context-bar" aria-hidden="true">
+                                    <div
+                                        className="details-context-fill"
+                                        style={{ width: `${planPct}%` }}
+                                    />
+                                </div>
+                                <div className="details-plan-list">
+                                    {planSteps.map((step) => (
+                                        <div
+                                            key={step.id}
+                                            className={`details-plan-row details-plan-row--${step.status}`}
+                                            title={step.title}
+                                        >
+                                            <span className="details-plan-glyph" aria-hidden="true">
+                                                {step.status === "done" ? (
+                                                    <Ic.CheckIcon size={11} />
+                                                ) : step.status === "in_progress" ? (
+                                                    <span className="status-dot status-dot--running" />
+                                                ) : (
+                                                    <span className="details-plan-circle" />
+                                                )}
+                                            </span>
+                                            <span className="details-plan-title">{step.title}</span>
+                                        </div>
+                                    ))}
+                                </div>
+                            </>
+                        )}
+                        <div className="details-progress-footer mono tabular-nums">
+                            <span>{t("Tool calls {count}", { count: totalToolCalls })}</span>
+                            {latestElapsedMs !== undefined && latestElapsedMs > 0 && (
+                                <span>
+                                    {Fmt.formatElapsedDuration(latestElapsedMs, {
+                                        live: threadRunning,
+                                    })}
+                                </span>
+                            )}
+                        </div>
+                    </div>
+                </>
+            )}
+
+            {/* 6. Side chats (only when non-empty) */}
+            {sideChats.length > 0 && (
+                <>
+                    <div className="details-divider" />
+                    <div className="details-block" data-testid="details-side-chats">
+                        <div className="details-section-head">
+                            <span className="details-quota-label">
+                                {t("Side Chats ({count})", { count: sideChats.length })}
+                            </span>
+                        </div>
+                        <div className="details-sublist">
+                            {sideChats.map((sc) => (
+                                <button
+                                    key={sc.id}
+                                    type="button"
+                                    className="details-action-row"
+                                    onClick={() => onSelectThread?.(sc.id)}
+                                >
+                                    <Ic.MessageSquareIcon size={12} className="details-row-icon" />
+                                    <span className="details-row-text">{sc.title}</span>
+                                    <Ic.ChevronRightIcon
+                                        size={12}
+                                        className="details-row-chevron"
+                                    />
+                                </button>
+                            ))}
+                        </div>
+                    </div>
+                </>
+            )}
+
+            {/* 7. Automation / Bot bindings (only when configured) */}
             {showAuto && (
                 <>
                     <div className="details-divider" />
@@ -725,7 +1113,7 @@ export function ThreadDetailsCard(p: ThreadDetailsCardProps) {
                                 })}
                             </div>
                         )}
-                        {effTrigs.length > 0 ? (
+                        {effTrigs.length > 0 && (
                             <div
                                 className="details-triggers-list"
                                 data-testid="details-triggers-list"
@@ -771,26 +1159,35 @@ export function ThreadDetailsCard(p: ThreadDetailsCardProps) {
                                                     <Ic.PlayIcon size={10} />
                                                 </button>
                                             )}
-                                            {onDelTrig && (
-                                                <button
-                                                    type="button"
-                                                    className="details-mini-icon-btn details-mini-icon-btn--danger"
-                                                    aria-label={`Delete trigger ${tr.label}`}
-                                                    title={t("Delete trigger")}
-                                                    onClick={() => void onDelTrig(tr.id)}
-                                                >
-                                                    <Ic.TrashIcon size={10} />
-                                                </button>
-                                            )}
+                                            {onDelTrig &&
+                                                (confirmTrigDelId === tr.id ? (
+                                                    <button
+                                                        type="button"
+                                                        className="details-mini-icon-btn details-mini-icon-btn--danger"
+                                                        aria-label={`Confirm delete trigger ${tr.label}`}
+                                                        onClick={() => {
+                                                            setConfirmTrigDelId(undefined);
+                                                            void onDelTrig(tr.id);
+                                                        }}
+                                                    >
+                                                        <Ic.CheckIcon size={10} />
+                                                    </button>
+                                                ) : (
+                                                    <button
+                                                        type="button"
+                                                        className="details-mini-icon-btn details-mini-icon-btn--danger"
+                                                        aria-label={`Delete trigger ${tr.label}`}
+                                                        title={t("Delete trigger")}
+                                                        onClick={() => setConfirmTrigDelId(tr.id)}
+                                                    >
+                                                        <Ic.TrashIcon size={10} />
+                                                    </button>
+                                                ))}
                                         </div>
                                     </div>
                                 ))}
                             </div>
-                        ) : effBinds.length === 0 ? (
-                            <div className="details-automation-empty">
-                                {t("No triggers or channels bound.")}
-                            </div>
-                        ) : null}
+                        )}
                         {!isBot && onPromote && (
                             <button
                                 type="button"
@@ -805,7 +1202,7 @@ export function ThreadDetailsCard(p: ThreadDetailsCardProps) {
                                 <Ic.ChevronRightIcon size={12} className="details-row-chevron" />
                             </button>
                         )}
-                        {onManage && (isBot || effTrigs.length > 0 || effBinds.length > 0) && (
+                        {onManage && (
                             <button
                                 type="button"
                                 className="details-action-row"

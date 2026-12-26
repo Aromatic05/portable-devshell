@@ -20,11 +20,14 @@ import type {
     RunState,
     StepItem,
     ThinkingStepItem,
+    ThreadBackgroundStatus,
     TimestampFormatMode,
     ToolCallStepItem,
     TurnRecord,
 } from "@portable-devshell/harness-contracts";
 import { getLocale, t } from "./i18n.js";
+
+export { extractThreadActivityFromItems } from "@portable-devshell/harness-contracts";
 
 export {
     buildThreadTree,
@@ -669,4 +672,20 @@ export function getStepItemSearchableText(item: StepItem): string {
     if (item.kind === "approval") return `${item.toolName} ${item.summary}`;
     if (item.kind === "ui_render") return item.plainText ?? extractUiPlainText(item.spec);
     return item.text;
+}
+
+export function getBackgroundStatusDotClass(status: ThreadBackgroundStatus): string {
+    if (status === "running") return "status-dot status-dot--running";
+    if (status === "waiting" || status === "queued") return "status-dot status-dot--waiting";
+    if (status === "failed") return "status-dot status-dot--failed";
+    return "status-dot status-dot--completed";
+}
+
+export function getBackgroundStatusTagVariant(
+    status: ThreadBackgroundStatus,
+): "blue" | "amber" | "rose" | "emerald" {
+    if (status === "running") return "blue";
+    if (status === "waiting" || status === "queued") return "amber";
+    if (status === "failed") return "rose";
+    return "emerald";
 }

@@ -1299,7 +1299,6 @@ function HarnessWorkspace({ client: injectedClient }: AppProps) {
                         }
                         onUploadAttachment={(i) => client.uploadAttachment(i)}
                         onRunTerminalCommand={(tid, cmd) => client.runTerminalCommand(tid, cmd)}
-                        onRunScript={runScript}
                         onConsumePendingScript={() => setPendingScript(undefined)}
                         onSwitchBranch={async (branch, opts) => {
                             if (!activeThread) return;

@@ -264,6 +264,7 @@ describe("Bots & Channels Hub, Triggers & ThreadDetailsCard Automation", () => {
         T.clickRole("switch", "Toggle trigger Nightly Lint Check", uRow);
         T.clickBtn("Fire trigger Nightly Lint Check", uRow);
         T.clickBtn("Delete trigger Nightly Lint Check", uRow);
+        T.clickBtn("Confirm delete trigger Nightly Lint Check", uRow);
         T.clickId("details-promote-bot-btn", autoSec);
         await socket.wait({
             type: "trigger.set_enabled",

@@ -65,7 +65,7 @@
     color: var(--text-muted);
     font-size: 11px;
 }
-:where(.md-file-chip, .step-assistant-action-btn, .tool-output-scroll-pill, .md-code-action-btn),
+:where(.md-file-chip, .step-assistant-action-btn, .md-code-action-btn),
 :where(.turn-restore-btn, .tool-raw-params-toggle) {
     align-items: center;
     display: inline-flex;
@@ -148,7 +148,7 @@
 :where(.step-source-tag, .process-commentary, .step-agent-summary) {
     color: var(--text-secondary);
 }
-:where(.md-content, .tool-output-scroll-pill, .tool-shell-cmd-pre, .scroll-bottom-pill),
+:where(.md-content, .tool-shell-cmd-pre, .scroll-bottom-pill),
 :where(.tool-kv-val, .step-tool-name, .step-user-text) {
     color: var(--text-primary);
 }
@@ -275,29 +275,6 @@
     background: var(--bg-panel);
     border: 1px solid var(--border-hairline);
     font-size: 11px;
-}
-.tool-output-scroll-pill {
-    position: absolute;
-    left: 50%;
-    bottom: 8px;
-    transform: translateX(-50%);
-    gap: 5px;
-    padding: 3px 10px;
-    border-radius: var(--radius-full);
-    border: 1px solid var(--border-subtle);
-    background: var(--bg-elevated);
-    color: var(--text-primary);
-    font-size: 11px;
-    font-weight: 500;
-    box-shadow: var(--shadow-float);
-    z-index: 3;
-    transition:
-        background-color 110ms ease,
-        border-color 110ms ease;
-}
-.tool-output-scroll-pill:hover {
-    background: var(--bg-hover);
-    border-color: var(--border-strong);
 }
 .md-file-chip {
     padding: 1px 6px;
@@ -1436,4 +1413,50 @@
     padding: 2px 8px;
     border-radius: var(--radius-full);
     cursor: pointer;
+}
+
+/* Collapsible long messages */
+.step-msg-collapsible {
+    position: relative;
+}
+.step-msg-collapsible--collapsed {
+    overflow: hidden;
+}
+.step-msg-collapsible--user.step-msg-collapsible--collapsed {
+    max-height: 160px;
+}
+.step-msg-collapsible--assistant.step-msg-collapsible--collapsed {
+    max-height: 320px;
+}
+.step-msg-fade {
+    position: absolute;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    pointer-events: none;
+}
+.step-msg-fade--user {
+    height: 44px;
+    background: linear-gradient(to bottom, transparent, var(--bg-user-pill));
+}
+.step-msg-fade--assistant {
+    height: 56px;
+    background: linear-gradient(to bottom, transparent, var(--bg-canvas));
+}
+.step-msg-collapse-toggle {
+    align-self: flex-start;
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    margin-top: 4px;
+    padding: 2px 7px;
+    border-radius: var(--radius-xs);
+    font-size: 11.5px;
+    font-weight: 500;
+    color: var(--accent-blue);
+    cursor: pointer;
+    transition: background-color 110ms ease;
+}
+.step-msg-collapse-toggle:hover {
+    background: var(--accent-blue-soft);
 }

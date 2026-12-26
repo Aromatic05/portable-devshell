@@ -60,6 +60,7 @@ export interface StepItemViewProps {
     item: C.StepItem;
     turn?: C.TurnRecord;
     showTurnFooter?: boolean;
+    isLatestAssistant?: boolean;
     canRollback?: boolean;
     hasWorktree?: boolean;
     highlighted?: boolean;
@@ -72,6 +73,65 @@ export interface StepItemViewProps {
     onSendPrompt?: (prompt: string) => void;
     onOpenFile?: (path: string, line?: number) => void;
     onRunCommand?: (command: string) => void;
+}
+
+const USER_COLLAPSE_CHARS = 800;
+const USER_COLLAPSE_LINES = 14;
+const ASSISTANT_COLLAPSE_CHARS = 2200;
+const ASSISTANT_COLLAPSE_LINES = 40;
+
+function exceedsCollapseThreshold(text: string, maxChars: number, maxLines: number): boolean {
+    if (text.length > maxChars) return true;
+    let lines = 1;
+    for (let i = 0; i < text.length; i += 1) {
+        if (text.charCodeAt(i) === 10) {
+            lines += 1;
+            if (lines > maxLines) return true;
+        }
+    }
+    return false;
+}
+
+function CollapsibleMessage({
+    kind,
+    canCollapse,
+    collapsed,
+    expandLabel,
+    collapseLabel,
+    onToggle,
+    children,
+}: {
+    kind: "user" | "assistant";
+    canCollapse: boolean;
+    collapsed: boolean;
+    expandLabel: string;
+    collapseLabel: string;
+    onToggle: () => void;
+    children: ReactNode;
+}) {
+    if (!canCollapse) return <>{children}</>;
+    return (
+        <>
+            <div
+                className={`step-msg-collapsible step-msg-collapsible--${kind}${collapsed ? " step-msg-collapsible--collapsed" : ""}`}
+                data-collapsed={collapsed ? "true" : undefined}
+            >
+                {children}
+                {collapsed && (
+                    <div className={`step-msg-fade step-msg-fade--${kind}`} aria-hidden="true" />
+                )}
+            </div>
+            <button
+                type="button"
+                className="step-msg-collapse-toggle"
+                data-testid="message-collapse-toggle"
+                aria-expanded={!collapsed}
+                onClick={onToggle}
+            >
+                {collapsed ? expandLabel : collapseLabel}
+            </button>
+        </>
+    );
 }
 
 const isObj = (v: C.JsonValue | undefined): v is Record<string, C.JsonValue> =>
@@ -115,24 +175,16 @@ function ScrollableOutputViewport({
     const { t } = useI18n();
     const ref = useRef<HTMLPreElement | null>(null);
     const stickyRef = useRef(isRunning);
-    const [showPill, setShowPill] = useState(false);
 
     const onScroll = () => {
         const el = ref.current;
         if (!el) return;
-        const near = el.scrollHeight - el.scrollTop - el.clientHeight < 24;
-        stickyRef.current = near;
-        setShowPill(!near && el.scrollHeight > el.clientHeight + 8);
+        stickyRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 24;
     };
 
     useLayoutEffect(() => {
         const el = ref.current;
-        if (!el) return;
-        const overflow = el.scrollHeight > el.clientHeight + 8;
-        if (isRunning && stickyRef.current) {
-            el.scrollTop = el.scrollHeight;
-            setShowPill(false);
-        } else setShowPill(overflow && el.scrollHeight - el.scrollTop - el.clientHeight >= 24);
+        if (el && isRunning && stickyRef.current) el.scrollTop = el.scrollHeight;
     }, [output, isRunning]);
 
     const nonZero = exitCode !== undefined && exitCode !== 0;
@@ -149,21 +201,6 @@ function ScrollableOutputViewport({
                     >
                         {output}
                     </pre>
-                    {showPill && (
-                        <button
-                            type="button"
-                            className="tool-output-scroll-pill"
-                            data-testid="tool-output-scroll-pill"
-                            onClick={() => {
-                                if (ref.current) ref.current.scrollTop = ref.current.scrollHeight;
-                                stickyRef.current = true;
-                                setShowPill(false);
-                            }}
-                        >
-                            <Ic.ArrowDownIcon size={11} />
-                            <span>{t("Scroll to bottom")}</span>
-                        </button>
-                    )}
                 </div>
             ) : isRunning ? (
                 <div className="tool-output-running" data-testid="tool-output-running">
@@ -428,9 +465,7 @@ function SemanticToolCallView({
     const cat = Fmt.classifySemanticTool(item.toolName);
     const running = item.status === "running";
     const failed = item.status === "failed";
-    const [expanded, setExpanded] = useState(
-        defaultExpanded || failed || (cat === "shell" && running),
-    );
+    const [expanded, setExpanded] = useState(defaultExpanded || highlighted || failed);
     const [showMore, setShowMore] = useState(false);
     const { copied, copy } = useCopyFeedback(1400);
     const prevRef = useRef<C.ToolCallStatus>(item.status);
@@ -438,15 +473,11 @@ function SemanticToolCallView({
     useEffect(() => {
         const prev = prevRef.current;
         prevRef.current = item.status;
-        if (
-            (item.status === "failed" || (cat === "shell" && item.status === "running")) &&
-            prev !== item.status
-        )
-            setExpanded(true);
-    }, [item.status, cat]);
+        if (item.status === "failed" && prev !== item.status) setExpanded(true);
+    }, [item.status]);
     useEffect(() => {
-        if (defaultExpanded || failed) setExpanded(true);
-    }, [defaultExpanded, failed]);
+        if (defaultExpanded || highlighted || failed) setExpanded(true);
+    }, [defaultExpanded, highlighted, failed]);
 
     const runningTag = (label: string) =>
         running ? (
@@ -885,17 +916,11 @@ function ToolSubGroupView({
             </button>
             {expanded && (
                 <div className="tool-subgroup-body">
-                    {items.map((ti, idx) => (
+                    {items.map((ti) => (
                         <SemanticToolCallView
                             key={ti.id}
                             item={ti}
-                            defaultExpanded={
-                                items.length === 1 ||
-                                ti.status === "running" ||
-                                ti.status === "failed" ||
-                                highlightedItemId === ti.id ||
-                                (isLatestActive && idx === items.length - 1)
-                            }
+                            defaultExpanded={highlightedItemId === ti.id || ti.status === "failed"}
                             highlighted={highlightedItemId === ti.id}
                             onOpenFile={onOpenFile}
                         />
@@ -910,6 +935,7 @@ export const StepItemView = memo(function StepItemView({
     item,
     turn,
     showTurnFooter = false,
+    isLatestAssistant = false,
     canRollback = false,
     hasWorktree = false,
     highlighted = false,
@@ -926,14 +952,33 @@ export const StepItemView = memo(function StepItemView({
     const { t } = useI18n();
     const { copied: copiedMd, copy: copyMd } = useCopyFeedback();
     const [editMenuOpen, setEditMenuOpen] = useState(false);
+    const [msgExpanded, setMsgExpanded] = useState(false);
+    useEffect(() => {
+        if (highlighted) setMsgExpanded(true);
+    }, [highlighted]);
     const hl = highlighted ? " step-item--highlighted" : "";
 
     switch (item.kind) {
-        case "user_message":
+        case "user_message": {
+            const canCollapseUser = exceedsCollapseThreshold(
+                item.text,
+                USER_COLLAPSE_CHARS,
+                USER_COLLAPSE_LINES,
+            );
+            const userCollapsed = canCollapseUser && !msgExpanded && !highlighted;
             return (
                 <div className={`step-user${hl}`} data-item-id={item.id} dir="auto">
                     <div className="step-user-bubble">
-                        <div className="step-user-text">{item.text}</div>
+                        <CollapsibleMessage
+                            kind="user"
+                            canCollapse={canCollapseUser}
+                            collapsed={userCollapsed}
+                            expandLabel={t("Show more")}
+                            collapseLabel={t("Show less")}
+                            onToggle={() => setMsgExpanded((p) => !p)}
+                        >
+                            <div className="step-user-text">{item.text}</div>
+                        </CollapsibleMessage>
                         {item.attachments && item.attachments.length > 0 && (
                             <div className="step-user-attachments">
                                 {item.attachments.map((a, i) => (
@@ -1008,6 +1053,7 @@ export const StepItemView = memo(function StepItemView({
                     )}
                 </div>
             );
+        }
 
         case "ui_render":
             return (
@@ -1042,15 +1088,37 @@ export const StepItemView = memo(function StepItemView({
             const showTel = Boolean(
                 usage && (cachePct !== undefined || (tps && tps > 0) || validDur),
             );
+            const canCollapseAssistant =
+                !streaming &&
+                !isLatestAssistant &&
+                exceedsCollapseThreshold(
+                    item.text,
+                    ASSISTANT_COLLAPSE_CHARS,
+                    ASSISTANT_COLLAPSE_LINES,
+                );
+            const assistantCollapsed = canCollapseAssistant && !msgExpanded && !highlighted;
 
             return (
-                <div className={`step-assistant${hl}`} data-item-id={item.id}>
-                    <MarkdownView
-                        text={item.text}
-                        streaming={streaming}
-                        onOpenFile={onOpenFile}
-                        onRunCommand={onRunCommand}
-                    />
+                <div
+                    className={`step-assistant${hl}`}
+                    data-item-id={item.id}
+                    data-streaming={streaming ? "true" : undefined}
+                >
+                    <CollapsibleMessage
+                        kind="assistant"
+                        canCollapse={canCollapseAssistant}
+                        collapsed={assistantCollapsed}
+                        expandLabel={t("Show full response")}
+                        collapseLabel={t("Collapse")}
+                        onToggle={() => setMsgExpanded((p) => !p)}
+                    >
+                        <MarkdownView
+                            text={item.text}
+                            streaming={streaming}
+                            onOpenFile={onOpenFile}
+                            onRunCommand={onRunCommand}
+                        />
+                    </CollapsibleMessage>
                     {streaming && <span className="streaming-cursor" aria-label="Streaming" />}
                     {(!streaming || showRestore) && (
                         <div className="step-assistant-footer">
