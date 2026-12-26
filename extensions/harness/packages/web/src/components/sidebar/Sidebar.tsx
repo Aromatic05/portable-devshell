@@ -775,6 +775,26 @@ export const Sidebar = memo(function Sidebar(props: SidebarProps) {
         );
     };
 
+    const renderDriverBadge = (
+        t: C.ThreadRecord,
+        drv: C.DriverStatusEntry | undefined,
+        label?: string,
+    ) => {
+        const tag = drv?.config.accountTag?.trim();
+        return (
+            <span className="thread-row-driver" title={label} aria-label={label}>
+                <Ic.ProviderGlyph
+                    driver={t.driverKind}
+                    hint={drv ? `${drv.config.name} ${drv.config.command ?? ""}` : t.driverInstanceId}
+                    size={13}
+                />
+                {tag ? (
+                    <span className="thread-row-account-pill">{tag.slice(0, 2).toUpperCase()}</span>
+                ) : null}
+            </span>
+        );
+    };
+
     const renderMainThread = (node: Fmt.ThreadTreeNode) => {
         const { thread: t, children } = node;
         const active = t.id === activeThreadId;
@@ -895,25 +915,11 @@ export const Sidebar = memo(function Sidebar(props: SidebarProps) {
                                     <span className="thread-row-instance" dir="ltr">
                                         <Ic.MonitorIcon size={11} />
                                         <span>{t.target.instance}</span>
-                                        <span className="meta-dot">·</span>
-                                        <span
-                                            className="thread-row-driver"
-                                            title={driverLabel}
-                                            aria-label={driverLabel}
-                                        >
-                                            <Ic.ProviderGlyph
-                                                driver={t.driverKind}
-                                                hint={
-                                                    drv
-                                                        ? `${drv.config.name} ${drv.config.command ?? ""}`
-                                                        : t.driverInstanceId
-                                                }
-                                                accountTag={drv?.config.accountTag}
-                                                size={13}
-                                            />
-                                        </span>
                                     </span>
-                                    {hasKids && <span className="thread-children-placeholder" />}
+                                    <span className="thread-row-line2-right">
+                                        {renderDriverBadge(t, drv, driverLabel)}
+                                        {hasKids && <span className="thread-children-placeholder" />}
+                                    </span>
                                 </div>
                             </div>
                         </button>
@@ -1190,20 +1196,8 @@ export const Sidebar = memo(function Sidebar(props: SidebarProps) {
                                         <span className="settled-row-project">
                                             {proj?.name ?? tr("Workspace")}
                                         </span>
-                                        <span className="meta-dot">·</span>
-                                        <span className="thread-row-driver">
-                                            <Ic.ProviderGlyph
-                                                driver={t.driverKind}
-                                                hint={
-                                                    drv
-                                                        ? `${drv.config.name} ${drv.config.command ?? ""}`
-                                                        : t.driverInstanceId
-                                                }
-                                                accountTag={drv?.config.accountTag}
-                                                size={12}
-                                            />
-                                        </span>
                                     </span>
+                                    {renderDriverBadge(t, drv)}
                                 </div>
                             </div>
                         </button>

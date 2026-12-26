@@ -76,7 +76,10 @@
     text-overflow: ellipsis;
     white-space: nowrap;
 }
-.thread-row-driver { display: inline-flex; align-items: center; flex-shrink: 0; }
+.thread-row-line2-right { display: inline-flex; align-items: center; gap: 4px; flex-shrink: 0; }
+.thread-row-driver { display: inline-flex; align-items: center; gap: 3px; flex-shrink: 0; }
+.thread-row-account-pill { display: inline-flex; align-items: center; justify-content: center; height: 15px; padding: 0 4px; border-radius: 4px; background: var(--bg-hover); border: 1px solid var(--border-hairline); color: var(--text-primary); font-size: 9.5px; font-weight: 600; letter-spacing: 0.02em; line-height: 1; }
+.thread-row--active .thread-row-account-pill { background: var(--bg-elevated); }
 :is(.thread-more-btn, .palette-hidden-toggle, .thread-bot-badge, .subagent-tree-spacer),
 :is(.subagent-tree-toggle, .thread-approval-dot, .palette-back-btn, .project-chevron-btn),
 .project-action-btn {
