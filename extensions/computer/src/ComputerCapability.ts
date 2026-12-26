@@ -407,11 +407,16 @@ export function createComputerCapabilityBinding(
             ctx.signal.throwIfAborted();
             if (!DESKTOP_OP_SET.has(method))
                 throw new TypeError(`Unknown computer method: ${method}`);
-            return await runtime.invoke(requireInstance(ctx), method, asRecord(input), {
-                actor: ctx.audience === "model" ? "model" : "cli",
-                signal: ctx.signal,
-                ...(ctx.workspace === undefined ? {} : { workspace: ctx.workspace }),
-            });
+            return await runtime.invoke(
+                requireInstance(ctx),
+                method,
+                normalizeOpArgs(method, asRecord(input)),
+                {
+                    actor: ctx.audience === "model" ? "model" : "cli",
+                    signal: ctx.signal,
+                    ...(ctx.workspace === undefined ? {} : { workspace: ctx.workspace }),
+                },
+            );
         },
     });
 

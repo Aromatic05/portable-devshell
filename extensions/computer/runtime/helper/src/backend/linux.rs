@@ -4,7 +4,10 @@ use serde_json::{json, Map, Value};
 use tokio::process::Command;
 use tokio::sync::Mutex;
 
-use crate::backend::common::{run_clipboard_get_cmd, run_clipboard_set_cmd};
+use crate::backend::common::{
+    drag_interpolation_points, extract_drag_args, extract_include_bounds, run_clipboard_get_cmd,
+    run_clipboard_set_cmd, strip_observe_bounds,
+};
 use crate::backend::{
     coord_i32, crop_screenshot_region, encode_jpeg_frame, extract_region, extract_window_id,
     filter_windows, parse_jpeg_dimensions, parse_ref_index, DesktopBackend, RawScreenshot,
@@ -309,9 +312,14 @@ impl DesktopBackend for LinuxDesktopBackend {
         if let Some(nodes) = obj.get("maxNodes").and_then(Value::as_u64) {
             params.insert("max_nodes".to_string(), json!(nodes));
         }
-        self.backend
+        let mut res = self
+            .backend
             .dispatch("get_app_state", Value::Object(params))
-            .await
+            .await?;
+        if !extract_include_bounds(obj) {
+            strip_observe_bounds(&mut res);
+        }
+        Ok(res)
     }
 
     async fn act(&self, obj: &Map<String, Value>) -> Result<Value, String> {
@@ -378,33 +386,67 @@ impl DesktopBackend for LinuxDesktopBackend {
     }
 
     async fn drag(&self, obj: &Map<String, Value>) -> Result<Value, String> {
-        let from = obj
-            .get("from")
-            .and_then(Value::as_object)
-            .ok_or_else(|| "drag requires from".to_string())?;
-        let to = obj
-            .get("to")
-            .and_then(Value::as_object)
-            .ok_or_else(|| "drag requires to".to_string())?;
+        let (sx, sy, ex, ey, button, steps) = extract_drag_args(obj)?;
+        if obj.get("steps").and_then(Value::as_u64).is_some() && extract_window_id(obj).is_none() {
+            let mut input = self.viewer_input.lock().await;
+            if self
+                .backend
+                .viewer_input(&mut input, &json!({ "type": "move", "x": sx, "y": sy }))
+                .await
+                .is_ok()
+            {
+                let res: Result<(), String> = async {
+                    self.backend
+                        .viewer_input(
+                            &mut input,
+                            &json!({ "type": "down", "x": sx, "y": sy, "button": button }),
+                        )
+                        .await?;
+                    for (cx, cy) in
+                        drag_interpolation_points(sx as f64, sy as f64, ex as f64, ey as f64, steps)
+                    {
+                        tokio::time::sleep(Duration::from_millis(10)).await;
+                        self.backend
+                            .viewer_input(
+                                &mut input,
+                                &json!({
+                                    "type": "move",
+                                    "x": cx.round() as i32,
+                                    "y": cy.round() as i32,
+                                }),
+                            )
+                            .await?;
+                    }
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                    self.backend
+                        .viewer_input(
+                            &mut input,
+                            &json!({ "type": "up", "x": ex, "y": ey, "button": button }),
+                        )
+                        .await?;
+                    Ok(())
+                }
+                .await;
+                if let Err(err) = res {
+                    let _ = self
+                        .backend
+                        .viewer_input(&mut input, &json!({ "type": "releaseAll" }))
+                        .await;
+                    return Err(err);
+                }
+                return Ok(json!({ "ok": true, "steps": steps }));
+            }
+        }
         let mut params = Map::new();
-        params.insert(
-            "start_x".to_string(),
-            json!(coord_i32(from.get("x")).unwrap_or(0)),
-        );
-        params.insert(
-            "start_y".to_string(),
-            json!(coord_i32(from.get("y")).unwrap_or(0)),
-        );
-        params.insert(
-            "end_x".to_string(),
-            json!(coord_i32(to.get("x")).unwrap_or(0)),
-        );
-        params.insert(
-            "end_y".to_string(),
-            json!(coord_i32(to.get("y")).unwrap_or(0)),
-        );
+        params.insert("start_x".to_string(), json!(sx));
+        params.insert("start_y".to_string(), json!(sy));
+        params.insert("end_x".to_string(), json!(ex));
+        params.insert("end_y".to_string(), json!(ey));
         if let Some(button) = obj.get("button").and_then(Value::as_str) {
             params.insert("button".to_string(), json!(button));
+        }
+        if let Some(wid) = extract_window_id(obj) {
+            params.insert("window_id".to_string(), json!(wid));
         }
         self.backend.dispatch("drag", Value::Object(params)).await
     }
@@ -458,7 +500,10 @@ impl DesktopBackend for LinuxDesktopBackend {
         if obj.get("submit").and_then(Value::as_bool) == Some(true) {
             let mut key_params = Map::new();
             key_params.insert("key".to_string(), json!("Return"));
-            let _ = self.press_key_with_fallback(key_params, "Return").await;
+            if let Some(wid) = extract_window_id(obj) {
+                key_params.insert("window_id".to_string(), json!(wid));
+            }
+            self.press_key_with_fallback(key_params, "Return").await?;
         }
         Ok(res)
     }

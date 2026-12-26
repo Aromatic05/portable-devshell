@@ -355,7 +355,7 @@ export class BrowserRuntime {
         )
             throw new Error("Invalid browser input.");
         const action = "viewer:" + args.type;
-        const log = args.type !== "move";
+        const log = args.type !== "move" && args.type !== "resize";
         try {
             const result = await session.request(
                 "input",
