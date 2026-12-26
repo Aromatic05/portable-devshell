@@ -27,6 +27,11 @@ fn enforces_landlock_workspace_write_in_pre_exec_when_supported() {
     let prepared = PreparedLandlock::prepare(&policy)
         .unwrap()
         .expect("landlock rules prepared");
+    assert_eq!(
+        prepared.path_rules.len(),
+        1,
+        "write_paths should be deduplicated from read_paths"
+    );
 
     let pid = unsafe { libc::fork() };
     assert!(pid >= 0, "fork failed");

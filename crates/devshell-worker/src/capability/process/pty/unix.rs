@@ -71,7 +71,7 @@ pub(in crate::capability::process) fn spawn_interactive(
     let startup = if cfg!(test) {
         None
     } else {
-        prepare_shell_startup(&shell)?
+        prepare_shell_startup(&shell, private_tmp_parent)?
     };
     let startup = startup.map(StartupDirectory);
     let mut env = env.clone();
@@ -276,7 +276,10 @@ fn supports_login_flag(shell: &str) -> bool {
         })
 }
 
-fn prepare_shell_startup(shell: &str) -> Result<Option<PathBuf>, RpcError> {
+fn prepare_shell_startup(
+    shell: &str,
+    private_tmp_parent: Option<&Path>,
+) -> Result<Option<PathBuf>, RpcError> {
     let is_zsh = Path::new(shell)
         .file_name()
         .and_then(|name| name.to_str())
@@ -285,8 +288,10 @@ fn prepare_shell_startup(shell: &str) -> Result<Option<PathBuf>, RpcError> {
         return Ok(None);
     }
 
+    let tmp_root = crate::capability::sandbox::ensure_private_sandbox_tmp(private_tmp_parent)
+        .map_err(|error| RpcError::new("terminal.spawnFailed", error))?;
     let sequence = SHELL_STARTUP_SEQUENCE.fetch_add(1, Ordering::Relaxed);
-    let directory = std::env::temp_dir().join(format!(
+    let directory = tmp_root.join(format!(
         "portable-devshell-zsh-{}-{sequence}",
         std::process::id(),
     ));
@@ -340,5 +345,26 @@ impl TerminalChild for UnixTerminalChild {
 
     fn wait(&self) -> Result<(i32, i32), String> {
         self.exit.wait()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn zsh_startup_zdotdir_lives_inside_private_sandbox_tmp() {
+        if std::env::var_os("ZDOTDIR").is_some_and(|value| !value.is_empty()) {
+            return;
+        }
+        let dir = crate::testing::temp_dir();
+        let expected_parent =
+            crate::capability::sandbox::ensure_private_sandbox_tmp(Some(dir.path())).unwrap();
+        let zdotdir = prepare_shell_startup("/bin/zsh", Some(dir.path()))
+            .unwrap()
+            .expect("zsh should create startup dir");
+        assert_eq!(zdotdir.parent(), Some(expected_parent.as_path()));
+        assert!(zdotdir.join(".zshrc").is_file());
+        let _ = fs::remove_dir_all(&zdotdir);
     }
 }

@@ -29,9 +29,9 @@ use channel::LocalIpcStream;
 use output_budget::OutputCredit;
 use rpc::dispatch_rpc;
 use stream::{
-    ActiveStreams, ByteService, StreamInputCommand, StreamKey, StreamToken, complete_stream_open,
-    current_stream, dispatch_stream, fail_stream, finish_stream_if_ready, message_stream_envelope,
-    stream_envelope,
+    ActiveStreams, ByteService, StreamInputCommand, StreamKey, StreamToken, WindowCredit,
+    complete_stream_open, current_stream, dispatch_stream, fail_stream, finish_stream_if_ready,
+    message_stream_envelope, stream_envelope,
 };
 
 pub use stream::{
@@ -165,6 +165,10 @@ pub enum EndpointEvent {
         id: StreamToken,
         packet: StreamPacket,
     },
+    FrameWindowConsume {
+        stream_id: u32,
+        bytes: u32,
+    },
 }
 
 pub struct PendingOutput {
@@ -229,11 +233,28 @@ impl EndpointState {
                 }
                 while let Some(data) = self.frame.read_data(stream_id)? {
                     let byte_len = u32::try_from(data.len()).map_err(|error| error.to_string())?;
-                    for envelope in self.envelope_decoder.push(&data)? {
-                        self.dispatch_envelope(envelope)?;
-                    }
-                    if let Some(window) = self.frame.consume(stream_id, byte_len)? {
-                        write_frame(output, &window)?;
+                    let credit = Arc::new(WindowCredit::new(
+                        stream_id,
+                        byte_len,
+                        self.events_tx.clone(),
+                    ));
+                    let dispatch_result = (|| -> Result<(), String> {
+                        for envelope in self.envelope_decoder.push(&data)? {
+                            self.dispatch_envelope(envelope, Some(&credit))?;
+                        }
+                        Ok(())
+                    })();
+                    match Arc::try_unwrap(credit) {
+                        Ok(mut unused) => {
+                            unused.disarm();
+                            dispatch_result?;
+                            if let Some(window) = self.frame.consume(stream_id, byte_len)? {
+                                write_frame(output, &window)?;
+                            }
+                        }
+                        Err(_shared) => {
+                            dispatch_result?;
+                        }
                     }
                 }
             }
@@ -250,13 +271,18 @@ impl EndpointState {
         Ok(())
     }
 
-    fn dispatch_envelope(&mut self, envelope: Envelope) -> Result<(), String> {
+    fn dispatch_envelope(
+        &mut self,
+        envelope: Envelope,
+        window_credit: Option<&Arc<WindowCredit>>,
+    ) -> Result<(), String> {
         dispatch_inbound(
             envelope,
             &self.context,
             self.link_id,
             &mut self.streams,
             &self.events_tx,
+            window_credit,
         )
     }
 
@@ -391,6 +417,13 @@ where
                 EndpointEvent::ChannelClosed => return Ok(()),
                 EndpointEvent::ChannelFailed(error) => return Err(error),
                 EndpointEvent::WakeNotifications | EndpointEvent::WakeSecure => {}
+                EndpointEvent::FrameWindowConsume { stream_id, bytes } => {
+                    if state.envelope_stream == Some(stream_id)
+                        && let Some(window) = state.frame.consume(stream_id, bytes)?
+                    {
+                        write_frame(&mut output, &window)?;
+                    }
+                }
                 event => handle_endpoint_event(
                     event,
                     &mut state.streams,
@@ -415,6 +448,7 @@ fn dispatch_inbound(
     link_id: u64,
     streams: &mut ActiveStreams,
     events: &Sender<EndpointEvent>,
+    window_credit: Option<&Arc<WindowCredit>>,
 ) -> Result<(), String> {
     let (envelope, credential) = if matches!(envelope.packet, Packet::Secure(_)) {
         if envelope.dest.host != context.host {
@@ -499,6 +533,8 @@ fn dispatch_inbound(
                 events,
                 context,
                 credential.as_ref().and_then(|c| c.metadata.as_ref()),
+                credential.as_ref().map(|c| c.id.as_str()),
+                window_credit,
             ) {
                 if !is_secure {
                     return Err(error);
@@ -589,7 +625,8 @@ fn handle_endpoint_event(
         | EndpointEvent::ChannelClosed
         | EndpointEvent::ChannelFailed(_)
         | EndpointEvent::WakeNotifications
-        | EndpointEvent::WakeSecure => {}
+        | EndpointEvent::WakeSecure
+        | EndpointEvent::FrameWindowConsume { .. } => {}
     }
     Ok(())
 }

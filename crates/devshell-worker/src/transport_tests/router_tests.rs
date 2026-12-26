@@ -455,6 +455,10 @@ impl crate::transport::endpoint::MessageStreamSession for EchoMessageSession {
 }
 
 impl crate::transport::endpoint::MessageStreamServiceFactory for EchoMessageFactory {
+    fn handles(&self, port: &str, name: &str) -> bool {
+        port == "terminal" && name == "attach"
+    }
+
     fn open(
         &self,
         port: &str,
@@ -462,13 +466,14 @@ impl crate::transport::endpoint::MessageStreamServiceFactory for EchoMessageFact
         message: serde_json::Value,
         sender: crate::transport::endpoint::MessageStreamSender,
         _credential_metadata: Option<&Value>,
+        _owner: Option<devshell_worker_core::rpc::request::RpcOwner>,
     ) -> Option<
         Result<
             Box<dyn crate::transport::endpoint::MessageStreamSession>,
             crate::transport::endpoint::EndpointError,
         >,
     > {
-        if port != "terminal" || name != "attach" {
+        if !self.handles(port, name) {
             return None;
         }
         let _ = sender.send_message(json!({ "seed": message }));

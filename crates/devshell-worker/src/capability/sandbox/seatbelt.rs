@@ -25,17 +25,25 @@ pub fn compile_seatbelt_profile(policy: &ResolvedSandboxPolicy) -> Result<String
         "(allow file-write* (regex #\"^/dev/ttys[0-9]+$\"))".to_string(),
     ];
 
+    let mut seen_read = std::collections::HashSet::new();
     for path in &policy.read_paths {
-        lines.push(format!(
-            "(allow file-read* (subpath \"{}\"))",
-            escape_sbpl(path)?
-        ));
+        let resolved = canonicalize_seatbelt_path(path);
+        if seen_read.insert(resolved.clone()) {
+            lines.push(format!(
+                "(allow file-read* (subpath \"{}\"))",
+                escape_sbpl(&resolved)?
+            ));
+        }
     }
+    let mut seen_write = std::collections::HashSet::new();
     for path in &policy.write_paths {
-        lines.push(format!(
-            "(allow file-write* (subpath \"{}\"))",
-            escape_sbpl(path)?
-        ));
+        let resolved = canonicalize_seatbelt_path(path);
+        if seen_write.insert(resolved.clone()) {
+            lines.push(format!(
+                "(allow file-write* (subpath \"{}\"))",
+                escape_sbpl(&resolved)?
+            ));
+        }
     }
 
     if !policy.restrict_network {
@@ -48,11 +56,15 @@ pub fn compile_seatbelt_profile(policy: &ResolvedSandboxPolicy) -> Result<String
         );
         lines.push("(allow network-outbound (local ip \"localhost:*\"))".to_string());
         lines.push("(allow network-inbound (local ip \"localhost:*\"))".to_string());
+        let mut seen_sock = std::collections::HashSet::new();
         for sock in &policy.unix_socket_paths {
-            lines.push(format!(
-                "(allow network-outbound (local unix-socket (literal \"{}\")))",
-                escape_sbpl(sock)?
-            ));
+            let resolved = canonicalize_seatbelt_path(sock);
+            if seen_sock.insert(resolved.clone()) {
+                lines.push(format!(
+                    "(allow network-outbound (local unix-socket (literal \"{}\")))",
+                    escape_sbpl(&resolved)?
+                ));
+            }
         }
         for port in &policy.allow_tcp_connect {
             lines.push(format!(
@@ -62,6 +74,13 @@ pub fn compile_seatbelt_profile(policy: &ResolvedSandboxPolicy) -> Result<String
     }
 
     Ok(lines.join("\n"))
+}
+
+fn canonicalize_seatbelt_path(path: &str) -> String {
+    match std::fs::canonicalize(path) {
+        Ok(canonical) => canonical.to_string_lossy().into_owned(),
+        Err(_) => path.to_string(),
+    }
 }
 
 fn escape_sbpl(value: &str) -> Result<String, String> {

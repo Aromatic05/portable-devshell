@@ -95,3 +95,72 @@ fn matching_pong_resets_deadline_but_stale_pong_does_not() {
             .is_some()
     );
 }
+
+#[test]
+fn close_race_drains_promoted_direct_session_before_erroring() {
+    use super::{
+        DirectUpgradeChannel, DirectUpgradeController, MigrationController, PromotedDirectWss,
+        PromotedSession, WssProtocol, take_promoted_session,
+    };
+    use crate::reverse::bridge::ReverseBridge;
+    use crate::reverse::state::DirectProbeSummary;
+    use crate::reverse::tests::test_router;
+    use std::net::{TcpListener, TcpStream};
+    use std::sync::{Arc, atomic::AtomicBool, mpsc};
+    use tungstenite::{WebSocket, protocol::Role, stream::MaybeTlsStream};
+
+    let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+    let _server = listener.accept().unwrap();
+    let direct_socket =
+        WebSocket::from_raw_socket(MaybeTlsStream::Plain(client), Role::Client, None);
+
+    let root = devshell_worker_core::testing::temp_dir();
+    let bridge = Arc::new(ReverseBridge::new(
+        root.path().join("unused.sock"),
+        test_router(),
+    ));
+    let (tx, rx) = mpsc::channel();
+    let channel = DirectUpgradeChannel {
+        tx: tx.clone(),
+        rx: &rx,
+        in_flight: Arc::new(AtomicBool::new(false)),
+    };
+    let mut ctrl = Some(DirectUpgradeController::new(channel, false, 1));
+    let migration = MigrationController::new();
+
+    // Nothing promoted yet -> None.
+    assert!(take_promoted_session(&migration, &mut ctrl).is_none());
+
+    // Queue a promoted Direct session right before Close is processed.
+    tx.send(PromotedDirectWss {
+        accepts_diag: false,
+        bridge,
+        connected_at: Instant::now(),
+        generation: 2,
+        probe_summary: DirectProbeSummary {
+            relay_rtt_ms: None,
+            winner_endpoint: Some("wss://127.0.0.1:1/reverse/v1/connect".into()),
+            winner_rtt_ms: Some(1),
+            candidates: Vec::new(),
+            outcome: "ready".into(),
+            reason: None,
+            updated_at_ms: 0,
+        },
+        protocol: WssProtocol::V4,
+        rtt: Duration::from_millis(1),
+        scope: "lan".into(),
+        sent_through: 0,
+        socket: direct_socket,
+        url: "wss://127.0.0.1:1/reverse/v1/connect".into(),
+    })
+    .unwrap();
+
+    match take_promoted_session(&migration, &mut ctrl) {
+        Some(PromotedSession::Direct(promoted)) => {
+            assert_eq!(promoted.generation, 2);
+            assert_eq!(promoted.scope, "lan");
+        }
+        _ => panic!("expected promoted Direct session to be drained before Close error"),
+    }
+}

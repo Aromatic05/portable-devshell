@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{HashSet, VecDeque};
 use std::net::TcpStream;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, mpsc};
@@ -56,6 +56,8 @@ pub(in crate::reverse) enum MigrationCommitOutcome {
     Unreachable,
 }
 
+const MAX_CANCELLED_IDS: usize = 64;
+
 /// Connector-owned single-flight migration controller shared across WSS and SSE
 /// sessions. Owns the receiver for the lifetime of ReverseConnector::run() so
 /// migrated connections are never orphaned across old-session teardown, and
@@ -69,6 +71,7 @@ pub(in crate::reverse) struct MigrationController {
     active_cancel: Option<Arc<AtomicBool>>,
     pending: Option<MigrateDirective>,
     cancelled_ids: HashSet<String>,
+    cancelled_order: VecDeque<String>,
 }
 
 impl MigrationController {
@@ -83,6 +86,18 @@ impl MigrationController {
             active_cancel: None,
             pending: None,
             cancelled_ids: HashSet::new(),
+            cancelled_order: VecDeque::new(),
+        }
+    }
+
+    fn record_cancelled(&mut self, migration_id: String) {
+        if self.cancelled_ids.insert(migration_id.clone()) {
+            self.cancelled_order.push_back(migration_id);
+            while self.cancelled_order.len() > MAX_CANCELLED_IDS {
+                if let Some(oldest) = self.cancelled_order.pop_front() {
+                    self.cancelled_ids.remove(&oldest);
+                }
+            }
         }
     }
 
@@ -137,10 +152,7 @@ impl MigrationController {
         data: &str,
     ) -> bool {
         if let Some(cancel) = parse_migrate_cancel_control(data) {
-            if self.cancelled_ids.len() >= 64 {
-                self.cancelled_ids.clear();
-            }
-            self.cancelled_ids.insert(cancel.migration_id.clone());
+            self.record_cancelled(cancel.migration_id.clone());
             if self.active_target_id.as_deref() == Some(cancel.migration_id.as_str()) {
                 self.active_target_id = None;
             }
@@ -174,15 +186,12 @@ impl MigrationController {
             if let Some(prev_target) = self.active_target_id.take()
                 && prev_target != directive.migration_id
             {
-                if self.cancelled_ids.len() >= 64 {
-                    self.cancelled_ids.clear();
-                }
-                self.cancelled_ids.insert(prev_target);
+                self.record_cancelled(prev_target);
             }
             if let Some(prev_running) = self.running_id.as_deref()
                 && prev_running != directive.migration_id
             {
-                self.cancelled_ids.insert(prev_running.to_string());
+                self.record_cancelled(prev_running.to_string());
                 if let Some(flag) = self.active_cancel.as_ref() {
                     flag.store(true, Ordering::SeqCst);
                 }

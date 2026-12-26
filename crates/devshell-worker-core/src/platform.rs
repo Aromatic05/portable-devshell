@@ -14,6 +14,7 @@ pub use unix::{
 #[cfg(windows)]
 pub use windows::{
     process_is_running, spawn_daemon_process, terminate_process, terminate_process_group,
+    terminate_process_tree,
 };
 
 /// Creates a `Command` configured to suppress spawning a visible console window

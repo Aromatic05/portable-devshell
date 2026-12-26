@@ -49,3 +49,20 @@ fn cancellation_wakes_a_full_budget_without_releasing_pending_output() {
     drop(pending_credit);
     assert_eq!(budget.reserved_bytes(), 0);
 }
+
+#[test]
+fn shrink_releases_unused_reservation_for_short_reads() {
+    let budget = Arc::new(OutputBudget::default());
+    let mut credit = budget.reserve_up_to(64 * 1024).unwrap();
+    assert_eq!(credit.bytes, 64 * 1024);
+    assert_eq!(budget.reserved_bytes(), 64 * 1024);
+    credit.shrink(128);
+    assert_eq!(credit.bytes, 128);
+    assert_eq!(budget.reserved_bytes(), 128);
+    let rest = budget.reserve_up_to(OUTPUT_BUFFER_BYTES).unwrap();
+    assert_eq!(rest.bytes, OUTPUT_BUFFER_BYTES - 128);
+    assert_eq!(budget.reserved_bytes(), OUTPUT_BUFFER_BYTES);
+    drop(rest);
+    drop(credit);
+    assert_eq!(budget.reserved_bytes(), 0);
+}

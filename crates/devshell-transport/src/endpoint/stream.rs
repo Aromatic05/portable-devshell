@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::net::{Shutdown, TcpStream};
 use std::process::{ChildStdin, ChildStdout};
-use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::mpsc::{self, Receiver, Sender, SyncSender, TrySendError};
 use std::sync::{Arc, Mutex};
 use std::thread;
 
@@ -12,9 +12,47 @@ use crate::envelope::{Address, Envelope};
 use crate::frame::FRAME_MAX_DATA_SIZE;
 use crate::packet::stream::{ExecService, TcpService};
 use crate::packet::{Packet, StreamError, StreamPacket};
+use devshell_worker_core::rpc::request::RpcOwner;
 
 use super::output_budget::OutputBudget;
 use super::{EndpointContext, EndpointError, EndpointEvent};
+
+pub const STREAM_INPUT_QUEUE_CAPACITY: usize = 16_384;
+
+pub struct WindowCredit {
+    stream_id: u32,
+    bytes: u32,
+    events: Sender<EndpointEvent>,
+}
+
+impl WindowCredit {
+    pub(in crate::endpoint) fn new(
+        stream_id: u32,
+        bytes: u32,
+        events: Sender<EndpointEvent>,
+    ) -> Self {
+        Self {
+            stream_id,
+            bytes,
+            events,
+        }
+    }
+
+    pub(in crate::endpoint) fn disarm(&mut self) {
+        self.bytes = 0;
+    }
+}
+
+impl Drop for WindowCredit {
+    fn drop(&mut self) {
+        if self.bytes > 0 {
+            let _ = self.events.send(EndpointEvent::FrameWindowConsume {
+                stream_id: self.stream_id,
+                bytes: self.bytes,
+            });
+        }
+    }
+}
 
 pub trait StreamWriter: Send {
     fn write(&mut self, data: &[u8]) -> Result<(), EndpointError>;
@@ -177,6 +215,7 @@ pub trait MessageStreamSession: Send {
 }
 
 pub trait MessageStreamServiceFactory: Send + Sync {
+    fn handles(&self, port: &str, name: &str) -> bool;
     fn open(
         &self,
         port: &str,
@@ -184,11 +223,13 @@ pub trait MessageStreamServiceFactory: Send + Sync {
         message: Value,
         sender: MessageStreamSender,
         credential_metadata: Option<&Value>,
+        owner: Option<RpcOwner>,
     ) -> Option<Result<Box<dyn MessageStreamSession>, EndpointError>>;
 }
 
 pub enum StreamInputCommand {
-    Data(Vec<u8>),
+    Data(Vec<u8>, Option<Arc<WindowCredit>>),
+    Message(Value, Option<Arc<WindowCredit>>),
     Finish,
 }
 
@@ -251,6 +292,7 @@ impl StreamOutput {
 
 pub enum ByteService {
     Opening(Arc<()>),
+    OpeningMessage(Arc<()>),
     Tcp(TcpService),
     Exec(ExecService),
     Custom(Box<dyn StreamService>),
@@ -293,7 +335,9 @@ impl ByteService {
 
     pub fn take_input(&mut self) -> Result<StreamInput, EndpointError> {
         match self {
-            Self::Opening(_) => Err(EndpointError::from("Stream is still opening.")),
+            Self::Opening(_) | Self::OpeningMessage(_) => {
+                Err(EndpointError::from("Stream is still opening."))
+            }
             Self::Tcp(service) => service
                 .clone_stream()
                 .map(StreamInput::Tcp)
@@ -309,7 +353,9 @@ impl ByteService {
 
     pub fn take_output(&mut self) -> Result<StreamOutput, EndpointError> {
         match self {
-            Self::Opening(_) => Err(EndpointError::from("Stream is still opening.")),
+            Self::Opening(_) | Self::OpeningMessage(_) => {
+                Err(EndpointError::from("Stream is still opening."))
+            }
             Self::Tcp(service) => service
                 .clone_stream()
                 .map(StreamOutput::Tcp)
@@ -325,7 +371,7 @@ impl ByteService {
 
     pub fn output_complete(&mut self) -> Result<bool, EndpointError> {
         match self {
-            Self::Opening(_) => Ok(false),
+            Self::Opening(_) | Self::OpeningMessage(_) => Ok(false),
             Self::Tcp(_) => Ok(true),
             Self::Exec(service) => service.poll_status().map_err(EndpointError::from),
             Self::Custom(service) => service.output_complete(),
@@ -346,13 +392,17 @@ impl ByteService {
     pub fn close_message(&self) -> Option<Value> {
         match self {
             Self::Custom(service) => service.close_message(),
-            Self::Opening(_) | Self::Tcp(_) | Self::Exec(_) | Self::Message(_) => None,
+            Self::Opening(_)
+            | Self::OpeningMessage(_)
+            | Self::Tcp(_)
+            | Self::Exec(_)
+            | Self::Message(_) => None,
         }
     }
 
     pub fn reset(&mut self) {
         match self {
-            Self::Opening(_) => {}
+            Self::Opening(_) | Self::OpeningMessage(_) => {}
             Self::Tcp(service) => service.reset(),
             Self::Exec(service) => service.reset(),
             Self::Custom(service) => service.reset(),
@@ -366,7 +416,7 @@ pub struct ActiveStream {
     pub generation: Arc<()>,
     pub service: ByteService,
     pub output_budget: Arc<OutputBudget>,
-    pub input: Sender<StreamInputCommand>,
+    pub input: SyncSender<StreamInputCommand>,
     pub source: Address,
     pub dest: Address,
     pub recv_seq: u64,
@@ -392,7 +442,7 @@ impl ActiveStream {
     where
         F: FnOnce() -> Result<ByteService, EndpointError> + Send + 'static,
     {
-        let (input, receiver) = mpsc::channel();
+        let (input, receiver) = mpsc::sync_channel(STREAM_INPUT_QUEUE_CAPACITY);
         let token = StreamToken::new(StreamKey::new(id, dest.clone(), source.clone()));
         let generation = Arc::clone(&token.generation);
         thread::spawn(move || {
@@ -407,6 +457,44 @@ impl ActiveStream {
             credential_id: None,
             generation: Arc::clone(&generation),
             service: ByteService::Opening(generation),
+            output_budget: Arc::new(OutputBudget::default()),
+            input,
+            source,
+            dest,
+            recv_seq: 0,
+            send_seq: 0,
+            output_eof: false,
+        }
+    }
+
+    pub fn opening_message<F>(
+        id: String,
+        source: Address,
+        dest: Address,
+        events: Sender<EndpointEvent>,
+        open: F,
+    ) -> Self
+    where
+        F: FnOnce(MessageStreamSender) -> Result<Box<dyn MessageStreamSession>, EndpointError>
+            + Send
+            + 'static,
+    {
+        let (input, receiver) = mpsc::sync_channel(STREAM_INPUT_QUEUE_CAPACITY);
+        let token = StreamToken::new(StreamKey::new(id, dest.clone(), source.clone()));
+        let generation = Arc::clone(&token.generation);
+        let sender = MessageStreamSender::new(token.clone(), events.clone());
+        thread::spawn(move || {
+            let result = open(sender).map(ByteService::Message);
+            let _ = events.send(EndpointEvent::StreamOpened {
+                id: token,
+                result,
+                input: receiver,
+            });
+        });
+        Self {
+            credential_id: None,
+            generation: Arc::clone(&generation),
+            service: ByteService::OpeningMessage(generation),
             output_budget: Arc::new(OutputBudget::default()),
             input,
             source,
@@ -438,7 +526,7 @@ impl ActiveStream {
                 return Err(error);
             }
         };
-        let (input_tx, input_rx) = mpsc::channel();
+        let (input_tx, input_rx) = mpsc::sync_channel(STREAM_INPUT_QUEUE_CAPACITY);
         let token = StreamToken::new(StreamKey::new(id, dest.clone(), source.clone()));
         spawn_stream_input(token.clone(), input, input_rx, events.clone());
         let output_budget = Arc::new(OutputBudget::default());
@@ -458,7 +546,7 @@ impl ActiveStream {
     }
 
     pub fn message(token: &StreamToken, session: Box<dyn MessageStreamSession>) -> Self {
-        let (input_tx, _input_rx) = mpsc::channel();
+        let (input_tx, _input_rx) = mpsc::sync_channel(STREAM_INPUT_QUEUE_CAPACITY);
         Self {
             credential_id: None,
             generation: Arc::clone(&token.generation),
@@ -474,6 +562,7 @@ impl ActiveStream {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn dispatch_stream(
     source: Address,
     dest: Address,
@@ -482,6 +571,8 @@ pub fn dispatch_stream(
     events: &Sender<EndpointEvent>,
     context: &EndpointContext,
     credential_metadata: Option<&Value>,
+    credential_id: Option<&str>,
+    window_credit: Option<&Arc<WindowCredit>>,
 ) -> Result<(), String> {
     match packet {
         StreamPacket::Open { id, name, message } => {
@@ -490,87 +581,52 @@ pub fn dispatch_stream(
                 // A duplicate Open must not replace an existing stream.
                 return Ok(());
             }
-            let token = StreamToken::new(key.clone());
-            let open_payload = message.clone().unwrap_or(Value::Null);
-            for factory in &context.message_stream_factories {
-                let sender = MessageStreamSender::new(token.clone(), events.clone());
-                if let Some(opened) = factory.open(
-                    &dest.port,
-                    &name,
-                    open_payload.clone(),
-                    sender,
-                    credential_metadata,
-                ) {
-                    match opened {
-                        Ok(session) => {
-                            streams.insert(key, ActiveStream::message(&token, session));
-                        }
-                        Err(error) => {
-                            events
-                                .send(EndpointEvent::Outbound(Envelope {
-                                    source: dest,
-                                    dest: source,
-                                    packet: Packet::Stream(StreamPacket::Cancel {
-                                        id,
-                                        error: Some(error.into_stream_error()),
-                                    }),
-                                }))
-                                .map_err(|error| error.to_string())?;
-                        }
-                    }
-                    return Ok(());
-                }
-            }
-            if dest.port == "network" && name == "tcp" {
-                // Register the input queue before returning to dispatch so DATA,
-                // FIN and cancellation retain their arrival order during connect.
-                let context = context.clone();
+            if let Some(factory) = context
+                .message_stream_factories
+                .iter()
+                .find(|factory| factory.handles(&dest.port, &name))
+                .cloned()
+            {
+                let open_payload = message.unwrap_or(Value::Null);
+                let metadata = credential_metadata.cloned();
+                let owner = credential_id.map(|cid| {
+                    (
+                        source.host.clone(),
+                        source.port.clone(),
+                        dest.port.clone(),
+                        cid.to_string(),
+                    )
+                });
                 let port = dest.port.clone();
-                let active =
-                    ActiveStream::opening(id.clone(), dest, source, events.clone(), move || {
-                        ByteService::open(&port, &name, message, &context)
-                    });
+                let active = ActiveStream::opening_message(
+                    id,
+                    dest,
+                    source,
+                    events.clone(),
+                    move |sender| match factory.open(
+                        &port,
+                        &name,
+                        open_payload,
+                        sender,
+                        metadata.as_ref(),
+                        owner,
+                    ) {
+                        Some(result) => result,
+                        None => Err(EndpointError::from(format!(
+                            "Unsupported Stream {port}:{name}."
+                        ))),
+                    },
+                );
                 streams.insert(key, active);
                 return Ok(());
             }
-            let service = match ByteService::open(&dest.port, &name, message, context) {
-                Ok(service) => service,
-                Err(error) => {
-                    events
-                        .send(EndpointEvent::Outbound(Envelope {
-                            source: dest,
-                            dest: source,
-                            packet: Packet::Stream(StreamPacket::Cancel {
-                                id,
-                                error: Some(error.into_stream_error()),
-                            }),
-                        }))
-                        .map_err(|error| error.to_string())?;
-                    return Ok(());
-                }
-            };
-            let active = match ActiveStream::open(
-                &id,
-                dest.clone(),
-                source.clone(),
-                service,
-                events.clone(),
-            ) {
-                Ok(active) => active,
-                Err(error) => {
-                    events
-                        .send(EndpointEvent::Outbound(Envelope {
-                            source: dest,
-                            dest: source,
-                            packet: Packet::Stream(StreamPacket::Cancel {
-                                id,
-                                error: Some(error.into_stream_error()),
-                            }),
-                        }))
-                        .map_err(|error| error.to_string())?;
-                    return Ok(());
-                }
-            };
+            // Register the input queue before returning to dispatch so DATA,
+            // FIN and cancellation retain their arrival order while opening.
+            let context = context.clone();
+            let port = dest.port.clone();
+            let active = ActiveStream::opening(id, dest, source, events.clone(), move || {
+                ByteService::open(&port, &name, message, &context)
+            });
             streams.insert(key, active);
         }
         StreamPacket::Data {
@@ -585,11 +641,15 @@ pub fn dispatch_stream(
             let Some(active) = streams.get_mut(&key) else {
                 return Ok(());
             };
+            let is_message = matches!(
+                &active.service,
+                ByteService::Message(_) | ByteService::OpeningMessage(_)
+            );
             let protocol_error = if seq != active.recv_seq + 1 {
                 Some(format!("Stream {} sequence is invalid.", key.id))
-            } else if matches!(&active.service, ByteService::Message(_)) && message.is_none() {
+            } else if is_message && message.is_none() {
                 Some("Stream message packet is missing payload.".to_string())
-            } else if !matches!(&active.service, ByteService::Message(_)) && bytes.is_none() {
+            } else if !is_message && bytes.is_none() {
                 Some("Stream byte packet is invalid.".to_string())
             } else {
                 None
@@ -617,16 +677,25 @@ pub fn dispatch_stream(
                 }
                 return Ok(());
             }
-            if let Some(bytes) = bytes
-                && let Err(error) = active.input.send(StreamInputCommand::Data(bytes))
+            let command = if matches!(&active.service, ByteService::OpeningMessage(_)) {
+                message.map(|value| StreamInputCommand::Message(value, window_credit.cloned()))
+            } else {
+                bytes.map(|data| StreamInputCommand::Data(data, window_credit.cloned()))
+            };
+            if let Some(command) = command
+                && let Err(error) = active.input.try_send(command)
             {
+                let reason = match error {
+                    TrySendError::Full(_) => "Stream input queue is full.".to_string(),
+                    TrySendError::Disconnected(_) => error.to_string(),
+                };
                 events
                     .send(EndpointEvent::StreamFailed {
                         id: StreamToken {
                             key: key.clone(),
                             generation: Arc::clone(&active.generation),
                         },
-                        error: EndpointError::from(error.to_string()),
+                        error: EndpointError::from(reason),
                     })
                     .map_err(|error| error.to_string())?;
             }
@@ -638,14 +707,18 @@ pub fn dispatch_stream(
                     session.on_fin();
                     return Ok(());
                 }
-                if let Err(error) = active.input.send(StreamInputCommand::Finish) {
+                if let Err(error) = active.input.try_send(StreamInputCommand::Finish) {
+                    let reason = match error {
+                        TrySendError::Full(_) => "Stream input queue is full.".to_string(),
+                        TrySendError::Disconnected(_) => error.to_string(),
+                    };
                     events
                         .send(EndpointEvent::StreamFailed {
                             id: StreamToken {
                                 key,
                                 generation: Arc::clone(&active.generation),
                             },
-                            error: EndpointError::from(error.to_string()),
+                            error: EndpointError::from(reason),
                         })
                         .map_err(|error| error.to_string())?;
                 }
@@ -669,15 +742,47 @@ pub fn complete_stream_open(
     events: &Sender<EndpointEvent>,
 ) -> Result<(), String> {
     let Some(active) = current_stream(streams, id) else {
+        if let Ok(mut service) = result {
+            service.reset();
+        }
         return Ok(());
     };
-    if !matches!(&active.service, ByteService::Opening(current) if Arc::ptr_eq(current, &id.generation))
-    {
+    if !matches!(
+        &active.service,
+        ByteService::Opening(current) | ByteService::OpeningMessage(current)
+            if Arc::ptr_eq(current, &id.generation)
+    ) {
+        if let Ok(mut service) = result {
+            service.reset();
+        }
         return Ok(());
     }
     let opened = result.and_then(|mut service| {
-        let writer = service.take_input()?;
-        let reader = service.take_output()?;
+        if let ByteService::Message(mut session) = service {
+            while let Ok(command) = input.try_recv() {
+                match command {
+                    StreamInputCommand::Message(value, _credit) => session.on_message(value),
+                    StreamInputCommand::Finish => session.on_fin(),
+                    StreamInputCommand::Data(_, _) => {}
+                }
+            }
+            active.service = ByteService::Message(session);
+            return Ok(());
+        }
+        let writer = match service.take_input() {
+            Ok(writer) => writer,
+            Err(error) => {
+                service.reset();
+                return Err(error);
+            }
+        };
+        let reader = match service.take_output() {
+            Ok(reader) => reader,
+            Err(error) => {
+                service.reset();
+                return Err(error);
+            }
+        };
         spawn_stream_input(id.clone(), writer, input, events.clone());
         spawn_stream_output(
             id.clone(),
@@ -774,7 +879,8 @@ pub fn spawn_stream_input(
         while let Ok(command) = commands.recv() {
             let finish = matches!(&command, StreamInputCommand::Finish);
             let result = match command {
-                StreamInputCommand::Data(data) => input.write(&data),
+                StreamInputCommand::Data(data, _credit) => input.write(&data),
+                StreamInputCommand::Message(_, _credit) => Ok(()),
                 StreamInputCommand::Finish => input.finish(),
             };
             if let Err(error) = result {
@@ -804,15 +910,16 @@ pub fn spawn_stream_output(
     thread::spawn(move || {
         let mut buffer = vec![0u8; FRAME_MAX_DATA_SIZE];
         loop {
-            let Some(credit) = budget.reserve(buffer.len()) else {
+            let Some(mut credit) = budget.reserve_up_to(buffer.len()) else {
                 return;
             };
-            match output.read(&mut buffer) {
+            match output.read(&mut buffer[..credit.bytes]) {
                 Ok(0) => {
                     let _ = events.send(EndpointEvent::StreamOutputFinished { id });
                     return;
                 }
                 Ok(read) => {
+                    credit.shrink(read);
                     if events
                         .send(EndpointEvent::StreamData {
                             id: id.clone(),

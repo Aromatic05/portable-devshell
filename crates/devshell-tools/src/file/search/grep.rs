@@ -1,5 +1,6 @@
 use std::collections::{BTreeMap, HashSet, VecDeque};
 use std::fs::File;
+use std::io::Read;
 use std::ops::ControlFlow;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -33,10 +34,16 @@ pub struct FileGrepTool {
 }
 
 #[derive(Clone)]
+enum MatchedSnapshot {
+    Full(TextFile),
+    Sparse(TextMetadata),
+}
+
+#[derive(Clone)]
 struct MatchedFile {
     output: FileGrepFile,
     resolved: ResolvedPath,
-    metadata: Option<TextMetadata>,
+    snapshot: Option<MatchedSnapshot>,
     seen: Vec<usize>,
     ordinal: u64,
 }
@@ -319,54 +326,27 @@ impl ToolHandler for FileGrepTool {
         let mut prepared_snapshots = Vec::with_capacity(page.len());
         for matched in page {
             call.check_cancelled()?;
-            let Some(matched_metadata) = matched.metadata else {
-                returned.push(matched.output);
-                continue;
-            };
-            if call.stateless {
-                returned.push(matched.output);
-                continue;
-            }
-            if matched_metadata.total_bytes <= FULL_SNAPSHOT_LIMIT {
-                let text = TextFile::read_file(
-                    matched
-                        .resolved
-                        .open_file()
-                        .map_err(|error| ToolError::new("file.notFound", error.to_string()))?,
-                    &call.cancellation,
-                )?;
-                if text.revision != matched_metadata.revision {
-                    return Err(ToolError::retryable(
-                        "file.revisionMismatch",
-                        "file changed while search results were being prepared",
-                    ));
+            if !call.stateless
+                && let Some(snapshot) = matched.snapshot
+            {
+                match snapshot {
+                    MatchedSnapshot::Full(text) => {
+                        prepared_snapshots.push(PreparedSearchSnapshot::Full {
+                            path: matched.resolved.canonical.clone(),
+                            text,
+                            seen: matched.seen,
+                            ordinal: matched.ordinal,
+                        });
+                    }
+                    MatchedSnapshot::Sparse(metadata) => {
+                        prepared_snapshots.push(PreparedSearchSnapshot::Sparse {
+                            path: matched.resolved.canonical.clone(),
+                            metadata,
+                            seen: matched.seen,
+                            ordinal: matched.ordinal,
+                        });
+                    }
                 }
-                prepared_snapshots.push(PreparedSearchSnapshot::Full {
-                    path: matched.resolved.canonical.clone(),
-                    text,
-                    seen: matched.seen,
-                    ordinal: matched.ordinal,
-                });
-            } else {
-                let metadata = TextMetadata::inspect_file(
-                    matched
-                        .resolved
-                        .open_file()
-                        .map_err(|error| ToolError::new("file.notFound", error.to_string()))?,
-                    &call.cancellation,
-                )?;
-                if metadata.revision != matched_metadata.revision {
-                    return Err(ToolError::retryable(
-                        "file.revisionMismatch",
-                        "file changed while search results were being prepared",
-                    ));
-                }
-                prepared_snapshots.push(PreparedSearchSnapshot::Sparse {
-                    path: matched.resolved.canonical.clone(),
-                    metadata,
-                    seen: matched.seen,
-                    ordinal: matched.ordinal,
-                });
             }
             returned.push(matched.output);
         }
@@ -458,7 +438,7 @@ fn match_file_entry(
                     next_line: None,
                 },
                 resolved,
-                metadata: None,
+                snapshot: None,
                 seen: Vec::new(),
                 ordinal: 0,
             }))
@@ -469,15 +449,35 @@ fn match_file_entry(
             } else {
                 state.next_snapshot_ordinal()
             };
-            let searched = search_stream(
-                opened,
-                &continuation.matcher,
-                continuation.per_file,
-                continuation.context,
-                continuation.start_line,
-                &call.cancellation,
-            );
-            let (metadata, matches, shown, next_line) = match searched {
+            let small_file = !call.stateless
+                && opened
+                    .metadata()
+                    .ok()
+                    .is_some_and(|meta| meta.len() <= FULL_SNAPSHOT_LIMIT as u64);
+            let searched = if small_file {
+                search_small_file(
+                    opened,
+                    &continuation.matcher,
+                    continuation.per_file,
+                    continuation.context,
+                    continuation.start_line,
+                    &call.cancellation,
+                )
+            } else {
+                search_stream(
+                    opened,
+                    &continuation.matcher,
+                    continuation.per_file,
+                    continuation.context,
+                    continuation.start_line,
+                    &call.cancellation,
+                )
+                .map(|(metadata, matches, shown, next_line)| {
+                    let snapshot = (!call.stateless).then_some(MatchedSnapshot::Sparse(metadata));
+                    (snapshot, matches, shown, next_line)
+                })
+            };
+            let (snapshot, matches, shown, next_line) = match searched {
                 Ok(result) => result,
                 Err(error)
                     if !continuation.strict_single_file && skippable_search_error(&error) =>
@@ -499,7 +499,7 @@ fn match_file_entry(
                     next_line,
                 },
                 resolved,
-                metadata: Some(metadata),
+                snapshot,
                 seen,
                 ordinal,
             }))
@@ -619,6 +619,160 @@ type SearchStreamResult = (
     Option<usize>,
 );
 
+type SmallSearchResult = (
+    Option<MatchedSnapshot>,
+    Vec<usize>,
+    BTreeMap<usize, (String, bool)>,
+    Option<usize>,
+);
+
+struct LineCollector<'a> {
+    matcher: &'a regex::Regex,
+    limit: usize,
+    before: usize,
+    after: usize,
+    start_line: usize,
+    previous: VecDeque<(usize, (String, bool))>,
+    shown: BTreeMap<usize, (String, bool)>,
+    matches: Vec<usize>,
+    next_line: Option<usize>,
+    pending_after: usize,
+}
+
+impl<'a> LineCollector<'a> {
+    fn new(
+        matcher: &'a regex::Regex,
+        limit: usize,
+        context: Option<usize>,
+        start_line: usize,
+    ) -> Self {
+        let (before, after) = context.map_or((1usize, 3usize), |value| (value, value));
+        Self {
+            matcher,
+            limit,
+            before,
+            after,
+            start_line,
+            previous: VecDeque::new(),
+            shown: BTreeMap::new(),
+            matches: Vec::new(),
+            next_line: None,
+            pending_after: 0,
+        }
+    }
+
+    fn visit(&mut self, line_no: usize, line: &str) {
+        if self.matches.len() < self.limit {
+            let is_match = line_no >= self.start_line && self.matcher.is_match(line);
+            let rendered = truncate(line);
+            if is_match {
+                for (number, value) in &self.previous {
+                    self.shown.entry(*number).or_insert_with(|| value.clone());
+                }
+                self.shown.insert(line_no, rendered.clone());
+                self.matches.push(line_no);
+                self.pending_after = self.after;
+            } else if self.pending_after > 0 {
+                self.shown.insert(line_no, rendered.clone());
+                self.pending_after -= 1;
+            }
+            if self.before > 0 {
+                self.previous.push_back((line_no, rendered));
+                while self.previous.len() > self.before {
+                    self.previous.pop_front();
+                }
+            }
+        } else if line_no >= self.start_line && self.matcher.is_match(line) {
+            self.next_line.get_or_insert(line_no);
+            self.pending_after = 0;
+        } else if self.pending_after > 0 {
+            self.shown.insert(line_no, truncate(line));
+            self.pending_after -= 1;
+        }
+    }
+}
+
+fn search_small_file(
+    mut file: File,
+    matcher: &regex::Regex,
+    limit: usize,
+    context: Option<usize>,
+    start_line: usize,
+    cancellation: &crate::ToolCancellation,
+) -> Result<SmallSearchResult, ToolError> {
+    let mut bytes = Vec::new();
+    let mut chunk = [0u8; 64 * 1024];
+    loop {
+        cancellation.check()?;
+        let count = file
+            .read(&mut chunk)
+            .map_err(|error| ToolError::new("file.readFailed", error.to_string()))?;
+        if count == 0 {
+            break;
+        }
+        bytes.extend_from_slice(&chunk[..count]);
+    }
+    if bytes.contains(&0) {
+        return Err(ToolError::new("file.notText", "file contains NUL bytes"));
+    }
+    let bom = bytes.starts_with(&[0xEF, 0xBB, 0xBF]);
+    let content = std::str::from_utf8(if bom { &bytes[3..] } else { &bytes })
+        .map_err(|_| ToolError::new("file.notText", "file is not valid UTF-8"))?;
+    let mut collector = LineCollector::new(matcher, limit, context, start_line);
+    let mut line_no = 0usize;
+    let raw = content.as_bytes();
+    let mut start = 0usize;
+    while start < raw.len() {
+        if line_no % 256 == 0 {
+            cancellation.check()?;
+        }
+        let mut end = start;
+        while end < raw.len() && raw[end] != b'\n' && raw[end] != b'\r' {
+            end += 1;
+        }
+        let line = &content[start..end];
+        if line.len() > MAX_SCANNED_LINE_BYTES {
+            return Err(ToolError::new(
+                "file.lineTooLarge",
+                format!(
+                    "file contains a line exceeding the maximum scanned line size of {MAX_SCANNED_LINE_BYTES} bytes"
+                ),
+            ));
+        }
+        line_no += 1;
+        collector.visit(line_no, line);
+        if end < raw.len() {
+            if raw[end] == b'\r' && raw.get(end + 1) == Some(&b'\n') {
+                start = end + 2;
+            } else {
+                start = end + 1;
+            }
+        } else {
+            start = end;
+        }
+    }
+    if collector.matches.is_empty() {
+        return Ok((
+            None,
+            collector.matches,
+            collector.shown,
+            collector.next_line,
+        ));
+    }
+    let text = TextFile::from_bytes(&bytes)?;
+    let snapshot = if text.total_bytes <= FULL_SNAPSHOT_LIMIT {
+        MatchedSnapshot::Full(text)
+    } else {
+        MatchedSnapshot::Sparse(text.metadata())
+    };
+    Ok((
+        Some(snapshot),
+        collector.matches,
+        collector.shown,
+        collector.next_line,
+    ))
+}
+
 fn search_stream(
     file: File,
     matcher: &regex::Regex,
@@ -627,50 +781,23 @@ fn search_stream(
     start_line: usize,
     cancellation: &crate::ToolCancellation,
 ) -> Result<SearchStreamResult, ToolError> {
-    let (before, after) = context.map_or((1usize, 3usize), |value| (value, value));
-    let mut previous = VecDeque::<(usize, (String, bool))>::new();
-    let mut shown = BTreeMap::new();
-    let mut matches = Vec::new();
-    let mut next_line = None;
-    let mut pending_after = 0usize;
-
+    let mut collector = LineCollector::new(matcher, limit, context, start_line);
     let inspection = scan_text_lines_with_limit(
         file,
         MAX_SCANNED_LINE_BYTES,
         cancellation,
         |line_no, line| {
-            if matches.len() < limit {
-                let is_match = line_no >= start_line && matcher.is_match(line);
-                let rendered = truncate(line);
-                if is_match {
-                    for (number, value) in &previous {
-                        shown.entry(*number).or_insert_with(|| value.clone());
-                    }
-                    shown.insert(line_no, rendered.clone());
-                    matches.push(line_no);
-                    pending_after = after;
-                } else if pending_after > 0 {
-                    shown.insert(line_no, rendered.clone());
-                    pending_after -= 1;
-                }
-                if before > 0 {
-                    previous.push_back((line_no, rendered));
-                    while previous.len() > before {
-                        previous.pop_front();
-                    }
-                }
-            } else if line_no >= start_line && matcher.is_match(line) {
-                next_line.get_or_insert(line_no);
-                pending_after = 0;
-            } else if pending_after > 0 {
-                shown.insert(line_no, truncate(line));
-                pending_after -= 1;
-            }
+            collector.visit(line_no, line);
             Ok(ControlFlow::Continue(()))
         },
     )?;
 
-    Ok((inspection.metadata, matches, shown, next_line))
+    Ok((
+        inspection.metadata,
+        collector.matches,
+        collector.shown,
+        collector.next_line,
+    ))
 }
 
 fn skippable_search_error(error: &ToolError) -> bool {
