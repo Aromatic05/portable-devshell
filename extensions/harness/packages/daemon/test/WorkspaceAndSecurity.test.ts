@@ -1,0 +1,1231 @@
+import { mkdir, readFile, rm, stat, symlink, writeFile } from "node:fs/promises";
+import { request as httpRequest } from "node:http";
+import { homedir, tmpdir } from "node:os";
+import { join, relative } from "node:path";
+import { describe, it } from "node:test";
+
+import {
+    BridgeToolSurface,
+    type BridgeToolResult,
+} from "@portable-devshell/harness-bridge-devshell";
+import type {
+    DiffFileRecord,
+    DirectoryBrowseResponse,
+    DriverInstanceConfig,
+    JsonObject,
+    ProjectAttachedEnvironment,
+    VcsMutationResult,
+    VcsStatusResponse,
+} from "@portable-devshell/harness-contracts";
+import {
+    MockModelChannel,
+    NativeDriver,
+    buildNativeSystemPrompt,
+    type CompiledMessage,
+    type ModelChannel,
+    type ModelStreamChunk,
+} from "@portable-devshell/harness-driver-native";
+import { WebSocket } from "ws";
+
+import {
+    OrchestratorError,
+    TOOL_CALL_NAME,
+    TOOL_SEARCH_NAME,
+    VcsService,
+    WebhookChannelAdapter,
+    type BridgeScopeGrant,
+} from "../src/index.js";
+
+import {
+    createDaemonHarness,
+    createFakeControlClient,
+    createFakeToolSurface,
+    createMockDriver,
+    deq,
+    eq,
+    getJson,
+    initGitRepo,
+    match,
+    mkDirect,
+    mkSampleThread,
+    mkScope,
+    ok,
+    openWs,
+    postJson,
+    postMcpRpc,
+    rejects,
+    runGit,
+    sleep,
+    waitFor,
+} from "./DaemonTestSupport.js";
+
+async function collectPty(url: string, needle: string, setup?: (ws: WebSocket) => void) {
+    let out = "";
+    const ws = await openWs(url);
+    ws.on("message", (raw) => {
+        const p = JSON.parse(String(raw)) as { type: string; data?: string };
+        if (p.type === "output" && p.data) out += p.data;
+    });
+    setup?.(ws);
+    await waitFor(() => out.includes(needle), 6_000);
+    return ws;
+}
+
+describe("Workspace, Security Invariants, MCP Bridge, Execution Modes, Locality & VCS/PTY", () => {
+    it("1. B-1 & Iter-C1 HTTP Security: fail-closed webhooks, CSRF 415, attachment XSS/HMAC, /api/fs/dirs & file confinement", async (t) => {
+        const tok = "sec-gw-token";
+        const h = await createDaemonHarness(t, {
+            drivers: [createMockDriver("native")],
+            server: { gatewayToken: tok },
+            start: false,
+        });
+        const [workDir, outDir] = [join(h.tempDir, "workspace"), join(h.tempDir, "outside")];
+        await mkdir(workDir, { recursive: true });
+        await mkdir(outDir, { recursive: true });
+        await writeFile(join(workDir, "hello.ts"), "export const answer = 42;\n");
+        await writeFile(join(outDir, "secret.txt"), "top-secret\n");
+        await symlink(join(outDir, "secret.txt"), join(workDir, "escape-link.txt"));
+        h.orch.channels.registerAdapter(
+            new WebhookChannelAdapter({ id: "no-secret-hook", name: "NoSec" }),
+        );
+        h.orch.channels.registerAdapter(
+            new WebhookChannelAdapter({ id: "auth-hook", name: "Auth", secret: "wh-key" }),
+        );
+        await h.orch.start();
+        const url = h.started!.url;
+        const auth = { authorization: `Bearer ${tok}`, "content-type": "application/json" };
+        const pid = await h.mkProj("SecProj", workDir);
+        const { threadId: tid } = await h.mkThread(pid);
+        const body = JSON.stringify({ projectId: pid, message: "x" });
+        const jh = { "content-type": "application/json" };
+        for (const [ep, hdrs, b, code] of [
+            ["/api/webhooks/default-webhook", jh, body, 403],
+            ["/api/webhooks/no-secret-hook", jh, body, 403],
+            [
+                "/api/webhooks/auth-hook",
+                { "content-type": "text/plain", "x-webhook-secret": "wh-key" },
+                body,
+                415,
+            ],
+            [
+                "/api/commands",
+                {
+                    "content-type": "application/x-www-form-urlencoded",
+                    authorization: `Bearer ${tok}`,
+                },
+                "type=project.create",
+                415,
+            ],
+            ["/api/webhooks/auth-hook", { ...jh, "x-webhook-secret": "wrong" }, body, 403],
+            ["/api/webhooks/auth-hook", { ...jh, "x-webhook-secret": "wh-key" }, body, 200],
+        ] as const)
+            eq(
+                (await fetch(`${url}${ep}`, { method: "POST", headers: hdrs, body: b })).status,
+                code,
+            );
+        type Att = { id: string; url: string; mimeType: string; previewDataUrl?: string };
+        const upAtt = async (name: string, mimeType: string, buf: Buffer) => {
+            const r = await postJson<{ attachment: Att }>(
+                `${url}/api/attachments`,
+                { name, mimeType, dataBase64: buf.toString("base64") },
+                auth,
+            );
+            return r.json.attachment;
+        };
+        const svg = await upAtt(
+            'evil"x.svg',
+            "image/svg+xml\r\nX-Inj: 1",
+            Buffer.from("<svg onload=alert(1)></svg>"),
+        );
+        deq(
+            [svg.previewDataUrl, svg.mimeType, svg.url.includes("?att=")],
+            [undefined, "application/octet-stream", true],
+        );
+        const svgGet = await fetch(`${url}${svg.url}`);
+        deq(
+            [
+                svgGet.headers.get("x-content-type-options"),
+                svgGet.headers.get("content-security-policy"),
+            ],
+            ["nosniff", "sandbox"],
+        );
+        match(svgGet.headers.get("content-disposition") ?? "", /^attachment;/u);
+        eq((await fetch(`${url}/api/attachments/${svg.id}?att=9999999999999.bad`)).status, 401);
+        const htmlAtt = await upAtt(
+            "p.html",
+            "text/html",
+            Buffer.from("<script>alert(1)</script>"),
+        );
+        const htmlGet = await fetch(`${url}${htmlAtt.url}`);
+        eq(htmlGet.headers.get("content-security-policy"), "sandbox");
+        match(htmlGet.headers.get("content-disposition") ?? "", /^attachment;/u);
+        const png = await upAtt("big.png", "image/png", Buffer.alloc(600 * 1024, 0x42));
+        const pngGet = await fetch(`${url}${png.url}`);
+        deq(
+            [
+                png.previewDataUrl,
+                pngGet.headers.get("content-type"),
+                pngGet.headers.get("content-disposition"),
+            ],
+            [undefined, "image/png", null],
+        );
+        for (const bad of ["/etc", join(homedir(), ".ssh")])
+            eq(
+                (
+                    await fetch(`${url}/api/fs/dirs?path=${encodeURIComponent(bad)}`, {
+                        headers: auth,
+                    })
+                ).status,
+                403,
+            );
+        const fl = await getJson<{ files: string[] }>(
+            `${url}/api/threads/${tid}/files?q=hello`,
+            auth,
+        );
+        deq(fl.json.files, ["hello.ts"]);
+        const fRes = (
+            await getJson<{ content: string; truncated: boolean }>(
+                `${url}/api/threads/${tid}/file?path=hello.ts`,
+                auth,
+            )
+        ).json;
+        deq([fRes.content, fRes.truncated], ["export const answer = 42;\n", false]);
+        for (const p of ["escape-link.txt", "../outside/secret.txt"])
+            eq(
+                (await fetch(`${url}/api/threads/${tid}/file?path=${p}`, { headers: auth })).status,
+                403,
+            );
+        const note = await upAtt("note.txt", "text/plain", Buffer.from("hello attachment"));
+        eq(await (await fetch(`${url}${note.url}`, { headers: auth })).text(), "hello attachment");
+        const ex = (
+            await postJson<{ stdout: string; exitCode: number }>(
+                `${url}/api/threads/${tid}/exec`,
+                { command: "printf 'hello-term'" },
+                auth,
+            )
+        ).json;
+        deq([ex.stdout, ex.exitCode], ["hello-term", 0]);
+    });
+
+    it("2. B-2 & Iter-C1 Bridge Approval Gating (plan/workspace-auto/full-auto, rule persistence) & Workspace Scope Confinement", async (t) => {
+        const control = createFakeControlClient();
+        const h = await createDaemonHarness(t, { orchestrator: { controlClient: control } });
+        const { orch } = h;
+        const [workDir, outDir] = [join(h.tempDir, "workspace"), join(h.tempDir, "outside")];
+        await mkdir(workDir, { recursive: true });
+        await mkdir(outDir, { recursive: true });
+        await writeFile(join(outDir, "secret.txt"), "top-secret");
+        await symlink(join(outDir, "secret.txt"), join(workDir, "escape-link.txt"));
+        const pid = await h.mkProj("ApprProj", workDir, { allowedInstances: ["local"] });
+        const tPlan = await h.mkThread(pid, { approvalProfile: "plan" });
+        const tWs = await h.mkThread(pid, { approvalProfile: "workspace-auto" });
+        const sess = await control.openWorkspaceSession({
+            instance: "local",
+            workspace: workDir,
+            remoteManagement: true,
+        });
+        const surface = new BridgeToolSurface({
+            client: control,
+            session: sess,
+            executionMode: "devshell-strict",
+            allowedInstances: ["local"],
+        });
+        const sig = new AbortController().signal;
+        const call = (sc: BridgeScopeGrant, n: string, a: JsonObject) =>
+            orch.bridge.callToolForScope(sc, n, a, sig);
+        const mkS = (th: typeof tPlan, approvalProfile: BridgeScopeGrant["approvalProfile"]) =>
+            mkScope(orch, th, pid, {
+                executionMode: "devshell-strict",
+                approvalProfile,
+                workspacePath: workDir,
+                primaryInstance: "local",
+                isLocalHost: true,
+                allowedInstances: ["local"],
+                toolSurface: surface,
+            }).scope;
+        const planSc = mkS(tPlan, "plan");
+        const pTools = orch.bridge.listToolsForScope(planSc).map((x) => x.name);
+        ok(
+            pTools.includes("ds_file_read") &&
+                !pTools.includes("ds_file_edit") &&
+                !pTools.includes("ds_bash_run"),
+        );
+        const pCall = await call(planSc, "ds_bash_run", { command: "echo hi" });
+        ok(
+            pCall.isError &&
+                /Plan mode is read-only/u.test(pCall.output) &&
+                control.toolCalls.length === 0,
+        );
+        const wsSc = mkS(tWs, "workspace-auto");
+        eq((await call(wsSc, "ds_file_edit", { path: "src/app.ts" })).isError, undefined);
+        const wPerm = h.watch("permissions.updated");
+        const bashP = call(wsSc, "ds_bash_run", { command: "pnpm test" });
+        const a1 = await h.approveNext(tWs.threadId, "approve_rule");
+        wPerm.unsub();
+        eq(a1.suggestedRule?.pattern, "pnpm *");
+        eq((await bashP).isError, undefined);
+        ok(
+            wPerm.list.some(
+                (e) => e.event.type === "permissions.updated" && e.event.threadId === tWs.threadId,
+            ),
+        );
+        eq((await call(wsSc, "ds_bash_run", { command: "pnpm build" })).isError, undefined);
+        const gitP = call(wsSc, "ds_bash_run", { command: "git status" });
+        await h.approveNext(tWs.threadId, "approve_project_rule");
+        eq((await gitP).isError, undefined);
+        const tSup = await h.mkThread(pid, { approvalProfile: "supervised" });
+        eq(
+            (await call(mkS(tSup, "supervised"), "ds_bash_run", { command: "git diff" })).isError,
+            undefined,
+        );
+        await h.run({
+            type: "thread.update",
+            threadId: tWs.threadId,
+            approvalProfile: "full-auto",
+        });
+        const fullSc = { ...wsSc, approvalProfile: "full-auto" as const };
+        const badPatch =
+            "*** Begin Patch\n*** Update File: ../outside/secret.txt\n@@\n-a\n+b\n*** End Patch";
+        for (const [tool, args, re] of [
+            ["ds_file_edit", { path: "../../etc/passwd" }, /escapes/u],
+            [
+                "ds_file_read",
+                { files: [{ path: "escape-link.txt", view: "raw" }] },
+                /escapes the permitted/u,
+            ],
+            ["ds_file_edit", { changes: badPatch }, /escapes the permitted/u],
+            ["ds_file_glob", { patterns: ["../outside/**/*"] }, /escapes the permitted/u],
+            [
+                "ds_file_grep",
+                { pattern: "secret", paths: ["../outside"] },
+                /escapes the permitted/u,
+            ],
+            ["ds_bash_run", { command: "ls", instance: "ssh-forbidden" }, /instance/iu],
+        ] as Array<[string, JsonObject, RegExp]>) {
+            const res = await call(fullSc, tool, args);
+            ok(res.isError && re.test(res.output));
+        }
+    });
+
+    it("3. B-5, B-6 & Iter-C1 Multi-Agent MCP Bridge: HTTP/SSE, progressive list, IDOR/ACL, attenuation, wakeup, flood poll, transcript, & 24KB cap", async (t) => {
+        const parentMsgs: string[] = [];
+        const fakeCodex = createMockDriver("codex");
+        const control = createFakeControlClient({
+            toolHandler: async (req) => {
+                req.onProgress?.("chunk-1\n");
+                req.onProgress?.("chunk-2\n");
+                return { text: "done-progress" };
+            },
+        });
+        const h = await createDaemonHarness(t, {
+            drivers: [
+                new NativeDriver({
+                    channelFactory: () => ({
+                        async *stream(req) {
+                            const last = [...req.messages].reverse().find((m) => m.role === "user");
+                            if (last) parentMsgs.push(last.content);
+                            yield { type: "text_delta", delta: "Ack." };
+                            yield { type: "done" };
+                        },
+                    }),
+                }),
+                fakeCodex,
+            ],
+            orchestrator: { controlClient: control },
+            server: true,
+        });
+        const { orch, store, tempDir } = h;
+        const mcpUrl = h.started!.mcpBridgeUrl;
+        const sig = new AbortController().signal;
+        const [projA, projB] = [
+            await h.mkProj("Collab", tempDir, { allowedInstances: ["local"] }),
+            await h.mkProj("Other", tempDir),
+        ];
+        const otherMem = await h.run<{ memoryId: string }>({
+            type: "memory.upsert",
+            scope: "project",
+            projectId: projB,
+            key: "sec",
+            title: "S",
+            content: "Keep",
+        });
+        const tA = await h.mkThread(projA, { sid: "aaaa1111", approvalProfile: "full-auto" });
+        const tB = await h.mkThread(projA, { sid: "bbbb2222" });
+        deq([tA.path, tB.path], ["/aaaa1111/main", "/bbbb2222/main"]);
+        const sess = await control.openWorkspaceSession({ instance: "local", workspace: tempDir });
+        const { token, exec: direct } = mkDirect(orch, tA, projA, {
+            approvalProfile: "full-auto",
+            workspacePath: tempDir,
+            primaryInstance: "local",
+            isLocalHost: true,
+            exposureMode: "eager",
+            toolSurface: new BridgeToolSurface({
+                client: control,
+                session: sess,
+                executionMode: "devshell-strict",
+            }),
+        });
+        const dc = (n: string, a: JsonObject, cb?: (c: string) => void) =>
+            direct.callTool(n, a, sig, cb);
+        const prog: string[] = [];
+        eq(
+            (await dc("ds_bash_run", { command: "echo hi" }, (c) => prog.push(c))).output,
+            "done-progress",
+        );
+        deq(prog, ["chunk-1\n", "chunk-2\n"]);
+        const sid = (await postMcpRpc(mcpUrl, token, "initialize")).res.headers.get(
+            "mcp-session-id",
+        )!;
+        ok(sid.length >= 16);
+        const sseChunks: string[] = [];
+        const u = new URL(mcpUrl);
+        const sseReq = httpRequest(
+            {
+                hostname: u.hostname,
+                port: u.port,
+                path: u.pathname,
+                method: "GET",
+                headers: { authorization: `Bearer ${token}`, "mcp-session-id": sid },
+            },
+            (res) => res.on("data", (c: Buffer) => sseChunks.push(c.toString("utf8"))),
+        );
+        sseReq.end();
+        try {
+            await waitFor(() => sseChunks.join("").includes(": connected"));
+            const rpc = (m: string, p?: Record<string, unknown>, id = 2) =>
+                postMcpRpc(mcpUrl, token, m, p, id, sid);
+            const listTools = async (id: number) =>
+                (
+                    (await rpc("tools/list", undefined, id)).body.result as {
+                        tools: Array<{ name: string }>;
+                    }
+                ).tools.map((x) => x.name);
+            const callRpcText = async (name: string, args: Record<string, unknown>, id: number) =>
+                (
+                    (await rpc("tools/call", { name, arguments: args }, id)).body.result as {
+                        content: Array<{ text: string }>;
+                    }
+                ).content[0]!.text;
+            const before = await listTools(2);
+            ok(
+                before.includes("memory_upsert") &&
+                    before.includes("agent_spawn") &&
+                    !before.includes("agent_poll"),
+            );
+            await callRpcText(
+                "memory_upsert",
+                { scope: "project", key: "acl", title: "ACL", content: "Unknown Agent." },
+                3,
+            );
+            ok((await callRpcText("memory_search", { query: "Unknown Agent" }, 4)).includes("acl"));
+            eq(
+                (
+                    await dc("memory_upsert", {
+                        id: otherMem.memoryId,
+                        scope: "project",
+                        key: "x",
+                        title: "X",
+                        content: "Bad",
+                    })
+                ).isError,
+                true,
+            );
+            eq(store.getMemory(otherMem.memoryId)?.content, "Keep");
+            const spawned = JSON.parse(
+                await callRpcText(
+                    "agent_spawn",
+                    {
+                        name: "codex-review",
+                        task: "Audit ACL",
+                        driver: "codex",
+                        reasoningEffort: "max",
+                    },
+                    5,
+                ),
+            ) as { agent: string; driver: string };
+            deq([spawned.agent, spawned.driver], ["/aaaa1111/main/codex-review", "codex"]);
+            await waitFor(() => sseChunks.join("").includes("notifications/tools/list_changed"));
+            const after = await listTools(6);
+            ok(
+                after.includes("agent_poll") &&
+                    after.includes("agent_interact") &&
+                    after.includes("agent_manage"),
+            );
+            await orch.effects.drain();
+            eq(fakeCodex.receivedPrompts.length, 1);
+            ok(
+                parentMsgs.some((m) =>
+                    m.includes("[Reactive Wakeup from /aaaa1111/main/codex-review (completed)]"),
+                ),
+            );
+            ok(
+                store
+                    .listItems(tA.threadId)
+                    .some(
+                        (i) =>
+                            i.kind === "agent_event" &&
+                            i.targetPath === "/aaaa1111/main/codex-review" &&
+                            i.eventKind === "completed",
+                    ),
+            );
+            match(
+                (await dc("agent_poll", { cursor: 0, timeoutMs: 0 })).output,
+                /ok:codex:Audit ACL/u,
+            );
+            match(
+                (await dc("agent_read_transcript", { agent: "codex-review", limit: 10 })).output,
+                /ok:codex:Audit ACL/u,
+            );
+            eq(
+                (await dc("agent_interact", { agent: "/bbbb2222/main", message: "peek" })).output,
+                "Unknown Agent",
+            );
+            eq(
+                (await dc("agent_read_transcript", { agent: "/99999999/main" })).output,
+                "Unknown Agent",
+            );
+            const spP = await h.mkT(projA, "native-default", "devshell-strict", {
+                sid: "sec12345",
+                approvalProfile: "plan",
+            });
+            const sSc = mkScope(orch, spP, projA, {
+                executionMode: "devshell-strict",
+                approvalProfile: "plan",
+                allowedInstances: ["local"],
+            }).scope;
+            const callS = (sc: BridgeScopeGrant, n: string, a: JsonObject) =>
+                orch.bridge.callToolForScope(sc, n, a, sig);
+            const attSp = await callS(sSc, "agent_spawn", {
+                name: "w1",
+                task: "Check",
+                driver: "codex",
+                executionMode: "local-hybrid",
+                approvalProfile: "full-auto",
+            });
+            const aCh = h.th((JSON.parse(attSp.output) as { threadId: string }).threadId)!;
+            deq(
+                [
+                    aCh.executionMode,
+                    aCh.approvalProfile,
+                    aCh.capabilityBoundary?.maxDepth,
+                    aCh.capabilityBoundary?.allowedInstances,
+                ],
+                ["devshell-strict", "plan", 1, ["local"]],
+            );
+            eq(
+                (await callS(sSc, "agent_spawn", { name: "bad", task: "x", driver: "invalid" }))
+                    .isError,
+                true,
+            );
+            eq(
+                (await callS(sSc, "agent_interact", { agent: spP.path, message: "self" })).isError,
+                true,
+            );
+            const cSc = mkScope(orch, { threadId: aCh.id, sid: aCh.sid, path: aCh.path }, projA, {
+                parentThreadId: spP.threadId,
+                parentPath: spP.path,
+                executionMode: "devshell-strict",
+                approvalProfile: "plan",
+                currentDepth: 1,
+            }).scope;
+            eq(
+                (
+                    await callS(cSc, "agent_interact", {
+                        agent: "parent",
+                        message: "stop",
+                        mode: "interrupt",
+                    })
+                ).isError,
+                true,
+            );
+            eq(
+                (await callS(cSc, "agent_manage", { agent: "parent", action: "terminate" })).output,
+                "Unknown Agent",
+            );
+            await orch.effects.drain();
+            const noisy = await h.mkThread(projA, { parentThreadId: tA.threadId, name: "noisy" });
+            const startCur = store.latestSeq;
+            const now = new Date().toISOString();
+            const nSc = { projectId: projA, sid: tA.sid, threadId: noisy.threadId };
+            const turn = {
+                id: "tn",
+                threadId: noisy.threadId,
+                state: "running" as const,
+                inputText: "f",
+                mode: "followUp" as const,
+                startedAt: now,
+            };
+            store.appendEvent({ type: "turn.started", turn }, nSc);
+            const msgItem = {
+                kind: "assistant_message" as const,
+                id: "in",
+                threadId: noisy.threadId,
+                turnId: "tn",
+                seq: 1,
+                text: "",
+                streaming: true,
+                createdAt: now,
+            };
+            store.appendEvent({ type: "item.appended", item: msgItem }, nSc);
+            for (let i = 0; i < 250; i += 1)
+                store.appendEvent(
+                    {
+                        type: "item.delta",
+                        threadId: noisy.threadId,
+                        turnId: "tn",
+                        itemId: "in",
+                        field: "text",
+                        delta: "x",
+                    },
+                    nSc,
+                );
+            store.appendEvent(
+                { type: "turn.completed", turn: { ...turn, state: "completed", finishedAt: now } },
+                nSc,
+            );
+            const flood = JSON.parse(
+                (await dc("agent_poll", { cursor: startCur, timeoutMs: 0 })).output,
+            ) as { cursor: number; events: Array<{ kind: string; threadId: string }> };
+            ok(
+                flood.events.some((e) => e.threadId === noisy.threadId && e.kind === "completed") &&
+                    flood.cursor === store.latestSeq,
+            );
+            for (let i = 0; i < 6; i += 1)
+                await h.run({
+                    type: "memory.upsert",
+                    scope: "project",
+                    projectId: projA,
+                    key: `big-${i}`,
+                    title: `B${i}`,
+                    content: "X".repeat(6_000),
+                });
+            const big = await dc("memory_search", { scope: "project", limit: 20 });
+            ok(
+                Buffer.byteLength(big.output, "utf8") <= 24 * 1024 + 256 &&
+                    /\[truncated:/u.test(big.output),
+            );
+            const delRes = await fetch(mcpUrl, {
+                method: "DELETE",
+                headers: { authorization: `Bearer ${token}`, "mcp-session-id": sid },
+            });
+            deq([delRes.status, (await rpc("ping", undefined, 7)).status], [204, 404]);
+            await orch.effects.drain();
+        } finally {
+            sseReq.destroy();
+        }
+    });
+
+    it("4. 3-Tier Execution Modes, Attached Environments, Exposure Modes, Remote Instances & PTC", async (t) => {
+        const control = createFakeControlClient({
+            instances: [
+                { name: "local", ready: true, kind: "local", homeDirectory: tmpdir() },
+                {
+                    name: "gpu-box",
+                    ready: true,
+                    kind: "ssh",
+                    homeDirectory: "/home/gpu",
+                    remoteAllowed: true,
+                },
+                { name: "staging", ready: true, kind: "remote" },
+                { name: "offline-node", ready: false, kind: "remote" },
+            ],
+        });
+        const [native, claude, codex, acp] = [
+            createMockDriver("native", { capabilities: { disableBuiltinTools: true } }),
+            createMockDriver("claude", { capabilities: { disableBuiltinTools: true } }),
+            createMockDriver("codex", { capabilities: { disableBuiltinTools: false } }),
+            createMockDriver("acp"),
+        ];
+        const h = await createDaemonHarness(t, {
+            drivers: [native, claude, codex, acp],
+            orchestrator: {
+                controlClient: control,
+                bridgeEndpointUrl: "http://127.0.0.1:4399/mcp/bridge",
+            },
+        });
+        const { orch, store, tempDir } = h;
+        const attached: ProjectAttachedEnvironment[] = [
+            { instance: "gpu-box", workspace: "/data/ml", label: "GPU" },
+        ];
+        const attP = await h.mkProj("Multi", tempDir, { attachedEnvironments: attached });
+        await h.run({ type: "project.update", projectId: attP, name: "MultiRenamed" });
+        deq(store.getProject(attP)?.attachedEnvironments, attached);
+        const tAtt = await h.mkThread(attP);
+        deq(h.permInstances(tAtt.threadId), ["local", "gpu-box"]);
+        const tNarrow = await h.mkThread(attP, {
+            capabilityBoundary: { allowedInstances: ["local", "rogue"] },
+        });
+        deq(h.permInstances(tNarrow.threadId), ["local"]);
+        await h.sendWait(tAtt.threadId, "hi");
+        deq(
+            [control.openCalls[0]?.attachedEnvironments, control.openCalls[0]?.allowedInstances],
+            [attached, ["local", "gpu-box"]],
+        );
+        deq(native.contexts[0]?.attachedEnvironments, attached);
+        await h.run({ type: "project.update", projectId: attP, attachedEnvironments: null });
+        deq(
+            [store.getProject(attP)?.attachedEnvironments, h.permInstances(tAtt.threadId)],
+            [undefined, undefined],
+        );
+        const locOnlyP = await h.mkProj("LocalOnly", tempDir, {
+            attachedEnvironments: [{ instance: "local", workspace: tempDir }],
+        });
+        await h.sendWait((await h.mkThread(locOnlyP)).threadId, "loc");
+        eq(native.contexts[1]?.availableRemoteInstances, undefined);
+        const openP = await h.mkProj("Modes", tempDir);
+        const opensBefore = control.openCalls.length;
+        const tDis = await h.mkT(openP, "claude-cli", "devshell-disabled");
+        const preDis = await h.stats(tDis.threadId);
+        deq([preDis?.devshellEnabled, preDis?.exposureMode], [false, "eager"]);
+        await h.sendWait(tDis.threadId, "dis");
+        const c0 = claude.contexts[0];
+        deq(
+            [control.openCalls.length, c0?.mcpBridge, c0?.availableRemoteInstances],
+            [opensBefore, undefined, undefined],
+        );
+        deq([c0?.toolDiscoveryMode, c0?.strictKeepWebSearch], ["progressive", true]);
+        const tHybC = await h.mkT(openP, "codex-cli", "local-hybrid");
+        codex.onRunTurn = async (_i, ctx) => {
+            deq(
+                [ctx.mcpBridge?.exposureMode, ctx.availableRemoteInstances],
+                ["deferred-proxy", ["gpu-box", "staging"]],
+            );
+            const names = (await ctx.toolExecutor!.listTools()).map((x) => x.name);
+            ok(
+                names.includes(TOOL_SEARCH_NAME) &&
+                    names.includes(TOOL_CALL_NAME) &&
+                    !names.includes("ds_file_read") &&
+                    !names.includes("ds_bash_run"),
+            );
+            const sr = await ctx.toolExecutor!.callTool(
+                TOOL_SEARCH_NAME,
+                { query: "code_eval" },
+                ctx.signal,
+            );
+            ok(sr.output.includes("ds_code_eval") && !sr.output.includes("ds_environ_info"));
+            return { status: "completed", assistantText: "ok" };
+        };
+        await h.sendWait(tHybC.threadId, "hyb");
+        ok(((await h.stats(tHybC.threadId))?.searchableCount ?? 0) > 0);
+        await h.sendWait((await h.mkT(openP, "agy-acp", "local-hybrid")).threadId, "acp");
+        deq(
+            [acp.contexts[0]?.mcpBridge?.exposureMode, acp.contexts[0]?.availableRemoteInstances],
+            ["deferred-proxy", ["gpu-box", "staging"]],
+        );
+        const tStrictCl = await h.mkT(openP, "claude-cli", "devshell-strict");
+        claude.onRunTurn = async (_i, ctx) => {
+            deq(
+                [ctx.mcpBridge?.exposureMode, ctx.availableRemoteInstances],
+                ["eager", ["gpu-box", "staging"]],
+            );
+            const names = (await ctx.toolExecutor!.listTools()).map((x) => x.name);
+            ok(
+                names.includes("ds_file_read") &&
+                    names.includes("ds_bash_run") &&
+                    !names.includes(TOOL_SEARCH_NAME),
+            );
+            return { status: "completed", assistantText: "ok" };
+        };
+        await h.sendWait(tStrictCl.threadId, "strict");
+        eq((await h.stats(tStrictCl.threadId))?.searchableCount, 0);
+        let natOut = "";
+        native.onRunTurn = async (_i, ctx) => {
+            const names = (await ctx.toolExecutor!.listTools()).map((x) => x.name);
+            ok(
+                names.includes("ds_file_read") &&
+                    names.includes(TOOL_SEARCH_NAME) &&
+                    !names.includes("ds_code_eval") &&
+                    !names.includes("memory_search"),
+            );
+            const sr = await ctx.toolExecutor!.callTool(
+                TOOL_SEARCH_NAME,
+                { query: "code_eval" },
+                ctx.signal,
+            );
+            ok(sr.output.includes("ds_code_eval"));
+            natOut = (
+                await ctx.toolExecutor!.callTool(
+                    TOOL_CALL_NAME,
+                    { name: "ds_task_inspect", arguments: { taskId: "t1" } },
+                    ctx.signal,
+                )
+            ).output;
+            return { status: "completed", assistantText: "ok" };
+        };
+        await h.sendWait((await h.mkT(openP, "native-default", "local-hybrid")).threadId, "prog");
+        eq(natOut, "executed:ds_task_inspect@local");
+        const remP = await h.mkProj("Rem", "/home/gpu/app", {
+            target: { instance: "gpu-box", path: "/home/gpu/app" },
+        });
+        codex.onRunTurn = async (_i, ctx) => {
+            const sr = await ctx.toolExecutor!.callTool(
+                TOOL_SEARCH_NAME,
+                { query: "file_read" },
+                ctx.signal,
+            );
+            ok(sr.output.includes("ds_file_read"));
+            return { status: "completed", assistantText: "ok" };
+        };
+        await h.sendWait((await h.mkT(remP, "codex-cli", "local-hybrid")).threadId, "rem");
+        await h.run({ type: "settings.update", patch: { toolDiscoveryMode: "eager" } });
+        const eagerTh = await h.mkT(openP, "codex-cli", "local-hybrid");
+        eq((await h.stats(eagerTh.threadId))?.exposureMode, "eager");
+        const ptcTools = [
+            "ds_file_read",
+            "ds_file_edit",
+            "ds_file_glob",
+            "ds_file_grep",
+            "ds_bash_run",
+            "ds_code_eval",
+            "ds_task_inspect",
+        ];
+        const ptcScope = mkScope(
+            orch,
+            { threadId: "t-ptc", sid: "s-ptc", path: "/s-ptc/main" },
+            "p-ptc",
+            {
+                exposureMode: "deferred-proxy",
+                approvalProfile: "workspace-auto",
+                toolSurface: createFakeToolSurface(ptcTools),
+            },
+        ).scope;
+        eq(
+            orch.bridge
+                .listToolsForScope({ ...ptcScope, enableProgrammaticToolCalling: false })
+                .some((x) => x.name === "ds_code_eval"),
+            false,
+        );
+        const withPtc = orch.bridge.listToolsForScope({
+            ...ptcScope,
+            enableProgrammaticToolCalling: true,
+        });
+        ok(
+            withPtc.some((x) => x.name === "ds_code_eval") &&
+                !withPtc.some((x) => x.name === "ds_task_inspect"),
+        );
+        ok(
+            orch.bridge
+                .listToolsForScope(ptcScope, { enableProgrammaticToolCalling: true })
+                .some((x) => x.name === "ds_code_eval"),
+        );
+        const sampleTh = mkSampleThread({
+            id: "t-ptc",
+            target: { instance: "local", path: tempDir },
+        });
+        const pOff = await buildNativeSystemPrompt({
+            thread: sampleTh,
+            tools: withPtc,
+            discoverWorkspaceFiles: false,
+            enableProgrammaticToolCalling: false,
+        });
+        const pOn = await buildNativeSystemPrompt({
+            thread: sampleTh,
+            tools: withPtc,
+            discoverWorkspaceFiles: false,
+            enableProgrammaticToolCalling: true,
+        });
+        ok(
+            !pOff.includes("Batch / Programmatic Tool Calling (PTC)") &&
+                pOn.includes("Batch / Programmatic Tool Calling (PTC)") &&
+                pOn.includes("ds_code_eval"),
+        );
+        let capSys = "";
+        const chan: ModelChannel = {
+            async *stream(req): AsyncGenerator<ModelStreamChunk> {
+                const sys = req.messages.find((m: CompiledMessage) => m.role === "system");
+                capSys = typeof sys?.content === "string" ? sys.content : "";
+                yield { type: "text_delta", delta: "Done." };
+                yield { type: "done" };
+            },
+        };
+        const ptcCfg: DriverInstanceConfig = {
+            id: "native-default",
+            name: "Native",
+            driver: "native",
+            enabled: true,
+            apiProtocol: "mock",
+            model: "native-mock",
+        };
+        await new NativeDriver({ channelFactory: () => chan }).runTurn(ptcCfg, {
+            thread: sampleTh,
+            turnId: "t1",
+            inputText: "Inspect",
+            mode: "followUp",
+            history: [],
+            toolExecutor: orch.bridge.createDirectToolExecutor({
+                ...ptcScope,
+                enableProgrammaticToolCalling: true,
+            }),
+            enableProgrammaticToolCalling: true,
+            requestApproval: async () => "approve",
+            emit: () => undefined,
+            signal: new AbortController().signal,
+        });
+        ok(capSys.includes("Batch / Programmatic Tool Calling (PTC)"));
+    });
+
+    it("5. P0-1 & Iter-C1: locality, Control auto-recovery, instances.updated, remote IPC schemas, & remote approval", async (t) => {
+        const control = createFakeControlClient({
+            connected: false,
+            instances: [
+                {
+                    name: "aromatic-pc",
+                    ready: true,
+                    kind: "local",
+                    homeDirectory: homedir(),
+                    remoteAllowed: true,
+                },
+                {
+                    name: "gpu-box",
+                    ready: true,
+                    kind: "ssh",
+                    homeDirectory: "/home/gpu",
+                    remoteAllowed: true,
+                },
+            ],
+            toolHandler: async (req): Promise<BridgeToolResult> => {
+                if (req.toolName === "ds_file_glob")
+                    return {
+                        text: "",
+                        structured: {
+                            entries: [
+                                { path: "src", type: "directory" },
+                                { path: "src/app.ts", type: "file" },
+                            ],
+                        },
+                    };
+                if (req.toolName === "ds_file_read")
+                    return {
+                        text: "",
+                        structured: { files: [{ path: "src/app.ts", content: "remote gpu" }] },
+                    };
+                if (req.toolName === "ds_bash_run") {
+                    const c = String((req.input as { command?: string }).command ?? "");
+                    if (c.includes("git -c core.quotepath=false diff")) {
+                        const d =
+                            "diff --git a/src/app.ts b/src/app.ts\nindex 111..222 100644\n--- a/src/app.ts\n+++ b/src/app.ts\n@@ -1 +1,2 @@\n export const x = 1;\n+export const y = 2;";
+                        return { text: d, structured: { stdout: d, exitCode: 0 } };
+                    }
+                    if (c.includes("SHOW_HIDDEN=")) {
+                        const out = "EXISTS\nD\tprojects\nF\tnotes.md\n";
+                        return { text: out, structured: { stdout: out, exitCode: 0 } };
+                    }
+                    return {
+                        text: "gpu-ok",
+                        structured: { stdout: "gpu-ok\n", stderr: "", exitCode: 0 },
+                    };
+                }
+                return { text: "ok" };
+            },
+        });
+        const h = await createDaemonHarness(t, {
+            drivers: [createMockDriver("native")],
+            orchestrator: { controlClient: control },
+            server: true,
+        });
+        const { orch } = h;
+        const repoDir = join(h.tempDir, "repo");
+        await initGitRepo(repoDir, { "README.md": "hello\n", "notes.txt": "local-file-content\n" });
+        const url = h.started!.url;
+        const offLoc = await orch.resolveInstanceLocality("");
+        deq(
+            [
+                offLoc.isLocalHost,
+                offLoc.resolvedName,
+                (await orch.resolveInstanceLocality("gpu-box")).isLocalHost,
+            ],
+            [true, "local", false],
+        );
+        const wInst = h.watch("instances.updated");
+        eq((await orch.getInstanceStatuses())[0]?.name, "local");
+        control.reprobeResult = true;
+        const rec = await orch.getInstanceStatuses();
+        wInst.unsub();
+        ok(
+            control.reprobeCalls >= 2 &&
+                rec.length === 2 &&
+                rec[0]?.name === "aromatic-pc" &&
+                wInst.list.length >= 1,
+        );
+        eq((await orch.resolveInstanceLocality("")).resolvedName, "aromatic-pc");
+        eq((await orch.resolveInstanceLocality("gpu-box")).homeDirectory, "/home/gpu");
+        const locT = await h.mkThread(
+            await h.mkProj("LocalPC", repoDir, {
+                target: { instance: "aromatic-pc", path: repoDir },
+            }),
+        );
+        ok(
+            (
+                await getJson<{ files: string[] }>(`${url}/api/threads/${locT.threadId}/files`)
+            ).json.files.includes("notes.txt"),
+        );
+        eq(
+            (
+                await getJson<{ content: string }>(
+                    `${url}/api/threads/${locT.threadId}/file?path=notes.txt`,
+                )
+            ).json.content,
+            "local-file-content\n",
+        );
+        const lExec = (
+            await postJson<{ stdout: string; exitCode: number }>(
+                `${url}/api/threads/${locT.threadId}/exec`,
+                { command: "echo hi-pc" },
+            )
+        ).json;
+        ok(lExec.exitCode === 0 && /hi-pc/u.test(lExec.stdout));
+        await h.send(locT.threadId, "hi");
+        await h.drain(locT.threadId);
+        ok(
+            control.openCalls.some((s) => s.instance === "aromatic-pc") &&
+                control.openCalls.every((s) => s.instance !== ""),
+        );
+        const remP = await h.mkProj("RemGPU", "/home/gpu/work", {
+            target: { instance: "gpu-box", path: "/home/gpu/work" },
+        });
+        const remT = await h.mkThread(remP);
+        eq(h.th(remT.threadId)?.executionMode, "devshell-strict");
+        deq(await orch.listThreadFiles(remT.threadId, "", 50), ["src/app.ts"]);
+        deq(await orch.listThreadFiles(remT.threadId, "", 50, { includeDirs: true }), [
+            "src/",
+            "src/app.ts",
+        ]);
+        deq(control.toolCalls.find((c) => c.toolName === "ds_file_glob")?.input, {
+            patterns: ["**/*"],
+        });
+        eq((await orch.readThreadFile(remT.threadId, "src/app.ts")).content, "remote gpu");
+        deq(control.toolCalls.find((c) => c.toolName === "ds_file_read")?.input, {
+            files: [{ path: "src/app.ts", view: "raw" }],
+        });
+        eq((await orch.execThreadCommand(remT.threadId, "nvidia-smi")).stdout, "gpu-ok\n");
+        eq((await orch.getThreadDiff(remT.threadId))[0]?.additions, 1);
+        const rBrowse = (
+            await getJson<DirectoryBrowseResponse>(
+                `${url}/api/fs/dirs?instance=gpu-box&path=${encodeURIComponent("~/")}`,
+            )
+        ).json;
+        eq(rBrowse.path, "/home/gpu");
+        deq(
+            rBrowse.entries.map((e) => `${e.kind}:${e.name}`),
+            ["directory:projects", "file:notes.md"],
+        );
+        const rSess = await control.openWorkspaceSession({
+            instance: "gpu-box",
+            workspace: "/home/gpu/work",
+        });
+        const rScope = mkScope(orch, remT, remP, {
+            executionMode: "devshell-strict",
+            approvalProfile: "workspace-auto",
+            workspacePath: "/home/gpu/work",
+            primaryInstance: "gpu-box",
+            isLocalHost: false,
+            toolSurface: new BridgeToolSurface({
+                client: control,
+                session: rSess,
+                executionMode: "devshell-strict",
+            }),
+        }).scope;
+        const editP = orch.bridge.callToolForScope(
+            rScope,
+            "ds_file_edit",
+            { path: "src/app.ts", old_str: "1", new_str: "2" },
+            new AbortController().signal,
+        );
+        await h.approveNext(remT.threadId, "approve");
+        eq((await editP).isError, undefined);
+    });
+
+    it("6. VCS, Worktrees (B-7 & confinement), Diff (ignoreWhitespace, baseRef, mnemonicPrefix, comments), Mutations, Exec Guard & /terminal PTY", async (t) => {
+        const tok = "vcs-pty-secret";
+        const h = await createDaemonHarness(t, {
+            drivers: [new NativeDriver({ channelFactory: () => new MockModelChannel() })],
+            server: { gatewayToken: tok },
+        });
+        const { orch, store, tempDir: dir, dataDir } = h;
+        const vcs = new VcsService({ worktreesRoot: join(dataDir, "worktrees") });
+        const [repoDir, bareDir, outSec] = [
+            join(dir, "repo-main"),
+            join(dir, "source.git"),
+            join(dir, "outside-secret.txt"),
+        ];
+        await writeFile(outSec, "TOP_SECRET_DATA\n");
+        await initGitRepo(repoDir, {
+            "a.txt": "hello world\nsecond line\n",
+            "b.txt": "beta\n",
+            "README.md": "# Test\n",
+        });
+        await runGit(repoDir, ["config", "diff.mnemonicPrefix", "true"]);
+        await runGit(dir, ["clone", "--bare", repoDir, bareDir]);
+        const url = h.started!.url;
+        const auth = { authorization: `Bearer ${tok}`, "content-type": "application/json" };
+        const browse = (
+            await getJson<DirectoryBrowseResponse>(
+                `${url}/api/fs/dirs?path=${encodeURIComponent(dir)}`,
+                auth,
+            )
+        ).json;
+        ok(
+            browse.exists &&
+                browse.entries.some((e) => e.name === "repo-main" && e.kind === "directory"),
+        );
+        eq(
+            (
+                await getJson<DirectoryBrowseResponse>(
+                    `${url}/api/fs/dirs?path=${encodeURIComponent("~")}`,
+                    auth,
+                )
+            ).json.path,
+            homedir(),
+        );
+        const initP = await h.run<{ projectId: string; path: string }>({
+            type: "project.init_git",
+            name: "fresh-git",
+            parentDir: dir,
+        });
+        eq(await vcs.isGitRepo(initP.path), true);
+        for (const badUrl of [bareDir, `file://${bareDir}`, "--upload-pack=evil", "ext::sh -c id"])
+            await rejects(() =>
+                h.run({ type: "project.clone_git", url: badUrl, parentDir: dir, name: "cloned" }),
+            );
+        await rejects(
+            () => vcs.createWorktree(repoDir, "-bad-branch", join(dataDir, "wt1")),
+            /Invalid branchName/u,
+        );
+        await rejects(
+            () => vcs.restoreCheckpoint(repoDir, "HEAD"),
+            /must start with "refs\/harness\/checkpoints\/"/u,
+        );
+        await rejects(
+            () => vcs.removeWorktree(repoDir, dir, "evil"),
+            /outside allowed worktrees root/iu,
+        );
+        const pid = await h.mkProj("VcsRepo", repoDir);
+        const { threadId: tid } = await h.mkThread(pid);
+        await rejects(
+            () =>
+                h.mkThread(pid, {
+                    target: {
+                        instance: "local",
+                        path: repoDir,
+                        worktree: { path: dir, branch: "evil" },
+                    },
+                }),
+            (e: unknown) => e instanceof OrchestratorError && e.code === "workspace.path_forbidden",
+        );
+        const wt = await h.mkThread(pid, { worktree: true });
+        const wtPath = h.th(wt.threadId)?.target.worktree?.path;
+        ok(
+            wtPath &&
+                wtPath.startsWith(join(dataDir, "worktrees", pid)) &&
+                relative(repoDir, wtPath).startsWith(".."),
+        );
+        await h.run({ type: "thread.terminate", threadId: wt.threadId });
+        await rejects(() => stat(wtPath!));
+        const cmt = await h.run<{ commentId: string }>({
+            type: "diff.add_comment",
+            threadId: tid,
+            filePath: "a.txt",
+            line: 1,
+            body: "Init",
+        });
+        await h.run({
+            type: "diff.edit_comment",
+            threadId: tid,
+            commentId: cmt.commentId,
+            body: "Updated",
+        });
+        eq(store.listDiffComments(tid)[0]?.body, "Updated");
+        await h.run({ type: "diff.delete_comment", threadId: tid, commentId: cmt.commentId });
+        eq(store.listDiffComments(tid).length, 0);
+        await symlink(outSec, join(repoDir, "leak-link.txt"));
+        await writeFile(join(repoDir, "a.txt"), "hello   world\nsecond line\n");
+        await writeFile(join(repoDir, "b.txt"), "beta updated\n");
+        const getDiff = async (qs = "") =>
+            (
+                await getJson<{ files: DiffFileRecord[] }>(
+                    `${url}/api/threads/${tid}/diff${qs}`,
+                    auth,
+                )
+            ).json.files;
+        const vcsPost = (op: string, body: unknown) =>
+            postJson<VcsMutationResult>(`${url}/api/threads/${tid}/vcs/${op}`, body, auth);
+        const dNorm = await getDiff();
+        const bNorm = dNorm.find((f) => f.path === "b.txt");
+        ok(
+            dNorm.some((f) => f.path === "a.txt") &&
+                bNorm?.staged === false &&
+                /diff --git a\/b\.txt b\/b\.txt/u.test(bNorm?.patch ?? ""),
+        );
+        ok(
+            !(dNorm.find((f) => f.path === "leak-link.txt")?.patch ?? "").includes(
+                "TOP_SECRET_DATA",
+            ),
+        );
+        await rm(join(repoDir, "leak-link.txt"));
+        const dWs = await getDiff("?ignoreWhitespace=1");
+        ok(!dWs.some((f) => f.path === "a.txt") && dWs.some((f) => f.path === "b.txt"));
+        for (const badPath of ["../escape.txt", "/etc/passwd", "-rf"]) {
+            eq((await vcsPost("stage", { paths: [badPath] })).status, 400);
+            eq((await vcsPost("discard", { paths: [badPath] })).status, 400);
+        }
+        eq((await vcsPost("stage", { paths: ["b.txt"] })).json.ok, true);
+        eq((await getDiff()).find((f) => f.path === "b.txt")?.staged, true);
+        await vcsPost("unstage", { paths: ["b.txt"] });
+        eq((await getDiff()).find((f) => f.path === "b.txt")?.staged, false);
+        await writeFile(join(repoDir, "temp1.txt"), "discard\n");
+        await writeFile(join(repoDir, "temp2.txt"), "keep\n");
+        await vcsPost("discard", { paths: ["a.txt", "temp1.txt"] });
+        eq(await readFile(join(repoDir, "a.txt"), "utf8"), "hello world\nsecond line\n");
+        eq(await readFile(join(repoDir, "temp2.txt"), "utf8"), "keep\n");
+        await rejects(() => stat(join(repoDir, "temp1.txt")));
+        eq(
+            (await getJson<VcsStatusResponse>(`${url}/api/threads/${tid}/vcs`, auth)).json
+                .currentBranch,
+            "main",
+        );
+        await h.run({
+            type: "vcs.switch_branch",
+            threadId: tid,
+            branch: "feat/wave2b",
+            create: true,
+            baseRef: "main",
+        });
+        eq((await orch.getThreadVcsStatus(tid)).currentBranch, "feat/wave2b");
+        await rejects(() =>
+            h.run({ type: "vcs.switch_branch", threadId: tid, branch: "--orphan" }),
+        );
+        const cRes = (await vcsPost("commit", { message: "feat(vcs): commit", stageAll: true }))
+            .json;
+        ok(cRes.ok && cRes.commitHash && cRes.commitHash.length >= 7);
+        eq((await runGit(repoDir, ["log", "-1", "--pretty=%s"])).trim(), "feat(vcs): commit");
+        eq((await getDiff()).length, 0);
+        const bDiff = await getDiff("?baseRef=main");
+        ok(bDiff.some((f) => f.path === "b.txt") && bDiff.some((f) => f.path === "temp2.txt"));
+        const ac = new AbortController();
+        const slow = orch.execThreadCommand(tid, "sleep 10", ac.signal);
+        await sleep(80);
+        await rejects(
+            () => orch.execThreadCommand(tid, "echo 2"),
+            (e: unknown) => e instanceof OrchestratorError && e.code === "exec.busy",
+        );
+        ac.abort();
+        const ab = await slow;
+        ok(
+            ab.exitCode === 124 &&
+                /aborted/iu.test(ab.stderr) &&
+                (await orch.execThreadCommand(tid, "echo ok")).exitCode === 0,
+        );
+        const termUrl = `${h.started!.terminalUrl}?threadId=${encodeURIComponent(tid)}`;
+        eq(await new Promise<number>((r) => new WebSocket(termUrl).on("close", r)), 4401);
+        const authedTerm = `${termUrl}&token=${encodeURIComponent(tok)}`;
+        const ws1 = await collectPty(authedTerm, "WAVE2B_PTY_OK", (w) => {
+            w.send(JSON.stringify({ type: "resize", cols: 120, rows: 40 }));
+            w.send(JSON.stringify({ type: "input", data: "echo WAVE2B_PTY_OK\n" }));
+        });
+        ws1.close();
+        const ws2 = await collectPty(authedTerm, "WAVE2B_PTY_OK");
+        const closed = new Promise<number>((r) => ws2.once("close", r));
+        await h.run({ type: "thread.delete", threadId: tid });
+        eq(await closed, 1001);
+    });
+});

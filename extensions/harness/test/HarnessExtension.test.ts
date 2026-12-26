@@ -3,538 +3,271 @@ import { readFile } from "node:fs/promises";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { dirname, resolve } from "node:path";
-import { afterEach, describe, it } from "node:test";
+import test, { afterEach } from "node:test";
 import { fileURLToPath } from "node:url";
 
-import {
-    parseExtensionManifest,
-    type ExtensionContext,
-    type ExtensionPoint,
-    type ExtensionPointDeclaration,
-} from "@portable-devshell/extension";
+import { parseExtensionManifest, type ExtensionContext } from "@portable-devshell/extension";
 import type { WebApplicationBinding, WebPageBinding } from "@portable-devshell/extension/web";
 
-import {
-    DAEMON_ENTRY_ENV,
-    GATEWAY_TOKEN_ENV,
-    HarnessDaemonSupervisor,
-    WEB_DIST_ENV,
-    type HarnessManagedProcess,
-    type HarnessProcessCapability,
-    type HarnessProcessExit,
-} from "../src/DaemonSupervisor.js";
+import * as S from "../src/DaemonSupervisor.js";
 import { activate, deactivate } from "../src/index.js";
 
-type ProcessStartInput = Parameters<HarnessProcessCapability["start"]>[0];
+const eq: typeof assert.equal = assert.equal;
+const deq: typeof assert.deepEqual = assert.deepEqual;
+const ok: typeof assert.ok = assert.ok;
+const flag = (args: readonly string[], name: string) => {
+    const i = args.indexOf(name);
+    ok(i !== -1 && args[i + 1] !== undefined, `Missing ${name}`);
+    return args[i + 1]!;
+};
 
-interface FakeProcessRecord {
-    readonly input: ProcessStartInput;
-    readonly signals: string[];
-    readonly boundPort?: number;
-    emitStderr(chunk: string): void;
-    forceClose(exit: HarnessProcessExit): void;
-}
+type FakeOpts = {
+    ignoreSigterm?: boolean;
+    mode?: "healthy" | "early-exit";
+    earlyExitCode?: number;
+    earlyExitStderr?: readonly string[];
+    healthDelayMs?: number;
+};
+type Rec = {
+    input: Parameters<S.HarnessProcessCapability["start"]>[0];
+    signals: string[];
+    boundPort?: number;
+    forceClose(e: S.HarnessProcessExit): void;
+};
 
-interface FakeProcessFactoryOptions {
-    readonly ignoreSigterm?: boolean;
-    readonly mode?: "healthy" | "early-exit" | "hang";
-    readonly earlyExitCode?: number;
-    readonly earlyExitStderr?: readonly string[];
-    readonly healthDelayMs?: number;
-}
-
-class FakeProcessHarness {
-    readonly records: FakeProcessRecord[] = [];
-    readonly #servers = new Set<Server>();
-    #options: FakeProcessFactoryOptions;
-
-    constructor(options: FakeProcessFactoryOptions = {}) {
-        this.#options = options;
-    }
-
-    setOptions(options: FakeProcessFactoryOptions): void {
-        this.#options = options;
-    }
-
-    readonly capability: HarnessProcessCapability = {
-        start: async (input: ProcessStartInput): Promise<HarnessManagedProcess> => {
-            const stderrListeners = new Set<(chunk: string) => void>();
-            const stdoutListeners = new Set<(chunk: string) => void>();
-            const messageListeners = new Set<Parameters<HarnessManagedProcess["onMessage"]>[0]>();
+function makeFakeProc(opts: FakeOpts = {}) {
+    const records: Rec[] = [];
+    const servers = new Set<Server>();
+    const capability: S.HarnessProcessCapability = {
+        start: async (input) => {
+            const stderr = new Set<(c: string) => void>();
+            const stdout = new Set<(c: string) => void>();
             const signals: string[] = [];
-
-            let resolveClosed!: (exit: HarnessProcessExit) => void;
-            let closedResolved = false;
-            const closed = new Promise<HarnessProcessExit>((resolvePromise) => {
-                resolveClosed = (exit) => {
-                    if (closedResolved) return;
-                    closedResolved = true;
-                    resolvePromise(exit);
-                };
+            let done = false;
+            let resolveClosed!: (e: S.HarnessProcessExit) => void;
+            const closed = new Promise<S.HarnessProcessExit>((r) => {
+                resolveClosed = (e) => (!done ? ((done = true), r(e)) : undefined);
             });
-
-            const emitStderr = (chunk: string) => {
-                for (const listener of stderrListeners) listener(chunk);
+            let srv: Server | undefined;
+            const closeExit = (exit: S.HarnessProcessExit) => {
+                if (!srv) return resolveClosed(exit);
+                const cur = srv;
+                srv = undefined;
+                servers.delete(cur);
+                cur.close(() => resolveClosed(exit));
             };
-            const emitStdout = (chunk: string) => {
-                for (const listener of stdoutListeners) listener(chunk);
-            };
-
-            let server: Server | undefined;
-            const closeServerAndExit = (exit: HarnessProcessExit) => {
-                if (server !== undefined) {
-                    const current = server;
-                    server = undefined;
-                    this.#servers.delete(current);
-                    current.close(() => resolveClosed(exit));
-                } else {
-                    resolveClosed(exit);
-                }
-            };
-
-            const mode = this.#options.mode ?? "healthy";
-            const ignoreSigterm = this.#options.ignoreSigterm ?? false;
             let boundPort: number | undefined;
-
-            if (mode === "healthy") {
-                const args = input.args ?? [];
-                const requestedPort = Number(readFlag(args, "--port"));
-                const token = input.environment?.[GATEWAY_TOKEN_ENV];
-                assert.ok(
-                    typeof token === "string" && token.length > 0,
-                    `Expected ${GATEWAY_TOKEN_ENV} in child environment`,
+            if ((opts.mode ?? "healthy") === "healthy") {
+                const tok = input.environment?.[S.GATEWAY_TOKEN_ENV];
+                ok(typeof tok === "string" && tok.length > 0);
+                const readyAt = Date.now() + (opts.healthDelayMs ?? 0);
+                srv = createServer((req, res) => {
+                    const code =
+                        req.url !== "/api/health"
+                            ? 404
+                            : Date.now() < readyAt
+                              ? 503
+                              : req.headers["x-devshell-gateway-token"] !== tok
+                                ? 401
+                                : 200;
+                    res.writeHead(
+                        code,
+                        code === 200 ? { "content-type": "application/json" } : {},
+                    ).end(code === 200 ? '{"ok":true}' : "");
+                });
+                const port = Number(flag(input.args ?? [], "--port"));
+                await new Promise<void>((res, rej) =>
+                    srv!.once("error", rej).listen(port, "127.0.0.1", res),
                 );
-                const delayMs = this.#options.healthDelayMs ?? 0;
-                const readyAt = Date.now() + delayMs;
-                const httpServer = createServer((req, res) => {
-                    if (req.url === "/api/health") {
-                        if (Date.now() < readyAt) {
-                            res.statusCode = 503;
-                            res.end("booting");
-                            return;
-                        }
-                        if (req.headers["x-devshell-gateway-token"] !== token) {
-                            res.statusCode = 401;
-                            res.end("unauthorized");
-                            return;
-                        }
-                        res.statusCode = 200;
-                        res.setHeader("content-type", "application/json");
-                        res.end(JSON.stringify({ ok: true }));
-                        return;
-                    }
-                    res.statusCode = 404;
-                    res.end("not found");
-                });
-                await new Promise<void>((resolveListen, rejectListen) => {
-                    httpServer.once("error", rejectListen);
-                    httpServer.listen(requestedPort, "127.0.0.1", () => resolveListen());
-                });
-                boundPort = (httpServer.address() as AddressInfo).port;
-                server = httpServer;
-                this.#servers.add(httpServer);
-
-                // Emit --json readiness line after listeners attach (omitting gatewayToken per B-3)
-                const portToEmit = boundPort;
-                setTimeout(() => {
-                    emitStdout(
-                        `${JSON.stringify({
-                            ready: true,
-                            host: "127.0.0.1",
-                            port: portToEmit,
-                            url: `http://127.0.0.1:${portToEmit}`,
-                        })}\n`,
-                    );
-                }, 5);
-            } else if (mode === "early-exit") {
-                const chunks = this.#options.earlyExitStderr ?? ["fatal: failed to bind\n"];
-                const code = this.#options.earlyExitCode ?? 1;
-                setTimeout(() => {
-                    for (const chunk of chunks) emitStderr(chunk);
-                    closeServerAndExit({ code });
-                }, 5);
+                boundPort = (srv.address() as AddressInfo).port;
+                servers.add(srv);
+                const ready = `{"ready":true,"host":"127.0.0.1","port":${boundPort},"url":"http://127.0.0.1:${boundPort}"}\n`;
+                setTimeout(() => stdout.forEach((fn) => fn(ready)), 5);
+            } else {
+                const chunks = opts.earlyExitStderr ?? ["fatal: failed to bind\n"];
+                const emitFail = () => {
+                    chunks.forEach((c) => stderr.forEach((fn) => fn(c)));
+                    closeExit({ code: opts.earlyExitCode ?? 1 });
+                };
+                setTimeout(emitFail, 5);
             }
-
-            const record: FakeProcessRecord = {
-                boundPort,
-                emitStderr,
-                forceClose: closeServerAndExit,
-                input,
-                signals,
-            };
-            this.records.push(record);
-
+            records.push({ boundPort, forceClose: closeExit, input, signals });
+            const sub =
+                <T>(s: Set<T>) =>
+                (fn: T) => (s.add(fn), () => s.delete(fn));
             return {
                 closed,
-                onMessage: (listener) => {
-                    messageListeners.add(listener);
-                    return () => messageListeners.delete(listener);
-                },
-                onStderr: (listener) => {
-                    stderrListeners.add(listener);
-                    return () => stderrListeners.delete(listener);
-                },
-                onStdout: (listener) => {
-                    stdoutListeners.add(listener);
-                    return () => stdoutListeners.delete(listener);
-                },
+                onMessage: () => () => undefined,
+                onStderr: sub(stderr),
+                onStdout: sub(stdout),
                 send: async () => undefined,
-                terminate: async (signal = "SIGTERM") => {
-                    signals.push(signal);
-                    if (signal === "SIGTERM" && ignoreSigterm) {
-                        return;
-                    }
-                    closeServerAndExit({ signal });
+                terminate: async (sig = "SIGTERM") => {
+                    signals.push(sig);
+                    if (!(sig === "SIGTERM" && opts.ignoreSigterm)) closeExit({ signal: sig });
                 },
             };
         },
     };
-
-    async cleanup(): Promise<void> {
-        for (const server of this.#servers) {
-            await new Promise<void>((resolveClose) => server.close(() => resolveClose()));
-        }
-        this.#servers.clear();
-    }
+    const cleanup = async () => {
+        const ps = [...servers].map((s) => new Promise<void>((r) => s.close(() => r())));
+        await Promise.all(ps);
+        servers.clear();
+    };
+    return { records, capability, cleanup };
 }
 
-function readFlag(args: readonly string[], flag: string): string {
-    const index = args.indexOf(flag);
-    assert.notEqual(index, -1, `Expected CLI flag ${flag} in ${JSON.stringify(args)}`);
-    const value = args[index + 1];
-    assert.ok(value !== undefined, `Expected value after ${flag}`);
-    return value;
-}
+type Fake = ReturnType<typeof makeFakeProc>;
+const extDir = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+let activeFake: Fake | undefined;
+const saved = [process.env[S.DAEMON_ENTRY_ENV], process.env[S.WEB_DIST_ENV]] as const;
+const SUP_BASE = JSON.parse(
+    '{"daemonEntrypoint":"/tmp/fake-daemon/Cli.js","startupTimeoutMs":5000,"stateDirectory":"/tmp/harness-state","webDistDir":"/tmp/fake-web/dist"}',
+);
+const makeSup = (fake: Fake, ov: Partial<S.HarnessDaemonSupervisorOptions> = {}) =>
+    new S.HarnessDaemonSupervisor({ ...SUP_BASE, processes: fake.capability, ...ov });
 
-const extensionDir = resolve(dirname(fileURLToPath(import.meta.url)), "..");
-
-describe("devshell-extension.json manifest", () => {
-    it("declares processes and secrets capabilities and web points without tui.pages", async () => {
-        const raw = JSON.parse(
-            await readFile(resolve(extensionDir, "devshell-extension.json"), "utf8"),
-        );
-        const manifest = parseExtensionManifest(raw);
-        assert.equal(manifest.id, "harness");
-        assert.equal(manifest.activation, "lazy");
-        assert.equal(manifest.entry, "dist/index.js");
-        assert.deepEqual(manifest.capabilities, ["processes", "secrets"]);
-        assert.deepEqual(manifest.extensions["web.applications"], [
-            { id: "harness", title: "Harness" },
-        ]);
-        assert.deepEqual(manifest.extensions["web.pages"], [{ id: "harness", title: "Harness" }]);
-        assert.equal(manifest.extensions["tui.pages"], undefined);
-    });
+afterEach(async () => {
+    await deactivate();
+    await activeFake?.cleanup();
+    activeFake = undefined;
+    const keys = [S.DAEMON_ENTRY_ENV, S.WEB_DIST_ENV];
+    keys.forEach((k, i) =>
+        saved[i] === undefined ? delete process.env[k] : (process.env[k] = saved[i]),
+    );
 });
 
-describe("HarnessDaemonSupervisor", () => {
-    let fake: FakeProcessHarness | undefined;
-
-    afterEach(async () => {
-        await fake?.cleanup();
-        fake = undefined;
-    });
-
-    it("lazy-starts once with --port 0 --json, passes gatewayToken & vault secrets via env only, and inherits allowed env keys", async () => {
-        fake = new FakeProcessHarness({ healthDelayMs: 40 });
-        const supervisor = new HarnessDaemonSupervisor({
-            daemonEntrypoint: "/tmp/fake-daemon/Cli.js",
-            env: {
-                ANTHROPIC_API_KEY: "sk-ant-test",
-                DEVSHELL_CONTROL_TOKEN: "ctrl-tok-123",
-                DEVSHELL_CONTROL_URL: "http://127.0.0.1:4321",
-                GEMINI_API_KEY: "gem-test",
-                HOME: "/home/tester",
-                HTTPS_PROXY: "http://127.0.0.1:7890",
-                HTTP_PROXY: "http://127.0.0.1:7890",
-                NO_PROXY: "localhost,127.0.0.1",
-                OPENAI_API_KEY: "sk-openai-test",
-                PATH: "/usr/bin:/bin",
-                PORTABLE_DEVSHELL_HOME: "/tmp/devshell-home",
-                SSH_AUTH_SOCK: "/tmp/ssh.sock",
-                TMPDIR: "/tmp",
-                UNRELATED_SECRET: "must-not-leak",
-                XDG_CONFIG_HOME: "/home/tester/.config",
-                XDG_DATA_HOME: "/home/tester/.local/share",
-                XDG_RUNTIME_DIR: "/run/user/1000",
-            },
-            processes: fake.capability,
-            secrets: {
-                get: async (key: string) =>
-                    key === "AROMATIC_API_KEY"
-                        ? {
-                              base64: Buffer.from("sk-aromatic-vault").toString("base64"),
-                              key,
-                              metadata: {
-                                  bytes: 17,
-                                  createdAtMs: 1,
-                                  key,
-                                  persistence: "persistent" as const,
-                                  scope: "extension:harness",
-                                  updatedAtMs: 1,
-                                  visibility: "model-hidden" as const,
-                              },
-                              utf8: "sk-aromatic-vault",
-                          }
-                        : undefined,
-                has: async (key: string) => key === "AROMATIC_API_KEY",
-                list: async () => [],
-            },
-            startupTimeoutMs: 5_000,
-            stateDirectory: "/tmp/harness-state",
-            webDistDir: "/tmp/fake-web/dist",
-        });
-
-        assert.equal(supervisor.status().state, "stopped");
-        assert.equal(fake.records.length, 0);
-
-        const [url1, url2, url3] = await Promise.all([
-            supervisor.ensureUpstream(),
-            supervisor.ensureUpstream(),
-            supervisor.ensureUpstream(),
-        ]);
-
-        assert.equal(fake.records.length, 1);
-        assert.equal(url1.toString(), url2.toString());
-        assert.equal(url2.toString(), url3.toString());
-
-        const record = fake.records[0]!;
-        const args = record.input.args ?? [];
-        assert.equal(readFlag(args, "--host"), "127.0.0.1");
-        assert.equal(readFlag(args, "--port"), "0");
-        assert.equal(readFlag(args, "--data-dir"), "/tmp/harness-state");
-        assert.equal(readFlag(args, "--web-dist"), "/tmp/fake-web/dist");
-        assert.ok(args.includes("--json"), "must pass --json");
-        assert.ok(
-            !args.includes("--watch-stdin"),
-            "must NOT pass --watch-stdin because Control spawns processes with stdio[0]='ignore'",
-        );
-        assert.ok(
-            !args.includes("--gateway-token"),
-            "gatewayToken must NEVER be passed via process argv (B-3)",
-        );
-
-        const token = record.input.environment?.[GATEWAY_TOKEN_ENV];
-        assert.ok(typeof token === "string" && token.length === 64);
-        assert.ok(record.boundPort !== undefined && record.boundPort > 0);
-        assert.equal(url1.toString(), `http://devshell:${token}@127.0.0.1:${record.boundPort}/`);
-
-        assert.deepEqual(record.input.environment, {
-            ANTHROPIC_API_KEY: "sk-ant-test",
-            AROMATIC_API_KEY: "sk-aromatic-vault",
-            DEVSHELL_CONTROL_TOKEN: "ctrl-tok-123",
-            DEVSHELL_CONTROL_URL: "http://127.0.0.1:4321",
-            DEVSHELL_HARNESS_GATEWAY_TOKEN: token,
-            GEMINI_API_KEY: "gem-test",
-            HOME: "/home/tester",
-            HTTPS_PROXY: "http://127.0.0.1:7890",
-            HTTP_PROXY: "http://127.0.0.1:7890",
-            NO_PROXY: "localhost,127.0.0.1",
-            OPENAI_API_KEY: "sk-openai-test",
-            PATH: "/usr/bin:/bin",
-            PORTABLE_DEVSHELL_HOME: "/tmp/devshell-home",
-            SSH_AUTH_SOCK: "/tmp/ssh.sock",
-            TMPDIR: "/tmp",
-            XDG_CONFIG_HOME: "/home/tester/.config",
-            XDG_DATA_HOME: "/home/tester/.local/share",
-            XDG_RUNTIME_DIR: "/run/user/1000",
-        });
-
-        const status = supervisor.status();
-        assert.equal(status.state, "running");
-        assert.equal(status.port, record.boundPort);
-        assert.equal(status.upstream, `http://127.0.0.1:${record.boundPort}/`);
-        assert.ok(!status.upstream.includes(token), "status().upstream must not leak gatewayToken");
-
-        await supervisor.stop();
-        assert.deepEqual(record.signals, ["SIGTERM"]);
-        assert.equal(supervisor.status().state, "stopped");
-    });
-
-    it("restarts daemon with a fresh token and terminates the previous process", async () => {
-        fake = new FakeProcessHarness();
-        const supervisor = new HarnessDaemonSupervisor({
-            daemonEntrypoint: "/tmp/fake-daemon/Cli.js",
-            processes: fake.capability,
-            startupTimeoutMs: 5_000,
-            stateDirectory: "/tmp/harness-state",
-            webDistDir: "/tmp/fake-web/dist",
-        });
-
-        const firstUrl = await supervisor.ensureUpstream();
-        const secondUrl = await supervisor.restart();
-
-        assert.equal(fake.records.length, 2);
-        assert.deepEqual(fake.records[0]!.signals, ["SIGTERM"]);
-        assert.notEqual(firstUrl.password, secondUrl.password);
-        assert.equal(supervisor.status().state, "running");
-
-        await supervisor.stop();
-        assert.deepEqual(fake.records[1]!.signals, ["SIGTERM"]);
-    });
-
-    it("captures stderr tail on early daemon exit and marks status failed", async () => {
-        fake = new FakeProcessHarness({
-            earlyExitCode: 2,
-            earlyExitStderr: ["booting daemon...\n", "Error: sqlite database locked\n"],
-            mode: "early-exit",
-        });
-        const supervisor = new HarnessDaemonSupervisor({
-            daemonEntrypoint: "/tmp/fake-daemon/Cli.js",
-            processes: fake.capability,
-            startupTimeoutMs: 5_000,
-            stateDirectory: "/tmp/harness-state",
-            webDistDir: "/tmp/fake-web/dist",
-        });
-
-        await assert.rejects(
-            async () => await supervisor.ensureUpstream(),
-            (error: unknown) => {
-                assert.ok(error instanceof Error);
-                assert.match(error.message, /exited early \(code 2\)/u);
-                assert.match(error.message, /sqlite database locked/u);
-                return true;
-            },
-        );
-
-        const status = supervisor.status();
-        assert.equal(status.state, "failed");
-        assert.deepEqual(status.lastExit, { code: 2 });
-        assert.match(status.lastError ?? "", /sqlite database locked/u);
-    });
-
-    it("falls back to SIGKILL when SIGTERM is ignored during stop()", async () => {
-        fake = new FakeProcessHarness({ ignoreSigterm: true });
-        const supervisor = new HarnessDaemonSupervisor({
-            daemonEntrypoint: "/tmp/fake-daemon/Cli.js",
-            processes: fake.capability,
-            startupTimeoutMs: 5_000,
-            stateDirectory: "/tmp/harness-state",
-            stopGraceMs: 50,
-            webDistDir: "/tmp/fake-web/dist",
-        });
-
-        await supervisor.ensureUpstream();
-        await supervisor.stop();
-
-        assert.deepEqual(fake.records[0]!.signals, ["SIGTERM", "SIGKILL"]);
-        assert.equal(supervisor.status().state, "stopped");
-    });
-
-    it("respawns cleanly on next ensureUpstream() after unexpected process crash", async () => {
-        fake = new FakeProcessHarness();
-        const supervisor = new HarnessDaemonSupervisor({
-            daemonEntrypoint: "/tmp/fake-daemon/Cli.js",
-            processes: fake.capability,
-            startupTimeoutMs: 5_000,
-            stateDirectory: "/tmp/harness-state",
-            webDistDir: "/tmp/fake-web/dist",
-        });
-
-        const firstUrl = await supervisor.ensureUpstream();
-        fake.records[0]!.forceClose({ code: 137 });
-        await new Promise((resolveDelay) => setTimeout(resolveDelay, 20));
-        assert.equal(supervisor.status().state, "failed");
-
-        const recoveredUrl = await supervisor.ensureUpstream();
-        assert.equal(fake.records.length, 2);
-        assert.notEqual(firstUrl.password, recoveredUrl.password);
-        assert.equal(supervisor.status().state, "running");
-
-        await supervisor.stop();
-    });
+test("devshell-extension.json declares capabilities and web points without tui.pages", async () => {
+    const raw = await readFile(resolve(extDir, "devshell-extension.json"), "utf8");
+    const m = parseExtensionManifest(JSON.parse(raw));
+    deq([m.id, m.activation, m.entry], ["harness", "lazy", "dist/index.js"]);
+    deq(m.capabilities, ["processes", "secrets"]);
+    deq(m.extensions["web.applications"], [{ id: "harness", title: "Harness" }]);
+    deq(m.extensions["web.pages"], [{ id: "harness", title: "Harness" }]);
+    eq(m.extensions["tui.pages"], undefined);
 });
 
-describe("Harness extension activate() and deactivate()", () => {
-    let fake: FakeProcessHarness | undefined;
-    const savedDaemonEntry = process.env[DAEMON_ENTRY_ENV];
-    const savedWebDist = process.env[WEB_DIST_ENV];
+test("HarnessDaemonSupervisor lazy-starts once, passes token & vault via env only, filters env", async () => {
+    activeFake = makeFakeProc({ healthDelayMs: 40 });
+    const envStr =
+        "ANTHROPIC_API_KEY=sk-ant-test|DEVSHELL_CONTROL_TOKEN=ctrl-tok-123|DEVSHELL_CONTROL_URL=http://127.0.0.1:4321|GEMINI_API_KEY=gem-test|HOME=/home/tester|HTTPS_PROXY=http://127.0.0.1:7890|HTTP_PROXY=http://127.0.0.1:7890|NO_PROXY=localhost,127.0.0.1|OPENAI_API_KEY=sk-openai-test|PATH=/usr/bin:/bin|PORTABLE_DEVSHELL_HOME=/tmp/devshell-home|SSH_AUTH_SOCK=/tmp/ssh.sock|TMPDIR=/tmp|XDG_CONFIG_HOME=/home/tester/.config|XDG_DATA_HOME=/home/tester/.local/share|XDG_RUNTIME_DIR=/run/user/1000";
+    const allowedEnv = Object.fromEntries(envStr.split("|").map((s) => s.split("=")));
+    const [key, val] = ["AROMATIC_API_KEY", "sk-aromatic-vault"];
+    const metadata = JSON.parse(
+        `{"bytes":17,"createdAtMs":1,"key":"${key}","persistence":"persistent","scope":"extension:harness","updatedAtMs":1,"visibility":"model-hidden"}`,
+    );
+    const sec = { base64: Buffer.from(val).toString("base64"), key, metadata, utf8: val };
+    const secrets = {
+        get: async (k: string) => (k === key ? sec : undefined),
+        has: async (k: string) => k === key,
+        list: async () => [],
+    };
+    const sup = makeSup(activeFake, { env: { ...allowedEnv, UNRELATED_SECRET: "no" }, secrets });
+    eq(sup.status().state, "stopped");
+    const [u1, u2, u3] = await Promise.all([0, 1, 2].map(() => sup.ensureUpstream()));
+    ok(activeFake.records.length === 1 && u1.href === u2.href && u2.href === u3.href);
 
-    afterEach(async () => {
-        await deactivate();
-        await fake?.cleanup();
-        fake = undefined;
-        if (savedDaemonEntry === undefined) delete process.env[DAEMON_ENTRY_ENV];
-        else process.env[DAEMON_ENTRY_ENV] = savedDaemonEntry;
-        if (savedWebDist === undefined) delete process.env[WEB_DIST_ENV];
-        else process.env[WEB_DIST_ENV] = savedWebDist;
-    });
+    const rec = activeFake.records[0]!;
+    const args = rec.input.args ?? [];
+    const fvals = ["--host", "--port", "--data-dir", "--web-dist"].map((f) => flag(args, f));
+    deq(fvals, ["127.0.0.1", "0", "/tmp/harness-state", "/tmp/fake-web/dist"]);
+    ok(args.includes("--json") && !args.includes("--watch-stdin"));
+    ok(!args.includes("--gateway-token"));
 
-    it("registers web.applications and web.pages without tui.pages, lazy-starts, restarts, and stops", async () => {
-        fake = new FakeProcessHarness();
-        process.env[DAEMON_ENTRY_ENV] = "/tmp/fake-daemon/Cli.js";
-        process.env[WEB_DIST_ENV] = "/tmp/fake-web/dist";
+    const tok = rec.input.environment?.[S.GATEWAY_TOKEN_ENV];
+    ok(typeof tok === "string" && tok.length === 64 && (rec.boundPort ?? 0) > 0);
+    eq(u1.href, `http://devshell:${tok}@127.0.0.1:${rec.boundPort}/`);
+    const expEnv = { ...allowedEnv, AROMATIC_API_KEY: val, DEVSHELL_HARNESS_GATEWAY_TOKEN: tok };
+    deq(rec.input.environment, expEnv);
 
-        const registrations = new Map<string, { id: string; binding: unknown }>();
-        const context: ExtensionContext = {
-            capabilities: {
-                processes: fake.capability,
-            },
-            generation: "gen-1",
-            id: "harness",
-            logger: {
-                debug: () => undefined,
-                error: () => undefined,
-                info: () => undefined,
-                warn: () => undefined,
-            },
-            paths: {
-                codeDirectory: extensionDir,
-                dataDirectory: "/tmp/harness-data",
-                runtimeDirectory: "/tmp/harness-runtime",
-                stateDirectory: "/tmp/harness-state",
-            },
-            register<Declaration extends ExtensionPointDeclaration, Binding>(
-                point: ExtensionPoint<Declaration, Binding>,
-                id: string,
-                binding: NoInfer<Binding>,
-            ) {
-                registrations.set(point.id, { binding, id });
-            },
-            version: "0.1.0",
-        };
+    const st = sup.status();
+    deq([st.state, st.port], ["running", rec.boundPort]);
+    eq(st.upstream, `http://127.0.0.1:${rec.boundPort}/`);
+    ok(st.upstream && !st.upstream.includes(tok));
+    await sup.stop();
+    deq([rec.signals, sup.status().state], [["SIGTERM"], "stopped"]);
+});
 
-        await activate(context);
+test("HarnessDaemonSupervisor handles restart, early exit stderr, SIGKILL fallback, crash respawn", async () => {
+    const use = async (opts?: FakeOpts, ov?: Partial<S.HarnessDaemonSupervisorOptions>) => {
+        await activeFake?.cleanup();
+        activeFake = makeFakeProc(opts);
+        return makeSup(activeFake, ov);
+    };
 
-        assert.deepEqual(Array.from(registrations.keys()).sort(), [
-            "web.applications",
-            "web.pages",
-        ]);
-        assert.equal(registrations.has("tui.pages"), false);
-        assert.equal(fake.records.length, 0, "daemon must not spawn during activate()");
+    let sup = await use();
+    const [u1, u2] = [await sup.ensureUpstream(), await sup.restart()];
+    deq([activeFake!.records.length, activeFake!.records[0]!.signals], [2, ["SIGTERM"]]);
+    assert.notEqual(u1.password, u2.password);
+    await sup.stop();
+    deq(activeFake!.records[1]!.signals, ["SIGTERM"]);
 
-        const appReg = registrations.get("web.applications")!;
-        assert.equal(appReg.id, "harness");
-        const appBinding = appReg.binding as WebApplicationBinding;
-        assert.equal(appBinding.source.kind, "endpoint");
-        const upstream = await appBinding.source.resolve();
-        assert.ok(upstream instanceof URL);
-        assert.equal(fake.records.length, 1);
+    const failOpts = JSON.parse(
+        '{"earlyExitCode":2,"earlyExitStderr":["booting...\\n","Error: sqlite database locked\\n"],"mode":"early-exit"}',
+    ) as FakeOpts;
+    sup = await use(failOpts);
+    await assert.rejects(
+        () => sup.ensureUpstream(),
+        /exited early \(code 2\).*sqlite database locked/su,
+    );
+    deq([sup.status().state, sup.status().lastExit], ["failed", { code: 2 }]);
+    assert.match(sup.status().lastError ?? "", /sqlite database locked/u);
 
-        const pageReg = registrations.get("web.pages")!;
-        assert.equal(pageReg.id, "harness");
-        const pageBinding = pageReg.binding as WebPageBinding;
-        const controller = new AbortController();
+    sup = await use({ ignoreSigterm: true }, { stopGraceMs: 50 });
+    await sup.ensureUpstream();
+    await sup.stop();
+    deq([activeFake!.records[0]!.signals, sup.status().state], [["SIGTERM", "SIGKILL"], "stopped"]);
 
-        const readSnapshot = await pageBinding(
-            { kind: "read" },
-            { localOwner: true, requestId: "req-1", signal: controller.signal },
-        );
-        const daemonRow = readSnapshot.tables[0]!.rows[0]!;
-        assert.equal(daemonRow.cells.state?.text, "running");
-        assert.equal(daemonRow.cells.webui?.href, "/web/extensions/harness/");
-        assert.equal(daemonRow.actions?.[0]?.id, "restart");
-        const initialEndpoint = daemonRow.cells.endpoint?.text;
+    sup = await use();
+    const first = await sup.ensureUpstream();
+    activeFake!.records[0]!.forceClose({ code: 137 });
+    await new Promise((r) => setTimeout(r, 20));
+    eq(sup.status().state, "failed");
+    const rec = await sup.ensureUpstream();
+    deq([activeFake!.records.length, sup.status().state], [2, "running"]);
+    assert.notEqual(first.password, rec.password);
+    await sup.stop();
+});
 
-        const restartedSnapshot = await pageBinding(
-            { actionId: "restart", kind: "action", rowId: "harness" },
-            { localOwner: true, requestId: "req-2", signal: controller.signal },
-        );
-        assert.equal(fake.records.length, 2);
-        assert.deepEqual(fake.records[0]!.signals, ["SIGTERM"]);
-        assert.equal(restartedSnapshot.tables[0]!.rows[0]!.cells.state?.text, "running");
-        assert.ok(initialEndpoint !== undefined);
+test("Harness extension activate() and deactivate() register web points and manage lifecycle", async () => {
+    activeFake = makeFakeProc();
+    process.env[S.DAEMON_ENTRY_ENV] = "/tmp/fake-daemon/Cli.js";
+    process.env[S.WEB_DIST_ENV] = "/tmp/fake-web/dist";
 
-        await deactivate();
-        assert.deepEqual(fake.records[1]!.signals, ["SIGTERM"]);
-    });
+    const regs = new Map<string, { id: string; binding: unknown }>();
+    const noop = () => undefined;
+    const baseCtx = JSON.parse(
+        `{"generation":"gen-1","id":"harness","version":"0.1.0","paths":{"codeDirectory":${JSON.stringify(extDir)},"dataDirectory":"/tmp/d","runtimeDirectory":"/tmp/r","stateDirectory":"/tmp/s"}}`,
+    );
+    const ctx: ExtensionContext = {
+        ...baseCtx,
+        capabilities: { processes: activeFake.capability },
+        logger: { debug: noop, error: noop, info: noop, warn: noop },
+        register: (point, id, binding) => void regs.set(point.id, { binding, id }),
+    };
+    await activate(ctx);
+    deq([...regs.keys()].sort(), ["web.applications", "web.pages"]);
+    eq(activeFake.records.length, 0);
+
+    const app = regs.get("web.applications")!;
+    const appBind = app.binding as WebApplicationBinding;
+    eq(app.id, "harness");
+    ok(appBind.source.kind === "endpoint");
+    ok((await appBind.source.resolve()) instanceof URL);
+    eq(activeFake.records.length, 1);
+
+    const page = regs.get("web.pages")!;
+    const pageBind = page.binding as WebPageBinding;
+    const sig = new AbortController().signal;
+    const rc = (requestId: string) => ({ localOwner: true, requestId, signal: sig });
+    const row = (await pageBind({ kind: "read" }, rc("r1"))).tables[0]!.rows[0]!;
+    deq([page.id, row.cells.state?.text, row.actions?.[0]?.id], ["harness", "running", "restart"]);
+    eq(row.cells.webui?.href, "/web/extensions/harness/");
+    ok(row.cells.endpoint?.text !== undefined);
+
+    const act = { actionId: "restart", kind: "action" as const, rowId: "harness" };
+    const snap2 = await pageBind(act, rc("r2"));
+    deq([activeFake.records.length, activeFake.records[0]!.signals], [2, ["SIGTERM"]]);
+    eq(snap2.tables[0]!.rows[0]!.cells.state?.text, "running");
+    await deactivate();
+    deq(activeFake.records[1]!.signals, ["SIGTERM"]);
 });

@@ -1,238 +1,37 @@
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
+import { mkdtempSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { PassThrough } from "node:stream";
-import { describe, it } from "node:test";
+import test from "node:test";
 
-import type {
-    DriverCapabilities,
-    DriverInstanceConfig,
-    DriverUsageLimits,
-    ModelDescriptor,
-    ProjectAttachedEnvironment,
-} from "@portable-devshell/harness-contracts";
+import type * as K from "@portable-devshell/harness-contracts";
 
-import {
-    AMBIENT_CREDENTIAL_ENV_KEYS,
-    asBoolean,
-    asNumber,
-    assertCapabilities,
-    asString,
-    DriverCapabilityError,
-    DriverRegistry,
-    isRecord,
-    JsonRpcError,
-    probeCliBinary,
-    StdioJsonRpcClient,
-    stripAmbientCredentials,
-    terminateChildProcess,
-    toJsonValue,
-    type DriverHealthStatus,
-    type DriverMcpInjection,
-    type DriverTurnContext,
-    type DriverTurnEvent,
-    type DriverTurnResult,
-    type EngineDriver,
-    type ManagedChildProcess,
-} from "../src/index.js";
+import * as C from "../src/index.js";
 
-function createFakeDriver(
-    kind: EngineDriver["kind"],
-    overrides: Partial<DriverCapabilities> = {},
+const eq: typeof assert.equal = assert.equal;
+const deq: typeof assert.deepEqual = assert.deepEqual;
+const ok: typeof assert.ok = assert.ok;
+const th: typeof assert.throws = assert.throws;
+const NOW = "2026-12-26T00:00:00.000Z";
+const j = <T>(s: string) => JSON.parse(s) as T;
+const BASE_CAPS = j<K.DriverCapabilities>(
+    '{"streaming":true,"thinking":false,"resume":false,"steer":false,"followUp":true,"fork":false,"rollbackConversation":false,"approvalInterception":false,"mcpInjection":false,"disableBuiltinTools":false,"modelSelection":true}',
+);
+const fakeDriver = (
+    kind: C.EngineDriver["kind"],
+    ov: Partial<K.DriverCapabilities> = {},
     onDispose?: () => void,
-): EngineDriver {
-    const capabilities: DriverCapabilities = {
-        streaming: true,
-        thinking: false,
-        resume: false,
-        steer: false,
-        followUp: true,
-        fork: false,
-        rollbackConversation: false,
-        approvalInterception: false,
-        mcpInjection: false,
-        disableBuiltinTools: false,
-        modelSelection: true,
-        ...overrides,
-    };
-
-    return {
-        kind,
-        capabilities,
-        async probe(_instance: DriverInstanceConfig): Promise<DriverHealthStatus> {
-            return { available: true };
-        },
-        async runTurn(
-            _instance: DriverInstanceConfig,
-            _context: DriverTurnContext,
-        ): Promise<DriverTurnResult> {
-            return { status: "completed", assistantText: "ok" };
-        },
-        async dispose(): Promise<void> {
-            onDispose?.();
-        },
-    };
-}
-
-describe("DriverRegistry", () => {
-    it("registers, retrieves, lists, and disposes drivers", async () => {
-        const registry = new DriverRegistry();
-        let disposedCount = 0;
-
-        const nativeDriver = createFakeDriver("native", { steer: true }, () => {
-            disposedCount += 1;
-        });
-        const claudeDriver = createFakeDriver("claude", { mcpInjection: true }, () => {
-            disposedCount += 1;
-        });
-
-        registry.register(nativeDriver).register(claudeDriver);
-
-        assert.equal(registry.has("native"), true);
-        assert.equal(registry.has("codex"), false);
-        assert.equal(registry.get("native"), nativeDriver);
-        assert.equal(registry.require("claude"), claudeDriver);
-        assert.deepEqual(
-            registry.list().map((driver) => driver.kind),
-            ["native", "claude"],
-        );
-
-        assert.throws(() => registry.require("codex"), /No engine driver registered/);
-
-        assert.equal(registry.unregister("claude"), true);
-        assert.equal(registry.unregister("claude"), false);
-        assert.equal(registry.list().length, 1);
-
-        await registry.disposeAll();
-        assert.equal(disposedCount, 1);
-        assert.equal(registry.list().length, 0);
-    });
-
-    it("uses Promise.allSettled in disposeAll so one failing driver does not block others", async () => {
-        const registry = new DriverRegistry();
-        let secondDisposed = false;
-        registry
-            .register(
-                createFakeDriver("claude", {}, () => {
-                    throw new Error("boom");
-                }),
-            )
-            .register(
-                createFakeDriver("codex", {}, () => {
-                    secondDisposed = true;
-                }),
-            );
-
-        await assert.doesNotReject(async () => registry.disposeAll());
-        assert.equal(secondDisposed, true);
-        assert.equal(registry.list().length, 0);
-    });
-
-    it("enforces required driver capabilities via array or partial object", () => {
-        const driver = createFakeDriver("codex", {
-            streaming: true,
-            resume: true,
-            rollbackConversation: false,
-            disableBuiltinTools: false,
-        });
-
-        assert.doesNotThrow(() => assertCapabilities(driver, ["streaming", "resume"]));
-        assert.doesNotThrow(() =>
-            assertCapabilities(driver, { streaming: true, rollbackConversation: false }),
-        );
-
-        assert.throws(
-            () => assertCapabilities(driver, ["streaming", "rollbackConversation", "steer"]),
-            (error: unknown) => {
-                assert.ok(error instanceof DriverCapabilityError);
-                assert.equal(error.driverKind, "codex");
-                assert.deepEqual(error.missingCapabilities, ["rollbackConversation", "steer"]);
-                return true;
-            },
-        );
-
-        assert.throws(
-            () =>
-                assertCapabilities(driver, {
-                    disableBuiltinTools: true,
-                    fork: true,
-                }),
-            (error: unknown) => {
-                assert.ok(error instanceof DriverCapabilityError);
-                assert.deepEqual(error.missingCapabilities, ["disableBuiltinTools", "fork"]);
-                return true;
-            },
-        );
-    });
+): C.EngineDriver => ({
+    kind,
+    capabilities: { ...BASE_CAPS, ...ov },
+    probe: async () => ({ available: true }),
+    runTurn: async () => ({ status: "completed", assistantText: "ok" }),
+    dispose: async () => void onDispose?.(),
 });
 
-describe("stripAmbientCredentials", () => {
-    it("strips all ambient provider secrets by default without mutating source env", () => {
-        const sourceEnv: Record<string, string | undefined> = {
-            PATH: "/usr/bin:/bin",
-            HOME: "/home/dev",
-            ANTHROPIC_API_KEY: "sk-ant-secret",
-            ANTHROPIC_AUTH_TOKEN: "ant-auth-secret",
-            ANTHROPIC_BASE_URL: "https://proxy.anthropic.local",
-            CLAUDE_CODE_OAUTH_TOKEN: "oauth-secret",
-            OPENAI_API_KEY: "sk-openai-secret",
-            OPENAI_BASE_URL: "https://proxy.openai.local",
-            CODEX_API_KEY: "codex-secret",
-            GEMINI_API_KEY: "gemini-secret",
-            GOOGLE_API_KEY: "google-secret",
-            OPENROUTER_API_KEY: "or-secret",
-            DEEPSEEK_API_KEY: "ds-secret",
-            DEVSHELL_CONTROL_TOKEN: "ctrl-tok",
-            DEVSHELL_HARNESS_MCP_TOKEN: "mcp-tok",
-            CLAUDECODE: "1",
-            CLAUDE_CODE_SESSION_ID: "sess-1",
-            CLAUDE_CODE_HOST_SESSION_ID: "host-1",
-            CLAUDE_CODE_CHILD_SESSION: "child-1",
-            CLAUDE_CODE_MESSAGING_SOCKET: "/tmp/msg.sock",
-            CLAUDE_CODE_MESSAGING_TOKEN: "msg-tok",
-            CLAUDE_EFFORT: "high",
-            CLAUDE_PID: "1234",
-            CLAUDE_AGENT_SDK_VERSION: "0.1.0",
-            CLAUDE_CODE_ENTRYPOINT: "cli",
-            CLAUDE_CODE_SSE_PORT: "9999",
-            ELECTRON_RUN_AS_NODE: "1",
-            AWS_SECRET_ACCESS_KEY: "aws-secret",
-            AWS_SESSION_TOKEN: "aws-session",
-            GH_TOKEN: "gh-tok",
-            GITHUB_TOKEN: "github-tok",
-            GOOGLE_APPLICATION_CREDENTIALS: "/tmp/gcp.json",
-            UNDEFINED_VAR: undefined,
-        };
-
-        const sanitized = stripAmbientCredentials(sourceEnv);
-
-        assert.deepEqual(sanitized, {
-            PATH: "/usr/bin:/bin",
-            HOME: "/home/dev",
-        });
-        for (const key of AMBIENT_CREDENTIAL_ENV_KEYS) {
-            assert.equal(key in sanitized, false);
-        }
-        assert.equal(sourceEnv.OPENAI_API_KEY, "sk-openai-secret");
-    });
-
-    it("preserves only explicitly allowed credential keys", () => {
-        const sourceEnv: Record<string, string | undefined> = {
-            PATH: "/usr/bin",
-            ANTHROPIC_API_KEY: "sk-ant-secret",
-            OPENAI_API_KEY: "sk-openai-secret",
-            GEMINI_API_KEY: "gemini-secret",
-        };
-
-        const sanitized = stripAmbientCredentials(sourceEnv, ["OPENAI_API_KEY"]);
-
-        assert.deepEqual(sanitized, {
-            PATH: "/usr/bin",
-            OPENAI_API_KEY: "sk-openai-secret",
-        });
-    });
-});
-
-class MockChildProcess extends EventEmitter implements ManagedChildProcess {
+class MockChild extends EventEmitter implements C.ManagedChildProcess {
     readonly stdin = new PassThrough();
     readonly stdout = new PassThrough();
     readonly stderr = new PassThrough();
@@ -241,13 +40,9 @@ class MockChildProcess extends EventEmitter implements ManagedChildProcess {
     exitCode: number | null = null;
     signalCode: NodeJS.Signals | null = null;
     readonly signals: Array<NodeJS.Signals | number | undefined> = [];
-    private readonly exitOnTerm: boolean;
-
-    constructor(exitOnTerm = false) {
+    constructor(private readonly exitOnTerm = false) {
         super();
-        this.exitOnTerm = exitOnTerm;
     }
-
     kill(signal?: NodeJS.Signals | number): boolean {
         this.killed = true;
         this.signals.push(signal);
@@ -256,10 +51,8 @@ class MockChildProcess extends EventEmitter implements ManagedChildProcess {
         }
         return true;
     }
-
     finish(code: number | null = 0, signal: NodeJS.Signals | null = null): void {
-        this.exitCode = code;
-        this.signalCode = signal;
+        [this.exitCode, this.signalCode] = [code, signal];
         this.stdout.end();
         this.stderr.end();
         this.emit("exit", code, signal);
@@ -267,308 +60,489 @@ class MockChildProcess extends EventEmitter implements ManagedChildProcess {
     }
 }
 
-describe("Process utilities", () => {
-    it("escalates SIGTERM to SIGKILL after graceMs when child stays alive", async () => {
-        const stubborn = new MockChildProcess(false);
-        terminateChildProcess(stubborn, 20);
-        assert.deepEqual(stubborn.signals, ["SIGTERM"]);
-        await new Promise((r) => setTimeout(r, 40));
-        assert.deepEqual(stubborn.signals, ["SIGTERM", "SIGKILL"]);
-    });
+class FakeWarm implements C.WarmProcessHandle {
+    alive = true;
+    closedCount = 0;
+    throwOnClose = false;
+    constructor(readonly id: string) {}
+    isAlive = () => this.alive;
+    async close() {
+        this.closedCount += 1;
+        this.alive = false;
+        if (this.throwOnClose) throw new Error(`close failed for ${this.id}`);
+    }
+}
 
-    it("does not send signals when child already terminated by signalCode", () => {
-        const signaled = new MockChildProcess(false);
-        signaled.signalCode = "SIGTERM";
-        terminateChildProcess(signaled, 20);
-        assert.deepEqual(signaled.signals, []);
-    });
+test("DriverRegistry lifecycle, error isolation, and assertCapabilities", async () => {
+    const reg = new C.DriverRegistry();
+    let disposed = 0;
+    const nat = fakeDriver("native", { steer: true }, () => (disposed += 1));
+    const cla = fakeDriver("claude", { mcpInjection: true }, () => (disposed += 1));
+    reg.register(nat).register(cla);
 
-    it("falls back to child.kill when detached process-group kill fails", () => {
-        const proc = new MockChildProcess(true);
-        terminateChildProcess(proc, { graceMs: 20, detached: true });
-        assert.deepEqual(proc.signals, ["SIGTERM"]);
-    });
+    deq([reg.has("native"), reg.has("codex")], [true, false]);
+    deq([reg.get("native"), reg.require("claude")], [nat, cla]);
+    const kinds = reg.list().map((d) => d.kind);
+    deq(kinds, ["native", "claude"]);
+    th(() => reg.require("codex"), /No engine driver registered/);
+    deq([reg.unregister("claude"), reg.unregister("claude"), reg.list().length], [true, false, 1]);
 
-    it("does not send SIGKILL when child exits on SIGTERM", async () => {
-        const cooperative = new MockChildProcess(true);
-        terminateChildProcess(cooperative, 20);
-        await new Promise((r) => setTimeout(r, 40));
-        assert.deepEqual(cooperative.signals, ["SIGTERM"]);
-    });
+    await reg.disposeAll();
+    deq([disposed, reg.list().length], [1, 0]);
 
-    it("decodes split multi-byte UTF-8 chunks in probeCliBinary", async () => {
-        const versionBytes = Buffer.from("v1.0-你好\n", "utf8");
-        const status = await probeCliBinary(
-            () => {
-                const proc = new MockChildProcess(true);
-                queueMicrotask(() => {
-                    proc.stdout.write(versionBytes.subarray(0, 6));
-                    proc.stdout.write(versionBytes.subarray(6));
-                    proc.finish(0);
-                });
-                return proc;
-            },
-            "fake-cli",
-            {},
-            { timeoutMs: 500 },
-        );
-        assert.equal(status.available, true);
-        assert.equal(status.version, "v1.0-你好");
+    let second = false;
+    const boom = () => {
+        throw new Error("boom");
+    };
+    reg.register(fakeDriver("claude", {}, boom)).register(
+        fakeDriver("codex", {}, () => (second = true)),
+    );
+    await assert.doesNotReject(() => reg.disposeAll());
+    deq([second, reg.list().length], [true, 0]);
+
+    const codex = fakeDriver("codex", { streaming: true, resume: true });
+    assert.doesNotThrow(() => C.assertCapabilities(codex, ["streaming", "resume"]));
+    assert.doesNotThrow(() =>
+        C.assertCapabilities(codex, { streaming: true, rollbackConversation: false }),
+    );
+    const capErr = (miss: string[], kind?: string) => (e: unknown) =>
+        e instanceof C.DriverCapabilityError &&
+        (!kind || e.driverKind === kind) &&
+        JSON.stringify(e.missingCapabilities) === JSON.stringify(miss);
+    const bad1 = () => C.assertCapabilities(codex, ["streaming", "rollbackConversation", "steer"]);
+    th(bad1, capErr(["rollbackConversation", "steer"], "codex"));
+    const bad2 = () => C.assertCapabilities(codex, { disableBuiltinTools: true, fork: true });
+    th(bad2, capErr(["disableBuiltinTools", "fork"]));
+});
+
+test("stripAmbientCredentials strips secrets without mutating source and honors allowlist", () => {
+    const rawKeys =
+        "ANTHROPIC_API_KEY,ANTHROPIC_AUTH_TOKEN,ANTHROPIC_BASE_URL,CLAUDE_CODE_OAUTH_TOKEN,OPENAI_API_KEY,OPENAI_BASE_URL,CODEX_API_KEY,GEMINI_API_KEY,GOOGLE_API_KEY,OPENROUTER_API_KEY,DEEPSEEK_API_KEY,DEVSHELL_CONTROL_TOKEN,DEVSHELL_HARNESS_MCP_TOKEN,CLAUDECODE,CLAUDE_CODE_SESSION_ID,CLAUDE_CODE_HOST_SESSION_ID,CLAUDE_CODE_CHILD_SESSION,CLAUDE_CODE_MESSAGING_SOCKET,CLAUDE_CODE_MESSAGING_TOKEN,CLAUDE_EFFORT,CLAUDE_PID,CLAUDE_AGENT_SDK_VERSION,CLAUDE_CODE_ENTRYPOINT,CLAUDE_CODE_SSE_PORT,ELECTRON_RUN_AS_NODE,AWS_SECRET_ACCESS_KEY,AWS_SESSION_TOKEN,GH_TOKEN,GITHUB_TOKEN,GOOGLE_APPLICATION_CREDENTIALS";
+    const src: Record<string, string | undefined> = {
+        PATH: "/usr/bin:/bin",
+        HOME: "/home/dev",
+        UNDEFINED_VAR: undefined,
+        ...Object.fromEntries(rawKeys.split(",").map((k) => [k, `v-${k}`])),
+    };
+    const out = C.stripAmbientCredentials(src);
+    deq(out, { PATH: "/usr/bin:/bin", HOME: "/home/dev" });
+    for (const k of C.AMBIENT_CREDENTIAL_ENV_KEYS) eq(k in out, false);
+    eq(src.OPENAI_API_KEY, "v-OPENAI_API_KEY");
+    const sub = j<Record<string, string>>(
+        '{"PATH":"/usr/bin","ANTHROPIC_API_KEY":"a","OPENAI_API_KEY":"o","GEMINI_API_KEY":"g"}',
+    );
+    deq(C.stripAmbientCredentials(sub, ["OPENAI_API_KEY"]), {
+        PATH: "/usr/bin",
+        OPENAI_API_KEY: "o",
     });
 });
 
-describe("StdioJsonRpcClient & JsonUtils", () => {
-    it("decodes split multi-byte UTF-8 JSON-RPC messages and rejects unknown server methods with -32601", async () => {
-        const stdin = new PassThrough();
-        const stdout = new PassThrough();
-        const written: Record<string, unknown>[] = [];
-        let stdinBuf = "";
-        stdin.on("data", (chunk: Buffer | string) => {
-            stdinBuf += chunk.toString("utf8");
-            let idx = stdinBuf.indexOf("\n");
-            while (idx !== -1) {
-                const line = stdinBuf.slice(0, idx).trim();
-                stdinBuf = stdinBuf.slice(idx + 1);
-                if (line) {
-                    written.push(JSON.parse(line) as Record<string, unknown>);
-                }
-                idx = stdinBuf.indexOf("\n");
-            }
-        });
+test("Process utilities handle SIGKILL escalation, signalCode, detached, and UTF-8 probeCliBinary", async () => {
+    const stubborn = new MockChild(false);
+    C.terminateChildProcess(stubborn, 20);
+    deq(stubborn.signals, ["SIGTERM"]);
+    await new Promise((r) => setTimeout(r, 40));
+    deq(stubborn.signals, ["SIGTERM", "SIGKILL"]);
 
-        const rpc = new StdioJsonRpcClient(stdin, stdout, 1_000);
-        const notifications: Array<{ method: string; params: unknown }> = [];
-        rpc.setNotificationHandler((method, params) => {
-            notifications.push({ method, params });
-        });
-        rpc.setRequestHandler(async (method) => {
-            if (method === "known/ping") return { ok: true };
-            throw new JsonRpcError(-32601, `Method not found: ${method}`);
-        });
+    const signaled = new MockChild(false);
+    signaled.signalCode = "SIGTERM";
+    C.terminateChildProcess(signaled, 20);
+    deq(signaled.signals, []);
 
-        const notifBytes = Buffer.from(
-            `${JSON.stringify({ jsonrpc: "2.0", method: "msg/delta", params: { text: "你好世界🚀" } })}\n`,
-            "utf8",
-        );
-        // Split right in the middle of a multi-byte UTF-8 sequence.
-        const splitAt = notifBytes.indexOf(Buffer.from("你", "utf8")) + 1;
-        stdout.write(notifBytes.subarray(0, splitAt));
-        stdout.write(notifBytes.subarray(splitAt));
+    const detached = new MockChild(true);
+    C.terminateChildProcess(detached, { graceMs: 20, detached: true });
+    deq(detached.signals, ["SIGTERM"]);
 
-        stdout.write(
-            `${JSON.stringify({ jsonrpc: "2.0", id: "srv-1", method: "unknown/method", params: {} })}\n`,
-        );
+    const coop = new MockChild(true);
+    C.terminateChildProcess(coop, 20);
+    await new Promise((r) => setTimeout(r, 40));
+    deq(coop.signals, ["SIGTERM"]);
 
-        await new Promise((r) => setTimeout(r, 20));
-        rpc.close();
+    const bytes = Buffer.from("v1.0-你好\n", "utf8");
+    const st = await C.probeCliBinary(
+        () => {
+            const p = new MockChild(true);
+            queueMicrotask(() => {
+                p.stdout.write(bytes.subarray(0, 6));
+                p.stdout.write(bytes.subarray(6));
+                p.finish(0);
+            });
+            return p;
+        },
+        "fake-cli",
+        {},
+        { timeoutMs: 500 },
+    );
+    deq([st.available, st.version], [true, "v1.0-你好"]);
+});
 
-        assert.deepEqual(notifications, [{ method: "msg/delta", params: { text: "你好世界🚀" } }]);
-        const errReply = written.find((entry) => entry.id === "srv-1");
-        assert.ok(errReply);
-        const errObj = errReply.error as { code: number; message: string };
-        assert.equal(errObj.code, -32601);
-        assert.match(errObj.message, /unknown\/method/);
+test("StdioJsonRpcClient decodes split UTF-8, rejects unknown methods, isolates errors, caps buffer", async () => {
+    const [stdin, stdout] = [new PassThrough(), new PassThrough()];
+    const written: Record<string, unknown>[] = [];
+    let buf = "";
+    stdin.on("data", (c: Buffer | string) => {
+        buf += c.toString("utf8");
+        for (let i = buf.indexOf("\n"); i !== -1; i = buf.indexOf("\n")) {
+            const line = buf.slice(0, i).trim();
+            buf = buf.slice(i + 1);
+            if (line) written.push(JSON.parse(line) as Record<string, unknown>);
+        }
+    });
+    const rpc = new C.StdioJsonRpcClient(stdin, stdout, 1_000);
+    const notifs: Array<{ method: string; params: unknown }> = [];
+    rpc.setNotificationHandler((method, params) => notifs.push({ method, params }));
+    rpc.setRequestHandler(async (m) => {
+        if (m === "known/ping") return { ok: true };
+        throw new C.JsonRpcError(-32601, `Method not found: ${m}`);
     });
 
-    it("isolates throwing notificationHandler, caps stdout buffer, and handles stdout error events", async () => {
-        // 1) Notification handler throws -> does not crash transport
-        const stdin1 = new PassThrough();
-        const stdout1 = new PassThrough();
-        const rpc1 = new StdioJsonRpcClient(stdin1, stdout1, 1_000);
-        let calls = 0;
-        rpc1.setNotificationHandler(() => {
-            calls += 1;
-            throw new Error("handler boom");
-        });
-        stdout1.write(`${JSON.stringify({ jsonrpc: "2.0", method: "boom/1" })}\n`);
-        stdout1.write(`${JSON.stringify({ jsonrpc: "2.0", method: "boom/2" })}\n`);
-        assert.equal(calls, 2);
-        rpc1.close();
+    const msg = Buffer.from(
+        '{"jsonrpc":"2.0","method":"msg/delta","params":{"text":"你好世界🚀"}}\n',
+        "utf8",
+    );
+    const split = msg.indexOf(Buffer.from("你", "utf8")) + 1;
+    stdout.write(msg.subarray(0, split));
+    stdout.write(msg.subarray(split));
+    stdout.write('{"jsonrpc":"2.0","id":"srv-1","method":"unknown/method","params":{}}\n');
+    await new Promise((r) => setTimeout(r, 20));
+    rpc.close();
 
-        // 2) Buffer cap overflow closes transport and rejects pending requests
-        const stdin2 = new PassThrough();
-        const stdout2 = new PassThrough();
-        const rpc2 = new StdioJsonRpcClient(stdin2, stdout2, 1_000, 64);
-        const pending2 = rpc2.request("slow/op");
-        stdout2.write("x".repeat(128));
-        await assert.rejects(pending2, /exceeded maximum size/i);
+    deq(notifs, [{ method: "msg/delta", params: { text: "你好世界🚀" } }]);
+    const err = written.find((e) => e.id === "srv-1")?.error as { code: number; message: string };
+    eq(err.code, -32601);
+    assert.match(err.message, /unknown\/method/);
 
-        // 3) stdout error closes transport cleanly instead of uncaught error
-        const stdin3 = new PassThrough();
-        const stdout3 = new PassThrough();
-        const rpc3 = new StdioJsonRpcClient(stdin3, stdout3, 1_000);
-        const pending3 = rpc3.request("err/op");
-        stdout3.emit("error", new Error("broken stdout pipe"));
-        await assert.rejects(pending3, /broken stdout pipe/);
+    const out1 = new PassThrough();
+    const rpc1 = new C.StdioJsonRpcClient(new PassThrough(), out1, 1_000);
+    let calls = 0;
+    rpc1.setNotificationHandler(() => {
+        calls += 1;
+        throw new Error("boom");
     });
+    out1.write('{"jsonrpc":"2.0","method":"b/1"}\n{"jsonrpc":"2.0","method":"b/2"}\n');
+    eq(calls, 2);
+    rpc1.close();
 
-    it("provides shared JSON type guards and conversion helpers", () => {
-        assert.equal(isRecord({ a: 1 }), true);
-        assert.equal(isRecord([]), false);
-        assert.equal(isRecord(null), false);
-        assert.equal(asString("ok"), "ok");
-        assert.equal(asString(42), undefined);
-        assert.equal(asNumber(3.14), 3.14);
-        assert.equal(asNumber(Number.NaN), undefined);
-        assert.equal(asBoolean(false), false);
-        assert.equal(asBoolean("false"), undefined);
-        assert.deepEqual(toJsonValue({ a: 1, b: undefined, c: [true, null] }), {
-            a: 1,
-            c: [true, null],
-        });
-    });
+    const out2 = new PassThrough();
+    const p2 = new C.StdioJsonRpcClient(new PassThrough(), out2, 1_000, 64).request("slow/op");
+    out2.write("x".repeat(128));
+    await assert.rejects(p2, /exceeded maximum size/i);
 
-    it("supports extended driver health, usage, metadata discovery, and optional probe methods", async () => {
-        const sampleLimits: DriverUsageLimits = {
-            checkedAt: "2026-12-25T15:00:00.000Z",
-            source: "active_probe",
-            windows: [
-                {
-                    id: "weekly",
-                    kind: "weekly",
-                    label: "Weekly",
-                    usedPercent: 25,
-                    remainingPercent: 75,
-                },
-            ],
-        };
-        const sampleModels: readonly ModelDescriptor[] = [
-            { id: "model-x", contextWindow: 200_000, reasoningLevels: ["low", "high", "max"] },
-        ];
-        const extendedDriver: EngineDriver = {
-            ...createFakeDriver("claude"),
-            async probe(): Promise<DriverHealthStatus> {
-                return {
-                    available: true,
-                    installed: true,
-                    status: "ready",
-                    auth: { status: "authenticated", label: "Claude CLI" },
-                    skills: [{ name: "review", description: "Review code", source: "skill" }],
-                    usageLimits: sampleLimits,
-                };
-            },
-            async refreshModels(): Promise<readonly ModelDescriptor[]> {
-                return sampleModels;
-            },
-            async probeUsage(): Promise<DriverUsageLimits> {
-                return sampleLimits;
-            },
-        };
+    const out3 = new PassThrough();
+    const p3 = new C.StdioJsonRpcClient(new PassThrough(), out3, 1_000).request("err/op");
+    out3.emit("error", new Error("broken stdout pipe"));
+    await assert.rejects(p3, /broken stdout pipe/);
+});
 
-        const instance: DriverInstanceConfig = {
-            id: "claude-1",
-            name: "Claude",
-            driver: "claude",
-            enabled: true,
-        };
-        const health = await extendedDriver.probe(instance);
-        assert.equal(health.installed, true);
-        assert.equal(health.status, "ready");
-        assert.equal(health.auth?.status, "authenticated");
-        assert.equal(health.skills?.length, 1);
-        assert.equal(health.usageLimits?.windows[0]?.remainingPercent, 75);
+test("JSON guards, extended Driver contracts, and SharedUtils (PlanNormalizer, ModelUtils)", async () => {
+    deq([C.isRecord({ a: 1 }), C.isRecord([]), C.isRecord(null)], [true, false, false]);
+    deq([C.asString("ok"), C.asString(42), C.asNumber(3.14)], ["ok", undefined, 3.14]);
+    deq(
+        [C.asNumber(Number.NaN), C.asBoolean(false), C.asBoolean("no")],
+        [undefined, false, undefined],
+    );
+    deq(C.toJsonValue({ a: 1, b: undefined, c: [true, null] }), { a: 1, c: [true, null] });
+    deq([C.asOptionalString("  hi  "), C.asOptionalString("   ")], ["hi", undefined]);
+    deq([C.asOptionalString(123), C.asStringArray(["a", 1, "b"])], [undefined, ["a", "b"]]);
+    deq([C.asStringArray("no"), C.pickString({ a: "", b: " ok " }, "a", "b")], [undefined, "ok"]);
+    deq(
+        [C.pickString(null, "a"), C.pickNumber({ a: Number.NaN, b: 42 }, "a", "b")],
+        [undefined, 42],
+    );
+    deq(C.compactObj({ a: 1, b: undefined, c: "x" }), { a: 1, c: "x" });
+    deq([C.formatErrorMessage(new Error("boom")), C.formatErrorMessage(404)], ["boom", "404"]);
+    deq(C.asJsonValue({ a: 1, b: undefined }), { a: 1 });
 
-        const refreshed = await extendedDriver.refreshModels?.(instance);
-        assert.deepEqual(refreshed, sampleModels);
-        const usage = await extendedDriver.probeUsage?.(instance);
-        assert.deepEqual(usage, sampleLimits);
+    // Extended Driver health/usage/MCP/turn contracts
+    const limits = j<K.DriverUsageLimits>(
+        `{"checkedAt":"${NOW}","source":"active_probe","windows":[{"id":"weekly","kind":"weekly","label":"Weekly","usedPercent":25,"remainingPercent":75}]}`,
+    );
+    const models = j<K.ModelDescriptor[]>(
+        '[{"id":"model-x","contextWindow":200000,"reasoningLevels":["low","high","max"]}]',
+    );
+    const hRaw =
+        '{"available":true,"installed":true,"status":"ready","auth":{"status":"authenticated","label":"Claude CLI"},"skills":[{"name":"review","description":"Review","source":"skill"}]}';
+    const hData: C.DriverHealthStatus = { ...j(hRaw), usageLimits: limits };
+    const ext: C.EngineDriver = {
+        ...fakeDriver("claude"),
+        probe: async () => hData,
+        refreshModels: async () => models,
+        probeUsage: async () => limits,
+    };
+    const inst = j<K.DriverInstanceConfig>(
+        '{"id":"claude-1","name":"Claude","driver":"claude","enabled":true}',
+    );
+    const h = await ext.probe(inst);
+    deq(
+        [h.installed, h.status, h.auth?.status, h.skills?.length],
+        [true, "ready", "authenticated", 1],
+    );
+    eq(h.usageLimits?.windows[0]?.remainingPercent, 75);
+    deq([await ext.refreshModels?.(inst), await ext.probeUsage?.(inst)], [models, limits]);
 
-        const events: DriverTurnEvent[] = [
-            { type: "rate_limit_update", limits: sampleLimits },
-            {
-                type: "driver_metadata_discovered",
-                models: sampleModels,
-                modes: ["plan", "supervised"],
-                commands: [{ name: "compact", description: "Compact", source: "provider" }],
-                contextWindow: 1_000_000,
-            },
-        ];
-        assert.equal(events[0]?.type, "rate_limit_update");
-        assert.equal(events[1]?.type, "driver_metadata_discovered");
-    });
-
-    it("supports optional MCP exposureMode and turn discovery/attachedEnvironments fields on Driver contracts", async () => {
-        const attached: readonly ProjectAttachedEnvironment[] = [
-            { instance: "gpu-box", workspace: "/data/train", label: "GPU" },
-        ];
-        const mcpBridge: DriverMcpInjection = {
-            endpointUrl: "http://127.0.0.1:4321/mcp",
-            bearerToken: "tok-1",
-            serverName: "devshell-harness",
-            exposureMode: "deferred-proxy",
-        };
-        const legacyMcpBridge: DriverMcpInjection = {
-            endpointUrl: "http://127.0.0.1:4321/mcp",
-            bearerToken: "tok-2",
-            serverName: "devshell-harness",
-        };
-        assert.equal(mcpBridge.exposureMode, "deferred-proxy");
-        assert.equal(legacyMcpBridge.exposureMode, undefined);
-
-        const driver = createFakeDriver("claude");
-        const ac = new AbortController();
-        const turnContext: DriverTurnContext = {
-            thread: {
-                id: "thread-1",
-                sid: "sid-1",
-                projectId: "proj-1",
-                path: "/root",
-                origin: "user",
-                lifecycle: "alive",
-                runState: "running",
-                driverInstanceId: "claude-1",
-                driverKind: "claude",
-                executionMode: "local-hybrid",
-                target: { instance: "local", path: "/repo" },
-                title: "Test",
-                pendingApprovalCount: 0,
-                createdAt: "2026-12-26T00:00:00.000Z",
-                updatedAt: "2026-12-26T00:00:00.000Z",
-            },
-            turnId: "turn-1",
-            inputText: "hello",
-            mode: "followUp",
-            toolDiscoveryMode: "progressive",
-            strictKeepWebSearch: true,
-            enableProgrammaticToolCalling: true,
-            attachedEnvironments: attached,
-            availableRemoteInstances: ["gpu-box"],
-            history: [],
-            mcpBridge,
-            requestApproval: async () => "approve",
-            requestUserInput: async (req) => ({
-                cancelled: false,
-                selectedOptionIds: req.options?.map((o) => o.id),
-                answer: "confirmed",
-            }),
-            emit: () => undefined,
-            signal: ac.signal,
-        };
-        const result = await driver.runTurn(
-            { id: "claude-1", name: "Claude", driver: "claude", enabled: true },
-            turnContext,
-        );
-        assert.equal(result.status, "completed");
-        assert.equal(turnContext.toolDiscoveryMode, "progressive");
-        assert.equal(turnContext.strictKeepWebSearch, true);
-        assert.equal(turnContext.enableProgrammaticToolCalling, true);
-        assert.deepEqual(turnContext.attachedEnvironments, attached);
-        assert.deepEqual(turnContext.availableRemoteInstances, ["gpu-box"]);
-        const userResp = await turnContext.requestUserInput?.({
-            prompt: "Pick mode",
-            options: [{ id: "opt-1", label: "Fast" }],
-        });
-        assert.deepEqual(userResp, {
+    const bMcp = { endpointUrl: "http://127.0.0.1:4321/mcp", serverName: "devshell-harness" };
+    const mcpBridge: C.DriverMcpInjection = {
+        ...bMcp,
+        bearerToken: "tok-1",
+        exposureMode: "deferred-proxy",
+    };
+    const legacy: C.DriverMcpInjection = { ...bMcp, bearerToken: "tok-2" };
+    deq([mcpBridge.exposureMode, legacy.exposureMode], ["deferred-proxy", undefined]);
+    const thread = j<K.ThreadRecord>(
+        `{"id":"t1","sid":"s1","projectId":"p1","path":"/root","origin":"user","lifecycle":"alive","runState":"running","driverInstanceId":"claude-1","driverKind":"claude","executionMode":"local-hybrid","target":{"instance":"local","path":"/repo"},"title":"T","pendingApprovalCount":0,"createdAt":"${NOW}","updatedAt":"${NOW}"}`,
+    );
+    const ctx: C.DriverTurnContext = {
+        ...j(
+            '{"turnId":"turn-1","inputText":"hi","mode":"followUp","toolDiscoveryMode":"progressive","strictKeepWebSearch":true,"enableProgrammaticToolCalling":true,"attachedEnvironments":[{"instance":"gpu-box","workspace":"/data/train","label":"GPU"}],"availableRemoteInstances":["gpu-box"],"history":[]}',
+        ),
+        thread,
+        mcpBridge,
+        requestApproval: async () => "approve",
+        requestUserInput: async (r) => ({
             cancelled: false,
-            selectedOptionIds: ["opt-1"],
+            selectedOptionIds: r.options?.map((o) => o.id),
             answer: "confirmed",
-        });
-
-        const compactionEvent: DriverTurnEvent = {
-            type: "compaction_applied",
-            summary: "Compacted earlier messages",
-            compactedUpToSeq: 42,
-        };
-        assert.equal(compactionEvent.type, "compaction_applied");
+        }),
+        emit: () => undefined,
+        signal: new AbortController().signal,
+    };
+    eq((await ext.runTurn(inst, ctx)).status, "completed");
+    const uResp = await ctx.requestUserInput?.({
+        prompt: "Pick",
+        options: [{ id: "opt-1", label: "Fast" }],
     });
+    deq(uResp, { cancelled: false, selectedOptionIds: ["opt-1"], answer: "confirmed" });
+    const evts: C.DriverTurnEvent[] = [
+        { type: "rate_limit_update", limits },
+        {
+            ...j<Extract<C.DriverTurnEvent, { type: "driver_metadata_discovered" }>>(
+                '{"type":"driver_metadata_discovered","modes":["plan","supervised"],"commands":[{"name":"compact","description":"Compact","source":"provider"}],"contextWindow":1000000}',
+            ),
+            models,
+        },
+        { type: "compaction_applied", summary: "Compacted", compactedUpToSeq: 42 },
+    ];
+    deq(
+        evts.map((e) => e.type),
+        ["rate_limit_update", "driver_metadata_discovered", "compaction_applied"],
+    );
+
+    // PlanNormalizer & ModelUtils
+    const rawSt = [true, "completed", "inProgress", "cancelled", "unknown"];
+    deq(rawSt.map(C.normalizePlanStatus), ["done", "done", "in_progress", "blocked", "pending"]);
+    deq(["mcp__harness__update_plan", "TodoWrite", "ds_bash_run"].map(C.isPlanUpdateToolName), [
+        true,
+        true,
+        false,
+    ]);
+    const cPlan = C.parsePlanStepsFromPayload(
+        j(
+            '{"msg":{"explanation":"Initial pass","plan":[{"step":"Run tests","status":"in_progress"}]}}',
+        ),
+    );
+    deq(cPlan, [
+        { id: "step-1", title: "Run tests", status: "in_progress", detail: "Initial pass" },
+    ]);
+    const todos = j<K.JsonValue>(
+        '[{"id":"1","content":"Build","status":"in_progress","activeForm":"Building now"},{"id":"2","content":"Ship","status":"completed"}]',
+    );
+    deq(
+        C.parsePlanStepsFromToolInput("TodoWrite", { todos }),
+        j(
+            '[{"id":"1","title":"Build","status":"in_progress","detail":"Building now"},{"id":"2","title":"Ship","status":"done"}]',
+        ),
+    );
+    const tcPlan = C.parsePlanStepsFromToolInput(
+        "tool_call",
+        j('{"name":"update_plan","arguments":{"steps":["One","Two"]}}'),
+    );
+    deq(
+        tcPlan,
+        j(
+            '[{"id":"step-1","title":"One","status":"pending"},{"id":"step-2","title":"Two","status":"pending"}]',
+        ),
+    );
+
+    eq(C.inferEffortFromModelId("gemini-4-neon-xhigh"), "xhigh");
+    deq(C.stripEffortSuffix("gemini-4-neon-high"), { stem: "gemini-4-neon", effort: "high" });
+    const rawM = j<K.ModelDescriptor[]>(
+        '[{"id":"gemini-4-neon-low","label":"Gemini Neon (Low)"},{"id":"gemini-4-neon-xhigh","label":"Gemini Neon (XHigh)","isDefault":true},{"id":"claude-sonnet-4-6","label":"Claude Sonnet 4.6"}]',
+    );
+    const folded = C.foldEffortSuffixedModels(rawM, { defaultSupportsVision: true });
+    eq(folded.length, 2);
+    const f0 = folded[0];
+    deq(
+        [f0.id, f0.label, f0.defaultEffort, f0.contextWindow, f0.isDefault],
+        ["gemini-4-neon", "Gemini Neon", "low", 1_000_000, true],
+    );
+    deq(
+        [f0.reasoningLevels, C.collectReasoningLevels(folded)],
+        [
+            ["low", "xhigh"],
+            ["low", "xhigh"],
+        ],
+    );
+    deq(
+        [C.resolveModelLabel(folded, "gemini-4-neon"), C.resolveModelLabel(folded)],
+        ["Gemini Neon", "Gemini Neon"],
+    );
+});
+
+test("buildDevShellContextBlock covers disabled, strict, local-hybrid, and empty prefix modes", () => {
+    const mem = j<K.MemoryRecord[]>(
+        `[{"id":"m1","scope":"project","projectId":"p1","key":"k","title":"Style","content":"Always run prettier before committing.","tags":["style"],"createdAt":"${NOW}","updatedAt":"${NOW}"}]`,
+    );
+    const att = j<K.ProjectAttachedEnvironment[]>(
+        '[{"instance":"local","workspace":"/repo","label":"Primary"},{"instance":"gpu-box","workspace":"/data/train","label":"GPU Cluster"},{"instance":"mac-mini","workspace":"/Users/dev/app"}]',
+    );
+    const has = (s: string | undefined, inc: string, exc = "") => {
+        ok(s);
+        for (const p of inc.split("||").filter(Boolean)) ok(s.includes(p), `Missing: ${p}`);
+        for (const p of exc.split("||").filter(Boolean)) ok(!s.includes(p), `Unexpected: ${p}`);
+    };
+    type In = Parameters<typeof C.buildDevShellContextBlock>[0];
+    const base: In = {
+        ...j(
+            '{"executionMode":"devshell-disabled","exposureMode":"deferred-proxy","mcpToolPrefix":"mcp__devshell_harness__","target":{"instance":"local","path":"/repo"},"enableProgrammaticToolCalling":true,"driverKind":"codex"}',
+        ),
+        attachedEnvironments: att,
+    };
+    const blk = (ov: Partial<In>) => C.buildDevShellContextBlock({ ...base, ...ov });
+
+    eq(blk({ availableRemoteInstances: ["reverse-mac", "gpu-box"] }), undefined);
+    const dis = blk({
+        ...j(
+            '{"availableRemoteInstances":["reverse-mac"],"driverKind":"claude","projectInstructions":"Follow strict TypeScript rules."}',
+        ),
+        memorySnippets: mem,
+    });
+    has(
+        dis,
+        "Follow strict TypeScript rules.||Always run prettier before committing.",
+        "Attached Environments||ds_||tool_search||tool_call||ds_code_eval||<devshell_context>||reverse-mac",
+    );
+
+    const strict = blk({ executionMode: "devshell-strict", strictKeepWebSearch: true });
+    ok(strict?.startsWith("<devshell_context>\n") && strict.endsWith("\n</devshell_context>"));
+    has(
+        strict,
+        "mcp__devshell_harness__ds_file_read||mcp__devshell_harness__ds_file_edit||mcp__devshell_harness__ds_file_glob||mcp__devshell_harness__ds_file_grep||mcp__devshell_harness__ds_bash_run||## Attached Environments||gpu-box||GPU Cluster||/data/train||mac-mini||Omit `instance` for the primary local workspace||NEVER pass a filesystem path as `instance`||mcp__devshell_harness__tool_search||mcp__devshell_harness__tool_call||mcp__devshell_harness__ds_code_eval",
+    );
+    assert.match(strict!, /read-only local sandbox/iu);
+    assert.match(strict!, /web search/iu);
+
+    const hybIn = j<In>(
+        '{"executionMode":"local-hybrid","exposureMode":"eager","mcpToolPrefix":"mcp__devshell-harness__","target":{"instance":"local","path":"/workspace/app"},"availableRemoteInstances":["local","reverse-mac","android-arch-5d169a","reverse-mac"],"driverKind":"claude","wrapTag":false,"projectInstructions":"Keep diffs small."}',
+    );
+    const hybrid = C.buildDevShellContextBlock({ ...hybIn, memorySnippets: mem });
+    has(
+        hybrid,
+        "Keep diffs small.||Always run prettier before committing.||mcp__devshell-harness__ds_*||mcp__devshell-harness__memory_*||mcp__devshell-harness__board_*||mcp__devshell-harness__agent_spawn||Available remote DevShell instances (pass as instance=..., or call mcp__devshell-harness__ds_instance_list): reverse-mac, android-arch-5d169a||DevShell, event_wait, trigger_*, and channel_* MCP tools are exposed under the mcp__devshell-harness__ prefix and can be loaded on demand with ToolSearch.",
+        "<devshell_context>||ds_code_eval",
+    );
+    assert.match(
+        hybrid!,
+        /prefer native built-in tools for the primary local workspace \(local:\/workspace\/app\)/iu,
+    );
+
+    const nat = blk({
+        ...j(
+            '{"executionMode":"devshell-strict","exposureMode":"eager","mcpToolPrefix":"","driverKind":"native"}',
+        ),
+        attachedEnvironments: undefined,
+    });
+    has(
+        nat,
+        "`ds_file_read`||`ds_bash_run`||single ds_code_eval call||Omit `instance` for the primary local workspace",
+        "ToolSearch||tool_search",
+    );
+});
+
+test("WorkspacePolicy guards lexical, symlink escape, and dangling symlinks", async () => {
+    const base = mkdtempSync(join(tmpdir(), "harness-ws-policy-"));
+    try {
+        const p = (s: string) => join(base, s);
+        const [root, outside] = [p("repo"), p("outside")];
+        mkdirSync(root);
+        mkdirSync(outside);
+        const [secret, okF, esc, dang] = [
+            p("outside/secret.txt"),
+            p("repo/ok.txt"),
+            p("repo/escape/secret.txt"),
+            p("repo/dangling"),
+        ];
+        writeFileSync(secret, "secret");
+        writeFileSync(okF, "ok");
+        symlinkSync(outside, p("repo/escape"));
+        symlinkSync(p("outside/missing-target"), dang);
+
+        deq([C.isPathWithinRoot(root, okF), C.isPathWithinRoot(root, secret)], [true, false]);
+        const rAll = [okF, p("repo/new-dir/file.ts"), esc, dang].map((x) =>
+            C.isPathWithinRootReal(root, x),
+        );
+        deq(await Promise.all(rAll), [true, true, false, false]);
+        deq(
+            [okF, esc, dang].map((x) => C.isPathWithinRootRealSync(root, x)),
+            [true, false, false],
+        );
+        const ev = (candidatePaths: string[], workspaceScope?: "unrestricted") =>
+            C.evaluateWorkspaceAutoPath({ rootPath: root, candidatePaths, workspaceScope });
+        const evRes = await Promise.all([
+            ev([]),
+            ev([okF]),
+            ev([esc]),
+            ev([secret], "unrestricted"),
+        ]);
+        deq(evRes, ["ask", "allow", "ask", "allow"]);
+    } finally {
+        rmSync(base, { recursive: true, force: true });
+    }
+});
+
+test("WarmProcessPool hit/miss, mismatch, dead handles, TTL, LRU, evict, and disposeAll", async () => {
+    const pool = new C.WarmProcessPool<FakeWarm>({ idleTtlMs: 5_000, maxSize: 4 });
+    const h1 = new FakeWarm("h1");
+    pool.release("t1", "fp-a", h1);
+    deq([pool.size, pool.take("t1", "fp-a"), pool.size, h1.closedCount], [1, h1, 0, 0]);
+    eq(pool.take("t1", "fp-a"), undefined);
+    pool.release("t1", "fp-old", h1);
+    deq([pool.take("t1", "fp-new"), pool.size, h1.closedCount], [undefined, 0, 1]);
+
+    const [h2, h3] = [new FakeWarm("h2"), new FakeWarm("h3")];
+    pool.release("t2", "fp-a", h2);
+    h2.alive = false;
+    deq([pool.take("t2", "fp-a"), h2.closedCount], [undefined, 1]);
+    h3.alive = false;
+    pool.release("t3", "fp-b", h3);
+    deq([pool.size, h3.closedCount], [0, 1]);
+    await pool.disposeAll();
+
+    const ttl = new C.WarmProcessPool<FakeWarm>({ idleTtlMs: 25 });
+    const exp = new FakeWarm("exp");
+    ttl.release("t1", "fp", exp);
+    await new Promise((r) => setTimeout(r, 60));
+    deq([ttl.size, exp.closedCount, ttl.take("t1", "fp")], [0, 1, undefined]);
+    await ttl.disposeAll();
+
+    const lru = new C.WarmProcessPool<FakeWarm>({ idleTtlMs: 5_000, maxSize: 2 });
+    const [a, b, c] = ["a", "b", "c"].map((id) => new FakeWarm(id));
+    lru.release("k1", "fp", a);
+    lru.release("k2", "fp", b);
+    eq(lru.take("k1", "fp"), a);
+    lru.release("k1", "fp", a);
+    lru.release("k3", "fp", c);
+    deq([lru.size, a.closedCount, b.closedCount, c.closedCount], [2, 0, 1, 0]);
+    deq([lru.take("k2", "fp"), lru.take("k1", "fp"), lru.take("k3", "fp")], [undefined, a, c]);
+    await lru.disposeAll();
+
+    const p2 = new C.WarmProcessPool<FakeWarm>({ idleTtlMs: 5_000 });
+    const [d1, d2, d3, d4] = ["d1", "d2", "d3", "d4"].map((id) => new FakeWarm(id));
+    d2.throwOnClose = true;
+    [d1, d2, d3].forEach((d, i) => p2.release(`k${i + 1}`, "fp", d));
+    await p2.evict("k1");
+    deq([d1.closedCount, p2.size], [1, 2]);
+    await assert.doesNotReject(() => p2.disposeAll());
+    deq([p2.size, d2.closedCount, d3.closedCount], [0, 1, 1]);
+    p2.release("k4", "fp", d4);
+    deq([p2.size, d4.closedCount], [0, 1]);
 });
