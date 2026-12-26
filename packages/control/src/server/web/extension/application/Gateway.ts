@@ -370,6 +370,10 @@ async function proxyHttp(
         const cleanup = () => {
             request.off("aborted", downstreamClosed);
             response.off("close", downstreamClosed);
+            if (proxyResponse !== undefined) {
+                proxyResponse.unpipe(response);
+            }
+            request.unpipe(proxyRequest);
         };
         const finish = (error?: unknown) => {
             if (settled) return;
@@ -391,6 +395,11 @@ async function proxyHttp(
             },
             (upstreamResponse) => {
                 proxyResponse = upstreamResponse;
+                proxyResponse.on("error", (error) => finish(error));
+                if (settled || response.destroyed || !response.writable) {
+                    proxyResponse.destroy();
+                    return;
+                }
                 response.statusCode = proxyResponse.statusCode ?? 502;
                 if (proxyResponse.statusMessage !== undefined)
                     response.statusMessage = proxyResponse.statusMessage;
@@ -400,19 +409,22 @@ async function proxyHttp(
                 }
                 proxyResponse.pipe(response);
                 proxyResponse.once("end", () => finish());
-                proxyResponse.once("error", (error) => finish(error));
             },
         );
-        proxyRequest.once("error", (error) => finish(error));
+        proxyRequest.on("error", (error) => finish(error));
+        request.on("error", downstreamClosed);
+        response.on("error", downstreamClosed);
         request.once("aborted", downstreamClosed);
         response.once("close", downstreamClosed);
         request.pipe(proxyRequest);
-    }).catch((error) => {
-        if (!response.headersSent) {
+    }).catch(() => {
+        if (!response.headersSent && !response.destroyed && response.writable) {
             writeError(response, 502, "Extension WebUI upstream failed");
             return;
         }
-        response.destroy(error instanceof Error ? error : undefined);
+        if (!response.destroyed) {
+            response.destroy();
+        }
     });
 }
 
@@ -429,6 +441,7 @@ async function proxyUpgrade(
     );
     await new Promise<void>((resolveSocket, rejectSocket) => {
         let upstreamSocket: Duplex | undefined;
+        let upstreamResponse: IncomingMessage | undefined;
         let responseStarted = false;
         let settled = false;
         const finish = (error?: unknown) => {
@@ -436,6 +449,14 @@ async function proxyUpgrade(
             settled = true;
             socket.off("close", downstreamClosed);
             upstreamSocket?.off("close", upstreamClosed);
+            if (upstreamSocket !== undefined) {
+                socket.unpipe(upstreamSocket);
+                upstreamSocket.unpipe(socket);
+            }
+            if (upstreamResponse !== undefined) {
+                upstreamResponse.unpipe(socket);
+                if (!upstreamResponse.destroyed) upstreamResponse.destroy();
+            }
             if ((error === undefined || responseStarted) && !socket.destroyed) socket.destroy();
             if (upstreamSocket !== undefined && !upstreamSocket.destroyed) upstreamSocket.destroy();
             if (error === undefined) resolveSocket();
@@ -445,7 +466,12 @@ async function proxyUpgrade(
             proxyRequest.destroy();
             finish();
         };
+        const downstreamError = () => {
+            proxyRequest.destroy();
+            finish();
+        };
         const upstreamClosed = () => finish();
+        const upstreamError = (error: unknown) => finish(error);
         const proxyRequest = requestFor(upstreamUrl, {
             headers: {
                 ...proxyHeaders(request.headers, upstreamUrl, mountPath, gatewayToken),
@@ -454,22 +480,33 @@ async function proxyUpgrade(
             },
             method: request.method ?? "GET",
         });
+        // Keep error listeners attached on both sockets through teardown so
+        // asynchronous next-tick EPIPE/writeAfterFIN errors cannot crash Control.
+        socket.on("error", downstreamError);
+        proxyRequest.on("error", upstreamError);
         proxyRequest.once("upgrade", (proxyResponse, connectedUpstream, upstreamHead) => {
-            if (settled || socket.destroyed) {
+            connectedUpstream.on("error", upstreamError);
+            if (settled || socket.destroyed || !socket.writable) {
                 connectedUpstream.destroy();
                 return;
             }
             responseStarted = true;
             upstreamSocket = connectedUpstream;
             writeUpgradeResponse(socket, proxyResponse);
-            if (upstreamHead.length > 0) socket.write(upstreamHead);
-            if (head.length > 0) upstreamSocket.write(head);
+            if (upstreamHead.length > 0 && !socket.destroyed && socket.writable) {
+                socket.write(upstreamHead);
+            }
+            if (head.length > 0 && !upstreamSocket.destroyed && upstreamSocket.writable) {
+                upstreamSocket.write(head);
+            }
             socket.pipe(upstreamSocket);
             upstreamSocket.pipe(socket);
             upstreamSocket.once("close", upstreamClosed);
         });
         proxyRequest.once("response", (proxyResponse) => {
-            if (settled || socket.destroyed) {
+            upstreamResponse = proxyResponse;
+            proxyResponse.on("error", upstreamError);
+            if (settled || socket.destroyed || !socket.writable) {
                 proxyResponse.destroy();
                 return;
             }
@@ -478,11 +515,10 @@ async function proxyUpgrade(
             proxyResponse.pipe(socket);
             proxyResponse.once("end", () => finish());
         });
-        proxyRequest.once("error", (error) => finish(error));
         socket.once("close", downstreamClosed);
         proxyRequest.end();
     }).catch(() => {
-        if (!socket.destroyed) {
+        if (!socket.destroyed && socket.writable) {
             rejectUpgrade(socket, 502, "Extension WebSocket upstream failed");
         }
     });
