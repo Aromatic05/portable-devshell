@@ -1,6 +1,6 @@
 import { projectCapabilityObjectToCli } from "@portable-devshell/extension/capability";
 import assert from "node:assert/strict";
-import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, mkdir, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -287,7 +287,7 @@ test("Native CLI projection handles list, search, load/inspect, read, push (--al
     const got = await cli(["get", "review", "remote-one"], nativeCtx(root));
     assert.equal(got.kind, "json");
     assert.deepEqual(events, [
-        `asset.install:${dir}`,
+        `asset.install:${await realpath(dir)}`,
         "asset.project:remote-one:skills:review:true",
     ]);
 

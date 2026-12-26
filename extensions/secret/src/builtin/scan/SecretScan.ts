@@ -19,9 +19,17 @@ interface DiscoveryResult {
     truncated: boolean;
 }
 
-const SECRET_PATTERNS: ReadonlyArray<{ pattern: RegExp; type: string }> = [
+const ENV_FILE_PATTERN = /(?:^|\/)(?:\.env(?:\.[^/]+)?|[^/]+\.env)$/iu;
+
+const SECRET_PATTERNS: ReadonlyArray<{ envOnly?: boolean; pattern: RegExp; type: string }> = [
     { pattern: /gh[pousr]_[A-Za-z0-9_]{36,}/gu, type: "github_token" },
     { pattern: /AKIA[0-9A-Z]{16}/gu, type: "aws_access_key" },
+    { pattern: /sk-ant-[A-Za-z0-9_-]{20,}/gu, type: "anthropic_api_key" },
+    { pattern: /\bsk-(?!ant-)(?:proj-)?[A-Za-z0-9_-]{20,}/gu, type: "openai_api_key" },
+    { pattern: /AIza[0-9A-Za-z_-]{35}/gu, type: "google_api_key" },
+    { pattern: /xox[baprs]-[0-9A-Za-z-]{10,}/gu, type: "slack_token" },
+    { pattern: /sk_live_[0-9A-Za-z]{24,}/gu, type: "stripe_live_key" },
+    { pattern: /glpat-[0-9A-Za-z_-]{20,}/gu, type: "gitlab_token" },
     {
         pattern: /-----BEGIN (?:RSA |OPENSSH |EC |DSA )?PRIVATE KEY-----/gu,
         type: "private_key",
@@ -29,6 +37,12 @@ const SECRET_PATTERNS: ReadonlyArray<{ pattern: RegExp; type: string }> = [
     {
         pattern: /(token|secret|password|passwd|api_key|apikey)\s*[:=]\s*['"][^'"]{8,}['"]/giu,
         type: "generic_assignment",
+    },
+    {
+        envOnly: true,
+        pattern:
+            /^[ \t]*(?:export[ \t]+)?[A-Z0-9_]*(?:TOKEN|SECRET|PASSWORD|PASSWD|API_KEY|APIKEY)[ \t]*=[ \t]*(?!['"])[^\s#'"]{8,}/gimu,
+        type: "env_assignment",
     },
 ];
 
@@ -51,10 +65,17 @@ export function scanSecretText(
 ): SecretScanFinding[] {
     const findings: SecretScanFinding[] = [];
     const maximum = normalizeLimit(limit);
-    for (const { pattern, type } of SECRET_PATTERNS) {
+    const isEnv = ENV_FILE_PATTERN.test(normalizePath(path));
+    for (const { envOnly, pattern, type } of SECRET_PATTERNS) {
+        if (envOnly && !isEnv) continue;
         pattern.lastIndex = 0;
         for (const match of text.matchAll(pattern)) {
-            if (type === "generic_assignment" && isPlaceholder(match[0])) continue;
+            if (
+                (type === "generic_assignment" || type === "env_assignment") &&
+                isPlaceholder(match[0])
+            ) {
+                continue;
+            }
             findings.push({ line: lineAt(text, match.index), path, type });
             if (findings.length >= maximum) return findings;
         }

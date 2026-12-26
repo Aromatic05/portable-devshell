@@ -178,37 +178,49 @@ export class WebRuntime {
 
         if (input.render === "browser") {
             await this.#assertSafeUrl(session, input.url, cfg.allowPrivateHosts, requestOptions);
-            const rendered = await this.#tryBrowserRender(
-                input.url,
-                call,
-                cfg.allowPrivateHosts,
-                input.timeoutMs,
-            );
-            if (!rendered.ok) {
-                throw new Error(
-                    `Browser rendering was requested for ${input.url}, but browser.render-extract@1 is unavailable: ${rendered.reason}`,
-                );
-            }
-            if (rendered.finalUrl !== input.url) {
-                await this.#assertSafeUrl(
-                    session,
-                    rendered.finalUrl,
+            const cached =
+                input.noCache === true
+                    ? null
+                    : ((await session.request(
+                          "fetch-cache-get",
+                          { url: input.url, variant: "fetch:browser" },
+                          requestOptions,
+                      )) as unknown as HelperStagedFetchResult | null);
+            if (cached && typeof cached === "object" && typeof cached.stagingPath === "string") {
+                staged = cached;
+            } else {
+                const rendered = await this.#tryBrowserRender(
+                    input.url,
+                    call,
                     cfg.allowPrivateHosts,
-                    requestOptions,
+                    input.timeoutMs,
                 );
+                if (!rendered.ok) {
+                    throw new Error(
+                        `Browser rendering was requested for ${input.url}, but browser.renderExtract is unavailable: ${rendered.reason}`,
+                    );
+                }
+                if (rendered.finalUrl !== input.url) {
+                    await this.#assertSafeUrl(
+                        session,
+                        rendered.finalUrl,
+                        cfg.allowPrivateHosts,
+                        requestOptions,
+                    );
+                }
+                staged = (await session.request(
+                    "stage-rendered-html",
+                    {
+                        finalUrl: rendered.finalUrl,
+                        html: rendered.html,
+                        noCache: input.noCache === true,
+                        status: rendered.status ?? 200,
+                        title: rendered.title,
+                        url: input.url,
+                    },
+                    requestOptions,
+                )) as unknown as HelperStagedFetchResult;
             }
-            staged = (await session.request(
-                "stage-rendered-html",
-                {
-                    finalUrl: rendered.finalUrl,
-                    html: rendered.html,
-                    noCache: input.noCache === true,
-                    status: rendered.status ?? 200,
-                    title: rendered.title,
-                    url: input.url,
-                },
-                requestOptions,
-            )) as unknown as HelperStagedFetchResult;
         } else {
             staged = (await session.request(
                 "fetch",
@@ -216,6 +228,7 @@ export class WebRuntime {
                     allowPrivateHosts: cfg.allowPrivateHosts,
                     ...(input.format === undefined ? {} : { format: input.format }),
                     ...(input.noCache === true ? { noCache: true } : {}),
+                    ...(input.render === undefined ? {} : { render: input.render }),
                     ...(input.timeoutMs === undefined ? {} : { timeoutMs: input.timeoutMs }),
                     url: input.url,
                 },

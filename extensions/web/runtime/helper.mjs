@@ -2,7 +2,7 @@ import { mkdir, rm } from "node:fs/promises";
 import { relative, resolve } from "node:path";
 import { WireDecoder, decodeMessage, encodeMessage } from "./Wire.mjs";
 import { WebFetchCache } from "./Cache.mjs";
-import { runFetch, runStageRenderedHtml } from "./Fetch.mjs";
+import { runCachedFetch, runFetch, runStageRenderedHtml } from "./Fetch.mjs";
 import { SearchCircuitBreaker, runSearch } from "./Search.mjs";
 import { runRepo } from "./Repo.mjs";
 import { assertSafeUrl } from "./Ssrf.mjs";
@@ -58,6 +58,9 @@ async function dispatch({ id, op, args }) {
                 break;
             case "fetch":
                 result = await runFetch(workDir, cache, args, { signal: controller.signal });
+                break;
+            case "fetch-cache-get":
+                result = await runCachedFetch(workDir, cache, args);
                 break;
             case "stage-rendered-html":
                 result = await runStageRenderedHtml(workDir, cache, args);

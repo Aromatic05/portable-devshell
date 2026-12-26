@@ -15,6 +15,38 @@ const JS_SHELL_MARKERS = [
 ];
 
 const SPA_ROOT_PATTERN = /<div\s+id=["'](?:root|app|__next|__nuxt)["'][^>]*>\s*<\/div>/i;
+const DEFAULT_MAX_PDF_PAGES = 100;
+
+export function decodeBytes(bytes, contentType = "") {
+    const match = /;\s*charset\s*=\s*["']?([^;"'\s]+)/i.exec(contentType);
+    if (match) {
+        try {
+            return new TextDecoder(match[1], { fatal: false }).decode(bytes);
+        } catch {
+            // Fall back to UTF-8 for unknown or unsupported charset labels.
+        }
+    }
+    return new TextDecoder("utf-8", { fatal: false }).decode(bytes);
+}
+
+export function parseMcpEnvelope(raw) {
+    const trimmed = raw.trim();
+    if (trimmed.startsWith("event:") || trimmed.startsWith("data:")) {
+        const dataLines = trimmed
+            .split(/\r?\n/u)
+            .filter((line) => line.startsWith("data:"))
+            .map((line) => line.slice(5).trim())
+            .filter(Boolean);
+        for (let i = dataLines.length - 1; i >= 0; i -= 1) {
+            try {
+                return JSON.parse(dataLines[i]);
+            } catch {
+                // Keep scanning earlier SSE frames.
+            }
+        }
+    }
+    return JSON.parse(trimmed);
+}
 
 function createTurndown() {
     const td = new TurndownService({
@@ -95,10 +127,9 @@ export function parseHtmlToMarkdown(html, url, status = 200) {
     }
 
     const rawTitle = (document.querySelector("title")?.textContent ?? "").trim();
-    const clonedForReadability = parseHTML(html).document;
     let article = null;
     try {
-        article = new Readability(clonedForReadability, { charThreshold: 80 }).parse();
+        article = new Readability(document, { charThreshold: 80 }).parse();
     } catch {
         article = null;
     }
@@ -115,16 +146,17 @@ export function parseHtmlToMarkdown(html, url, status = 200) {
         markdown = td.turndown(article.content).trim();
         plainText = (article.textContent ?? "").trim();
     } else {
-        for (const node of document.querySelectorAll(
+        const fallbackDoc = parseHTML(html).document;
+        for (const node of fallbackDoc.querySelectorAll(
             "script, style, noscript, nav, footer, header, aside",
         )) {
             node.remove();
         }
         const root =
-            document.querySelector("main") ??
-            document.querySelector("article") ??
-            document.body ??
-            document.documentElement;
+            fallbackDoc.querySelector("main") ??
+            fallbackDoc.querySelector("article") ??
+            fallbackDoc.body ??
+            fallbackDoc.documentElement;
         const fallbackHtml = root?.innerHTML ?? "";
         markdown = fallbackHtml ? td.turndown(fallbackHtml).trim() : "";
         plainText = (root?.textContent ?? "").replace(/\s+/g, " ").trim();
@@ -153,7 +185,11 @@ export function parseHtmlToMarkdown(html, url, status = 200) {
     };
 }
 
-export async function parsePdfToMarkdown(bytes, url) {
+export async function parsePdfToMarkdown(bytes, url, options = {}) {
+    const maxPages =
+        Number.isSafeInteger(options?.maxPages) && options.maxPages > 0
+            ? options.maxPages
+            : DEFAULT_MAX_PDF_PAGES;
     const pdfjs = await import("pdfjs-dist/legacy/build/pdf.mjs");
     const loadingTask = pdfjs.getDocument({
         data: new Uint8Array(bytes),
@@ -174,7 +210,8 @@ export async function parsePdfToMarkdown(bytes, url) {
 
         const sections = [];
         const outline = [];
-        for (let pageNumber = 1; pageNumber <= doc.numPages; pageNumber += 1) {
+        const pageLimit = Math.min(doc.numPages, maxPages);
+        for (let pageNumber = 1; pageNumber <= pageLimit; pageNumber += 1) {
             const page = await doc.getPage(pageNumber);
             const textContent = await page.getTextContent();
             const lines = [];
@@ -200,6 +237,11 @@ export async function parsePdfToMarkdown(bytes, url) {
                 `## Page ${pageNumber}\n\n${pageText || "_(no extractable text on this page)_"}`,
             );
         }
+        if (doc.numPages > pageLimit) {
+            sections.push(
+                `_Note: truncated after ${pageLimit} of ${doc.numPages} pages (maxPages=${maxPages})._`,
+            );
+        }
         const markdown = normalizeMarkdown(`# ${title}\n\n${sections.join("\n\n")}`);
         return {
             parser: "pdfjs-dist",
@@ -220,7 +262,7 @@ export async function parsePdfToMarkdown(bytes, url) {
 }
 
 export function parseTextOrJson(bytes, contentType, url) {
-    const rawText = new TextDecoder("utf-8", { fatal: false }).decode(bytes);
+    const rawText = decodeBytes(bytes, contentType);
     const lowerType = contentType.toLowerCase();
     const isJson = lowerType.includes("json");
     const isMarkdown = lowerType.includes("markdown") || /\.md$/i.test(new URL(url).pathname);

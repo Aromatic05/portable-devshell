@@ -425,17 +425,14 @@ export async function activate(context: ExtensionContext): Promise<void> {
         artifacts.retainText(instance, text),
     );
     context.register(review, "toolcall-gate", async (input, invocation) => {
-        await source.refresh();
+        await source.ensureFresh(input.value.context.instance);
         return await gate(input, invocation);
     });
     context.register(rewrite, "comment-delivery", async (input, invocation) => {
-        await source.refresh();
+        await source.ensureFresh(input.value.context.instance);
         return await delivery(input, invocation);
     });
-    context.register(rewrite, "tool-advice", async (input, invocation) => {
-        await source.refresh();
-        return await advice(input, invocation);
-    });
+    context.register(rewrite, "tool-advice", advice);
     context.register(rewrite, "comment-retention", retention);
     registerMailing(context, mailing);
     registerCommentRoutes(context, source, comment);
@@ -817,6 +814,8 @@ function isRecord(value: JsonValue): value is Record<string, JsonValue> {
     return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
+const INSTANCE_CACHE_TTL_MS = 5_000;
+
 class BuiltinCommentInstanceSource implements CommentInstanceSource {
     readonly #instanceObserve: ExtensionInstanceObserveCapability;
     readonly #instanceEventPublish: ExtensionInstanceEventPublishCapability;
@@ -824,6 +823,8 @@ class BuiltinCommentInstanceSource implements CommentInstanceSource {
     readonly #prepared = new Set<string>();
     readonly #keys = new Map<string, object>();
     readonly #listeners = new Set<() => void>();
+    #inflightRefresh?: Promise<void>;
+    #lastRefreshedAt = 0;
     #records: readonly { enabled: boolean; name: string }[] = [];
 
     constructor(
@@ -867,7 +868,30 @@ class BuiltinCommentInstanceSource implements CommentInstanceSource {
         return this.#records.some((record) => record.name === name);
     }
 
+    async ensureFresh(instance?: string): Promise<void> {
+        const known = instance === undefined ? this.#lastRefreshedAt > 0 : this.has(instance);
+        if (known && Date.now() - this.#lastRefreshedAt < INSTANCE_CACHE_TTL_MS) return;
+        await this.refresh();
+    }
+
     async refresh(renewInstance?: string): Promise<void> {
+        if (renewInstance === undefined && this.#inflightRefresh !== undefined) {
+            return await this.#inflightRefresh;
+        }
+        const previous = this.#inflightRefresh;
+        const pending = (async () => {
+            await previous?.catch(() => undefined);
+            await this.#runRefresh(renewInstance);
+        })();
+        this.#inflightRefresh = pending;
+        try {
+            await pending;
+        } finally {
+            if (this.#inflightRefresh === pending) this.#inflightRefresh = undefined;
+        }
+    }
+
+    async #runRefresh(renewInstance?: string): Promise<void> {
         const next = (await this.#instanceObserve.list()).map((record) => ({
             enabled: record.enabled,
             name: record.name,
@@ -895,6 +919,7 @@ class BuiltinCommentInstanceSource implements CommentInstanceSource {
         }
         for (const record of next) this.#requireKey(record.name);
         this.#records = next;
+        this.#lastRefreshedAt = Date.now();
         if (renewInstance !== undefined || previousSignature !== instanceSignature(next)) {
             for (const listener of [...this.#listeners]) listener();
         }

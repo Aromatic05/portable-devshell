@@ -110,3 +110,9 @@ for (const state of ["running", "waiting"]) {
         }
     });
 }
+
+test("Cloudflare secret prompt handles multi-byte UTF-8 backspace without corruption", async () => {
+    const f = fixture(["tok-中文\x7f-ok\r"]);
+    await runAccess(f.runtime)(["cloudflare"], f.context);
+    assert.equal((f.saved[0] as { token?: string }).token, "tok-中-ok");
+});

@@ -3,11 +3,12 @@ import { join } from "node:path";
 
 import { AccessBinaryManager } from "../binary/AccessBinaryManager.js";
 import type { FrpAccessEndpoint } from "../Config.js";
-import type {
-    AccessProvider,
-    AccessProviderContext,
-    AccessProviderOpenInput,
-    AccessProviderSession,
+import {
+    waitForStableStartup,
+    type AccessProvider,
+    type AccessProviderContext,
+    type AccessProviderOpenInput,
+    type AccessProviderSession,
 } from "./AccessProvider.js";
 
 export class FrpProvider implements AccessProvider {
@@ -43,7 +44,9 @@ export class FrpProvider implements AccessProvider {
                 args: ["-c", configFile, ...(endpoint.arguments ?? [])],
                 command,
             });
+            await waitForStableStartup(proc, "frpc", { readyPattern: /start proxy success/iu });
         } catch (error) {
+            await proc?.terminate().catch(() => undefined);
             await removeConfig();
             throw error;
         }
