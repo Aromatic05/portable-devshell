@@ -254,7 +254,10 @@ describe("Bots & Channels Hub, Triggers & ThreadDetailsCard Automation", () => {
                 c.type === "thread.create" ? { threadId: "t-bot-new" } : { ok: true },
         });
 
-        const autoSec = T.byId("details-automation-section", T.byId("thread-details-card"));
+        const autoSec = T.byId(
+            "details-automation-section",
+            await screen.findByTestId("thread-details-card"),
+        );
         expect(T.byId("details-bound-channels", autoSec)).toHaveTextContent("CI Hook");
         const uRow = T.byId("details-trigger-trig-user-1", autoSec);
         expect(uRow).toHaveTextContent(/Nightly Lint Check.*Cron/);

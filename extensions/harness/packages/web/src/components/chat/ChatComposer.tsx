@@ -1,6 +1,8 @@
 import { DEFAULT_GLOBAL_SETTINGS } from "@portable-devshell/harness-contracts";
 import type * as C from "@portable-devshell/harness-contracts";
 import {
+    lazy,
+    Suspense,
     useEffect,
     useId,
     useMemo,
@@ -32,7 +34,10 @@ import {
     type TriggerSourceBadge,
     type TriggerSuggestion,
 } from "./ComposerTriggerPopover.js";
-import { ModelPickerPopover } from "./ModelPickerPopover.js";
+
+const LazyModelPickerPopover = lazy(() =>
+    import("./ModelPickerPopover.js").then((m) => ({ default: m.ModelPickerPopover })),
+);
 
 export interface ChatComposerProps {
     draftKey: string;
@@ -813,23 +818,27 @@ export function ChatComposer(p: ChatComposerProps) {
                 onChangeApprovalProfile={onChangeApprovalProfile}
                 onChangeExecutionMode={onChangeExecutionMode}
             />
-            <ModelPickerPopover
-                open={modelOpen}
-                drivers={drivers}
-                favoriteModels={favoriteModels}
-                selectedDriverId={selectedDriverId}
-                selectedModel={selectedModel}
-                reasoningEffort={reasoningEffort}
-                onClose={() => {
-                    setModelOpen(false);
-                    onModelPickerOpenChange?.(false);
-                }}
-                onSelectModel={onSelectModel}
-                onToggleFavorite={onToggleFavoriteModel}
-                onChangeReasoningEffort={onChangeReasoningEffort}
-                onOpenProvidersSettings={onOpenProvidersSettings}
-                onRefreshModels={onRefreshModels}
-            />
+            {modelOpen && (
+                <Suspense fallback={null}>
+                    <LazyModelPickerPopover
+                        open
+                        drivers={drivers}
+                        favoriteModels={favoriteModels}
+                        selectedDriverId={selectedDriverId}
+                        selectedModel={selectedModel}
+                        reasoningEffort={reasoningEffort}
+                        onClose={() => {
+                            setModelOpen(false);
+                            onModelPickerOpenChange?.(false);
+                        }}
+                        onSelectModel={onSelectModel}
+                        onToggleFavorite={onToggleFavoriteModel}
+                        onChangeReasoningEffort={onChangeReasoningEffort}
+                        onOpenProvidersSettings={onOpenProvidersSettings}
+                        onRefreshModels={onRefreshModels}
+                    />
+                </Suspense>
+            )}
 
             <div
                 className={`composer-card${dragOver ? " composer-card--drag-over" : ""}`}

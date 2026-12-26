@@ -9,7 +9,6 @@ import { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState }
 import { useStableCallback } from "../../hooks/useStableCallback.js";
 import * as Fmt from "../../lib/format.js";
 import { useI18n } from "../../lib/i18n.js";
-import { ThreadDetailsCard } from "../inspector/ThreadDetailsCard.js";
 import * as Ic from "../ui/Icons.js";
 import { Btn, IconBtn, Monogram, useCopyFeedback, useDraftState } from "../ui/Primitives.js";
 import { BranchToolbar } from "./BranchToolbar.js";
@@ -23,6 +22,9 @@ import { StepItemView, TurnWorkGroup } from "./StepItemView.js";
 
 const LazyTerminalDrawer = lazy(() =>
     import("../inspector/TerminalDrawer.js").then((m) => ({ default: m.TerminalDrawer })),
+);
+const LazyThreadDetailsCard = lazy(() =>
+    import("../inspector/ThreadDetailsCard.js").then((m) => ({ default: m.ThreadDetailsCard })),
 );
 
 export interface ChatViewProps {
@@ -262,6 +264,7 @@ export function ChatView(p: ChatViewProps) {
     const transcriptRef = useRef<HTMLDivElement | null>(null);
     const innerRef = useRef<HTMLDivElement | null>(null);
     const stickyRef = useRef(true);
+    const prependScrollRef = useRef<{ threadId: string; scrollHeight: number; scrollTop: number } | null>(null);
     const touched = useRef({ profile: false, mode: false });
     const draftNonceRef = useRef(1);
 
@@ -366,6 +369,7 @@ export function ChatView(p: ChatViewProps) {
     const activeId = activeThread?.id;
     useEffect(() => {
         stickyRef.current = true;
+        prependScrollRef.current = null;
         setIsAtBottom(true);
         setFindQuery("");
         setFindIndex(0);
@@ -439,10 +443,18 @@ export function ChatView(p: ChatViewProps) {
               : 0
         : 0;
 
+    const firstSeq = items[0]?.seq;
     useLayoutEffect(() => {
-        if (transcriptRef.current && stickyRef.current)
-            transcriptRef.current.scrollTop = transcriptRef.current.scrollHeight;
-    }, [items.length, lastLen, activeId]);
+        const el = transcriptRef.current;
+        if (!el) return;
+        const prep = prependScrollRef.current;
+        if (prep && prep.threadId === activeId && el.scrollHeight > prep.scrollHeight) {
+            el.scrollTop = prep.scrollTop + (el.scrollHeight - prep.scrollHeight);
+            prependScrollRef.current = null;
+            return;
+        }
+        if (stickyRef.current) el.scrollTop = el.scrollHeight;
+    }, [items.length, firstSeq, lastLen, activeId]);
 
     useEffect(() => {
         const inner = innerRef.current;
@@ -507,6 +519,24 @@ export function ChatView(p: ChatViewProps) {
     const jumpPath = useStableCallback((path: string) => {
         const m = threadByPath.get(path);
         if (m) onSelectThread(m.id);
+    });
+    const stableOpenDiffSheet = useStableCallback(() => onOpenDiffSheet());
+    const stableOpenFile = useStableCallback((path: string, line?: number) => onOpenFile(path, line));
+    const stableRunCommand = useStableCallback((command: string) => onRunCommand(command));
+    const handleRollbackTurn = useStableCallback((turnId: string) => {
+        if (activeThread) onRollbackTurn(activeThread.id, turnId);
+    });
+    const handleForkFromTurn = useStableCallback((turnId: string) => {
+        if (activeThread) onForkThread(activeThread.id, { fromTurnId: turnId });
+    });
+    const handleEditFromTurn = useStableCallback(
+        (turnId: string, text: string, restoreFiles: boolean) => {
+            setEditTarget({ turnId, restoreFiles });
+            pushLocalDraft(text);
+        },
+    );
+    const handleSendPrompt = useStableCallback((prompt: string) => {
+        if (activeThread) onSendMessage(activeThread.id, prompt, "followUp", effExecMode);
     });
 
     const connPill =
@@ -747,7 +777,7 @@ export function ChatView(p: ChatViewProps) {
                     <button
                         type="button"
                         className="topbar-copy-path-btn"
-                        aria-label={`Copy path ${activeThread.path}`}
+                        aria-label={t("Copy path {path}", { path: activeThread.path })}
                         title={
                             copiedPath
                                 ? t("Copied {path}", { path: activeThread.path })
@@ -794,7 +824,7 @@ export function ChatView(p: ChatViewProps) {
                     <div
                         className="topbar-surface-trio"
                         role="toolbar"
-                        aria-label="Workspace surfaces"
+                        aria-label={t("Workspace surfaces")}
                     >
                         <IconBtn
                             label={t("Toggle thread details")}
@@ -903,40 +933,44 @@ export function ChatView(p: ChatViewProps) {
                     }
                     onClose={onCloseFind}
                 />
-                <ThreadDetailsCard
-                    open={detailsOpen}
-                    activeThread={activeThread}
-                    activeProject={activeProject}
-                    allThreads={allThreads}
-                    drivers={drivers}
-                    turns={turns}
-                    diffFiles={diffFiles}
-                    vcsStatus={vcsStatus}
-                    vcsLoading={vcsLoading}
-                    instances={instances}
-                    onOpenProjectSettings={onOpenProjectSettings}
-                    onOpenDiffSheet={onOpenDiffSheet}
-                    onOpenSubagentsSheet={onOpenSubagentsSheet}
-                    onRunScript={onRunScript}
-                    onCompactContext={() => onCompactThread(activeThread.id)}
-                    onSwitchBranch={onSwitchBranch}
-                    onRefreshVcs={onRefreshVcs}
-                    onSwitchInstance={onSwitchInstance}
-                    onToggleWorktree={onToggleWorktree}
-                    onCopyPath={onCopyPath}
-                    onRefreshDriverUsage={onRefreshDriverUsage}
-                    autoCompactThresholdPct={gs.autoCompactThresholdPct}
-                    toolSurfaceStats={toolSurfaceStats ?? threadDetail?.toolSurfaceStats}
-                    preparedCompactionReady={threadDetail?.preparedCompactionReady}
-                    executionMode={effExecMode}
-                    enableProgrammaticToolCalling={gs.enableProgrammaticToolCalling === true}
-                    onChangeExecutionMode={(m) => onChangeExecutionMode(activeThread.id, m)}
-                    onSelectThread={onSelectThread}
-                    onRegenerateTitle={
-                        onRegenerateTitle ? () => onRegenerateTitle(activeThread.id) : undefined
-                    }
-                    onLoadThreadPorts={onLoadThreadPorts}
-                />
+                {detailsOpen && (
+                    <Suspense fallback={null}>
+                        <LazyThreadDetailsCard
+                            open={detailsOpen}
+                            activeThread={activeThread}
+                            activeProject={activeProject}
+                            allThreads={allThreads}
+                            drivers={drivers}
+                            turns={turns}
+                            diffFiles={diffFiles}
+                            vcsStatus={vcsStatus}
+                            vcsLoading={vcsLoading}
+                            instances={instances}
+                            onOpenProjectSettings={onOpenProjectSettings}
+                            onOpenDiffSheet={onOpenDiffSheet}
+                            onOpenSubagentsSheet={onOpenSubagentsSheet}
+                            onRunScript={onRunScript}
+                            onCompactContext={() => onCompactThread(activeThread.id)}
+                            onSwitchBranch={onSwitchBranch}
+                            onRefreshVcs={onRefreshVcs}
+                            onSwitchInstance={onSwitchInstance}
+                            onToggleWorktree={onToggleWorktree}
+                            onCopyPath={onCopyPath}
+                            onRefreshDriverUsage={onRefreshDriverUsage}
+                            autoCompactThresholdPct={gs.autoCompactThresholdPct}
+                            toolSurfaceStats={toolSurfaceStats ?? threadDetail?.toolSurfaceStats}
+                            preparedCompactionReady={threadDetail?.preparedCompactionReady}
+                            executionMode={effExecMode}
+                            enableProgrammaticToolCalling={gs.enableProgrammaticToolCalling === true}
+                            onChangeExecutionMode={(m) => onChangeExecutionMode(activeThread.id, m)}
+                            onSelectThread={onSelectThread}
+                            onRegenerateTitle={
+                                onRegenerateTitle ? () => onRegenerateTitle(activeThread.id) : undefined
+                            }
+                            onLoadThreadPorts={onLoadThreadPorts}
+                        />
+                    </Suspense>
+                )}
 
                 <section
                     ref={transcriptRef}
@@ -962,6 +996,14 @@ export function ChatView(p: ChatViewProps) {
                                     onClick={() => {
                                         const beforeSeq = threadDetail.oldestItemSeq ?? items[0]?.seq ?? 0;
                                         if (!beforeSeq || loadingOlder) return;
+                                        if (transcriptRef.current) {
+                                            stickyRef.current = false;
+                                            prependScrollRef.current = {
+                                                threadId: activeThread.id,
+                                                scrollHeight: transcriptRef.current.scrollHeight,
+                                                scrollTop: transcriptRef.current.scrollTop,
+                                            };
+                                        }
                                         setLoadingOlder(true);
                                         void Promise.resolve(onLoadOlderItems(activeThread.id, beforeSeq)).finally(() => setLoadingOlder(false));
                                     }}
@@ -998,9 +1040,9 @@ export function ChatView(p: ChatViewProps) {
                                         )}
                                         highlightedItemId={activeMatchId}
                                         onJumpToPath={jumpPath}
-                                        onOpenDiffTab={onOpenDiffSheet}
-                                        onOpenFile={onOpenFile}
-                                        onRunCommand={onRunCommand}
+                                        onOpenDiffTab={stableOpenDiffSheet}
+                                        onOpenFile={stableOpenFile}
+                                        onRunCommand={stableRunCommand}
                                     />
                                 ) : (
                                     <StepItemView
@@ -1013,15 +1055,13 @@ export function ChatView(p: ChatViewProps) {
                                         highlighted={activeMatchId === b.item.id}
                                         timestampFormat={gs.timestampFormat}
                                         onJumpToPath={jumpPath}
-                                        onOpenDiffTab={onOpenDiffSheet}
-                                        onRollbackTurn={(turnId) =>
-                                            onRollbackTurn(activeThread.id, turnId)
-                                        }
-                                        onForkFromTurn={(turnId) => onForkThread(activeThread.id, { fromTurnId: turnId })}
-                                        onEditFromTurn={onEditAndResend ? (turnId, text, restoreFiles) => { setEditTarget({ turnId, restoreFiles }); pushLocalDraft(text); } : undefined}
-                                        onSendPrompt={(prompt) => onSendMessage(activeThread.id, prompt, "followUp", effExecMode)}
-                                        onOpenFile={onOpenFile}
-                                        onRunCommand={onRunCommand}
+                                        onOpenDiffTab={stableOpenDiffSheet}
+                                        onRollbackTurn={handleRollbackTurn}
+                                        onForkFromTurn={handleForkFromTurn}
+                                        onEditFromTurn={onEditAndResend ? handleEditFromTurn : undefined}
+                                        onSendPrompt={handleSendPrompt}
+                                        onOpenFile={stableOpenFile}
+                                        onRunCommand={stableRunCommand}
                                     />
                                 ),
                             )

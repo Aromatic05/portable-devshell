@@ -1532,7 +1532,7 @@ export function BotsView(props: BotsViewProps) {
                 <div className="bots-header-left">
                     {onOpenMobileSidebar && (
                         <IconBtn
-                            label="Open navigation sidebar"
+                            label={t("Open navigation sidebar")}
                             className="mobile-only"
                             onClick={onOpenMobileSidebar}
                         >
@@ -1555,7 +1555,7 @@ export function BotsView(props: BotsViewProps) {
                     </div>
                 </div>
                 <div className="bots-header-actions">
-                    <div className="bots-tabs" role="tablist" aria-label="Bots sections">
+                    <div className="bots-tabs" role="tablist" aria-label={t("Bots sections")}>
                         {(
                             [
                                 ["sessions", "Bot Sessions", sessions.length],

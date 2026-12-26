@@ -2653,7 +2653,7 @@ export function SettingsModal(p: SettingsModalProps) {
                             <span>{t("Applying settings for")}</span>
                             {scopeOpts.length > 1 ? (
                                 <PopoverMenu
-                                    ariaLabel="Settings project scope"
+                                    ariaLabel={t("Settings project scope")}
                                     value={scopedProj?.id ?? ALL_SCOPE}
                                     options={scopeOpts}
                                     size="sm"

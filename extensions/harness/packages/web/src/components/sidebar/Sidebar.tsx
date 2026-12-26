@@ -1,6 +1,7 @@
 import type { ConnectionState } from "@portable-devshell/harness-client-runtime";
 import type * as C from "@portable-devshell/harness-contracts";
 import {
+    memo,
     useEffect,
     useLayoutEffect,
     useMemo,
@@ -12,6 +13,7 @@ import {
     type MouseEvent,
     type ReactNode,
 } from "react";
+import { buildThreadShareUrl, slugifyProject } from "../../lib/endpoint.js";
 import * as Fmt from "../../lib/format.js";
 import { useI18n } from "../../lib/i18n.js";
 import type { ThemeMode } from "../../lib/theme.js";
@@ -20,7 +22,7 @@ import type { SettingsTabId } from "../modals/SettingsModal.js";
 import * as Ic from "../ui/Icons.js";
 import { Btn, Dot, IconBtn, Monogram } from "../ui/Primitives.js";
 
-const DONE_KEY = "devshell.harness.sidebar.doneExpanded";
+const SETTLED_PAGE_SIZE = 40;
 
 export interface SidebarProps {
     connectionState: ConnectionState;
@@ -102,8 +104,10 @@ function computeProjStatus(list: readonly C.ThreadRecord[]): ProjStatus {
               : undefined;
 }
 
-const getThreadLink = (t: C.ThreadRecord) =>
-    `${typeof window !== "undefined" ? `${window.location.origin}${window.location.pathname}` : "/"}#thread=${encodeURIComponent(t.id)}`;
+const getThreadLink = (t: C.ThreadRecord, projects: readonly C.ProjectRecord[]) => {
+    const proj = projects.find((p) => p.id === t.projectId);
+    return buildThreadShareUrl(proj ? slugifyProject(proj, projects) : t.projectId, t.id);
+};
 
 function SidebarContextMenu({
     menu,
@@ -310,7 +314,7 @@ function SidebarContextMenu({
                         () =>
                             p.onCopyThreadLink
                                 ? p.onCopyThreadLink(t)
-                                : p.onCopyPath(getThreadLink(t)),
+                                : p.onCopyPath(getThreadLink(t, p.projects)),
                     ],
                     [<Ic.CopyIcon size={13} />, tr("Copy Thread ID"), () => p.onCopyPath(t.id)],
                     "div",
@@ -356,7 +360,7 @@ function SidebarContextMenu({
     );
 }
 
-export function Sidebar(props: SidebarProps) {
+export const Sidebar = memo(function Sidebar(props: SidebarProps) {
     const { t: tr } = useI18n();
     const {
         connectionState,
@@ -393,15 +397,10 @@ export function Sidebar(props: SidebarProps) {
     const [expandOverrides, setExpandOverrides] = useState<ReadonlyMap<string, boolean>>(
         () => new Map(),
     );
-    const [doneExpanded, setDoneExpanded] = useState(() => {
-        try {
-            return globalThis.localStorage?.getItem(DONE_KEY) === "true";
-        } catch {
-            return false;
-        }
-    });
     const [snoozedExpanded, setSnoozedExpanded] = useState(false);
-    const [settledExpanded, setSettledExpanded] = useState(false);
+    const [settledViewOpen, setSettledViewOpen] = useState(false);
+    const [settledQuery, setSettledQuery] = useState("");
+    const [settledLimit, setSettledLimit] = useState(SETTLED_PAGE_SIZE);
     const [collapsedGroups, setCollapsedGroups] = useState<ReadonlySet<string>>(() => new Set());
     const [draggingThreadId, setDraggingThreadId] = useState<string | undefined>();
     const [settleDropOver, setSettleDropOver] = useState(false);
@@ -413,9 +412,10 @@ export function Sidebar(props: SidebarProps) {
     const treeRef = useRef<HTMLDivElement | null>(null);
     const renameCancelRef = useRef(false);
     const driverById = useMemo(() => new Map(drivers.map((d) => [d.config.id, d])), [drivers]);
+    const projectById = useMemo(() => new Map(projects.map((p) => [p.id, p])), [projects]);
 
     useEffect(() => {
-        if (!menu && !pendingDel && !mobileOpen) return undefined;
+        if (!menu && !pendingDel && !settledViewOpen && !mobileOpen) return undefined;
         const onKey = (e: KeyboardEvent) => {
             if (e.defaultPrevented || e.isComposing || e.keyCode === 229 || e.key !== "Escape")
                 return;
@@ -423,21 +423,25 @@ export function Sidebar(props: SidebarProps) {
             e.stopPropagation();
             if (menu) setMenu(undefined);
             else if (pendingDel) setPendingDel(undefined);
+            else if (settledViewOpen) setSettledViewOpen(false);
             else if (mobileOpen) onCloseMobile();
         };
         window.addEventListener("keydown", onKey);
         return () => window.removeEventListener("keydown", onKey);
-    }, [menu, pendingDel, mobileOpen, onCloseMobile]);
+    }, [menu, pendingDel, settledViewOpen, mobileOpen, onCloseMobile]);
 
-    const { liveThreads, snoozedThreads, settledThreads, doneThreads } = useMemo(() => {
+    const { liveThreads, snoozedThreads, settledAndDoneThreads } = useMemo(() => {
         const q = searchQuery.trim().toLowerCase();
         const now = Date.now();
         const live: C.ThreadRecord[] = [];
         const snoozed: C.ThreadRecord[] = [];
-        const settled: C.ThreadRecord[] = [];
-        const done: C.ThreadRecord[] = [];
+        const settledAll: C.ThreadRecord[] = [];
         for (const t of threads) {
             if (t.isSideChat) continue;
+            if (t.lifecycle === "settled" || t.lifecycle === "archived" || t.lifecycle === "terminated") {
+                settledAll.push(t);
+                continue;
+            }
             if (filterMode === "active" && !Fmt.isThreadActiveRunState(t.runState)) continue;
             if (filterMode === "approvals" && t.pendingApprovalCount === 0) continue;
             if (q) {
@@ -446,18 +450,37 @@ export function Sidebar(props: SidebarProps) {
                     `${t.title} ${t.path} ${t.sid} ${t.driverKind} ${t.model ?? ""} ${drv?.config.name ?? ""} ${t.target.instance} ${t.target.worktree?.branch ?? ""} ${t.groupName ?? ""}`.toLowerCase();
                 if (!hay.includes(q)) continue;
             }
-            if (t.lifecycle === "terminated" || t.lifecycle === "archived") done.push(t);
-            else if (t.lifecycle === "settled") settled.push(t);
-            else if (t.snoozedUntil && Date.parse(t.snoozedUntil) > now) snoozed.push(t);
+            if (t.snoozedUntil && Date.parse(t.snoozedUntil) > now) snoozed.push(t);
             else live.push(t);
         }
+        settledAll.sort(
+            (a, b) =>
+                (Date.parse(b.lastActivity ?? b.updatedAt) || 0) -
+                (Date.parse(a.lastActivity ?? a.updatedAt) || 0),
+        );
         return {
             liveThreads: live,
             snoozedThreads: snoozed,
-            settledThreads: settled,
-            doneThreads: done,
+            settledAndDoneThreads: settledAll,
         };
     }, [threads, searchQuery, filterMode, driverById]);
+
+    const filteredSettled = useMemo(() => {
+        const q = settledQuery.trim().toLowerCase();
+        if (!q) return settledAndDoneThreads;
+        return settledAndDoneThreads.filter((t) => {
+            const drv = driverById.get(t.driverInstanceId);
+            const proj = projectById.get(t.projectId);
+            const hay =
+                `${t.title} ${proj?.name ?? ""} ${t.path} ${t.sid} ${t.driverKind} ${t.model ?? ""} ${drv?.config.name ?? ""} ${t.target.instance} ${t.target.worktree?.branch ?? ""}`.toLowerCase();
+            return hay.includes(q);
+        });
+    }, [settledAndDoneThreads, settledQuery, driverById, projectById]);
+
+    const visibleSettled = useMemo(
+        () => filteredSettled.slice(0, settledLimit),
+        [filteredSettled, settledLimit],
+    );
 
     const groupedProjects = useMemo<ProjGroup[]>(() => {
         const byProj = new Map<string, C.ThreadRecord[]>();
@@ -504,10 +527,8 @@ export function Sidebar(props: SidebarProps) {
             }
         };
         groupedProjects.forEach((g) => walk(g.roots));
-        if (doneExpanded && doneThreads.length)
-            walk(Fmt.buildThreadTree(doneThreads, pinnedThreadIds));
         return m;
-    }, [groupedProjects, doneExpanded, doneThreads, pinnedThreadIds]);
+    }, [groupedProjects]);
 
     const isExpanded = (node: Fmt.ThreadTreeNode): boolean =>
         expandOverrides.get(node.thread.id) ??
@@ -645,7 +666,7 @@ export function Sidebar(props: SidebarProps) {
                         <button
                             type="button"
                             className="subagent-tree-toggle"
-                            aria-label={exp ? `Collapse ${leaf}` : `Expand ${leaf}`}
+                            aria-label={tr(exp ? "Collapse {name}" : "Expand {name}", { name: leaf })}
                             aria-expanded={exp}
                             onClick={(e) => {
                                 e.stopPropagation();
@@ -921,15 +942,32 @@ export function Sidebar(props: SidebarProps) {
                         </button>
                     )}
                     {renamingId !== t.id && (
-                        <button
-                            type="button"
-                            className="thread-more-btn"
-                            aria-label={tr("Thread actions for {title}", { title: t.title })}
-                            title={tr("Thread actions")}
-                            onClick={openTMenu}
-                        >
-                            <Ic.MoreHorizontalIcon size={14} />
-                        </button>
+                        <div className="thread-row-actions">
+                            {t.lifecycle === "alive" && props.onSettleThread && (
+                                <button
+                                    type="button"
+                                    className="thread-quick-btn thread-settle-btn"
+                                    data-testid={`thread-settle-btn-${t.id}`}
+                                    aria-label={tr("Settle")}
+                                    title={tr("Settle")}
+                                    onClick={(e) => {
+                                        e.stopPropagation();
+                                        props.onSettleThread!(t.id, false);
+                                    }}
+                                >
+                                    <Ic.CheckIcon size={13} />
+                                </button>
+                            )}
+                            <button
+                                type="button"
+                                className="thread-more-btn"
+                                aria-label={tr("Thread actions for {title}", { title: t.title })}
+                                title={tr("Thread actions")}
+                                onClick={openTMenu}
+                            >
+                                <Ic.MoreHorizontalIcon size={14} />
+                            </button>
+                        </div>
                     )}
                 </div>
                 {hasKids && exp && (
@@ -1016,7 +1054,7 @@ export function Sidebar(props: SidebarProps) {
                         <button
                             type="button"
                             className="project-chevron-btn"
-                            aria-label={isCol ? `Expand ${p.name}` : `Collapse ${p.name}`}
+                            aria-label={tr(isCol ? "Expand {name}" : "Collapse {name}", { name: p.name })}
                             onClick={toggleCol}
                         >
                             <Ic.ChevronDownIcon
@@ -1100,16 +1138,106 @@ export function Sidebar(props: SidebarProps) {
         </div>
     );
 
-    const toggleDone = () =>
-        setDoneExpanded((p) => {
-            const n = !p;
-            try {
-                globalThis.localStorage?.setItem(DONE_KEY, String(n));
-            } catch {
-                /* ignore */
-            }
-            return n;
-        });
+    const reopenSettled = (t: C.ThreadRecord) => {
+        if (t.lifecycle === "settled" && props.onSettleThread) props.onSettleThread(t.id, true);
+        else if (t.lifecycle === "archived")
+            (props.onUnarchiveThread ?? ((id: string) => props.onArchiveThread(id, false)))(t.id);
+    };
+
+    const renderSettledRow = (t: C.ThreadRecord) => {
+        const active = t.id === activeThreadId;
+        const proj = projectById.get(t.projectId);
+        const drv = driverById.get(t.driverInstanceId);
+        const relTime = Fmt.formatRelativeTime(t.lastActivity ?? t.updatedAt);
+        const canReopen =
+            (t.lifecycle === "settled" && Boolean(props.onSettleThread)) ||
+            t.lifecycle === "archived";
+        const openTMenu = (e: MouseEvent) =>
+            openMenu({ kind: "thread", thread: t, x: e.clientX, y: e.clientY }, e);
+
+        return (
+            <div
+                key={t.id}
+                className={`thread-row-wrap settled-row-wrap${active ? " thread-row-wrap--active" : ""}`}
+                data-testid={`settled-row-${t.id}`}
+                onContextMenu={openTMenu}
+            >
+                {renamingId === t.id ? (
+                    renderRename(t, false)
+                ) : (
+                    <>
+                        <button
+                            type="button"
+                            className={`thread-row settled-row${active ? " thread-row--active" : ""}`}
+                            onClick={() => {
+                                onSelectThread(t.id);
+                                onCloseMobile();
+                            }}
+                        >
+                            <div className="thread-row-main">
+                                <div className="thread-row-line1">
+                                    <span className="thread-row-title-wrap">
+                                        <span className="thread-row-title" dir="auto">
+                                            {t.title}
+                                        </span>
+                                    </span>
+                                    <span className="thread-row-status tabular-nums">
+                                        <span className="thread-status-quiet">{relTime}</span>
+                                    </span>
+                                </div>
+                                <div className="thread-row-line2">
+                                    <span className="thread-row-instance" dir="ltr">
+                                        <span className="settled-row-project">
+                                            {proj?.name ?? tr("Workspace")}
+                                        </span>
+                                        <span className="meta-dot">·</span>
+                                        <span className="thread-row-driver">
+                                            <Ic.ProviderGlyph
+                                                driver={t.driverKind}
+                                                hint={
+                                                    drv
+                                                        ? `${drv.config.name} ${drv.config.command ?? ""}`
+                                                        : t.driverInstanceId
+                                                }
+                                                accountTag={drv?.config.accountTag}
+                                                size={12}
+                                            />
+                                        </span>
+                                    </span>
+                                </div>
+                            </div>
+                        </button>
+                        <div className="thread-row-actions">
+                            {canReopen && (
+                                <button
+                                    type="button"
+                                    className="thread-quick-btn"
+                                    data-testid={`settled-reopen-btn-${t.id}`}
+                                    aria-label={tr("Reopen")}
+                                    title={tr("Reopen")}
+                                    onClick={(e) => {
+                                        e.stopPropagation();
+                                        reopenSettled(t);
+                                    }}
+                                >
+                                    <Ic.RotateCcwIcon size={12} />
+                                </button>
+                            )}
+                            <button
+                                type="button"
+                                className="thread-more-btn"
+                                aria-label={tr("Thread actions for {title}", { title: t.title })}
+                                title={tr("Thread actions")}
+                                onClick={openTMenu}
+                            >
+                                <Ic.MoreHorizontalIcon size={14} />
+                            </button>
+                        </div>
+                    </>
+                )}
+            </div>
+        );
+    };
 
     const filterTitle =
         filterMode === "all"
@@ -1181,144 +1309,274 @@ export function Sidebar(props: SidebarProps) {
                     </IconBtn>
                 </div>
 
-                <div className="sidebar-search-row">
-                    <div className="sidebar-search-box">
-                        <Ic.SearchIcon size={14} className="sidebar-search-icon" />
-                        <input
-                            type="search"
-                            className="sidebar-search-input"
-                            aria-label={tr("Search threads")}
-                            placeholder={tr("Search...")}
-                            value={searchQuery}
-                            onChange={(e) => setSearchQuery(e.target.value)}
-                        />
-                    </div>
-                    <IconBtn
-                        label={filterTitle}
-                        variant={filterMode === "all" ? "ghost" : "secondary"}
-                        onClick={() =>
-                            setFilterMode((p) =>
-                                p === "all" ? "active" : p === "active" ? "approvals" : "all",
-                            )
-                        }
-                    >
-                        <Ic.FilterIcon size={15} />
-                    </IconBtn>
-                    <IconBtn
-                        label={tr("Open or create project")}
-                        testId="sidebar-add-project-icon-btn"
-                        onClick={() => {
-                            onOpenNewProject();
-                            onCloseMobile();
-                        }}
-                    >
-                        <Ic.FolderPlusIcon size={15} />
-                    </IconBtn>
-                    <IconBtn
-                        label={tr("New session")}
-                        onClick={() => {
-                            onOpenNewThread();
-                            onCloseMobile();
-                        }}
-                    >
-                        <Ic.EditSquareIcon size={15} />
-                    </IconBtn>
-                </div>
-
-                {onOpenBots && (
-                    <div className="sidebar-nav-section">
-                        <button
-                            type="button"
-                            className={`sidebar-nav-btn${activeView === "bots" ? " sidebar-nav-btn--active" : ""}`}
-                            aria-current={activeView === "bots" ? "page" : undefined}
-                            data-testid="sidebar-bots-btn"
-                            onClick={() => {
-                                onOpenBots();
-                                onCloseMobile();
+                {settledViewOpen ? (
+                    <div className="sidebar-settled-panel" data-testid="sidebar-settled-panel">
+                        <div className="sidebar-settled-header">
+                            <button
+                                type="button"
+                                className="sidebar-settled-back-btn"
+                                data-testid="sidebar-settled-back-btn"
+                                aria-label={tr("Back to sessions")}
+                                title={tr("Back to sessions")}
+                                onClick={() => setSettledViewOpen(false)}
+                            >
+                                <Ic.ArrowLeftIcon size={14} />
+                            </button>
+                            <span className="sidebar-settled-title">{tr("Settled")}</span>
+                            <span className="sidebar-settled-count tabular-nums">
+                                {settledQuery.trim()
+                                    ? `${filteredSettled.length}/${settledAndDoneThreads.length}`
+                                    : settledAndDoneThreads.length}
+                            </span>
+                        </div>
+                        <div className="sidebar-settled-search">
+                            <div className="sidebar-search-box">
+                                <Ic.SearchIcon size={14} className="sidebar-search-icon" />
+                                <input
+                                    type="search"
+                                    className="sidebar-search-input"
+                                    aria-label={tr("Search settled...")}
+                                    placeholder={tr("Search settled...")}
+                                    value={settledQuery}
+                                    onChange={(e) => {
+                                        setSettledQuery(e.target.value);
+                                        setSettledLimit(SETTLED_PAGE_SIZE);
+                                    }}
+                                />
+                            </div>
+                        </div>
+                        {pendingDel && renderConfirmBar(pendingDel)}
+                        <div
+                            className="sidebar-settled-list"
+                            data-testid="sidebar-settled-list"
+                            onScroll={(e) => {
+                                const el = e.currentTarget;
+                                if (
+                                    filteredSettled.length > visibleSettled.length &&
+                                    el.scrollHeight - el.scrollTop - el.clientHeight < 120
+                                ) {
+                                    setSettledLimit((n) => n + SETTLED_PAGE_SIZE);
+                                }
                             }}
                         >
-                            <Ic.BotIcon size={14} className="sidebar-nav-icon" />
-                            <span className="sidebar-nav-label">{tr("Bots")}</span>
-                            {botsBadge && (
-                                <span
-                                    className={`sidebar-nav-badge tabular-nums${botsBadge.live ? " sidebar-nav-badge--running" : ""}`}
-                                >
-                                    {botsBadge.text}
-                                </span>
+                            {visibleSettled.length === 0 ? (
+                                <div className="sidebar-empty">
+                                    <span>{tr("No settled sessions")}</span>
+                                </div>
+                            ) : (
+                                <>
+                                    {visibleSettled.map(renderSettledRow)}
+                                    {filteredSettled.length > visibleSettled.length && (
+                                        <button
+                                            type="button"
+                                            className="sidebar-settled-load-more"
+                                            data-testid="sidebar-settled-load-more"
+                                            onClick={() =>
+                                                setSettledLimit((n) => n + SETTLED_PAGE_SIZE)
+                                            }
+                                        >
+                                            {tr("Load more ({remaining})", {
+                                                remaining:
+                                                    filteredSettled.length - visibleSettled.length,
+                                            })}
+                                        </button>
+                                    )}
+                                </>
                             )}
-                        </button>
+                        </div>
                     </div>
-                )}
-
-                <div className="sidebar-projects-header" data-testid="sidebar-projects-header">
-                    <span className="sidebar-projects-title">{tr("PROJECTS")}</span>
-                    <button
-                        type="button"
-                        className="sidebar-projects-add-btn"
-                        aria-label="+ Project"
-                        title={tr("Open or create project")}
-                        data-testid="sidebar-projects-add-btn"
-                        onClick={() => {
-                            onOpenNewProject();
-                            onCloseMobile();
-                        }}
-                    >
-                        <Ic.PlusIcon size={11} />
-                        <span>{tr("Project")}</span>
-                    </button>
-                </div>
-
-                {pendingDel && renderConfirmBar(pendingDel)}
-
-                <div
-                    ref={treeRef}
-                    className="sidebar-tree"
-                    role="tree"
-                    aria-label={tr("Session threads")}
-                    onKeyDown={onTreeKey}
-                >
-                    {groupedProjects.length === 0 ? (
-                        <div className="sidebar-empty">
-                            <span>{tr("No matching sessions")}</span>
-                            <Btn
-                                icon={<Ic.PlusIcon size={13} />}
+                ) : (
+                    <>
+                        <div className="sidebar-search-row">
+                            <div className="sidebar-search-box">
+                                <Ic.SearchIcon size={14} className="sidebar-search-icon" />
+                                <input
+                                    type="search"
+                                    className="sidebar-search-input"
+                                    aria-label={tr("Search threads")}
+                                    placeholder={tr("Search...")}
+                                    value={searchQuery}
+                                    onChange={(e) => setSearchQuery(e.target.value)}
+                                />
+                            </div>
+                            <IconBtn
+                                label={filterTitle}
+                                variant={filterMode === "all" ? "ghost" : "secondary"}
                                 onClick={() =>
-                                    projects.length === 0 ? onOpenNewProject() : onOpenNewThread()
+                                    setFilterMode((p) =>
+                                        p === "all" ? "active" : p === "active" ? "approvals" : "all",
+                                    )
                                 }
                             >
-                                {projects.length === 0 ? tr("Add project") : tr("New session")}
-                            </Btn>
-                        </div>
-                    ) : (
-                        groupedProjects.map(renderProjectGroup)
-                    )}
-                    {[
-                        snoozedThreads.length > 0 && { key: "snoozed", testId: "sidebar-snoozed-section", label: tr("Snoozed ({count})", { count: snoozedThreads.length }), open: snoozedExpanded, toggle: () => setSnoozedExpanded((v) => !v), list: snoozedThreads },
-                        (settledThreads.length > 0 || (draggingThreadId && props.onSettleThread)) && { key: "settled", testId: "sidebar-settled-dropzone", label: draggingThreadId ? tr("Drop here to Settle") : tr("Settled ({count})", { count: settledThreads.length }), open: settledExpanded, toggle: () => setSettledExpanded((v) => !v), list: settledThreads, dropZone: true },
-                        doneThreads.length > 0 && { key: "done", label: tr("Done ({count})", { count: doneThreads.length }), open: doneExpanded, toggle: toggleDone, list: doneThreads },
-                    ].map((s) =>
-                        s ? (
-                            <div
-                                key={s.key}
-                                className={`sidebar-done-section${s.dropZone && settleDropOver ? " sidebar-dropzone--active" : ""}`}
-                                data-testid={s.testId}
-                                onDragOver={s.dropZone ? (e: DragEvent<HTMLDivElement>) => { if (!props.onSettleThread) return; e.preventDefault(); e.dataTransfer.dropEffect = "move"; if (!settleDropOver) setSettleDropOver(true); } : undefined}
-                                onDragLeave={s.dropZone ? () => setSettleDropOver(false) : undefined}
-                                onDrop={s.dropZone ? (e: DragEvent<HTMLDivElement>) => { e.preventDefault(); setSettleDropOver(false); const tid = e.dataTransfer.getData("application/x-harness-thread-id") || draggingThreadId; setDraggingThreadId(undefined); if (tid && props.onSettleThread) props.onSettleThread(tid, false); } : undefined}
+                                <Ic.FilterIcon size={15} />
+                            </IconBtn>
+                            <IconBtn
+                                label={tr("Open or create project")}
+                                testId="sidebar-add-project-icon-btn"
+                                onClick={() => {
+                                    onOpenNewProject();
+                                    onCloseMobile();
+                                }}
                             >
-                                <button type="button" className="sidebar-done-toggle" aria-expanded={s.open} onClick={s.toggle}>
-                                    <span className="tabular-nums">{s.label}</span>
-                                    <Ic.ChevronRightIcon size={13} className={`chevron-rot${s.open ? " chevron-rot--open" : ""}`} />
+                                <Ic.FolderPlusIcon size={15} />
+                            </IconBtn>
+                            <IconBtn
+                                label={tr("New session")}
+                                onClick={() => {
+                                    onOpenNewThread();
+                                    onCloseMobile();
+                                }}
+                            >
+                                <Ic.EditSquareIcon size={15} />
+                            </IconBtn>
+                        </div>
+
+                        {onOpenBots && (
+                            <div className="sidebar-nav-section">
+                                <button
+                                    type="button"
+                                    className={`sidebar-nav-btn${activeView === "bots" ? " sidebar-nav-btn--active" : ""}`}
+                                    aria-current={activeView === "bots" ? "page" : undefined}
+                                    data-testid="sidebar-bots-btn"
+                                    onClick={() => {
+                                        onOpenBots();
+                                        onCloseMobile();
+                                    }}
+                                >
+                                    <Ic.BotIcon size={14} className="sidebar-nav-icon" />
+                                    <span className="sidebar-nav-label">{tr("Bots")}</span>
+                                    {botsBadge && (
+                                        <span
+                                            className={`sidebar-nav-badge tabular-nums${botsBadge.live ? " sidebar-nav-badge--running" : ""}`}
+                                        >
+                                            {botsBadge.text}
+                                        </span>
+                                    )}
                                 </button>
-                                {s.open && s.list.length > 0 && (
-                                    <div className="project-group-list">
-                                        {Fmt.buildThreadTree(s.list, pinnedThreadIds).map(renderMainThread)}
-                                    </div>
-                                )}
                             </div>
-                        ) : null,
-                    )}
-                </div>
+                        )}
+
+                        <div className="sidebar-projects-header" data-testid="sidebar-projects-header">
+                            <span className="sidebar-projects-title">{tr("PROJECTS")}</span>
+                            <button
+                                type="button"
+                                className="sidebar-projects-add-btn"
+                                aria-label={tr("+ Project")}
+                                title={tr("Open or create project")}
+                                data-testid="sidebar-projects-add-btn"
+                                onClick={() => {
+                                    onOpenNewProject();
+                                    onCloseMobile();
+                                }}
+                            >
+                                <Ic.PlusIcon size={11} />
+                                <span>{tr("Project")}</span>
+                            </button>
+                        </div>
+
+                        {pendingDel && renderConfirmBar(pendingDel)}
+
+                        <div
+                            ref={treeRef}
+                            className="sidebar-tree"
+                            role="tree"
+                            aria-label={tr("Session threads")}
+                            onKeyDown={onTreeKey}
+                        >
+                            {groupedProjects.length === 0 ? (
+                                <div className="sidebar-empty">
+                                    <span>{tr("No matching sessions")}</span>
+                                    <Btn
+                                        icon={<Ic.PlusIcon size={13} />}
+                                        onClick={() =>
+                                            projects.length === 0
+                                                ? onOpenNewProject()
+                                                : onOpenNewThread()
+                                        }
+                                    >
+                                        {projects.length === 0 ? tr("Add project") : tr("New session")}
+                                    </Btn>
+                                </div>
+                            ) : (
+                                groupedProjects.map(renderProjectGroup)
+                            )}
+                            {snoozedThreads.length > 0 && (
+                                <div
+                                    className="sidebar-done-section"
+                                    data-testid="sidebar-snoozed-section"
+                                >
+                                    <button
+                                        type="button"
+                                        className="sidebar-done-toggle"
+                                        aria-expanded={snoozedExpanded}
+                                        onClick={() => setSnoozedExpanded((v) => !v)}
+                                    >
+                                        <span className="tabular-nums">
+                                            {tr("Snoozed ({count})", {
+                                                count: snoozedThreads.length,
+                                            })}
+                                        </span>
+                                        <Ic.ChevronRightIcon
+                                            size={13}
+                                            className={`chevron-rot${snoozedExpanded ? " chevron-rot--open" : ""}`}
+                                        />
+                                    </button>
+                                    {snoozedExpanded && (
+                                        <div className="project-group-list">
+                                            {Fmt.buildThreadTree(
+                                                snoozedThreads,
+                                                pinnedThreadIds,
+                                            ).map(renderMainThread)}
+                                        </div>
+                                    )}
+                                </div>
+                            )}
+                        </div>
+
+                        {(settledAndDoneThreads.length > 0 ||
+                            (draggingThreadId && props.onSettleThread)) && (
+                            <button
+                                type="button"
+                                className={`sidebar-settled-bar${settleDropOver ? " sidebar-dropzone--active" : ""}`}
+                                data-testid="sidebar-settled-dropzone"
+                                onClick={() => {
+                                    setSettledViewOpen(true);
+                                    setSettledQuery("");
+                                    setSettledLimit(SETTLED_PAGE_SIZE);
+                                }}
+                                onDragOver={(e: DragEvent<HTMLButtonElement>) => {
+                                    if (!props.onSettleThread) return;
+                                    e.preventDefault();
+                                    e.dataTransfer.dropEffect = "move";
+                                    if (!settleDropOver) setSettleDropOver(true);
+                                }}
+                                onDragLeave={() => setSettleDropOver(false)}
+                                onDrop={(e: DragEvent<HTMLButtonElement>) => {
+                                    e.preventDefault();
+                                    setSettleDropOver(false);
+                                    const tid =
+                                        e.dataTransfer.getData("application/x-harness-thread-id") ||
+                                        draggingThreadId;
+                                    setDraggingThreadId(undefined);
+                                    if (tid && props.onSettleThread) props.onSettleThread(tid, false);
+                                }}
+                            >
+                                <span className="sidebar-settled-bar-label">
+                                    {draggingThreadId ? tr("Drop here to Settle") : tr("Settled")}
+                                </span>
+                                <span className="sidebar-settled-bar-meta">
+                                    <span className="sidebar-settled-bar-count tabular-nums">
+                                        {settledAndDoneThreads.length}
+                                    </span>
+                                    <Ic.ChevronRightIcon
+                                        size={13}
+                                        className="sidebar-settled-bar-chevron"
+                                    />
+                                </span>
+                            </button>
+                        )}
+                    </>
+                )}
 
                 <div className="sidebar-rail" role="toolbar" aria-label={tr("Workspace tools")}>
                     <IconBtn
@@ -1362,4 +1620,4 @@ export function Sidebar(props: SidebarProps) {
             )}
         </>
     );
-}
+});

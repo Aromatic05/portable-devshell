@@ -11,8 +11,11 @@ import { NewThreadModal } from "../src/components/modals/NewThreadModal.js";
 import { Sidebar } from "../src/components/sidebar/Sidebar.js";
 import {
     DEFAULT_HARNESS_FALLBACK_URL,
+    buildThreadRoutePath,
     getStoredToken,
+    parseRouteLocation,
     resolveHarnessEndpoints,
+    slugifyProject,
 } from "../src/lib/endpoint.js";
 import { initTheme } from "../src/lib/theme.js";
 import * as T from "./WebTestSupport.js";
@@ -44,6 +47,25 @@ describe("AppCore: Endpoints, Sidebar, Composer, Popovers, Shortcuts & Mobile", 
         expect(window.location.search).not.toContain("token=");
         expect(window.location.search).toContain("foo=1");
         spy.mockRestore();
+        const projs = [
+            { id: "p-111111", name: "Portable DevShell" },
+            { id: "p-222222", name: "Portable DevShell" },
+            { id: "p-333333", name: "My App" },
+        ];
+        expect(slugifyProject(projs[2]!, projs)).toBe("my-app");
+        expect(slugifyProject(projs[0]!, projs)).toBe("portable-devshell-p-1111");
+        expect(buildThreadRoutePath("/web/extensions/harness", "my-app", "t-1")).toBe(
+            "/web/extensions/harness/my-app/t-1",
+        );
+        expect(
+            parseRouteLocation(
+                { pathname: "/web/extensions/harness/my-app/t-1", hash: "" },
+                "/web/extensions/harness",
+            ),
+        ).toEqual({ projectRef: "my-app", threadId: "t-1" });
+        expect(parseRouteLocation({ pathname: "/", hash: "#thread=t-legacy" }, "")).toEqual({
+            threadId: "t-legacy",
+        });
     });
 
     it("renders Explorer-style collapsible subagent tree, turn work folding, and syntax-highlighted code", () => {
@@ -177,7 +199,7 @@ describe("AppCore: Endpoints, Sidebar, Composer, Popovers, Shortcuts & Mobile", 
         socket.has({ type: "thread.cancel_queued_turn", threadId: "t-main", turnId: "turn-q1" });
     });
 
-    it("operates ModelPickerPopover and independent 2D ComposerPermissionsPopover with mutual exclusion & remote warning", () => {
+    it("operates ModelPickerPopover and independent 2D ComposerPermissionsPopover with mutual exclusion & remote warning", async () => {
         const { socket } = T.renderHarnessApp({
             globalSettings: {
                 defaultApprovalProfile: "workspace-auto",
@@ -200,7 +222,7 @@ describe("AppCore: Endpoints, Sidebar, Composer, Popovers, Shortcuts & Mobile", 
             socket.has({ type: "thread.update", threadId: "t-main", ...patch });
         }
         T.clickBtn("Select model and thinking level");
-        const picker = T.byId("model-picker-popover");
+        const picker = await screen.findByTestId("model-picker-popover");
         T.noId("composer-perm-popover");
         T.clickRole("tab", "Codex CLI", picker);
         T.hasTexts(picker, "Codex Max");
@@ -305,7 +327,7 @@ describe("AppCore: Endpoints, Sidebar, Composer, Popovers, Shortcuts & Mobile", 
         T.hasTexts(work, "Lint failed");
         expect(work.querySelector('[data-tool-name="ds_bash_run"]')).toBeInTheDocument();
         expect(work.querySelector('[data-tool-name="ds_file_read"]')).not.toBeInTheDocument();
-        const details = T.byId("thread-details-card");
+        const details = await screen.findByTestId("thread-details-card");
         const title = T.byId("details-context-meter", details).getAttribute("title");
         expect(title).toContain("Auto-compact threshold: 80%");
         expect(title).toContain("Tools: 4 direct · 18 searchable");

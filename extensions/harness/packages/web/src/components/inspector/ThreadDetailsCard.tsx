@@ -1,5 +1,5 @@
 import type * as C from "@portable-devshell/harness-contracts";
-import { createContext, useContext, useEffect, useMemo, useState } from "react";
+import { useContext, useEffect, useMemo, useState } from "react";
 import * as Fmt from "../../lib/format.js";
 import { t, useI18n } from "../../lib/i18n.js";
 import "../../styles/bots.css";
@@ -12,21 +12,12 @@ import {
     useDebouncedQuery,
     useQuotaCooldown,
 } from "../ui/Primitives.js";
+import {
+    ThreadAutomationContext,
+    type ThreadAutomationContextValue,
+} from "./ThreadAutomationContext.js";
 
-export interface ThreadAutomationContextValue {
-    readonly triggers: readonly C.TriggerRecord[];
-    readonly channelBindings: readonly C.SessionChannelBinding[];
-    readonly bots: readonly C.BotStatusEntry[];
-    readonly onSetTriggerEnabled?: (triggerId: string, enabled: boolean) => void | Promise<void>;
-    readonly onFireTrigger?: (triggerId: string) => void | Promise<void>;
-    readonly onDeleteTrigger?: (triggerId: string) => void | Promise<void>;
-    readonly onPromoteToBot?: (thread: C.ThreadRecord) => void | Promise<void>;
-    readonly onManageInBots?: (threadId: string) => void;
-}
-
-export const ThreadAutomationContext = createContext<ThreadAutomationContextValue | undefined>(
-    undefined,
-);
+export { ThreadAutomationContext, type ThreadAutomationContextValue };
 
 export interface ThreadDetailsCardProps {
     open: boolean;

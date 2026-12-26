@@ -55,6 +55,24 @@ export default async function createConfig() {
             outDir: "dist",
             emptyOutDir: true,
             assetsInlineLimit: 0,
+            rolldownOptions: {
+                output: {
+                    codeSplitting: {
+                        groups: [
+                            {
+                                name: "vendor-react",
+                                test: /node_modules[\\/](?:react|react-dom|scheduler)[\\/]/,
+                                priority: 20,
+                            },
+                            {
+                                name: "vendor-schema",
+                                test: /node_modules[\\/](?:zod|protobufjs|long|@protobufjs)[\\/]/,
+                                priority: 15,
+                            },
+                        ],
+                    },
+                },
+            },
         },
         plugins: [reactPlugin],
         resolve: {

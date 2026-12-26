@@ -19,7 +19,12 @@ describe("Harness WebUI zh-CN i18n", () => {
         expect(getLocale()).toBe("zh-CN");
         expect(globalThis.localStorage.getItem(LOCALE_STORAGE_KEY)).toBe("zh-CN");
         expect(document.documentElement.lang).toBe("zh-CN");
-        expect(t('Settled "{title}"', { title: "API refactor" })).toBe('已完结 "API refactor"');
+        expect(t('Settled "{title}"', { title: "API refactor" })).toBe('已搞定 "API refactor"');
+        expect(t("Settled")).toBe("已搞定");
+        expect(t("Settle")).toBe("标记已搞定");
+        expect(t("Back to sessions")).toBe("返回会话列表");
+        expect(t("Load more ({remaining})", { remaining: 15 })).toBe("加载更多 (15)");
+        expect(t("Workspace surfaces")).toBe("工作区面板开关");
         expect(t("New thread")).toBe("新建对话");
     });
 

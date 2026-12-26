@@ -1,6 +1,16 @@
 import { formatEventMatcherSummary } from "@portable-devshell/harness-client-runtime";
 import type * as C from "@portable-devshell/harness-contracts";
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import {
+    lazy,
+    memo,
+    Suspense,
+    useEffect,
+    useLayoutEffect,
+    useMemo,
+    useRef,
+    useState,
+    type ReactNode,
+} from "react";
 import * as Fmt from "../../lib/format.js";
 import { useI18n } from "../../lib/i18n.js";
 import "../../styles/transcript.css";
@@ -8,7 +18,13 @@ import type { BadgeVariant } from "../ui/Badge.js";
 import * as Ic from "../ui/Icons.js";
 import { Btn, Tag, useCopyFeedback } from "../ui/Primitives.js";
 import { HighlightedCode, MarkdownView } from "./MarkdownView.js";
-import { SandboxVisual, UiRenderView } from "./UiRenderView.js";
+
+const LazyUiRenderView = lazy(() =>
+    import("./UiRenderView.js").then((m) => ({ default: m.UiRenderView })),
+);
+const LazySandboxVisual = lazy(() =>
+    import("./UiRenderView.js").then((m) => ({ default: m.SandboxVisual })),
+);
 
 function extractMcpAppHtml(output?: string): { html: string; title?: string } | undefined {
     if (!output || (!output.includes("text/html+mcp") && !output.includes("ui://"))) return undefined;
@@ -630,7 +646,17 @@ function SemanticToolCallView({
                         item.status === "completed" && !chips.length ? t("(completed)") : undefined
                     }
                 />
-                {(() => { const app = extractMcpAppHtml(item.output); return app ? <SandboxVisual node={{ type: "html", content: app.html, title: app.title }} idKey={`mcpapp-${item.id}`} /> : null; })()}
+                {(() => {
+                    const app = extractMcpAppHtml(item.output);
+                    return app ? (
+                        <Suspense fallback={null}>
+                            <LazySandboxVisual
+                                node={{ type: "html", content: app.html, title: app.title }}
+                                idKey={`mcpapp-${item.id}`}
+                            />
+                        </Suspense>
+                    ) : null;
+                })()}
                 <RawParamsToggle input={item.input} />
             </div>
         </ToolRow>
@@ -861,7 +887,7 @@ function ToolSubGroupView({
     );
 }
 
-export function StepItemView({
+export const StepItemView = memo(function StepItemView({
     item,
     turn,
     showTurnFooter = false,
@@ -921,7 +947,17 @@ export function StepItemView({
             );
 
         case "ui_render":
-            return <UiRenderView item={item} highlighted={highlighted} onSendPrompt={onSendPrompt} onOpenFile={onOpenFile} onRunCommand={onRunCommand} />;
+            return (
+                <Suspense fallback={null}>
+                    <LazyUiRenderView
+                        item={item}
+                        highlighted={highlighted}
+                        onSendPrompt={onSendPrompt}
+                        onOpenFile={onOpenFile}
+                        onRunCommand={onRunCommand}
+                    />
+                </Suspense>
+            );
 
         case "assistant_message": {
             const streaming = item.streaming === true;
@@ -1140,7 +1176,7 @@ export function StepItemView({
                 </div>
             );
     }
-}
+});
 
 export interface TurnProcessGroupProps {
     groupId: string;
@@ -1160,7 +1196,7 @@ export interface TurnProcessGroupProps {
 export type TurnWorkGroupProps = TurnProcessGroupProps;
 export type TurnFoldProps = TurnProcessGroupProps;
 
-export function TurnProcessGroup({
+export const TurnProcessGroup = memo(function TurnProcessGroup({
     groupId,
     items,
     isLive,
@@ -1390,7 +1426,7 @@ export function TurnProcessGroup({
             </div>
         </div>
     );
-}
+});
 
 export const TurnWorkGroup = TurnProcessGroup;
 export const TurnFold = TurnProcessGroup;

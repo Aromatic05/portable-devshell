@@ -6,12 +6,11 @@ import type * as C from "@portable-devshell/harness-contracts";
 import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
 import type { CreateBotSessionInput } from "./components/bots/BotsView.js";
 import { ChatView } from "./components/chat/ChatView.js";
-import { ThreadAutomationContext } from "./components/inspector/ThreadDetailsCard.js";
+import { ThreadAutomationContext } from "./components/inspector/ThreadAutomationContext.js";
 import type { WorkspacePanelKind, WorkspaceTab } from "./components/inspector/WorkspaceSheet.js";
 import type { CommandPaletteInitialView } from "./components/modals/CommandPalette.js";
 import type { ProjectSettingsSectionId } from "./components/modals/ProjectSettingsEditor.js";
 import type { SettingsTabId } from "./components/modals/SettingsModal.js";
-import { SpawnChildModal } from "./components/modals/SpawnChildModal.js";
 import { Sidebar } from "./components/sidebar/Sidebar.js";
 import { XIcon } from "./components/ui/Icons.js";
 import { Btn, IconBtn } from "./components/ui/Primitives.js";
@@ -19,7 +18,15 @@ import { RenderErrorBoundary } from "./components/ui/RenderErrorBoundary.js";
 import { useHarnessClient } from "./hooks/useHarnessClient.js";
 import { useStableCallback } from "./hooks/useStableCallback.js";
 import { loadPinnedThreadIds, loadThreadDraft, savePinnedThreadIds } from "./lib/drafts.js";
-import { getStoredToken, resolveHarnessEndpoints, setStoredToken } from "./lib/endpoint.js";
+import {
+    buildThreadRoutePath,
+    getStoredToken,
+    parseRouteLocation,
+    resolveAppBasePath,
+    resolveHarnessEndpoints,
+    setStoredToken,
+    slugifyProject,
+} from "./lib/endpoint.js";
 import { extractDiffFilesFromItems, pickBestDefaultDriver } from "./lib/format.js";
 import { t, useI18n } from "./lib/i18n.js";
 import { applyTheme, getStoredTheme, type ThemeMode } from "./lib/theme.js";
@@ -41,6 +48,9 @@ const LazySettingsModal = lazy(() =>
 );
 const LazyShortcutsModal = lazy(() =>
     import("./components/modals/ShortcutsModal.js").then((m) => ({ default: m.ShortcutsModal })),
+);
+const LazySpawnChildModal = lazy(() =>
+    import("./components/modals/SpawnChildModal.js").then((m) => ({ default: m.SpawnChildModal })),
 );
 
 export interface AppProps {
@@ -67,18 +77,6 @@ function extractId(
         ? n.id
         : undefined;
 }
-
-const parseHashThreadId = (hash: string): string | undefined => {
-    const clean = hash.replace(/^#/u, "");
-    if (!clean.startsWith("thread=")) return undefined;
-    const raw = clean.slice(7);
-    if (!raw) return undefined;
-    try {
-        return decodeURIComponent(raw) || undefined;
-    } catch {
-        return raw;
-    }
-};
 
 const copyClip = (text: string) => {
     if (typeof navigator !== "undefined" && navigator.clipboard)
@@ -179,9 +177,12 @@ function HarnessWorkspace({ client: injectedClient }: AppProps) {
     const [sheetTabs, setSheetTabs] = useState<WorkspaceTab[]>(() => [makeTab("launcher")]);
     const [activeSheetTabId, setActiveSheetTabId] = useState(() => sheetTabs[0]!.id);
     const [requestedFilePath, setRequestedFilePath] = useState<string | undefined>();
-    const [pendingHashId, setPendingHashId] = useState(() =>
-        typeof window !== "undefined" ? parseHashThreadId(window.location.hash) : undefined,
+    const [pendingRoute, setPendingRoute] = useState(() =>
+        typeof window !== "undefined"
+            ? parseRouteLocation(window.location, resolveAppBasePath())
+            : {},
     );
+    const navModeRef = useRef<"push" | "replace" | "none">("replace");
     const [pinnedIds, setPinnedIds] = useState<string[]>(loadPinnedThreadIds);
     const [vcsStatus, setVcsStatus] = useState<C.VcsStatusResponse | undefined>();
     const [vcsLoading, setVcsLoading] = useState(false);
@@ -264,13 +265,17 @@ function HarnessWorkspace({ client: injectedClient }: AppProps) {
     const pushExternalDraft = useStableCallback((text: string, mode: "replace" | "append" = "replace") =>
         setExternalDraft({ text, mode, nonce: ++extNonceRef.current }),
     );
-    const selectThread = useStableCallback((id: string, recordClosed = true) => {
-        if (recordClosed && state.activeThreadId && state.activeThreadId !== id) pushClosedThread(state.activeThreadId);
-        setActiveView("chat");
-        setShowLaunchpad(false);
-        setFindOpen(false);
-        client.selectThread(id);
-    });
+    const selectThread = useStableCallback(
+        (id: string, recordClosed = true, historyMode: "push" | "replace" | "none" = "push") => {
+            if (recordClosed && state.activeThreadId && state.activeThreadId !== id)
+                pushClosedThread(state.activeThreadId);
+            navModeRef.current = historyMode;
+            setActiveView("chat");
+            setShowLaunchpad(false);
+            setFindOpen(false);
+            client.selectThread(id);
+        },
+    );
     const reopenClosedThread = useStableCallback(() => {
         const nextId = closedThreadIds.find((id) => Boolean(state.threads[id]) && id !== activeThreadId);
         if (!nextId) return;
@@ -421,27 +426,77 @@ function HarnessWorkspace({ client: injectedClient }: AppProps) {
 
     useEffect(() => {
         if (typeof window === "undefined") return undefined;
-        const onHash = () => {
-            const id = parseHashThreadId(window.location.hash);
-            if (id) setPendingHashId(id);
+        const onNav = () => {
+            const next = parseRouteLocation(window.location, resolveAppBasePath());
+            if (next.threadId || next.projectRef) setPendingRoute(next);
         };
-        window.addEventListener("hashchange", onHash);
-        return () => window.removeEventListener("hashchange", onHash);
+        window.addEventListener("popstate", onNav);
+        window.addEventListener("hashchange", onNav);
+        return () => {
+            window.removeEventListener("popstate", onNav);
+            window.removeEventListener("hashchange", onNav);
+        };
     }, []);
+    const hasPendingRoute = Boolean(pendingRoute.threadId || pendingRoute.projectRef);
     useEffect(() => {
-        if (pendingHashId && state.threads[pendingHashId]) {
-            selectThread(pendingHashId);
-            setPendingHashId(undefined);
+        if (!hasPendingRoute) return;
+        if (pendingRoute.threadId && state.threads[pendingRoute.threadId]) {
+            selectThread(pendingRoute.threadId, false, "none");
+            setPendingRoute({});
+            return;
         }
-    }, [pendingHashId, state.threads, selectThread]);
+        if (projects.length === 0 && threads.length === 0) return;
+        if (pendingRoute.projectRef) {
+            const ref = pendingRoute.projectRef;
+            const proj = projects.find((p) => p.id === ref || slugifyProject(p, projects) === ref);
+            if (proj) {
+                const pick =
+                    threads.find(
+                        (t) => t.projectId === proj.id && !t.parentThreadId && t.lifecycle === "alive",
+                    ) ?? threads.find((t) => t.projectId === proj.id);
+                if (pick) selectThread(pick.id, false, "replace");
+                else setShowLaunchpad(true);
+            }
+        }
+        setPendingRoute({});
+    }, [hasPendingRoute, pendingRoute, state.threads, projects, threads, selectThread]);
     useEffect(() => {
-        if (showLaunchpad || pendingHashId || state.activeThreadId || !threads.length) return;
+        if (showLaunchpad || hasPendingRoute || state.activeThreadId || !threads.length) return;
         const pick =
             threads.find((t) => !t.parentThreadId && t.lifecycle === "alive") ??
             threads.find((t) => !t.parentThreadId) ??
             threads[0];
-        if (pick) client.selectThread(pick.id);
-    }, [client, showLaunchpad, pendingHashId, state.activeThreadId, threads]);
+        if (pick) {
+            navModeRef.current = "replace";
+            client.selectThread(pick.id);
+        }
+    }, [client, showLaunchpad, hasPendingRoute, state.activeThreadId, threads]);
+    useEffect(() => {
+        if (
+            typeof window === "undefined" ||
+            injectedClient ||
+            hasPendingRoute ||
+            showLaunchpad ||
+            activeView !== "chat" ||
+            !activeThread
+        )
+            return;
+        const proj = projects.find((p) => p.id === activeThread.projectId);
+        const slug = proj ? slugifyProject(proj, projects) : activeThread.projectId;
+        const nextPath = buildThreadRoutePath(resolveAppBasePath(), slug, activeThread.id);
+        const cleanHash = window.location.hash.startsWith("#thread=") ? "" : window.location.hash;
+        const nextUrl = `${nextPath}${window.location.search}${cleanHash}`;
+        const curUrl = `${window.location.pathname}${window.location.search}${window.location.hash}`;
+        const mode = navModeRef.current;
+        navModeRef.current = "replace";
+        if (mode === "none" || curUrl === nextUrl) return;
+        try {
+            if (mode === "push") window.history.pushState(null, "", nextUrl);
+            else window.history.replaceState(null, "", nextUrl);
+        } catch {
+            /* ignore */
+        }
+    }, [injectedClient, hasPendingRoute, showLaunchpad, activeView, activeThread, projects]);
 
     const openScratch = useStableCallback(async (instance?: string) => {
         try {
@@ -1408,39 +1463,43 @@ function HarnessWorkspace({ client: injectedClient }: AppProps) {
                 </Suspense>
             )}
 
-            <SpawnChildModal
-                open={modal.kind === "spawn"}
-                parentThread={modal.kind === "spawn" ? modal.parentThread : undefined}
-                drivers={state.drivers}
-                onClose={closeModal}
-                onSubmit={async (i) => {
-                    const tid = extractId(
-                        await client.createThread({
-                            projectId: i.parentThread.projectId,
-                            sid: i.parentThread.sid,
-                            parentThreadId: i.parentThread.id,
-                            name: i.name,
-                            title: i.name,
-                            origin: "user",
-                            driverInstanceId: i.driverInstanceId,
-                            executionMode: i.executionMode,
-                            worktree: i.worktree,
-                        }),
-                        "threadId",
-                        "thread",
-                    );
-                    if (tid) {
-                        selectThread(tid);
-                        if (i.task)
-                            await client.sendMessage({
-                                threadId: tid,
-                                message: i.task,
-                                mode: "followUp",
-                                executionMode: i.executionMode,
-                            });
-                    }
-                }}
-            />
+            {modal.kind === "spawn" && (
+                <Suspense fallback={null}>
+                    <LazySpawnChildModal
+                        open
+                        parentThread={modal.parentThread}
+                        drivers={state.drivers}
+                        onClose={closeModal}
+                        onSubmit={async (i) => {
+                            const tid = extractId(
+                                await client.createThread({
+                                    projectId: i.parentThread.projectId,
+                                    sid: i.parentThread.sid,
+                                    parentThreadId: i.parentThread.id,
+                                    name: i.name,
+                                    title: i.name,
+                                    origin: "user",
+                                    driverInstanceId: i.driverInstanceId,
+                                    executionMode: i.executionMode,
+                                    worktree: i.worktree,
+                                }),
+                                "threadId",
+                                "thread",
+                            );
+                            if (tid) {
+                                selectThread(tid);
+                                if (i.task)
+                                    await client.sendMessage({
+                                        threadId: tid,
+                                        message: i.task,
+                                        mode: "followUp",
+                                        executionMode: i.executionMode,
+                                    });
+                            }
+                        }}
+                    />
+                </Suspense>
+            )}
 
             {undoToast && (
                 <div className="toast-undo" role="status" data-testid="undo-toast">

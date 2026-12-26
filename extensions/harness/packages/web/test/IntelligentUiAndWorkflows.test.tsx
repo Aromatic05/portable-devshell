@@ -7,6 +7,7 @@ import { StepItemView } from "../src/components/chat/StepItemView.js";
 import { clearUiRenderStateCache, UiRenderView } from "../src/components/chat/UiRenderView.js";
 import { DiffPanel } from "../src/components/inspector/DiffPanel.js";
 import { Sidebar } from "../src/components/sidebar/Sidebar.js";
+import { setLocale } from "../src/lib/i18n.js";
 import {
     byId,
     click,
@@ -280,25 +281,93 @@ describe("ChatView turn actions (Edit from here, Fork from here, Load earlier, A
 });
 
 describe("Sidebar grouping, Settle & Undo Toast", () => {
-    it("hides side chats, groups shared groupId threads, and shows Snoozed/Settled sections", () => {
+    it("hides side chats, groups shared groupId threads, shows Snoozed in tree, and pins unified Settled bar", () => {
         const threads = [
             makeThread({ id: "t-1", title: "Model A", groupId: "g-1", groupName: "Parallel Run" }),
             makeThread({ id: "t-2", title: "Model B", groupId: "g-1", groupName: "Parallel Run" }),
             makeThread({ id: "t-side", title: "Side Q", parentThreadId: "t-1", isSideChat: true }),
             makeThread({ id: "t-snz", title: "Later Task", snoozedUntil: new Date(Date.now() + 3_600_000).toISOString() }),
             makeThread({ id: "t-set", title: "Done Task", lifecycle: "settled" }),
+            makeThread({ id: "t-arch", title: "Archived Task", lifecycle: "archived" }),
         ];
         render(<Sidebar {...makeSidebarProps({ threads, activeThreadId: "t-1" })} />);
         idHas("thread-group-g-1", "Parallel Run");
         expect(screen.queryByText("Side Q")).not.toBeInTheDocument();
         idHas("sidebar-snoozed-section", "Snoozed (1)");
-        idHas("sidebar-settled-dropzone", "Settled (1)");
+        const bar = byId("sidebar-settled-dropzone");
+        expect(bar).toHaveTextContent("Settled");
+        expect(bar).toHaveTextContent("2");
     });
 
-    it("settles a thread from context menu and undoes via 5-second Undo Toast", async () => {
+    it("opens inline Settled drill-down view with search, pagination (40 + Load more), 1-click Reopen, and Escape return", () => {
+        const onSettleThread = vi.fn();
+        const onUnarchiveThread = vi.fn();
+        const onSelectThread = vi.fn();
+        const settledThreads = Array.from({ length: 45 }, (_, i) =>
+            makeThread({
+                id: `t-set-${i}`,
+                title: i === 0 ? "Target Settled Session" : `Settled Item ${i}`,
+                lifecycle: i === 1 ? "archived" : "settled",
+                updatedAt: new Date(Date.now() - i * 60_000).toISOString(),
+                lastActivity: new Date(Date.now() - i * 60_000).toISOString(),
+            }),
+        );
+        const threads = [makeThread({ id: "t-active", title: "Active Work" }), ...settledThreads];
+        setLocale("zh-CN");
+        try {
+            render(
+                <Sidebar
+                    {...makeSidebarProps({
+                        threads,
+                        activeThreadId: "t-active",
+                        onSettleThread,
+                        onUnarchiveThread,
+                        onSelectThread,
+                    })}
+                />,
+            );
+            // Quick 1-click settle button on active row
+            clickId("thread-settle-btn-t-active");
+            expect(onSettleThread).toHaveBeenCalledWith("t-active", false);
+
+            // Pinned bottom bar shows 已搞定 + 45
+            const bar = byId("sidebar-settled-dropzone");
+            expect(bar).toHaveTextContent("已搞定");
+            expect(bar).toHaveTextContent("45");
+            click(bar);
+
+            const panel = byId("sidebar-settled-panel");
+            expect(panel).toHaveTextContent("已搞定");
+            expect(screen.getAllByTestId(/^settled-row-/u)).toHaveLength(40);
+            const loadMore = byId("sidebar-settled-load-more", panel);
+            expect(loadMore).toHaveTextContent("加载更多 (5)");
+            click(loadMore);
+            expect(screen.getAllByTestId(/^settled-row-/u)).toHaveLength(45);
+
+            // 1-click Reopen for settled & archived rows
+            clickId("settled-reopen-btn-t-set-0", panel);
+            expect(onSettleThread).toHaveBeenCalledWith("t-set-0", true);
+            clickId("settled-reopen-btn-t-set-1", panel);
+            expect(onUnarchiveThread).toHaveBeenCalledWith("t-set-1");
+
+            // Inline search inside settled panel
+            typeIn(screen.getByPlaceholderText("搜索已搞定会话..."), "Target Settled");
+            expect(screen.getAllByTestId(/^settled-row-/u)).toHaveLength(1);
+            click(within(panel).getByText("Target Settled Session"));
+            expect(onSelectThread).toHaveBeenCalledWith("t-set-0");
+
+            // Escape returns to Projects tree
+            keyDown(window, "Escape");
+            expect(screen.queryByTestId("sidebar-settled-panel")).not.toBeInTheDocument();
+            expect(byId("sidebar-projects-header")).toBeInTheDocument();
+        } finally {
+            setLocale("en");
+        }
+    });
+
+    it("settles a thread via quick button or context menu and undoes via 5-second Undo Toast", async () => {
         const { socket } = renderHarnessApp();
-        click(screen.getByLabelText("Thread actions for Build Harness WebUI"));
-        clickRole("menuitem", "Settle");
+        clickId("thread-settle-btn-t-main");
         await socket.wait({ type: "thread.settle", threadId: "t-main", unsettle: false });
         const toast = byId("undo-toast");
         expect(toast).toHaveTextContent(/Settled/i);
@@ -355,7 +424,9 @@ describe("DiffPanel AI commit message, Push, Create PR, and Copy file path", () 
         });
         const { container } = render(<StepItemView item={mcpItem} onOpenDiffTab={vi.fn()} onJumpToPath={vi.fn()} />);
         click(container.querySelector("button")!);
-        const frame = container.querySelector("iframe.uir-sandbox-frame") as HTMLIFrameElement;
-        expect(frame?.getAttribute("srcdoc")).toContain("MCP App Widget");
+        await waitFor(() => {
+            const frame = container.querySelector("iframe.uir-sandbox-frame") as HTMLIFrameElement | null;
+            expect(frame?.getAttribute("srcdoc")).toContain("MCP App Widget");
+        });
     });
 });

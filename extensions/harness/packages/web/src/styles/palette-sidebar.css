@@ -338,6 +338,42 @@
 .project-empty-hint {
     padding: 4px 10px;
 }
+.thread-row-actions {
+    position: absolute;
+    right: 4px;
+    top: 4px;
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+    opacity: 0;
+    background: var(--bg-elevated);
+    border-radius: var(--radius-xs);
+    padding: 1px;
+    box-shadow: 0 0 0 1px var(--border-hairline);
+}
+.thread-row-actions .thread-more-btn {
+    position: static;
+    opacity: 1;
+    background: transparent;
+}
+.thread-quick-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 22px;
+    height: 22px;
+    border-radius: var(--radius-xs);
+    color: var(--text-muted);
+    background: transparent;
+}
+.thread-quick-btn:hover,
+.thread-row-actions .thread-more-btn:hover {
+    background: var(--bg-hover);
+    color: var(--text-primary);
+}
+.thread-settle-btn:hover {
+    color: var(--accent-emerald);
+}
 .thread-more-btn {
     position: absolute;
     right: 4px;
@@ -587,6 +623,7 @@
     background: var(--bg-hover);
 }
 :is(.project-group-header:hover .project-action-btn, .project-action-btn:focus-visible),
+:is(.thread-row-wrap:hover .thread-row-actions, .thread-row-wrap:focus-within .thread-row-actions),
 :is(.thread-row-wrap:hover .thread-more-btn, .subagent-row-wrap:hover .thread-more-btn),
 .thread-more-btn:focus-visible {
     opacity: 1;
@@ -764,3 +801,113 @@
 .thread-cluster-header:hover { background: var(--bg-hover); }
 .thread-cluster-title { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .sidebar-dropzone--active, .thread-row-wrap--file-drop { outline: 1px dashed var(--accent-blue); background: var(--accent-blue-soft); border-radius: var(--radius-sm); }
+
+/* Pinned bottom "已搞定" (Settled) footer bar & inline drill-down panel */
+.sidebar-settled-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    width: 100%;
+    flex-shrink: 0;
+    padding: 11px 14px;
+    border-top: 1px solid var(--border-hairline);
+    background: transparent;
+    color: var(--text-secondary);
+    font-size: 13px;
+    font-weight: 450;
+    text-align: left;
+    transition: background 120ms ease, color 120ms ease;
+}
+.sidebar-settled-bar:hover {
+    background: var(--bg-hover);
+    color: var(--text-primary);
+}
+.sidebar-settled-bar-label {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+.sidebar-settled-bar-meta {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    flex-shrink: 0;
+    color: var(--text-muted);
+}
+.sidebar-settled-bar-count {
+    font-size: 13px;
+}
+.sidebar-settled-bar-chevron {
+    opacity: 0.75;
+}
+.sidebar-settled-panel {
+    display: flex;
+    flex-direction: column;
+    flex: 1;
+    min-height: 0;
+}
+.sidebar-settled-header {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 8px 10px 6px;
+    flex-shrink: 0;
+}
+.sidebar-settled-back-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 24px;
+    height: 24px;
+    border-radius: var(--radius-xs);
+    color: var(--text-secondary);
+}
+.sidebar-settled-back-btn:hover {
+    background: var(--bg-hover);
+    color: var(--text-primary);
+}
+.sidebar-settled-title {
+    flex: 1;
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--text-primary);
+}
+.sidebar-settled-count {
+    font-size: 11px;
+    color: var(--text-muted);
+    background: var(--bg-card);
+    padding: 1px 7px;
+    border-radius: 999px;
+}
+.sidebar-settled-search {
+    padding: 0 10px 6px;
+    flex-shrink: 0;
+}
+.sidebar-settled-list {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
+    padding: 2px 8px 12px;
+}
+.settled-row-project {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+.sidebar-settled-load-more {
+    margin-top: 6px;
+    padding: 7px 10px;
+    border-radius: var(--radius-sm);
+    border: 1px solid var(--border-subtle);
+    background: var(--bg-card);
+    color: var(--text-secondary);
+    font-size: 12px;
+    text-align: center;
+}
+.sidebar-settled-load-more:hover {
+    background: var(--bg-hover);
+    color: var(--text-primary);
+}
