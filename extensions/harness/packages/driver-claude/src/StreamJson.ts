@@ -93,7 +93,8 @@ export type ParsedClaudeEvent =
           response?: Record<string, unknown>;
           error?: string;
       }
-    | { kind: "tool_progress"; toolUseId: string; chunk: string; isCumulative?: boolean };
+    | { kind: "tool_progress"; toolUseId: string; chunk: string; isCumulative?: boolean }
+    | { kind: "thread_title_updated"; title: string };
 export interface ClaudeUserImageBlock {
     readonly mediaType: string;
     readonly data: string;
@@ -327,6 +328,13 @@ export function parseClaudeStreamLine(
         (type === "system" && /^(tool|task|mcp)_progress$/u.test(asString(raw.subtype) ?? ""))
     ) {
         return parseToolProgress(raw, type !== "tool_progress");
+    }
+    if (type === "custom-title" || type === "summary" || type === "system") {
+        const title =
+            type === "summary"
+                ? pickString(raw, "summary", "title")
+                : pickString(raw, "customTitle", "custom_title", "title");
+        if (title) return { kind: "thread_title_updated", title };
     }
     if (type === "stream_event") return isRecord(raw.event) ? parseStreamEvent(raw.event) : null;
     if (type === "assistant" && Array.isArray(content)) {

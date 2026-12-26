@@ -983,6 +983,12 @@ function onNotification(ts: TurnState, method: string, params: unknown): void {
         }
         return;
     }
+    if (kind === "session_info_update" || kind === "session_title_update") {
+        const title =
+            pickString(upd, "title", "name") ?? pickString(upd.sessionInfo, "title", "name");
+        if (!ts.suppress && title) ts.ctx.emit({ type: "thread_title_updated", title });
+        return;
+    }
     if (ts.suppress) return;
 
     if (kind === "agent_message_chunk" || kind === "agent_thought_chunk") {

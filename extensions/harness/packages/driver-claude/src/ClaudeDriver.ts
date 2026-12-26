@@ -1163,6 +1163,9 @@ class ClaudeTurnRunner {
             case "control_request":
                 this.handleControlRequest(parsed);
                 break;
+            case "thread_title_updated":
+                emit({ type: "thread_title_updated", title: parsed.title });
+                break;
         }
     }
 }
@@ -1426,6 +1429,101 @@ export class ClaudeCodeDriver implements EngineDriver {
 
     async steer(threadId: string, message: string): Promise<boolean> {
         return this.activeTurns.get(threadId)?.steer(message) ?? false;
+    }
+
+    async generateText(
+        instance: DriverInstanceConfig,
+        prompt: string,
+        systemPrompt?: string,
+        signal?: AbortSignal,
+    ): Promise<string | undefined> {
+        if (signal?.aborted) throw new Error("Aborted");
+        if (!prompt.trim()) return undefined;
+        const model = instance.model?.trim() || undefined;
+        const sys = systemPrompt?.trim() || undefined;
+        const args = [
+            "-p",
+            "--output-format",
+            "text",
+            "--no-session-persistence",
+            "--max-turns",
+            "1",
+            ...(model ? ["--model", model] : []),
+            ...(sys ? ["--system-prompt", sys] : []),
+        ];
+        const child = this.spawner(instance.command ?? "claude", args, {
+            env: buildChildEnv(this.baseEnv, instance, true),
+            stdio: ["pipe", "pipe", "pipe"],
+        });
+        if (!child.stdout) {
+            terminateChildProcess(child, this.abortGraceMs);
+            throw new Error("Claude stdout stream is unavailable");
+        }
+        return await new Promise<string | undefined>((resolve, reject) => {
+            let settled = false;
+            let stdout = "";
+            let stderr = "";
+            const outDec = new StringDecoder("utf8");
+            const errDec = new StringDecoder("utf8");
+            const done = (fn: () => void) => {
+                if (settled) return;
+                settled = true;
+                clearTimeout(timer);
+                signal?.removeEventListener("abort", onAbort);
+                fn();
+            };
+            const stop = (msg: string) => {
+                terminateChildProcess(child, this.abortGraceMs);
+                done(() => reject(new Error(msg)));
+            };
+            const onAbort = () => stop("Aborted");
+            const timer = setTimeout(
+                () => stop(`Claude generateText timed out after ${this.probeTimeoutMs}ms`),
+                this.probeTimeoutMs,
+            );
+            timer.unref?.();
+            signal?.addEventListener("abort", onAbort, { once: true });
+            if (signal?.aborted) return onAbort();
+
+            child.stdin?.on("error", () => {});
+            child.stdout!.on("data", (chunk: Buffer | string) => {
+                if (stdout.length < 65_536)
+                    stdout += typeof chunk === "string" ? chunk : outDec.write(chunk);
+            });
+            child.stderr?.on("data", (chunk: Buffer | string) => {
+                if (stderr.length < 16_384)
+                    stderr += typeof chunk === "string" ? chunk : errDec.write(chunk);
+            });
+            child.once("error", (err) => done(() => reject(err)));
+            child.once("close", (code, sig) => {
+                if (stdout.length < 65_536) stdout += outDec.end();
+                if (stderr.length < 16_384) stderr += errDec.end();
+                done(() => {
+                    if (code !== 0) {
+                        reject(
+                            new Error(
+                                stderr.trim() ||
+                                    stdout.trim() ||
+                                    (sig
+                                        ? `Claude generateText terminated by signal ${sig}`
+                                        : `Claude generateText exited with code ${code ?? -1}`),
+                            ),
+                        );
+                        return;
+                    }
+                    resolve(stdout.trim() || undefined);
+                });
+            });
+            try {
+                const stdin = writableStdin(child);
+                if (stdin) {
+                    stdin.write(prompt);
+                    stdin.end();
+                }
+            } catch (err) {
+                stop(formatErrorMessage(err));
+            }
+        });
     }
 
     async compactConversation(instance: DriverInstanceConfig, thread: ThreadRecord, signal?: AbortSignal) {

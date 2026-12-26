@@ -1033,3 +1033,82 @@ test("ClaudeCodeDriver cache TTL inference, rateLimitResetAt, compactConversatio
         await drv.dispose();
     }
 });
+
+test("ClaudeCodeDriver emits thread_title_updated and supports generateText", async () => {
+    const titleDrv = mkDriver(() =>
+        new FakeProc({
+            onLine: (m, p) => {
+                if (m.type !== "user") return;
+                p.raw('{"type":"custom-title","customTitle":"  Refactor auth middleware  "}');
+                p.raw('{"type":"summary","summary":"Auth middleware summary"}');
+                p.raw('{"type":"system","subtype":"session_title","title":"System title update"}');
+                p.raw('{"type":"result","subtype":"success","session_id":"s-title","result":"done"}');
+                p.finish(0);
+            },
+        }),
+    );
+    const { context, events } = mkCtx();
+    eq((await titleDrv.runTurn(mkInst(), context)).status, "completed");
+    deq(
+        ofType(events, "thread_title_updated").map((e) => e.title),
+        ["Refactor auth middleware", "Auth middleware summary", "System title update"],
+    );
+    await titleDrv.dispose();
+
+    let seenCmd = "";
+    let seenArgs: readonly string[] = [];
+    let seenEnv: Record<string, string | undefined> | undefined;
+    let seenStdin = "";
+    const genDrv = mkDriver((cmd, args, opts) => {
+        seenCmd = cmd;
+        seenArgs = args;
+        seenEnv = opts.env;
+        const p = new FakeProc();
+        p.stdin.on("data", (c: Buffer | string) => { seenStdin += c.toString(); });
+        p.stdin.on("end", () => {
+            p.stdout.write("  Concise Thread Title \n");
+            p.finish(0);
+        });
+        return p;
+    });
+    const out = await genDrv.generateText(
+        mkInst({ command: "/custom/claude", model: "claude-haiku-4-5", extraEnv: { FOO: "bar" } }),
+        "Summarize this conversation",
+        "Write a short title.",
+    );
+    eq(out, "Concise Thread Title");
+    eq(seenCmd, "/custom/claude");
+    eq(seenEnv?.FOO, "bar");
+    eq(seenStdin, "Summarize this conversation");
+    deq(seenArgs, [
+        "-p",
+        "--output-format",
+        "text",
+        "--no-session-persistence",
+        "--max-turns",
+        "1",
+        "--model",
+        "claude-haiku-4-5",
+        "--system-prompt",
+        "Write a short title.",
+    ]);
+
+    const failDrv = mkDriver(() => {
+        const p = new FakeProc();
+        p.stdin.on("end", () => {
+            p.stderr.write("CLI error");
+            p.finish(1);
+        });
+        return p;
+    });
+    await assert.rejects(() => failDrv.generateText(mkInst(), "hello"), /CLI error/);
+
+    let killed = false;
+    const ac = new AbortController();
+    const abortDrv = mkDriver(() => new FakeProc({ onKill: () => { killed = true; } }));
+    const pending = abortDrv.generateText(mkInst(), "wait", undefined, ac.signal);
+    ac.abort();
+    await assert.rejects(() => pending, /Aborted/);
+    eq(killed, true);
+    await Promise.all([genDrv.dispose(), failDrv.dispose(), abortDrv.dispose()]);
+});

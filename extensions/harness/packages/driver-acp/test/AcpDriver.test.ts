@@ -1690,3 +1690,25 @@ test("AcpDriver forkSession uses warm session/fork when advertised and falls bac
     deq(await cold.forkSession(mkInst(), t, { ...t, id: "thr-cold-2" }), { forked: false });
     await cold.dispose();
 });
+
+test("AcpDriver emits thread_title_updated for session_info_update and session_title_update", async () => {
+    const spawner = mockAcp({
+        sid: "acp-title-sid",
+        onPrompt: (_msg, p, st) => {
+            p.upd(st.sid, "session_info_update", { title: "Inspect database migration" });
+            p.upd(st.sid, "session_title_update", { title: "Fix migration rollback" });
+            p.upd(st.sid, "tool_call", tcObj("tc-1", "Run psql"));
+            p.tcu(st.sid, "tc-1", { status: "completed", rawOutput: "ok" });
+            p.msg(st.sid, "Done.");
+        },
+    });
+    const { res, events, driver } = await runAcp(spawner, {}, agyInst(), {
+        warmProcessIdleTtlMs: 0,
+    });
+    eq(res.status, "completed");
+    deq(
+        evOf(events, "thread_title_updated").map((e) => e.title),
+        ["Inspect database migration", "Fix migration rollback"],
+    );
+    await driver.dispose();
+});

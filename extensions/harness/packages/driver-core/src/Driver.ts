@@ -133,7 +133,8 @@ export type DriverTurnEvent =
           contextWindow?: number;
       }
     | { type: "compaction_applied"; summary: string; compactedUpToSeq?: number }
-    | { type: "plan_updated"; steps: readonly ThreadPlanStep[] };
+    | { type: "plan_updated"; steps: readonly ThreadPlanStep[] }
+    | { type: "thread_title_updated"; title: string };
 
 export interface DriverTurnContext {
     thread: ThreadRecord;

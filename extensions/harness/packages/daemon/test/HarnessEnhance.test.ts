@@ -16,7 +16,7 @@ import {
 import {
     BackgroundCompactionCache, KeepAwake, OrchestratorError, UI_RENDER_TOOL, VcsService,
     buildPortableHandoff, computeIdleCompactionDelayMs, formatRestartNote,
-    generateLightweightText, isBinaryFormat, loadRepoConfig, scanListeningPorts,
+    generateLightweightText, isBinaryFormat, isDefaultThreadTitle, loadRepoConfig, scanListeningPorts,
 } from "../src/index.js";
 
 import {
@@ -430,5 +430,95 @@ describe("Harness Daemon Enhancements: ContextLifecycle, Ops, VCS, FTS5, UI Rend
         deq([apiRes.status, apiRes.headers["content-encoding"], apiRes.headers.vary], [200, "gzip", "Accept-Encoding"]);
         const parsedApi = JSON.parse(gunzipSync(apiRes.body).toString("utf8")) as { items: StepItem[] };
         eq(parsedApi.items.length, 60);
+    });
+
+    it("7. Auto-title: default title detection, native thread_title_updated, skip redundant regen, & cross-driver generateText fallback", async (t) => {
+        for (const [title, path, expected] of [
+            ["", "/abc123/main", true],
+            ["main", "/abc123/main", true],
+            ["worker-1", "/abc123/main/worker-1", true],
+            ["新会话", "/abc123/main", true],
+            ["Scratch Session", "/abc123/main", true],
+            ["New session", "/abc123/main", true],
+            ["未命名会话", "/abc123/main", true],
+            ["branch-auth", "/abc123/main", true],
+            ["Fix auth redirect", "/abc123/main", false],
+        ] as const) eq(isDefaultThreadTitle({ title, path }), expected, `isDefaultThreadTitle(${title})`);
+
+        const native = createMockDriver("native");
+        const claude = createMockDriver("claude");
+        const acp = createMockDriver("acp");
+        const genCalls: Array<{ id: string; model?: string; prompt: string }> = [];
+        native.generateText = async (cfg, prompt) => {
+            genCalls.push({ id: cfg.id, model: cfg.model, prompt });
+            return "Fallback Generated Title";
+        };
+        claude.generateText = async (cfg, prompt) => {
+            genCalls.push({ id: cfg.id, model: cfg.model, prompt });
+            return "Claude Explicit Title";
+        };
+
+        const h = await createDaemonHarness(t, {
+            env: { OPENAI_API_KEY: "test-key" },
+            drivers: [native, claude, acp],
+        });
+        const { orch } = h;
+        const pid = await h.mkProj("TitleProj");
+        await h.run({ type: "settings.update", patch: { autoTitleEnabled: true, suggestedNextPromptEnabled: false } });
+
+        // 1) Native thread_title_updated applies cleaned title on default title & skips post-turn regen
+        const { threadId: tNative } = await h.mkThread(pid, { title: "新会话", driverInstanceId: "agy-acp" });
+        acp.onRunTurn = async (_i, ctx) => {
+            ctx.emit({ type: "thread_title_updated", title: "  Native ACP Title\nSecond line ignored  " });
+            return { status: "completed", assistantText: "Done" };
+        };
+        await h.sendWait(tNative, "Fix the auth flow");
+        await orch.effects.drain();
+        eq(h.th(tNative)?.title, "Native ACP Title");
+        eq(genCalls.length, 0);
+
+        // 2) Previously auto-titled thread accepts refined native title, until manually renamed
+        acp.onRunTurn = async (_i, ctx) => {
+            ctx.emit({ type: "thread_title_updated", title: "Refined ACP Title" });
+            return { status: "completed", assistantText: "Done 2" };
+        };
+        await h.sendWait(tNative, "Also handle refresh tokens");
+        eq(h.th(tNative)?.title, "Refined ACP Title");
+
+        await h.run({ type: "thread.update", threadId: tNative, title: "My Manual Title" });
+        acp.onRunTurn = async (_i, ctx) => {
+            ctx.emit({ type: "thread_title_updated", title: "Should Not Clobber" });
+            return { status: "completed", assistantText: "Done 3" };
+        };
+        await h.sendWait(tNative, "Another turn");
+        eq(h.th(tNative)?.title, "My Manual Title");
+
+        // 3) ACP thread without native title falls back to enabled Native driver's generateText using Native's own model
+        const { threadId: tFallback } = await h.mkThread(pid, {
+            title: "Scratch Session",
+            driverInstanceId: "agy-acp",
+            model: "acp-only-model",
+        });
+        acp.onRunTurn = async () => ({ status: "completed", assistantText: "Investigated build failure" });
+        await h.sendWait(tFallback, "Debug CI build failure");
+        await orch.effects.drain();
+        eq(h.th(tFallback)?.title, "Fallback Generated Title");
+        eq(genCalls.length, 1);
+        eq(genCalls[0]?.id, "native-default");
+        eq(genCalls[0]?.model, "gpt-5.4");
+
+        // 4) Explicit textGenDriverInstanceId + textGenModel uses that driver & model
+        await h.run({
+            type: "settings.update",
+            patch: {
+                textGenDriverInstanceId: "claude-cli",
+                textGenModel: "claude-haiku-4-5",
+            },
+        });
+        await h.run({ type: "thread.regenerate_title", threadId: tFallback });
+        eq(h.th(tFallback)?.title, "Claude Explicit Title");
+        eq(genCalls.length, 2);
+        eq(genCalls[1]?.id, "claude-cli");
+        eq(genCalls[1]?.model, "claude-haiku-4-5");
     });
 });

@@ -267,6 +267,11 @@ function capToolCallOutput(text: string): string {
     const tail = Math.max(0, MAX_TOOL_CALL_OUTPUT_BYTES - head - markerBytes);
     return `${sliceUtf8(buf, head, false)}${TOOL_OUTPUT_TRUNCATION_MARKER}${sliceUtf8(buf, tail, true)}`;
 }
+const OPTIONAL_GLOBAL_SETTING_KEYS = [
+    "titleInstructions",
+    "textGenDriverInstanceId",
+    "textGenModel",
+] as const;
 function mergeGlobalSettings(
     raw: Partial<C.GlobalSettings> | undefined,
     updatedAt?: string,
@@ -275,6 +280,10 @@ function mergeGlobalSettings(
     if (raw) {
         for (const key of Object.keys(DEFAULT_GLOBAL_SETTINGS) as Array<keyof C.GlobalSettings>) {
             if (raw[key] !== undefined) out[key] = raw[key];
+        }
+        for (const key of OPTIONAL_GLOBAL_SETTING_KEYS) {
+            const val = raw[key];
+            if (typeof val === "string" && val.trim()) out[key] = val.trim();
         }
     }
     const ts = updatedAt ?? raw?.updatedAt;

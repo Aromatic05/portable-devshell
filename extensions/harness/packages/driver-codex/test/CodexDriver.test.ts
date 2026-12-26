@@ -1008,3 +1008,25 @@ test("CodexDriver compactConversation, forkSession, steer receipt guard, and rat
     deq([rlRes.status, rlRes.rateLimitResetAt], ["failed", "2026-12-26T20:00:00.000Z"]);
     await rlDrv.dispose();
 });
+
+test("CodexDriver emits thread_title_updated for thread/name/updated and thread/title/updated", async () => {
+    const drv = mkDriver(
+        mkAppServer({
+            threadId: "title-thr",
+            turnId: "title-turn",
+            autoComplete: false,
+            onTurn: (p) => {
+                p.notify("thread/name/updated", { threadId: "title-thr", threadName: "Fix OAuth callback" });
+                p.notify("thread/title/updated", { threadId: "title-thr", title: "Refined OAuth callback fix" });
+                p.notify("turn/completed", { turn: { id: "title-turn", status: "completed" } });
+            },
+        }).spawner,
+    );
+    const { context, events } = mkCtx();
+    eq((await drv.runTurn(mkInst(), context)).status, "completed");
+    deq(
+        ofType(events, "thread_title_updated").map((e) => e.title),
+        ["Fix OAuth callback", "Refined OAuth callback fix"],
+    );
+    await drv.dispose();
+});

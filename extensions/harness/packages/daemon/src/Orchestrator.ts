@@ -43,6 +43,7 @@ import {
     type DriverTurnEvent,
     type DriverUserInputRequest,
     type DriverUserInputResponse,
+    type EngineDriver,
 } from "@portable-devshell/harness-driver-core";
 import { NativeDriver } from "@portable-devshell/harness-driver-native";
 
@@ -108,6 +109,17 @@ const TOOL_PROGRESS_THROTTLE_MS = 100;
 const MAX_LIMIT_AUTO_RESUME_MS = 24 * 3_600_000;
 const ACTIVE_CHECKOUT_STATES = new Set<C.RunState>("starting running waiting_approval settling".split(" ") as C.RunState[]);
 const CONTEXT_OVERFLOW_RE = /context[_\s-]*(?:length|window|limit)|prompt is too long|too many tokens|maximum context/iu;
+const DEFAULT_THREAD_TITLE_RE =
+    /^(?:main|New thread|New session|Scratch Session|Untitled thread|新会话|未命名会话|branch-)/iu;
+export function isDefaultThreadTitle(thread: Pick<C.ThreadRecord, "title" | "path">): boolean {
+    const title = thread.title.trim();
+    if (!title || DEFAULT_THREAD_TITLE_RE.test(title)) return true;
+    try {
+        return title === parseAgentPath(thread.path).name;
+    } catch {
+        return false;
+    }
+}
 const IGNORED_WS_DIRS = new Set([
     ".git",
     "node_modules",
@@ -682,6 +694,7 @@ interface TurnStreamState {
         promptCacheExpiresAt?: string;
         contextWindow?: number;
     };
+    nativeTitleUpdated?: boolean;
     readonly flushToolProg: (callId: string) => void;
 }
 
@@ -714,6 +727,7 @@ export class HarnessOrchestrator {
     readonly #abortEpochs = new Map<string, number>();
     readonly #queuedTurnsByThread = new Map<string, QueuedTurnEntry[]>();
     readonly #autoWakeupCounts = new Map<string, number>();
+    readonly #autoTitledThreads = new Set<string>();
     readonly #threadAvailableCommands = new Map<string, readonly C.SlashCommandDescriptor[]>();
     readonly #threadToolSurfaceStats = new Map<string, C.ThreadToolSurfaceStats>();
     readonly #diffCache = new Map<string, { diff: C.DiffFileRecord[]; fetchedAt: number }>();
@@ -2819,6 +2833,8 @@ export class HarnessOrchestrator {
             isBot: (cmd.isBot ?? ex.isBot) === true ? (true as const) : undefined,
             botPersona: cmd.botPersona === null ? undefined : (cmd.botPersona ?? ex.botPersona),
         })!;
+        if (cmd.title !== undefined && cmd.title.trim() && cmd.title.trim() !== ex.title)
+            this.#autoTitledThreads.delete(ex.id);
         if (cmd.snoozedUntil !== undefined) this.#scheduleSnoozeWake(updated);
         if (cmd.usageLimitAutoResume === false) this.#clearTimer(`limit-resume:${updated.id}`);
         if (cmd.archived === true)
@@ -3007,13 +3023,54 @@ export class HarnessOrchestrator {
     ): Promise<string> {
         const gs = this.store.getGlobalSettings();
         const project = this.store.getProject(thread.projectId);
-        const cfg = this.store.getDriverConfig(project?.textGenDriverInstanceId ?? gs.textGenDriverInstanceId ?? thread.driverInstanceId);
-        const drv = cfg?.enabled ? this.registry.get(cfg.driver) : undefined;
-        const model = project?.textGenModel ?? gs.textGenModel ?? cfg?.model;
+        const explicitId = project?.textGenDriverInstanceId ?? gs.textGenDriverInstanceId;
+        const explicitModel = project?.textGenModel ?? gs.textGenModel;
+        const rank: Record<C.DriverKind, number> = { native: 0, claude: 1, codex: 2, acp: 3 };
+        const seen = new Set<string>();
+        const candidates: Array<{
+            cfg: C.DriverInstanceConfig;
+            gen: NonNullable<EngineDriver["generateText"]>;
+            model?: string;
+        }> = [];
+        const add = (cfg: C.DriverInstanceConfig | undefined, modelOverride?: string) => {
+            if (!cfg?.enabled || seen.has(cfg.id)) return;
+            const drv = this.registry.get(cfg.driver);
+            if (!drv?.generateText) return;
+            seen.add(cfg.id);
+            candidates.push({
+                cfg,
+                gen: drv.generateText.bind(drv),
+                model: modelOverride ?? cfg.model,
+            });
+        };
+        if (explicitId) add(this.store.getDriverConfig(explicitId), explicitModel);
+        add(this.store.getDriverConfig(thread.driverInstanceId));
+        const others = this.store
+            .listDriverConfigs()
+            .filter((c) => c.enabled && !seen.has(c.id))
+            .sort(
+                (a, b) =>
+                    (isMockDriver(a) ? 1 : 0) - (isMockDriver(b) ? 1 : 0) ||
+                    (rank[a.driver] ?? 9) - (rank[b.driver] ?? 9),
+            );
+        for (const c of others) add(c);
+
         return await generateLightweightText(
             kind,
             compactObj({ text, instructions }) as { text: string; instructions?: string },
-            cfg && drv?.generateText ? (p, s) => drv.generateText!(model ? { ...cfg, model } : cfg, p, s) : undefined,
+            candidates.length
+                ? async (p, s) => {
+                      for (const { cfg, gen, model } of candidates) {
+                          try {
+                              const out = await gen(model ? { ...cfg, model } : cfg, p, s);
+                              if (out?.trim()) return out;
+                          } catch {
+                              /* try next candidate */
+                          }
+                      }
+                      return undefined;
+                  }
+                : undefined,
         );
     }
     async #handleRegenerateTitle(threadId: string): Promise<C.JsonValue> {
@@ -3024,6 +3081,7 @@ export class HarnessOrchestrator {
         const src = [firstUser?.text, firstAsst?.text?.slice(0, 400)].filter(Boolean).join("\n\n");
         const title = await this.#generateTextForThread(th, "thread_title", src || th.title, this.store.getGlobalSettings().titleInstructions);
         this.#patchThread(threadId, { title });
+        this.#autoTitledThreads.add(threadId);
         return { threadId, title };
     }
     async #drainActiveForMutation(threadId: string): Promise<void> {
@@ -3760,6 +3818,25 @@ export class HarnessOrchestrator {
                     scope,
                 );
                 return;
+            case "thread_title_updated": {
+                if (!this.store.getGlobalSettings().autoTitleEnabled) return;
+                const title =
+                    ev.title
+                        .split(/\r?\n/u)
+                        .map((l) => l.trim())
+                        .find(Boolean)
+                        ?.replace(/\s+/gu, " ")
+                        .slice(0, 80)
+                        .trim() ?? "";
+                if (!title) return;
+                const latest = this.store.getThread(threadId);
+                if (!latest || (!isDefaultThreadTitle(latest) && !this.#autoTitledThreads.has(threadId)))
+                    return;
+                if (latest.title !== title) this.#patchThread(latest, { title });
+                this.#autoTitledThreads.add(threadId);
+                st.nativeTitleUpdated = true;
+                return;
+            }
         }
     }
     async #maybeSendChannelFallback(
@@ -4169,7 +4246,7 @@ export class HarnessOrchestrator {
             if (finalState === "completed") {
                 if (workPath)
                     this.#schedulePostTurnVcs(latestThread, turnId, workPath, loc.isLocalHost);
-                this.#schedulePostTurnLifecycle(threadId, cw);
+                this.#schedulePostTurnLifecycle(threadId, cw, st.nativeTitleUpdated);
             }
             if (finalState === "completed" || finalState === "failed") {
                 this.#maybeWakeParent(
@@ -4254,7 +4331,11 @@ export class HarnessOrchestrator {
         this.store.listPendingApprovals(threadId).length > 0 ||
         this.store.listPendingQuestions(threadId).length > 0 ||
         this.store.listChildThreads(threadId).some((c) => c.lifecycle === "alive" && ACTIVE_CHECKOUT_STATES.has(c.runState));
-    #schedulePostTurnLifecycle(threadId: string, contextWindow?: number): void {
+    #schedulePostTurnLifecycle(
+        threadId: string,
+        contextWindow?: number,
+        nativeTitleUpdated?: boolean,
+    ): void {
         const cur = this.store.getThread(threadId);
         if (cur?.lifecycle !== "alive") return;
         const gs = this.store.getGlobalSettings();
@@ -4280,8 +4361,11 @@ export class HarnessOrchestrator {
                         this.#bgCompaction.set(threadId, { sourceSeq, driverInstanceId: latest.driverInstanceId, ...compactObj({ model: latest.model }), summary, compactedUpToSeq: sourceSeq, createdAt: new Date().toISOString() });
                 });
         }
-        if (gs.autoTitleEnabled && turns.length === 1 && (cur.title === parseAgentPath(cur.path).name || /^(main|New thread|branch-)/u.test(cur.title)))
-            enqueueWakeup("title", async () => { await this.#handleRegenerateTitle(threadId); });
+        if (gs.autoTitleEnabled && !nativeTitleUpdated && turns.length === 1 && isDefaultThreadTitle(cur))
+            enqueueWakeup("title", async () => {
+                const latest = this.store.getThread(threadId);
+                if (latest && isDefaultThreadTitle(latest)) await this.#handleRegenerateTitle(threadId);
+            });
         if (gs.suggestedNextPromptEnabled !== false && !cur.isSideChat)
             enqueueWakeup("suggest", async () => {
                 const latest = this.store.getThread(threadId);

@@ -1114,6 +1114,11 @@ function handleCodexNotification(state: CodexNotifState, method: string, params:
         state.lastRateLimitResetAt = limits.windows.find((w) => w.resetsAt)?.resetsAt ?? state.lastRateLimitResetAt;
         const hit = limits.windows.find((w) => w.resetsAt && (w.usedPercent >= 100 || w.remainingPercent <= 0));
         if (hit?.resetsAt) state.rateLimitResetAt = hit.resetsAt;
+    } else if (method === "thread/name/updated" || method === "thread/title/updated") {
+        const title =
+            pickString(payload, "threadName", "thread_name", "name", "title") ??
+            pickString(payload.thread, "threadName", "thread_name", "name", "title");
+        if (title) context.emit({ type: "thread_title_updated", title });
     } else if (method === "thread/tokenUsage/updated" || method === "turn/tokenUsage") {
         recordCodexTokenUsage(state, payload);
     } else if (method === "turn/completed") {
