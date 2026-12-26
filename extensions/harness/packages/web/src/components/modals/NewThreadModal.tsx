@@ -1,8 +1,10 @@
-import type {
-    ApprovalProfile,
-    DriverStatusEntry,
-    ExecutionMode,
-    ProjectRecord,
+import {
+    DEFAULT_GLOBAL_SETTINGS,
+    type ApprovalProfile,
+    type DriverStatusEntry,
+    type ExecutionMode,
+    type GlobalSettings,
+    type ProjectRecord,
 } from "@portable-devshell/harness-contracts";
 import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { formatApprovalProfileLabel, formatDriverLabel } from "../../lib/format.js";
@@ -32,6 +34,7 @@ export interface NewThreadModalProps {
     open: boolean;
     projects: readonly ProjectRecord[];
     drivers: readonly DriverStatusEntry[];
+    globalSettings?: GlobalSettings;
     initialProjectId?: string;
     onOpenScratchSession?: () => void | Promise<void>;
     onClose: () => void;
@@ -56,25 +59,32 @@ const APPROVAL_PROFILE_VALUES: readonly ApprovalProfile[] = [
 function NewThreadForm({
     projects,
     drivers,
+    globalSettings,
     initialProjectId,
     onOpenScratchSession,
     onClose,
     onSubmit,
 }: Omit<NewThreadModalProps, "open">) {
+    const effectiveGlobal = globalSettings ?? DEFAULT_GLOBAL_SETTINGS;
     const initialProject = projects.find((p) => p.id === initialProjectId) ?? projects[0];
+    const initialDriverId = resolveProjectDriverId(initialProject, drivers);
+    const initialDriver = drivers.find((d) => d.config.id === initialDriverId);
+
     const [projectId, setProjectId] = useState(initialProject?.id ?? "");
     const [title, setTitle] = useState("");
-    const [driverInstanceId, setDriverInstanceId] = useState(() =>
-        resolveProjectDriverId(initialProject, drivers),
-    );
+    const [driverInstanceId, setDriverInstanceId] = useState(initialDriverId);
     const [model, setModel] = useState(initialProject?.defaultModel ?? "");
     const [approvalProfile, setApprovalProfile] = useState<ApprovalProfile | "">(
         initialProject?.defaultApprovalProfile ?? "",
     );
     const [executionMode, setExecutionMode] = useState<ExecutionMode>(
-        initialProject?.defaultExecutionMode ?? "local-hybrid",
+        initialProject?.defaultExecutionMode ??
+            initialDriver?.config.defaultExecutionMode ??
+            effectiveGlobal.defaultExecutionMode,
     );
-    const [worktree, setWorktree] = useState(initialProject?.gitWorktreeDefault ?? false);
+    const [worktree, setWorktree] = useState(
+        initialProject?.gitWorktreeDefault ?? effectiveGlobal.defaultWorktree,
+    );
     const [submitting, setSubmitting] = useState(false);
     const [error, setError] = useState<string | undefined>(undefined);
 
@@ -85,15 +95,28 @@ function NewThreadForm({
         if (projectId.length === 0 && projects.length > 0) {
             const target = projects.find((p) => p.id === initialProjectId) ?? projects[0];
             if (target !== undefined) {
+                const resolvedDrvId = resolveProjectDriverId(target, drivers);
+                const resolvedDrv = drivers.find((d) => d.config.id === resolvedDrvId);
                 setProjectId(target.id);
-                setDriverInstanceId(resolveProjectDriverId(target, drivers));
-                setExecutionMode(target.defaultExecutionMode ?? "local-hybrid");
-                setWorktree(target.gitWorktreeDefault ?? false);
+                setDriverInstanceId(resolvedDrvId);
+                setExecutionMode(
+                    target.defaultExecutionMode ??
+                        resolvedDrv?.config.defaultExecutionMode ??
+                        effectiveGlobal.defaultExecutionMode,
+                );
+                setWorktree(target.gitWorktreeDefault ?? effectiveGlobal.defaultWorktree);
                 setModel(target.defaultModel ?? "");
                 setApprovalProfile(target.defaultApprovalProfile ?? "");
             }
         }
-    }, [projects, projectId, initialProjectId, drivers]);
+    }, [
+        projects,
+        projectId,
+        initialProjectId,
+        drivers,
+        effectiveGlobal.defaultExecutionMode,
+        effectiveGlobal.defaultWorktree,
+    ]);
 
     // Sync preferred driver if drivers arrive after mount and current selection is disabled/empty
     useEffect(() => {
@@ -115,9 +138,15 @@ function NewThreadForm({
         const nextProject = projects.find((p) => p.id === nextProjectId);
         if (nextProject !== undefined) {
             userTouchedDriverRef.current = false;
-            setDriverInstanceId(resolveProjectDriverId(nextProject, drivers));
-            setExecutionMode(nextProject.defaultExecutionMode ?? "local-hybrid");
-            setWorktree(nextProject.gitWorktreeDefault ?? false);
+            const resolvedDrvId = resolveProjectDriverId(nextProject, drivers);
+            const resolvedDrv = drivers.find((d) => d.config.id === resolvedDrvId);
+            setDriverInstanceId(resolvedDrvId);
+            setExecutionMode(
+                nextProject.defaultExecutionMode ??
+                    resolvedDrv?.config.defaultExecutionMode ??
+                    effectiveGlobal.defaultExecutionMode,
+            );
+            setWorktree(nextProject.gitWorktreeDefault ?? effectiveGlobal.defaultWorktree);
             setModel(nextProject.defaultModel ?? "");
             setApprovalProfile(nextProject.defaultApprovalProfile ?? "");
         }
@@ -201,8 +230,20 @@ function NewThreadForm({
         return opts;
     }, [selectedDriver, model]);
 
+    const selectedProject = useMemo(
+        () => projects.find((p) => p.id === projectId),
+        [projects, projectId],
+    );
+    const inheritedApproval: ApprovalProfile =
+        selectedProject?.defaultApprovalProfile ??
+        selectedDriver?.config.defaultApprovalProfile ??
+        effectiveGlobal.defaultApprovalProfile;
+
     const approvalOptions: PopoverMenuOption[] = [
-        { value: "", label: "Project default" },
+        {
+            value: "",
+            label: `Default (${formatApprovalProfileLabel(inheritedApproval)})`,
+        },
         ...APPROVAL_PROFILE_VALUES.map((profile) => ({
             value: profile,
             label: formatApprovalProfileLabel(profile),
@@ -210,8 +251,21 @@ function NewThreadForm({
     ];
 
     const execModeOptions: PopoverMenuOption[] = [
-        { value: "local-hybrid", label: "local-hybrid" },
-        { value: "devshell-strict", label: "devshell-strict" },
+        {
+            value: "local-hybrid",
+            label: "Hybrid",
+            description: "DevShell + driver native tools",
+        },
+        {
+            value: "devshell-strict",
+            label: "Full DevShell",
+            description: "All file & shell calls via DevShell",
+        },
+        {
+            value: "devshell-disabled",
+            label: "DevShell Off",
+            description: "Disable DevShell tool bridge",
+        },
     ];
 
     const handleStartScratch = async (): Promise<void> => {
@@ -243,7 +297,7 @@ function NewThreadForm({
                 title: title.trim().length > 0 ? title.trim() : undefined,
                 driverInstanceId: driverInstanceId.length > 0 ? driverInstanceId : undefined,
                 model: model.trim().length > 0 ? model.trim() : undefined,
-                approvalProfile: approvalProfile !== "" ? approvalProfile : undefined,
+                approvalProfile: approvalProfile !== "" ? approvalProfile : inheritedApproval,
                 executionMode,
                 worktree,
             });
@@ -403,6 +457,7 @@ export function NewThreadModal({
     open,
     projects,
     drivers,
+    globalSettings,
     initialProjectId,
     onOpenScratchSession,
     onClose,
@@ -414,6 +469,7 @@ export function NewThreadModal({
                 <NewThreadForm
                     projects={projects}
                     drivers={drivers}
+                    globalSettings={globalSettings}
                     initialProjectId={initialProjectId}
                     onOpenScratchSession={onOpenScratchSession}
                     onClose={onClose}

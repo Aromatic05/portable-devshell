@@ -929,6 +929,294 @@
     flex-wrap: wrap;
 }
 
+/* Global Settings Header & T3-Style Key-Value Rows */
+.settings-general-header {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 12px;
+    flex-wrap: wrap;
+    padding-bottom: 10px;
+    border-bottom: 1px solid var(--border-hairline);
+}
+
+.settings-rows-card {
+    padding: 0;
+    gap: 0;
+    overflow: hidden;
+}
+
+.settings-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 16px;
+    padding: 12px 14px;
+    border-bottom: 1px solid var(--border-hairline);
+    min-width: 0;
+}
+
+.settings-row:last-child {
+    border-bottom: none;
+}
+
+.settings-row-copy {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+    flex: 1;
+}
+
+.settings-row-label {
+    font-size: 13px;
+    font-weight: 500;
+    color: var(--text-primary);
+    line-height: 1.35;
+}
+
+.settings-row-desc {
+    font-size: 12px;
+    color: var(--text-muted);
+    line-height: 1.4;
+}
+
+.settings-row-warning {
+    color: var(--accent-rose-text);
+    font-weight: 500;
+}
+
+.settings-row-control {
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    flex-shrink: 0;
+    max-width: 100%;
+}
+
+.settings-row-control--menu {
+    min-width: 200px;
+}
+
+.settings-segmented {
+    display: inline-flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 2px;
+    padding: 2px;
+    border-radius: var(--radius-sm);
+    border: 1px solid var(--border-subtle);
+    background: var(--bg-input);
+    max-width: 100%;
+}
+
+.settings-segmented-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 5px;
+    min-height: 28px;
+    padding: 4px 9px;
+    border: 1px solid transparent;
+    border-radius: calc(var(--radius-sm) - 2px);
+    background: transparent;
+    color: var(--text-secondary);
+    font-size: 12px;
+    font-weight: 500;
+    line-height: 1.2;
+    cursor: pointer;
+    white-space: nowrap;
+    transition:
+        background-color 110ms ease,
+        color 110ms ease,
+        border-color 110ms ease;
+}
+
+.settings-segmented-btn:hover:not(:disabled) {
+    color: var(--text-primary);
+    background: var(--bg-hover);
+}
+
+.settings-segmented-btn:disabled {
+    opacity: 0.55;
+    cursor: not-allowed;
+}
+
+.settings-segmented-btn--active {
+    background: var(--bg-active);
+    border-color: var(--border-subtle);
+    color: var(--text-primary);
+    box-shadow: var(--shadow-sm);
+}
+
+.settings-segmented-btn--danger {
+    color: var(--accent-rose-text);
+}
+
+.settings-segmented-btn--danger:hover:not(:disabled) {
+    background: var(--accent-rose-soft);
+    color: var(--accent-rose-text);
+}
+
+.settings-segmented-btn--danger.settings-segmented-btn--active {
+    background: var(--accent-rose-soft);
+    border-color: var(--accent-rose-border);
+    color: var(--accent-rose-text);
+}
+
+.settings-segmented-hint {
+    font-size: 10.5px;
+    font-weight: 500;
+    color: var(--text-muted);
+}
+
+.settings-segmented-btn--active .settings-segmented-hint {
+    color: var(--accent-blue-text);
+}
+
+/* Attached Environments List & Remote Directory Browser */
+.attached-env-list {
+    display: flex;
+    flex-direction: column;
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--radius-md);
+    overflow: hidden;
+    background: var(--bg-card);
+}
+
+.attached-env-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 10px 12px;
+    border-bottom: 1px solid var(--border-hairline);
+    min-width: 0;
+}
+
+.attached-env-row:last-child {
+    border-bottom: none;
+}
+
+.attached-env-row--primary {
+    background: var(--bg-elevated);
+}
+
+.attached-env-main {
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+    min-width: 0;
+    flex: 1;
+}
+
+.attached-env-head {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px;
+    min-width: 0;
+}
+
+.attached-env-instance {
+    font-size: 12.5px;
+    font-weight: 600;
+    color: var(--text-primary);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.attached-env-path {
+    font-size: 11.5px;
+    color: var(--text-muted);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.attached-env-form-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+    gap: 10px;
+}
+
+.attached-env-path-input-row {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+}
+
+.attached-env-path-input-row > :first-child {
+    flex: 1;
+    min-width: 0;
+}
+
+.attached-env-browser {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding: 10px;
+    border-radius: var(--radius-sm);
+    border: 1px solid var(--border-subtle);
+    background: var(--bg-panel);
+}
+
+.attached-env-browser-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    flex-wrap: wrap;
+}
+
+.attached-env-browser-path {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 11.5px;
+    color: var(--text-secondary);
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.attached-env-browser-actions {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    flex-shrink: 0;
+}
+
+.attached-env-browser-list {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    max-height: 168px;
+    overflow-y: auto;
+}
+
+.attached-env-browser-item {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    width: 100%;
+    padding: 6px 8px;
+    border: none;
+    border-radius: var(--radius-xs);
+    background: transparent;
+    color: var(--text-primary);
+    font-size: 12px;
+    text-align: left;
+    cursor: pointer;
+}
+
+.attached-env-browser-item:hover {
+    background: var(--bg-hover);
+}
+
 /* Responsive Narrow-Viewport Collapse: 56px Icon Rail (NO stacked vertical squeeze) */
 @media (max-width: 720px) {
     .ui-dialog.settings-dialog {
@@ -992,5 +1280,104 @@
 
     .env-kv-row {
         grid-template-columns: 1fr;
+    }
+
+    .attached-env-form-grid {
+        grid-template-columns: 1fr;
+    }
+}
+
+/* Mobile Narrow Screens (<= 640px, verified down to 375px with zero horizontal overflow) */
+@media (max-width: 640px) {
+    .settings-content-body {
+        padding: 12px;
+    }
+
+    .settings-scope-bar {
+        padding: 8px 12px;
+        gap: 8px;
+    }
+
+    .settings-scope-picker {
+        min-width: 0;
+        max-width: 100%;
+    }
+
+    .settings-row {
+        flex-direction: column;
+        align-items: stretch;
+        gap: 10px;
+        padding: 12px;
+    }
+
+    .settings-row-control {
+        width: 100%;
+        justify-content: flex-start;
+    }
+
+    .settings-row-control--menu {
+        min-width: 0;
+        width: 100%;
+    }
+
+    .settings-row-control--menu > *,
+    .settings-row-control select,
+    .settings-row-control input {
+        width: 100%;
+        min-height: 36px;
+    }
+
+    .settings-segmented {
+        display: flex;
+        flex-wrap: wrap;
+        width: 100%;
+    }
+
+    .settings-segmented-btn {
+        flex: 1 1 auto;
+        min-height: 36px;
+        padding: 6px 10px;
+        white-space: normal;
+        text-align: center;
+    }
+
+    .attached-env-row {
+        flex-direction: column;
+        align-items: stretch;
+        gap: 8px;
+    }
+
+    .attached-env-row > button {
+        align-self: flex-start;
+        min-height: 36px;
+    }
+
+    .attached-env-path-input-row {
+        flex-direction: column;
+        align-items: stretch;
+    }
+
+    .attached-env-path-input-row > button,
+    .attached-env-path-input-row > input {
+        width: 100%;
+        min-height: 36px;
+    }
+
+    .attached-env-browser-item {
+        min-height: 36px;
+    }
+
+    .theme-choice-grid {
+        grid-template-columns: 1fr;
+    }
+
+    .settings-form-actions {
+        flex-direction: column;
+        align-items: stretch;
+        gap: 8px;
+    }
+
+    .settings-form-actions button {
+        min-height: 36px;
     }
 }

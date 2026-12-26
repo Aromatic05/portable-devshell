@@ -33,6 +33,7 @@ import type { SettingsTabId } from "../modals/SettingsModal.js";
 import { Button } from "../ui/Button.js";
 import {
     ArchiveIcon,
+    BotIcon,
     BrainIcon,
     CheckIcon,
     ChevronDownIcon,
@@ -76,12 +77,17 @@ export interface SidebarProps {
     threads: readonly ThreadRecord[];
     drivers: readonly DriverStatusEntry[];
     activeThreadId?: string;
+    activeView?: "chat" | "bots";
+    botsCount?: number;
+    runningBotsCount?: number;
+    confirmThreadDelete?: boolean;
     pinnedThreadIds: ReadonlySet<string>;
     theme: ThemeMode;
     collapsed: boolean;
     mobileOpen: boolean;
     onSelectThread: (threadId: string) => void;
     onOpenLaunchpad: () => void;
+    onOpenBots?: () => void;
     onToggleTheme: () => void;
     onToggleCollapse: () => void;
     onOpenNewThread: (projectId?: string) => void;
@@ -155,12 +161,17 @@ export function Sidebar({
     threads,
     drivers,
     activeThreadId,
+    activeView = "chat",
+    botsCount = 0,
+    runningBotsCount = 0,
+    confirmThreadDelete = true,
     pinnedThreadIds,
     theme,
     collapsed,
     mobileOpen,
     onSelectThread,
     onOpenLaunchpad,
+    onOpenBots,
     onToggleTheme,
     onToggleCollapse,
     onOpenNewThread,
@@ -1091,6 +1102,39 @@ export function Sidebar({
                     </Button>
                 </div>
 
+                {onOpenBots !== undefined ? (
+                    <div className="sidebar-nav-section">
+                        <button
+                            type="button"
+                            className={`sidebar-nav-btn${activeView === "bots" ? " sidebar-nav-btn--active" : ""}`}
+                            aria-current={activeView === "bots" ? "page" : undefined}
+                            data-testid="sidebar-bots-btn"
+                            onClick={() => {
+                                onOpenBots();
+                                onCloseMobile();
+                            }}
+                        >
+                            <BotIcon size={14} className="sidebar-nav-icon" />
+                            <span className="sidebar-nav-label">Bots</span>
+                            {runningBotsCount > 0 ? (
+                                <span
+                                    className="sidebar-nav-badge sidebar-nav-badge--running tabular-nums"
+                                    title={`${runningBotsCount} running bot${runningBotsCount === 1 ? "" : "s"}`}
+                                >
+                                    {runningBotsCount}
+                                </span>
+                            ) : botsCount > 0 ? (
+                                <span
+                                    className="sidebar-nav-badge tabular-nums"
+                                    title={`${botsCount} configured bot${botsCount === 1 ? "" : "s"}`}
+                                >
+                                    {botsCount}
+                                </span>
+                            ) : null}
+                        </button>
+                    </div>
+                ) : null}
+
                 {pendingDelete !== undefined ? (
                     <div
                         className="sidebar-confirm-bar"
@@ -1612,10 +1656,14 @@ export function Sidebar({
                                 role="menuitem"
                                 className="context-menu-item context-menu-item--danger"
                                 onClick={() => {
-                                    setPendingDelete({
-                                        kind: "thread",
-                                        thread: contextMenu.thread,
-                                    });
+                                    if (!confirmThreadDelete) {
+                                        onDeleteThread(contextMenu.thread.id);
+                                    } else {
+                                        setPendingDelete({
+                                            kind: "thread",
+                                            thread: contextMenu.thread,
+                                        });
+                                    }
                                     setContextMenu(undefined);
                                 }}
                             >

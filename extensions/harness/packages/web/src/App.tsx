@@ -2,19 +2,24 @@ import type { HarnessClient } from "@portable-devshell/harness-client-runtime";
 import type {
     ApprovalProfile,
     AttachmentRecord,
+    BotConfigRecord,
     DiffFileRecord,
     DirectoryBrowseResponse,
     DriverInstanceConfig,
     ExecutionMode,
+    GlobalSettingsPatch,
     InteractMode,
     JsonValue,
     MemoryScope,
+    NotificationMode,
     ProjectScriptRecord,
     ReasoningEffort,
+    RunState,
     ThreadRecord,
     VcsStatusResponse,
 } from "@portable-devshell/harness-contracts";
 import { useEffect, useMemo, useRef, useState } from "react";
+import { BotsView } from "./components/bots/BotsView.js";
 import { ChatView } from "./components/chat/ChatView.js";
 import type { ResolveApprovalPayload } from "./components/chat/ComposerBanner.js";
 import {
@@ -120,6 +125,67 @@ function copyTextToClipboard(text: string): void {
     }
 }
 
+function playNotificationChime(): void {
+    try {
+        if (typeof window === "undefined") {
+            return;
+        }
+        const AudioCtx =
+            window.AudioContext ??
+            (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+        if (AudioCtx === undefined) {
+            return;
+        }
+        const ctx = new AudioCtx();
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        osc.type = "sine";
+        osc.frequency.setValueAtTime(660, ctx.currentTime);
+        osc.frequency.exponentialRampToValueAtTime(880, ctx.currentTime + 0.08);
+        gain.gain.setValueAtTime(0.06, ctx.currentTime);
+        gain.gain.exponentialRampToValueAtTime(0.0001, ctx.currentTime + 0.22);
+        osc.connect(gain);
+        gain.connect(ctx.destination);
+        osc.start();
+        osc.stop(ctx.currentTime + 0.24);
+        window.setTimeout(() => {
+            void ctx.close().catch(() => undefined);
+        }, 350);
+    } catch {
+        // Ignore audio playback errors in headless/restricted environments
+    }
+}
+
+function triggerThreadNotification(
+    thread: ThreadRecord,
+    kind: "approval" | "completed",
+    mode: NotificationMode,
+): void {
+    if (mode === "off") {
+        return;
+    }
+    if (mode === "notifications" || mode === "notifications-and-sound") {
+        try {
+            if (typeof Notification !== "undefined" && Notification.permission === "granted") {
+                const title =
+                    kind === "approval"
+                        ? `Approval needed: ${thread.title}`
+                        : `Completed: ${thread.title}`;
+                const body =
+                    kind === "approval"
+                        ? "A tool action is waiting for your confirmation."
+                        : "Agent turn finished.";
+                new Notification(title, { body });
+            }
+        } catch {
+            // Ignore Web Notification errors
+        }
+    }
+    if (mode === "sound" || mode === "notifications-and-sound") {
+        playNotificationChime();
+    }
+}
+
 let tabSeq = 1;
 function createWorkspaceTab(kind: WorkspacePanelKind): WorkspaceTab {
     tabSeq += 1;
@@ -130,6 +196,7 @@ function HarnessWorkspace({ client: injectedClient }: AppProps) {
     const { client, state } = useHarnessClient(injectedClient);
 
     const [theme, setTheme] = useState<ThemeMode>(() => getStoredTheme());
+    const [activeView, setActiveView] = useState<"chat" | "bots">("chat");
     const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
     const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
     const [showLaunchpad, setShowLaunchpad] = useState(false);
@@ -190,6 +257,54 @@ function HarnessWorkspace({ client: injectedClient }: AppProps) {
         () => Object.values(state.pendingApprovals).filter((item) => item.status === "pending"),
         [state.pendingApprovals],
     );
+    const botThreads = useMemo(
+        () => threads.filter((thread) => thread.origin === "bot"),
+        [threads],
+    );
+    const runningBotsCount = useMemo(
+        () => state.bots.filter((bot) => bot.status === "running").length,
+        [state.bots],
+    );
+
+    // Lightweight safe notification coordinator for approval & completion transitions
+    const prevThreadRunStatesRef = useRef<Map<string, RunState> | null>(null);
+    useEffect(() => {
+        const nextMap = new Map<string, RunState>();
+        for (const thread of threads) {
+            nextMap.set(thread.id, thread.runState);
+        }
+        const prevMap = prevThreadRunStatesRef.current;
+        if (prevMap === null) {
+            if (threads.length > 0) {
+                prevThreadRunStatesRef.current = nextMap;
+            }
+            return;
+        }
+        prevThreadRunStatesRef.current = nextMap;
+
+        const mode = state.globalSettings.notificationMode;
+        if (mode === "off") {
+            return;
+        }
+        for (const thread of threads) {
+            const prevState = prevMap.get(thread.id);
+            if (prevState === undefined || prevState === thread.runState) {
+                continue;
+            }
+            if (thread.runState === "waiting_approval") {
+                triggerThreadNotification(thread, "approval", mode);
+            } else if (
+                thread.runState === "completed" &&
+                !state.globalSettings.notificationsOnlyWhenNeeded
+            ) {
+                triggerThreadNotification(thread, "completed", mode);
+            }
+        }
+    }, [
+        threads,
+        state.globalSettings.notificationMode,
+        state.globalSettings.notificationsOnlyWhenNeeded,
+    ]);
 
     const activeThread =
         !showLaunchpad && state.activeThreadId !== undefined
@@ -317,6 +432,7 @@ function HarnessWorkspace({ client: injectedClient }: AppProps) {
             return;
         }
         if (state.threads[pendingHashThreadId] !== undefined) {
+            setActiveView("chat");
             setShowLaunchpad(false);
             setFindOpen(false);
             client.selectThread(pendingHashThreadId);
@@ -390,12 +506,14 @@ function HarnessWorkspace({ client: injectedClient }: AppProps) {
                 const created = await client.createThread({
                     projectId: scratchProjectId,
                     title: "Scratch Session",
-                    executionMode: "local-hybrid",
+                    approvalProfile: state.globalSettings.defaultApprovalProfile,
+                    executionMode: state.globalSettings.defaultExecutionMode,
                     worktree: false,
                     origin: "user",
                 });
                 const createdId = extractCreatedThreadId(created);
                 if (createdId !== undefined) {
+                    setActiveView("chat");
                     setShowLaunchpad(false);
                     client.selectThread(createdId);
                 }
@@ -469,14 +587,21 @@ function HarnessWorkspace({ client: injectedClient }: AppProps) {
     });
 
     const handleSelectThread = useStableCallback((threadId: string): void => {
+        setActiveView("chat");
         setShowLaunchpad(false);
         setFindOpen(false);
         client.selectThread(threadId);
     });
 
     const handleOpenLaunchpad = useStableCallback((): void => {
+        setActiveView("chat");
         setShowLaunchpad(true);
         setFindOpen(false);
+    });
+
+    const handleOpenBots = useStableCallback((): void => {
+        setActiveView("bots");
+        setMobileSidebarOpen(false);
     });
 
     const handleOpenSheetToKind = useStableCallback(
@@ -656,7 +781,8 @@ function HarnessWorkspace({ client: injectedClient }: AppProps) {
                     const project = state.projects[input.projectId];
                     return {
                         projectId: input.projectId,
-                        worktree: project?.gitWorktreeDefault ?? false,
+                        worktree:
+                            project?.gitWorktreeDefault ?? state.globalSettings.defaultWorktree,
                     };
                 }
                 const targetInstance =
@@ -681,13 +807,15 @@ function HarnessWorkspace({ client: injectedClient }: AppProps) {
                         driverInstanceId: input.driverInstanceId,
                         model: input.model,
                         reasoningEffort: input.reasoningEffort,
-                        approvalProfile: input.approvalProfile,
+                        approvalProfile:
+                            input.approvalProfile ?? state.globalSettings.defaultApprovalProfile,
                         executionMode: input.executionMode,
                         worktree,
                         origin: "user",
                     });
                     const createdId = extractCreatedThreadId(result);
                     if (createdId !== undefined) {
+                        setActiveView("chat");
                         setShowLaunchpad(false);
                         client.selectThread(createdId);
                         await client.sendMessage({
@@ -727,6 +855,7 @@ function HarnessWorkspace({ client: injectedClient }: AppProps) {
             .then((result) => {
                 const forkedId = extractCreatedThreadId(result);
                 if (forkedId !== undefined) {
+                    setActiveView("chat");
                     setShowLaunchpad(false);
                     client.selectThread(forkedId);
                 }
@@ -776,6 +905,7 @@ function HarnessWorkspace({ client: injectedClient }: AppProps) {
             .then((result) => {
                 const createdId = extractCreatedThreadId(result);
                 if (createdId !== undefined) {
+                    setActiveView("chat");
                     setShowLaunchpad(false);
                     client.selectThread(createdId);
                 }
@@ -805,6 +935,7 @@ function HarnessWorkspace({ client: injectedClient }: AppProps) {
             .then((result) => {
                 const createdId = extractCreatedThreadId(result);
                 if (createdId !== undefined) {
+                    setActiveView("chat");
                     setShowLaunchpad(false);
                     client.selectThread(createdId);
                 }
@@ -856,7 +987,8 @@ function HarnessWorkspace({ client: injectedClient }: AppProps) {
                         threadId,
                         message,
                         mode: "steer",
-                        executionMode: thread?.executionMode ?? "local-hybrid",
+                        executionMode:
+                            thread?.executionMode ?? state.globalSettings.defaultExecutionMode,
                     }),
                 )
                 .catch(reportCommandError);
@@ -1068,6 +1200,43 @@ function HarnessWorkspace({ client: injectedClient }: AppProps) {
         }): Promise<DirectoryBrowseResponse> => client.browseDirectory(input),
     );
 
+    const handleBrowseDirectoriesForSettings = useStableCallback(
+        (instance: string, path?: string): Promise<DirectoryBrowseResponse> =>
+            client.browseDirectory({ instance, path }),
+    );
+
+    const handleUpdateGlobalSettings = useStableCallback(
+        async (patch: GlobalSettingsPatch): Promise<void> => {
+            await client.updateGlobalSettings(patch);
+        },
+    );
+
+    const handleResetGlobalSettings = useStableCallback(async (): Promise<void> => {
+        await client.resetGlobalSettings();
+    });
+
+    const handleUpsertBot = useStableCallback(
+        async (
+            bot: Omit<BotConfigRecord, "id" | "createdAt" | "updatedAt"> & { readonly id?: string },
+        ): Promise<void> => {
+            await client.upsertBot(bot);
+        },
+    );
+
+    const handleDeleteBot = useStableCallback(async (botId: string): Promise<void> => {
+        await client.deleteBot(botId);
+    });
+
+    const handleSetBotEnabled = useStableCallback(
+        async (botId: string, enabled: boolean): Promise<void> => {
+            await client.setBotEnabled(botId, enabled);
+        },
+    );
+
+    const handleTestBot = useStableCallback((botId: string): Promise<JsonValue> =>
+        client.testBot(botId),
+    );
+
     const handleInitGitProject = useStableCallback(
         async (input: { name: string; instance?: string; parentDir?: string }): Promise<void> => {
             await client.initGitProject(input);
@@ -1151,6 +1320,7 @@ function HarnessWorkspace({ client: injectedClient }: AppProps) {
             });
             const createdId = extractCreatedThreadId(result);
             if (createdId !== undefined) {
+                setActiveView("chat");
                 setShowLaunchpad(false);
                 client.selectThread(createdId);
             }
@@ -1166,7 +1336,9 @@ function HarnessWorkspace({ client: injectedClient }: AppProps) {
                     message,
                     mode: "followUp",
                     executionMode:
-                        target?.executionMode ?? activeThread?.executionMode ?? "local-hybrid",
+                        target?.executionMode ??
+                        activeThread?.executionMode ??
+                        state.globalSettings.defaultExecutionMode,
                 });
                 return;
             }
@@ -1219,6 +1391,7 @@ function HarnessWorkspace({ client: injectedClient }: AppProps) {
             });
             const createdId = extractCreatedThreadId(result);
             if (createdId !== undefined) {
+                setActiveView("chat");
                 setShowLaunchpad(false);
                 client.selectThread(createdId);
                 if (input.task.length > 0) {
@@ -1292,19 +1465,28 @@ function HarnessWorkspace({ client: injectedClient }: AppProps) {
         .join(" ");
 
     return (
-        <div className={shellClasses}>
+        <div
+            className={shellClasses}
+            data-chat-width={state.globalSettings.chatWidth}
+            data-word-wrap={state.globalSettings.wordWrap ? "on" : "off"}
+        >
             <Sidebar
                 connectionState={state.connectionState}
                 projects={projects}
                 threads={threads}
                 drivers={state.drivers}
-                activeThreadId={activeThread?.id}
+                activeThreadId={activeView === "chat" ? activeThread?.id : undefined}
+                activeView={activeView}
+                botsCount={state.bots.length}
+                runningBotsCount={runningBotsCount}
+                confirmThreadDelete={state.globalSettings.confirmThreadDelete}
                 pinnedThreadIds={pinnedSet}
                 theme={theme}
                 collapsed={sidebarCollapsed}
                 mobileOpen={mobileSidebarOpen}
                 onSelectThread={handleSelectThread}
                 onOpenLaunchpad={handleOpenLaunchpad}
+                onOpenBots={handleOpenBots}
                 onToggleTheme={handleToggleTheme}
                 onToggleCollapse={() => setSidebarCollapsed((prev) => !prev)}
                 onOpenNewThread={(projectId) => {
@@ -1330,79 +1512,98 @@ function HarnessWorkspace({ client: injectedClient }: AppProps) {
                 onCloseMobile={() => setMobileSidebarOpen(false)}
             />
 
-            <ChatView
-                connectionState={state.connectionState}
-                connectionError={state.connectionError}
-                activeThread={activeThread}
-                activeProject={activeProject}
-                projects={projects}
-                threadDetail={activeDetail}
-                allThreads={threads}
-                drivers={state.drivers}
-                instances={state.instances}
-                favoriteModels={state.favoriteModels}
-                skills={state.skills}
-                pendingApprovals={pendingApprovals}
-                diffFiles={effectiveDiffFiles}
-                vcsStatus={vcsStatus}
-                vcsLoading={vcsLoading}
-                terminalWsUrl={terminalConnection.wsUrl}
-                terminalToken={terminalConnection.token}
-                sidebarCollapsed={sidebarCollapsed}
-                detailsOpen={detailsOpen}
-                terminalOpen={terminalOpen}
-                sheetOpen={sheetOpen}
-                pendingScriptCommand={pendingScriptCommand}
-                findOpen={findOpen}
-                onCloseFind={() => setFindOpen(false)}
-                onSelectThread={handleSelectThread}
-                onSendMessage={handleSendMessage}
-                onLaunchpadSend={handleLaunchpadSend}
-                onOpenScratchSession={handleOpenScratchSession}
-                onAbortThread={handleAbortThread}
-                onRollbackTurn={handleRollbackTurn}
-                onCompactThread={handleCompactThread}
-                onClearThread={handleClearThread}
-                onForkThread={handleForkThread}
-                onSelectModel={handleSelectModel}
-                onToggleFavoriteModel={handleToggleFavoriteModel}
-                onRefreshDriverModels={handleRefreshDriverModels}
-                onRefreshDriverUsage={handleRefreshDriverUsage}
-                onChangeReasoningEffort={handleChangeReasoningEffort}
-                onChangeApprovalProfile={handleChangeApprovalProfile}
-                onChangeExecutionMode={handleChangeExecutionMode}
-                onSteerQueuedTurn={handleSteerQueuedTurn}
-                onEditQueuedTurn={handleEditQueuedTurn}
-                onCancelQueuedTurn={handleCancelQueuedTurn}
-                onResolveApproval={handleResolveApproval}
-                onSearchWorkspaceFiles={handleListWorkspaceFiles}
-                onUploadAttachment={handleUploadAttachment}
-                onRunTerminalCommand={handleRunTerminalCommand}
-                onRunScript={handleRunScript}
-                onConsumePendingScript={() => setPendingScriptCommand(undefined)}
-                onSwitchBranch={handleSwitchBranch}
-                onRefreshVcs={handleRefreshVcs}
-                onSwitchInstance={handleSwitchInstance}
-                onToggleWorktree={handleToggleWorktree}
-                onOpenFile={handleOpenFile}
-                onRunCommand={handleRunCommand}
-                onResync={handleResync}
-                onApplyToken={handleApplyToken}
-                onClearToken={handleClearToken}
-                onOpenSpawnModal={() => setSpawnParentThread(activeThread)}
-                onOpenNewProject={() => setNewProjectOpen(true)}
-                onOpenProjectSettings={handleOpenProjectSettings}
-                onOpenSettings={handleOpenSettings}
-                onOpenCommandPalette={() => handleOpenCommandPalette("root")}
-                onToggleSidebarCollapse={() => setSidebarCollapsed((prev) => !prev)}
-                onToggleDetails={() => setDetailsOpen((prev) => !prev)}
-                onToggleTerminal={() => setTerminalOpen((prev) => !prev)}
-                onToggleSheet={handleToggleSheet}
-                onOpenDiffSheet={() => handleOpenSheetToKind("diff")}
-                onOpenSubagentsSheet={() => handleOpenSheetToKind("subagents")}
-                onToggleMobileSidebar={() => setMobileSidebarOpen((prev) => !prev)}
-                onCopyPath={handleCopyPath}
-            />
+            {activeView === "bots" ? (
+                <BotsView
+                    bots={state.bots}
+                    botAdapters={state.botAdapters}
+                    projects={projects}
+                    drivers={state.drivers}
+                    botThreads={botThreads}
+                    onUpsertBot={handleUpsertBot}
+                    onDeleteBot={handleDeleteBot}
+                    onSetBotEnabled={handleSetBotEnabled}
+                    onTestBot={handleTestBot}
+                    onSelectThread={handleSelectThread}
+                    onOpenMobileSidebar={() => setMobileSidebarOpen(true)}
+                    onBackToThreads={() => setActiveView("chat")}
+                />
+            ) : (
+                <ChatView
+                    connectionState={state.connectionState}
+                    connectionError={state.connectionError}
+                    activeThread={activeThread}
+                    activeProject={activeProject}
+                    projects={projects}
+                    threadDetail={activeDetail}
+                    toolSurfaceStats={activeDetail?.toolSurfaceStats}
+                    globalSettings={state.globalSettings}
+                    allThreads={threads}
+                    drivers={state.drivers}
+                    instances={state.instances}
+                    favoriteModels={state.favoriteModels}
+                    skills={state.skills}
+                    pendingApprovals={pendingApprovals}
+                    diffFiles={effectiveDiffFiles}
+                    vcsStatus={vcsStatus}
+                    vcsLoading={vcsLoading}
+                    terminalWsUrl={terminalConnection.wsUrl}
+                    terminalToken={terminalConnection.token}
+                    sidebarCollapsed={sidebarCollapsed}
+                    detailsOpen={detailsOpen}
+                    terminalOpen={terminalOpen}
+                    sheetOpen={sheetOpen}
+                    pendingScriptCommand={pendingScriptCommand}
+                    findOpen={findOpen}
+                    onCloseFind={() => setFindOpen(false)}
+                    onSelectThread={handleSelectThread}
+                    onSendMessage={handleSendMessage}
+                    onLaunchpadSend={handleLaunchpadSend}
+                    onOpenScratchSession={handleOpenScratchSession}
+                    onAbortThread={handleAbortThread}
+                    onRollbackTurn={handleRollbackTurn}
+                    onCompactThread={handleCompactThread}
+                    onClearThread={handleClearThread}
+                    onForkThread={handleForkThread}
+                    onSelectModel={handleSelectModel}
+                    onToggleFavoriteModel={handleToggleFavoriteModel}
+                    onRefreshDriverModels={handleRefreshDriverModels}
+                    onRefreshDriverUsage={handleRefreshDriverUsage}
+                    onChangeReasoningEffort={handleChangeReasoningEffort}
+                    onChangeApprovalProfile={handleChangeApprovalProfile}
+                    onChangeExecutionMode={handleChangeExecutionMode}
+                    onSteerQueuedTurn={handleSteerQueuedTurn}
+                    onEditQueuedTurn={handleEditQueuedTurn}
+                    onCancelQueuedTurn={handleCancelQueuedTurn}
+                    onResolveApproval={handleResolveApproval}
+                    onSearchWorkspaceFiles={handleListWorkspaceFiles}
+                    onUploadAttachment={handleUploadAttachment}
+                    onRunTerminalCommand={handleRunTerminalCommand}
+                    onRunScript={handleRunScript}
+                    onConsumePendingScript={() => setPendingScriptCommand(undefined)}
+                    onSwitchBranch={handleSwitchBranch}
+                    onRefreshVcs={handleRefreshVcs}
+                    onSwitchInstance={handleSwitchInstance}
+                    onToggleWorktree={handleToggleWorktree}
+                    onOpenFile={handleOpenFile}
+                    onRunCommand={handleRunCommand}
+                    onResync={handleResync}
+                    onApplyToken={handleApplyToken}
+                    onClearToken={handleClearToken}
+                    onOpenSpawnModal={() => setSpawnParentThread(activeThread)}
+                    onOpenNewProject={() => setNewProjectOpen(true)}
+                    onOpenProjectSettings={handleOpenProjectSettings}
+                    onOpenSettings={handleOpenSettings}
+                    onOpenCommandPalette={() => handleOpenCommandPalette("root")}
+                    onToggleSidebarCollapse={() => setSidebarCollapsed((prev) => !prev)}
+                    onToggleDetails={() => setDetailsOpen((prev) => !prev)}
+                    onToggleTerminal={() => setTerminalOpen((prev) => !prev)}
+                    onToggleSheet={handleToggleSheet}
+                    onOpenDiffSheet={() => handleOpenSheetToKind("diff")}
+                    onOpenSubagentsSheet={() => handleOpenSheetToKind("subagents")}
+                    onToggleMobileSidebar={() => setMobileSidebarOpen((prev) => !prev)}
+                    onCopyPath={handleCopyPath}
+                />
+            )}
 
             <WorkspaceSheet
                 open={sheetOpen}
@@ -1492,8 +1693,16 @@ function HarnessWorkspace({ client: injectedClient }: AppProps) {
                 memories={memories}
                 schedules={schedules}
                 activeThread={activeThread}
+                globalSettings={state.globalSettings}
                 onClose={() => setSettingsOpen(false)}
                 onChangeTheme={handleChangeTheme}
+                onUpdateGlobalSettings={handleUpdateGlobalSettings}
+                onResetGlobalSettings={handleResetGlobalSettings}
+                onOpenBots={() => {
+                    setSettingsOpen(false);
+                    setActiveView("bots");
+                }}
+                onBrowseDirectories={handleBrowseDirectoriesForSettings}
                 onUpsertDriver={handleUpsertDriver}
                 onDeleteDriver={handleDeleteDriver}
                 onProbeDrivers={handleProbeDrivers}
@@ -1581,6 +1790,7 @@ function HarnessWorkspace({ client: injectedClient }: AppProps) {
                 open={newThreadOpen}
                 projects={projects}
                 drivers={state.drivers}
+                globalSettings={state.globalSettings}
                 initialProjectId={newThreadProjectId}
                 onOpenScratchSession={handleOpenScratchSession}
                 onClose={() => setNewThreadOpen(false)}

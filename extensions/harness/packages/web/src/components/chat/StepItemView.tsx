@@ -1,4 +1,9 @@
-import type { StepItem, ToolCallStatus, TurnRecord } from "@portable-devshell/harness-contracts";
+import type {
+    StepItem,
+    ToolCallStatus,
+    ToolCallVisibility,
+    TurnRecord,
+} from "@portable-devshell/harness-contracts";
 import { useEffect, useRef, useState } from "react";
 import {
     computeWorkGroupElapsedMs,
@@ -499,6 +504,7 @@ export interface TurnWorkGroupProps {
     items: readonly StepItem[];
     isLive: boolean;
     turn?: TurnRecord;
+    toolCallVisibility?: ToolCallVisibility;
     forceExpanded?: boolean;
     highlightedItemId?: string;
     onJumpToPath: (path: string) => void;
@@ -514,6 +520,7 @@ export function TurnWorkGroup({
     items,
     isLive,
     turn,
+    toolCallVisibility = "showAll",
     forceExpanded = false,
     highlightedItemId,
     onJumpToPath,
@@ -521,13 +528,28 @@ export function TurnWorkGroup({
     onOpenFile,
     onRunCommand,
 }: TurnWorkGroupProps) {
-    const hasFailedTool = items.some((i) => i.kind === "tool_call" && i.status === "failed");
+    const visibleGroupItems =
+        toolCallVisibility === "showAll"
+            ? items
+            : items.filter((entry) => {
+                  if (toolCallVisibility === "hideSuccessful") {
+                      return !(entry.kind === "tool_call" && entry.status === "completed");
+                  }
+                  if (toolCallVisibility === "hideAll") {
+                      return entry.kind !== "tool_call";
+                  }
+                  return false;
+              });
+
+    const hasFailedTool = visibleGroupItems.some(
+        (i) => i.kind === "tool_call" && i.status === "failed",
+    );
     const [manualExpanded, setManualExpanded] = useState(hasFailedTool);
     const prevHasFailedToolRef = useRef<boolean>(hasFailedTool);
     const isActive = isLive || isTurnActivelyRunning(turn);
     const summaryRef = useRef<HTMLSpanElement | null>(null);
-    const itemsRef = useRef(items);
-    itemsRef.current = items;
+    const itemsRef = useRef(visibleGroupItems);
+    itemsRef.current = visibleGroupItems;
     const turnRef = useRef(turn);
     turnRef.current = turn;
 
@@ -541,7 +563,7 @@ export function TurnWorkGroup({
 
     // Update live elapsed summary directly via DOM ref so the expanded tool subtree does not re-render every second.
     useEffect(() => {
-        if (!isActive) {
+        if (!isActive || visibleGroupItems.length === 0) {
             return undefined;
         }
         const updateSummaryDom = (): void => {
@@ -559,14 +581,22 @@ export function TurnWorkGroup({
         return () => {
             window.clearInterval(intervalId);
         };
-    }, [isActive]);
+    }, [isActive, visibleGroupItems.length]);
+
+    if (visibleGroupItems.length === 0) {
+        return null;
+    }
 
     const expanded = manualExpanded || forceExpanded;
-    const elapsedMs = computeWorkGroupElapsedMs(items, turn, isActive ? Date.now() : undefined);
+    const elapsedMs = computeWorkGroupElapsedMs(
+        visibleGroupItems,
+        turn,
+        isActive ? Date.now() : undefined,
+    );
     const elapsedText =
         elapsedMs !== undefined ? formatElapsedDuration(elapsedMs, { live: isActive }) : undefined;
-    const summary = summarizeWorkGroup(items, isActive, elapsedText);
-    const semanticSummary = summarizeWorkGroupSemantic(items);
+    const summary = summarizeWorkGroup(visibleGroupItems, isActive, elapsedText);
+    const semanticSummary = summarizeWorkGroupSemantic(visibleGroupItems);
 
     return (
         <div className="work-group" data-testid="turn-work-group" data-group-id={groupId}>
@@ -596,7 +626,7 @@ export function TurnWorkGroup({
                 <div className="accordion-panel-inner">
                     {expanded ? (
                         <div className="work-group-body">
-                            {items.map((item) => (
+                            {visibleGroupItems.map((item) => (
                                 <StepItemView
                                     key={item.id}
                                     item={item}

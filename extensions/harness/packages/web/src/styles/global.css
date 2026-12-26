@@ -10,7 +10,8 @@ body,
     margin: 0;
     padding: 0;
     width: 100%;
-    height: 100%;
+    height: 100vh;
+    height: 100dvh;
     overflow: hidden;
     background: var(--bg-canvas);
     color: var(--text-primary);
@@ -919,9 +920,28 @@ a:hover {
     display: grid;
     grid-template-columns: var(--sidebar-width) minmax(0, 1fr);
     width: 100%;
-    height: 100%;
+    height: 100vh;
+    height: 100dvh;
     overflow: hidden;
     background: var(--bg-canvas);
+}
+
+.workspace-shell[data-chat-width="wide"] .chat-transcript-inner,
+.workspace-shell[data-chat-width="wide"] .composer-dock-inner {
+    max-width: 1040px;
+}
+
+.workspace-shell[data-chat-width="full"] .chat-transcript-inner,
+.workspace-shell[data-chat-width="full"] .composer-dock-inner {
+    max-width: 100%;
+}
+
+.workspace-shell[data-word-wrap="off"] pre,
+.workspace-shell[data-word-wrap="off"] pre code {
+    white-space: pre;
+    overflow-x: auto;
+    word-break: normal;
+    overflow-wrap: normal;
 }
 
 .workspace-shell--sheet-open {
@@ -2576,7 +2596,7 @@ a:hover {
    ========================================================================== */
 
 .composer-dock {
-    padding: 0 20px 14px;
+    padding: 0 20px max(14px, env(safe-area-inset-bottom, 0px));
     flex-shrink: 0;
 }
 
@@ -5238,5 +5258,126 @@ a:hover {
         padding-right: 0;
         border-bottom: 1px solid var(--border-hairline);
         padding-bottom: 12px;
+    }
+}
+
+/* ==========================================================================
+   Wave 5D: Touch Accessibility & Mobile Compact Polish (<= 640px)
+   ========================================================================== */
+
+@media (hover: none) {
+    .thread-more-btn,
+    .project-action-btn {
+        opacity: 0.85;
+    }
+
+    .model-star-btn,
+    .topbar-copy-path-btn {
+        opacity: 0.78;
+    }
+}
+
+@media (max-width: 640px) {
+    .workspace-shell,
+    .chat-workspace,
+    .chat-topbar,
+    .composer-dock,
+    .composer-card {
+        max-width: 100vw;
+        min-width: 0;
+    }
+
+    .workspace-shell,
+    .chat-workspace {
+        overflow-x: hidden;
+    }
+
+    .sidebar-header {
+        padding-top: env(safe-area-inset-top, 0px);
+        height: calc(var(--topbar-height) + env(safe-area-inset-top, 0px));
+    }
+
+    .chat-topbar {
+        height: auto;
+        min-height: calc(var(--topbar-height) + env(safe-area-inset-top, 0px));
+        padding: max(4px, env(safe-area-inset-top, 0px)) 8px 4px;
+        gap: 6px;
+    }
+
+    .chat-topbar-left {
+        gap: 4px;
+    }
+
+    .chat-topbar-left .ui-btn--icon,
+    .chat-topbar-right .ui-btn--icon {
+        min-width: 34px;
+        min-height: 34px;
+        width: 34px;
+        height: 34px;
+    }
+
+    .topbar-project-btn {
+        padding: 2px 4px 2px 2px;
+        max-width: 44px;
+    }
+
+    .topbar-project-name {
+        display: none;
+    }
+
+    .topbar-thread-title {
+        font-size: 13px;
+        max-width: 100%;
+    }
+
+    .topbar-copy-path-btn {
+        display: none;
+    }
+
+    .chat-topbar-right {
+        gap: 3px;
+    }
+
+    .topbar-surface-trio {
+        gap: 1px;
+        padding-left: 4px;
+    }
+
+    .chat-transcript {
+        padding: 14px 10px 22px;
+        overflow-x: hidden;
+    }
+
+    .composer-dock {
+        padding: 0 8px max(10px, env(safe-area-inset-bottom, 0px));
+    }
+
+    .composer-wrapper {
+        max-width: 100%;
+    }
+
+    .model-picker-popover {
+        left: 0;
+        width: min(600px, calc(100vw - 16px));
+        max-width: calc(100vw - 16px);
+    }
+
+    .trigger-popover,
+    .composer-trigger-popover {
+        left: 0;
+        right: auto;
+        width: min(100%, calc(100vw - 16px));
+        max-width: calc(100vw - 16px);
+    }
+
+    .launchpad-view {
+        padding: 18px 12px 36px;
+    }
+
+    .toast-error {
+        left: 10px;
+        right: 10px;
+        bottom: max(12px, env(safe-area-inset-bottom, 0px));
+        max-width: calc(100vw - 20px);
     }
 }

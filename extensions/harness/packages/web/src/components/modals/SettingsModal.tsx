@@ -1,22 +1,35 @@
 import type { ConnectionState } from "@portable-devshell/harness-client-runtime";
-import type {
-    ApiProtocol,
-    ApprovalProfile,
-    ChannelAdapterStatus,
-    DriverCapabilities,
-    DriverInstanceConfig,
-    DriverKind,
-    DriverStatusEntry,
-    ExecutionMode,
-    InstanceStatusEntry,
-    MemoryRecord,
-    MemoryScope,
-    ProjectRecord,
-    ProjectScriptRecord,
-    ReasoningEffort,
-    ScheduleRecord,
-    ThreadRecord,
-    UsageQuotaWindow,
+import {
+    DEFAULT_GLOBAL_SETTINGS,
+    type ApiProtocol,
+    type ApprovalProfile,
+    type ChannelAdapterStatus,
+    type ChatWidthMode,
+    type DiffLayoutMode,
+    type DirectoryBrowseResponse,
+    type DriverCapabilities,
+    type DriverInstanceConfig,
+    type DriverKind,
+    type DriverStatusEntry,
+    type ExecutionMode,
+    type FollowUpBehavior,
+    type GlobalSettings,
+    type GlobalSettingsPatch,
+    type InstanceStatusEntry,
+    type MemoryRecord,
+    type MemoryScope,
+    type NotificationMode,
+    type ProjectAttachedEnvironment,
+    type ProjectRecord,
+    type ProjectScriptRecord,
+    type ReasoningEffort,
+    type ScheduleRecord,
+    type SendShortcutMode,
+    type ThreadRecord,
+    type TimestampFormatMode,
+    type ToolCallVisibility,
+    type ToolDiscoveryMode,
+    type UsageQuotaWindow,
 } from "@portable-devshell/harness-contracts";
 import {
     useCallback,
@@ -43,6 +56,7 @@ import { Badge, type BadgeVariant } from "../ui/Badge.js";
 import { Button } from "../ui/Button.js";
 import { Dialog } from "../ui/Dialog.js";
 import {
+    ArrowUpRightIcon,
     BotIcon,
     BrainIcon,
     CheckIcon,
@@ -56,6 +70,7 @@ import {
     PlusIcon,
     ProviderGlyph,
     RefreshIcon,
+    RotateCcwIcon,
     SearchIcon,
     SettingsIcon,
     ShieldAlertIcon,
@@ -95,8 +110,13 @@ export interface SettingsModalProps {
     memories: readonly MemoryRecord[];
     schedules: readonly ScheduleRecord[];
     activeThread?: ThreadRecord;
+    globalSettings?: GlobalSettings;
     onClose: () => void;
     onChangeTheme: (theme: ThemeMode) => void;
+    onUpdateGlobalSettings?: (patch: GlobalSettingsPatch) => Promise<void>;
+    onResetGlobalSettings?: () => Promise<void>;
+    onOpenBots?: () => void;
+    onBrowseDirectories?: (instance: string, path?: string) => Promise<DirectoryBrowseResponse>;
     onUpsertDriver: (config: DriverInstanceConfig) => Promise<void>;
     onDeleteDriver: (driverInstanceId: string) => Promise<void>;
     onProbeDrivers: (driverInstanceId?: string) => Promise<void>;
@@ -199,7 +219,7 @@ const PROVIDER_APPROVAL_OPTIONS: readonly PopoverMenuOption[] = [
         label: "Workspace Auto",
         description: "Auto-allow workspace edits",
     },
-    { value: "full-auto", label: "Full Auto", description: "Unattended execution" },
+    { value: "full-auto", label: "Full Access", description: "Unattended full access" },
 ];
 
 const PROVIDER_REASONING_OPTIONS: readonly PopoverMenuOption[] = [
@@ -213,12 +233,136 @@ const PROVIDER_REASONING_OPTIONS: readonly PopoverMenuOption[] = [
 ];
 
 const PROVIDER_EXEC_MODE_OPTIONS: readonly PopoverMenuOption[] = [
-    { value: "local-hybrid", label: "local-hybrid", description: "Local + DevShell bridge" },
+    { value: "", label: "Inherit", description: "Use global or project default" },
+    { value: "local-hybrid", label: "Hybrid", description: "Native CLI + DevShell tools" },
     {
         value: "devshell-strict",
-        label: "devshell-strict",
-        description: "DevShell bridge tools only",
+        label: "Full DevShell",
+        description: "Disable CLI FS/shell builtins",
     },
+    { value: "devshell-disabled", label: "Off", description: "Disable DevShell tools" },
+];
+
+const GLOBAL_PERMISSION_PROFILE_OPTIONS: ReadonlyArray<{
+    value: ApprovalProfile;
+    label: string;
+    danger?: boolean;
+}> = [
+    { value: "plan", label: "Plan" },
+    { value: "supervised", label: "Supervised" },
+    { value: "workspace-auto", label: "Workspace Auto" },
+    { value: "full-auto", label: "Full Access", danger: true },
+];
+
+const GLOBAL_EXEC_MODE_OPTIONS: ReadonlyArray<{
+    value: ExecutionMode;
+    label: string;
+    hint?: string;
+}> = [
+    { value: "local-hybrid", label: "Hybrid", hint: "Recommended" },
+    { value: "devshell-strict", label: "Full DevShell" },
+    { value: "devshell-disabled", label: "Off" },
+];
+
+const GLOBAL_TOOL_DISCOVERY_OPTIONS: ReadonlyArray<{
+    value: ToolDiscoveryMode;
+    label: string;
+}> = [
+    { value: "progressive", label: "Progressive + tool_search" },
+    { value: "eager", label: "Load all upfront" },
+];
+
+const AUTO_COMPACT_THRESHOLDS: readonly number[] = [65, 75, 85, 90];
+
+const SEND_SHORTCUT_OPTIONS: readonly PopoverMenuOption[] = [
+    { value: "enter", label: "Enter", description: "Send on Enter; Shift+Enter inserts newline" },
+    {
+        value: "mod-enter-multiline",
+        label: "Ctrl/⌘+Enter for multiline",
+        description: "Enter sends single line; Ctrl/⌘+Enter sends multiline",
+    },
+    {
+        value: "mod-enter",
+        label: "Ctrl/⌘+Enter always",
+        description: "Always require Ctrl/⌘+Enter to send",
+    },
+];
+
+const FOLLOW_UP_BEHAVIOR_OPTIONS: ReadonlyArray<{
+    value: FollowUpBehavior;
+    label: string;
+}> = [
+    { value: "steer", label: "Steer active run" },
+    { value: "queue", label: "Queue follow-up" },
+];
+
+const TOOL_VISIBILITY_OPTIONS: readonly PopoverMenuOption[] = [
+    { value: "showAll", label: "Show all", description: "Display every tool call in transcript" },
+    {
+        value: "hideSuccessful",
+        label: "Hide successful",
+        description: "Keep running & failed calls visible",
+    },
+    { value: "hideAll", label: "Hide all", description: "Hide tool cards from transcript" },
+    { value: "zen", label: "Zen mode", description: "Minimal prose-only transcript" },
+];
+
+const CHAT_WIDTH_OPTIONS: ReadonlyArray<{
+    value: ChatWidthMode;
+    label: string;
+}> = [
+    { value: "comfortable", label: "Comfortable" },
+    { value: "wide", label: "Wide" },
+    { value: "full", label: "Full width" },
+];
+
+const DIFF_LAYOUT_OPTIONS: ReadonlyArray<{
+    value: DiffLayoutMode;
+    label: string;
+}> = [
+    { value: "stacked", label: "Unified" },
+    { value: "split", label: "Split" },
+];
+
+const NOTIFICATION_MODE_OPTIONS: readonly PopoverMenuOption[] = [
+    { value: "off", label: "Off", description: "No desktop or audio notifications" },
+    { value: "notifications", label: "Desktop", description: "System notification banners" },
+    { value: "sound", label: "Sound", description: "Subtle completion & alert chimes" },
+    {
+        value: "notifications-and-sound",
+        label: "Desktop + Sound",
+        description: "Both desktop notifications and chimes",
+    },
+];
+
+const TIMESTAMP_FORMAT_OPTIONS: ReadonlyArray<{
+    value: TimestampFormatMode;
+    label: string;
+}> = [
+    { value: "locale", label: "Locale" },
+    { value: "12-hour", label: "12-hour" },
+    { value: "24-hour", label: "24-hour" },
+];
+
+const GLOBAL_SETTING_KEYS: ReadonlyArray<Exclude<keyof GlobalSettings, "updatedAt">> = [
+    "defaultApprovalProfile",
+    "defaultExecutionMode",
+    "toolDiscoveryMode",
+    "strictKeepWebSearch",
+    "defaultWorktree",
+    "autoCompactThresholdPct",
+    "sendShortcut",
+    "followUpBehavior",
+    "toolCallVisibility",
+    "notificationMode",
+    "notificationsOnlyWhenNeeded",
+    "confirmThreadDelete",
+    "confirmTerminalClose",
+    "chatWidth",
+    "diffLayout",
+    "diffIgnoreWhitespace",
+    "wordWrap",
+    "timestampFormat",
 ];
 
 const EXTRA_ENV_PRESETS: ReadonlyArray<{ key: string; hint: string }> = [
@@ -437,7 +581,7 @@ export function buildProjectSettingsSearchEntries(
             id: `${idPrefix}proj-exec`,
             title: "Default Execution Mode",
             sectionLabel: `${prefix}General & Runtime`,
-            keywords: `execution mode local-hybrid devshell-strict sandbox${nameKeyword}`,
+            keywords: `execution mode devshell local-hybrid hybrid devshell-strict full devshell devshell-disabled off sandbox${nameKeyword}`,
             scope: "project",
             projectSection: "general",
             targetId: "project-execution-mode",
@@ -495,12 +639,12 @@ export function buildProjectSettingsSearchEntries(
         },
         {
             id: `${idPrefix}proj-acl`,
-            title: "Allowed Instances ACL",
+            title: "Attached Environments",
             sectionLabel: `${prefix}Permissions & ACL`,
-            keywords: `acl allowed instances worker isolation security${nameKeyword}`,
+            keywords: `attached environments acl allowed instances remote workspace worker isolation security${nameKeyword}`,
             scope: "project",
             projectSection: "permissions",
-            targetId: "project-allowed-instances",
+            targetId: "project-attached-envs",
             projectId,
         },
         {
@@ -533,6 +677,307 @@ export function buildProjectSettingsSearchEntries(
             targetId: "project-danger-zone",
             projectId,
         },
+    ];
+}
+
+export function buildGlobalSettingsSearchEntries(
+    drivers: readonly DriverStatusEntry[],
+    projects: readonly ProjectRecord[],
+): SettingsSearchEntry[] {
+    return [
+        {
+            id: "global-default-permission",
+            title: "Default Permission Profile",
+            sectionLabel: "General · Defaults & Permissions",
+            keywords:
+                "default permission approval profile plan supervised workspace-auto full-auto full access unattended",
+            scope: "global",
+            globalTab: "general",
+            targetId: "global-default-permission",
+        },
+        {
+            id: "global-default-exec-mode",
+            title: "Default DevShell Mode",
+            sectionLabel: "General · Defaults & Permissions",
+            keywords:
+                "default devshell execution mode hybrid local-hybrid full devshell devshell-strict off devshell-disabled",
+            scope: "global",
+            globalTab: "general",
+            targetId: "global-default-exec-mode",
+        },
+        {
+            id: "global-tool-discovery",
+            title: "Tool Discovery",
+            sectionLabel: "General · Defaults & Permissions",
+            keywords: "tool discovery progressive tool_search tool search eager load all upfront",
+            scope: "global",
+            globalTab: "general",
+            targetId: "global-tool-discovery",
+        },
+        {
+            id: "global-strict-web-search",
+            title: "Keep Native Web Search in Strict Mode",
+            sectionLabel: "General · Defaults & Permissions",
+            keywords: "strict web search native keep devshell-strict",
+            scope: "global",
+            globalTab: "general",
+            targetId: "global-strict-web-search",
+        },
+        {
+            id: "global-default-worktree",
+            title: "Default Git Worktree",
+            sectionLabel: "General · Defaults & Permissions",
+            keywords: "default git worktree branch isolated sessions",
+            scope: "global",
+            globalTab: "general",
+            targetId: "global-default-worktree",
+        },
+        {
+            id: "global-auto-compact",
+            title: "Auto-Compact Context Threshold",
+            sectionLabel: "General · Defaults & Permissions",
+            keywords: "auto compact context window threshold percentage 65 75 85 90",
+            scope: "global",
+            globalTab: "general",
+            targetId: "global-auto-compact",
+        },
+        {
+            id: "global-send-shortcut",
+            title: "Send Shortcut",
+            sectionLabel: "General · Chat, Composer & Diff",
+            keywords: "send shortcut enter ctrl cmd mod-enter multiline composer submit",
+            scope: "global",
+            globalTab: "general",
+            targetId: "global-send-shortcut",
+        },
+        {
+            id: "global-follow-up",
+            title: "Follow-up while Running",
+            sectionLabel: "General · Chat, Composer & Diff",
+            keywords: "follow up follow-up running steer active run queue",
+            scope: "global",
+            globalTab: "general",
+            targetId: "global-follow-up",
+        },
+        {
+            id: "global-tool-visibility",
+            title: "Tool Call Visibility",
+            sectionLabel: "General · Chat, Composer & Diff",
+            keywords:
+                "tool call visibility tool visibility show all hide successful hide all zen mode",
+            scope: "global",
+            globalTab: "general",
+            targetId: "global-tool-visibility",
+        },
+        {
+            id: "global-chat-width",
+            title: "Chat Column Width",
+            sectionLabel: "General · Chat, Composer & Diff",
+            keywords: "chat column width comfortable wide full layout",
+            scope: "global",
+            globalTab: "general",
+            targetId: "global-chat-width",
+        },
+        {
+            id: "global-diff-layout",
+            title: "Diff Layout, Whitespace & Code Word Wrap",
+            sectionLabel: "General · Chat, Composer & Diff",
+            keywords: "diff layout unified stacked split ignore whitespace code word wrap",
+            scope: "global",
+            globalTab: "general",
+            targetId: "global-diff-layout",
+        },
+        {
+            id: "global-notifications-mode",
+            title: "Notifications & Sound",
+            sectionLabel: "General · Notifications & Safety",
+            keywords: "notifications desktop sound audio alert approval input needed",
+            scope: "global",
+            globalTab: "general",
+            targetId: "global-notifications-mode",
+        },
+        {
+            id: "global-confirmations",
+            title: "Safety Confirmations (Thread Delete & Terminal Close)",
+            sectionLabel: "General · Notifications & Safety",
+            keywords: "confirm delete thread close terminal safety",
+            scope: "global",
+            globalTab: "general",
+            targetId: "global-confirmations",
+        },
+        {
+            id: "global-timestamp-format",
+            title: "Timestamp Format",
+            sectionLabel: "General · Notifications & Safety",
+            keywords: "timestamp time format locale 12-hour 24-hour clock",
+            scope: "global",
+            globalTab: "general",
+            targetId: "global-timestamp-format",
+        },
+        {
+            id: "global-appearance",
+            title: "Theme & Appearance",
+            sectionLabel: "General",
+            keywords: "theme dark light appearance colors studio obsidian",
+            scope: "global",
+            globalTab: "general",
+            targetId: "global-appearance",
+        },
+        {
+            id: "global-shortcuts",
+            title: "Keyboard Shortcuts",
+            sectionLabel: "General",
+            keywords: "keyboard shortcuts hotkeys command palette keybindings",
+            scope: "global",
+            globalTab: "general",
+            targetId: "global-shortcuts",
+        },
+        {
+            id: "provider-identity",
+            title: "Provider Name, Kind & Account Tag",
+            sectionLabel: "Providers",
+            keywords: "provider driver native claude codex acp account tag enabled",
+            scope: "global",
+            globalTab: "providers",
+            targetId: "provider-identity",
+        },
+        {
+            id: "provider-transport",
+            title: "CLI Command, Args & API Protocol",
+            sectionLabel: "Providers",
+            keywords: "cli command args api protocol base url endpoint responses messages chat",
+            scope: "global",
+            globalTab: "providers",
+            targetId: "provider-transport",
+        },
+        {
+            id: "provider-approval",
+            title: "Provider Default Approval Profile",
+            sectionLabel: "Providers",
+            keywords: "approval profile plan supervised workspace-auto full-auto full access",
+            scope: "global",
+            globalTab: "providers",
+            targetId: "provider-approval-profile",
+        },
+        {
+            id: "provider-reasoning",
+            title: "Provider Default Reasoning Effort",
+            sectionLabel: "Providers",
+            keywords: "reasoning effort thinking none low medium high xhigh max",
+            scope: "global",
+            globalTab: "providers",
+            targetId: "provider-reasoning-effort",
+        },
+        {
+            id: "provider-extra-env",
+            title: "Auth Env Keys & Custom Environment (extraEnv)",
+            sectionLabel: "Providers",
+            keywords: "extraEnv envKeys environment CLAUDE_CONFIG_DIR CODEX_HOME AGY_ACCOUNT",
+            scope: "global",
+            globalTab: "providers",
+            targetId: "provider-extra-env",
+        },
+        {
+            id: "provider-models",
+            title: "Discovered & Custom Models",
+            sectionLabel: "Providers",
+            keywords: "models custom model refresh default vision contextWindow",
+            scope: "global",
+            globalTab: "providers",
+            targetId: "provider-models",
+        },
+        {
+            id: "provider-quota",
+            title: "Quota & Usage Limits",
+            sectionLabel: "Providers",
+            keywords: "quota usage limits remaining cooldown refresh passive manual",
+            scope: "global",
+            globalTab: "providers",
+            targetId: "provider-quota-usage",
+        },
+        {
+            id: "provider-capabilities",
+            title: "Driver Capabilities",
+            sectionLabel: "Providers",
+            keywords: "capabilities streaming thinking resume steer fork rollback mcp sandbox",
+            scope: "global",
+            globalTab: "providers",
+            targetId: "provider-capabilities",
+        },
+        ...drivers.map((entry) => ({
+            id: `drv-entry-${entry.config.id}`,
+            title: entry.config.name,
+            sectionLabel: `Providers · ${formatDriverLabel(entry.config.driver)}`,
+            keywords: `${entry.config.id} ${entry.config.driver} ${entry.config.model ?? ""} ${entry.config.command ?? ""}`,
+            scope: "global" as const,
+            globalTab: "providers" as const,
+            targetId: "provider-identity",
+            driverId: entry.config.id,
+        })),
+        {
+            id: "global-memory",
+            title: "Saved Memories (Global / Project / Thread)",
+            sectionLabel: "Memory",
+            keywords: "memory sqlite notes context global project thread tags",
+            scope: "global",
+            globalTab: "memory",
+            targetId: "global-memory-panel",
+        },
+        {
+            id: "global-bot-channels",
+            title: "Bot Channels (Telegram, Feishu, Discord)",
+            sectionLabel: "Automation",
+            keywords: "bots manager telegram feishu discord webhook channels adapters",
+            scope: "global",
+            globalTab: "automation",
+            targetId: "global-bot-channels",
+        },
+        {
+            id: "global-schedules",
+            title: "Scheduled Runs (Cron)",
+            sectionLabel: "Automation",
+            keywords: "cron schedules recurring automation trigger run",
+            scope: "global",
+            globalTab: "automation",
+            targetId: "global-schedules",
+        },
+        {
+            id: "global-connection",
+            title: "Connection Supervisor & /rpc Transport",
+            sectionLabel: "Environments",
+            keywords: "connection rpc supervisor probe resync reconnect",
+            scope: "global",
+            globalTab: "environments",
+            targetId: "global-connection",
+        },
+        {
+            id: "global-ipc",
+            title: "Control Local IPC Bridge",
+            sectionLabel: "Environments",
+            keywords: "ipc control daemon local bridge",
+            scope: "global",
+            globalTab: "environments",
+            targetId: "global-ipc",
+        },
+        {
+            id: "global-instances",
+            title: "DevShell Worker Instances",
+            sectionLabel: "Environments",
+            keywords: "instances worker hosts ready offline environments",
+            scope: "global",
+            globalTab: "environments",
+            targetId: "global-instances",
+        },
+        ...projects.map((proj) => ({
+            id: `proj-jump-${proj.id}`,
+            title: proj.name,
+            sectionLabel: `Projects · ${proj.target.instance}`,
+            keywords: `project ${proj.name} ${proj.target.path} ${proj.target.instance}`,
+            scope: "project" as const,
+            projectSection: "general" as const,
+            targetId: "project-identity",
+            projectId: proj.id,
+        })),
     ];
 }
 
@@ -1003,8 +1448,8 @@ function ProviderEditor({
     const [defaultApprovalProfile, setDefaultApprovalProfile] = useState<ApprovalProfile | "">(
         entry?.config.defaultApprovalProfile ?? "",
     );
-    const [defaultExecutionMode, setDefaultExecutionMode] = useState<ExecutionMode>(
-        entry?.config.defaultExecutionMode ?? "local-hybrid",
+    const [defaultExecutionMode, setDefaultExecutionMode] = useState<ExecutionMode | "">(
+        entry?.config.defaultExecutionMode ?? "",
     );
     const [defaultReasoningEffort, setDefaultReasoningEffort] = useState<ReasoningEffort | "">(
         entry?.config.defaultReasoningEffort ?? "",
@@ -1086,7 +1531,7 @@ function ProviderEditor({
             customModels.join("\0") !== origCustomModels ||
             curExtraEnv !== origExtraEnv ||
             defaultApprovalProfile !== (cfg.defaultApprovalProfile ?? "") ||
-            defaultExecutionMode !== (cfg.defaultExecutionMode ?? "local-hybrid") ||
+            defaultExecutionMode !== (cfg.defaultExecutionMode ?? "") ||
             defaultReasoningEffort !== (cfg.defaultReasoningEffort ?? "")
         );
     }, [
@@ -1128,7 +1573,7 @@ function ProviderEditor({
         setEnvKeysText((entry.config.envKeys ?? []).join(", "));
         setExtraEnvRows(recordToEnvRows(entry.config.extraEnv));
         setDefaultApprovalProfile(entry.config.defaultApprovalProfile ?? "");
-        setDefaultExecutionMode(entry.config.defaultExecutionMode ?? "local-hybrid");
+        setDefaultExecutionMode(entry.config.defaultExecutionMode ?? "");
         setDefaultReasoningEffort(entry.config.defaultReasoningEffort ?? "");
         setError(undefined);
         setSavedHint(undefined);
@@ -1189,7 +1634,8 @@ function ProviderEditor({
                 extraEnv: serializedEnv,
                 defaultApprovalProfile:
                     defaultApprovalProfile !== "" ? defaultApprovalProfile : undefined,
-                defaultExecutionMode,
+                defaultExecutionMode:
+                    defaultExecutionMode !== "" ? defaultExecutionMode : undefined,
                 defaultReasoningEffort:
                     defaultReasoningEffort !== "" ? defaultReasoningEffort : undefined,
             });
@@ -1530,7 +1976,9 @@ function ProviderEditor({
                                 ariaLabel="Default Execution Mode"
                                 value={defaultExecutionMode}
                                 options={PROVIDER_EXEC_MODE_OPTIONS}
-                                onChange={(val) => setDefaultExecutionMode(val as ExecutionMode)}
+                                onChange={(val) =>
+                                    setDefaultExecutionMode(val as ExecutionMode | "")
+                                }
                             />
                         </div>
                     </div>
@@ -2004,8 +2452,13 @@ export function SettingsModal({
     memories,
     schedules,
     activeThread,
+    globalSettings,
     onClose,
     onChangeTheme,
+    onUpdateGlobalSettings,
+    onResetGlobalSettings,
+    onOpenBots,
+    onBrowseDirectories,
     onUpsertDriver,
     onDeleteDriver,
     onProbeDrivers,
@@ -2026,6 +2479,50 @@ export function SettingsModal({
     const [scopedProjectId, setScopedProjectId] = useState<string | undefined>(initialProjectId);
     const [activeProjectSection, setActiveProjectSection] =
         useState<ProjectSettingsSectionId>(initialProjectSection);
+    const [globalSettingsSaving, setGlobalSettingsSaving] = useState(false);
+    const [globalSettingsError, setGlobalSettingsError] = useState<string | undefined>(undefined);
+
+    const effectiveGlobalSettings = globalSettings ?? DEFAULT_GLOBAL_SETTINGS;
+    const hasModifiedGlobalDefaults = useMemo(
+        () =>
+            GLOBAL_SETTING_KEYS.some(
+                (key) => effectiveGlobalSettings[key] !== DEFAULT_GLOBAL_SETTINGS[key],
+            ),
+        [effectiveGlobalSettings],
+    );
+
+    const handlePatchGlobalSettings = useCallback(
+        async (patch: GlobalSettingsPatch): Promise<void> => {
+            if (onUpdateGlobalSettings === undefined) {
+                return;
+            }
+            setGlobalSettingsSaving(true);
+            setGlobalSettingsError(undefined);
+            try {
+                await onUpdateGlobalSettings(patch);
+            } catch (err: unknown) {
+                setGlobalSettingsError(err instanceof Error ? err.message : String(err));
+            } finally {
+                setGlobalSettingsSaving(false);
+            }
+        },
+        [onUpdateGlobalSettings],
+    );
+
+    const handleResetGlobalSettingsClick = useCallback(async (): Promise<void> => {
+        if (onResetGlobalSettings === undefined) {
+            return;
+        }
+        setGlobalSettingsSaving(true);
+        setGlobalSettingsError(undefined);
+        try {
+            await onResetGlobalSettings();
+        } catch (err: unknown) {
+            setGlobalSettingsError(err instanceof Error ? err.message : String(err));
+        } finally {
+            setGlobalSettingsSaving(false);
+        }
+    }, [onResetGlobalSettings]);
 
     // Providers master-detail state
     const [selectedDriverId, setSelectedDriverId] = useState<string | undefined>(
@@ -2239,172 +2736,7 @@ export function SettingsModal({
     }, [scopedProject, memories, schedules]);
 
     const searchEntries = useMemo<SettingsSearchEntry[]>(() => {
-        const globalEntries: SettingsSearchEntry[] = [
-            {
-                id: "global-appearance",
-                title: "Theme & Appearance",
-                sectionLabel: "General",
-                keywords: "theme dark light appearance colors studio obsidian",
-                scope: "global",
-                globalTab: "general",
-                targetId: "global-appearance",
-            },
-            {
-                id: "global-shortcuts",
-                title: "Keyboard Shortcuts",
-                sectionLabel: "General",
-                keywords: "keyboard shortcuts hotkeys command palette keybindings",
-                scope: "global",
-                globalTab: "general",
-                targetId: "global-shortcuts",
-            },
-            {
-                id: "provider-identity",
-                title: "Provider Name, Kind & Account Tag",
-                sectionLabel: "Providers",
-                keywords: "provider driver native claude codex acp account tag enabled",
-                scope: "global",
-                globalTab: "providers",
-                targetId: "provider-identity",
-            },
-            {
-                id: "provider-transport",
-                title: "CLI Command, Args & API Protocol",
-                sectionLabel: "Providers",
-                keywords: "cli command args api protocol base url endpoint responses messages chat",
-                scope: "global",
-                globalTab: "providers",
-                targetId: "provider-transport",
-            },
-            {
-                id: "provider-approval",
-                title: "Provider Default Approval Profile",
-                sectionLabel: "Providers",
-                keywords: "approval profile plan supervised workspace-auto full-auto",
-                scope: "global",
-                globalTab: "providers",
-                targetId: "provider-approval-profile",
-            },
-            {
-                id: "provider-reasoning",
-                title: "Provider Default Reasoning Effort",
-                sectionLabel: "Providers",
-                keywords: "reasoning effort thinking none low medium high xhigh max",
-                scope: "global",
-                globalTab: "providers",
-                targetId: "provider-reasoning-effort",
-            },
-            {
-                id: "provider-extra-env",
-                title: "Auth Env Keys & Custom Environment (extraEnv)",
-                sectionLabel: "Providers",
-                keywords: "extraEnv envKeys environment CLAUDE_CONFIG_DIR CODEX_HOME AGY_ACCOUNT",
-                scope: "global",
-                globalTab: "providers",
-                targetId: "provider-extra-env",
-            },
-            {
-                id: "provider-models",
-                title: "Discovered & Custom Models",
-                sectionLabel: "Providers",
-                keywords: "models custom model refresh default vision contextWindow",
-                scope: "global",
-                globalTab: "providers",
-                targetId: "provider-models",
-            },
-            {
-                id: "provider-quota",
-                title: "Quota & Usage Limits",
-                sectionLabel: "Providers",
-                keywords: "quota usage limits remaining cooldown refresh passive manual",
-                scope: "global",
-                globalTab: "providers",
-                targetId: "provider-quota-usage",
-            },
-            {
-                id: "provider-capabilities",
-                title: "Driver Capabilities",
-                sectionLabel: "Providers",
-                keywords: "capabilities streaming thinking resume steer fork rollback mcp sandbox",
-                scope: "global",
-                globalTab: "providers",
-                targetId: "provider-capabilities",
-            },
-            ...drivers.map((entry) => ({
-                id: `drv-entry-${entry.config.id}`,
-                title: entry.config.name,
-                sectionLabel: `Providers · ${formatDriverLabel(entry.config.driver)}`,
-                keywords: `${entry.config.id} ${entry.config.driver} ${entry.config.model ?? ""} ${entry.config.command ?? ""}`,
-                scope: "global" as const,
-                globalTab: "providers" as const,
-                targetId: "provider-identity",
-                driverId: entry.config.id,
-            })),
-            {
-                id: "global-memory",
-                title: "Saved Memories (Global / Project / Thread)",
-                sectionLabel: "Memory",
-                keywords: "memory sqlite notes context global project thread tags",
-                scope: "global",
-                globalTab: "memory",
-                targetId: "global-memory-panel",
-            },
-            {
-                id: "global-bot-channels",
-                title: "Bot Channels (Telegram, Feishu, Discord)",
-                sectionLabel: "Automation",
-                keywords: "bots telegram feishu discord webhook channels adapters",
-                scope: "global",
-                globalTab: "automation",
-                targetId: "global-bot-channels",
-            },
-            {
-                id: "global-schedules",
-                title: "Scheduled Runs (Cron)",
-                sectionLabel: "Automation",
-                keywords: "cron schedules recurring automation trigger run",
-                scope: "global",
-                globalTab: "automation",
-                targetId: "global-schedules",
-            },
-            {
-                id: "global-connection",
-                title: "Connection Supervisor & /rpc Transport",
-                sectionLabel: "Environments",
-                keywords: "connection rpc supervisor probe resync reconnect",
-                scope: "global",
-                globalTab: "environments",
-                targetId: "global-connection",
-            },
-            {
-                id: "global-ipc",
-                title: "Control Local IPC Bridge",
-                sectionLabel: "Environments",
-                keywords: "ipc control daemon local bridge",
-                scope: "global",
-                globalTab: "environments",
-                targetId: "global-ipc",
-            },
-            {
-                id: "global-instances",
-                title: "DevShell Worker Instances",
-                sectionLabel: "Environments",
-                keywords: "instances worker hosts ready offline environments",
-                scope: "global",
-                globalTab: "environments",
-                targetId: "global-instances",
-            },
-            ...projects.map((proj) => ({
-                id: `proj-jump-${proj.id}`,
-                title: proj.name,
-                sectionLabel: `Projects · ${proj.target.instance}`,
-                keywords: `project ${proj.name} ${proj.target.path} ${proj.target.instance}`,
-                scope: "project" as const,
-                projectSection: "general" as const,
-                targetId: "project-identity",
-                projectId: proj.id,
-            })),
-        ];
+        const globalEntries = buildGlobalSettingsSearchEntries(drivers, projects);
 
         const allProjectEntries: SettingsSearchEntry[] = [];
         if (scopedProject !== undefined) {
@@ -2811,12 +3143,742 @@ export function SettingsModal({
                                         onClose();
                                         onRunScript(script);
                                     }}
+                                    onBrowseDirectories={onBrowseDirectories}
                                     onDeleted={() => setScopedProjectId(undefined)}
                                 />
                             ) : null}
 
                             {!isProjectScoped && activeTab === "general" ? (
-                                <div className="settings-stack">
+                                <div className="settings-stack" data-testid="global-general-panel">
+                                    <div className="settings-general-header">
+                                        <div>
+                                            <h3 className="settings-section-title">
+                                                General &amp; Defaults
+                                            </h3>
+                                            <div className="settings-section-sub">
+                                                Workspace-wide defaults for permissions, DevShell
+                                                tool exposure, composer behavior, and alerts.
+                                            </div>
+                                        </div>
+                                        <Button
+                                            variant="ghost"
+                                            size="xs"
+                                            type="button"
+                                            disabled={
+                                                !hasModifiedGlobalDefaults ||
+                                                onResetGlobalSettings === undefined ||
+                                                globalSettingsSaving
+                                            }
+                                            onClick={() => void handleResetGlobalSettingsClick()}
+                                        >
+                                            <RotateCcwIcon size={12} />
+                                            <span>Restore defaults</span>
+                                        </Button>
+                                    </div>
+
+                                    {globalSettingsError !== undefined ? (
+                                        <div className="form-error" role="alert">
+                                            {globalSettingsError}
+                                        </div>
+                                    ) : null}
+
+                                    <section id="global-defaults" className="settings-group">
+                                        <h3 className="settings-section-title">
+                                            Defaults &amp; Permissions
+                                        </h3>
+                                        <div className="settings-card settings-rows-card">
+                                            <div
+                                                id="global-default-permission"
+                                                className="settings-row"
+                                            >
+                                                <div className="settings-row-copy">
+                                                    <div className="settings-row-label">
+                                                        Default Permission Profile
+                                                    </div>
+                                                    <div className="settings-row-desc">
+                                                        {effectiveGlobalSettings.defaultApprovalProfile ===
+                                                        "full-auto" ? (
+                                                            <span className="settings-row-warning">
+                                                                Full Access grants unattended file
+                                                                and command execution without
+                                                                approval prompts.
+                                                            </span>
+                                                        ) : (
+                                                            "Baseline approval policy for new threads unless overridden by a project."
+                                                        )}
+                                                    </div>
+                                                </div>
+                                                <div className="settings-row-control">
+                                                    <div
+                                                        className="settings-segmented"
+                                                        role="group"
+                                                        aria-label="Default Permission Profile"
+                                                    >
+                                                        {GLOBAL_PERMISSION_PROFILE_OPTIONS.map(
+                                                            (opt) => {
+                                                                const active =
+                                                                    effectiveGlobalSettings.defaultApprovalProfile ===
+                                                                    opt.value;
+                                                                return (
+                                                                    <button
+                                                                        key={opt.value}
+                                                                        type="button"
+                                                                        aria-pressed={active}
+                                                                        disabled={
+                                                                            globalSettingsSaving
+                                                                        }
+                                                                        title={
+                                                                            opt.danger === true
+                                                                                ? "Unattended full access without approval prompts"
+                                                                                : undefined
+                                                                        }
+                                                                        className={`settings-segmented-btn${active ? " settings-segmented-btn--active" : ""}${opt.danger === true ? " settings-segmented-btn--danger" : ""}`}
+                                                                        onClick={() =>
+                                                                            void handlePatchGlobalSettings(
+                                                                                {
+                                                                                    defaultApprovalProfile:
+                                                                                        opt.value,
+                                                                                },
+                                                                            )
+                                                                        }
+                                                                    >
+                                                                        {opt.danger === true ? (
+                                                                            <ShieldAlertIcon
+                                                                                size={12}
+                                                                            />
+                                                                        ) : null}
+                                                                        <span>{opt.label}</span>
+                                                                    </button>
+                                                                );
+                                                            },
+                                                        )}
+                                                    </div>
+                                                </div>
+                                            </div>
+
+                                            <div
+                                                id="global-default-exec-mode"
+                                                className="settings-row"
+                                            >
+                                                <div className="settings-row-copy">
+                                                    <div className="settings-row-label">
+                                                        Default DevShell Mode
+                                                    </div>
+                                                    <div className="settings-row-desc">
+                                                        Choose between Hybrid (recommended), Full
+                                                        DevShell strict isolation, or disabling
+                                                        DevShell tools.
+                                                    </div>
+                                                </div>
+                                                <div className="settings-row-control">
+                                                    <div
+                                                        className="settings-segmented"
+                                                        role="group"
+                                                        aria-label="Default DevShell Mode"
+                                                    >
+                                                        {GLOBAL_EXEC_MODE_OPTIONS.map((opt) => {
+                                                            const active =
+                                                                effectiveGlobalSettings.defaultExecutionMode ===
+                                                                opt.value;
+                                                            return (
+                                                                <button
+                                                                    key={opt.value}
+                                                                    type="button"
+                                                                    aria-pressed={active}
+                                                                    disabled={globalSettingsSaving}
+                                                                    className={`settings-segmented-btn${active ? " settings-segmented-btn--active" : ""}`}
+                                                                    onClick={() =>
+                                                                        void handlePatchGlobalSettings(
+                                                                            {
+                                                                                defaultExecutionMode:
+                                                                                    opt.value,
+                                                                            },
+                                                                        )
+                                                                    }
+                                                                >
+                                                                    <span>{opt.label}</span>
+                                                                    {opt.hint !== undefined ? (
+                                                                        <span className="settings-segmented-hint">
+                                                                            {opt.hint}
+                                                                        </span>
+                                                                    ) : null}
+                                                                </button>
+                                                            );
+                                                        })}
+                                                    </div>
+                                                </div>
+                                            </div>
+
+                                            <div
+                                                id="global-tool-discovery"
+                                                className="settings-row"
+                                            >
+                                                <div className="settings-row-copy">
+                                                    <div className="settings-row-label">
+                                                        Tool Discovery
+                                                    </div>
+                                                    <div className="settings-row-desc">
+                                                        Progressive loads core tools and discovers
+                                                        additional tools via{" "}
+                                                        <code className="mono">tool_search</code>.
+                                                    </div>
+                                                </div>
+                                                <div className="settings-row-control">
+                                                    <div
+                                                        className="settings-segmented"
+                                                        role="group"
+                                                        aria-label="Tool Discovery"
+                                                    >
+                                                        {GLOBAL_TOOL_DISCOVERY_OPTIONS.map(
+                                                            (opt) => {
+                                                                const active =
+                                                                    effectiveGlobalSettings.toolDiscoveryMode ===
+                                                                    opt.value;
+                                                                return (
+                                                                    <button
+                                                                        key={opt.value}
+                                                                        type="button"
+                                                                        aria-pressed={active}
+                                                                        disabled={
+                                                                            globalSettingsSaving
+                                                                        }
+                                                                        className={`settings-segmented-btn${active ? " settings-segmented-btn--active" : ""}`}
+                                                                        onClick={() =>
+                                                                            void handlePatchGlobalSettings(
+                                                                                {
+                                                                                    toolDiscoveryMode:
+                                                                                        opt.value,
+                                                                                },
+                                                                            )
+                                                                        }
+                                                                    >
+                                                                        {opt.label}
+                                                                    </button>
+                                                                );
+                                                            },
+                                                        )}
+                                                    </div>
+                                                </div>
+                                            </div>
+
+                                            <div
+                                                id="global-strict-web-search"
+                                                className="settings-row"
+                                            >
+                                                <div className="settings-row-copy">
+                                                    <div className="settings-row-label">
+                                                        Keep Native Web Search in Strict Mode
+                                                    </div>
+                                                    <div className="settings-row-desc">
+                                                        Retain the provider&apos;s native web search
+                                                        and fetch tools when running in Full
+                                                        DevShell mode.
+                                                    </div>
+                                                </div>
+                                                <div className="settings-row-control">
+                                                    <Switch
+                                                        checked={
+                                                            effectiveGlobalSettings.strictKeepWebSearch
+                                                        }
+                                                        disabled={globalSettingsSaving}
+                                                        ariaLabel="Keep Native Web Search in Strict Mode"
+                                                        onChange={(checked) =>
+                                                            void handlePatchGlobalSettings({
+                                                                strictKeepWebSearch: checked,
+                                                            })
+                                                        }
+                                                    />
+                                                </div>
+                                            </div>
+
+                                            <div
+                                                id="global-default-worktree"
+                                                className="settings-row"
+                                            >
+                                                <div className="settings-row-copy">
+                                                    <div className="settings-row-label">
+                                                        Default Git Worktree
+                                                    </div>
+                                                    <div className="settings-row-desc">
+                                                        Start new sessions in an isolated Git
+                                                        worktree branch by default.
+                                                    </div>
+                                                </div>
+                                                <div className="settings-row-control">
+                                                    <Switch
+                                                        checked={
+                                                            effectiveGlobalSettings.defaultWorktree
+                                                        }
+                                                        disabled={globalSettingsSaving}
+                                                        ariaLabel="Default Git Worktree"
+                                                        onChange={(checked) =>
+                                                            void handlePatchGlobalSettings({
+                                                                defaultWorktree: checked,
+                                                            })
+                                                        }
+                                                    />
+                                                </div>
+                                            </div>
+
+                                            <div id="global-auto-compact" className="settings-row">
+                                                <div className="settings-row-copy">
+                                                    <div className="settings-row-label">
+                                                        Auto-Compact Context Threshold
+                                                    </div>
+                                                    <div className="settings-row-desc">
+                                                        Trigger automatic context compaction when
+                                                        window usage crosses this percentage.
+                                                    </div>
+                                                </div>
+                                                <div className="settings-row-control">
+                                                    <div
+                                                        className="settings-segmented"
+                                                        role="group"
+                                                        aria-label="Auto-Compact Context Threshold"
+                                                    >
+                                                        {AUTO_COMPACT_THRESHOLDS.map((pct) => {
+                                                            const active =
+                                                                effectiveGlobalSettings.autoCompactThresholdPct ===
+                                                                pct;
+                                                            return (
+                                                                <button
+                                                                    key={pct}
+                                                                    type="button"
+                                                                    aria-pressed={active}
+                                                                    disabled={globalSettingsSaving}
+                                                                    className={`settings-segmented-btn tabular-nums${active ? " settings-segmented-btn--active" : ""}`}
+                                                                    onClick={() =>
+                                                                        void handlePatchGlobalSettings(
+                                                                            {
+                                                                                autoCompactThresholdPct:
+                                                                                    pct,
+                                                                            },
+                                                                        )
+                                                                    }
+                                                                >
+                                                                    {pct}%
+                                                                </button>
+                                                            );
+                                                        })}
+                                                    </div>
+                                                </div>
+                                            </div>
+                                        </div>
+                                    </section>
+
+                                    <section id="global-chat-behavior" className="settings-group">
+                                        <h3 className="settings-section-title">
+                                            Chat, Composer &amp; Diff
+                                        </h3>
+                                        <div className="settings-card settings-rows-card">
+                                            <div id="global-send-shortcut" className="settings-row">
+                                                <div className="settings-row-copy">
+                                                    <div className="settings-row-label">
+                                                        Send Shortcut
+                                                    </div>
+                                                    <div className="settings-row-desc">
+                                                        Keybinding used to submit messages from the
+                                                        composer.
+                                                    </div>
+                                                </div>
+                                                <div className="settings-row-control settings-row-control--menu">
+                                                    <PopoverMenu
+                                                        ariaLabel="Send Shortcut"
+                                                        size="sm"
+                                                        disabled={globalSettingsSaving}
+                                                        value={effectiveGlobalSettings.sendShortcut}
+                                                        options={SEND_SHORTCUT_OPTIONS}
+                                                        onChange={(val) =>
+                                                            void handlePatchGlobalSettings({
+                                                                sendShortcut:
+                                                                    val as SendShortcutMode,
+                                                            })
+                                                        }
+                                                    />
+                                                </div>
+                                            </div>
+
+                                            <div id="global-follow-up" className="settings-row">
+                                                <div className="settings-row-copy">
+                                                    <div className="settings-row-label">
+                                                        Follow-up while Running
+                                                    </div>
+                                                    <div className="settings-row-desc">
+                                                        Decide whether sending a message during an
+                                                        active run steers immediately or queues.
+                                                    </div>
+                                                </div>
+                                                <div className="settings-row-control">
+                                                    <div
+                                                        className="settings-segmented"
+                                                        role="group"
+                                                        aria-label="Follow-up while Running"
+                                                    >
+                                                        {FOLLOW_UP_BEHAVIOR_OPTIONS.map((opt) => {
+                                                            const active =
+                                                                effectiveGlobalSettings.followUpBehavior ===
+                                                                opt.value;
+                                                            return (
+                                                                <button
+                                                                    key={opt.value}
+                                                                    type="button"
+                                                                    aria-pressed={active}
+                                                                    disabled={globalSettingsSaving}
+                                                                    className={`settings-segmented-btn${active ? " settings-segmented-btn--active" : ""}`}
+                                                                    onClick={() =>
+                                                                        void handlePatchGlobalSettings(
+                                                                            {
+                                                                                followUpBehavior:
+                                                                                    opt.value,
+                                                                            },
+                                                                        )
+                                                                    }
+                                                                >
+                                                                    {opt.label}
+                                                                </button>
+                                                            );
+                                                        })}
+                                                    </div>
+                                                </div>
+                                            </div>
+
+                                            <div
+                                                id="global-tool-visibility"
+                                                className="settings-row"
+                                            >
+                                                <div className="settings-row-copy">
+                                                    <div className="settings-row-label">
+                                                        Tool Call Visibility
+                                                    </div>
+                                                    <div className="settings-row-desc">
+                                                        Control how verbose tool executions appear
+                                                        in the chat transcript.
+                                                    </div>
+                                                </div>
+                                                <div className="settings-row-control settings-row-control--menu">
+                                                    <PopoverMenu
+                                                        ariaLabel="Tool Call Visibility"
+                                                        size="sm"
+                                                        disabled={globalSettingsSaving}
+                                                        value={
+                                                            effectiveGlobalSettings.toolCallVisibility
+                                                        }
+                                                        options={TOOL_VISIBILITY_OPTIONS}
+                                                        onChange={(val) =>
+                                                            void handlePatchGlobalSettings({
+                                                                toolCallVisibility:
+                                                                    val as ToolCallVisibility,
+                                                            })
+                                                        }
+                                                    />
+                                                </div>
+                                            </div>
+
+                                            <div id="global-chat-width" className="settings-row">
+                                                <div className="settings-row-copy">
+                                                    <div className="settings-row-label">
+                                                        Chat Column Width
+                                                    </div>
+                                                    <div className="settings-row-desc">
+                                                        Maximum reading width of messages and
+                                                        transcript blocks.
+                                                    </div>
+                                                </div>
+                                                <div className="settings-row-control">
+                                                    <div
+                                                        className="settings-segmented"
+                                                        role="group"
+                                                        aria-label="Chat Column Width"
+                                                    >
+                                                        {CHAT_WIDTH_OPTIONS.map((opt) => {
+                                                            const active =
+                                                                effectiveGlobalSettings.chatWidth ===
+                                                                opt.value;
+                                                            return (
+                                                                <button
+                                                                    key={opt.value}
+                                                                    type="button"
+                                                                    aria-pressed={active}
+                                                                    disabled={globalSettingsSaving}
+                                                                    className={`settings-segmented-btn${active ? " settings-segmented-btn--active" : ""}`}
+                                                                    onClick={() =>
+                                                                        void handlePatchGlobalSettings(
+                                                                            {
+                                                                                chatWidth:
+                                                                                    opt.value,
+                                                                            },
+                                                                        )
+                                                                    }
+                                                                >
+                                                                    {opt.label}
+                                                                </button>
+                                                            );
+                                                        })}
+                                                    </div>
+                                                </div>
+                                            </div>
+
+                                            <div id="global-diff-layout" className="settings-row">
+                                                <div className="settings-row-copy">
+                                                    <div className="settings-row-label">
+                                                        Diff Layout
+                                                    </div>
+                                                    <div className="settings-row-desc">
+                                                        Display file changes in unified or
+                                                        side-by-side split view.
+                                                    </div>
+                                                </div>
+                                                <div className="settings-row-control">
+                                                    <div
+                                                        className="settings-segmented"
+                                                        role="group"
+                                                        aria-label="Diff Layout"
+                                                    >
+                                                        {DIFF_LAYOUT_OPTIONS.map((opt) => {
+                                                            const active =
+                                                                effectiveGlobalSettings.diffLayout ===
+                                                                opt.value;
+                                                            return (
+                                                                <button
+                                                                    key={opt.value}
+                                                                    type="button"
+                                                                    aria-pressed={active}
+                                                                    disabled={globalSettingsSaving}
+                                                                    className={`settings-segmented-btn${active ? " settings-segmented-btn--active" : ""}`}
+                                                                    onClick={() =>
+                                                                        void handlePatchGlobalSettings(
+                                                                            {
+                                                                                diffLayout:
+                                                                                    opt.value,
+                                                                            },
+                                                                        )
+                                                                    }
+                                                                >
+                                                                    {opt.label}
+                                                                </button>
+                                                            );
+                                                        })}
+                                                    </div>
+                                                </div>
+                                            </div>
+
+                                            <div className="settings-row">
+                                                <div className="settings-row-copy">
+                                                    <div className="settings-row-label">
+                                                        Ignore Whitespace in Diffs
+                                                    </div>
+                                                    <div className="settings-row-desc">
+                                                        Hide whitespace-only line changes in diff
+                                                        panes.
+                                                    </div>
+                                                </div>
+                                                <div className="settings-row-control">
+                                                    <Switch
+                                                        checked={
+                                                            effectiveGlobalSettings.diffIgnoreWhitespace
+                                                        }
+                                                        disabled={globalSettingsSaving}
+                                                        ariaLabel="Ignore Whitespace in Diffs"
+                                                        onChange={(checked) =>
+                                                            void handlePatchGlobalSettings({
+                                                                diffIgnoreWhitespace: checked,
+                                                            })
+                                                        }
+                                                    />
+                                                </div>
+                                            </div>
+
+                                            <div className="settings-row">
+                                                <div className="settings-row-copy">
+                                                    <div className="settings-row-label">
+                                                        Code Word Wrap
+                                                    </div>
+                                                    <div className="settings-row-desc">
+                                                        Wrap long lines inside code blocks and diff
+                                                        views.
+                                                    </div>
+                                                </div>
+                                                <div className="settings-row-control">
+                                                    <Switch
+                                                        checked={effectiveGlobalSettings.wordWrap}
+                                                        disabled={globalSettingsSaving}
+                                                        ariaLabel="Code Word Wrap"
+                                                        onChange={(checked) =>
+                                                            void handlePatchGlobalSettings({
+                                                                wordWrap: checked,
+                                                            })
+                                                        }
+                                                    />
+                                                </div>
+                                            </div>
+                                        </div>
+                                    </section>
+
+                                    <section id="global-notifications" className="settings-group">
+                                        <h3 className="settings-section-title">
+                                            Notifications &amp; Safety
+                                        </h3>
+                                        <div className="settings-card settings-rows-card">
+                                            <div
+                                                id="global-notifications-mode"
+                                                className="settings-row"
+                                            >
+                                                <div className="settings-row-copy">
+                                                    <div className="settings-row-label">
+                                                        Notifications
+                                                    </div>
+                                                    <div className="settings-row-desc">
+                                                        Alert when a background run finishes or
+                                                        needs your approval.
+                                                    </div>
+                                                </div>
+                                                <div className="settings-row-control settings-row-control--menu">
+                                                    <PopoverMenu
+                                                        ariaLabel="Notifications"
+                                                        size="sm"
+                                                        disabled={globalSettingsSaving}
+                                                        value={
+                                                            effectiveGlobalSettings.notificationMode
+                                                        }
+                                                        options={NOTIFICATION_MODE_OPTIONS}
+                                                        onChange={(val) =>
+                                                            void handlePatchGlobalSettings({
+                                                                notificationMode:
+                                                                    val as NotificationMode,
+                                                            })
+                                                        }
+                                                    />
+                                                </div>
+                                            </div>
+
+                                            <div className="settings-row">
+                                                <div className="settings-row-copy">
+                                                    <div className="settings-row-label">
+                                                        Only when input/approval needed
+                                                    </div>
+                                                    <div className="settings-row-desc">
+                                                        Skip completion alerts and notify only when
+                                                        a run blocks on user input.
+                                                    </div>
+                                                </div>
+                                                <div className="settings-row-control">
+                                                    <Switch
+                                                        checked={
+                                                            effectiveGlobalSettings.notificationsOnlyWhenNeeded
+                                                        }
+                                                        disabled={globalSettingsSaving}
+                                                        ariaLabel="Only when input/approval needed"
+                                                        onChange={(checked) =>
+                                                            void handlePatchGlobalSettings({
+                                                                notificationsOnlyWhenNeeded:
+                                                                    checked,
+                                                            })
+                                                        }
+                                                    />
+                                                </div>
+                                            </div>
+
+                                            <div id="global-confirmations" className="settings-row">
+                                                <div className="settings-row-copy">
+                                                    <div className="settings-row-label">
+                                                        Confirm before deleting thread
+                                                    </div>
+                                                    <div className="settings-row-desc">
+                                                        Ask for confirmation before permanently
+                                                        deleting a conversation thread.
+                                                    </div>
+                                                </div>
+                                                <div className="settings-row-control">
+                                                    <Switch
+                                                        checked={
+                                                            effectiveGlobalSettings.confirmThreadDelete
+                                                        }
+                                                        disabled={globalSettingsSaving}
+                                                        ariaLabel="Confirm before deleting thread"
+                                                        onChange={(checked) =>
+                                                            void handlePatchGlobalSettings({
+                                                                confirmThreadDelete: checked,
+                                                            })
+                                                        }
+                                                    />
+                                                </div>
+                                            </div>
+
+                                            <div className="settings-row">
+                                                <div className="settings-row-copy">
+                                                    <div className="settings-row-label">
+                                                        Confirm before closing terminal
+                                                    </div>
+                                                    <div className="settings-row-desc">
+                                                        Prompt before terminating an active
+                                                        workspace terminal drawer.
+                                                    </div>
+                                                </div>
+                                                <div className="settings-row-control">
+                                                    <Switch
+                                                        checked={
+                                                            effectiveGlobalSettings.confirmTerminalClose
+                                                        }
+                                                        disabled={globalSettingsSaving}
+                                                        ariaLabel="Confirm before closing terminal"
+                                                        onChange={(checked) =>
+                                                            void handlePatchGlobalSettings({
+                                                                confirmTerminalClose: checked,
+                                                            })
+                                                        }
+                                                    />
+                                                </div>
+                                            </div>
+
+                                            <div
+                                                id="global-timestamp-format"
+                                                className="settings-row"
+                                            >
+                                                <div className="settings-row-copy">
+                                                    <div className="settings-row-label">
+                                                        Timestamp Format
+                                                    </div>
+                                                    <div className="settings-row-desc">
+                                                        Clock display format for message and run
+                                                        timestamps.
+                                                    </div>
+                                                </div>
+                                                <div className="settings-row-control">
+                                                    <div
+                                                        className="settings-segmented"
+                                                        role="group"
+                                                        aria-label="Timestamp Format"
+                                                    >
+                                                        {TIMESTAMP_FORMAT_OPTIONS.map((opt) => {
+                                                            const active =
+                                                                effectiveGlobalSettings.timestampFormat ===
+                                                                opt.value;
+                                                            return (
+                                                                <button
+                                                                    key={opt.value}
+                                                                    type="button"
+                                                                    aria-pressed={active}
+                                                                    disabled={globalSettingsSaving}
+                                                                    className={`settings-segmented-btn${active ? " settings-segmented-btn--active" : ""}`}
+                                                                    onClick={() =>
+                                                                        void handlePatchGlobalSettings(
+                                                                            {
+                                                                                timestampFormat:
+                                                                                    opt.value,
+                                                                            },
+                                                                        )
+                                                                    }
+                                                                >
+                                                                    {opt.label}
+                                                                </button>
+                                                            );
+                                                        })}
+                                                    </div>
+                                                </div>
+                                            </div>
+                                        </div>
+                                    </section>
+
                                     <section id="global-appearance" className="settings-group">
                                         <h3 className="settings-section-title">Appearance</h3>
                                         <div className="theme-choice-grid">
@@ -2910,6 +3972,8 @@ export function SettingsModal({
                                                 ).length;
                                                 const projRuleCount =
                                                     proj.approvalRules?.length ?? 0;
+                                                const attachedEnvs: readonly ProjectAttachedEnvironment[] =
+                                                    proj.attachedEnvironments ?? [];
                                                 return (
                                                     <button
                                                         key={proj.id}
@@ -2962,6 +4026,14 @@ export function SettingsModal({
                                                             {projSchedCount > 0 ? (
                                                                 <Badge variant="emerald" size="xs">
                                                                     {projSchedCount} schedules
+                                                                </Badge>
+                                                            ) : null}
+                                                            {attachedEnvs.length > 0 ? (
+                                                                <Badge variant="amber" size="xs">
+                                                                    +{attachedEnvs.length} env
+                                                                    {attachedEnvs.length > 1
+                                                                        ? "s"
+                                                                        : ""}
                                                                 </Badge>
                                                             ) : null}
                                                         </div>
@@ -3553,7 +4625,29 @@ export function SettingsModal({
                             {!isProjectScoped && activeTab === "automation" ? (
                                 <div className="settings-stack">
                                     <section id="global-bot-channels" className="settings-group">
-                                        <h3 className="settings-section-title">Bot Channels</h3>
+                                        <div className="settings-card-row">
+                                            <div>
+                                                <h3 className="settings-section-title">
+                                                    Bot Channels
+                                                </h3>
+                                                <div className="settings-section-sub">
+                                                    Connected IM adapters and outbound webhook
+                                                    channels ({channels.length}).
+                                                </div>
+                                            </div>
+                                            {onOpenBots !== undefined ? (
+                                                <Button
+                                                    variant="secondary"
+                                                    size="xs"
+                                                    type="button"
+                                                    onClick={onOpenBots}
+                                                >
+                                                    <BotIcon size={12} />
+                                                    <span>Open Bots Manager</span>
+                                                    <ArrowUpRightIcon size={12} />
+                                                </Button>
+                                            ) : null}
+                                        </div>
                                         {channels.length === 0 ? (
                                             <div className="settings-card settings-muted">
                                                 No IM or webhook channels configured.

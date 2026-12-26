@@ -5,6 +5,7 @@ import type {
     ProjectRecord,
     ProjectScriptRecord,
     ThreadRecord,
+    ThreadToolSurfaceStats,
     TurnRecord,
     VcsStatusResponse,
 } from "@portable-devshell/harness-contracts";
@@ -51,6 +52,8 @@ export interface ThreadDetailsCardProps {
     onToggleWorktree?: (useWorktree: boolean) => void;
     onCopyPath?: (path: string) => void;
     onRefreshDriverUsage?: (driverInstanceId: string) => Promise<void>;
+    autoCompactThresholdPct?: number;
+    toolSurfaceStats?: ThreadToolSurfaceStats;
 }
 
 function formatCheckedAgo(iso: string, nowMs: number): string {
@@ -129,6 +132,8 @@ export function ThreadDetailsCard({
     onToggleWorktree,
     onCopyPath,
     onRefreshDriverUsage,
+    autoCompactThresholdPct = 75,
+    toolSurfaceStats,
 }: ThreadDetailsCardProps) {
     const [refreshingDriverIds, setRefreshingDriverIds] = useState<ReadonlySet<string>>(
         () => new Set(),
@@ -221,13 +226,31 @@ export function ThreadDetailsCard({
     const cachedBreakdown = activeThread.latestCachedTokens ?? tokenSummary.cachedTokens;
     const outputBreakdown = activeThread.latestOutputTokens ?? tokenSummary.outputTokens;
     const totalBreakdown = activeThread.totalTokens ?? tokenSummary.totalTokens;
-    const contextTooltip = [
-        contextWindow !== undefined && usagePct !== undefined
-            ? `Context window: ${usedTokens.toLocaleString()} / ${contextWindow.toLocaleString()} (${usagePct}%)`
-            : `Context usage: ${usedTokens.toLocaleString()} tokens`,
+    const thresholdTickPct = Math.min(98, Math.max(5, autoCompactThresholdPct));
+    const hasContextWindow = contextWindow !== undefined && contextWindow > 0;
+    const contextFillWidth =
+        usagePct !== undefined
+            ? usedTokens > 0
+                ? `${Math.max(4, usagePct)}%`
+                : "0%"
+            : usedTokens > 0
+              ? "18%"
+              : "0%";
+
+    const contextTooltipLines = [
+        hasContextWindow && usagePct !== undefined
+            ? `Context: ${usagePct}% (${usedTokens.toLocaleString()} / ${contextWindow.toLocaleString()} tokens)`
+            : `Context: ${usedTokens.toLocaleString()} tokens`,
         `Input: ${inputBreakdown.toLocaleString()} · Cached: ${cachedBreakdown.toLocaleString()}`,
         `Output: ${outputBreakdown.toLocaleString()} · Total: ${totalBreakdown.toLocaleString()}`,
-    ].join("\n");
+        `Auto-compact threshold: ${Math.round(autoCompactThresholdPct)}%`,
+    ];
+    if (toolSurfaceStats !== undefined) {
+        contextTooltipLines.push(
+            `Tools: ${toolSurfaceStats.directCount} direct · ${toolSurfaceStats.searchableCount} searchable (${toolSurfaceStats.exposureMode}) · DevShell ${toolSurfaceStats.devshellEnabled ? "on" : "off"}`,
+        );
+    }
+    const contextTooltip = contextTooltipLines.join("\n");
 
     const scripts = activeProject?.scripts ?? [];
     const driverHint =
@@ -271,11 +294,11 @@ export function ThreadDetailsCard({
             });
     };
 
-    const compactBtnToneClass = isDangerLimit
-        ? " details-compact-btn--danger"
+    const compactIconToneClass = isDangerLimit
+        ? " details-context-compact-icon-btn--danger"
         : isWarnLimit
-          ? ""
-          : " details-compact-btn--subtle";
+          ? " details-context-compact-icon-btn--warn"
+          : "";
 
     return (
         <aside
@@ -494,7 +517,7 @@ export function ThreadDetailsCard({
 
             <div className="details-divider" />
 
-            {/* Block 4: Context Window Meter & Always-Accessible /compact */}
+            {/* Block 4: Sleek Single-Row Context Progress Meter */}
             <div className="details-block">
                 <div
                     className="details-context-row"
@@ -502,20 +525,24 @@ export function ThreadDetailsCard({
                     data-testid="details-context-meter"
                 >
                     <span className="details-context-label">Context</span>
-                    {usagePct !== undefined ? (
-                        <div className="details-context-bar" aria-hidden="true">
-                            <div
-                                className={`details-context-fill${
-                                    isDangerLimit
-                                        ? " details-context-fill--danger"
-                                        : isWarnLimit
-                                          ? " details-context-fill--warn"
-                                          : ""
-                                }`}
-                                style={{ width: `${usagePct}%` }}
+                    <div className="details-context-bar" aria-hidden="true">
+                        <div
+                            className={`details-context-fill${
+                                isDangerLimit
+                                    ? " details-context-fill--danger"
+                                    : isWarnLimit
+                                      ? " details-context-fill--warn"
+                                      : ""
+                            }`}
+                            style={{ width: contextFillWidth }}
+                        />
+                        {hasContextWindow ? (
+                            <span
+                                className="details-context-tick"
+                                style={{ left: `${thresholdTickPct}%` }}
                             />
-                        </div>
-                    ) : null}
+                        ) : null}
+                    </div>
                     <span
                         className={`details-context-val mono tabular-nums${
                             isDangerLimit
@@ -525,20 +552,20 @@ export function ThreadDetailsCard({
                                   : ""
                         }`}
                     >
-                        {contextWindow !== undefined && contextWindow > 0
+                        {hasContextWindow
                             ? `${formatCompactNumber(usedTokens)} / ${formatCompactNumber(contextWindow)}`
-                            : `${formatCompactNumber(usedTokens)} tokens`}
+                            : `${formatCompactNumber(usedTokens)} tok`}
                     </span>
+                    <button
+                        type="button"
+                        className={`details-context-compact-icon-btn${compactIconToneClass}`}
+                        aria-label="Compact context"
+                        title="Compact context (/compact)"
+                        onClick={onCompactContext}
+                    >
+                        <SparklesIcon size={12} />
+                    </button>
                 </div>
-
-                <button
-                    type="button"
-                    className={`details-compact-btn${compactBtnToneClass}`}
-                    onClick={onCompactContext}
-                >
-                    <SparklesIcon size={12} />
-                    <span>Compact context (/compact)</span>
-                </button>
             </div>
         </aside>
     );

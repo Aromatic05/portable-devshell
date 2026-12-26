@@ -1557,10 +1557,13 @@ describe("DevShell Harness WebUI", () => {
         );
         expect(within(detailsCard).queryByText("main")).not.toBeInTheDocument();
         expect(within(detailsCard).getByTestId("details-context-meter")).toHaveTextContent(
-            "1.2k tokens",
+            "1.2k tok",
         );
         expect(within(detailsCard).getByTestId("details-context-meter")).not.toHaveTextContent(
             "200k",
         );
+        expect(detailsCard.querySelector(".details-context-bar")).not.toBeNull();
+        const compactBtn = within(detailsCard).getByRole("button", { name: "Compact context" });
+        expect(compactBtn.textContent?.trim()).toBe("");
     });
 });

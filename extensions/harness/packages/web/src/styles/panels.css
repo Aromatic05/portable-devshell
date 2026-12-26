@@ -179,10 +179,52 @@
     line-height: 1.4;
 }
 
-/* Context Window Danger Tone & Always-Accessible Compact Button */
+/* Context Window Single-Row Progress Meter, Threshold Tick & Compact Icon */
+
+.details-context-row {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    padding: 4px 6px;
+    min-width: 0;
+}
+
+.details-context-bar {
+    position: relative;
+    flex: 1;
+    min-width: 32px;
+    height: 3px;
+    border-radius: var(--radius-full);
+    background: var(--bg-elevated-2);
+    overflow: visible;
+}
+
+.details-context-fill {
+    height: 100%;
+    max-width: 100%;
+    border-radius: var(--radius-full);
+    background: var(--accent-blue);
+    transition: width 200ms ease;
+}
+
+.details-context-fill--warn {
+    background: var(--accent-amber);
+}
 
 .details-context-fill--danger {
     background: var(--accent-rose);
+}
+
+.details-context-tick {
+    position: absolute;
+    top: -2.5px;
+    bottom: -2.5px;
+    width: 1.5px;
+    border-radius: 1px;
+    background: var(--text-muted);
+    opacity: 0.78;
+    transform: translateX(-50%);
+    pointer-events: none;
 }
 
 .details-context-val--warn {
@@ -194,22 +236,48 @@
     font-weight: 600;
 }
 
-.details-compact-btn--subtle {
-    border-color: var(--border-hairline);
-    background: var(--bg-elevated);
-    color: var(--text-secondary);
+.details-context-compact-icon-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 22px;
+    height: 22px;
+    padding: 0;
+    border: 1px solid transparent;
+    border-radius: var(--radius-xs);
+    background: transparent;
+    color: var(--text-muted);
+    cursor: pointer;
+    flex-shrink: 0;
+    transition:
+        background-color 110ms ease,
+        border-color 110ms ease,
+        color 110ms ease;
 }
 
-.details-compact-btn--subtle:hover {
+.details-context-compact-icon-btn:hover {
     background: var(--bg-hover);
-    border-color: var(--border-subtle);
+    border-color: var(--border-hairline);
     color: var(--text-primary);
-    filter: none;
 }
 
-.details-compact-btn--danger {
-    border-color: var(--accent-rose-border);
+.details-context-compact-icon-btn--warn {
+    color: var(--accent-amber-text);
+}
+
+.details-context-compact-icon-btn--warn:hover {
+    background: var(--accent-amber-soft);
+    border-color: var(--accent-amber-border);
+    color: var(--accent-amber-text);
+}
+
+.details-context-compact-icon-btn--danger {
+    color: var(--accent-rose-text);
+}
+
+.details-context-compact-icon-btn--danger:hover {
     background: var(--accent-rose-soft);
+    border-color: var(--accent-rose-border);
     color: var(--accent-rose-text);
 }
 
@@ -880,4 +948,288 @@
     align-items: center;
     justify-content: flex-end;
     gap: 6px;
+}
+
+/* ==========================================================================
+   Wave 5A: ComposerPermissionsPopover
+   ========================================================================== */
+
+.composer-perm-popover {
+    position: absolute;
+    right: 0;
+    bottom: calc(100% + 8px);
+    z-index: 65;
+    width: min(316px, calc(100vw - 24px));
+    padding: 12px;
+    border-radius: var(--radius-lg);
+    background: var(--bg-panel);
+    border: 1px solid var(--border-subtle);
+    box-shadow: var(--specular-top), var(--shadow-float);
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    animation: popover-in 120ms ease-out;
+}
+
+.composer-perm-section {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    min-width: 0;
+}
+
+.composer-perm-section-label {
+    font-size: 11px;
+    font-weight: 600;
+    letter-spacing: 0.03em;
+    text-transform: uppercase;
+    color: var(--text-muted);
+}
+
+.composer-perm-segmented {
+    display: grid;
+    gap: 3px;
+    padding: 3px;
+    border-radius: var(--radius-md);
+    background: var(--bg-canvas);
+    border: 1px solid var(--border-hairline);
+}
+
+.composer-perm-segmented--4 {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+
+.composer-perm-segmented--3 {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+.composer-perm-seg-wrap {
+    display: flex;
+    min-width: 0;
+}
+
+.composer-perm-seg-btn {
+    display: inline-flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 3px;
+    width: 100%;
+    min-width: 0;
+    padding: 6px 4px;
+    border: 1px solid transparent;
+    border-radius: var(--radius-sm);
+    background: transparent;
+    color: var(--text-secondary);
+    font-size: 10.5px;
+    font-weight: 500;
+    line-height: 1.2;
+    cursor: pointer;
+    transition:
+        background-color 110ms ease,
+        border-color 110ms ease,
+        color 110ms ease;
+}
+
+.composer-perm-seg-btn:hover:not(:disabled) {
+    background: var(--bg-hover);
+    color: var(--text-primary);
+}
+
+.composer-perm-seg-btn--active {
+    background: var(--bg-elevated);
+    border-color: var(--border-subtle);
+    color: var(--text-primary);
+    box-shadow: var(--shadow-sm);
+}
+
+.composer-perm-seg-btn--disabled,
+.composer-perm-seg-btn:disabled {
+    opacity: 0.42;
+    cursor: not-allowed;
+}
+
+.composer-perm-seg-icon {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+}
+
+.composer-perm-seg-label {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    max-width: 100%;
+}
+
+.composer-perm-desc {
+    margin: 0;
+    height: 30px;
+    font-size: 11px;
+    line-height: 15px;
+    color: var(--text-muted);
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+}
+
+.composer-perm-divider {
+    height: 1px;
+    background: var(--border-hairline);
+}
+
+.composer-perm-warning {
+    display: flex;
+    align-items: flex-start;
+    gap: 6px;
+    padding: 6px 8px;
+    border-radius: var(--radius-sm);
+    background: var(--accent-amber-soft);
+    border: 1px solid var(--accent-amber-border);
+    color: var(--accent-amber-text);
+    font-size: 11px;
+    line-height: 1.38;
+}
+
+.composer-perm-warning-icon {
+    margin-top: 1px;
+    flex-shrink: 0;
+}
+
+/* ==========================================================================
+   Wave 5A: Mobile Responsive Rules (<= 640px) for Panels, Cards & Sheets
+   ========================================================================== */
+
+@media (max-width: 640px) {
+    .thread-details-card {
+        top: 8px;
+        left: 8px;
+        right: 8px;
+        width: auto;
+        max-width: calc(100vw - 16px);
+        max-height: calc(100% - 16px);
+    }
+
+    .details-action-row {
+        min-height: 36px;
+        padding: 7px 8px;
+    }
+
+    .details-branch-wrap .branch-toolbar-pill {
+        min-height: 36px;
+        height: auto;
+        padding: 6px 8px;
+    }
+
+    .details-branch-wrap .branch-popover {
+        width: min(296px, calc(100vw - 32px));
+    }
+
+    .details-quota-refresh-btn {
+        min-height: 32px;
+        padding: 0 10px;
+    }
+
+    .details-context-compact-icon-btn {
+        width: 32px;
+        height: 32px;
+    }
+
+    .workspace-sheet {
+        width: 100vw;
+        max-width: 100vw;
+        border-left: none;
+    }
+
+    .sheet-topbar {
+        height: auto;
+        min-height: 46px;
+        padding: 4px 8px;
+    }
+
+    .sheet-tabs-strip {
+        -webkit-overflow-scrolling: touch;
+        scrollbar-width: none;
+    }
+
+    .sheet-tab-pill {
+        height: 36px;
+        padding: 0 6px 0 10px;
+    }
+
+    .sheet-add-tab-btn,
+    .sheet-tab-close {
+        min-width: 36px;
+        min-height: 36px;
+    }
+
+    .sheet-topbar-actions .ui-btn,
+    .sheet-topbar-actions button {
+        min-width: 36px;
+        min-height: 36px;
+    }
+
+    .diff-panel {
+        min-width: 0;
+        max-width: 100%;
+    }
+
+    .diff-toolbar,
+    .diff-toolbar--extended {
+        flex-wrap: wrap;
+        gap: 6px;
+    }
+
+    .diff-compare-menu {
+        max-width: 100%;
+    }
+
+    .diff-toggle-btn,
+    .diff-file-btn {
+        min-height: 36px;
+    }
+
+    .diff-comment-icon-btn {
+        width: 32px;
+        height: 32px;
+    }
+
+    .terminal-drawer {
+        max-width: 100vw;
+    }
+
+    .terminal-header {
+        height: auto;
+        min-height: 44px;
+        padding: 4px 8px 4px 10px;
+        flex-wrap: wrap;
+    }
+
+    .terminal-header-right .ui-btn,
+    .terminal-header-right button {
+        min-height: 36px;
+        min-width: 36px;
+    }
+
+    .terminal-input-row {
+        min-height: 42px;
+        padding: 6px 8px 6px 10px;
+    }
+
+    .terminal-input {
+        font-size: 13px;
+    }
+
+    .composer-perm-popover {
+        right: 0;
+        width: min(316px, calc(100vw - 24px));
+        padding: 10px;
+    }
+
+    .composer-perm-seg-btn {
+        min-height: 40px;
+        padding: 6px 3px;
+    }
 }

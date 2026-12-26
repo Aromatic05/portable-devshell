@@ -514,3 +514,22 @@
     white-space: pre-wrap;
     word-break: break-word;
 }
+
+@media (max-width: 640px) {
+    .work-group-semantic {
+        max-width: 24ch;
+    }
+
+    .step-user {
+        max-width: 92%;
+    }
+
+    .md-code-block {
+        max-width: 100%;
+    }
+
+    .md-code-block pre {
+        overflow-x: auto;
+        max-width: 100%;
+    }
+}

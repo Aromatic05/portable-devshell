@@ -13,6 +13,12 @@ import {
     formatDriverLabel,
     formatReasoningEffortLabel,
 } from "../../lib/format.js";
+import {
+    isModelHidden,
+    loadHiddenModelsMap,
+    subscribeHiddenModels,
+    type HiddenModelsMap,
+} from "../../lib/hiddenModels.js";
 import "../../styles/composer.css";
 import {
     CheckIcon,
@@ -205,17 +211,27 @@ export function ModelPickerPopover({
     const [fallbackIndex, setFallbackIndex] = useState(0);
     const [highlightedEffortIndex, setHighlightedEffortIndex] = useState(0);
     const [localRefreshingId, setLocalRefreshingId] = useState<string | undefined>(undefined);
+    const [hiddenModelsMap, setHiddenModelsMap] = useState<HiddenModelsMap>(() =>
+        loadHiddenModelsMap(),
+    );
 
     const popoverRef = useRef<HTMLDivElement | null>(null);
     const searchRef = useRef<HTMLInputElement | null>(null);
     const listRef = useRef<HTMLDivElement | null>(null);
     const wasOpenRef = useRef(false);
+    const autoRefreshedOnOpenRef = useRef<Set<string>>(new Set());
     const mountedRef = useRef(true);
     const pointerHoveredRowRef = useRef<number | null>(null);
     const committedSelectionRef = useRef<{ driverId: string; model?: string }>({
         driverId: selectedDriverId,
         model: selectedModel,
     });
+
+    useEffect(() => {
+        return subscribeHiddenModels(() => {
+            setHiddenModelsMap(loadHiddenModelsMap());
+        });
+    }, []);
 
     useEffect(() => {
         mountedRef.current = true;
@@ -292,7 +308,24 @@ export function ModelPickerPopover({
             setHighlightedModelKey(undefined);
             setFallbackIndex(0);
             committedSelectionRef.current = { driverId: selectedDriverId, model: selectedModel };
+            autoRefreshedOnOpenRef.current.clear();
             searchRef.current?.focus();
+
+            // Auto-refresh stale provider catalogs once per open without loops
+            if (onRefreshModels !== undefined) {
+                for (const drv of selectableDrivers) {
+                    const isStale =
+                        drv.modelsIncomplete === true ||
+                        (drv.models !== undefined && drv.models.length === 0) ||
+                        (drv.models === undefined &&
+                            (drv.config.models === undefined || drv.config.models.length === 0) &&
+                            (drv.config.model === undefined || drv.config.model.length === 0));
+                    if (isStale && !autoRefreshedOnOpenRef.current.has(drv.config.id)) {
+                        autoRefreshedOnOpenRef.current.add(drv.config.id);
+                        void Promise.resolve(onRefreshModels(drv.config.id)).catch(() => undefined);
+                    }
+                }
+            }
         }
         wasOpenRef.current = open;
     }, [
@@ -303,6 +336,7 @@ export function ModelPickerPopover({
         selectedModel,
         orderedDrivers,
         selectableDrivers,
+        onRefreshModels,
     ]);
 
     const isGlobalSearch = search.trim().length > 0;
@@ -365,11 +399,30 @@ export function ModelPickerPopover({
             return [];
         }
 
-        return extractDriverModels(selectedRailDriver).map((descriptor) => ({
+        const allDriverModels = extractDriverModels(selectedRailDriver);
+        const visibleDriverModels = allDriverModels.filter(
+            (descriptor) =>
+                !isModelHidden(hiddenModelsMap, selectedRailDriver.config.id, descriptor.id) ||
+                (selectedRailDriver.config.id === selectedDriverId &&
+                    selectedModel === descriptor.id),
+        );
+        const effectiveModels =
+            visibleDriverModels.length > 0 ? visibleDriverModels : allDriverModels;
+
+        return effectiveModels.map((descriptor) => ({
             driver: selectedRailDriver,
             descriptor,
         }));
-    }, [railId, selectableDrivers, selectedRailDriver, favoriteModels, search]);
+    }, [
+        railId,
+        selectableDrivers,
+        selectedRailDriver,
+        favoriteModels,
+        search,
+        hiddenModelsMap,
+        selectedDriverId,
+        selectedModel,
+    ]);
 
     // Reset highlighted model ONLY when opening, switching rail tabs, or changing search query
     // (never reset on favorite toggles or background WS updates)
@@ -589,6 +642,29 @@ export function ModelPickerPopover({
 
             const target = event.target as HTMLElement | null;
             const isSearchFocused = target === searchRef.current;
+            const isTypingInField =
+                target instanceof HTMLInputElement ||
+                target instanceof HTMLTextAreaElement ||
+                target?.isContentEditable === true;
+
+            // Quick-select 1-9 jump keys when search is empty and focus is in list/picker (not typing in search input)
+            if (
+                !isTypingInField &&
+                search.length === 0 &&
+                !event.metaKey &&
+                !event.ctrlKey &&
+                !event.altKey &&
+                /^[1-9]$/u.test(event.key)
+            ) {
+                const jumpIdx = Number.parseInt(event.key, 10) - 1;
+                const jumpRow = visibleRows[jumpIdx];
+                if (jumpRow !== undefined && isDriverSelectable(jumpRow.driver)) {
+                    event.preventDefault();
+                    highlightRowAtIndex(jumpIdx);
+                    commitModelSelection(jumpRow.driver, jumpRow.descriptor);
+                }
+                return;
+            }
 
             if (event.key === "ArrowDown" || event.key === "ArrowUp") {
                 const delta = event.key === "ArrowDown" ? 1 : -1;
@@ -893,6 +969,7 @@ export function ModelPickerPopover({
                         className="model-picker-list"
                         role="listbox"
                         aria-label="Models"
+                        tabIndex={-1}
                     >
                         {viewingUnavailableDriver && selectedRailDriver !== undefined ? (
                             <div
@@ -984,6 +1061,14 @@ export function ModelPickerPopover({
                                             {descriptor.contextWindow !== undefined ? (
                                                 <span className="model-row-ctx mono tabular-nums">
                                                     {formatCompactNumber(descriptor.contextWindow)}
+                                                </span>
+                                            ) : null}
+                                            {!isGlobalSearch && idx < 9 ? (
+                                                <span
+                                                    className="model-row-shortcut mono tabular-nums"
+                                                    aria-hidden="true"
+                                                >
+                                                    {idx + 1}
                                                 </span>
                                             ) : null}
                                             {isCurrent ? (
@@ -1115,23 +1200,32 @@ export function ModelPickerPopover({
                     <LockIcon size={11} style={{ color: "var(--text-muted)" }} />
                     <button
                         type="button"
+                        className={`perm-pill${executionMode === "devshell-strict" ? " perm-pill--active" : ""}`}
+                        disabled={!strictSupported}
+                        title={
+                            strictSupported
+                                ? "Full DevShell sandbox (disables provider built-in tools)"
+                                : "Strict sandbox mode is not supported by this provider (requires disabling built-in tools)"
+                        }
+                        onClick={() => handleSelectExecutionMode("devshell-strict")}
+                    >
+                        Strict
+                    </button>
+                    <button
+                        type="button"
                         className={`perm-pill${executionMode === "local-hybrid" ? " perm-pill--active" : ""}`}
+                        title="Hybrid mode (DevShell + provider native tools)"
                         onClick={() => handleSelectExecutionMode("local-hybrid")}
                     >
                         Hybrid
                     </button>
                     <button
                         type="button"
-                        className={`perm-pill${executionMode === "devshell-strict" ? " perm-pill--active" : ""}`}
-                        disabled={!strictSupported}
-                        title={
-                            strictSupported
-                                ? "DevShell Strict sandbox (disables provider built-in tools)"
-                                : "Strict sandbox mode is not supported by this provider (requires disabling built-in tools)"
-                        }
-                        onClick={() => handleSelectExecutionMode("devshell-strict")}
+                        className={`perm-pill${executionMode === "devshell-disabled" ? " perm-pill--active" : ""}`}
+                        title="DevShell Off (disable DevShell tool bridge; use native tools only)"
+                        onClick={() => handleSelectExecutionMode("devshell-disabled")}
                     >
-                        Strict
+                        Off
                     </button>
                 </div>
             </div>

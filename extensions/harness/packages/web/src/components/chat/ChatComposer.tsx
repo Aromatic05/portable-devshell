@@ -1,12 +1,14 @@
-import type {
-    ApprovalProfile,
-    AttachmentRecord,
-    DriverStatusEntry,
-    ExecutionMode,
-    FavoriteModelRef,
-    InteractMode,
-    ReasoningEffort,
-    SlashCommandDescriptor,
+import {
+    DEFAULT_GLOBAL_SETTINGS,
+    type ApprovalProfile,
+    type AttachmentRecord,
+    type DriverStatusEntry,
+    type ExecutionMode,
+    type FavoriteModelRef,
+    type GlobalSettings,
+    type InteractMode,
+    type ReasoningEffort,
+    type SlashCommandDescriptor,
 } from "@portable-devshell/harness-contracts";
 import {
     useEffect,
@@ -53,7 +55,20 @@ import {
     type TriggerSourceBadge,
     type TriggerSuggestion,
 } from "./ComposerTriggerPopover.js";
+import { ComposerPermissionsPopover } from "./ComposerPermissionsPopover.js";
 import { ModelPickerPopover } from "./ModelPickerPopover.js";
+
+function formatExecutionModeSummaryLabel(mode: ExecutionMode): string {
+    switch (mode) {
+        case "devshell-strict":
+            return "Full DevShell";
+        case "devshell-disabled":
+            return "DevShell Off";
+        case "local-hybrid":
+        default:
+            return "Hybrid";
+    }
+}
 
 export interface ChatComposerProps {
     draftKey: string;
@@ -68,6 +83,8 @@ export interface ChatComposerProps {
     reasoningEffort?: ReasoningEffort;
     approvalProfile: ApprovalProfile;
     executionMode: ExecutionMode;
+    globalSettings?: GlobalSettings;
+    isRemoteWorkspace?: boolean;
     instanceName: string;
     worktreeBranch?: string;
     leftActionLabel: string;
@@ -75,6 +92,7 @@ export interface ChatComposerProps {
     skills?: readonly SlashCommandDescriptor[];
     branchSlot?: ReactNode;
     historyScopeKey?: string;
+    onModelPickerOpenChange?: (open: boolean) => void;
     onLeftAction: () => void;
     onSelectModel: (driverInstanceId: string, model?: string) => void;
     onToggleFavoriteModel: (driverInstanceId: string, model: string) => void;
@@ -286,6 +304,8 @@ export function ChatComposer({
     reasoningEffort,
     approvalProfile,
     executionMode,
+    globalSettings,
+    isRemoteWorkspace = false,
     instanceName,
     worktreeBranch,
     leftActionLabel,
@@ -293,6 +313,7 @@ export function ChatComposer({
     skills = [],
     branchSlot,
     historyScopeKey,
+    onModelPickerOpenChange,
     onLeftAction,
     onSelectModel,
     onToggleFavoriteModel,
@@ -314,6 +335,7 @@ export function ChatComposer({
     const [draft, setDraft] = useState(() => loadThreadDraft(draftKey));
     const [caretPos, setCaretPos] = useState(() => loadThreadDraft(draftKey).length);
     const [modelPickerOpen, setModelPickerOpen] = useState(false);
+    const [permPopoverOpen, setPermPopoverOpen] = useState(false);
     const [triggerDismissedAt, setTriggerDismissedAt] = useState<number | undefined>(undefined);
     const [triggerIndex, setTriggerIndex] = useState(0);
     const [fileSuggestions, setFileSuggestions] = useState<string[]>([]);
@@ -325,6 +347,20 @@ export function ChatComposer({
     const [uploadError, setUploadError] = useState<string | undefined>(undefined);
     const [isComposing, setIsComposing] = useState(false);
     const [isDragOver, setIsDragOver] = useState(false);
+    const [isNarrowViewport, setIsNarrowViewport] = useState<boolean>(() =>
+        typeof window !== "undefined" ? window.innerWidth <= 520 : false,
+    );
+
+    useEffect(() => {
+        if (typeof window === "undefined") {
+            return undefined;
+        }
+        const handleResize = (): void => {
+            setIsNarrowViewport(window.innerWidth <= 520);
+        };
+        window.addEventListener("resize", handleResize);
+        return () => window.removeEventListener("resize", handleResize);
+    }, []);
 
     const wrapperRef = useRef<HTMLDivElement | null>(null);
     const textareaRef = useRef<HTMLTextAreaElement | null>(null);
@@ -431,8 +467,12 @@ export function ChatComposer({
         if (el === null) {
             return;
         }
+        if (draft.length === 0) {
+            el.style.height = "";
+            return;
+        }
         el.style.height = "auto";
-        el.style.height = `${Math.min(200, Math.max(44, el.scrollHeight))}px`;
+        el.style.height = `${Math.min(200, Math.max(48, el.scrollHeight))}px`;
     }, [draft]);
 
     const activeDriver = useMemo(
@@ -453,25 +493,51 @@ export function ChatComposer({
         return detected;
     }, [draft, caretPos, disabled, triggerDismissedAt]);
 
-    // Ensure ModelPickerPopover and inline TriggerPopover never overlap
+    // Ensure ModelPickerPopover, ComposerPermissionsPopover, and inline TriggerPopover never overlap
     useEffect(() => {
         if (activeTrigger !== undefined && modelPickerOpen) {
             setModelPickerOpen(false);
+            onModelPickerOpenChange?.(false);
         }
-    }, [activeTrigger, modelPickerOpen]);
+        if (activeTrigger !== undefined && permPopoverOpen) {
+            setPermPopoverOpen(false);
+        }
+    }, [activeTrigger, modelPickerOpen, permPopoverOpen, onModelPickerOpenChange]);
 
     const openModelPicker = useStableCallback((): void => {
         if (activeTrigger !== undefined) {
             setTriggerDismissedAt(activeTrigger.start);
         }
+        setPermPopoverOpen(false);
         setModelPickerOpen(true);
+        onModelPickerOpenChange?.(true);
     });
 
     const toggleModelPicker = useStableCallback((): void => {
         setModelPickerOpen((prev) => {
             const next = !prev;
-            if (next && activeTrigger !== undefined) {
-                setTriggerDismissedAt(activeTrigger.start);
+            if (next) {
+                setPermPopoverOpen(false);
+                if (activeTrigger !== undefined) {
+                    setTriggerDismissedAt(activeTrigger.start);
+                }
+            }
+            onModelPickerOpenChange?.(next);
+            return next;
+        });
+    });
+
+    const togglePermPopover = useStableCallback((): void => {
+        setPermPopoverOpen((prev) => {
+            const next = !prev;
+            if (next) {
+                if (modelPickerOpen) {
+                    setModelPickerOpen(false);
+                    onModelPickerOpenChange?.(false);
+                }
+                if (activeTrigger !== undefined) {
+                    setTriggerDismissedAt(activeTrigger.start);
+                }
             }
             return next;
         });
@@ -1026,24 +1092,55 @@ export function ChatComposer({
             }
         }
 
-        if (event.key !== "Enter" || event.shiftKey) {
+        if (event.key !== "Enter") {
             return;
         }
+        const effectiveSettings = globalSettings ?? DEFAULT_GLOBAL_SETTINGS;
+        const sendShortcut = effectiveSettings.sendShortcut;
+        const followUpBehavior = effectiveSettings.followUpBehavior;
+        const hasMod = event.metaKey || event.ctrlKey;
+
+        if (sendShortcut === "mod-enter") {
+            if (!hasMod) {
+                return;
+            }
+        } else if (sendShortcut === "mod-enter-multiline") {
+            if (draft.includes("\n")) {
+                if (!hasMod) {
+                    return;
+                }
+            } else if (event.shiftKey) {
+                return;
+            }
+        } else if (event.shiftKey) {
+            return;
+        }
+
         if (event.repeat) {
             event.preventDefault();
             return;
         }
         event.preventDefault();
+
+        const primaryRunningMode: InteractMode =
+            followUpBehavior === "steer" && canSteer ? "steer" : "followUp";
+        const alternateRunningMode: InteractMode =
+            primaryRunningMode === "steer" ? "followUp" : canSteer ? "steer" : "followUp";
+
         if (event.altKey) {
-            submitWithMode("followUp");
+            submitWithMode(isRunning ? alternateRunningMode : "followUp");
             return;
         }
-        const defaultMode: InteractMode = isRunning && canSteer ? "steer" : "followUp";
+        const defaultMode: InteractMode = isRunning ? primaryRunningMode : "followUp";
         submitWithMode(defaultMode);
     });
 
+    const effectiveGlobalSettings = globalSettings ?? DEFAULT_GLOBAL_SETTINGS;
+    const primaryRunningMode: InteractMode =
+        effectiveGlobalSettings.followUpBehavior === "steer" && canSteer ? "steer" : "followUp";
+
     const handleSendClick = useStableCallback((): void => {
-        const defaultMode: InteractMode = isRunning && canSteer ? "steer" : "followUp";
+        const defaultMode: InteractMode = isRunning ? primaryRunningMode : "followUp";
         submitWithMode(defaultMode);
     });
 
@@ -1063,6 +1160,16 @@ export function ChatComposer({
 
     const canSubmit = (draft.trim().length > 0 || attachments.length > 0) && !disabled;
     const showSteerHint = isRunning && draft.trim().length > 0;
+    const sendKeyHint =
+        effectiveGlobalSettings.sendShortcut === "mod-enter" ||
+        (effectiveGlobalSettings.sendShortcut === "mod-enter-multiline" && draft.includes("\n"))
+            ? "⌘/Ctrl+Enter"
+            : "Enter";
+    const altKeyHint =
+        effectiveGlobalSettings.sendShortcut === "mod-enter" ? "⌘/Ctrl+Alt+Enter" : "Alt+Enter";
+    const isCustomPermissions =
+        approvalProfile !== effectiveGlobalSettings.defaultApprovalProfile ||
+        executionMode !== effectiveGlobalSettings.defaultExecutionMode;
 
     return (
         <div ref={wrapperRef} className="composer-wrapper">
@@ -1085,6 +1192,17 @@ export function ChatComposer({
                 }}
             />
 
+            <ComposerPermissionsPopover
+                open={permPopoverOpen}
+                approvalProfile={approvalProfile}
+                executionMode={executionMode}
+                supportsStrictMode={activeDriver?.capabilities.disableBuiltinTools === true}
+                isRemoteWorkspace={isRemoteWorkspace}
+                onClose={() => setPermPopoverOpen(false)}
+                onChangeApprovalProfile={onChangeApprovalProfile}
+                onChangeExecutionMode={onChangeExecutionMode}
+            />
+
             <ModelPickerPopover
                 open={modelPickerOpen}
                 drivers={drivers}
@@ -1094,7 +1212,10 @@ export function ChatComposer({
                 reasoningEffort={reasoningEffort}
                 approvalProfile={approvalProfile}
                 executionMode={executionMode}
-                onClose={() => setModelPickerOpen(false)}
+                onClose={() => {
+                    setModelPickerOpen(false);
+                    onModelPickerOpenChange?.(false);
+                }}
                 onSelectModel={(driverId, model) => {
                     onSelectModel(driverId, model);
                 }}
@@ -1202,7 +1323,9 @@ export function ChatComposer({
                     placeholder={
                         disabled
                             ? "This session has ended"
-                            : "Ask anything... Type / commands, $ skills, or @ files"
+                            : isNarrowViewport
+                              ? "Ask anything... (/, $, @)"
+                              : "Ask anything... Type / commands, $ skills, or @ files"
                     }
                     value={draft}
                     disabled={disabled}
@@ -1283,7 +1406,7 @@ export function ChatComposer({
                             ) : null}
                             <ChevronDownIcon
                                 size={12}
-                                className={`chevron-rot${modelPickerOpen ? " chevron-rot--open" : ""}`}
+                                className={`chevron-rot chevron-rot--down${modelPickerOpen ? " chevron-rot--flip" : ""}`}
                             />
                         </button>
                     </div>
@@ -1291,9 +1414,11 @@ export function ChatComposer({
                     <div className="composer-inner-right">
                         {showSteerHint ? (
                             <span className="composer-steer-hint">
-                                {canSteer
-                                    ? "Enter to steer · Alt+Enter to queue"
-                                    : "Enter to queue"}
+                                {primaryRunningMode === "steer"
+                                    ? `${sendKeyHint} to steer · ${altKeyHint} to queue`
+                                    : canSteer
+                                      ? `${sendKeyHint} to queue · ${altKeyHint} to steer`
+                                      : `${sendKeyHint} to queue`}
                             </span>
                         ) : null}
 
@@ -1312,13 +1437,17 @@ export function ChatComposer({
                         <button
                             type="button"
                             className="composer-circle-btn composer-circle-btn--send"
-                            aria-label={isRunning && canSteer ? "Steer run" : "Send message"}
+                            aria-label={
+                                isRunning && primaryRunningMode === "steer"
+                                    ? "Steer run"
+                                    : "Send message"
+                            }
                             title={
-                                isRunning && canSteer
-                                    ? "Steer active run (Enter)"
+                                isRunning && primaryRunningMode === "steer"
+                                    ? `Steer active run (${sendKeyHint})`
                                     : isRunning
-                                      ? "Queue follow-up (Enter)"
-                                      : "Send message (Enter)"
+                                      ? `Queue follow-up (${sendKeyHint})`
+                                      : `Send message (${sendKeyHint})`
                             }
                             disabled={!canSubmit}
                             onClick={handleSendClick}
@@ -1356,18 +1485,24 @@ export function ChatComposer({
 
                 <button
                     type="button"
-                    className="composer-perm-summary"
-                    data-model-picker-trigger="true"
+                    className={`composer-perm-summary${isCustomPermissions ? " composer-perm-summary--custom" : ""}${permPopoverOpen ? " composer-perm-summary--open" : ""}`}
+                    data-perm-popover-trigger="true"
+                    data-testid="composer-perm-summary"
                     aria-label="Permission and sandbox settings"
-                    title="Change approval profile & execution sandbox"
+                    aria-expanded={permPopoverOpen}
+                    title={
+                        isCustomPermissions
+                            ? "Custom permissions & DevShell mode (differs from global defaults)"
+                            : "Change approval profile & DevShell tools mode"
+                    }
                     disabled={disabled}
-                    onClick={toggleModelPicker}
+                    onClick={togglePermPopover}
                 >
                     <ShieldIcon size={12} />
                     <span>{formatApprovalProfileLabel(approvalProfile)}</span>
                     <span className="meta-dot">·</span>
                     <LockIcon size={11} />
-                    <span>{executionMode === "devshell-strict" ? "Strict" : "Hybrid"}</span>
+                    <span>{formatExecutionModeSummaryLabel(executionMode)}</span>
                 </button>
             </div>
         </div>

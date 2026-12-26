@@ -3,22 +3,27 @@ import type {
     TerminalExecResponse,
     ThreadDetailState,
 } from "@portable-devshell/harness-client-runtime";
-import type {
-    ApprovalProfile,
-    ApprovalRecord,
-    AttachmentRecord,
-    DiffFileRecord,
-    DriverStatusEntry,
-    ExecutionMode,
-    FavoriteModelRef,
-    InstanceStatusEntry,
-    InteractMode,
-    ProjectRecord,
-    ProjectScriptRecord,
-    ReasoningEffort,
-    SlashCommandDescriptor,
-    ThreadRecord,
-    VcsStatusResponse,
+import {
+    DEFAULT_GLOBAL_SETTINGS,
+    type ApprovalProfile,
+    type ApprovalRecord,
+    type AttachmentRecord,
+    type DiffFileRecord,
+    type DriverStatusEntry,
+    type ExecutionMode,
+    type FavoriteModelRef,
+    type GlobalSettings,
+    type InstanceStatusEntry,
+    type InteractMode,
+    type ProjectRecord,
+    type ProjectScriptRecord,
+    type ReasoningEffort,
+    type SlashCommandDescriptor,
+    type StepItem,
+    type ThreadRecord,
+    type ThreadToolSurfaceStats,
+    type ToolCallVisibility,
+    type VcsStatusResponse,
 } from "@portable-devshell/harness-contracts";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useStableCallback } from "../../hooks/useStableCallback.js";
@@ -60,6 +65,8 @@ export interface ChatViewProps {
     activeProject?: ProjectRecord;
     projects: readonly ProjectRecord[];
     threadDetail?: ThreadDetailState;
+    toolSurfaceStats?: ThreadToolSurfaceStats;
+    globalSettings?: GlobalSettings;
     allThreads: readonly ThreadRecord[];
     drivers: readonly DriverStatusEntry[];
     instances: readonly InstanceStatusEntry[];
@@ -146,6 +153,45 @@ export interface ChatViewProps {
     onCopyPath: (path: string) => void;
 }
 
+function isInstanceRemote(
+    instanceName: string | undefined,
+    instances: readonly InstanceStatusEntry[],
+): boolean {
+    if (instanceName === undefined || instanceName.length === 0) {
+        return false;
+    }
+    const found = instances.find((entry) => entry.name === instanceName);
+    if (found !== undefined) {
+        return found.kind !== undefined && found.kind !== "local";
+    }
+    return instanceName !== "local";
+}
+
+function filterItemsByToolVisibility(
+    items: readonly StepItem[],
+    visibility: ToolCallVisibility,
+): StepItem[] {
+    if (visibility === "showAll") {
+        return [...items];
+    }
+    return items.filter((item) => {
+        if (visibility === "hideSuccessful") {
+            return !(item.kind === "tool_call" && item.status === "completed");
+        }
+        if (visibility === "hideAll") {
+            return item.kind !== "tool_call";
+        }
+        // zen mode: keep conversational messages, approvals, diff summaries, and error/warning notices
+        if (item.kind === "tool_call" || item.kind === "thinking" || item.kind === "agent_event") {
+            return false;
+        }
+        if (item.kind === "system_notice" && item.level === "info") {
+            return false;
+        }
+        return true;
+    });
+}
+
 export function ChatView({
     connectionState,
     connectionError,
@@ -153,6 +199,8 @@ export function ChatView({
     activeProject,
     projects,
     threadDetail,
+    toolSurfaceStats,
+    globalSettings,
     allThreads,
     drivers,
     instances,
@@ -231,7 +279,9 @@ export function ChatView({
         };
     }, []);
 
-    // Launchpad state (synced from selected project defaults)
+    const effectiveGlobalSettings = globalSettings ?? DEFAULT_GLOBAL_SETTINGS;
+
+    // Launchpad state (synced from selected project -> driver -> globalSettings defaults)
     const initialLaunchProject = projects[0];
     const initialLaunchDriverId =
         initialLaunchProject?.defaultDriverInstanceId ??
@@ -248,11 +298,44 @@ export function ChatView({
             initialLaunchDriver?.config.defaultReasoningEffort,
     );
     const [launchProfile, setLaunchProfile] = useState<ApprovalProfile>(
-        initialLaunchProject?.defaultApprovalProfile ?? "supervised",
+        initialLaunchProject?.defaultApprovalProfile ??
+            initialLaunchDriver?.config.defaultApprovalProfile ??
+            effectiveGlobalSettings.defaultApprovalProfile,
     );
     const [launchMode, setLaunchMode] = useState<ExecutionMode>(
-        initialLaunchProject?.defaultExecutionMode ?? "local-hybrid",
+        initialLaunchProject?.defaultExecutionMode ??
+            initialLaunchDriver?.config.defaultExecutionMode ??
+            effectiveGlobalSettings.defaultExecutionMode,
     );
+
+    const launchTouchedProfileRef = useRef(false);
+    const launchTouchedModeRef = useRef(false);
+
+    useEffect(() => {
+        const selectedProj = projects.find((p) => p.id === launchProjectId) ?? projects[0];
+        const selectedDrv = drivers.find((d) => d.config.id === launchDriverId);
+        if (!launchTouchedProfileRef.current) {
+            setLaunchProfile(
+                selectedProj?.defaultApprovalProfile ??
+                    selectedDrv?.config.defaultApprovalProfile ??
+                    effectiveGlobalSettings.defaultApprovalProfile,
+            );
+        }
+        if (!launchTouchedModeRef.current) {
+            setLaunchMode(
+                selectedProj?.defaultExecutionMode ??
+                    selectedDrv?.config.defaultExecutionMode ??
+                    effectiveGlobalSettings.defaultExecutionMode,
+            );
+        }
+    }, [
+        effectiveGlobalSettings.defaultApprovalProfile,
+        effectiveGlobalSettings.defaultExecutionMode,
+        projects,
+        drivers,
+        launchProjectId,
+        launchDriverId,
+    ]);
 
     const applyLaunchProjectDefaults = useStableCallback((project: ProjectRecord): void => {
         setLaunchProjectId(project.id);
@@ -265,8 +348,18 @@ export function ChatView({
         setLaunchEffort(
             project.defaultReasoningEffort ?? matchedDriver?.config.defaultReasoningEffort,
         );
-        setLaunchProfile(project.defaultApprovalProfile ?? "supervised");
-        setLaunchMode(project.defaultExecutionMode ?? "local-hybrid");
+        launchTouchedProfileRef.current = false;
+        launchTouchedModeRef.current = false;
+        setLaunchProfile(
+            project.defaultApprovalProfile ??
+                matchedDriver?.config.defaultApprovalProfile ??
+                effectiveGlobalSettings.defaultApprovalProfile,
+        );
+        setLaunchMode(
+            project.defaultExecutionMode ??
+                matchedDriver?.config.defaultExecutionMode ??
+                effectiveGlobalSettings.defaultExecutionMode,
+        );
     });
 
     // In-thread find state
@@ -319,10 +412,14 @@ export function ChatView({
     );
 
     const isRunning = activeThread !== undefined && isThreadActiveRunState(activeThread.runState);
+    const visibleItems = useMemo(
+        () => filterItemsByToolVisibility(items, effectiveGlobalSettings.toolCallVisibility),
+        [items, effectiveGlobalSettings.toolCallVisibility],
+    );
 
     const transcriptBlocks = useMemo(
-        () => groupTranscriptBlocks(items, turns, isRunning),
-        [items, turns, isRunning],
+        () => groupTranscriptBlocks(visibleItems, turns, isRunning),
+        [visibleItems, turns, isRunning],
     );
 
     const matchingItemIds = useMemo(() => {
@@ -331,13 +428,13 @@ export function ChatView({
             return [];
         }
         const ids: string[] = [];
-        for (const item of items) {
+        for (const item of visibleItems) {
             if (getStepItemSearchableText(item).toLowerCase().includes(needle)) {
                 ids.push(item.id);
             }
         }
         return ids;
-    }, [findOpen, findQuery, items]);
+    }, [findOpen, findQuery, visibleItems]);
 
     const safeFindIndex = matchingItemIds.length === 0 ? 0 : findIndex % matchingItemIds.length;
     const activeMatchItemId =
@@ -419,9 +516,16 @@ export function ChatView({
         [activeThread, drivers],
     );
 
-    const effectiveExecutionMode: ExecutionMode = activeThread?.executionMode ?? "local-hybrid";
+    const effectiveExecutionMode: ExecutionMode =
+        activeThread?.executionMode ??
+        activeProject?.defaultExecutionMode ??
+        activeDriverEntry?.config.defaultExecutionMode ??
+        effectiveGlobalSettings.defaultExecutionMode;
     const effectiveApprovalProfile: ApprovalProfile =
-        activeThread?.approvalProfile ?? activeProject?.defaultApprovalProfile ?? "supervised";
+        activeThread?.approvalProfile ??
+        activeProject?.defaultApprovalProfile ??
+        activeDriverEntry?.config.defaultApprovalProfile ??
+        effectiveGlobalSettings.defaultApprovalProfile;
     const canSteer = activeDriverEntry?.capabilities.steer ?? true;
     const canRollback = activeDriverEntry?.capabilities.rollbackConversation === true;
 
@@ -634,6 +738,11 @@ export function ChatView({
                             reasoningEffort={launchEffort}
                             approvalProfile={launchProfile}
                             executionMode={launchMode}
+                            globalSettings={effectiveGlobalSettings}
+                            isRemoteWorkspace={isInstanceRemote(
+                                selectedLaunchProject?.target.instance,
+                                instances,
+                            )}
                             instanceName={selectedLaunchProject?.target.instance ?? "local"}
                             leftActionLabel="New project"
                             skills={skills}
@@ -646,8 +755,14 @@ export function ChatView({
                             onRefreshModels={onRefreshDriverModels}
                             onOpenUsage={() => onOpenSettings("providers")}
                             onChangeReasoningEffort={setLaunchEffort}
-                            onChangeApprovalProfile={setLaunchProfile}
-                            onChangeExecutionMode={setLaunchMode}
+                            onChangeApprovalProfile={(profile) => {
+                                launchTouchedProfileRef.current = true;
+                                setLaunchProfile(profile);
+                            }}
+                            onChangeExecutionMode={(mode) => {
+                                launchTouchedModeRef.current = true;
+                                setLaunchMode(mode);
+                            }}
                             onOpenProvidersSettings={() => onOpenSettings("providers")}
                             onSlashAction={handleSlashAction}
                             onUploadAttachment={onUploadAttachment}
@@ -884,6 +999,8 @@ export function ChatView({
                     onToggleWorktree={onToggleWorktree}
                     onCopyPath={onCopyPath}
                     onRefreshDriverUsage={onRefreshDriverUsage}
+                    autoCompactThresholdPct={effectiveGlobalSettings.autoCompactThresholdPct}
+                    toolSurfaceStats={toolSurfaceStats ?? threadDetail?.toolSurfaceStats}
                 />
 
                 <section
@@ -916,6 +1033,9 @@ export function ChatView({
                                             items={block.items}
                                             isLive={block.isLive}
                                             turn={block.turn}
+                                            toolCallVisibility={
+                                                effectiveGlobalSettings.toolCallVisibility
+                                            }
                                             forceExpanded={containsMatch}
                                             highlightedItemId={activeMatchItemId}
                                             onJumpToPath={handleJumpToPath}
@@ -1013,6 +1133,11 @@ export function ChatView({
                         reasoningEffort={activeThread.reasoningEffort}
                         approvalProfile={effectiveApprovalProfile}
                         executionMode={effectiveExecutionMode}
+                        globalSettings={effectiveGlobalSettings}
+                        isRemoteWorkspace={isInstanceRemote(
+                            activeThread.target.instance,
+                            instances,
+                        )}
                         instanceName={activeThread.target.instance}
                         worktreeBranch={activeThread.target.worktree?.branch}
                         leftActionLabel="Spawn subagent"

@@ -1,5 +1,6 @@
 import type {
     ApprovalProfile,
+    DirectoryBrowseResponse,
     DriverStatusEntry,
     ExecutionMode,
     InstanceStatusEntry,
@@ -7,6 +8,7 @@ import type {
     MemoryScope,
     ModelDescriptor,
     PermissionRule,
+    ProjectAttachedEnvironment,
     ProjectRecord,
     ProjectScriptRecord,
     ReasoningEffort,
@@ -28,14 +30,18 @@ import { Badge } from "../ui/Badge.js";
 import { Button } from "../ui/Button.js";
 import {
     BrainIcon,
+    ChevronUpIcon,
     ClockIcon,
+    FolderIcon,
     PencilIcon,
     PlayIcon,
     PlusIcon,
     ProviderGlyph,
+    ServerIcon,
     ShieldIcon,
     TerminalIcon,
     TrashIcon,
+    XIcon,
 } from "../ui/Icons.js";
 import { Input, Textarea } from "../ui/Input.js";
 import { PopoverMenu, type PopoverMenuOption } from "../ui/PopoverMenu.js";
@@ -56,6 +62,7 @@ export interface ProjectUpdatePayload {
     defaultApprovalProfile?: ApprovalProfile | null;
     defaultReasoningEffort?: ReasoningEffort | null;
     allowedInstances?: readonly string[] | null;
+    attachedEnvironments?: readonly ProjectAttachedEnvironment[] | null;
     gitWorktreeDefault?: boolean;
     worktreeBaseRef?: string | null;
     instructions?: string | null;
@@ -98,6 +105,7 @@ export interface ProjectSettingsEditorProps {
     onDeleteSchedule: (scheduleId: string) => Promise<void>;
     onTriggerSchedule: (scheduleId: string) => Promise<void>;
     onRunScript?: (script: ProjectScriptRecord) => void;
+    onBrowseDirectories?: (instance: string, path?: string) => Promise<DirectoryBrowseResponse>;
     onDeleted?: () => void;
 }
 
@@ -143,13 +151,57 @@ const APPROVAL_OPTIONS: readonly PopoverMenuOption[] = [
         label: "Workspace Auto",
         description: "Auto-allow workspace edits",
     },
-    { value: "full-auto", label: "Full Auto", description: "Unattended execution" },
+    { value: "full-auto", label: "Full Access", description: "Unattended full access" },
 ];
 
 const EXEC_MODE_OPTIONS: readonly PopoverMenuOption[] = [
-    { value: "local-hybrid", label: "Hybrid", description: "Local tools + DevShell bridge" },
-    { value: "devshell-strict", label: "Strict", description: "DevShell bridge tools only" },
+    { value: "", label: "Inherit", description: "Use global workspace default" },
+    { value: "local-hybrid", label: "Hybrid", description: "Native CLI + DevShell tools" },
+    {
+        value: "devshell-strict",
+        label: "Full DevShell",
+        description: "Disable CLI FS/shell builtins",
+    },
+    { value: "devshell-disabled", label: "Off", description: "Disable DevShell tools" },
 ];
+
+const CUSTOM_INSTANCE_VALUE = "__custom__";
+
+function formatExecutionModeLabel(mode: ExecutionMode | ""): string {
+    switch (mode) {
+        case "local-hybrid":
+            return "Hybrid";
+        case "devshell-strict":
+            return "Full DevShell";
+        case "devshell-disabled":
+            return "Off";
+        case "":
+            return "Inherit";
+    }
+}
+
+function deriveAttachedEnvironments(target: ProjectRecord): ProjectAttachedEnvironment[] {
+    if (target.attachedEnvironments !== undefined) {
+        return target.attachedEnvironments.map((env) => ({ ...env }));
+    }
+    if (target.allowedInstances !== undefined && target.allowedInstances.length > 0) {
+        return target.allowedInstances
+            .filter((instName) => instName !== target.target.instance)
+            .map((instName) => ({ instance: instName }));
+    }
+    return [];
+}
+
+function pickInitialAttachInstance(
+    instances: readonly InstanceStatusEntry[],
+    primaryInstance: string,
+): string {
+    const remote = instances.find((inst) => inst.name !== primaryInstance);
+    if (remote !== undefined) {
+        return remote.name;
+    }
+    return instances[0]?.name ?? CUSTOM_INSTANCE_VALUE;
+}
 
 function findFirstEnabledDriver(
     drivers: readonly DriverStatusEntry[],
@@ -208,6 +260,7 @@ export function ProjectSettingsEditor({
     onDeleteSchedule,
     onTriggerSchedule,
     onRunScript,
+    onBrowseDirectories,
     onDeleted,
 }: ProjectSettingsEditorProps) {
     const currentSection: ProjectSettingsSectionId = activeSection ?? initialSubTab;
@@ -222,8 +275,8 @@ export function ProjectSettingsEditor({
     const [defaultApprovalProfile, setDefaultApprovalProfile] = useState<ApprovalProfile>(
         project.defaultApprovalProfile ?? "supervised",
     );
-    const [defaultExecutionMode, setDefaultExecutionMode] = useState<ExecutionMode>(
-        project.defaultExecutionMode ?? "local-hybrid",
+    const [defaultExecutionMode, setDefaultExecutionMode] = useState<ExecutionMode | "">(
+        project.defaultExecutionMode ?? "",
     );
     const [defaultReasoningEffort, setDefaultReasoningEffort] = useState<ReasoningEffort | "">(
         project.defaultReasoningEffort ?? "",
@@ -233,10 +286,22 @@ export function ProjectSettingsEditor({
     );
     const [worktreeBaseRef, setWorktreeBaseRef] = useState(project.worktreeBaseRef ?? "");
 
-    // Permissions & ACL fields
-    const [allowedInstances, setAllowedInstances] = useState<string[]>(() => [
-        ...(project.allowedInstances ?? []),
-    ]);
+    // Permissions & Attached Environments fields
+    const [attachedEnvironments, setAttachedEnvironments] = useState<ProjectAttachedEnvironment[]>(
+        () => deriveAttachedEnvironments(project),
+    );
+    const [attachInstanceChoice, setAttachInstanceChoice] = useState<string>(() =>
+        pickInitialAttachInstance(instances, project.target.instance),
+    );
+    const [attachCustomInstance, setAttachCustomInstance] = useState("");
+    const [attachWorkspace, setAttachWorkspace] = useState("");
+    const [attachLabel, setAttachLabel] = useState("");
+    const [browseOpen, setBrowseOpen] = useState(false);
+    const [browseLoading, setBrowseLoading] = useState(false);
+    const [browseError, setBrowseError] = useState<string | undefined>(undefined);
+    const [browseResult, setBrowseResult] = useState<DirectoryBrowseResponse | undefined>(
+        undefined,
+    );
     const [approvalRules, setApprovalRules] = useState<PermissionRule[]>(() => [
         ...(project.approvalRules ?? []),
     ]);
@@ -310,7 +375,7 @@ export function ProjectSettingsEditor({
         setDefaultDriverId(target.defaultDriverInstanceId ?? "");
         setDefaultModel(target.defaultModel ?? "");
         setDefaultApprovalProfile(target.defaultApprovalProfile ?? "supervised");
-        setDefaultExecutionMode(target.defaultExecutionMode ?? "local-hybrid");
+        setDefaultExecutionMode(target.defaultExecutionMode ?? "");
         setDefaultReasoningEffort(target.defaultReasoningEffort ?? "");
         setGitWorktreeDefault(target.gitWorktreeDefault ?? false);
         setWorktreeBaseRef(target.worktreeBaseRef ?? "");
@@ -331,7 +396,14 @@ export function ProjectSettingsEditor({
             syncedProjectIdRef.current = project.id;
             resetGeneralFromProject(project);
             resetInstructionsFromProject(project);
-            setAllowedInstances([...(project.allowedInstances ?? [])]);
+            setAttachedEnvironments(deriveAttachedEnvironments(project));
+            setAttachInstanceChoice(pickInitialAttachInstance(instances, project.target.instance));
+            setAttachCustomInstance("");
+            setAttachWorkspace("");
+            setAttachLabel("");
+            setBrowseOpen(false);
+            setBrowseError(undefined);
+            setBrowseResult(undefined);
             setApprovalRules([...(project.approvalRules ?? [])]);
             setScripts([...(project.scripts ?? [])]);
 
@@ -373,7 +445,7 @@ export function ProjectSettingsEditor({
             resetInstructionsFromProject(project);
         }
         if (!savingRef.current) {
-            setAllowedInstances([...(project.allowedInstances ?? [])]);
+            setAttachedEnvironments(deriveAttachedEnvironments(project));
             setApprovalRules([...(project.approvalRules ?? [])]);
             setScripts([...(project.scripts ?? [])]);
         }
@@ -496,14 +568,48 @@ export function ProjectSettingsEditor({
         return opts;
     }, [drivers]);
 
-    const knownInstanceNames = useMemo(
-        () => new Set(instances.map((inst) => inst.name)),
+    const instanceByName = useMemo(
+        () => new Map(instances.map((inst) => [inst.name, inst])),
         [instances],
     );
-    const staleAllowedInstances = useMemo(
-        () => allowedInstances.filter((instName) => !knownInstanceNames.has(instName)),
-        [allowedInstances, knownInstanceNames],
-    );
+
+    const attachInstanceOptions = useMemo<PopoverMenuOption[]>(() => {
+        const opts: PopoverMenuOption[] = instances.map((inst) => {
+            const isPrimary = inst.name === project.target.instance;
+            const statusText = inst.ready ? "Ready" : "Offline";
+            const descParts = [statusText];
+            if (isPrimary) {
+                descParts.push("Primary");
+            }
+            if (inst.homeDirectory !== undefined && inst.homeDirectory.length > 0) {
+                descParts.push(inst.homeDirectory);
+            }
+            return {
+                value: inst.name,
+                label: inst.name,
+                description: descParts.join(" · "),
+                icon: (
+                    <span
+                        className={`status-dot ${inst.ready ? "status-dot--completed" : "status-dot--failed"}`}
+                    />
+                ),
+            };
+        });
+        opts.push({
+            value: CUSTOM_INSTANCE_VALUE,
+            label: "Custom instance…",
+            description: "Type any DevShell instance name",
+        });
+        return opts;
+    }, [instances, project.target.instance]);
+
+    const useCustomAttachInstance =
+        instances.length === 0 || attachInstanceChoice === CUSTOM_INSTANCE_VALUE;
+    const resolvedAttachInstance = useCustomAttachInstance
+        ? attachCustomInstance.trim()
+        : attachInstanceChoice.trim();
+    const selectedAttachInstanceEntry =
+        resolvedAttachInstance.length > 0 ? instanceByName.get(resolvedAttachInstance) : undefined;
 
     const handleSaveGeneral = async (event: FormEvent): Promise<void> => {
         event.preventDefault();
@@ -525,7 +631,7 @@ export function ProjectSettingsEditor({
                 defaultDriverInstanceId: defaultDriverId.length > 0 ? defaultDriverId : null,
                 defaultModel: defaultModel.trim().length > 0 ? defaultModel.trim() : null,
                 defaultApprovalProfile,
-                defaultExecutionMode,
+                defaultExecutionMode: defaultExecutionMode !== "" ? defaultExecutionMode : null,
                 defaultReasoningEffort:
                     defaultReasoningEffort !== "" ? defaultReasoningEffort : null,
                 gitWorktreeDefault,
@@ -707,36 +813,110 @@ export function ProjectSettingsEditor({
         }
     };
 
-    const handlePersistAllowedInstances = async (nextAllowed: string[]): Promise<void> => {
-        const previousAllowed = allowedInstances;
-        setAllowedInstances(nextAllowed);
+    const handlePersistAttachedEnvironments = async (
+        nextAttached: ProjectAttachedEnvironment[],
+        successMessage: string,
+    ): Promise<void> => {
+        const previousAttached = attachedEnvironments;
+        setAttachedEnvironments(nextAttached);
         setSaving(true);
         setError(undefined);
         setSavedHint(undefined);
         try {
             await onUpdateProject({
                 projectId: project.id,
-                allowedInstances: nextAllowed.length > 0 ? nextAllowed : null,
+                attachedEnvironments: nextAttached.length > 0 ? nextAttached : null,
+                ...(nextAttached.length === 0 && (project.allowedInstances?.length ?? 0) > 0
+                    ? { allowedInstances: null }
+                    : {}),
             });
-            setSavedHint("Allowed instances updated");
+            setSavedHint(successMessage);
         } catch (err: unknown) {
-            setAllowedInstances(previousAllowed);
+            setAttachedEnvironments(previousAttached);
             setError(err instanceof Error ? err.message : String(err));
         } finally {
             setSaving(false);
         }
     };
 
-    const toggleAllowedInstance = (instName: string): void => {
-        const next = allowedInstances.includes(instName)
-            ? allowedInstances.filter((item) => item !== instName)
-            : [...allowedInstances, instName];
-        void handlePersistAllowedInstances(next);
+    const handleAttachEnvironment = async (event: FormEvent): Promise<void> => {
+        event.preventDefault();
+        const targetInstance = resolvedAttachInstance;
+        if (targetInstance.length === 0) {
+            setError("Select or enter a DevShell instance name to attach.");
+            return;
+        }
+        const trimmedWorkspace = attachWorkspace.trim();
+        const trimmedLabel = attachLabel.trim();
+
+        if (
+            targetInstance === project.target.instance &&
+            (trimmedWorkspace.length === 0 || trimmedWorkspace === project.target.path)
+        ) {
+            setError(
+                "Primary workspace is already attached. Choose another instance or a different remote workspace path.",
+            );
+            return;
+        }
+
+        const isDuplicate = attachedEnvironments.some(
+            (env) => env.instance === targetInstance && (env.workspace ?? "") === trimmedWorkspace,
+        );
+        if (isDuplicate) {
+            setError("That environment is already attached to this project.");
+            return;
+        }
+
+        const nextEnv: ProjectAttachedEnvironment = {
+            instance: targetInstance,
+            ...(trimmedWorkspace.length > 0 ? { workspace: trimmedWorkspace } : {}),
+            ...(trimmedLabel.length > 0 ? { label: trimmedLabel } : {}),
+        };
+        await handlePersistAttachedEnvironments(
+            [...attachedEnvironments, nextEnv],
+            "Environment attached",
+        );
+        setAttachWorkspace("");
+        setAttachLabel("");
+        if (useCustomAttachInstance) {
+            setAttachCustomInstance("");
+        }
+        setBrowseOpen(false);
+        setBrowseError(undefined);
     };
 
-    const handleClearStaleInstances = (): void => {
-        const next = allowedInstances.filter((instName) => knownInstanceNames.has(instName));
-        void handlePersistAllowedInstances(next);
+    const handleRemoveAttachedEnvironment = (index: number): void => {
+        const next = attachedEnvironments.filter((_, idx) => idx !== index);
+        void handlePersistAttachedEnvironments(
+            next,
+            next.length === 0
+                ? "Attached environments cleared (single-environment mode)"
+                : "Environment removed",
+        );
+    };
+
+    const handleClearAttachedEnvironments = (): void => {
+        void handlePersistAttachedEnvironments(
+            [],
+            "Attached environments cleared (single-environment mode)",
+        );
+    };
+
+    const handleBrowseRemoteDirectories = async (targetPath?: string): Promise<void> => {
+        if (onBrowseDirectories === undefined || resolvedAttachInstance.length === 0) {
+            return;
+        }
+        setBrowseOpen(true);
+        setBrowseLoading(true);
+        setBrowseError(undefined);
+        try {
+            const response = await onBrowseDirectories(resolvedAttachInstance, targetPath);
+            setBrowseResult(response);
+        } catch (err: unknown) {
+            setBrowseError(err instanceof Error ? err.message : String(err));
+        } finally {
+            setBrowseLoading(false);
+        }
     };
 
     const handleAddSchedule = async (event: FormEvent): Promise<void> => {
@@ -1073,7 +1253,7 @@ export function ProjectSettingsEditor({
                                     options={EXEC_MODE_OPTIONS}
                                     onChange={(val) => {
                                         markGeneralDirty();
-                                        setDefaultExecutionMode(val as ExecutionMode);
+                                        setDefaultExecutionMode(val as ExecutionMode | "");
                                     }}
                                 />
                             </div>
@@ -1129,7 +1309,7 @@ export function ProjectSettingsEditor({
                     <div className="settings-form-actions">
                         <span className="settings-muted">
                             {formatApprovalProfileLabel(defaultApprovalProfile)} ·{" "}
-                            {defaultExecutionMode}
+                            {formatExecutionModeLabel(defaultExecutionMode)}
                             {defaultReasoningEffort !== ""
                                 ? ` · ${formatReasoningEffortLabel(defaultReasoningEffort)}`
                                 : ""}
@@ -1625,72 +1805,353 @@ export function ProjectSettingsEditor({
                         )}
                     </section>
 
-                    <section id="project-allowed-instances" className="settings-group">
+                    <section id="project-attached-envs" className="settings-group">
                         <div className="settings-card-row">
                             <div>
-                                <h3 className="settings-section-title">Allowed Instances ACL</h3>
+                                <h3 className="settings-section-title">
+                                    Attached Environments ({attachedEnvironments.length})
+                                </h3>
                                 <div className="settings-section-sub">
-                                    Restrict which DevShell worker instances agents can access in
-                                    this project. Leave empty to allow only the target instance (
-                                    <span className="mono">{project.target.instance}</span>).
+                                    Attach remote DevShell worker instances and optional preset
+                                    workspaces. When none are attached, sessions run strictly in
+                                    single-environment mode on the primary workspace.
                                 </div>
                             </div>
-                            {staleAllowedInstances.length > 0 ? (
+                            {attachedEnvironments.length > 0 ? (
                                 <Button
-                                    variant="secondary"
+                                    variant="ghost"
                                     size="xs"
+                                    type="button"
                                     disabled={saving}
-                                    onClick={handleClearStaleInstances}
+                                    onClick={handleClearAttachedEnvironments}
                                 >
-                                    Clear stale ({staleAllowedInstances.length})
+                                    Clear all
                                 </Button>
                             ) : null}
                         </div>
 
-                        <div className="settings-card">
-                            {instances.length === 0 && allowedInstances.length === 0 ? (
-                                <span className="settings-muted">
-                                    No worker instances currently reported. Saved ACL entries will
-                                    appear here automatically.
-                                </span>
-                            ) : (
-                                <div className="acl-chips">
-                                    {instances.map((inst) => {
-                                        const active = allowedInstances.includes(inst.name);
-                                        return (
-                                            <button
-                                                key={inst.name}
-                                                type="button"
-                                                aria-pressed={active}
-                                                disabled={saving}
-                                                className={`acl-chip${active ? " acl-chip--active" : ""}`}
-                                                onClick={() => toggleAllowedInstance(inst.name)}
-                                            >
-                                                <span
-                                                    className={`status-dot ${inst.ready ? "status-dot--completed" : "status-dot--failed"}`}
-                                                />
-                                                <span className="mono">{inst.name}</span>
-                                            </button>
-                                        );
-                                    })}
-                                    {staleAllowedInstances.map((instName) => (
-                                        <button
-                                            key={`stale-${instName}`}
-                                            type="button"
-                                            aria-pressed={true}
-                                            disabled={saving}
-                                            title="Saved instance currently not reported — click to remove"
-                                            className="acl-chip acl-chip--stale"
-                                            onClick={() => toggleAllowedInstance(instName)}
-                                        >
-                                            <span className="status-dot status-dot--idle" />
-                                            <span className="mono">{instName}</span>
-                                            <span>(offline)</span>
-                                        </button>
-                                    ))}
+                        <div className="attached-env-list">
+                            <div className="attached-env-row attached-env-row--primary">
+                                <div className="attached-env-main">
+                                    <div className="attached-env-head">
+                                        <span
+                                            className={`status-dot ${
+                                                instanceByName.get(project.target.instance)
+                                                    ?.ready === false
+                                                    ? "status-dot--failed"
+                                                    : "status-dot--completed"
+                                            }`}
+                                        />
+                                        <span className="attached-env-instance mono" dir="ltr">
+                                            {project.target.instance}
+                                        </span>
+                                        <Badge variant="blue" size="xs">
+                                            Primary
+                                        </Badge>
+                                    </div>
+                                    <div className="attached-env-path mono" dir="ltr">
+                                        {project.target.path}
+                                    </div>
                                 </div>
-                            )}
+                                <span className="settings-muted">Immutable</span>
+                            </div>
+
+                            {attachedEnvironments.map((env, index) => {
+                                const instInfo = instanceByName.get(env.instance);
+                                const dotClass =
+                                    instInfo === undefined
+                                        ? "status-dot--idle"
+                                        : instInfo.ready
+                                          ? "status-dot--completed"
+                                          : "status-dot--failed";
+                                return (
+                                    <div
+                                        key={`${env.instance}:${env.workspace ?? ""}:${index}`}
+                                        className="attached-env-row"
+                                    >
+                                        <div className="attached-env-main">
+                                            <div className="attached-env-head">
+                                                <span className={`status-dot ${dotClass}`} />
+                                                <span
+                                                    className="attached-env-instance mono"
+                                                    dir="ltr"
+                                                >
+                                                    {env.instance}
+                                                </span>
+                                                {env.label !== undefined && env.label.length > 0 ? (
+                                                    <Badge variant="neutral" size="xs">
+                                                        {env.label}
+                                                    </Badge>
+                                                ) : null}
+                                                {instInfo === undefined ? (
+                                                    <Badge variant="amber" size="xs">
+                                                        offline
+                                                    </Badge>
+                                                ) : !instInfo.ready ? (
+                                                    <Badge variant="rose" size="xs">
+                                                        unavailable
+                                                    </Badge>
+                                                ) : null}
+                                            </div>
+                                            <div
+                                                className={`attached-env-path${env.workspace !== undefined && env.workspace.length > 0 ? " mono" : ""}`}
+                                                dir={
+                                                    env.workspace !== undefined &&
+                                                    env.workspace.length > 0
+                                                        ? "ltr"
+                                                        : undefined
+                                                }
+                                            >
+                                                {env.workspace !== undefined &&
+                                                env.workspace.length > 0
+                                                    ? env.workspace
+                                                    : "Default (remote home)"}
+                                            </div>
+                                        </div>
+                                        <Button
+                                            variant="ghost"
+                                            size="xs"
+                                            type="button"
+                                            disabled={saving}
+                                            aria-label={`Remove attached environment ${env.instance}`}
+                                            onClick={() => handleRemoveAttachedEnvironment(index)}
+                                        >
+                                            <TrashIcon size={12} />
+                                            <span>Remove</span>
+                                        </Button>
+                                    </div>
+                                );
+                            })}
                         </div>
+
+                        <form
+                            className="settings-card settings-form"
+                            onSubmit={(e) => void handleAttachEnvironment(e)}
+                        >
+                            <div className="attached-env-form-grid">
+                                <div className="form-field">
+                                    <label className="form-label" htmlFor="attach-env-instance">
+                                        DevShell Instance
+                                    </label>
+                                    {instances.length > 0 ? (
+                                        <PopoverMenu
+                                            id="attach-env-instance"
+                                            ariaLabel="Attach DevShell instance"
+                                            value={attachInstanceChoice}
+                                            options={attachInstanceOptions}
+                                            onChange={(val) => {
+                                                setAttachInstanceChoice(val);
+                                                setBrowseOpen(false);
+                                                setBrowseResult(undefined);
+                                                setBrowseError(undefined);
+                                            }}
+                                        />
+                                    ) : (
+                                        <Input
+                                            id="attach-env-instance"
+                                            size="sm"
+                                            dir="ltr"
+                                            placeholder="gpu-worker-1"
+                                            value={attachCustomInstance}
+                                            onChange={(e) =>
+                                                setAttachCustomInstance(e.target.value)
+                                            }
+                                        />
+                                    )}
+                                </div>
+
+                                {instances.length > 0 && useCustomAttachInstance ? (
+                                    <div className="form-field">
+                                        <label
+                                            className="form-label"
+                                            htmlFor="attach-env-custom-instance"
+                                        >
+                                            Custom Instance Name
+                                        </label>
+                                        <Input
+                                            id="attach-env-custom-instance"
+                                            size="sm"
+                                            dir="ltr"
+                                            placeholder="gpu-worker-1"
+                                            value={attachCustomInstance}
+                                            onChange={(e) => {
+                                                setAttachCustomInstance(e.target.value);
+                                                setBrowseOpen(false);
+                                                setBrowseResult(undefined);
+                                            }}
+                                        />
+                                    </div>
+                                ) : null}
+
+                                <div className="form-field">
+                                    <label className="form-label" htmlFor="attach-env-workspace">
+                                        Remote Workspace Path (optional)
+                                    </label>
+                                    <div className="attached-env-path-input-row">
+                                        <Input
+                                            id="attach-env-workspace"
+                                            size="sm"
+                                            dir="ltr"
+                                            placeholder={
+                                                selectedAttachInstanceEntry?.homeDirectory ??
+                                                "Default (remote home)"
+                                            }
+                                            value={attachWorkspace}
+                                            onChange={(e) => setAttachWorkspace(e.target.value)}
+                                        />
+                                        {onBrowseDirectories !== undefined ? (
+                                            <Button
+                                                variant="secondary"
+                                                size="sm"
+                                                type="button"
+                                                disabled={
+                                                    saving ||
+                                                    browseLoading ||
+                                                    resolvedAttachInstance.length === 0
+                                                }
+                                                onClick={() =>
+                                                    void handleBrowseRemoteDirectories(
+                                                        attachWorkspace.trim().length > 0
+                                                            ? attachWorkspace.trim()
+                                                            : undefined,
+                                                    )
+                                                }
+                                            >
+                                                <FolderIcon size={12} />
+                                                <span>{browseLoading ? "Loading…" : "Browse"}</span>
+                                            </Button>
+                                        ) : null}
+                                    </div>
+                                </div>
+
+                                <div className="form-field">
+                                    <label className="form-label" htmlFor="attach-env-label">
+                                        Label (optional)
+                                    </label>
+                                    <Input
+                                        id="attach-env-label"
+                                        size="sm"
+                                        placeholder="GPU build node"
+                                        value={attachLabel}
+                                        onChange={(e) => setAttachLabel(e.target.value)}
+                                    />
+                                </div>
+                            </div>
+
+                            {browseOpen ? (
+                                <div className="attached-env-browser">
+                                    <div className="attached-env-browser-head">
+                                        <div className="attached-env-browser-path mono" dir="ltr">
+                                            <ServerIcon size={12} />
+                                            <span>
+                                                {resolvedAttachInstance}:
+                                                {browseResult?.path ??
+                                                    (attachWorkspace.trim() || "~")}
+                                            </span>
+                                        </div>
+                                        <div className="attached-env-browser-actions">
+                                            {browseResult?.parentPath !== undefined ? (
+                                                <Button
+                                                    variant="ghost"
+                                                    size="xs"
+                                                    type="button"
+                                                    disabled={browseLoading}
+                                                    onClick={() =>
+                                                        void handleBrowseRemoteDirectories(
+                                                            browseResult.parentPath,
+                                                        )
+                                                    }
+                                                >
+                                                    <ChevronUpIcon size={12} />
+                                                    <span>Up</span>
+                                                </Button>
+                                            ) : null}
+                                            {browseResult !== undefined ? (
+                                                <Button
+                                                    variant="secondary"
+                                                    size="xs"
+                                                    type="button"
+                                                    onClick={() => {
+                                                        setAttachWorkspace(browseResult.path);
+                                                        setBrowseOpen(false);
+                                                    }}
+                                                >
+                                                    Use folder
+                                                </Button>
+                                            ) : null}
+                                            <Button
+                                                variant="ghost"
+                                                size="icon"
+                                                type="button"
+                                                aria-label="Close directory browser"
+                                                onClick={() => setBrowseOpen(false)}
+                                            >
+                                                <XIcon size={12} />
+                                            </Button>
+                                        </div>
+                                    </div>
+
+                                    {browseError !== undefined ? (
+                                        <div className="form-error">{browseError}</div>
+                                    ) : browseLoading ? (
+                                        <div className="settings-muted">
+                                            Browsing remote directories…
+                                        </div>
+                                    ) : browseResult !== undefined ? (
+                                        (() => {
+                                            const dirs = browseResult.entries.filter(
+                                                (entry) => entry.kind === "directory",
+                                            );
+                                            if (dirs.length === 0) {
+                                                return (
+                                                    <div className="settings-muted">
+                                                        No subdirectories in this folder.
+                                                    </div>
+                                                );
+                                            }
+                                            return (
+                                                <div className="attached-env-browser-list">
+                                                    {dirs.slice(0, 40).map((dir) => (
+                                                        <button
+                                                            key={dir.path}
+                                                            type="button"
+                                                            className="attached-env-browser-item"
+                                                            onClick={() => {
+                                                                setAttachWorkspace(dir.path);
+                                                                void handleBrowseRemoteDirectories(
+                                                                    dir.path,
+                                                                );
+                                                            }}
+                                                        >
+                                                            <FolderIcon size={12} />
+                                                            <span className="mono" dir="ltr">
+                                                                {dir.name}
+                                                            </span>
+                                                        </button>
+                                                    ))}
+                                                </div>
+                                            );
+                                        })()
+                                    ) : null}
+                                </div>
+                            ) : null}
+
+                            <div className="settings-form-actions">
+                                <span className="settings-muted">
+                                    Leave workspace blank to use the remote instance&apos;s default
+                                    home directory.
+                                </span>
+                                <Button
+                                    variant="primary"
+                                    size="xs"
+                                    type="submit"
+                                    disabled={saving || resolvedAttachInstance.length === 0}
+                                >
+                                    <PlusIcon size={12} />
+                                    <span>Attach</span>
+                                </Button>
+                            </div>
+                        </form>
                     </section>
                 </div>
             ) : null}
