@@ -947,3 +947,64 @@ test("CodexDriver emits tool_progress deltas and plan_updated across notificatio
     await d1.dispose();
     await execDriver.dispose();
 });
+
+test("CodexDriver compactConversation, forkSession, steer receipt guard, and rateLimitResetAt", async () => {
+    const rpcDrv = (method: string, fail: boolean, res: Rec = {}) =>
+        mkDriver(mkAppServer({
+            onMethod: (m, p) => {
+                if (m.method !== method) return false;
+                if (fail) p.err(m.id, -32601, "unsupported");
+                else p.reply(m.id, res);
+                return true;
+            },
+        }).spawner);
+
+    for (const [sid, fail, want] of [[undefined, false, false], ["codex-thr-1", false, true], ["codex-thr-1", true, false]] as const) {
+        const drv = rpcDrv("thread/compact/start", fail);
+        deq(await drv.compactConversation(mkInst(), mkThread({ externalSessionId: sid })), { compacted: want });
+        await drv.dispose();
+    }
+    for (const [sid, fromTurn, fail, expected] of [
+        [undefined, undefined, false, { forked: false }],
+        ["codex-src", "turn-1", false, { forked: false }],
+        ["codex-src", undefined, false, { forked: true, externalSessionId: "codex-fork-2" }],
+        ["codex-src", undefined, true, { forked: false }],
+    ] as ReadonlyArray<[string | undefined, string | undefined, boolean, { forked: boolean; externalSessionId?: string }]>) {
+        const drv = rpcDrv("thread/fork", fail, { thread: { id: "codex-fork-2" } });
+        deq(await drv.forkSession(mkInst(), mkThread({ externalSessionId: sid }), mkThread({ id: "thread-fork" }), fromTurn), expected);
+        await drv.dispose();
+    }
+
+    for (const confirmed of [true, false]) {
+        const drv = mkDriver(mkAppServer({
+            threadId: "steer-thr", turnId: "steer-turn", autoComplete: false,
+            onMethod: (m, p) => {
+                if (m.method !== "turn/steer") return false;
+                p.reply(m.id, {});
+                if (confirmed) p.notify("item/started", { item: { id: "u-steer-1", type: "userMessage", content: [{ type: "text", text: "Pivot now" }] } });
+                p.notify("turn/completed", { turn: { id: "steer-turn", status: "completed" } });
+                return true;
+            },
+        }).spawner);
+        const { context, events } = mkCtx();
+        const pending = drv.runTurn(mkInst(), context);
+        await new Promise((r) => setTimeout(r, 20));
+        eq(await drv.steer(context.thread.id, "Pivot now"), true);
+        eq((await pending).status, "completed");
+        const warns = ofType(events, "notice").filter((n) => n.level === "warning");
+        eq(warns.length, confirmed ? 0 : 1);
+        if (!confirmed) ok(warns[0]?.text.includes("Steer message may not have been delivered"));
+        await drv.dispose();
+    }
+
+    const rlDrv = mkDriver(mkAppServer({
+        threadId: "rl-thr", turnId: "rl-turn", autoComplete: false,
+        onTurn: (p) => {
+            p.notify("account/rateLimits/updated", { rateLimits: { limitId: "codex", primary: { usedPercent: 100, resetsAt: "2026-12-26T20:00:00.000Z" } } });
+            p.notify("turn/completed", { turn: { id: "rl-turn", status: "failed", error: { message: "Rate limit hit" } } });
+        },
+    }).spawner);
+    const rlRes = await rlDrv.runTurn(mkInst(), mkCtx().context);
+    deq([rlRes.status, rlRes.rateLimitResetAt], ["failed", "2026-12-26T20:00:00.000Z"]);
+    await rlDrv.dispose();
+});

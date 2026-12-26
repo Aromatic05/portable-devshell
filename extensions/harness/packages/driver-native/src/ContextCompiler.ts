@@ -218,7 +218,9 @@ function groupHistory(
                       ? `[Agent Event ${it.eventKind} ${it.targetPath}] ${it.summary}`
                       : it.kind === "approval"
                         ? `[Approval ${it.status}${it.decision ? `:${it.decision}` : ""}] ${it.toolName}: ${it.summary}`
-                        : `[Notice:${it.level}] ${it.text}`;
+                        : it.kind === "ui_render"
+                          ? `[UI] ${it.plainText ?? it.spec.summary ?? it.spec.title ?? "[UI]"}`
+                          : `[Notice:${it.level}] ${it.text}`;
             groups.push({ startIndex: i++, messages: [{ role: "user", content }] });
             continue;
         }
@@ -347,6 +349,10 @@ export function formatStepItemLine(it: C.StepItem, verbose = false): string {
         return verbose
             ? `Notice(${it.level}): ${it.text}`
             : `- Notice (${it.level}): ${trunc(it.text, 120)}`;
+    if (it.kind === "ui_render") {
+        const txt = it.plainText ?? it.spec.summary ?? it.spec.title ?? "[UI]";
+        return verbose ? `UI: ${txt.slice(0, 2_000)}` : `- UI: ${flat(txt, 160)}`;
+    }
     return "";
 }
 

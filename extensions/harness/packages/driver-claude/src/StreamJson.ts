@@ -205,7 +205,7 @@ export function parseUsage(raw: unknown): TokenUsage | undefined {
     return {
         inputTokens: (base ?? 0) + (read ?? 0) + (create ?? 0),
         outputTokens: out ?? 0,
-        ...compactObj({ cachedTokens: read }),
+        ...compactObj({ cachedTokens: read, cacheCreationTokens: create }),
     };
 }
 
@@ -215,14 +215,14 @@ function sumModelUsage(raw: unknown): TokenUsage | undefined {
         .map(parseUsage)
         .filter((u): u is TokenUsage => Boolean(u));
     if (!list.length) return undefined;
-    const cached = list.filter((u) => u.cachedTokens !== undefined);
-    const cachedTokens = cached.length
-        ? cached.reduce((s, u) => s + (u.cachedTokens ?? 0), 0)
-        : undefined;
+    const sumOpt = (k: "cachedTokens" | "cacheCreationTokens") => {
+        const vals = list.map((u) => u[k]).filter((v): v is number => v !== undefined);
+        return vals.length ? vals.reduce((s, v) => s + v, 0) : undefined;
+    };
     return {
         inputTokens: list.reduce((s, u) => s + u.inputTokens, 0),
         outputTokens: list.reduce((s, u) => s + u.outputTokens, 0),
-        ...compactObj({ cachedTokens }),
+        ...compactObj({ cachedTokens: sumOpt("cachedTokens"), cacheCreationTokens: sumOpt("cacheCreationTokens") }),
     };
 }
 
