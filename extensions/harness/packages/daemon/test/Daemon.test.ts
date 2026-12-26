@@ -347,6 +347,7 @@ describe("@portable-devshell/harness-daemon", () => {
 
     it("runs NativeDriver streaming turns and enforces unified ApprovalQueue approve/deny + session cache", async () => {
         const store = new EventStore({ env: {} });
+        store.updateGlobalSettings({ toolDiscoveryMode: "eager" });
         const channel = new ScriptedModelChannel([
             // Step 1: call memory_upsert (requires approval)
             [

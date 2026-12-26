@@ -3,46 +3,53 @@ import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 import { DatabaseSync, type SQLInputValue } from "node:sqlite";
 
-import type {
-    ApprovalProfile,
-    ApprovalRecord,
-    ApprovalStatus,
-    BoardPostRecord,
-    CapabilityBoundary,
-    ChannelAdapterStatus,
-    DiffCommentRecord,
-    DiffFileRecord,
-    DriverInstanceConfig,
-    DriverKind,
-    DriverStatusEntry,
-    ExecutionMode,
-    FavoriteModelRef,
-    HarnessEvent,
-    InstanceStatusEntry,
-    InteractMode,
-    JsonValue,
-    MemoryRecord,
-    MemoryScope,
-    PermissionRule,
-    PermissionRuleScope,
-    ProjectRecord,
-    ProjectScriptRecord,
-    ReasoningEffort,
-    RunState,
-    ScheduleRecord,
-    SessionRecord,
-    ShellSnapshot,
-    SlashCommandDescriptor,
-    StepItem,
-    StoredEventEnvelope,
-    SuggestedPermissionRule,
-    TargetSpec,
-    ThreadDetailSnapshot,
-    ThreadLifecycle,
-    ThreadOrigin,
-    ThreadRecord,
-    TokenUsage,
-    TurnRecord,
+import {
+    DEFAULT_GLOBAL_SETTINGS,
+    type ApprovalProfile,
+    type ApprovalRecord,
+    type ApprovalStatus,
+    type BoardPostRecord,
+    type BotAdapterDescriptor,
+    type BotConfigRecord,
+    type BotStatusEntry,
+    type CapabilityBoundary,
+    type ChannelAdapterStatus,
+    type DiffCommentRecord,
+    type DiffFileRecord,
+    type DriverInstanceConfig,
+    type DriverKind,
+    type DriverStatusEntry,
+    type ExecutionMode,
+    type FavoriteModelRef,
+    type GlobalSettings,
+    type GlobalSettingsPatch,
+    type HarnessEvent,
+    type InstanceStatusEntry,
+    type InteractMode,
+    type JsonValue,
+    type MemoryRecord,
+    type MemoryScope,
+    type PermissionRule,
+    type PermissionRuleScope,
+    type ProjectAttachedEnvironment,
+    type ProjectRecord,
+    type ProjectScriptRecord,
+    type ReasoningEffort,
+    type RunState,
+    type ScheduleRecord,
+    type SessionRecord,
+    type ShellSnapshot,
+    type SlashCommandDescriptor,
+    type StepItem,
+    type StoredEventEnvelope,
+    type SuggestedPermissionRule,
+    type TargetSpec,
+    type ThreadDetailSnapshot,
+    type ThreadLifecycle,
+    type ThreadOrigin,
+    type ThreadRecord,
+    type TokenUsage,
+    type TurnRecord,
 } from "@portable-devshell/harness-contracts";
 
 export interface EventStoreOptions {
@@ -95,6 +102,8 @@ export interface ShellRuntimeInfo {
     channels: ChannelAdapterStatus[];
     controlConnected: boolean;
     skills?: readonly SlashCommandDescriptor[];
+    bots?: readonly BotStatusEntry[];
+    botAdapters?: readonly BotAdapterDescriptor[];
 }
 
 export interface ThreadDetailExtras {
@@ -122,6 +131,62 @@ const BUILTIN_DRIVER_IDS: ReadonlySet<string> = new Set([
     "agy-acp",
     "acp-generic",
 ]);
+
+const GLOBAL_SETTINGS_ROW_ID = "default";
+const MIGRATION_DRIVER_GLOBAL_DEFAULTS_V1 = "migrated_driver_global_defaults_v1";
+
+function mergeGlobalSettings(
+    raw: Partial<GlobalSettings> | undefined,
+    updatedAt?: string,
+): GlobalSettings {
+    const merged: GlobalSettings = {
+        ...DEFAULT_GLOBAL_SETTINGS,
+        ...(raw?.defaultApprovalProfile !== undefined
+            ? { defaultApprovalProfile: raw.defaultApprovalProfile }
+            : {}),
+        ...(raw?.defaultExecutionMode !== undefined
+            ? { defaultExecutionMode: raw.defaultExecutionMode }
+            : {}),
+        ...(raw?.toolDiscoveryMode !== undefined
+            ? { toolDiscoveryMode: raw.toolDiscoveryMode }
+            : {}),
+        ...(raw?.strictKeepWebSearch !== undefined
+            ? { strictKeepWebSearch: raw.strictKeepWebSearch }
+            : {}),
+        ...(raw?.defaultWorktree !== undefined ? { defaultWorktree: raw.defaultWorktree } : {}),
+        ...(raw?.autoCompactThresholdPct !== undefined
+            ? { autoCompactThresholdPct: raw.autoCompactThresholdPct }
+            : {}),
+        ...(raw?.sendShortcut !== undefined ? { sendShortcut: raw.sendShortcut } : {}),
+        ...(raw?.followUpBehavior !== undefined ? { followUpBehavior: raw.followUpBehavior } : {}),
+        ...(raw?.toolCallVisibility !== undefined
+            ? { toolCallVisibility: raw.toolCallVisibility }
+            : {}),
+        ...(raw?.notificationMode !== undefined ? { notificationMode: raw.notificationMode } : {}),
+        ...(raw?.notificationsOnlyWhenNeeded !== undefined
+            ? { notificationsOnlyWhenNeeded: raw.notificationsOnlyWhenNeeded }
+            : {}),
+        ...(raw?.confirmThreadDelete !== undefined
+            ? { confirmThreadDelete: raw.confirmThreadDelete }
+            : {}),
+        ...(raw?.confirmTerminalClose !== undefined
+            ? { confirmTerminalClose: raw.confirmTerminalClose }
+            : {}),
+        ...(raw?.chatWidth !== undefined ? { chatWidth: raw.chatWidth } : {}),
+        ...(raw?.diffLayout !== undefined ? { diffLayout: raw.diffLayout } : {}),
+        ...(raw?.diffIgnoreWhitespace !== undefined
+            ? { diffIgnoreWhitespace: raw.diffIgnoreWhitespace }
+            : {}),
+        ...(raw?.wordWrap !== undefined ? { wordWrap: raw.wordWrap } : {}),
+        ...(raw?.timestampFormat !== undefined ? { timestampFormat: raw.timestampFormat } : {}),
+        ...(updatedAt !== undefined
+            ? { updatedAt }
+            : raw?.updatedAt !== undefined
+              ? { updatedAt: raw.updatedAt }
+              : {}),
+    };
+    return merged;
+}
 
 function asString(value: unknown): string {
     return typeof value === "string" ? value : "";
@@ -288,8 +353,6 @@ export function buildDefaultDriverConfigs(
                   "k3.1-pro",
                   "qwen4-max-preview",
               ],
-              defaultExecutionMode: "local-hybrid",
-              defaultApprovalProfile: "workspace-auto",
           }
         : hasOpenAiKey
           ? {
@@ -301,8 +364,6 @@ export function buildDefaultDriverConfigs(
                 apiProtocol: "openai-responses",
                 model: "gpt-5.4",
                 models: ["gpt-5.4", "claude-sonnet-4-6", "native-mock"],
-                defaultExecutionMode: "local-hybrid",
-                defaultApprovalProfile: "workspace-auto",
             }
           : hasAnthropicKey
             ? {
@@ -314,8 +375,6 @@ export function buildDefaultDriverConfigs(
                   apiProtocol: "anthropic-messages",
                   model: "claude-sonnet-4-6",
                   models: ["claude-sonnet-4-6", "gpt-5.4", "native-mock"],
-                  defaultExecutionMode: "local-hybrid",
-                  defaultApprovalProfile: "workspace-auto",
               }
             : {
                   id: "native-default",
@@ -325,8 +384,6 @@ export function buildDefaultDriverConfigs(
                   apiProtocol: "mock",
                   model: "native-mock",
                   models: ["native-mock", "gpt-5.4", "claude-sonnet-4-6"],
-                  defaultExecutionMode: "local-hybrid",
-                  defaultApprovalProfile: "workspace-auto",
               };
     return [
         nativeDefault,
@@ -336,8 +393,6 @@ export function buildDefaultDriverConfigs(
             driver: "claude",
             enabled: true,
             command: "claude",
-            defaultExecutionMode: "local-hybrid",
-            defaultApprovalProfile: "workspace-auto",
         },
         {
             id: "codex-cli",
@@ -345,8 +400,6 @@ export function buildDefaultDriverConfigs(
             driver: "codex",
             enabled: true,
             command: "codex",
-            defaultExecutionMode: "local-hybrid",
-            defaultApprovalProfile: "workspace-auto",
         },
         {
             id: "agy-acp",
@@ -356,8 +409,6 @@ export function buildDefaultDriverConfigs(
             command: "agy",
             args: ["acp"],
             accountTag: "AG",
-            defaultExecutionMode: "local-hybrid",
-            defaultApprovalProfile: "workspace-auto",
         },
         {
             id: "acp-generic",
@@ -366,8 +417,6 @@ export function buildDefaultDriverConfigs(
             enabled: false,
             command: "opencode",
             args: ["acp"],
-            defaultExecutionMode: "local-hybrid",
-            defaultApprovalProfile: "workspace-auto",
         },
     ];
 }
@@ -395,6 +444,7 @@ export class EventStore {
         this.#initSchema();
         this.#loadMeta();
         this.#seedDefaultDrivers(options.env ?? process.env);
+        this.#migrateBuiltinDriverGlobalDefaults();
     }
 
     get eventLogId(): string {
@@ -651,6 +701,9 @@ export class EventStore {
             schedules: this.listSchedules(),
             favoriteModels: this.listFavoriteModels(),
             skills: runtime.skills ?? [],
+            globalSettings: this.getGlobalSettings(),
+            ...(runtime.bots !== undefined ? { bots: runtime.bots } : {}),
+            ...(runtime.botAdapters !== undefined ? { botAdapters: runtime.botAdapters } : {}),
         };
     }
 
@@ -1250,6 +1303,101 @@ export class EventStore {
         return deleted;
     }
 
+    // ---- Global Settings ----
+
+    getGlobalSettings(): GlobalSettings {
+        const row = this.#db
+            .prepare("SELECT settings_json, updated_at FROM global_settings WHERE id = ?")
+            .get(GLOBAL_SETTINGS_ROW_ID) as DbRow | undefined;
+        if (!row) {
+            return { ...DEFAULT_GLOBAL_SETTINGS };
+        }
+        try {
+            const parsed = JSON.parse(asString(row.settings_json)) as Partial<GlobalSettings>;
+            return mergeGlobalSettings(
+                parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : undefined,
+                asOptionalString(row.updated_at),
+            );
+        } catch {
+            return {
+                ...DEFAULT_GLOBAL_SETTINGS,
+                ...(asOptionalString(row.updated_at) !== undefined
+                    ? { updatedAt: asOptionalString(row.updated_at) }
+                    : {}),
+            };
+        }
+    }
+
+    updateGlobalSettings(patch: GlobalSettingsPatch): GlobalSettings {
+        const current = this.getGlobalSettings();
+        const updatedAt = new Date().toISOString();
+        const next = mergeGlobalSettings(
+            {
+                ...current,
+                ...patch,
+            },
+            updatedAt,
+        );
+        this.#db
+            .prepare(
+                `INSERT INTO global_settings (id, settings_json, updated_at) VALUES (?, ?, ?)
+                 ON CONFLICT(id) DO UPDATE SET
+                    settings_json = excluded.settings_json,
+                    updated_at = excluded.updated_at`,
+            )
+            .run(GLOBAL_SETTINGS_ROW_ID, JSON.stringify(next), updatedAt);
+        return next;
+    }
+
+    resetGlobalSettings(): GlobalSettings {
+        const updatedAt = new Date().toISOString();
+        const reset: GlobalSettings = {
+            ...DEFAULT_GLOBAL_SETTINGS,
+            updatedAt,
+        };
+        this.#db
+            .prepare(
+                `INSERT INTO global_settings (id, settings_json, updated_at) VALUES (?, ?, ?)
+                 ON CONFLICT(id) DO UPDATE SET
+                    settings_json = excluded.settings_json,
+                    updated_at = excluded.updated_at`,
+            )
+            .run(GLOBAL_SETTINGS_ROW_ID, JSON.stringify(reset), updatedAt);
+        return reset;
+    }
+
+    // ---- Bot Configs ----
+
+    listBotConfigs(): BotConfigRecord[] {
+        const rows = this.#db
+            .prepare("SELECT config_json FROM bots ORDER BY created_at ASC, id ASC")
+            .all() as DbRow[];
+        return rows.map((row) => parseJson<BotConfigRecord>(row.config_json));
+    }
+
+    getBotConfig(id: string): BotConfigRecord | undefined {
+        const row = this.#db.prepare("SELECT config_json FROM bots WHERE id = ?").get(id) as
+            DbRow | undefined;
+        return row ? parseJson<BotConfigRecord>(row.config_json) : undefined;
+    }
+
+    upsertBotConfig(config: BotConfigRecord): BotConfigRecord {
+        this.#db
+            .prepare(
+                `INSERT INTO bots (id, config_json, created_at, updated_at) VALUES (?, ?, ?, ?)
+                 ON CONFLICT(id) DO UPDATE SET
+                    config_json = excluded.config_json,
+                    updated_at = excluded.updated_at`,
+            )
+            .run(config.id, JSON.stringify(config), config.createdAt, config.updatedAt);
+        return config;
+    }
+
+    deleteBotConfig(id: string): boolean {
+        const result = this.#db.prepare("DELETE FROM bots WHERE id = ?").run(id);
+        return asNumber(result.changes) > 0;
+    }
+
     // ---- Schedules ----
 
     listSchedules(): ScheduleRecord[] {
@@ -1540,6 +1688,7 @@ export class EventStore {
                 default_approval_profile TEXT,
                 default_reasoning_effort TEXT,
                 allowed_instances_json TEXT,
+                attached_environments_json TEXT,
                 worktree_base_ref TEXT,
                 approval_rules_json TEXT,
                 scripts_json TEXT,
@@ -1736,6 +1885,19 @@ export class EventStore {
                 result_json TEXT NOT NULL,
                 created_at TEXT NOT NULL
             );
+
+            CREATE TABLE IF NOT EXISTS global_settings (
+                id TEXT PRIMARY KEY,
+                settings_json TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS bots (
+                id TEXT PRIMARY KEY,
+                config_json TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
         `);
 
         // Additive migrations for databases created by earlier versions
@@ -1745,6 +1907,7 @@ export class EventStore {
         this.#ensureColumn("projects", "default_approval_profile", "TEXT");
         this.#ensureColumn("projects", "default_reasoning_effort", "TEXT");
         this.#ensureColumn("projects", "allowed_instances_json", "TEXT");
+        this.#ensureColumn("projects", "attached_environments_json", "TEXT");
         this.#ensureColumn("projects", "worktree_base_ref", "TEXT");
         this.#ensureColumn("projects", "approval_rules_json", "TEXT");
         this.#ensureColumn("projects", "scripts_json", "TEXT");
@@ -1878,6 +2041,60 @@ export class EventStore {
         }
     }
 
+    #migrateBuiltinDriverGlobalDefaults(): void {
+        const marker = this.#db
+            .prepare("SELECT value FROM meta WHERE key = ?")
+            .get(MIGRATION_DRIVER_GLOBAL_DEFAULTS_V1) as DbRow | undefined;
+        if (marker) {
+            return;
+        }
+
+        const now = new Date().toISOString();
+        this.#db.exec("BEGIN IMMEDIATE");
+        try {
+            for (const driverId of BUILTIN_DRIVER_IDS) {
+                const stored = this.getDriverConfig(driverId);
+                if (!stored) continue;
+                const stripApproval = stored.defaultApprovalProfile === "workspace-auto";
+                const stripExecMode = stored.defaultExecutionMode === "local-hybrid";
+                if (!stripApproval && !stripExecMode) {
+                    continue;
+                }
+                const {
+                    defaultApprovalProfile: _prevApproval,
+                    defaultExecutionMode: _prevExecMode,
+                    ...rest
+                } = stored;
+                const updated: DriverInstanceConfig = {
+                    ...rest,
+                    ...(!stripApproval && stored.defaultApprovalProfile !== undefined
+                        ? { defaultApprovalProfile: stored.defaultApprovalProfile }
+                        : {}),
+                    ...(!stripExecMode && stored.defaultExecutionMode !== undefined
+                        ? { defaultExecutionMode: stored.defaultExecutionMode }
+                        : {}),
+                };
+                this.#db
+                    .prepare("UPDATE drivers SET config_json = ?, updated_at = ? WHERE id = ?")
+                    .run(JSON.stringify(updated), now, driverId);
+            }
+            this.#db
+                .prepare(
+                    `INSERT INTO meta (key, value) VALUES (?, '1')
+                     ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
+                )
+                .run(MIGRATION_DRIVER_GLOBAL_DEFAULTS_V1);
+            this.#db.exec("COMMIT");
+        } catch (error) {
+            try {
+                this.#db.exec("ROLLBACK");
+            } catch {
+                // Ignore rollback failure when transaction already aborted.
+            }
+            throw error;
+        }
+    }
+
     #deriveScope(event: HarnessEvent, explicit: EventScope): EventScope {
         let { projectId, sid, threadId } = explicit;
         switch (event.type) {
@@ -1947,6 +2164,8 @@ export class EventStore {
             case "schedules.updated":
             case "favorites.updated":
             case "instances.updated":
+            case "settings.updated":
+            case "bots.updated":
                 break;
         }
         return { projectId, sid, threadId };
@@ -2013,10 +2232,11 @@ export class EventStore {
                             id, name, target_json, default_driver_instance_id,
                             git_worktree_default, instructions, is_scratch,
                             default_model, default_execution_mode, default_approval_profile,
-                            default_reasoning_effort, allowed_instances_json, worktree_base_ref,
+                            default_reasoning_effort, allowed_instances_json,
+                            attached_environments_json, worktree_base_ref,
                             approval_rules_json, scripts_json,
                             created_at, updated_at
-                         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                          ON CONFLICT(id) DO UPDATE SET
                             name = excluded.name,
                             target_json = excluded.target_json,
@@ -2029,6 +2249,7 @@ export class EventStore {
                             default_approval_profile = excluded.default_approval_profile,
                             default_reasoning_effort = excluded.default_reasoning_effort,
                             allowed_instances_json = excluded.allowed_instances_json,
+                            attached_environments_json = excluded.attached_environments_json,
                             worktree_base_ref = excluded.worktree_base_ref,
                             approval_rules_json = excluded.approval_rules_json,
                             scripts_json = excluded.scripts_json,
@@ -2048,6 +2269,9 @@ export class EventStore {
                         p.defaultReasoningEffort ?? null,
                         p.allowedInstances !== undefined
                             ? JSON.stringify(p.allowedInstances)
+                            : null,
+                        p.attachedEnvironments !== undefined
+                            ? JSON.stringify(p.attachedEnvironments)
                             : null,
                         p.worktreeBaseRef ?? null,
                         p.approvalRules !== undefined ? JSON.stringify(p.approvalRules) : null,
@@ -2705,6 +2929,8 @@ export class EventStore {
             case "schedules.updated":
             case "favorites.updated":
             case "instances.updated":
+            case "settings.updated":
+            case "bots.updated":
                 return;
         }
     }
@@ -2748,6 +2974,9 @@ export class EventStore {
         const defaultReasoningEffort = asOptionalString(row.default_reasoning_effort) as
             ReasoningEffort | undefined;
         const allowedInstances = parseOptionalJson<string[]>(row.allowed_instances_json);
+        const attachedEnvironments = parseOptionalJson<ProjectAttachedEnvironment[]>(
+            row.attached_environments_json,
+        );
         const worktreeBaseRef = asOptionalString(row.worktree_base_ref);
         const approvalRules = parseOptionalJson<PermissionRule[]>(row.approval_rules_json);
         const scripts = parseOptionalJson<ProjectScriptRecord[]>(row.scripts_json);
@@ -2769,6 +2998,7 @@ export class EventStore {
             ...(defaultApprovalProfile !== undefined ? { defaultApprovalProfile } : {}),
             ...(defaultReasoningEffort !== undefined ? { defaultReasoningEffort } : {}),
             ...(allowedInstances !== undefined ? { allowedInstances } : {}),
+            ...(attachedEnvironments !== undefined ? { attachedEnvironments } : {}),
             ...(worktreeBaseRef !== undefined ? { worktreeBaseRef } : {}),
             ...(approvalRules !== undefined ? { approvalRules } : {}),
             ...(scripts !== undefined ? { scripts } : {}),

@@ -402,6 +402,7 @@ function mapOrchestratorErrorToHttpStatus(code: string): number {
     switch (code) {
         case "thread.not_found":
         case "project.not_found":
+        case "bot.not_found":
         case "workspace.file_not_found":
             return 404;
         case "workspace.path_forbidden":
@@ -815,6 +816,14 @@ export class HarnessDaemonServer {
             if (method === "GET" && routePath === "/api/shell") {
                 const snapshot = await this.#orchestrator.getShellSnapshot();
                 writeJson(res, 200, snapshot);
+                return;
+            }
+
+            if (method === "GET" && routePath === "/api/bots") {
+                writeJson(res, 200, {
+                    bots: this.#orchestrator.channels.listBotStatuses(),
+                    botAdapters: this.#orchestrator.channels.listAdapterDescriptors(),
+                });
                 return;
             }
 

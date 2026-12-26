@@ -4,6 +4,8 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 
 import {
+    DEVSHELL_CORE_DIRECT_TOOLS,
+    HIDDEN_INTERNAL_BRIDGE_TOOLS,
     extractRequestedInstance,
     isInstanceAllowed,
     type BridgeToolSurface,
@@ -34,12 +36,14 @@ import {
     type InteractMode,
     type JsonObject,
     type JsonValue,
+    type McpToolExposureMode,
     type MemoryRecord,
     type MemoryScope,
     type ReasoningEffort,
     type StoredEventEnvelope,
     type SuggestedPermissionRule,
     type ThreadRecord,
+    type ThreadToolSurfaceStats,
 } from "@portable-devshell/harness-contracts";
 import type {
     DriverToolDescriptor,
@@ -52,8 +56,17 @@ import type { EventStore } from "./EventStore.js";
 export const MAX_AGENT_POLL_TIMEOUT_MS = 25_000;
 export const MCP_PROTOCOL_VERSION = "2025-03-26";
 export const MAX_BRIDGE_TOOL_OUTPUT_BYTES = 24 * 1024;
+export const TOOL_SEARCH_NAME = "tool_search";
+export const TOOL_CALL_NAME = "tool_call";
+export const MCP_TOOL_EXPOSURE_HEADER = "x-harness-tool-exposure";
+export const MAX_TOOL_SEARCH_RESULTS = 10;
+export const MAX_TOOL_SEARCH_SCHEMA_BYTES = 8_000;
 const MCP_SSE_KEEPALIVE_MS = 15_000;
 const AGENT_POLL_ASSISTANT_EXCERPT_CHARS = 1_200;
+const MAX_DEFERRED_TOOL_SESSIONS = 256;
+const DETACHED_TASK_OUTPUT_PATTERN = /\b(?:task_?id|handle|running|detached)\b/iu;
+const DETACHED_TASK_HINT =
+    '\n[Tip: call tool_search("task") and tool_call to inspect/manage background tasks.]';
 
 const READ_ONLY_BRIDGE_TOOLS: ReadonlySet<string> = new Set([
     "ds_file_read",
@@ -66,7 +79,12 @@ const READ_ONLY_BRIDGE_TOOLS: ReadonlySet<string> = new Set([
 const WORKSPACE_FILE_EDIT_TOOLS: ReadonlySet<string> = new Set(["ds_file_edit"]);
 
 const VALID_DRIVER_KINDS: ReadonlySet<string> = new Set(["native", "claude", "codex", "acp"]);
-const VALID_EXECUTION_MODES: ReadonlySet<string> = new Set(["local-hybrid", "devshell-strict"]);
+const VALID_EXECUTION_MODES: ReadonlySet<string> = new Set([
+    "local-hybrid",
+    "devshell-strict",
+    "devshell-disabled",
+]);
+const VALID_EXPOSURE_MODES: ReadonlySet<string> = new Set(["eager", "deferred", "deferred-proxy"]);
 const VALID_APPROVAL_PROFILES: ReadonlySet<string> = new Set([
     "plan",
     "supervised",
@@ -89,7 +107,9 @@ export interface BridgeScopeGrant {
     readonly parentThreadId?: string;
     readonly parentPath?: string;
     readonly projectId: string;
+    readonly driverKind?: DriverKind;
     readonly executionMode: ExecutionMode;
+    readonly exposureMode?: McpToolExposureMode;
     readonly approvalProfile?: ApprovalProfile;
     readonly policy?: EffectivePermissionPolicy;
     readonly workspacePath?: string;
@@ -101,6 +121,11 @@ export interface BridgeScopeGrant {
     readonly currentDepth: number;
     readonly canSpawn: boolean;
     readonly toolSurface?: BridgeToolSurface;
+}
+
+export interface BridgeToolListOptions {
+    readonly exposureMode?: McpToolExposureMode;
+    readonly sessionId?: string;
 }
 
 export interface IssuedBridgeScope {
@@ -156,6 +181,7 @@ interface McpBridgeSession {
     readonly sessionId: string;
     readonly token: string;
     readonly threadId: string;
+    exposureMode?: McpToolExposureMode;
     toolNamesDigest: string;
     readonly sseStreams: Set<ServerResponse>;
     readonly keepaliveTimers: Map<ServerResponse, ReturnType<typeof setInterval>>;
@@ -285,6 +311,204 @@ function extractSessionId(req: IncomingMessage): string | undefined {
     if (typeof value !== "string") return undefined;
     const trimmed = value.trim();
     return trimmed.length > 0 ? trimmed : undefined;
+}
+
+function extractToolExposureMode(req: IncomingMessage): McpToolExposureMode | undefined {
+    const raw = req.headers[MCP_TOOL_EXPOSURE_HEADER];
+    const value = Array.isArray(raw) ? raw[0] : raw;
+    if (typeof value !== "string") return undefined;
+    const trimmed = value.trim();
+    return VALID_EXPOSURE_MODES.has(trimmed) ? (trimmed as McpToolExposureMode) : undefined;
+}
+
+interface ToolSearchEntry {
+    readonly name: string;
+    readonly description: string;
+    readonly inputSchema?: JsonValue;
+}
+
+function summarizeDeferredCategories(deferredTools: readonly DriverToolDescriptor[]): string[] {
+    const dsSubcategories: string[] = [];
+    let hasDsCore = false;
+    let hasDsTasks = false;
+    let hasDsCodeEval = false;
+    let hasDsRemote = false;
+    let hasDsOther = false;
+    let hasMemory = false;
+    let hasAgent = false;
+    let hasBoard = false;
+    let hasOther = false;
+
+    for (const tool of deferredTools) {
+        const name = tool.name;
+        if (name.startsWith("ds_")) {
+            if (DEVSHELL_CORE_DIRECT_TOOLS.has(name)) {
+                hasDsCore = true;
+            } else if (name.startsWith("ds_task_")) {
+                hasDsTasks = true;
+            } else if (name === "ds_code_eval") {
+                hasDsCodeEval = true;
+            } else if (name === "ds_instance_list") {
+                hasDsRemote = true;
+            } else {
+                hasDsOther = true;
+            }
+        } else if (name.startsWith("memory_") || name === "recall_threads") {
+            hasMemory = true;
+        } else if (name.startsWith("agent_")) {
+            hasAgent = true;
+        } else if (name.startsWith("board_")) {
+            hasBoard = true;
+        } else {
+            hasOther = true;
+        }
+    }
+
+    const categories: string[] = [];
+    if (hasDsCore) dsSubcategories.push("files/shell");
+    if (hasDsTasks) dsSubcategories.push("tasks");
+    if (hasDsCodeEval) dsSubcategories.push("code_eval");
+    if (hasDsRemote) dsSubcategories.push("remote");
+    if (hasDsOther) dsSubcategories.push("extensions");
+    if (dsSubcategories.length > 0) {
+        categories.push(`DevShell ${dsSubcategories.join("/")} (ds_*)`);
+    }
+    if (hasMemory) categories.push("memory (memory_*, recall_threads)");
+    if (hasAgent) categories.push("multi-agent (agent_*)");
+    if (hasBoard) categories.push("board (board_*)");
+    if (hasOther) categories.push("other");
+    return categories;
+}
+
+function buildToolSearchDescriptor(
+    deferredTools: readonly DriverToolDescriptor[],
+    mode: "deferred" | "deferred-proxy",
+): DriverToolDescriptor {
+    const categories = summarizeDeferredCategories(deferredTools);
+    const categoryText = categories.length > 0 ? `: ${categories.join(", ")}` : "";
+    const invocationHint =
+        mode === "deferred-proxy"
+            ? 'Call with a keyword query (or "*" to list all), then invoke matching tools via tool_call.'
+            : 'Call with a keyword query (or "*" to list all) to load matching tools into the active tool list.';
+    return {
+        name: TOOL_SEARCH_NAME,
+        description: `Search deferred tools (${deferredTools.length} available${categoryText}). ${invocationHint}`,
+        source: "bridge",
+        inputSchema: {
+            type: "object",
+            required: ["query"],
+            properties: {
+                query: {
+                    type: "string",
+                    description:
+                        'Keyword query (e.g. "memory", "task", "code_eval", "agent", "board", or "*" to list all deferred tools).',
+                },
+            },
+        },
+    };
+}
+
+const TOOL_CALL_DESCRIPTOR: DriverToolDescriptor = {
+    name: TOOL_CALL_NAME,
+    description:
+        "Invoke a deferred tool discovered via tool_search by exact tool name and JSON arguments.",
+    source: "bridge",
+    inputSchema: {
+        type: "object",
+        required: ["name"],
+        properties: {
+            name: {
+                type: "string",
+                description: "Exact tool name returned by tool_search.",
+            },
+            arguments: {
+                type: "object",
+                description: "JSON arguments matching the tool's inputSchema.",
+            },
+        },
+    },
+};
+
+function packToolSearchResult(params: {
+    readonly query: string;
+    readonly candidates: readonly DriverToolDescriptor[];
+    readonly totalMatches: number;
+    readonly includeSchemas: boolean;
+    readonly maxBytes?: number;
+}): DriverToolExecutionResult {
+    const maxBytes = params.maxBytes ?? MAX_TOOL_SEARCH_SCHEMA_BYTES;
+    const tools: ToolSearchEntry[] = [];
+    let schemasOmitted = 0;
+    let matchesOmitted = Math.max(0, params.totalMatches - params.candidates.length);
+
+    const buildPayload = (
+        entries: readonly ToolSearchEntry[],
+        omittedSchemas: number,
+        omittedMatches: number,
+    ): JsonObject => {
+        const noticeParts: string[] = [];
+        if (omittedSchemas > 0) {
+            noticeParts.push(
+                `${omittedSchemas} tool(s) omitted inputSchema to stay within the ${maxBytes}-byte budget; query by exact tool name for full schema.`,
+            );
+        }
+        if (omittedMatches > 0) {
+            noticeParts.push(`${omittedMatches} additional tool(s) omitted; refine your query.`);
+        }
+        return {
+            query: params.query,
+            tools: entries as unknown as JsonValue[],
+            ...(noticeParts.length > 0 ? { notice: noticeParts.join(" ") } : {}),
+        };
+    };
+
+    for (let i = 0; i < params.candidates.length; i += 1) {
+        const tool = params.candidates[i]!;
+        const remainingAfterThis = params.candidates.length - 1 - i;
+
+        if (params.includeSchemas) {
+            const withSchema: ToolSearchEntry = {
+                name: tool.name,
+                description: tool.description,
+                inputSchema: tool.inputSchema,
+            };
+            const testWithSchema = buildPayload(
+                [...tools, withSchema],
+                schemasOmitted,
+                matchesOmitted + remainingAfterThis,
+            );
+            if (Buffer.byteLength(JSON.stringify(testWithSchema), "utf8") <= maxBytes) {
+                tools.push(withSchema);
+                continue;
+            }
+            schemasOmitted += 1;
+        }
+
+        const withoutSchema: ToolSearchEntry = {
+            name: tool.name,
+            description: tool.description,
+        };
+        const testWithoutSchema = buildPayload(
+            [...tools, withoutSchema],
+            schemasOmitted,
+            matchesOmitted + remainingAfterThis,
+        );
+        if (Buffer.byteLength(JSON.stringify(testWithoutSchema), "utf8") <= maxBytes) {
+            tools.push(withoutSchema);
+            continue;
+        }
+
+        if (params.includeSchemas) {
+            schemasOmitted -= 1;
+        }
+        matchesOmitted += 1;
+    }
+
+    const finalPayload = buildPayload(tools, schemasOmitted, matchesOmitted);
+    return {
+        output: JSON.stringify(finalPayload),
+        raw: finalPayload,
+    };
 }
 
 function isMutatingBridgeTool(toolName: string): boolean {
@@ -520,7 +744,10 @@ const AGENT_SPAWN_DESCRIPTOR: DriverToolDescriptor = {
             driverInstanceId: { type: "string" },
             model: { type: "string" },
             worktree: { type: "boolean" },
-            executionMode: { type: "string", enum: ["local-hybrid", "devshell-strict"] },
+            executionMode: {
+                type: "string",
+                enum: ["local-hybrid", "devshell-strict", "devshell-disabled"],
+            },
             approvalProfile: {
                 type: "string",
                 enum: ["plan", "supervised", "workspace-auto", "full-auto"],
@@ -632,6 +859,7 @@ export class ScopedMcpBridge {
     readonly #scopesByToken = new Map<string, BridgeScopeGrant>();
     readonly #tokensByThread = new Map<string, Set<string>>();
     readonly #sessionsById = new Map<string, McpBridgeSession>();
+    readonly #loadedToolsBySession = new Map<string, Set<string>>();
 
     constructor(host: ScopedBridgeHost) {
         this.#host = host;
@@ -663,18 +891,21 @@ export class ScopedMcpBridge {
             set.delete(token);
             if (set.size === 0) {
                 this.#tokensByThread.delete(grant.threadId);
+                this.#loadedToolsBySession.delete(`thread:${grant.threadId}`);
             }
         }
     }
 
     revokeThreadScopes(threadId: string): void {
         const tokens = this.#tokensByThread.get(threadId);
-        if (!tokens) return;
-        for (const token of tokens) {
-            this.#scopesByToken.delete(token);
-            this.#closeSessionsForToken(token);
+        if (tokens) {
+            for (const token of tokens) {
+                this.#scopesByToken.delete(token);
+                this.#closeSessionsForToken(token);
+            }
+            this.#tokensByThread.delete(threadId);
         }
-        this.#tokensByThread.delete(threadId);
+        this.#loadedToolsBySession.delete(`thread:${threadId}`);
     }
 
     notifyToolsListChanged(threadId: string): void {
@@ -682,7 +913,12 @@ export class ScopedMcpBridge {
             if (session.threadId !== threadId) continue;
             const scope = this.#scopesByToken.get(session.token);
             if (!scope) continue;
-            const nextDigest = this.#computeToolNamesDigest(scope);
+            const nextDigest = this.#computeToolNamesDigest(scope, {
+                ...(session.exposureMode !== undefined
+                    ? { exposureMode: session.exposureMode }
+                    : {}),
+                sessionId: session.sessionId,
+            });
             if (nextDigest === session.toolNamesDigest) continue;
             session.toolNamesDigest = nextDigest;
             const frame = `data: ${JSON.stringify({
@@ -715,14 +951,17 @@ export class ScopedMcpBridge {
         };
     }
 
-    listToolsForScope(scope: BridgeScopeGrant): readonly DriverToolDescriptor[] {
+    listAllAvailableTools(scope: BridgeScopeGrant): readonly DriverToolDescriptor[] {
         const policy = this.#resolveEffectivePolicy(scope);
         const isPlanMode = policy.approvalProfile === "plan";
         const tools: DriverToolDescriptor[] = [];
 
-        // 1. DevShell Tools (filtered by BridgeToolSurface AND plan mode)
-        if (scope.toolSurface) {
+        // 1. DevShell Tools (skipped in devshell-disabled, filtered by hidden internals and plan mode)
+        if (scope.executionMode !== "devshell-disabled" && scope.toolSurface) {
             for (const dsTool of scope.toolSurface.tools) {
+                if (HIDDEN_INTERNAL_BRIDGE_TOOLS.has(dsTool.name)) {
+                    continue;
+                }
                 if (isPlanMode && isMutatingBridgeTool(dsTool.name)) {
                     continue;
                 }
@@ -735,7 +974,7 @@ export class ScopedMcpBridge {
             }
         }
 
-        // 2. Unified Memory Tools (always exposed)
+        // 2. Unified Memory Tools (always exposed in full searchable catalog)
         tools.push(...MEMORY_TOOL_DESCRIPTORS);
 
         // 3. Heterogeneous Agent Collaboration 4-Primitives (progressive disclosure)
@@ -764,18 +1003,87 @@ export class ScopedMcpBridge {
         return tools;
     }
 
+    listToolsForScope(
+        scope: BridgeScopeGrant,
+        options?: BridgeToolListOptions,
+    ): readonly DriverToolDescriptor[] {
+        const mode = options?.exposureMode ?? scope.exposureMode ?? "eager";
+        const allTools = this.listAllAvailableTools(scope);
+        if (mode === "eager") {
+            return allTools;
+        }
+
+        const { directTools, deferredTools } = this.#partitionToolsForScope(scope, allTools);
+        if (deferredTools.length === 0) {
+            return directTools;
+        }
+
+        const toolSearchDescriptor = buildToolSearchDescriptor(deferredTools, mode);
+        if (mode === "deferred-proxy") {
+            return [...directTools, toolSearchDescriptor, TOOL_CALL_DESCRIPTOR];
+        }
+
+        // mode === "deferred": include any session-loaded deferred tools + tool_search
+        const loaded = this.#getLoadedToolsForSession(
+            this.#resolveLoadedSessionKey(scope, options?.sessionId),
+        );
+        const loadedDeferredTools = loaded
+            ? deferredTools.filter((tool) => loaded.has(tool.name))
+            : [];
+        return [...directTools, ...loadedDeferredTools, toolSearchDescriptor];
+    }
+
+    getToolSurfaceStats(
+        scope: BridgeScopeGrant,
+        options?: BridgeToolListOptions,
+    ): ThreadToolSurfaceStats {
+        const exposureMode = options?.exposureMode ?? scope.exposureMode ?? "eager";
+        const allTools = this.listAllAvailableTools(scope);
+        const devshellEnabled =
+            scope.executionMode !== "devshell-disabled" && scope.toolSurface !== undefined;
+        if (exposureMode === "eager") {
+            return {
+                directCount: allTools.length,
+                searchableCount: 0,
+                exposureMode,
+                devshellEnabled,
+            };
+        }
+        const { deferredTools } = this.#partitionToolsForScope(scope, allTools);
+        const listed = this.listToolsForScope(scope, options);
+        return {
+            directCount: listed.length,
+            searchableCount: deferredTools.length,
+            exposureMode,
+            devshellEnabled,
+        };
+    }
+
     async callToolForScope(
         scope: BridgeScopeGrant,
         toolName: string,
         rawInput: JsonValue,
         signal: AbortSignal,
         onProgress?: (chunk: string) => void,
+        options?: BridgeToolListOptions,
     ): Promise<DriverToolExecutionResult> {
         signal.throwIfAborted();
         const input: Record<string, unknown> = isRecord(rawInput) ? rawInput : {};
 
+        // Group 0: Progressive tool discovery meta-tools (tool_search / tool_call)
+        if (toolName === TOOL_SEARCH_NAME) {
+            return this.#handleToolSearch(scope, input, options);
+        }
+        if (toolName === TOOL_CALL_NAME) {
+            return await this.#handleToolCall(scope, input, signal, onProgress, options);
+        }
+
         // Group 1: DevShell bridge tools (enforces CapabilityBoundary + ApprovalProfile + PermissionRules, B-2)
-        if (scope.toolSurface?.tools.some((tool) => tool.name === toolName)) {
+        if (
+            scope.executionMode !== "devshell-disabled" &&
+            !HIDDEN_INTERNAL_BRIDGE_TOOLS.has(toolName) &&
+            scope.toolSurface?.tools.some((tool) => tool.name === toolName)
+        ) {
             const gateError = await this.#enforceBridgeToolPolicy(scope, toolName, rawInput);
             if (gateError !== undefined) {
                 return toErrorResult(gateError);
@@ -787,8 +1095,17 @@ export class ScopedMcpBridge {
                     signal,
                     ...(onProgress !== undefined ? { onProgress } : {}),
                 });
+                let outputText = res.text;
+                if (
+                    toolName === "ds_bash_run" &&
+                    !res.isError &&
+                    DETACHED_TASK_OUTPUT_PATTERN.test(outputText) &&
+                    this.#isToolDeferredInScope(scope, "ds_task_inspect", options)
+                ) {
+                    outputText = `${outputText}${DETACHED_TASK_HINT}`;
+                }
                 return {
-                    output: res.text,
+                    output: outputText,
                     ...(res.isError ? { isError: true } : {}),
                     ...(res.structured !== undefined ? { raw: res.structured } : {}),
                 };
@@ -875,6 +1192,7 @@ export class ScopedMcpBridge {
         }
 
         const requestedSessionId = extractSessionId(req);
+        const requestedExposureMode = extractToolExposureMode(req);
 
         if (httpMethod === "DELETE") {
             if (!requestedSessionId) {
@@ -1012,11 +1330,20 @@ export class ScopedMcpBridge {
             switch (method) {
                 case "initialize": {
                     const sessionId = randomBytes(16).toString("hex");
+                    const sessionExposureMode = requestedExposureMode ?? scope.exposureMode;
                     const session: McpBridgeSession = {
                         sessionId,
                         token,
                         threadId: scope.threadId,
-                        toolNamesDigest: this.#computeToolNamesDigest(scope),
+                        ...(sessionExposureMode !== undefined
+                            ? { exposureMode: sessionExposureMode }
+                            : {}),
+                        toolNamesDigest: this.#computeToolNamesDigest(scope, {
+                            ...(sessionExposureMode !== undefined
+                                ? { exposureMode: sessionExposureMode }
+                                : {}),
+                            sessionId,
+                        }),
                         sseStreams: new Set(),
                         keepaliveTimers: new Map(),
                     };
@@ -1064,7 +1391,19 @@ export class ScopedMcpBridge {
                 }
 
                 case "tools/list": {
-                    const descriptors = this.listToolsForScope(scope);
+                    if (activeSession && requestedExposureMode !== undefined) {
+                        activeSession.exposureMode = requestedExposureMode;
+                    }
+                    const effectiveExposureMode =
+                        requestedExposureMode ?? activeSession?.exposureMode ?? scope.exposureMode;
+                    const descriptors = this.listToolsForScope(scope, {
+                        ...(effectiveExposureMode !== undefined
+                            ? { exposureMode: effectiveExposureMode }
+                            : {}),
+                        ...(activeSession !== undefined
+                            ? { sessionId: activeSession.sessionId }
+                            : {}),
+                    });
                     if (activeSession) {
                         activeSession.toolNamesDigest = descriptors.map((d) => d.name).join(",");
                     }
@@ -1087,6 +1426,11 @@ export class ScopedMcpBridge {
                 }
 
                 case "tools/call": {
+                    if (activeSession && requestedExposureMode !== undefined) {
+                        activeSession.exposureMode = requestedExposureMode;
+                    }
+                    const effectiveExposureMode =
+                        requestedExposureMode ?? activeSession?.exposureMode ?? scope.exposureMode;
                     const params = isRecord(rpc.params) ? rpc.params : {};
                     const toolName = asString(params.name);
                     if (!toolName) {
@@ -1111,6 +1455,15 @@ export class ScopedMcpBridge {
                         toolName,
                         args,
                         abortController.signal,
+                        undefined,
+                        {
+                            ...(effectiveExposureMode !== undefined
+                                ? { exposureMode: effectiveExposureMode }
+                                : {}),
+                            ...(activeSession !== undefined
+                                ? { sessionId: activeSession.sessionId }
+                                : {}),
+                        },
                     );
                     writeJsonRpc(
                         res,
@@ -1161,10 +1514,227 @@ export class ScopedMcpBridge {
         }
     }
 
-    #computeToolNamesDigest(scope: BridgeScopeGrant): string {
-        return this.listToolsForScope(scope)
+    #computeToolNamesDigest(scope: BridgeScopeGrant, options?: BridgeToolListOptions): string {
+        return this.listToolsForScope(scope, options)
             .map((descriptor) => descriptor.name)
             .join(",");
+    }
+
+    #partitionToolsForScope(
+        scope: BridgeScopeGrant,
+        allTools: readonly DriverToolDescriptor[],
+    ): {
+        readonly directTools: readonly DriverToolDescriptor[];
+        readonly deferredTools: readonly DriverToolDescriptor[];
+    } {
+        const includeCoreDevshell =
+            scope.executionMode !== "devshell-disabled" &&
+            (scope.driverKind === "native" || scope.executionMode === "devshell-strict");
+
+        const directTools: DriverToolDescriptor[] = [];
+        const directNames = new Set<string>();
+        for (const tool of allTools) {
+            const isCoreDevshell = includeCoreDevshell && DEVSHELL_CORE_DIRECT_TOOLS.has(tool.name);
+            const isDirectAgentSpawn = tool.name === AGENT_SPAWN_DESCRIPTOR.name;
+            if (isCoreDevshell || isDirectAgentSpawn) {
+                directTools.push(tool);
+                directNames.add(tool.name);
+            }
+        }
+
+        const deferredTools = allTools.filter((tool) => !directNames.has(tool.name));
+        return { directTools, deferredTools };
+    }
+
+    #resolveLoadedSessionKey(scope: BridgeScopeGrant, sessionId?: string): string {
+        return sessionId ?? `thread:${scope.threadId}`;
+    }
+
+    #getLoadedToolsForSession(sessionKey: string): ReadonlySet<string> | undefined {
+        const existing = this.#loadedToolsBySession.get(sessionKey);
+        if (!existing) return undefined;
+        // Refresh LRU position
+        this.#loadedToolsBySession.delete(sessionKey);
+        this.#loadedToolsBySession.set(sessionKey, existing);
+        return existing;
+    }
+
+    #recordLoadedToolsForSession(sessionKey: string, toolNames: readonly string[]): boolean {
+        if (toolNames.length === 0) return false;
+        let existing = this.#loadedToolsBySession.get(sessionKey);
+        if (existing) {
+            this.#loadedToolsBySession.delete(sessionKey);
+        } else {
+            existing = new Set<string>();
+        }
+        let added = false;
+        for (const name of toolNames) {
+            if (!existing.has(name)) {
+                existing.add(name);
+                added = true;
+            }
+        }
+        this.#loadedToolsBySession.set(sessionKey, existing);
+        while (this.#loadedToolsBySession.size > MAX_DEFERRED_TOOL_SESSIONS) {
+            const oldestKey = this.#loadedToolsBySession.keys().next().value;
+            if (oldestKey === undefined) break;
+            this.#loadedToolsBySession.delete(oldestKey);
+        }
+        return added;
+    }
+
+    #isToolDeferredInScope(
+        scope: BridgeScopeGrant,
+        toolName: string,
+        options?: BridgeToolListOptions,
+    ): boolean {
+        const mode = options?.exposureMode ?? scope.exposureMode ?? "eager";
+        if (mode === "eager") {
+            return false;
+        }
+        const allTools = this.listAllAvailableTools(scope);
+        const { deferredTools } = this.#partitionToolsForScope(scope, allTools);
+        if (!deferredTools.some((tool) => tool.name === toolName)) {
+            return false;
+        }
+        if (mode === "deferred") {
+            const loaded = this.#getLoadedToolsForSession(
+                this.#resolveLoadedSessionKey(scope, options?.sessionId),
+            );
+            if (loaded?.has(toolName)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    #handleToolSearch(
+        scope: BridgeScopeGrant,
+        input: Record<string, unknown>,
+        options?: BridgeToolListOptions,
+    ): DriverToolExecutionResult {
+        const rawQuery = asString(input.query) ?? "";
+        const trimmed = rawQuery.trim();
+        const mode = options?.exposureMode ?? scope.exposureMode ?? "eager";
+        const allTools = this.listAllAvailableTools(scope).filter(
+            (tool) => tool.name !== TOOL_SEARCH_NAME && tool.name !== TOOL_CALL_NAME,
+        );
+        const { deferredTools } = this.#partitionToolsForScope(scope, allTools);
+
+        const terms = trimmed
+            .toLowerCase()
+            .split(/[^a-z0-9_]+/u)
+            .filter(Boolean);
+
+        if (terms.length === 0 || trimmed === "*" || trimmed.toLowerCase() === "list") {
+            const catalog = deferredTools.length > 0 ? deferredTools : allTools;
+            return packToolSearchResult({
+                query: trimmed.length > 0 ? trimmed : "*",
+                candidates: catalog,
+                totalMatches: catalog.length,
+                includeSchemas: false,
+            });
+        }
+
+        const normalizedQuery = trimmed.toLowerCase();
+        const scored: Array<{
+            readonly tool: DriverToolDescriptor;
+            readonly score: number;
+            readonly prefixMatch: boolean;
+            readonly index: number;
+        }> = [];
+
+        for (let i = 0; i < allTools.length; i += 1) {
+            const tool = allTools[i]!;
+            const nameLower = tool.name.toLowerCase();
+            const descLower = tool.description.toLowerCase();
+            let score = 0;
+
+            if (nameLower === normalizedQuery) {
+                score += 100;
+            }
+            for (const term of terms) {
+                if (nameLower === term) {
+                    if (nameLower !== normalizedQuery) {
+                        score += 100;
+                    }
+                } else if (nameLower.includes(term)) {
+                    score += 3;
+                }
+                if (descLower.includes(term)) {
+                    score += 1;
+                }
+            }
+
+            if (score > 0) {
+                const prefixMatch =
+                    nameLower.startsWith(normalizedQuery) ||
+                    terms.some((term) => nameLower.startsWith(term));
+                scored.push({ tool, score, prefixMatch, index: i });
+            }
+        }
+
+        scored.sort((a, b) => {
+            if (b.score !== a.score) return b.score - a.score;
+            if (a.prefixMatch !== b.prefixMatch) return a.prefixMatch ? -1 : 1;
+            return a.index - b.index;
+        });
+
+        const totalMatches = scored.length;
+        const topMatches = scored.slice(0, MAX_TOOL_SEARCH_RESULTS).map((entry) => entry.tool);
+
+        if (mode === "deferred") {
+            if (topMatches.length > 0) {
+                const sessionKey = this.#resolveLoadedSessionKey(scope, options?.sessionId);
+                this.#recordLoadedToolsForSession(
+                    sessionKey,
+                    topMatches.map((tool) => tool.name),
+                );
+                this.notifyToolsListChanged(scope.threadId);
+            }
+            return packToolSearchResult({
+                query: trimmed,
+                candidates: topMatches,
+                totalMatches,
+                includeSchemas: false,
+            });
+        }
+
+        return packToolSearchResult({
+            query: trimmed,
+            candidates: topMatches,
+            totalMatches,
+            includeSchemas: true,
+        });
+    }
+
+    async #handleToolCall(
+        scope: BridgeScopeGrant,
+        input: Record<string, unknown>,
+        signal: AbortSignal,
+        onProgress?: (chunk: string) => void,
+        options?: BridgeToolListOptions,
+    ): Promise<DriverToolExecutionResult> {
+        const targetName = asString(input.name)?.trim();
+        if (!targetName) {
+            return toErrorResult('tool_call requires a non-empty string "name".');
+        }
+        if (targetName === TOOL_SEARCH_NAME || targetName === TOOL_CALL_NAME) {
+            return toErrorResult(
+                `Recursive invocation of "${targetName}" via tool_call is not permitted.`,
+            );
+        }
+
+        const available = this.listAllAvailableTools(scope);
+        if (!available.some((tool) => tool.name === targetName)) {
+            return toErrorResult(`Unknown or unavailable bridge tool: ${targetName}`);
+        }
+
+        const args =
+            input.arguments !== undefined && input.arguments !== null
+                ? (input.arguments as JsonValue)
+                : ({} as JsonValue);
+        return await this.callToolForScope(scope, targetName, args, signal, onProgress, options);
     }
 
     #detachSseStream(session: McpBridgeSession, stream: ServerResponse): void {
@@ -1180,6 +1750,7 @@ export class ScopedMcpBridge {
         const session = this.#sessionsById.get(sessionId);
         if (!session) return;
         this.#sessionsById.delete(sessionId);
+        this.#loadedToolsBySession.delete(sessionId);
         for (const stream of [...session.sseStreams]) {
             this.#detachSseStream(session, stream);
             if (!stream.writableEnded) {
@@ -1542,7 +2113,7 @@ export class ScopedMcpBridge {
         const rawExecutionMode = asString(input.executionMode);
         if (rawExecutionMode !== undefined && !VALID_EXECUTION_MODES.has(rawExecutionMode)) {
             return toErrorResult(
-                `Invalid executionMode "${rawExecutionMode}"; expected "local-hybrid" or "devshell-strict".`,
+                `Invalid executionMode "${rawExecutionMode}"; expected "local-hybrid", "devshell-strict", or "devshell-disabled".`,
             );
         }
 

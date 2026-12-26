@@ -21,6 +21,7 @@ import { orderDriverStatuses, type EventStore } from "./EventStore.js";
 import { formatQuotaSummary, type UsageQuotaManager } from "./UsageQuotaManager.js";
 
 export const DEFAULT_PROVIDER_PROBE_TIMEOUT_MS = 15_000;
+export const DEFAULT_MODELS_REFRESH_TIMEOUT_MS = 35_000;
 export const DEFAULT_BACKGROUND_REFRESH_DELAY_MS = 300;
 const MAX_TRANSIENT_FAILURE_RETENTION = 2;
 
@@ -52,6 +53,7 @@ export interface ProviderStatusStoreOptions {
     readonly registry: DriverRegistry;
     readonly usageQuota: UsageQuotaManager;
     readonly probeTimeoutMs?: number;
+    readonly modelsRefreshTimeoutMs?: number;
     readonly backgroundRefreshDelayMs?: number;
     readonly onDriversUpdated?: (drivers: readonly DriverStatusEntry[]) => void;
 }
@@ -290,6 +292,7 @@ export class ProviderStatusStore {
     readonly #registry: DriverRegistry;
     readonly #usageQuota: UsageQuotaManager;
     readonly #probeTimeoutMs: number;
+    readonly #modelsRefreshTimeoutMs: number;
     readonly #backgroundRefreshDelayMs: number;
     readonly #onDriversUpdated?: (drivers: readonly DriverStatusEntry[]) => void;
 
@@ -311,6 +314,8 @@ export class ProviderStatusStore {
         this.#registry = options.registry;
         this.#usageQuota = options.usageQuota;
         this.#probeTimeoutMs = options.probeTimeoutMs ?? DEFAULT_PROVIDER_PROBE_TIMEOUT_MS;
+        this.#modelsRefreshTimeoutMs =
+            options.modelsRefreshTimeoutMs ?? DEFAULT_MODELS_REFRESH_TIMEOUT_MS;
         this.#backgroundRefreshDelayMs =
             options.backgroundRefreshDelayMs ?? DEFAULT_BACKGROUND_REFRESH_DELAY_MS;
         this.#onDriversUpdated = options.onDriversUpdated;
@@ -501,13 +506,17 @@ export class ProviderStatusStore {
             return await this.probeInstance(driverInstanceId, signal);
         }
 
+        if (this.#closed) {
+            return this.#buildEntryFromCacheOrFallback(config);
+        }
+
         const existingRefresh = this.#inFlightModelRefreshes.get(driverInstanceId);
         if (existingRefresh) {
             return await existingRefresh;
         }
 
         const refreshPromise = (async (): Promise<DriverStatusEntry> => {
-            const handle = this.#createLinkedProbeController(signal);
+            const handle = this.#createLinkedProbeController(signal, this.#modelsRefreshTimeoutMs);
             try {
                 const refreshedModels = await driver.refreshModels!(
                     config,
@@ -645,7 +654,10 @@ export class ProviderStatusStore {
 
     // ---- Internals ----
 
-    #createLinkedProbeController(externalSignal?: AbortSignal): {
+    #createLinkedProbeController(
+        externalSignal?: AbortSignal,
+        timeoutMs = this.#probeTimeoutMs,
+    ): {
         controller: AbortController;
         timer: ReturnType<typeof setTimeout>;
         cleanup: () => void;
@@ -654,8 +666,8 @@ export class ProviderStatusStore {
         this.#activeProbeControllers.add(controller);
 
         const timer = setTimeout(() => {
-            controller.abort(new Error(`Provider probe timed out after ${this.#probeTimeoutMs}ms`));
-        }, this.#probeTimeoutMs);
+            controller.abort(new Error(`Provider probe timed out after ${timeoutMs}ms`));
+        }, timeoutMs);
         timer.unref?.();
 
         const onExternalAbort = (): void => {
@@ -795,6 +807,17 @@ export class ProviderStatusStore {
 
             this.#entries.set(config.id, nextEntry);
             await this.#persistEntry(nextEntry);
+
+            if (
+                !this.#closed &&
+                config.enabled &&
+                health.available &&
+                (!nextEntry.models || nextEntry.models.length === 0) &&
+                driver.refreshModels !== undefined
+            ) {
+                void this.refreshModels(config.id).catch(() => undefined);
+            }
+
             return nextEntry;
         } catch (error: unknown) {
             const checkedAt = new Date().toISOString();

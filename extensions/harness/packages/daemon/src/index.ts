@@ -1,10 +1,16 @@
 export {
+    BUILTIN_BOT_ADAPTERS,
+    BotAdapterRegistry,
     ChannelManager,
     ScheduleRunner,
     WebhookChannelAdapter,
     isScheduleDue,
+    type BotAdapterFactory,
+    type BotTestResult,
     type ChannelAdapter,
     type ChannelAdapterHost,
+    type ChannelAdapterMetrics,
+    type ChannelManagerOptions,
     type ScheduleRunnerOptions,
     type WebhookChannelAdapterOptions,
 } from "./ChannelManager.js";
@@ -52,6 +58,7 @@ export {
 } from "./Orchestrator.js";
 export {
     DEFAULT_BACKGROUND_REFRESH_DELAY_MS,
+    DEFAULT_MODELS_REFRESH_TIMEOUT_MS,
     DEFAULT_PROVIDER_PROBE_TIMEOUT_MS,
     ProviderStatusStore,
     computeDriverStatusesDigest,
@@ -70,10 +77,17 @@ export {
 } from "./RuntimeState.js";
 export {
     MAX_AGENT_POLL_TIMEOUT_MS,
+    MAX_BRIDGE_TOOL_OUTPUT_BYTES,
+    MAX_TOOL_SEARCH_RESULTS,
+    MAX_TOOL_SEARCH_SCHEMA_BYTES,
     MCP_PROTOCOL_VERSION,
+    MCP_TOOL_EXPOSURE_HEADER,
     ScopedMcpBridge,
+    TOOL_CALL_NAME,
+    TOOL_SEARCH_NAME,
     type BridgeMemoryUpsertInput,
     type BridgeScopeGrant,
+    type BridgeToolListOptions,
     type IssuedBridgeScope,
     type ScopedBridgeHost,
 } from "./ScopedMcpBridge.js";

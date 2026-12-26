@@ -8,6 +8,7 @@ import { promisify } from "node:util";
 import {
     BridgeToolSurface,
     isControlOfflineError,
+    resolveEffectiveAllowedInstances,
     type ControlBridgeSession,
     type ControlClientLike,
     type ControlInstanceInfo,
@@ -34,12 +35,14 @@ import {
     type AttachmentRecord,
     type AttachmentRef,
     type BoardPostRecord,
+    type BotConfigRecord,
     type CapabilityBoundary,
     type DiffCommentRecord,
     type DiffFileRecord,
     type DirectoryBrowseResponse,
     type DirectoryEntry,
     type DriverInstanceConfig,
+    type DriverKind,
     type DriverStatusEntry,
     type EffectivePermissionPolicy,
     type ExecutionMode,
@@ -47,6 +50,7 @@ import {
     type InstanceStatusEntry,
     type InteractMode,
     type JsonValue,
+    type McpToolExposureMode,
     type MemoryRecord,
     type PermissionRule,
     type ProjectRecord,
@@ -60,7 +64,9 @@ import {
     type SuggestedPermissionRule,
     type ThreadDetailSnapshot,
     type ThreadRecord,
+    type ThreadToolSurfaceStats,
     type ToolCallStepItem,
+    type ToolDiscoveryMode,
     type TurnRecord,
     type VcsBranchInfo,
     type VcsStatusResponse,
@@ -543,6 +549,7 @@ export class HarnessOrchestrator {
     readonly #queuedTurnsByThread = new Map<string, QueuedTurnEntry[]>();
     readonly #autoWakeupCounts = new Map<string, number>();
     readonly #threadAvailableCommands = new Map<string, readonly SlashCommandDescriptor[]>();
+    readonly #threadToolSurfaceStats = new Map<string, ThreadToolSurfaceStats>();
     #instanceCache?: {
         expiresAt: number;
         entries: ControlInstanceInfo[];
@@ -624,9 +631,11 @@ export class HarnessOrchestrator {
                 if (thread) {
                     return this.getEffectivePermissionPolicy(thread);
                 }
+                const globalSettings = this.store.getGlobalSettings();
                 return (
                     scope.policy ?? {
-                        approvalProfile: scope.approvalProfile ?? "workspace-auto",
+                        approvalProfile:
+                            scope.approvalProfile ?? globalSettings.defaultApprovalProfile,
                         boundary: {
                             executionMode: scope.executionMode,
                             ...(scope.allowedInstances !== undefined
@@ -722,13 +731,61 @@ export class HarnessOrchestrator {
         this.#busyThreads.clear();
         this.#pendingDriverTurns.clear();
         this.#queuedTurnsByThread.clear();
+        this.#threadToolSurfaceStats.clear();
         await this.effects.close();
         await this.registry.disposeAll();
     }
 
     // ---- Effective Permission Policy ----
 
+    #resolveExposureMode(
+        driverKind: DriverKind,
+        toolDiscoveryMode: ToolDiscoveryMode,
+    ): McpToolExposureMode {
+        if (toolDiscoveryMode === "eager") {
+            return "eager";
+        }
+        return driverKind === "claude" ? "deferred" : "deferred-proxy";
+    }
+
+    #resolveEffectiveAllowedInstances(
+        project: ProjectRecord | undefined,
+        primaryInstance: string,
+        boundaryAllowedInstances?: readonly string[],
+    ): readonly string[] | undefined {
+        const normalizedPrimary = primaryInstance.trim() || "local";
+        const projectLevel =
+            project?.attachedEnvironments !== undefined
+                ? resolveEffectiveAllowedInstances(
+                      project.allowedInstances,
+                      project.attachedEnvironments,
+                      normalizedPrimary,
+                  )
+                : project?.allowedInstances !== undefined
+                  ? [...project.allowedInstances]
+                  : undefined;
+
+        if (boundaryAllowedInstances === undefined) {
+            return projectLevel;
+        }
+        if (projectLevel === undefined) {
+            return [...boundaryAllowedInstances];
+        }
+        const projectSet = new Set(projectLevel.map((name) => name.trim()).filter(Boolean));
+        const filtered: string[] = [];
+        const seen = new Set<string>();
+        for (const candidate of boundaryAllowedInstances) {
+            const trimmed = candidate.trim();
+            if (trimmed.length > 0 && projectSet.has(trimmed) && !seen.has(trimmed)) {
+                seen.add(trimmed);
+                filtered.push(trimmed);
+            }
+        }
+        return filtered;
+    }
+
     getEffectivePermissionPolicy(thread: ThreadRecord): EffectivePermissionPolicy {
+        const globalSettings = this.store.getGlobalSettings();
         const project = this.store.getProject(thread.projectId);
         const driverConfig = this.store.getDriverConfig(thread.driverInstanceId);
         const parsedPath = parseAgentPath(thread.path);
@@ -738,12 +795,24 @@ export class HarnessOrchestrator {
             thread.approvalProfile ??
             project?.defaultApprovalProfile ??
             driverConfig?.defaultApprovalProfile ??
-            "workspace-auto";
+            globalSettings.defaultApprovalProfile;
+
+        const baseExecutionMode: ExecutionMode =
+            thread.executionMode ??
+            project?.defaultExecutionMode ??
+            driverConfig?.defaultExecutionMode ??
+            globalSettings.defaultExecutionMode;
+
+        const effectiveAllowedInstances = this.#resolveEffectiveAllowedInstances(
+            project,
+            thread.target.instance,
+            thread.capabilityBoundary?.allowedInstances,
+        );
 
         const defaultBoundary: CapabilityBoundary = {
-            executionMode: thread.executionMode,
-            ...(project?.allowedInstances !== undefined
-                ? { allowedInstances: project.allowedInstances }
+            executionMode: baseExecutionMode,
+            ...(effectiveAllowedInstances !== undefined
+                ? { allowedInstances: effectiveAllowedInstances }
                 : {}),
             workspaceScope: thread.target.worktree ? "worktree-only" : "project-root",
             canSpawn: currentDepth < this.#maxAgentDepth,
@@ -755,11 +824,17 @@ export class HarnessOrchestrator {
             ? {
                   ...defaultBoundary,
                   ...thread.capabilityBoundary,
+                  ...(effectiveAllowedInstances !== undefined
+                      ? { allowedInstances: effectiveAllowedInstances }
+                      : {}),
                   executionMode:
-                      thread.executionMode === "devshell-strict" ||
+                      baseExecutionMode === "devshell-strict" ||
                       thread.capabilityBoundary.executionMode === "devshell-strict"
                           ? "devshell-strict"
-                          : thread.capabilityBoundary.executionMode,
+                          : baseExecutionMode === "devshell-disabled" ||
+                              thread.capabilityBoundary.executionMode === "devshell-disabled"
+                            ? "devshell-disabled"
+                            : thread.capabilityBoundary.executionMode,
               }
             : defaultBoundary;
 
@@ -768,6 +843,49 @@ export class HarnessOrchestrator {
             approvalProfile,
             boundary,
             rules,
+        };
+    }
+
+    #estimateThreadToolSurfaceStats(thread: ThreadRecord): ThreadToolSurfaceStats {
+        const globalSettings = this.store.getGlobalSettings();
+        const effectivePolicy = this.getEffectivePermissionPolicy(thread);
+        const effectiveExecutionMode = effectivePolicy.boundary.executionMode;
+        const exposureMode = this.#resolveExposureMode(
+            thread.driverKind,
+            globalSettings.toolDiscoveryMode,
+        );
+        const parsedPath = parseAgentPath(thread.path);
+        const currentDepth = Math.max(0, parsedPath.segments.length - 1);
+        const estimatedScope: BridgeScopeGrant = {
+            threadId: thread.id,
+            sid: thread.sid,
+            selfPath: thread.path,
+            ...(thread.parentThreadId !== undefined
+                ? { parentThreadId: thread.parentThreadId }
+                : {}),
+            ...(thread.parentPath !== undefined ? { parentPath: thread.parentPath } : {}),
+            projectId: thread.projectId,
+            driverKind: thread.driverKind,
+            executionMode: effectiveExecutionMode,
+            exposureMode,
+            approvalProfile: effectivePolicy.approvalProfile,
+            policy: effectivePolicy,
+            workspacePath: thread.target.worktree?.path ?? thread.target.path,
+            primaryInstance: thread.target.instance.trim() || "local",
+            ...(effectivePolicy.boundary.allowedInstances !== undefined
+                ? { allowedInstances: effectivePolicy.boundary.allowedInstances }
+                : {}),
+            allowedSessions: [],
+            maxDepth: currentDepth + effectivePolicy.boundary.maxDepth,
+            currentDepth,
+            canSpawn: effectivePolicy.boundary.canSpawn && effectivePolicy.boundary.maxDepth > 0,
+        };
+        const stats = this.bridge.getToolSurfaceStats(estimatedScope);
+        const devshellEnabled =
+            effectiveExecutionMode !== "devshell-disabled" && this.isControlConnected();
+        return {
+            ...stats,
+            devshellEnabled,
         };
     }
 
@@ -785,6 +903,8 @@ export class HarnessOrchestrator {
             channels: this.channels.listStatuses(),
             controlConnected: this.isControlConnected(),
             skills,
+            bots: this.channels.listBotStatuses(),
+            botAdapters: this.channels.listAdapterDescriptors(),
         });
     }
 
@@ -795,7 +915,15 @@ export class HarnessOrchestrator {
         const availableCommands =
             this.#threadAvailableCommands.get(threadId) ??
             this.store.getThreadAvailableCommands(threadId);
-        return this.store.getThreadDetail(threadId, diff, { availableCommands });
+        const base = this.store.getThreadDetail(threadId, diff, { availableCommands });
+        if (!base) return undefined;
+        const toolSurfaceStats =
+            this.#threadToolSurfaceStats.get(threadId) ??
+            this.#estimateThreadToolSurfaceStats(thread);
+        return {
+            ...base,
+            toolSurfaceStats,
+        };
     }
 
     invalidateDriverStatusCache(): void {
@@ -2067,6 +2195,107 @@ export class HarnessOrchestrator {
             }
             case "schedule.trigger":
                 return await this.channels.triggerSchedule(command.scheduleId);
+            case "settings.update": {
+                const settings = this.store.updateGlobalSettings(command.patch);
+                this.#threadToolSurfaceStats.clear();
+                this.store.appendEvent({ type: "settings.updated", settings });
+                return { settings } as unknown as JsonValue;
+            }
+            case "settings.reset": {
+                const settings = this.store.resetGlobalSettings();
+                this.#threadToolSurfaceStats.clear();
+                this.store.appendEvent({ type: "settings.updated", settings });
+                return { settings } as unknown as JsonValue;
+            }
+            case "bot.upsert": {
+                const now = new Date().toISOString();
+                const existing = command.bot.id
+                    ? this.store.getBotConfig(command.bot.id)
+                    : undefined;
+                const record: BotConfigRecord = {
+                    id: existing?.id ?? command.bot.id ?? randomUUID(),
+                    name: command.bot.name.trim(),
+                    kind: command.bot.kind,
+                    enabled: command.bot.enabled,
+                    ...(command.bot.defaultProjectId !== undefined
+                        ? { defaultProjectId: command.bot.defaultProjectId }
+                        : {}),
+                    ...(command.bot.defaultDriverInstanceId !== undefined
+                        ? { defaultDriverInstanceId: command.bot.defaultDriverInstanceId }
+                        : {}),
+                    ...(command.bot.defaultApprovalProfile !== undefined
+                        ? { defaultApprovalProfile: command.bot.defaultApprovalProfile }
+                        : {}),
+                    ...(command.bot.defaultExecutionMode !== undefined
+                        ? { defaultExecutionMode: command.bot.defaultExecutionMode }
+                        : {}),
+                    ...(command.bot.outboundUrl !== undefined
+                        ? { outboundUrl: command.bot.outboundUrl }
+                        : {}),
+                    ...(command.bot.secretRef !== undefined
+                        ? { secretRef: command.bot.secretRef }
+                        : {}),
+                    ...(command.bot.allowedChatIds !== undefined
+                        ? { allowedChatIds: [...command.bot.allowedChatIds] }
+                        : {}),
+                    eventSubscriptions: [...command.bot.eventSubscriptions],
+                    ...(command.bot.config !== undefined
+                        ? { config: { ...command.bot.config } }
+                        : {}),
+                    createdAt: existing?.createdAt ?? now,
+                    updatedAt: now,
+                };
+                this.store.upsertBotConfig(record);
+                await this.channels.syncBot(record);
+                const bots = this.channels.listBotStatuses();
+                this.store.appendEvent({ type: "bots.updated", bots });
+                return { botId: record.id, bots } as unknown as JsonValue;
+            }
+            case "bot.delete": {
+                await this.channels.removeBot(command.botId);
+                const deleted = this.store.deleteBotConfig(command.botId);
+                this.store.appendEvent({
+                    type: "bots.updated",
+                    bots: this.channels.listBotStatuses(),
+                });
+                return { botId: command.botId, deleted };
+            }
+            case "bot.set_enabled": {
+                const existing = this.store.getBotConfig(command.botId);
+                if (!existing) {
+                    throw new OrchestratorError(
+                        "bot.not_found",
+                        `Bot "${command.botId}" not found.`,
+                    );
+                }
+                const updated: BotConfigRecord = {
+                    ...existing,
+                    enabled: command.enabled,
+                    updatedAt: new Date().toISOString(),
+                };
+                this.store.upsertBotConfig(updated);
+                await this.channels.syncBot(updated);
+                this.store.appendEvent({
+                    type: "bots.updated",
+                    bots: this.channels.listBotStatuses(),
+                });
+                return { botId: command.botId, enabled: command.enabled };
+            }
+            case "bot.test": {
+                const existing = this.store.getBotConfig(command.botId);
+                if (!existing) {
+                    throw new OrchestratorError(
+                        "bot.not_found",
+                        `Bot "${command.botId}" not found.`,
+                    );
+                }
+                const result = await this.channels.testBot(command.botId);
+                this.store.appendEvent({
+                    type: "bots.updated",
+                    bots: this.channels.listBotStatuses(),
+                });
+                return { botId: command.botId, ...result } as unknown as JsonValue;
+            }
             default: {
                 const exhaustiveCheck: never = command;
                 throw new OrchestratorError(
@@ -2147,6 +2376,9 @@ export class HarnessOrchestrator {
             ...(cmd.allowedInstances !== undefined
                 ? { allowedInstances: [...cmd.allowedInstances] }
                 : {}),
+            ...(cmd.attachedEnvironments !== undefined
+                ? { attachedEnvironments: cmd.attachedEnvironments.map((env) => ({ ...env })) }
+                : {}),
             ...(cmd.worktreeBaseRef !== undefined ? { worktreeBaseRef: cmd.worktreeBaseRef } : {}),
             ...(cmd.approvalRules !== undefined ? { approvalRules: [...cmd.approvalRules] } : {}),
             ...(cmd.scripts !== undefined ? { scripts: [...cmd.scripts] } : {}),
@@ -2191,6 +2423,10 @@ export class HarnessOrchestrator {
             cmd.allowedInstances === null
                 ? undefined
                 : (cmd.allowedInstances ?? existing.allowedInstances);
+        const nextAttachedEnvironments =
+            cmd.attachedEnvironments === null
+                ? undefined
+                : (cmd.attachedEnvironments ?? existing.attachedEnvironments);
         const nextWorktreeBaseRef =
             cmd.worktreeBaseRef === null
                 ? undefined
@@ -2223,6 +2459,9 @@ export class HarnessOrchestrator {
             ...(nextAllowedInstances !== undefined
                 ? { allowedInstances: [...nextAllowedInstances] }
                 : {}),
+            ...(nextAttachedEnvironments !== undefined
+                ? { attachedEnvironments: nextAttachedEnvironments.map((env) => ({ ...env })) }
+                : {}),
             ...(nextWorktreeBaseRef !== undefined ? { worktreeBaseRef: nextWorktreeBaseRef } : {}),
             ...(nextApprovalRules !== undefined ? { approvalRules: [...nextApprovalRules] } : {}),
             ...(nextScripts !== undefined ? { scripts: [...nextScripts] } : {}),
@@ -2246,6 +2485,7 @@ export class HarnessOrchestrator {
             this.#autoWakeupCounts.delete(thread.id);
             this.#abortEpochs.delete(thread.id);
             this.#threadAvailableCommands.delete(thread.id);
+            this.#threadToolSurfaceStats.delete(thread.id);
             await this.#cleanupThreadWorktree(thread);
         }
         this.store.appendEvent({ type: "project.deleted", projectId }, { projectId });
@@ -2501,11 +2741,9 @@ export class HarnessOrchestrator {
                 );
             }
         }
+        const globalSettings = this.store.getGlobalSettings();
         const shouldCreateWorktree =
-            cmd.worktree === true ||
-            (cmd.worktree === undefined &&
-                project.gitWorktreeDefault === true &&
-                parentThreadId !== undefined);
+            (cmd.worktree ?? project.gitWorktreeDefault ?? globalSettings.defaultWorktree) === true;
 
         if (
             shouldCreateWorktree &&
@@ -2544,12 +2782,12 @@ export class HarnessOrchestrator {
             project.defaultExecutionMode ??
             (remoteDefaultStrict
                 ? "devshell-strict"
-                : (driverConfig.defaultExecutionMode ?? "local-hybrid"));
+                : (driverConfig.defaultExecutionMode ?? globalSettings.defaultExecutionMode));
         const approvalProfile: ApprovalProfile =
             cmd.approvalProfile ??
             project.defaultApprovalProfile ??
             driverConfig.defaultApprovalProfile ??
-            "workspace-auto";
+            globalSettings.defaultApprovalProfile;
         const reasoningEffort: ReasoningEffort | undefined =
             cmd.reasoningEffort ??
             project.defaultReasoningEffort ??
@@ -2563,15 +2801,21 @@ export class HarnessOrchestrator {
 
         const parsedPath = parseAgentPath(path);
         const currentDepth = Math.max(0, parsedPath.segments.length - 1);
+        const boundaryAllowedInstances =
+            cmd.capabilityBoundary !== undefined
+                ? this.#resolveEffectiveAllowedInstances(
+                      project,
+                      target.instance,
+                      cmd.capabilityBoundary.allowedInstances,
+                  )
+                : undefined;
         const capabilityBoundary: CapabilityBoundary | undefined =
             cmd.capabilityBoundary !== undefined
                 ? {
                       executionMode: cmd.capabilityBoundary.executionMode ?? executionMode,
-                      ...(cmd.capabilityBoundary.allowedInstances !== undefined
-                          ? { allowedInstances: cmd.capabilityBoundary.allowedInstances }
-                          : project.allowedInstances !== undefined
-                            ? { allowedInstances: project.allowedInstances }
-                            : {}),
+                      ...(boundaryAllowedInstances !== undefined
+                          ? { allowedInstances: boundaryAllowedInstances }
+                          : {}),
                       workspaceScope:
                           cmd.capabilityBoundary.workspaceScope ??
                           (target.worktree ? "worktree-only" : "project-root"),
@@ -2681,6 +2925,7 @@ export class HarnessOrchestrator {
 
         const updatedPolicy = this.getEffectivePermissionPolicy(updated);
         if (permissionsChanged) {
+            this.#threadToolSurfaceStats.delete(updated.id);
             this.store.appendEvent(
                 {
                     type: "permissions.updated",
@@ -2746,6 +2991,7 @@ export class HarnessOrchestrator {
                     },
                 );
                 propagatedThreadIds.push(updatedChild.id);
+                this.#threadToolSurfaceStats.delete(updatedChild.id);
             }
         }
 
@@ -2796,6 +3042,7 @@ export class HarnessOrchestrator {
             this.#autoWakeupCounts.delete(target.id);
             this.#abortEpochs.delete(target.id);
             this.#threadAvailableCommands.delete(target.id);
+            this.#threadToolSurfaceStats.delete(target.id);
             await this.#cleanupThreadWorktree(target);
             this.store.appendEvent(
                 { type: "thread.deleted", threadId: target.id },
@@ -3464,6 +3711,7 @@ export class HarnessOrchestrator {
             this.#autoWakeupCounts.delete(target.id);
             this.#abortEpochs.delete(target.id);
             this.#threadAvailableCommands.delete(target.id);
+            this.#threadToolSurfaceStats.delete(target.id);
             await this.#cleanupThreadWorktree(target);
             this.store.appendEvent(
                 {
@@ -3604,6 +3852,7 @@ export class HarnessOrchestrator {
             updatedAt: new Date().toISOString(),
         };
         this.#threadAvailableCommands.delete(updated.id);
+        this.#threadToolSurfaceStats.delete(updated.id);
         const scope = { projectId: updated.projectId, sid: updated.sid, threadId: updated.id };
         this.store.appendEvent({ type: "thread.updated", thread: updated }, scope);
         this.store.appendEvent(
@@ -3863,9 +4112,14 @@ export class HarnessOrchestrator {
         let issuedScopeToken: string | undefined;
 
         try {
+            const globalSettings = this.store.getGlobalSettings();
+            const effectivePolicy = this.getEffectivePermissionPolicy(thread);
+            const effectiveExecutionMode = effectivePolicy.boundary.executionMode;
+            const attachedEnvs = project?.attachedEnvironments;
+
             // Honest executionMode check: devshell-strict requires disableBuiltinTools
             if (
-                thread.executionMode === "devshell-strict" &&
+                effectiveExecutionMode === "devshell-strict" &&
                 !driver.capabilities.disableBuiltinTools
             ) {
                 throw new DriverCapabilityError(driver.kind, ["disableBuiltinTools"]);
@@ -3881,30 +4135,63 @@ export class HarnessOrchestrator {
                 eventScope,
             );
 
-            const effectivePolicy = this.getEffectivePermissionPolicy(thread);
             const locality = await this.resolveInstanceLocality(thread.target.instance);
             const workPath = thread.target.worktree?.path ?? thread.target.path;
             const primaryInstance = locality.resolvedName;
 
-            // Optional Control IPC workspace session for DevShell Bridge tools
+            let effectiveAllowedInstances = effectivePolicy.boundary.allowedInstances;
+            if (
+                locality.isLocalHost &&
+                effectiveAllowedInstances !== undefined &&
+                !effectiveAllowedInstances.includes(primaryInstance)
+            ) {
+                const threadInst = thread.target.instance.trim() || "local";
+                if (
+                    effectiveAllowedInstances.includes(threadInst) ||
+                    effectiveAllowedInstances.includes("local")
+                ) {
+                    effectiveAllowedInstances = [
+                        primaryInstance,
+                        ...effectiveAllowedInstances.filter(
+                            (name) => name !== threadInst && name !== "local",
+                        ),
+                    ];
+                }
+            }
+
+            // Optional Control IPC workspace session for DevShell Bridge tools (skipped in devshell-disabled)
             let toolSurface: BridgeToolSurface | undefined;
-            if (this.#controlClient && this.#controlClient.isConnected()) {
+            if (
+                effectiveExecutionMode !== "devshell-disabled" &&
+                this.#controlClient &&
+                this.#controlClient.isConnected()
+            ) {
                 try {
                     controlSession = await this.#controlClient.openWorkspaceSession({
                         instance: locality.resolvedName,
                         workspace: workPath,
+                        ...(effectiveAllowedInstances !== undefined
+                            ? { allowedInstances: effectiveAllowedInstances }
+                            : {}),
+                        ...(attachedEnvs !== undefined
+                            ? { attachedEnvironments: attachedEnvs }
+                            : {}),
                         signal: abortController.signal,
                     });
                     toolSurface = new BridgeToolSurface({
                         client: this.#controlClient,
                         session: controlSession,
-                        executionMode: effectivePolicy.boundary.executionMode,
+                        executionMode: effectiveExecutionMode,
                         excludeLocalBuiltins:
-                            effectivePolicy.boundary.executionMode === "local-hybrid" &&
+                            locality.isLocalHost &&
+                            effectiveExecutionMode === "local-hybrid" &&
                             driver.kind !== "native",
                         // B-5: forward effective CapabilityBoundary allowedInstances
-                        ...(effectivePolicy.boundary.allowedInstances !== undefined
-                            ? { allowedInstances: effectivePolicy.boundary.allowedInstances }
+                        ...(effectiveAllowedInstances !== undefined
+                            ? { allowedInstances: effectiveAllowedInstances }
+                            : {}),
+                        ...(attachedEnvs !== undefined
+                            ? { attachedEnvironments: attachedEnvs }
                             : {}),
                     });
                 } catch (error) {
@@ -3914,6 +4201,11 @@ export class HarnessOrchestrator {
                     }
                 }
             }
+
+            const exposureMode = this.#resolveExposureMode(
+                driver.kind,
+                globalSettings.toolDiscoveryMode,
+            );
 
             const parsedPath = parseAgentPath(thread.path);
             const currentDepth = Math.max(0, parsedPath.segments.length - 1);
@@ -3926,14 +4218,16 @@ export class HarnessOrchestrator {
                     : {}),
                 ...(thread.parentPath !== undefined ? { parentPath: thread.parentPath } : {}),
                 projectId: thread.projectId,
-                executionMode: effectivePolicy.boundary.executionMode,
+                driverKind: driver.kind,
+                executionMode: effectiveExecutionMode,
+                exposureMode,
                 approvalProfile: effectivePolicy.approvalProfile,
                 policy: effectivePolicy,
                 workspacePath: workPath,
                 primaryInstance,
                 isLocalHost: locality.isLocalHost,
-                ...(effectivePolicy.boundary.allowedInstances !== undefined
-                    ? { allowedInstances: effectivePolicy.boundary.allowedInstances }
+                ...(effectiveAllowedInstances !== undefined
+                    ? { allowedInstances: effectiveAllowedInstances }
                     : {}),
                 allowedSessions: [],
                 maxDepth: currentDepth + effectivePolicy.boundary.maxDepth,
@@ -3944,16 +4238,20 @@ export class HarnessOrchestrator {
             };
             const issued = this.bridge.issueScope(scopeGrant);
             issuedScopeToken = issued.token;
+            this.#threadToolSurfaceStats.set(threadId, this.bridge.getToolSurfaceStats(scopeGrant));
 
             const directToolExecutor = this.bridge.createDirectToolExecutor(scopeGrant);
             const mcpBridge: DriverMcpInjection | undefined =
-                driver.capabilities.mcpInjection && this.#bridgeEndpointUrl
-                    ? {
-                          endpointUrl: this.#bridgeEndpointUrl,
-                          bearerToken: issued.token,
-                          serverName: "devshell-harness",
-                      }
-                    : undefined;
+                effectiveExecutionMode === "devshell-disabled" && driver.kind !== "native"
+                    ? undefined
+                    : driver.capabilities.mcpInjection && this.#bridgeEndpointUrl
+                      ? {
+                            endpointUrl: this.#bridgeEndpointUrl,
+                            bearerToken: issued.token,
+                            serverName: "devshell-harness",
+                            exposureMode,
+                        }
+                      : undefined;
 
             const rawHistory = this.store.listItems(threadId);
             const compactedCutoff = thread.compactedUpToSeq;
@@ -4326,6 +4624,9 @@ export class HarnessOrchestrator {
                     ? { reasoningEffort: latestThread.reasoningEffort }
                     : {}),
                 capabilityBoundary: effectivePolicy.boundary,
+                toolDiscoveryMode: globalSettings.toolDiscoveryMode,
+                strictKeepWebSearch: globalSettings.strictKeepWebSearch,
+                ...(attachedEnvs !== undefined ? { attachedEnvironments: attachedEnvs } : {}),
                 ...(normalizedAttachments !== undefined
                     ? { attachments: normalizedAttachments }
                     : {}),

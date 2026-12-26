@@ -2,19 +2,31 @@ import type {
     ApiProtocol,
     ApprovalDecision,
     ApprovalProfile,
+    BotEventSubscription,
     CapabilityBoundary,
+    ChannelKind,
+    ChatWidthMode,
+    DiffLayoutMode,
     DriverInstanceConfig,
     DriverKind,
     ExecutionMode,
+    FollowUpBehavior,
+    GlobalSettingsPatch,
     HarnessCommand,
     InteractMode,
     MemoryScope,
+    NotificationMode,
     PermissionRule,
     PermissionRuleScope,
+    ProjectAttachedEnvironment,
     ProjectScriptRecord,
     ReasoningEffort,
+    SendShortcutMode,
     TargetSpec,
     ThreadOrigin,
+    TimestampFormatMode,
+    ToolCallVisibility,
+    ToolDiscoveryMode,
     WorkspaceScope,
 } from "@portable-devshell/harness-contracts";
 
@@ -36,7 +48,57 @@ const VALID_APPROVAL_PROFILES: ReadonlySet<string> = new Set([
     "full-auto",
 ]);
 
-const VALID_EXECUTION_MODES: ReadonlySet<string> = new Set(["local-hybrid", "devshell-strict"]);
+const VALID_EXECUTION_MODES: ReadonlySet<string> = new Set([
+    "local-hybrid",
+    "devshell-strict",
+    "devshell-disabled",
+]);
+
+const VALID_TOOL_DISCOVERY_MODES: ReadonlySet<string> = new Set(["progressive", "eager"]);
+
+const VALID_SEND_SHORTCUT_MODES: ReadonlySet<string> = new Set([
+    "enter",
+    "mod-enter-multiline",
+    "mod-enter",
+]);
+
+const VALID_FOLLOW_UP_BEHAVIORS: ReadonlySet<string> = new Set(["steer", "queue"]);
+
+const VALID_TOOL_CALL_VISIBILITIES: ReadonlySet<string> = new Set([
+    "showAll",
+    "hideSuccessful",
+    "hideAll",
+    "zen",
+]);
+
+const VALID_NOTIFICATION_MODES: ReadonlySet<string> = new Set([
+    "off",
+    "notifications",
+    "sound",
+    "notifications-and-sound",
+]);
+
+const VALID_CHAT_WIDTH_MODES: ReadonlySet<string> = new Set(["comfortable", "wide", "full"]);
+
+const VALID_DIFF_LAYOUT_MODES: ReadonlySet<string> = new Set(["stacked", "split"]);
+
+const VALID_TIMESTAMP_FORMAT_MODES: ReadonlySet<string> = new Set(["locale", "12-hour", "24-hour"]);
+
+const VALID_CHANNEL_KINDS: ReadonlySet<string> = new Set([
+    "telegram",
+    "feishu",
+    "discord",
+    "qq",
+    "webhook",
+    "custom",
+]);
+
+const VALID_BOT_EVENT_SUBSCRIPTIONS: ReadonlySet<string> = new Set([
+    "turn.completed",
+    "approval.requested",
+    "schedule.triggered",
+    "turn.failed",
+]);
 
 const VALID_REASONING_EFFORTS: ReadonlySet<string> = new Set([
     "none",
@@ -334,6 +396,193 @@ function validateProjectScripts(
     });
 }
 
+function validateAttachedEnvironments(
+    raw: unknown,
+    field: string,
+    allowNull: boolean,
+): ProjectAttachedEnvironment[] | null | undefined {
+    if (raw === undefined) return undefined;
+    if (allowNull && raw === null) return null;
+    if (!Array.isArray(raw)) {
+        fail(`Field "${field}" must be an array.`);
+    }
+    return raw.map((item) => {
+        if (!isRecord(item)) fail(`Each entry in "${field}" must be an object.`);
+        const instance = requireNonEmptyString(item, "instance").trim();
+        const workspaceRaw = optionalString(item, "workspace");
+        const workspace =
+            workspaceRaw !== undefined && workspaceRaw.trim().length > 0
+                ? workspaceRaw.trim()
+                : undefined;
+        const labelRaw = optionalString(item, "label");
+        const label =
+            labelRaw !== undefined && labelRaw.trim().length > 0 ? labelRaw.trim() : undefined;
+        return {
+            instance,
+            ...(workspace !== undefined ? { workspace } : {}),
+            ...(label !== undefined ? { label } : {}),
+        };
+    });
+}
+
+function validateGlobalSettingsPatch(raw: unknown): GlobalSettingsPatch {
+    if (!isRecord(raw)) {
+        fail('Field "patch" must be an object.');
+    }
+    const defaultApprovalProfile = optionalEnum<ApprovalProfile>(
+        raw,
+        "defaultApprovalProfile",
+        VALID_APPROVAL_PROFILES,
+    );
+    const defaultExecutionMode = optionalEnum<ExecutionMode>(
+        raw,
+        "defaultExecutionMode",
+        VALID_EXECUTION_MODES,
+    );
+    const toolDiscoveryMode = optionalEnum<ToolDiscoveryMode>(
+        raw,
+        "toolDiscoveryMode",
+        VALID_TOOL_DISCOVERY_MODES,
+    );
+    const strictKeepWebSearch = optionalBoolean(raw, "strictKeepWebSearch");
+    const defaultWorktree = optionalBoolean(raw, "defaultWorktree");
+
+    let autoCompactThresholdPct: number | undefined;
+    if (raw.autoCompactThresholdPct !== undefined) {
+        const val = raw.autoCompactThresholdPct;
+        if (typeof val !== "number" || !Number.isInteger(val) || val < 40 || val > 95) {
+            fail('Field "autoCompactThresholdPct" must be an integer between 40 and 95.');
+        }
+        autoCompactThresholdPct = val;
+    }
+
+    const sendShortcut = optionalEnum<SendShortcutMode>(
+        raw,
+        "sendShortcut",
+        VALID_SEND_SHORTCUT_MODES,
+    );
+    const followUpBehavior = optionalEnum<FollowUpBehavior>(
+        raw,
+        "followUpBehavior",
+        VALID_FOLLOW_UP_BEHAVIORS,
+    );
+    const toolCallVisibility = optionalEnum<ToolCallVisibility>(
+        raw,
+        "toolCallVisibility",
+        VALID_TOOL_CALL_VISIBILITIES,
+    );
+    const notificationMode = optionalEnum<NotificationMode>(
+        raw,
+        "notificationMode",
+        VALID_NOTIFICATION_MODES,
+    );
+    const notificationsOnlyWhenNeeded = optionalBoolean(raw, "notificationsOnlyWhenNeeded");
+    const confirmThreadDelete = optionalBoolean(raw, "confirmThreadDelete");
+    const confirmTerminalClose = optionalBoolean(raw, "confirmTerminalClose");
+    const chatWidth = optionalEnum<ChatWidthMode>(raw, "chatWidth", VALID_CHAT_WIDTH_MODES);
+    const diffLayout = optionalEnum<DiffLayoutMode>(raw, "diffLayout", VALID_DIFF_LAYOUT_MODES);
+    const diffIgnoreWhitespace = optionalBoolean(raw, "diffIgnoreWhitespace");
+    const wordWrap = optionalBoolean(raw, "wordWrap");
+    const timestampFormat = optionalEnum<TimestampFormatMode>(
+        raw,
+        "timestampFormat",
+        VALID_TIMESTAMP_FORMAT_MODES,
+    );
+
+    return {
+        ...(defaultApprovalProfile !== undefined ? { defaultApprovalProfile } : {}),
+        ...(defaultExecutionMode !== undefined ? { defaultExecutionMode } : {}),
+        ...(toolDiscoveryMode !== undefined ? { toolDiscoveryMode } : {}),
+        ...(strictKeepWebSearch !== undefined ? { strictKeepWebSearch } : {}),
+        ...(defaultWorktree !== undefined ? { defaultWorktree } : {}),
+        ...(autoCompactThresholdPct !== undefined ? { autoCompactThresholdPct } : {}),
+        ...(sendShortcut !== undefined ? { sendShortcut } : {}),
+        ...(followUpBehavior !== undefined ? { followUpBehavior } : {}),
+        ...(toolCallVisibility !== undefined ? { toolCallVisibility } : {}),
+        ...(notificationMode !== undefined ? { notificationMode } : {}),
+        ...(notificationsOnlyWhenNeeded !== undefined ? { notificationsOnlyWhenNeeded } : {}),
+        ...(confirmThreadDelete !== undefined ? { confirmThreadDelete } : {}),
+        ...(confirmTerminalClose !== undefined ? { confirmTerminalClose } : {}),
+        ...(chatWidth !== undefined ? { chatWidth } : {}),
+        ...(diffLayout !== undefined ? { diffLayout } : {}),
+        ...(diffIgnoreWhitespace !== undefined ? { diffIgnoreWhitespace } : {}),
+        ...(wordWrap !== undefined ? { wordWrap } : {}),
+        ...(timestampFormat !== undefined ? { timestampFormat } : {}),
+    };
+}
+
+function validateBotUpsertInput(
+    raw: unknown,
+): Extract<HarnessCommand, { type: "bot.upsert" }>["bot"] {
+    if (!isRecord(raw)) {
+        fail('Field "bot" must be an object.');
+    }
+    const id = optionalNonEmptyString(raw, "id");
+    const name = requireNonEmptyString(raw, "name").trim();
+    const kind = requireEnum<ChannelKind>(raw, "kind", VALID_CHANNEL_KINDS);
+    const enabled = requireBoolean(raw, "enabled");
+    const defaultProjectId = optionalString(raw, "defaultProjectId");
+    const defaultDriverInstanceId = optionalString(raw, "defaultDriverInstanceId");
+    const defaultApprovalProfile = optionalEnum<ApprovalProfile>(
+        raw,
+        "defaultApprovalProfile",
+        VALID_APPROVAL_PROFILES,
+    );
+    const defaultExecutionMode = optionalEnum<ExecutionMode>(
+        raw,
+        "defaultExecutionMode",
+        VALID_EXECUTION_MODES,
+    );
+    const outboundUrl = optionalString(raw, "outboundUrl");
+    const secretRef = optionalString(raw, "secretRef");
+    const allowedChatIds = optionalStringArray(raw, "allowedChatIds");
+
+    let eventSubscriptions: BotEventSubscription[] = ["turn.completed", "approval.requested"];
+    if (raw.eventSubscriptions !== undefined) {
+        if (
+            !Array.isArray(raw.eventSubscriptions) ||
+            !raw.eventSubscriptions.every(
+                (item) => typeof item === "string" && VALID_BOT_EVENT_SUBSCRIPTIONS.has(item),
+            )
+        ) {
+            fail(
+                `Field "eventSubscriptions" must be an array of: ${[...VALID_BOT_EVENT_SUBSCRIPTIONS].join(", ")}.`,
+            );
+        }
+        eventSubscriptions = raw.eventSubscriptions as BotEventSubscription[];
+    }
+
+    let config: Record<string, string> | undefined;
+    if (raw.config !== undefined) {
+        if (!isRecord(raw.config)) {
+            fail('Field "bot.config" must be a string record.');
+        }
+        config = {};
+        for (const [k, v] of Object.entries(raw.config)) {
+            if (typeof v !== "string") {
+                fail(`Field "bot.config.${k}" must be a string.`);
+            }
+            config[k] = v;
+        }
+    }
+
+    return {
+        ...(id !== undefined ? { id } : {}),
+        name,
+        kind,
+        enabled,
+        ...(defaultProjectId !== undefined ? { defaultProjectId } : {}),
+        ...(defaultDriverInstanceId !== undefined ? { defaultDriverInstanceId } : {}),
+        ...(defaultApprovalProfile !== undefined ? { defaultApprovalProfile } : {}),
+        ...(defaultExecutionMode !== undefined ? { defaultExecutionMode } : {}),
+        ...(outboundUrl !== undefined ? { outboundUrl } : {}),
+        ...(secretRef !== undefined ? { secretRef } : {}),
+        ...(allowedChatIds !== undefined ? { allowedChatIds } : {}),
+        eventSubscriptions,
+        ...(config !== undefined ? { config } : {}),
+    };
+}
+
 function validatePartialCapabilityBoundary(raw: unknown): Partial<CapabilityBoundary> | undefined {
     if (raw === undefined) return undefined;
     if (!isRecord(raw)) {
@@ -501,6 +750,11 @@ export function validateHarnessCommand(raw: unknown): HarnessCommand {
                 VALID_REASONING_EFFORTS,
             );
             const allowedInstances = optionalStringArray(raw, "allowedInstances");
+            const attachedEnvironments = validateAttachedEnvironments(
+                raw.attachedEnvironments,
+                "attachedEnvironments",
+                false,
+            ) as ProjectAttachedEnvironment[] | undefined;
             const worktreeBaseRef = optionalString(raw, "worktreeBaseRef");
             const approvalRules = validatePermissionRuleArray(
                 raw.approvalRules,
@@ -522,6 +776,7 @@ export function validateHarnessCommand(raw: unknown): HarnessCommand {
                 ...(defaultApprovalProfile !== undefined ? { defaultApprovalProfile } : {}),
                 ...(defaultReasoningEffort !== undefined ? { defaultReasoningEffort } : {}),
                 ...(allowedInstances !== undefined ? { allowedInstances } : {}),
+                ...(attachedEnvironments !== undefined ? { attachedEnvironments } : {}),
                 ...(worktreeBaseRef !== undefined ? { worktreeBaseRef } : {}),
                 ...(approvalRules !== undefined ? { approvalRules } : {}),
                 ...(scripts !== undefined ? { scripts } : {}),
@@ -552,6 +807,11 @@ export function validateHarnessCommand(raw: unknown): HarnessCommand {
                 VALID_REASONING_EFFORTS,
             );
             const allowedInstances = optionalNullableStringArray(raw, "allowedInstances");
+            const attachedEnvironments = validateAttachedEnvironments(
+                raw.attachedEnvironments,
+                "attachedEnvironments",
+                true,
+            );
             const worktreeBaseRef = optionalNullableString(raw, "worktreeBaseRef");
             const approvalRules = validatePermissionRuleArray(
                 raw.approvalRules,
@@ -573,6 +833,7 @@ export function validateHarnessCommand(raw: unknown): HarnessCommand {
                 ...(defaultApprovalProfile !== undefined ? { defaultApprovalProfile } : {}),
                 ...(defaultReasoningEffort !== undefined ? { defaultReasoningEffort } : {}),
                 ...(allowedInstances !== undefined ? { allowedInstances } : {}),
+                ...(attachedEnvironments !== undefined ? { attachedEnvironments } : {}),
                 ...(worktreeBaseRef !== undefined ? { worktreeBaseRef } : {}),
                 ...(approvalRules !== undefined ? { approvalRules } : {}),
                 ...(scripts !== undefined ? { scripts } : {}),
@@ -1036,6 +1297,42 @@ export function validateHarnessCommand(raw: unknown): HarnessCommand {
             return {
                 type: "schedule.trigger",
                 scheduleId: requireNonEmptyString(raw, "scheduleId"),
+            };
+
+        case "settings.update":
+            return {
+                type: "settings.update",
+                patch: validateGlobalSettingsPatch(raw.patch),
+            };
+
+        case "settings.reset":
+            return {
+                type: "settings.reset",
+            };
+
+        case "bot.upsert":
+            return {
+                type: "bot.upsert",
+                bot: validateBotUpsertInput(raw.bot),
+            };
+
+        case "bot.delete":
+            return {
+                type: "bot.delete",
+                botId: requireNonEmptyString(raw, "botId"),
+            };
+
+        case "bot.set_enabled":
+            return {
+                type: "bot.set_enabled",
+                botId: requireNonEmptyString(raw, "botId"),
+                enabled: requireBoolean(raw, "enabled"),
+            };
+
+        case "bot.test":
+            return {
+                type: "bot.test",
+                botId: requireNonEmptyString(raw, "botId"),
             };
 
         default:
