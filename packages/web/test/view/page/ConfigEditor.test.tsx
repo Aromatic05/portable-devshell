@@ -359,4 +359,97 @@ describe("ConfigEditorView & ConfigRootView", () => {
             expect(startSpy).toHaveBeenCalledTimes(1);
         });
     });
+
+    it("renders pre-save diff summary and clears dirty count immediately on save without flicker", async () => {
+        const domains = new WebTestDomains();
+        const invoke = createInvokeMock({
+            schema: {
+                properties: {
+                    defaultInstance: { type: "string" },
+                    logLevel: { type: "string" },
+                },
+                type: "object",
+            },
+            update: { ok: true },
+        });
+        const ctx = makeExplorerContext(
+            domains,
+            [objHeader("/config/control", "control.config.control")],
+            "/config/control",
+            invoke,
+            {
+                methods: ["get", "schema", "update"],
+                stateSnapshot: { defaultInstance: "alpha", logLevel: "info" },
+            },
+        );
+        renderWithDomains(domains, <ConfigEditorView ctx={ctx} />);
+
+        fireEvent.change(await screen.findByDisplayValue("info"), { target: { value: "debug" } });
+        expect(screen.getByText("Pending changes (1)")).toBeInTheDocument();
+        expect(screen.getAllByText("logLevel").length).toBeGreaterThanOrEqual(1);
+        expect(screen.getByText('"info"')).toBeInTheDocument();
+        expect(screen.getByText('"debug"')).toBeInTheDocument();
+
+        // ctx.refresh() does not update ctx.stateSnapshot here, simulating stale snapshot before async reload.
+        fireEvent.click(screen.getByRole("button", { name: "Save Changes" }));
+        await waitFor(() =>
+            expect(invoke).toHaveBeenCalledWith("/config/control", "update", { logLevel: "debug" }),
+        );
+        expect(screen.queryByText("Pending changes (1)")).not.toBeInTheDocument();
+        expect(screen.getByText(/All fields synced/i)).toBeInTheDocument();
+    });
+
+    it("avoids bogus null entries on sparse nested diffs and redacts sensitive values in pre-save diff", async () => {
+        const domains = new WebTestDomains();
+        const invoke = createInvokeMock({
+            schema: {
+                properties: {
+                    apiKey: { type: "string" },
+                    security: {
+                        properties: {
+                            maxCpu: { type: "integer" },
+                            mode: { enum: ["restricted", "unrestricted"], type: "string" },
+                        },
+                        type: "object",
+                    },
+                    token: { type: "string" },
+                },
+                type: "object",
+            },
+        });
+        const ctx = makeExplorerContext(
+            domains,
+            [objHeader("/config/web", "control.config.web")],
+            "/config/web",
+            invoke,
+            {
+                methods: ["get", "schema", "update"],
+                stateSnapshot: {
+                    apiKey: "old-key",
+                    security: { maxCpu: 4, mode: "restricted" },
+                    token: "********",
+                },
+            },
+        );
+        renderWithDomains(domains, <ConfigEditorView ctx={ctx} />);
+
+        await screen.findByRole("option", { name: "unrestricted" });
+        fireEvent.change(screen.getByDisplayValue("restricted"), {
+            target: { value: "unrestricted" },
+        });
+        fireEvent.change(screen.getByDisplayValue("********"), {
+            target: { value: "super-secret-plaintext" },
+        });
+        fireEvent.change(screen.getByDisplayValue("old-key"), {
+            target: { value: "raw-api-key-999" },
+        });
+
+        const diff = document.querySelector(".explorer-config-diff")!;
+        expect(diff).toBeInTheDocument();
+        expect(diff.textContent).toContain("security.mode");
+        expect(diff.textContent).not.toContain("security.maxCpu");
+        expect(diff.textContent).not.toContain("super-secret-plaintext");
+        expect(diff.textContent).not.toContain("raw-api-key-999");
+        expect(diff.textContent).toContain('"********"');
+    });
 });

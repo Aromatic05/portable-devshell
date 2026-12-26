@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import type { TreeNodeKind } from "@portable-devshell/shared";
 
-import { isSubsidiaryNode, type ExplorerTreeNode } from "../model/Tree.js";
+import { collectExpandablePaths, isSubsidiaryNode, type ExplorerTreeNode } from "../model/Tree.js";
 import { ChevronIcon } from "./Primitives.js";
 
 const STROKE = { fill: "none", stroke: "currentColor", strokeWidth: "1.8" } as const;
@@ -76,6 +76,7 @@ interface TreeShared {
 }
 
 export function ExplorerTree(p: {
+    expandCommand?: { readonly action: "collapse" | "expand"; readonly seq: number };
     foldSubsidiaryStreams?: boolean;
     forceExpand: boolean;
     nodeStatuses?: ReadonlyMap<string, string>;
@@ -85,13 +86,27 @@ export function ExplorerTree(p: {
 }) {
     const [expanded, setExpanded] = useState<ReadonlySet<string>>(() => new Set(["/"]));
     const listRef = useRef<HTMLUListElement>(null);
+    const didInitExpandRef = useRef(false);
+    const foldSubsidiaryStreams = p.foldSubsidiaryStreams ?? true;
 
     useEffect(() => {
-        if (p.root.children.length === 0) return;
-        setExpanded((prev) =>
-            prev.size > 1 ? prev : new Set([...prev, "/", ...p.root.children.map((c) => c.path)]),
-        );
+        if (p.root.children.length === 0) {
+            didInitExpandRef.current = false;
+            return;
+        }
+        if (didInitExpandRef.current) return;
+        didInitExpandRef.current = true;
+        setExpanded((prev) => new Set([...prev, "/", ...p.root.children.map((c) => c.path)]));
     }, [p.root.children]);
+
+    useEffect(() => {
+        if (!p.expandCommand) return;
+        setExpanded(
+            p.expandCommand.action === "expand"
+                ? new Set(["/", ...collectExpandablePaths(p.root, foldSubsidiaryStreams)])
+                : new Set(["/"]),
+        );
+    }, [p.expandCommand]);
 
     useEffect(() => {
         if (!p.selectedPath) return;
@@ -121,7 +136,7 @@ export function ExplorerTree(p: {
 
     const shared: TreeShared = {
         expanded,
-        foldSubsidiaryStreams: p.foldSubsidiaryStreams ?? true,
+        foldSubsidiaryStreams,
         forceExpand: p.forceExpand,
         nodeStatuses: p.nodeStatuses,
         onMoveFocus: (current, delta) => {

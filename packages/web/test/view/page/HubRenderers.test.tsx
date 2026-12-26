@@ -1,12 +1,15 @@
 import { fireEvent, screen, waitFor } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 
+import { InstanceApprovalsView } from "../../../src/view/page/explorer/renderer/HubRenderers.js";
 import { WebTestDomains } from "../../support/DomainHarness.js";
 import {
     clickConfirmed,
     createInvokeMock,
+    makeExplorerContext,
     objHeader,
     renderExplorerOverview,
+    renderWithDomains,
 } from "./ExplorerTestSupport.js";
 
 describe("Hub & operational Explorer renderers", () => {
@@ -384,6 +387,7 @@ describe("Hub & operational Explorer renderers", () => {
                     {
                         id: "apr-ctx",
                         inputSummary: "rm -rf /tmp/cache",
+                        originalInput: '{"command":"rm -rf /tmp/cache --verbose"}',
                         reason: "destructive shell command",
                         riskLevel: "high",
                         source: "mcp",
@@ -445,6 +449,26 @@ describe("Hub & operational Explorer renderers", () => {
         expect(screen.getByText(/destructive shell command/i)).toBeInTheDocument();
         expect(screen.getByText(/risk: high/i)).toBeInTheDocument();
         expect(screen.getByText(/source: mcp/i)).toBeInTheDocument();
+        expect(screen.queryByLabelText("Original approval input")).not.toBeInTheDocument();
+        fireEvent.click(screen.getByRole("button", { name: "Show full input" }));
+        expect(screen.getByLabelText("Original approval input")).toHaveTextContent(
+            '{"command":"rm -rf /tmp/cache --verbose"}',
+        );
+        fireEvent.click(screen.getByRole("button", { name: "Hide full input" }));
+        expect(screen.queryByLabelText("Original approval input")).not.toBeInTheDocument();
+
+        fireEvent.click(screen.getByRole("button", { name: "Approve" }));
+        expect(invoke).not.toHaveBeenCalledWith("/instances/demo/approvals", "decide", {
+            approvalId: "apr-ctx",
+            decision: "approve",
+        });
+        fireEvent.click(screen.getByRole("button", { name: "Confirm Approve" }));
+        await waitFor(() =>
+            expect(invoke).toHaveBeenCalledWith("/instances/demo/approvals", "decide", {
+                approvalId: "apr-ctx",
+                decision: "approve",
+            }),
+        );
         aprView.unmount();
 
         renderExplorerOverview(domains, headers, "/instances/demo/tasks", invoke);
@@ -453,5 +477,60 @@ describe("Hub & operational Explorer renderers", () => {
         expect(invoke).toHaveBeenCalledWith("/instances/demo/tasks", "getWaits", {
             ctxId: "ctx-goal-9",
         });
+    });
+
+    it("InstanceApprovalsView keeps Approve/Deny mutually exclusive and resets armed/expanded state on instance switch", async () => {
+        const domains = new WebTestDomains();
+        const invoke = createInvokeMock({
+            "/instances/alpha/approvals#list": [
+                {
+                    id: "apr-1",
+                    originalInput: '{"command":"alpha-cmd"}',
+                    status: "pending",
+                    toolName: "bash_run",
+                },
+            ],
+            "/instances/beta/approvals#list": [
+                {
+                    id: "apr-1",
+                    originalInput: '{"command":"beta-cmd"}',
+                    status: "pending",
+                    toolName: "bash_run",
+                },
+            ],
+        });
+        const headers = [
+            objHeader("/instances/alpha/approvals", "instance.approvals"),
+            objHeader("/instances/beta/approvals", "instance.approvals"),
+        ];
+        const ctxAlpha = makeExplorerContext(
+            domains,
+            headers,
+            "/instances/alpha/approvals",
+            invoke,
+        );
+        const ctxBeta = makeExplorerContext(domains, headers, "/instances/beta/approvals", invoke);
+
+        const { rerenderWithDomains } = renderWithDomains(
+            domains,
+            <InstanceApprovalsView ctx={ctxAlpha} instance="alpha" />,
+        );
+        fireEvent.click(await screen.findByRole("button", { name: "Show full input" }));
+        expect(screen.getByLabelText("Original approval input")).toHaveTextContent("alpha-cmd");
+
+        // Arming Approve then Deny keeps only one armed at a time.
+        fireEvent.click(screen.getByRole("button", { name: "Approve" }));
+        expect(screen.getByRole("button", { name: "Confirm Approve" })).toBeInTheDocument();
+        fireEvent.click(screen.getByRole("button", { name: "Deny" }));
+        expect(screen.getByRole("button", { name: "Confirm Deny" })).toBeInTheDocument();
+        expect(screen.queryByRole("button", { name: "Confirm Approve" })).not.toBeInTheDocument();
+
+        // Switching instance with a colliding approval id disarms confirmation and collapses full input.
+        rerenderWithDomains(<InstanceApprovalsView ctx={ctxBeta} instance="beta" />);
+        await waitFor(() =>
+            expect(invoke).toHaveBeenCalledWith("/instances/beta/approvals", "list", {}),
+        );
+        expect(screen.queryByRole("button", { name: "Confirm Deny" })).not.toBeInTheDocument();
+        expect(screen.queryByLabelText("Original approval input")).not.toBeInTheDocument();
     });
 });

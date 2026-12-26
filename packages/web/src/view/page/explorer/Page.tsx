@@ -136,6 +136,11 @@ export function ExplorerPage(p: {
     const [createNotice, setCreateNotice] = useState<string>();
     const [inspectorOpen, setInspectorOpen] = useState(false);
     const [mobilePane, setMobilePane] = useState<"overview" | "tree">("overview");
+    const [treeAllExpanded, setTreeAllExpanded] = useState(false);
+    const [expandCommand, setExpandCommand] = useState<{
+        readonly action: "collapse" | "expand";
+        readonly seq: number;
+    }>();
     const searchInputRef = useRef<HTMLInputElement>(null);
     const connectCloseRef = useRef<(() => void) | undefined>(undefined);
 
@@ -318,6 +323,14 @@ export function ExplorerPage(p: {
             ),
         [instancesState.instances],
     );
+    useEffect(() => explorer.setNodeStatuses(nodeStatuses), [explorer, nodeStatuses]);
+    useEffect(() => {
+        setTreeAllExpanded(false);
+    }, [state.space.id]);
+    const issueCount = useMemo(
+        () => Tree.countTreeIssues(state.root, nodeStatuses),
+        [nodeStatuses, state.root],
+    );
 
     const makeNodeContext = (node: ExplorerTreeNode): ExplorerNodeContext => ({
         activeSpace: state.space,
@@ -454,6 +467,7 @@ export function ExplorerPage(p: {
                 <ExplorerLanding
                     disabled={Boolean(disabled) || modal !== undefined}
                     instances={instancesState.instances}
+                    issueCount={issueCount}
                     onConnectDevice={openConnectDevice}
                     onNewInstance={openNewInstance}
                     onSelect={(path) => selectPath(path)}
@@ -713,6 +727,20 @@ export function ExplorerPage(p: {
                         aria-label="Filter objects"
                         className="explorer-search-input"
                         onChange={(e) => explorer.setQuery(e.target.value)}
+                        onKeyDown={(e) => {
+                            if (e.key !== "Enter") return;
+                            const first = Tree.findFirstMatchingPath(
+                                state.filteredRoot,
+                                state.query,
+                                state.filter,
+                                nodeStatuses,
+                            );
+                            if (first !== undefined) {
+                                e.preventDefault();
+                                setExplainMethod(undefined);
+                                selectPath(first);
+                            }
+                        }}
                         placeholder="Filter path, definition, status… (press /)"
                         ref={searchInputRef}
                         type="search"
@@ -726,8 +754,8 @@ export function ExplorerPage(p: {
                         items={[
                             { count: state.root.totalCount, id: "all", label: "All" },
                             {
-                                count: state.root.errorCount,
-                                hasError: state.root.errorCount > 0,
+                                count: issueCount,
+                                hasError: issueCount > 0,
                                 id: "issues",
                                 label: "Issues",
                             },
@@ -857,6 +885,22 @@ export function ExplorerPage(p: {
                     <div className="explorer-sidebar-header">
                         <span>Objects</span>
                         <div className="explorer-sidebar-header-actions">
+                            {state.filteredRoot.children.length > 0 &&
+                                state.filter === "all" &&
+                                state.query.trim().length === 0 && (
+                                    <ActionBtn
+                                        label={treeAllExpanded ? "Collapse all" : "Expand all"}
+                                        onClick={() => {
+                                            const next = !treeAllExpanded;
+                                            setTreeAllExpanded(next);
+                                            setExpandCommand((prev) => ({
+                                                action: next ? "expand" : "collapse",
+                                                seq: (prev?.seq ?? 0) + 1,
+                                            }));
+                                        }}
+                                        variant="link"
+                                    />
+                                )}
                             {selectedNode && (
                                 <ActionBtn
                                     label="Overview"
@@ -874,6 +918,7 @@ export function ExplorerPage(p: {
                     </div>
                     <div className="explorer-tree-scroll">
                         <ExplorerTree
+                            expandCommand={expandCommand}
                             foldSubsidiaryStreams={
                                 state.filter !== "streams" && state.query.trim().length === 0
                             }
@@ -905,6 +950,7 @@ function ExplorerLanding(p: {
         readonly name: string;
         readonly snapshot: { readonly connectionState: string; readonly status: string };
     }[];
+    issueCount: number;
     onConnectDevice(): void;
     onNewInstance(): void;
     onSelect(path: string): void;
@@ -926,13 +972,13 @@ function ExplorerLanding(p: {
                     {p.space.kind === "root" ? "Overview" : p.space.label}
                 </h2>
                 <p className="explorer-muted">
-                    {p.root.totalCount} objects · {p.root.errorCount} issues · {p.root.streamCount}{" "}
+                    {p.root.totalCount} objects · {p.issueCount} issues · {p.root.streamCount}{" "}
                     streams
                 </p>
             </div>
-            {p.root.errorCount > 0 && (
+            {p.issueCount > 0 && (
                 <ActionBtn
-                    label={`Show ${p.root.errorCount} issue(s)`}
+                    label={`Show ${p.issueCount} issue(s)`}
                     onClick={p.onShowIssues}
                     variant="exec"
                 />
@@ -948,7 +994,7 @@ function ExplorerLanding(p: {
                         ["Space", p.space.label, { mono: true }],
                         ["Visible Objects", p.root.totalCount],
                         ["Streams / Logs", p.root.streamCount],
-                        ["Issues", p.root.errorCount],
+                        ["Issues", p.issueCount],
                     ]}
                 />
                 <ChildrenTable nodes={p.root.children} onSelect={p.onSelect} />
@@ -1286,48 +1332,8 @@ const Breadcrumbs = (p: {
     </div>
 );
 
-const PARTITION_META: Readonly<Record<string, string>> = {
-    "/config": "Configuration|Controller, instance, extension, network, and web settings",
-    "/config/control": "Control Configuration|Core controller daemon settings and runtime defaults",
-    "/config/extensions":
-        "Extension Configuration|Extension enablement, trust policy, and registry config",
-    "/config/instances":
-        "Instance Configuration|Per-instance workspace, security, and tool configuration",
-    "/config/mcp": "MCP Configuration|MCP server connections and client settings",
-    "/config/network":
-        "Network Configuration|Reverse tunnel, direct transport, and peer networking",
-    "/config/web": "Web Configuration|Web UI listener, CORS, and session settings",
-    "/contexts": "Contexts|Persistent workspaces and multi-turn execution contexts",
-    "/control":
-        "Control|Controller health overview, server lifecycle, auth, skills, tool calls, and secrets",
-    "/control/auth":
-        "Authentication & Sessions|Access tokens, OAuth approvals, web sessions, and mobile pairing",
-    "/control/overview": "System Overview|Live system summary, instance status, and active alerts",
-    "/control/secret": "Secret Vault|Encrypted secret vault and credential bindings",
-    "/control/server": "Control Server|Control daemon status, memory usage, restart, and shutdown",
-    "/control/skills": "Skills|Reusable skill catalog and per-instance projection status",
-    "/control/toolcalls":
-        "Tool Calls|Cross-instance tool call history, failure summaries, and traces",
-    "/debug": "Diagnostics|Runtime memory diagnostics, audit trail, leases, and projections",
-    "/debug/audit": "Audit Stream|Security and tool-call audit log stream",
-    "/debug/leases": "Capability Leases|Active capability and MCP App revocation leases",
-    "/debug/patches": "Runtime Patches|Loaded runtime hot-patches",
-    "/debug/projection": "Object Projection|Object graph projection state and sync diagnostics",
-    "/debug/runtime": "Runtime Metrics|Process PID, uptime, and V8/RSS memory breakdown",
-    "/extensions": "Extensions|Installed extensions, versions, reload, and enable/disable controls",
-    "/extensions/access":
-        "Access Tunnels|Managed remote access tunnels (Cloudflare, FRP, SSH reverse) and public endpoints",
-    "/extensions/artifact":
-        "Artifacts & Shares|Shared files, artifact transfers, and on-demand download links",
-    "/instances": "Instances|Managed worker instances, terminals, and process lifecycle",
-    "/instances/workspace-envs":
-        "Workspace Envs|Reusable workspace environment presets, validation, and instance bindings",
-    "/network": "Network|Reverse invites, peer nodes, and direct transport endpoints",
-    "/network/direct": "Direct Transport|Direct transport listener, port, and SPKI fingerprint",
-    "/network/peers": "Peers|Registered peer nodes and mesh connectivity",
-    "/network/reverse": "Reverse Invites|Reverse tunnel invite codes and remote worker onboarding",
-};
-const partitionPart = (path: string, idx: 0 | 1) => PARTITION_META[path]?.split("|")[idx];
+const partitionPart = (path: string, idx: 0 | 1) =>
+    Tree.EXPLORER_PARTITION_META[path]?.split("|")[idx];
 
 const NODE_DESC_PATTERNS: readonly [RegExp, (m: RegExpExecArray) => string][] = [
     [

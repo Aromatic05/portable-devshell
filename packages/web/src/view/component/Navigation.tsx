@@ -52,6 +52,11 @@ export function PageSwitcher({
             : undefined;
     const currentLabel = extensionPage?.title ?? current.label;
     const standaloneApplications = applications;
+    const attentionCount =
+        (counts.pendingApprovals ?? 0) +
+        counts.instances +
+        (counts.extensionsFailed ?? 0) +
+        (counts.oauthPending ?? 0);
 
     useEffect(() => {
         if (!open) return;
@@ -118,6 +123,14 @@ export function PageSwitcher({
                         <ExtensionIcon size={16} />
                     )}
                     <span>{currentLabel}</span>
+                    {attentionCount > 0 ? (
+                        <span
+                            aria-label={`${attentionCount} items need attention`}
+                            className="badge"
+                        >
+                            {attentionCount}
+                        </span>
+                    ) : null}
                     <ChevronDownIcon size={15} />
                 </button>
                 {extensionPages.length === 0 && standaloneApplications.length === 0 ? null : (

@@ -141,3 +141,43 @@ it("keeps refresh and row mutations mutually exclusive", async () => {
     expect(screen.getByText("updated")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Refresh" })).toBeEnabled();
 });
+
+it("links back to Explorer /extensions when descriptor is missing and filters table rows client-side", async () => {
+    const domains = new WebTestDomains();
+    const unavailable = render(withWebDomains(domains, <ExtensionPage />));
+    expect(screen.getByRole("link", { name: /Manage extensions in Explorer/i })).toHaveAttribute(
+        "href",
+        "#/explorer?path=%2Fextensions",
+    );
+    unavailable.unmount();
+
+    Object.assign(domains.extension, {
+        readWebPage: async (): Promise<WebPageSnapshot> => ({
+            tables: [
+                {
+                    id: "rows",
+                    columns: [{ id: "name", label: "Name" }],
+                    rows: [
+                        { id: "r1", cells: { name: { text: "alpha-tunnel" } } },
+                        { id: "r2", cells: { name: { text: "beta-proxy" } } },
+                    ],
+                },
+            ],
+        }),
+    });
+    render(
+        withWebDomains(
+            domains,
+            <ExtensionPage
+                descriptor={{ id: "tunnels", extensionId: "access", title: "Tunnels" }}
+            />,
+        ),
+    );
+    await screen.findByRole("cell", { name: "alpha-tunnel" });
+    const filter = screen.getByLabelText("Filter table rows");
+    fireEvent.change(filter, { target: { value: "beta" } });
+    expect(screen.queryByRole("cell", { name: "alpha-tunnel" })).not.toBeInTheDocument();
+    expect(screen.getByRole("cell", { name: "beta-proxy" })).toBeInTheDocument();
+    fireEvent.change(filter, { target: { value: "nonexistent" } });
+    expect(screen.getByText("No matching items.")).toBeInTheDocument();
+});

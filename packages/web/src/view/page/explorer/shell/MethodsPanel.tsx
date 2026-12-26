@@ -120,28 +120,42 @@ function extractFlatFields(
     if (entries.length === 0 || entries.length > 16) return undefined;
     const fields: { key: string; spec: FieldSpec }[] = [];
     for (const [key, prop] of entries) {
+        if (!Input.isRecord(prop)) return undefined;
+        const isStringArray =
+            prop.type === "array" && Input.isRecord(prop.items) && prop.items.type === "string";
         if (
-            !Input.isRecord(prop) ||
+            !isStringArray &&
             !["string", "number", "integer", "boolean"].includes(String(prop.type))
         )
             return undefined;
         const options =
-            Array.isArray(prop.enum) && prop.enum.every((v): v is string => typeof v === "string")
+            !isStringArray &&
+            Array.isArray(prop.enum) &&
+            prop.enum.every((v): v is string => typeof v === "string")
                 ? prop.enum
                 : undefined;
+        const placeholder = isStringArray
+            ? typeof prop.description === "string"
+                ? `${prop.description} (comma or newline separated)`
+                : "Comma or newline separated"
+            : typeof prop.description === "string"
+              ? prop.description
+              : undefined;
         fields.push({
             key,
             spec: {
                 label: typeof prop.title === "string" ? prop.title : humanizeKey(key),
                 ...(options ? { options } : {}),
-                ...(typeof prop.description === "string" ? { placeholder: prop.description } : {}),
+                ...(placeholder ? { placeholder } : {}),
                 required: req.has(key),
-                type:
-                    prop.type === "boolean"
-                        ? "boolean"
-                        : prop.type === "number" || prop.type === "integer"
-                          ? "number"
-                          : "string",
+                type: isStringArray
+                    ? "string[]"
+                    : prop.type === "boolean"
+                      ? "boolean"
+                      : prop.type === "number" || prop.type === "integer"
+                        ? "number"
+                        : "string",
+                ...(isStringArray ? { wide: true } : {}),
             },
         });
     }

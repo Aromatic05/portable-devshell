@@ -59,6 +59,8 @@ function LiveAppView({ view }: { view: "workspace" | "interaction" }) {
     const [fullscreenError, setFullscreenError] = useState<string>();
     const [snapshot, setSnapshot] = useState<McpAppSnapshot>();
     const [liveError, setLiveError] = useState<string>();
+    const [retryWaiting, setRetryWaiting] = useState(false);
+    const retryWakeRef = useRef<(() => void) | undefined>();
     const [actionError, setActionError] = useState<string>();
     const [recoveryError, setRecoveryError] = useState<string>();
     const [pendingAction, setPendingAction] = useState<string>();
@@ -91,6 +93,8 @@ function LiveAppView({ view }: { view: "workspace" | "interaction" }) {
         setActionError(undefined);
         setRecoveryError(undefined);
         setLiveError(undefined);
+        setRetryWaiting(false);
+        retryWakeRef.current = undefined;
     };
     const replaceSession = (next: McpAppSession | undefined, nextContext = next?.ctxId) => {
         const previous = sessionRef.current;
@@ -344,20 +348,28 @@ function LiveAppView({ view }: { view: "workspace" | "interaction" }) {
                     cursor = undefined;
                     await new Promise<void>((resolve) => {
                         const delay = Math.min(1_000 * 2 ** Math.min(retries++, 4), 15_000);
-                        const onAbort = () => {
+                        const finish = () => {
                             clearTimeout(timer);
+                            controller.signal.removeEventListener("abort", finish);
+                            if (retryWakeRef.current === wake) retryWakeRef.current = undefined;
+                            if (current()) setRetryWaiting(false);
                             resolve();
                         };
-                        const timer = setTimeout(() => {
-                            controller.signal.removeEventListener("abort", onAbort);
-                            resolve();
-                        }, delay);
-                        controller.signal.addEventListener("abort", onAbort, { once: true });
+                        const wake = () => {
+                            retries = 0;
+                            finish();
+                        };
+                        retryWakeRef.current = wake;
+                        setRetryWaiting(true);
+                        const timer = setTimeout(finish, delay);
+                        controller.signal.addEventListener("abort", finish, { once: true });
                     });
                 }
             }
         })();
         return () => {
+            retryWakeRef.current = undefined;
+            setRetryWaiting(false);
             controller.abort();
         };
     }, [session, status, epoch]);
@@ -632,6 +644,21 @@ function LiveAppView({ view }: { view: "workspace" | "interaction" }) {
     };
 
     const authorizationExpired = liveError === "MCP App authorization expired";
+    const canRetryLive =
+        liveError !== undefined &&
+        !authorizationExpired &&
+        status === "connected" &&
+        session !== undefined;
+    const retryNowButton = canRetryLive ? (
+        <button
+            className="workspace-retry-btn"
+            type="button"
+            disabled={!retryWaiting}
+            onClick={() => retryWakeRef.current?.()}
+        >
+            {retryWaiting ? "Retry now" : "Retrying…"}
+        </button>
+    ) : null;
     return (
         <main
             className="workspace"
@@ -701,9 +728,13 @@ function LiveAppView({ view }: { view: "workspace" | "interaction" }) {
                     </p>
                 )}
                 {liveError !== undefined && snapshot && (
-                    <p className="workspace-notice" role="status">
-                        {liveError} Showing last known state; actions are paused until reconnect.
-                    </p>
+                    <div className="workspace-notice workspace-notice-row" role="status">
+                        <span>
+                            {liveError} Showing last known state; actions are paused until
+                            reconnect.
+                        </span>
+                        {retryNowButton}
+                    </div>
                 )}
                 {view === "interaction" ? (
                     <>
@@ -743,7 +774,10 @@ function LiveAppView({ view }: { view: "workspace" | "interaction" }) {
                                     )}
                             </div>
                         ) : (
-                            <p>{liveError ?? "Waiting for interaction state…"}</p>
+                            <div className="workspace-notice-row">
+                                <p>{liveError ?? "Waiting for interaction state…"}</p>
+                                {retryNowButton}
+                            </div>
                         )}
                     </>
                 ) : snapshot ? (
@@ -797,6 +831,7 @@ function LiveAppView({ view }: { view: "workspace" | "interaction" }) {
                                       ? "Waiting for authorized workspace state."
                                       : "Open an active DevShell Context to inspect its Tasks, Goals and background activity."))}
                         </p>
+                        {retryNowButton}
                         {(ctxId || session?.ctxId) && (
                             <p className="workspace-context">Context · {ctxId ?? session?.ctxId}</p>
                         )}
@@ -857,33 +892,47 @@ function WorkspaceItem({
                 </p>
             )}
             {item.actions && item.actions.length > 0 && onAction && (
-                <div className="workspace-actions">
-                    {item.actions.map((action) => {
-                        const key = actionKey(epoch, cursor, item, action);
-                        // Snapshot changes revoke confirmation without replacing the
-                        // focused action's DOM node.
-                        return (
-                            <span key={JSON.stringify([item.id, action.id])}>
-                                <button
-                                    type="button"
-                                    disabled={busyAction !== undefined}
-                                    onClick={() => onAction(item, action)}
-                                >
-                                    {pendingAction === key
-                                        ? `Confirm ${action.label}`
-                                        : busyAction === key
-                                          ? "Applying…"
-                                          : action.label}
-                                </button>
-                                {pendingAction === key && (
-                                    <button type="button" onClick={cancel}>
-                                        Back
+                <>
+                    <div className="workspace-actions">
+                        {item.actions.map((action) => {
+                            const key = actionKey(epoch, cursor, item, action);
+                            // Snapshot changes revoke confirmation without replacing the
+                            // focused action's DOM node.
+                            return (
+                                <span key={JSON.stringify([item.id, action.id])}>
+                                    <button
+                                        type="button"
+                                        disabled={busyAction !== undefined}
+                                        onClick={() => onAction(item, action)}
+                                    >
+                                        {pendingAction === key
+                                            ? `Confirm ${action.label}`
+                                            : busyAction === key
+                                              ? "Applying…"
+                                              : action.label}
                                     </button>
-                                )}
-                            </span>
+                                    {pendingAction === key && (
+                                        <button type="button" onClick={cancel}>
+                                            Back
+                                        </button>
+                                    )}
+                                </span>
+                            );
+                        })}
+                    </div>
+                    {(() => {
+                        const armed = item.actions.find(
+                            (action) =>
+                                pendingAction === actionKey(epoch, cursor, item, action) &&
+                                action.confirmation?.message,
                         );
-                    })}
-                </div>
+                        return armed?.confirmation?.message ? (
+                            <p className="workspace-confirm-message" role="status">
+                                {armed.confirmation.message}
+                            </p>
+                        ) : null;
+                    })()}
+                </>
             )}
         </section>
     );

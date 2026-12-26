@@ -5,7 +5,10 @@ import {
     attachedLogsPath,
     attachedStreamPath,
     buildExplorerTree,
+    countTreeIssues,
+    filterExplorerTree,
     findExplorerNode,
+    findFirstMatchingPath,
     findMountedExtensionCapabilities,
     isSubsidiaryNode,
 } from "../../../src/view/page/explorer/model/Tree.js";
@@ -159,5 +162,106 @@ describe("ExplorerTree and tree helpers", () => {
         const artifactNode = findExplorerNode(root, "/extensions/artifact")!;
         expect(artifactNode.path).toBe("/extensions/artifact");
         expect(isSubsidiaryNode(artifactNode.children[0]!)).toBe(true);
+    });
+
+    it("matches partition metadata & live nodeStatuses in search, counts degraded/failed under Issues, and finds first match", () => {
+        const root = buildExplorerTree([
+            {
+                definitionId: "control.secret",
+                kind: "capability",
+                path: "/control/secret",
+                revision: 1,
+                status: "active",
+                uuid: "sec",
+            },
+            {
+                definitionId: "instance-bundle",
+                kind: "state",
+                path: "/instances/box-ok",
+                revision: 1,
+                status: "active",
+                uuid: "ok",
+            },
+            {
+                definitionId: "instance-bundle",
+                kind: "state",
+                path: "/instances/box-bad",
+                revision: 1,
+                status: "active",
+                uuid: "bad",
+            },
+        ]);
+        const statuses = new Map<string, string>([
+            ["/instances/box-ok", "ready"],
+            ["/instances/box-bad", "degraded"],
+        ]);
+
+        // Partition metadata description match ("vault" -> /control/secret)
+        const vaultTree = filterExplorerTree(root, "vault", "all", statuses);
+        expect(findExplorerNode(vaultTree, "/control/secret")).toBeDefined();
+        expect(findFirstMatchingPath(vaultTree, "vault", "all", statuses)).toBe("/control/secret");
+
+        // Direct path match (/control/secret) beats parent partition metadata match (/control mentions "secrets")
+        const secretTree = filterExplorerTree(root, "secret", "all", statuses);
+        expect(findFirstMatchingPath(secretTree, "secret", "all", statuses)).toBe(
+            "/control/secret",
+        );
+
+        // Live nodeStatuses match & Issues filter
+        expect(countTreeIssues(root, statuses)).toBe(1);
+        const issuesTree = filterExplorerTree(root, "", "issues", statuses);
+        expect(findExplorerNode(issuesTree, "/instances/box-bad")).toBeDefined();
+        expect(findExplorerNode(issuesTree, "/instances/box-ok")).toBeUndefined();
+        expect(findFirstMatchingPath(issuesTree, "degraded", "all", statuses)).toBe(
+            "/instances/box-bad",
+        );
+    });
+
+    it("keeps Collapse all collapsed across subsequent tree refreshes", () => {
+        const makeRoot = (rev: number) =>
+            buildExplorerTree([
+                {
+                    definitionId: "control.instances",
+                    kind: "collection",
+                    path: "/instances",
+                    revision: rev,
+                    status: "active",
+                    uuid: "instances",
+                },
+                {
+                    definitionId: "instance-bundle",
+                    kind: "state",
+                    path: "/instances/demo",
+                    revision: rev,
+                    status: "active",
+                    uuid: "demo",
+                },
+            ]);
+        const onSelect = vi.fn();
+        const { rerender } = render(
+            <ExplorerTree forceExpand={false} onSelect={onSelect} root={makeRoot(1)} />,
+        );
+        expect(screen.getByLabelText("/instances/demo")).toBeInTheDocument();
+
+        rerender(
+            <ExplorerTree
+                expandCommand={{ action: "collapse", seq: 1 }}
+                forceExpand={false}
+                onSelect={onSelect}
+                root={makeRoot(1)}
+            />,
+        );
+        expect(screen.queryByLabelText("/instances/demo")).not.toBeInTheDocument();
+
+        // Background refresh supplies a new tree root; collapsed state must remain intact.
+        rerender(
+            <ExplorerTree
+                expandCommand={{ action: "collapse", seq: 1 }}
+                forceExpand={false}
+                onSelect={onSelect}
+                root={makeRoot(2)}
+            />,
+        );
+        expect(screen.queryByLabelText("/instances/demo")).not.toBeInTheDocument();
     });
 });

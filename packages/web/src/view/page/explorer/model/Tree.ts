@@ -136,20 +136,94 @@ export function buildExplorerTree(
 export const isStreamOrLogHeader = (h?: TreeObjectHeader) =>
     h?.kind === "stream" || h?.definitionId === "instance.logs";
 
-function matchesSelf(node: ExplorerTreeNode, query: string, filter: ExplorerFilter): boolean {
+export const isLiveIssueStatus = (status?: string) =>
+    status === "error" || status === "degraded" || status === "failed";
+
+export const EXPLORER_PARTITION_META: Readonly<Record<string, string>> = {
+    "/config": "Configuration|Controller, instance, extension, network, and web settings",
+    "/config/control": "Control Configuration|Core controller daemon settings and runtime defaults",
+    "/config/extensions":
+        "Extension Configuration|Extension enablement, trust policy, and registry config",
+    "/config/instances":
+        "Instance Configuration|Per-instance workspace, security, and tool configuration",
+    "/config/mcp": "MCP Configuration|MCP server connections and client settings",
+    "/config/network":
+        "Network Configuration|Reverse tunnel, direct transport, and peer networking",
+    "/config/web": "Web Configuration|Web UI listener, CORS, and session settings",
+    "/contexts": "Contexts|Persistent workspaces and multi-turn execution contexts",
+    "/control":
+        "Control|Controller health overview, server lifecycle, auth, skills, tool calls, and secrets",
+    "/control/auth":
+        "Authentication & Sessions|Access tokens, OAuth approvals, web sessions, and mobile pairing",
+    "/control/overview": "System Overview|Live system summary, instance status, and active alerts",
+    "/control/secret": "Secret Vault|Encrypted secret vault and credential bindings",
+    "/control/server": "Control Server|Control daemon status, memory usage, restart, and shutdown",
+    "/control/skills": "Skills|Reusable skill catalog and per-instance projection status",
+    "/control/toolcalls":
+        "Tool Calls|Cross-instance tool call history, failure summaries, and traces",
+    "/debug": "Diagnostics|Runtime memory diagnostics, audit trail, leases, and projections",
+    "/debug/audit": "Audit Stream|Security and tool-call audit log stream",
+    "/debug/leases": "Capability Leases|Active capability and MCP App revocation leases",
+    "/debug/patches": "Runtime Patches|Loaded runtime hot-patches",
+    "/debug/projection": "Object Projection|Object graph projection state and sync diagnostics",
+    "/debug/runtime": "Runtime Metrics|Process PID, uptime, and V8/RSS memory breakdown",
+    "/extensions": "Extensions|Installed extensions, versions, reload, and enable/disable controls",
+    "/extensions/access":
+        "Access Tunnels|Managed remote access tunnels (Cloudflare, FRP, SSH reverse) and public endpoints",
+    "/extensions/artifact":
+        "Artifacts & Shares|Shared files, artifact transfers, and on-demand download links",
+    "/instances": "Instances|Managed worker instances, terminals, and process lifecycle",
+    "/instances/workspace-envs":
+        "Workspace Envs|Reusable workspace environment presets, validation, and instance bindings",
+    "/network": "Network|Reverse invites, peer nodes, and direct transport endpoints",
+    "/network/direct": "Direct Transport|Direct transport listener, port, and SPKI fingerprint",
+    "/network/peers": "Peers|Registered peer nodes and mesh connectivity",
+    "/network/reverse": "Reverse Invites|Reverse tunnel invite codes and remote worker onboarding",
+};
+
+function matchesSelf(
+    node: ExplorerTreeNode,
+    query: string,
+    filter: ExplorerFilter,
+    nodeStatuses?: ReadonlyMap<string, string>,
+): boolean {
     const h = node.header;
-    if (filter === "issues" && h?.status !== "error") return false;
+    const liveStatus = nodeStatuses?.get(node.path);
+    const isIssue = h?.status === "error" || isLiveIssueStatus(liveStatus);
+    if (filter === "issues" && !isIssue) return false;
     if (filter === "streams" && !isStreamOrLogHeader(h)) return false;
-    if (!query) return h !== undefined;
-    return [node.path, h?.definitionId, h?.extensionId, h?.status, h?.uuid].some((s) =>
-        s?.toLowerCase().includes(query),
-    );
+    if (!query) return h !== undefined || isIssue;
+    return [
+        node.path,
+        h?.definitionId,
+        h?.extensionId,
+        h?.status,
+        h?.uuid,
+        liveStatus,
+        EXPLORER_PARTITION_META[node.path],
+    ].some((s) => s?.toLowerCase().includes(query));
+}
+
+export function countTreeIssues(
+    root: ExplorerTreeNode,
+    nodeStatuses?: ReadonlyMap<string, string>,
+): number {
+    let count = 0;
+    const walk = (node: ExplorerTreeNode) => {
+        if (node.header?.status === "error" || isLiveIssueStatus(nodeStatuses?.get(node.path))) {
+            count += 1;
+        }
+        for (const child of node.children) walk(child);
+    };
+    walk(root);
+    return count;
 }
 
 export function filterExplorerTree(
     root: ExplorerTreeNode,
     rawQuery: string,
     filter: ExplorerFilter,
+    nodeStatuses?: ReadonlyMap<string, string>,
 ): ExplorerTreeNode {
     const query = rawQuery.trim().toLowerCase();
     if (!query && filter === "all") return root;
@@ -157,10 +231,72 @@ export function filterExplorerTree(
         const children = node.children
             .map(prune)
             .filter((c): c is ExplorerTreeNode => c !== undefined);
-        if (children.length === 0 && !matchesSelf(node, query, filter)) return undefined;
+        if (children.length === 0 && !matchesSelf(node, query, filter, nodeStatuses))
+            return undefined;
         return { ...node, children };
     };
     return prune(root) ?? { ...root, children: [] };
+}
+
+function matchesDirect(
+    node: ExplorerTreeNode,
+    query: string,
+    nodeStatuses?: ReadonlyMap<string, string>,
+): boolean {
+    const h = node.header;
+    const liveStatus = nodeStatuses?.get(node.path);
+    return [node.path, h?.definitionId, h?.extensionId, h?.status, h?.uuid, liveStatus].some((s) =>
+        s?.toLowerCase().includes(query),
+    );
+}
+
+export function findFirstMatchingPath(
+    root: ExplorerTreeNode,
+    rawQuery: string,
+    filter: ExplorerFilter,
+    nodeStatuses?: ReadonlyMap<string, string>,
+): string | undefined {
+    const query = rawQuery.trim().toLowerCase();
+    if (!query && filter === "all") return undefined;
+    let firstDirect: string | undefined;
+    let firstMetaLeaf: string | undefined;
+    let firstAny: string | undefined;
+    const walk = (node: ExplorerTreeNode): boolean => {
+        let childMatched = false;
+        for (const child of node.children) {
+            if (walk(child)) childMatched = true;
+        }
+        const selfMatched = node.path !== "/" && matchesSelf(node, query, filter, nodeStatuses);
+        if (selfMatched) {
+            if (firstAny === undefined) firstAny = node.path;
+            if (!query || matchesDirect(node, query, nodeStatuses)) {
+                if (firstDirect === undefined) firstDirect = node.path;
+            } else if (!childMatched && firstMetaLeaf === undefined) {
+                firstMetaLeaf = node.path;
+            }
+        }
+        return selfMatched || childMatched;
+    };
+    walk(root);
+    return firstDirect ?? firstMetaLeaf ?? firstAny;
+}
+
+export function collectExpandablePaths(
+    root: ExplorerTreeNode,
+    foldSubsidiary = true,
+): readonly string[] {
+    const out: string[] = [];
+    const walk = (node: ExplorerTreeNode) => {
+        const visible = foldSubsidiary
+            ? node.children.filter((c) => !isSubsidiaryNode(c))
+            : node.children;
+        if (visible.length > 0) {
+            out.push(node.path);
+            for (const child of visible) walk(child);
+        }
+    };
+    walk(root);
+    return out;
 }
 
 export function findExplorerNode(

@@ -694,6 +694,38 @@ export function InstanceLogsView({
         );
     };
 
+    const formatLogs = () =>
+        [...sf.filtered]
+            .reverse()
+            .map(
+                (e) =>
+                    `[${e.at}] [${e.stream}]${e.source ? ` [${e.source}]` : ""}${e.toolName ? ` [${e.toolName}]` : ""} ${e.message}`,
+            )
+            .join("\n");
+    const downloadLogs = () => {
+        const text = formatLogs();
+        if (!text) return;
+        const stem =
+            logsPath
+                .replace(/^\/+/u, "")
+                .replace(/[^A-Za-z0-9._-]+/gu, "-")
+                .replace(/-+/gu, "-") || "instance-logs";
+        const url = URL.createObjectURL(
+            new Blob([`${text}\n`], { type: "text/plain;charset=utf-8" }),
+        );
+        const link = document.createElement("a");
+        link.download = `${stem}.log`;
+        link.href = url;
+        link.style.display = "none";
+        document.body.append(link);
+        try {
+            link.click();
+        } finally {
+            link.remove();
+            window.setTimeout(() => URL.revokeObjectURL(url), 1_000);
+        }
+    };
+
     return (
         <Stack>
             <div className="explorer-stream-bar">
@@ -726,6 +758,18 @@ export function InstanceLogsView({
                 />
                 <div className="explorer-stream-actions">
                     <Muted>{sf.filtered.length} entries</Muted>
+                    <CopyButton
+                        disabled={sf.filtered.length === 0}
+                        label="Copy logs"
+                        resolveValue={async () => formatLogs()}
+                        title="Copy filtered logs to clipboard"
+                    />
+                    <ActionBtn
+                        disabled={sf.filtered.length === 0}
+                        label="Download"
+                        onClick={downloadLogs}
+                        title="Download filtered logs as .log file"
+                    />
                     <P.ToggleChip
                         active={live}
                         ariaPressed={live}

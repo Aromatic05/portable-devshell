@@ -258,17 +258,32 @@ export function CopyButton(p: {
 }
 
 export function InlineConfirmButton(p: {
+    armed?: boolean;
     armedContent?: ReactNode;
     busyLabel?: string;
     className?: string;
+    confirmClassName?: string;
     confirmLabel?: string;
     disabled?: boolean;
     isBusy?: boolean;
     label: string;
+    onArmedChange?(armed: boolean): void;
     onConfirm(): void;
+    resetKey?: string;
 }) {
-    const [armed, setArmed] = useState(false);
+    const [uncontrolledArmed, setUncontrolledArmed] = useState(false);
+    const armed = p.armed ?? uncontrolledArmed;
+    const setArmed = (next: boolean) => {
+        if (p.armed === undefined) setUncontrolledArmed(next);
+        p.onArmedChange?.(next);
+    };
     const cls = p.className ?? "explorer-tonal-btn sm danger";
+    useEffect(() => {
+        if (p.disabled) setArmed(false);
+    }, [p.disabled]);
+    useEffect(() => {
+        setArmed(false);
+    }, [p.resetKey]);
     useEffect(() => {
         if (!armed || p.armedContent !== undefined) return;
         const t = window.setTimeout(() => setArmed(false), 5000);
@@ -289,7 +304,7 @@ export function InlineConfirmButton(p: {
         <span className="explorer-confirm-inline">
             {p.armedContent}
             <button
-                className="explorer-tonal-btn sm danger-solid"
+                className={p.confirmClassName ?? "explorer-tonal-btn sm danger-solid"}
                 disabled={p.disabled}
                 onClick={() => (setArmed(false), p.onConfirm())}
                 type="button"
@@ -673,7 +688,8 @@ export function useToggleSet() {
             }),
         [],
     );
-    return { has: (key: string) => set.has(key), toggle };
+    const clear = useCallback(() => setState(new Set()), []);
+    return { clear, has: (key: string) => set.has(key), toggle };
 }
 
 export function useAsyncAction(disabled?: boolean) {
@@ -1173,27 +1189,55 @@ export const CellStack = (p: {
     </div>
 );
 
-export const ApprovalActions = (p: {
+export function ApprovalActions(p: {
     action: ReturnType<typeof useAsyncAction>;
+    approveKey?: string;
     busy?: boolean;
+    confirmApprove?: boolean;
     denyKey: string;
     onApprove(): void;
     onDeny(): void;
     pending: boolean;
-}) =>
-    !p.pending ? (
-        <Muted />
-    ) : (
+}) {
+    const [armedAction, setArmedAction] = useState<"approve" | "deny">();
+    useEffect(() => {
+        setArmedAction(undefined);
+    }, [p.approveKey, p.denyKey, p.pending]);
+    useEffect(() => {
+        if (p.busy) setArmedAction(undefined);
+    }, [p.busy]);
+    if (!p.pending) return <Muted />;
+    return (
         <Row>
-            <ActionBtn active disabled={p.busy} label="Approve" onClick={p.onApprove} />
+            {p.confirmApprove ? (
+                <InlineConfirmButton
+                    armed={armedAction === "approve"}
+                    busyLabel="Approving…"
+                    className="explorer-tonal-btn sm active"
+                    confirmClassName="explorer-exec-btn sm"
+                    confirmLabel="Confirm Approve"
+                    disabled={p.busy}
+                    isBusy={p.approveKey !== undefined && p.action.busyKey === p.approveKey}
+                    label="Approve"
+                    onArmedChange={(next) => setArmedAction(next ? "approve" : undefined)}
+                    onConfirm={p.onApprove}
+                    resetKey={p.approveKey ?? p.denyKey}
+                />
+            ) : (
+                <ActionBtn active disabled={p.busy} label="Approve" onClick={p.onApprove} />
+            )}
             <InlineConfirmButton
+                armed={armedAction === "deny"}
                 disabled={p.busy}
                 isBusy={p.action.busyKey === p.denyKey}
                 label="Deny"
+                onArmedChange={(next) => setArmedAction(next ? "deny" : undefined)}
                 onConfirm={p.onDeny}
+                resetKey={p.denyKey}
             />
         </Row>
     );
+}
 
 export const OnDemandRuntimeHint = (p: { command: string; prefix?: string; suffix?: string }) => (
     <>
