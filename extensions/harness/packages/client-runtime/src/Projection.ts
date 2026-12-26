@@ -15,14 +15,17 @@ import {
     type ProjectRecord,
     type RunState,
     type ScheduleRecord,
+    type SessionChannelBinding,
     type SessionRecord,
     type ShellSnapshot,
     type SlashCommandDescriptor,
     type StepItem,
     type StoredEventEnvelope,
     type ThreadDetailSnapshot,
+    type ThreadPlanStep,
     type ThreadRecord,
     type ThreadToolSurfaceStats,
+    type TriggerRecord,
     type TurnRecord,
     type UserQuestionRecord,
 } from "@portable-devshell/harness-contracts";
@@ -42,6 +45,9 @@ export interface ThreadDetailState {
     availableCommands: SlashCommandDescriptor[];
     readonly pendingQuestions: readonly UserQuestionRecord[];
     readonly toolSurfaceStats?: ThreadToolSurfaceStats;
+    readonly triggers: readonly TriggerRecord[];
+    readonly channelBindings: readonly SessionChannelBinding[];
+    readonly planSteps: readonly ThreadPlanStep[];
     unsubscribed?: boolean;
 }
 
@@ -64,6 +70,8 @@ export interface HarnessClientState {
     readonly globalSettings: GlobalSettings;
     readonly bots: readonly BotStatusEntry[];
     readonly botAdapters: readonly BotAdapterDescriptor[];
+    readonly triggers: readonly TriggerRecord[];
+    readonly channelBindings: readonly SessionChannelBinding[];
     controlConnected: boolean;
     pendingApprovals: Record<string, ApprovalRecord>;
     readonly pendingQuestions: readonly UserQuestionRecord[];
@@ -91,6 +99,8 @@ export function createInitialHarnessClientState(): HarnessClientState {
         globalSettings: DEFAULT_GLOBAL_SETTINGS,
         bots: [],
         botAdapters: [],
+        triggers: [],
+        channelBindings: [],
         controlConnected: false,
         pendingApprovals: {},
         pendingQuestions: [],
@@ -338,6 +348,18 @@ export function applyShellSnapshot(
         globalSettings: { ...DEFAULT_GLOBAL_SETTINGS, ...(snapshot.globalSettings ?? {}) },
         bots: [...(snapshot.bots ?? [])],
         botAdapters: [...(snapshot.botAdapters ?? [])],
+        triggers:
+            snapshot.triggers !== undefined
+                ? [...snapshot.triggers]
+                : logChanged
+                  ? []
+                  : state.triggers,
+        channelBindings:
+            snapshot.channelBindings !== undefined
+                ? [...snapshot.channelBindings]
+                : logChanged
+                  ? []
+                  : state.channelBindings,
         controlConnected: snapshot.controlConnected,
         pendingApprovals: indexById(snapshot.pendingApprovals),
         pendingQuestions:
@@ -442,6 +464,23 @@ export function applyThreadSnapshot(
               ]
             : state.pendingQuestions;
 
+    const nextTriggers =
+        snapshot.triggers !== undefined
+            ? [
+                  ...state.triggers.filter((trigger) => trigger.threadId !== snapshot.thread.id),
+                  ...snapshot.triggers,
+              ]
+            : state.triggers;
+    const nextChannelBindings =
+        snapshot.channelBindings !== undefined
+            ? [
+                  ...state.channelBindings.filter(
+                      (binding) => binding.threadId !== snapshot.thread.id,
+                  ),
+                  ...snapshot.channelBindings,
+              ]
+            : state.channelBindings;
+
     const detail: ThreadDetailState = {
         seq: snapshot.seq,
         eventLogId: snapshot.eventLogId,
@@ -458,6 +497,20 @@ export function applyThreadSnapshot(
                 (question) =>
                     question.threadId === snapshot.thread.id && question.status === "pending",
             ),
+        triggers:
+            snapshot.triggers !== undefined
+                ? [...snapshot.triggers]
+                : state.triggers.filter((trigger) => trigger.threadId === snapshot.thread.id),
+        channelBindings:
+            snapshot.channelBindings !== undefined
+                ? [...snapshot.channelBindings]
+                : state.channelBindings.filter(
+                      (binding) => binding.threadId === snapshot.thread.id,
+                  ),
+        planSteps:
+            snapshot.planSteps !== undefined
+                ? [...snapshot.planSteps]
+                : [...(snapshot.thread.planSteps ?? [])],
         ...(snapshot.toolSurfaceStats !== undefined
             ? { toolSurfaceStats: snapshot.toolSurfaceStats }
             : {}),
@@ -473,6 +526,8 @@ export function applyThreadSnapshot(
         threads: nextThreads,
         pendingApprovals: nextApprovals,
         pendingQuestions: nextPendingQuestions,
+        triggers: nextTriggers,
+        channelBindings: nextChannelBindings,
         threadDetails: {
             ...state.threadDetails,
             [snapshot.thread.id]: detail,
@@ -491,7 +546,11 @@ function resolveEventThreadId(envelope: StoredEventEnvelope): string | undefined
         case "thread.rolled_back":
         case "thread.commands_updated":
         case "thread.usage_updated":
+        case "thread.plan_updated":
             return event.threadId;
+        case "triggers.updated":
+        case "channel_bindings.updated":
+            return event.threadId ?? envelope.threadId;
         case "turn.started":
         case "turn.queued":
         case "turn.completed":
@@ -542,6 +601,18 @@ function upsertStepItem(items: readonly StepItem[], item: StepItem): StepItem[] 
     return next;
 }
 
+export const MAX_TOOL_OUTPUT_CHARS = 512 * 1024;
+
+function appendCappedToolOutput(existing: string | undefined, delta: string): string {
+    const combined = `${existing ?? ""}${delta}`;
+    if (combined.length <= MAX_TOOL_OUTPUT_CHARS) {
+        return combined;
+    }
+    const prefix = "[…earlier output truncated]\n";
+    const keepLen = Math.max(0, MAX_TOOL_OUTPUT_CHARS - prefix.length);
+    return `${prefix}${combined.slice(combined.length - keepLen)}`;
+}
+
 function applyItemDeltaToItem(
     item: StepItem,
     event: Extract<HarnessEvent, { type: "item.delta" }>,
@@ -576,7 +647,10 @@ function applyItemDeltaToItem(
         case "tool_call": {
             const nextOutput =
                 (event.field === "output" || event.field === "text") && event.delta !== undefined
-                    ? `${item.output ?? ""}${event.delta}`
+                    ? appendCappedToolOutput(
+                          event.replace === true ? undefined : item.output,
+                          event.delta,
+                      )
                     : item.output;
             const nextStatus = event.status !== undefined ? event.status : item.status;
             const nextError =
@@ -894,6 +968,27 @@ function applyEventToThreadDetail(
                 availableCommands: [...event.commands],
             };
         }
+        case "triggers.updated": {
+            return {
+                ...detail,
+                seq: envelope.seq,
+                triggers: [...event.triggers],
+            };
+        }
+        case "channel_bindings.updated": {
+            return {
+                ...detail,
+                seq: envelope.seq,
+                channelBindings: [...event.bindings],
+            };
+        }
+        case "thread.plan_updated": {
+            return {
+                ...detail,
+                seq: envelope.seq,
+                planSteps: [...event.steps],
+            };
+        }
         default: {
             return {
                 ...detail,
@@ -1011,6 +1106,16 @@ function applyShellEvent(
                 }
             }
 
+            const nextTriggers = state.triggers.filter(
+                (trigger) => !deletedThreadIds.has(trigger.threadId),
+            );
+            const triggersChanged = nextTriggers.length !== state.triggers.length;
+
+            const nextChannelBindings = state.channelBindings.filter(
+                (binding) => !deletedThreadIds.has(binding.threadId),
+            );
+            const bindingsChanged = nextChannelBindings.length !== state.channelBindings.length;
+
             const clearActive =
                 state.activeThreadId !== undefined && deletedThreadIds.has(state.activeThreadId);
 
@@ -1024,6 +1129,8 @@ function applyShellEvent(
                 !schedulesChanged &&
                 !memoriesChanged &&
                 !boardPostsChanged &&
+                !triggersChanged &&
+                !bindingsChanged &&
                 !clearActive
             ) {
                 return state;
@@ -1046,6 +1153,8 @@ function applyShellEvent(
                 schedules: schedulesChanged ? nextSchedules : state.schedules,
                 memories: memoriesChanged ? nextMemories : state.memories,
                 boardPosts: boardPostsChanged ? nextBoardPosts : state.boardPosts,
+                triggers: triggersChanged ? nextTriggers : state.triggers,
+                channelBindings: bindingsChanged ? nextChannelBindings : state.channelBindings,
                 ...(clearActive ? { activeThreadId: undefined } : {}),
             };
         }
@@ -1120,13 +1229,25 @@ function applyShellEvent(
                 }
             }
 
+            const nextTriggers = state.triggers.filter(
+                (trigger) => trigger.threadId !== event.threadId,
+            );
+            const triggersChanged = nextTriggers.length !== state.triggers.length;
+
+            const nextChannelBindings = state.channelBindings.filter(
+                (binding) => binding.threadId !== event.threadId,
+            );
+            const bindingsChanged = nextChannelBindings.length !== state.channelBindings.length;
+
             if (
                 !hasThread &&
                 !hasDetail &&
                 !isActive &&
                 !approvalsChanged &&
                 !questionsChanged &&
-                !memoriesChanged
+                !memoriesChanged &&
+                !triggersChanged &&
+                !bindingsChanged
             ) {
                 return state;
             }
@@ -1150,6 +1271,8 @@ function applyShellEvent(
                 pendingApprovals: approvalsChanged ? pendingApprovals : state.pendingApprovals,
                 pendingQuestions: questionsChanged ? nextPendingQuestions : state.pendingQuestions,
                 memories: memoriesChanged ? nextMemories : state.memories,
+                triggers: triggersChanged ? nextTriggers : state.triggers,
+                channelBindings: bindingsChanged ? nextChannelBindings : state.channelBindings,
                 ...(isActive ? { activeThreadId: undefined } : {}),
             };
         }
@@ -1502,6 +1625,81 @@ function applyShellEvent(
             return {
                 ...state,
                 bots: [...event.bots],
+            };
+        }
+        case "triggers.updated": {
+            const nextTriggers =
+                event.threadId !== undefined
+                    ? [
+                          ...state.triggers.filter(
+                              (trigger) => trigger.threadId !== event.threadId,
+                          ),
+                          ...event.triggers,
+                      ]
+                    : [...event.triggers];
+            let nextThreadDetails = state.threadDetails;
+            if (event.threadId === undefined) {
+                const updated: Record<string, ThreadDetailState> = {};
+                let changed = false;
+                for (const [tid, detail] of Object.entries(state.threadDetails)) {
+                    const threadTriggers = event.triggers.filter((t) => t.threadId === tid);
+                    updated[tid] = { ...detail, triggers: threadTriggers };
+                    changed = true;
+                }
+                if (changed) {
+                    nextThreadDetails = updated;
+                }
+            }
+            return {
+                ...state,
+                triggers: nextTriggers,
+                threadDetails: nextThreadDetails,
+            };
+        }
+        case "channel_bindings.updated": {
+            const nextBindings =
+                event.threadId !== undefined
+                    ? [
+                          ...state.channelBindings.filter(
+                              (binding) => binding.threadId !== event.threadId,
+                          ),
+                          ...event.bindings,
+                      ]
+                    : [...event.bindings];
+            let nextThreadDetails = state.threadDetails;
+            if (event.threadId === undefined) {
+                const updated: Record<string, ThreadDetailState> = {};
+                let changed = false;
+                for (const [tid, detail] of Object.entries(state.threadDetails)) {
+                    const threadBindings = event.bindings.filter((b) => b.threadId === tid);
+                    updated[tid] = { ...detail, channelBindings: threadBindings };
+                    changed = true;
+                }
+                if (changed) {
+                    nextThreadDetails = updated;
+                }
+            }
+            return {
+                ...state,
+                channelBindings: nextBindings,
+                threadDetails: nextThreadDetails,
+            };
+        }
+        case "thread.plan_updated": {
+            const existing = state.threads[event.threadId];
+            if (existing === undefined) {
+                return state;
+            }
+            return {
+                ...state,
+                threads: {
+                    ...state.threads,
+                    [event.threadId]: {
+                        ...existing,
+                        planSteps: [...event.steps],
+                        updatedAt: envelope.timestamp,
+                    },
+                },
             };
         }
         case "thread.commands_updated":

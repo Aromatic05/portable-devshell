@@ -688,11 +688,12 @@ describe("DevShell Harness WebUI", () => {
             );
             expect(within(tree).getByText("codex-review")).toBeInTheDocument();
 
-            // Turn-level work folding collapses tool_call & displays 1-line arg preview when group expanded
+            // Turn-level Codex process group auto-expands while active & shows semantic summary + file path
             const workGroup = screen.getByTestId("turn-work-group");
-            expect(within(workGroup).getByText(/1 tool, 1 subagent/i)).toBeInTheDocument();
-            fireEvent.click(within(workGroup).getByRole("button"));
-            expect(within(workGroup).getByText("ds_file_edit")).toBeInTheDocument();
+            expect(within(workGroup).getByText(/Working/i)).toBeInTheDocument();
+            expect(
+                within(workGroup).getByText(/Edited 1 file and 1 other action/i),
+            ).toBeInTheDocument();
             expect(within(workGroup).getByText("src/App.tsx")).toBeInTheDocument();
 
             // Syntax highlighted code block renders keyword span

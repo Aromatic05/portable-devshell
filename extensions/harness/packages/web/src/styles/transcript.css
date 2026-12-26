@@ -2,13 +2,27 @@
    DevShell Harness — Transcript, TurnFold, Thinking & Rich Markdown (Wave 4A)
    ========================================================================== */
 
-/* ── TurnFold / Work Group ───────────────────────────────────────────────── */
+/* ── TurnProcessGroup / Codex-Style Narrative Timeline ─────────────────────── */
 
-.work-group-toggle {
+.turn-process-group {
+    gap: 4px;
+    min-width: 0;
+    max-width: 100%;
+}
+
+.work-group-toggle,
+.turn-process-toggle {
     flex-wrap: wrap;
     row-gap: 2px;
     max-width: 100%;
     text-align: left;
+    padding: 3px 6px;
+    margin-left: -6px;
+    border: none;
+    background: transparent;
+    color: var(--text-muted);
+    font-size: 12.5px;
+    font-weight: 500;
 }
 
 .work-group-toggle--live {
@@ -26,20 +40,777 @@
     font-variant-numeric: tabular-nums;
 }
 
-.work-group-semantic {
-    font-size: 11.5px;
-    font-weight: 400;
+.turn-process-body {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding: 4px 0 4px 12px;
+    border-left: 1.5px solid var(--border-hairline);
+    min-width: 0;
+    max-width: 100%;
+}
+
+/* ── Top Summary Stack (Reasoning, Tasks, Activity Summary) ──────────────── */
+
+.process-summary-stack {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+}
+
+.process-summary-line {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    width: 100%;
+    padding: 4px 6px;
+    margin-left: -6px;
+    border: none;
+    border-radius: var(--radius-sm);
+    background: transparent;
+    color: var(--text-secondary);
+    font-size: 12.5px;
+    cursor: pointer;
+    text-align: left;
+    min-width: 0;
+    transition:
+        background-color 110ms ease,
+        color 110ms ease;
+}
+
+.process-summary-line:hover {
+    background: var(--bg-hover);
+    color: var(--text-primary);
+}
+
+.process-summary-line-left {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    min-width: 0;
+    flex: 1;
+}
+
+.process-summary-line-right {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    flex-shrink: 0;
+    color: var(--text-muted);
+}
+
+.process-summary-icon {
+    color: var(--text-muted);
+    flex-shrink: 0;
+}
+
+.process-summary-label {
+    font-weight: 500;
+    color: var(--text-secondary);
+}
+
+.process-summary-time {
+    font-size: 11px;
     color: var(--text-muted);
     opacity: 0.85;
-    max-width: 44ch;
+}
+
+.process-reasoning-row {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+}
+
+.process-reasoning-row--streaming .process-summary-icon {
+    color: var(--accent-blue-text);
+}
+
+.process-reasoning-preview {
+    color: var(--text-muted);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    min-width: 0;
+}
+
+.process-summary-line:hover .process-reasoning-preview {
+    color: var(--text-secondary);
+}
+
+.process-reasoning-body {
+    padding: 6px 8px 8px 20px;
+    min-width: 0;
+}
+
+.process-reasoning-body--live {
+    max-height: 220px;
+    overflow-y: auto;
+}
+
+/* ── Tasks Checklist Summary ─────────────────────────────────────────────── */
+
+.process-tasks-row {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+}
+
+.process-tasks-list {
+    list-style: none;
+    margin: 2px 0 4px;
+    padding: 4px 0 4px 20px;
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+    min-width: 0;
+}
+
+.process-task-step {
+    display: flex;
+    align-items: baseline;
+    gap: 7px;
+    font-size: 12px;
+    line-height: 1.45;
+    color: var(--text-secondary);
+    min-width: 0;
+}
+
+.process-task-step--done {
+    color: var(--text-muted);
+}
+
+.process-task-step--done .process-task-glyph {
+    color: var(--accent-emerald-text);
+}
+
+.process-task-step--in_progress {
+    color: var(--text-primary);
+    font-weight: 500;
+}
+
+.process-task-step--blocked {
+    color: var(--accent-rose-text);
+}
+
+.process-task-glyph {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 13px;
+    height: 13px;
+    flex-shrink: 0;
+    transform: translateY(1px);
+}
+
+.process-task-pending-dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    border: 1.5px solid var(--border-strong);
+    display: inline-block;
+}
+
+.process-task-blocked-mark {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 12px;
+    height: 12px;
+    border-radius: 50%;
+    background: var(--accent-rose-soft);
+    color: var(--accent-rose-text);
+    font-size: 9px;
+    font-weight: 700;
+}
+
+.process-task-title {
+    min-width: 0;
+    overflow-wrap: anywhere;
+}
+
+.process-task-detail {
+    color: var(--text-muted);
+    font-size: 11.5px;
+}
+
+.process-activity-summary {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    padding: 3px 0;
+    font-size: 12px;
+    color: var(--text-muted);
+    min-width: 0;
+}
+
+/* ── Narrative Timeline & Inline Commentary ──────────────────────────────── */
+
+.process-timeline {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    min-width: 0;
+    max-width: 100%;
+}
+
+.process-commentary {
+    padding: 2px 0;
+    color: var(--text-secondary);
+    min-width: 0;
+    max-width: 100%;
+}
+
+.process-approval-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 5px 8px;
+    border-radius: var(--radius-sm);
+    border: 1px solid var(--border-hairline);
+    background: var(--bg-card);
+    font-size: 12px;
+    min-width: 0;
+    flex-wrap: wrap;
+}
+
+/* ── Consecutive Same-Category Tool Sub-Groups ───────────────────────────── */
+
+.tool-subgroup {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    min-width: 0;
+    max-width: 100%;
+}
+
+.tool-subgroup-toggle {
+    display: inline-flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    width: 100%;
+    padding: 4px 6px;
+    margin-left: -6px;
+    border: none;
+    border-radius: var(--radius-sm);
+    background: transparent;
+    color: var(--text-secondary);
+    font-size: 12.5px;
+    font-weight: 500;
+    cursor: pointer;
+    text-align: left;
+    min-width: 0;
+    transition:
+        background-color 110ms ease,
+        color 110ms ease;
+}
+
+.tool-subgroup-toggle:hover {
+    background: var(--bg-hover);
+    color: var(--text-primary);
+}
+
+.tool-subgroup-left {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    min-width: 0;
+}
+
+.tool-subgroup-label {
+    color: inherit;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
 }
 
-.work-group-toggle:hover .work-group-semantic {
-    opacity: 1;
+.tool-subgroup-body {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    padding-left: 10px;
+    min-width: 0;
+    max-width: 100%;
+}
+
+/* ── Semantic Tool Items (Shell, File Edit, File Read, Search, MCP) ──────── */
+
+.tool-semantic-item {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    max-width: 100%;
+    border-radius: var(--radius-sm);
+}
+
+.tool-semantic-item--failed > .tool-semantic-header,
+.tool-semantic-item--failed > .tool-semantic-header-row {
+    color: var(--accent-rose-text);
+}
+
+.tool-semantic-header-row {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    min-width: 0;
+}
+
+.tool-semantic-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    width: 100%;
+    padding: 4px 7px;
+    border: none;
+    border-radius: var(--radius-sm);
+    background: transparent;
     color: var(--text-secondary);
+    font-size: 12px;
+    cursor: pointer;
+    text-align: left;
+    min-width: 0;
+    flex: 1;
+    transition:
+        background-color 110ms ease,
+        color 110ms ease;
+}
+
+.tool-semantic-header:hover {
+    background: var(--bg-hover);
+    color: var(--text-primary);
+}
+
+.tool-semantic-header-left {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+    flex: 1;
+}
+
+.tool-semantic-header-right {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    flex-shrink: 0;
+}
+
+.tool-shell-prompt-glyph {
+    font-family: var(--font-mono);
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--text-muted);
+    flex-shrink: 0;
+    letter-spacing: -0.04em;
+}
+
+.tool-semantic-preview,
+.tool-semantic-path {
+    font-size: 12px;
+    color: var(--text-primary);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    min-width: 0;
+}
+
+.tool-semantic-secondary {
+    font-size: 11px;
+    color: var(--text-muted);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    max-width: 28ch;
+}
+
+.tool-duration {
+    font-size: 11px;
+    color: var(--text-muted);
+}
+
+.tool-status-running {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    font-size: 11px;
+    color: var(--accent-blue-text);
+}
+
+.tool-open-file-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 22px;
+    height: 22px;
+    border: none;
+    border-radius: var(--radius-xs);
+    background: transparent;
+    color: var(--text-muted);
+    cursor: pointer;
+    flex-shrink: 0;
+}
+
+.tool-open-file-btn:hover {
+    background: var(--bg-hover);
+    color: var(--text-primary);
+}
+
+/* ── Codex Two-Zone Shell Terminal Card ──────────────────────────────────── */
+
+.tool-shell-card {
+    margin-top: 4px;
+    border: 1px solid var(--border-hairline);
+    border-radius: var(--radius-md);
+    background: var(--bg-code);
+    overflow: hidden;
+    min-width: 0;
+    max-width: 100%;
+}
+
+.tool-semantic-item--failed .tool-shell-card {
+    border-color: var(--accent-rose-border);
+}
+
+.tool-shell-cmd-box {
+    background: var(--bg-code-header);
+    border-bottom: 1px solid var(--border-hairline);
+    padding: 8px 10px;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    min-width: 0;
+}
+
+.tool-shell-cmd-row {
+    display: flex;
+    align-items: flex-start;
+    gap: 7px;
+    min-width: 0;
+}
+
+.tool-shell-dollar {
+    font-family: var(--font-mono);
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--text-muted);
+    user-select: none;
+    line-height: 1.5;
+    flex-shrink: 0;
+}
+
+.tool-shell-cmd-pre {
+    margin: 0;
+    flex: 1;
+    min-width: 0;
+    font-family: var(--font-mono);
+    font-size: 12px;
+    line-height: 1.5;
+    color: var(--text-primary);
+    overflow-x: auto;
+    white-space: pre-wrap;
+    word-break: break-word;
+}
+
+.tool-shell-cmd-line {
+    display: inline;
+}
+
+.tool-shell-copy-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 22px;
+    height: 22px;
+    border: 1px solid transparent;
+    border-radius: var(--radius-xs);
+    background: transparent;
+    color: var(--text-muted);
+    cursor: pointer;
+    flex-shrink: 0;
+    opacity: 0.7;
+    transition:
+        opacity 110ms ease,
+        background-color 110ms ease,
+        color 110ms ease;
+}
+
+.tool-shell-copy-btn:hover {
+    opacity: 1;
+    background: var(--bg-hover);
+    color: var(--text-primary);
+}
+
+.tool-shell-show-more-btn {
+    align-self: flex-start;
+    margin-top: 2px;
+    padding: 2px 7px;
+    border: 1px solid var(--border-hairline);
+    border-radius: var(--radius-xs);
+    background: var(--bg-elevated);
+    color: var(--text-muted);
+    font-size: 11px;
+    font-weight: 500;
+    cursor: pointer;
+    transition:
+        background-color 110ms ease,
+        color 110ms ease;
+}
+
+.tool-shell-show-more-btn:hover {
+    background: var(--bg-hover);
+    color: var(--text-primary);
+}
+
+/* ── Fixed-Height Scrollable Output Viewport & Floating Scroll Pill ──────── */
+
+.tool-output-zone {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    max-width: 100%;
+}
+
+.tool-output-viewport-wrap {
+    position: relative;
+    min-width: 0;
+    max-width: 100%;
+}
+
+.tool-output-viewport {
+    margin: 0;
+    padding: 9px 11px;
+    max-height: 280px;
+    overflow-y: auto;
+    overflow-x: auto;
+    font-family: var(--font-mono);
+    font-size: 11.5px;
+    line-height: 1.52;
+    color: var(--text-secondary);
+    background: var(--bg-code);
+    white-space: pre-wrap;
+    word-break: break-word;
+    min-width: 0;
+    max-width: 100%;
+}
+
+.tool-output-scroll-pill {
+    position: absolute;
+    left: 50%;
+    bottom: 8px;
+    transform: translateX(-50%);
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 3px 10px;
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--radius-full);
+    background: var(--bg-elevated);
+    color: var(--text-primary);
+    font-size: 11px;
+    font-weight: 500;
+    box-shadow: var(--shadow-card);
+    cursor: pointer;
+    z-index: 3;
+    transition:
+        background-color 110ms ease,
+        border-color 110ms ease;
+}
+
+.tool-output-scroll-pill:hover {
+    background: var(--bg-elevated-2);
+    border-color: var(--border-strong);
+}
+
+.tool-output-running {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    padding: 9px 11px;
+    font-family: var(--font-mono);
+    font-size: 11.5px;
+    color: var(--text-muted);
+}
+
+.tool-output-empty {
+    padding: 7px 11px;
+    font-family: var(--font-mono);
+    font-size: 11px;
+    color: var(--text-muted);
+    opacity: 0.75;
+}
+
+.tool-output-error-box {
+    border-top: 1px solid var(--accent-rose-border);
+    background: var(--accent-rose-soft);
+    padding: 7px 11px;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    min-width: 0;
+}
+
+.tool-output-exit-label {
+    font-family: var(--font-mono);
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--accent-rose-text);
+}
+
+.tool-output-error-pre {
+    margin: 0;
+    font-family: var(--font-mono);
+    font-size: 11.5px;
+    line-height: 1.5;
+    color: var(--accent-rose-text);
+    white-space: pre-wrap;
+    word-break: break-word;
+    overflow-x: auto;
+    max-height: 200px;
+    overflow-y: auto;
+}
+
+/* ── Structured Tool Body, Inline Diff Preview & Raw Params Toggle ───────── */
+
+.tool-semantic-body {
+    margin-top: 4px;
+    border: 1px solid var(--border-hairline);
+    border-radius: var(--radius-md);
+    background: var(--bg-card);
+    overflow: hidden;
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    max-width: 100%;
+}
+
+.tool-semantic-item--failed .tool-semantic-body {
+    border-color: var(--accent-rose-border);
+}
+
+.tool-diff-preview {
+    font-family: var(--font-mono);
+    font-size: 11.5px;
+    line-height: 1.5;
+    background: var(--bg-code);
+    overflow-x: auto;
+    max-height: 300px;
+    overflow-y: auto;
+    min-width: 0;
+    max-width: 100%;
+}
+
+.tool-diff-line {
+    display: flex;
+    align-items: flex-start;
+    gap: 8px;
+    padding: 1px 10px;
+    white-space: pre-wrap;
+    word-break: break-word;
+}
+
+.tool-diff-line--add {
+    background: var(--diff-add-bg);
+    color: var(--diff-add-text);
+}
+
+.tool-diff-line--del {
+    background: var(--diff-del-bg);
+    color: var(--diff-del-text);
+}
+
+.tool-diff-line--hunk {
+    background: var(--diff-hunk-bg);
+    color: var(--diff-hunk-text);
+    font-size: 11px;
+    padding-top: 3px;
+    padding-bottom: 3px;
+}
+
+.tool-diff-line--context {
+    color: var(--text-muted);
+}
+
+.tool-diff-sign {
+    width: 1ch;
+    flex-shrink: 0;
+    user-select: none;
+    opacity: 0.85;
+}
+
+.tool-diff-text {
+    min-width: 0;
+    flex: 1;
+}
+
+.tool-kv-grid {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    padding: 8px 10px;
+    border-bottom: 1px solid var(--border-hairline);
+    background: var(--bg-code-header);
+    min-width: 0;
+}
+
+.tool-kv-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 2px 7px;
+    border-radius: var(--radius-xs);
+    border: 1px solid var(--border-hairline);
+    background: var(--bg-elevated);
+    font-size: 11px;
+    min-width: 0;
+    max-width: 100%;
+}
+
+.tool-kv-key {
+    color: var(--text-muted);
+    font-weight: 500;
+    flex-shrink: 0;
+}
+
+.tool-kv-val {
+    color: var(--text-primary);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    min-width: 0;
+}
+
+.tool-raw-params {
+    border-top: 1px solid var(--border-hairline);
+    padding: 5px 10px;
+    background: var(--bg-card);
+    min-width: 0;
+}
+
+.tool-raw-params-toggle {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 2px 4px;
+    border: none;
+    border-radius: var(--radius-xs);
+    background: transparent;
+    color: var(--text-muted);
+    font-size: 11px;
+    font-weight: 500;
+    cursor: pointer;
+}
+
+.tool-raw-params-toggle:hover {
+    color: var(--text-primary);
+    background: var(--bg-hover);
+}
+
+.tool-raw-params-pre {
+    margin-top: 6px;
 }
 
 /* ── Tool Call Failed Highlight ──────────────────────────────────────────── */
@@ -550,8 +1321,16 @@
 }
 
 @media (max-width: 640px) {
-    .work-group-semantic {
-        max-width: 24ch;
+    .turn-process-body {
+        padding-left: 8px;
+    }
+
+    .tool-subgroup-body {
+        padding-left: 4px;
+    }
+
+    .tool-semantic-secondary {
+        max-width: 16ch;
     }
 
     .step-user {

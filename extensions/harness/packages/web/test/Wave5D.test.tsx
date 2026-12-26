@@ -394,21 +394,26 @@ describe("Wave 5D: BotsView, ComposerPermissionsPopover, GlobalSettings & Thread
             expect(botsBtn).toHaveTextContent("Bots");
             expect(botsBtn).toHaveTextContent("1");
 
-            // Click Bots -> renders BotsView
+            // Click Bots -> renders BotsView (default tab: Bot Sessions)
             fireEvent.click(botsBtn);
             const botsView = await screen.findByTestId("bots-view");
-            expect(within(botsView).getByText("CI Alerts")).toBeInTheDocument();
             expect(within(botsView).getByText("1 running")).toBeInTheDocument();
+            expect(within(botsView).getByText("Deploy Bot Alert")).toBeInTheDocument();
 
-            // Click Test on bot card -> sends bot.test and displays result
+            // Switch to Channels tab -> verify CI Alerts channel and run Test action
+            fireEvent.click(within(botsView).getByTestId("bots-tab-channels"));
+            expect(within(botsView).getByText("CI Alerts")).toBeInTheDocument();
+
+            // Click Test on channel card -> sends bot.test and displays result
             fireEvent.click(within(botsView).getByRole("button", { name: /^Test$/i }));
             await waitFor(() => {
                 expect(socket.commands).toContainEqual({ type: "bot.test", botId: "bot-1" });
                 expect(within(botsView).getByText("HTTP 200 OK")).toBeInTheDocument();
             });
 
-            // Click recent bot conversation -> returns to chat view with bot thread selected
-            fireEvent.click(within(botsView).getByText("Deploy Bot Alert"));
+            // Switch back to Bot Sessions and click Open Chat -> returns to chat view with bot thread selected
+            fireEvent.click(within(botsView).getByTestId("bots-tab-sessions"));
+            fireEvent.click(within(botsView).getByTestId("open-bot-chat-t-bot-1"));
             expect(screen.queryByTestId("bots-view")).not.toBeInTheDocument();
             expect(client.getSnapshot().activeThreadId).toBe("t-bot-1");
         } finally {
@@ -445,15 +450,18 @@ describe("Wave 5D: BotsView, ComposerPermissionsPopover, GlobalSettings & Thread
             />,
         );
 
-        // Toggle enabled switch on existing bot
+        // Switch to Channels tab
+        fireEvent.click(screen.getByTestId("bots-tab-channels"));
+
+        // Toggle enabled switch on existing channel
         const enableSwitch = screen.getByRole("switch");
         fireEvent.click(enableSwitch);
         await waitFor(() => {
             expect(onSetBotEnabled).toHaveBeenCalledWith("bot-1", false);
         });
 
-        // Open Add Bot editor and submit a new webhook bot
-        fireEvent.click(screen.getByRole("button", { name: /Add Bot/i }));
+        // Open Add Channel editor and submit a new webhook channel
+        fireEvent.click(screen.getByRole("button", { name: /Add Channel/i }));
         const editor = screen.getByTestId("bots-editor-panel");
         fireEvent.change(within(editor).getByPlaceholderText(/Deploy Notifications Webhook/i), {
             target: { value: "Release Hook" },
@@ -461,7 +469,9 @@ describe("Wave 5D: BotsView, ComposerPermissionsPopover, GlobalSettings & Thread
         fireEvent.change(within(editor).getByPlaceholderText(/hooks\.example\.com/i), {
             target: { value: "https://hooks.example.com/release" },
         });
-        fireEvent.click(within(editor).getByRole("button", { name: /Create Bot|Save Bot/i }));
+        fireEvent.click(
+            within(editor).getByRole("button", { name: /Create Channel|Create Bot|Save/i }),
+        );
 
         await waitFor(() => {
             expect(onUpsertBot).toHaveBeenCalledWith(
@@ -582,8 +592,11 @@ describe("Wave 5D: BotsView, ComposerPermissionsPopover, GlobalSettings & Thread
 
             // hideSuccessful hides ds_file_read (completed) while keeping ds_bash_run (failed)
             const workGroup = screen.getByTestId("turn-work-group");
-            expect(within(workGroup).getByText("ds_bash_run")).toBeInTheDocument();
-            expect(within(workGroup).queryByText("ds_file_read")).not.toBeInTheDocument();
+            expect(within(workGroup).getByText("Lint failed")).toBeInTheDocument();
+            expect(workGroup.querySelector('[data-tool-name="ds_bash_run"]')).toBeInTheDocument();
+            expect(
+                workGroup.querySelector('[data-tool-name="ds_file_read"]'),
+            ).not.toBeInTheDocument();
 
             // ThreadDetailsCard receives autoCompactThresholdPct=80 and toolSurfaceStats tooltip
             const detailsCard = screen.getByTestId("thread-details-card");

@@ -1,14 +1,20 @@
 import type {
+    AgentEventStepItem,
     ApprovalProfile,
+    ApprovalStepItem,
+    AssistantMessageStepItem,
     DiffFileRecord,
+    DiffSummaryStepItem,
     DriverKind,
     DriverStatusEntry,
     JsonValue,
     ReasoningEffort,
     RunState,
     StepItem,
+    ThinkingStepItem,
     ThreadRecord,
     TimestampFormatMode,
+    ToolCallStepItem,
     TurnRecord,
 } from "@portable-devshell/harness-contracts";
 
@@ -918,7 +924,36 @@ export function summarizeWorkGroupCounts(items: readonly StepItem[]): string {
     return parts.join(", ");
 }
 
-function extractToolFilePath(input: JsonValue | undefined): string | undefined {
+export type SemanticToolKind =
+    "command" | "read" | "search" | "edit" | "event_wait" | "trigger" | "channel" | "other";
+
+export type ProcessSegment =
+    | { kind: "thinking"; item: ThinkingStepItem }
+    | { kind: "commentary"; item: AssistantMessageStepItem }
+    | {
+          kind: "tool_group";
+          id: string;
+          category: SemanticToolKind;
+          label: string;
+          items: ToolCallStepItem[];
+      }
+    | { kind: "agent_event"; item: AgentEventStepItem }
+    | { kind: "diff_summary"; item: DiffSummaryStepItem }
+    | { kind: "approval"; item: ApprovalStepItem };
+
+export interface ToolDiffLine {
+    kind: "add" | "del" | "context" | "hunk";
+    content: string;
+}
+
+export interface ExtractedFileEditDiff {
+    path?: string;
+    lines: ToolDiffLine[];
+    additions: number;
+    deletions: number;
+}
+
+export function extractToolFilePath(input: JsonValue | undefined): string | undefined {
     if (
         input === undefined ||
         input === null ||
@@ -927,7 +962,14 @@ function extractToolFilePath(input: JsonValue | undefined): string | undefined {
     ) {
         return undefined;
     }
-    for (const key of ["path", "filePath", "file_path", "targetPath"] as const) {
+    for (const key of [
+        "path",
+        "filePath",
+        "file_path",
+        "Path",
+        "TargetFile",
+        "targetPath",
+    ] as const) {
         const val = input[key];
         if (typeof val === "string" && val.trim().length > 0) {
             return val.trim();
@@ -936,15 +978,216 @@ function extractToolFilePath(input: JsonValue | undefined): string | undefined {
     return undefined;
 }
 
-function classifyToolAction(toolName: string): "command" | "edit" | "read" | "search" | "other" {
+export function extractShellCommand(input: JsonValue | undefined): string {
+    if (input === undefined || input === null) {
+        return "";
+    }
+    if (typeof input === "string") {
+        return input;
+    }
+    if (typeof input !== "object" || Array.isArray(input)) {
+        return "";
+    }
+    for (const key of ["command", "cmd", "CommandLine", "script", "code"] as const) {
+        const val = input[key];
+        if (typeof val === "string" && val.trim().length > 0) {
+            return val;
+        }
+    }
+    return "";
+}
+
+export function extractReasoningPreview(text: string): string {
+    const lines = text.replace(/\r\n/g, "\n").split("\n");
+    for (const rawLine of lines) {
+        const cleaned = rawLine
+            .replace(/^#{1,6}\s+/u, "")
+            .replace(/^[-*+]\s+/u, "")
+            .replace(/^\d+\.\s+/u, "")
+            .replace(/\*\*([^*]+)\*\*/gu, "$1")
+            .replace(/__([^_]+)__/gu, "$1")
+            .replace(/`([^`]+)`/gu, "$1")
+            .replace(/\s+/gu, " ")
+            .trim();
+        if (cleaned.length > 0) {
+            return cleaned.length > 96 ? `${cleaned.slice(0, 95)}…` : cleaned;
+        }
+    }
+    return "";
+}
+
+export function extractFileEditDiffLines(input: JsonValue | undefined): ExtractedFileEditDiff {
+    const path = extractToolFilePath(input);
+    if (
+        input === undefined ||
+        input === null ||
+        typeof input !== "object" ||
+        Array.isArray(input)
+    ) {
+        return { path, lines: [], additions: 0, deletions: 0 };
+    }
+
+    const lines: ToolDiffLine[] = [];
+    let additions = 0;
+    let deletions = 0;
+
+    const pushReplacement = (oldStr: string, newStr: string): void => {
+        if (oldStr.length > 0) {
+            for (const l of oldStr.replace(/\r\n/g, "\n").split("\n")) {
+                lines.push({ kind: "del", content: l });
+                deletions += 1;
+            }
+        }
+        if (newStr.length > 0) {
+            for (const l of newStr.replace(/\r\n/g, "\n").split("\n")) {
+                lines.push({ kind: "add", content: l });
+                additions += 1;
+            }
+        }
+    };
+
+    const patchVal =
+        typeof input.patch === "string"
+            ? input.patch
+            : typeof input.diff === "string"
+              ? input.diff
+              : undefined;
+    if (patchVal !== undefined && patchVal.trim().length > 0) {
+        const parsed = parseUnifiedPatch(patchVal);
+        for (const p of parsed) {
+            if (p.kind === "add") {
+                lines.push({
+                    kind: "add",
+                    content: p.content.startsWith("+") ? p.content.slice(1) : p.content,
+                });
+                additions += 1;
+            } else if (p.kind === "del") {
+                lines.push({
+                    kind: "del",
+                    content: p.content.startsWith("-") ? p.content.slice(1) : p.content,
+                });
+                deletions += 1;
+            } else if (p.kind === "hunk") {
+                lines.push({ kind: "hunk", content: p.content });
+            } else if (p.kind === "context") {
+                lines.push({
+                    kind: "context",
+                    content: p.content.startsWith(" ") ? p.content.slice(1) : p.content,
+                });
+            }
+        }
+        return { path, lines, additions, deletions };
+    }
+
+    const editsList = Array.isArray(input.Edits)
+        ? input.Edits
+        : Array.isArray(input.edits)
+          ? input.edits
+          : undefined;
+    if (editsList !== undefined && editsList.length > 0) {
+        for (let idx = 0; idx < editsList.length; idx += 1) {
+            const entry = editsList[idx];
+            if (entry === null || typeof entry !== "object" || Array.isArray(entry)) {
+                continue;
+            }
+            if (idx > 0 && lines.length > 0) {
+                lines.push({ kind: "hunk", content: `@@ edit ${idx + 1} @@` });
+            }
+            const oldText =
+                typeof entry.Target === "string"
+                    ? entry.Target
+                    : typeof entry.old_string === "string"
+                      ? entry.old_string
+                      : typeof entry.oldText === "string"
+                        ? entry.oldText
+                        : typeof entry.TargetContent === "string"
+                          ? entry.TargetContent
+                          : "";
+            const newText =
+                typeof entry.Replacement === "string"
+                    ? entry.Replacement
+                    : typeof entry.new_string === "string"
+                      ? entry.new_string
+                      : typeof entry.newText === "string"
+                        ? entry.newText
+                        : typeof entry.ReplacementContent === "string"
+                          ? entry.ReplacementContent
+                          : "";
+            pushReplacement(oldText, newText);
+        }
+        return { path, lines, additions, deletions };
+    }
+
+    const oldSingle =
+        typeof input.Target === "string"
+            ? input.Target
+            : typeof input.old_string === "string"
+              ? input.old_string
+              : typeof input.oldText === "string"
+                ? input.oldText
+                : typeof input.TargetContent === "string"
+                  ? input.TargetContent
+                  : undefined;
+    const newSingle =
+        typeof input.Replacement === "string"
+            ? input.Replacement
+            : typeof input.new_string === "string"
+              ? input.new_string
+              : typeof input.newText === "string"
+                ? input.newText
+                : typeof input.ReplacementContent === "string"
+                  ? input.ReplacementContent
+                  : undefined;
+
+    if (oldSingle !== undefined || newSingle !== undefined) {
+        pushReplacement(oldSingle ?? "", newSingle ?? "");
+        return { path, lines, additions, deletions };
+    }
+
+    const writeContent =
+        typeof input.Content === "string"
+            ? input.Content
+            : typeof input.content === "string"
+              ? input.content
+              : typeof input.CodeContent === "string"
+                ? input.CodeContent
+                : undefined;
+    if (writeContent !== undefined && writeContent.length > 0) {
+        pushReplacement("", writeContent);
+    }
+
+    return { path, lines, additions, deletions };
+}
+
+export function classifySemanticTool(toolName: string): SemanticToolKind {
     const lower = toolName.toLowerCase();
+    if (
+        lower.includes("event_wait") ||
+        lower.includes("wait_event") ||
+        lower.includes("wait_for_event") ||
+        lower.includes("agent_poll")
+    ) {
+        return "event_wait";
+    }
+    if (lower.includes("trigger") || lower.includes("schedule")) {
+        return "trigger";
+    }
+    if (
+        lower.includes("channel_send") ||
+        lower.includes("send_channel") ||
+        lower.includes("channel_binding") ||
+        lower.includes("bot_send")
+    ) {
+        return "channel";
+    }
     if (
         lower.includes("bash") ||
         lower.includes("shell") ||
         lower.includes("exec") ||
         lower.includes("command") ||
         lower.includes("terminal") ||
-        lower.includes("run")
+        lower === "run" ||
+        lower.endsWith("_run")
     ) {
         return "command";
     }
@@ -952,10 +1195,9 @@ function classifyToolAction(toolName: string): "command" | "edit" | "read" | "se
         lower.includes("edit") ||
         lower.includes("write") ||
         lower.includes("patch") ||
-        lower.includes("create") ||
-        lower.includes("delete") ||
-        lower.includes("apply") ||
-        lower.includes("replace")
+        lower.includes("replace") ||
+        lower.includes("create_file") ||
+        lower.includes("delete_file")
     ) {
         return "edit";
     }
@@ -970,15 +1212,94 @@ function classifyToolAction(toolName: string): "command" | "edit" | "read" | "se
     }
     if (
         lower.includes("read") ||
-        lower.includes("file") ||
-        lower.includes("view") ||
-        lower.includes("open") ||
-        lower.includes("list") ||
+        lower.includes("view_file") ||
+        lower.includes("open_file") ||
+        lower.includes("list_dir") ||
+        lower.includes("list_files") ||
         lower.includes("cat")
     ) {
         return "read";
     }
     return "other";
+}
+
+export function formatToolSubGroupLabel(category: SemanticToolKind, count: number): string {
+    switch (category) {
+        case "command":
+            return `Ran ${count} ${count === 1 ? "command" : "commands"}`;
+        case "read":
+            return `Read ${count} ${count === 1 ? "file" : "files"}`;
+        case "search":
+            return `Searched ${count} ${count === 1 ? "time" : "times"}`;
+        case "edit":
+            return `Edited ${count} ${count === 1 ? "file" : "files"}`;
+        case "event_wait":
+            return `Waited for ${count} ${count === 1 ? "event" : "events"}`;
+        case "trigger":
+            return `Managed ${count} ${count === 1 ? "trigger" : "triggers"}`;
+        case "channel":
+            return `Sent ${count} ${count === 1 ? "message" : "messages"}`;
+        case "other":
+            return `Ran ${count} ${count === 1 ? "action" : "actions"}`;
+    }
+}
+
+export function groupProcessSegments(items: readonly StepItem[]): ProcessSegment[] {
+    const segments: ProcessSegment[] = [];
+    let toolRun: ToolCallStepItem[] = [];
+    let toolRunCategory: SemanticToolKind | undefined;
+
+    const flushToolRun = (): void => {
+        if (toolRun.length === 0 || toolRunCategory === undefined) {
+            return;
+        }
+        segments.push({
+            kind: "tool_group",
+            id: `tgrp-${toolRun[0].id}`,
+            category: toolRunCategory,
+            label: formatToolSubGroupLabel(toolRunCategory, toolRun.length),
+            items: toolRun,
+        });
+        toolRun = [];
+        toolRunCategory = undefined;
+    };
+
+    for (const item of items) {
+        if (item.kind === "tool_call") {
+            const category = classifySemanticTool(item.toolName);
+            if (toolRunCategory !== undefined && toolRunCategory !== category) {
+                flushToolRun();
+            }
+            toolRunCategory = category;
+            toolRun.push(item);
+            continue;
+        }
+
+        flushToolRun();
+
+        switch (item.kind) {
+            case "thinking":
+                segments.push({ kind: "thinking", item });
+                break;
+            case "assistant_message":
+                segments.push({ kind: "commentary", item });
+                break;
+            case "agent_event":
+                segments.push({ kind: "agent_event", item });
+                break;
+            case "diff_summary":
+                segments.push({ kind: "diff_summary", item });
+                break;
+            case "approval":
+                segments.push({ kind: "approval", item });
+                break;
+            default:
+                break;
+        }
+    }
+
+    flushToolRun();
+    return segments;
 }
 
 function joinNaturalClauses(clauses: readonly string[]): string {
@@ -1001,7 +1322,7 @@ export function summarizeWorkGroupSemantic(items: readonly StepItem[]): string {
     let readCallCount = 0;
     const readFiles = new Set<string>();
     let searchCount = 0;
-    let otherToolCount = 0;
+    let otherActionCount = 0;
     let agentCount = 0;
     let diffFileCount = 0;
     let approvalCount = 0;
@@ -1010,7 +1331,7 @@ export function summarizeWorkGroupSemantic(items: readonly StepItem[]): string {
     for (const item of items) {
         switch (item.kind) {
             case "tool_call": {
-                const action = classifyToolAction(item.toolName);
+                const action = classifySemanticTool(item.toolName);
                 const filePath = extractToolFilePath(item.input);
                 if (action === "command") {
                     commandCount += 1;
@@ -1027,7 +1348,7 @@ export function summarizeWorkGroupSemantic(items: readonly StepItem[]): string {
                 } else if (action === "search") {
                     searchCount += 1;
                 } else {
-                    otherToolCount += 1;
+                    otherActionCount += 1;
                 }
                 break;
             }
@@ -1063,16 +1384,24 @@ export function summarizeWorkGroupSemantic(items: readonly StepItem[]): string {
         clauses.push(`read ${readCount} ${readCount === 1 ? "file" : "files"}`);
     }
     if (searchCount > 0) {
-        clauses.push(`ran ${searchCount} ${searchCount === 1 ? "search" : "searches"}`);
+        clauses.push(`searched ${searchCount} ${searchCount === 1 ? "time" : "times"}`);
     }
-    if (otherToolCount > 0) {
-        clauses.push(`called ${otherToolCount} ${otherToolCount === 1 ? "tool" : "tools"}`);
-    }
-    if (agentCount > 0) {
-        clauses.push(`coordinated ${agentCount} ${agentCount === 1 ? "subagent" : "subagents"}`);
-    }
-    if (approvalCount > 0) {
-        clauses.push(`checked ${approvalCount} ${approvalCount === 1 ? "approval" : "approvals"}`);
+
+    const combinedOther = otherActionCount + agentCount + approvalCount;
+    if (combinedOther > 0) {
+        if (clauses.length > 0) {
+            clauses.push(`${combinedOther} other ${combinedOther === 1 ? "action" : "actions"}`);
+        } else if (agentCount > 0 && otherActionCount === 0 && approvalCount === 0) {
+            clauses.push(
+                `coordinated ${agentCount} ${agentCount === 1 ? "subagent" : "subagents"}`,
+            );
+        } else if (approvalCount > 0 && otherActionCount === 0 && agentCount === 0) {
+            clauses.push(
+                `checked ${approvalCount} ${approvalCount === 1 ? "approval" : "approvals"}`,
+            );
+        } else {
+            clauses.push(`ran ${combinedOther} ${combinedOther === 1 ? "action" : "actions"}`);
+        }
     }
 
     if (clauses.length === 0 && thinkingCount > 0) {
@@ -1091,23 +1420,22 @@ export function summarizeWorkGroup(
     if (hasOnlyThinking) {
         if (isLive) {
             return elapsedText !== undefined && elapsedText.length > 0
-                ? `Reasoning for ${elapsedText}...`
-                : "Reasoning...";
+                ? `Thinking · ${elapsedText}`
+                : "Thinking";
         }
-        if (elapsedText !== undefined && elapsedText.length > 0) {
-            return `Reasoned for ${elapsedText} · ${items.length} ${items.length === 1 ? "step" : "steps"}`;
-        }
-        return `Reasoning · ${items.length} ${items.length === 1 ? "step" : "steps"}`;
+        return elapsedText !== undefined && elapsedText.length > 0
+            ? `Thought for ${elapsedText}`
+            : "Thought";
     }
 
-    const prefix =
-        elapsedText !== undefined && elapsedText.length > 0
-            ? `${isLive ? "Working" : "Worked"} for ${elapsedText}`
-            : isLive
-              ? "Working"
-              : "Worked";
-    const counts = summarizeWorkGroupCounts(items);
-    return `${prefix} · ${counts}`;
+    if (isLive) {
+        return elapsedText !== undefined && elapsedText.length > 0
+            ? `Working · ${elapsedText}`
+            : "Working";
+    }
+    return elapsedText !== undefined && elapsedText.length > 0
+        ? `Worked for ${elapsedText}`
+        : "Worked";
 }
 
 export function groupTranscriptBlocks(
@@ -1120,15 +1448,37 @@ export function groupTranscriptBlocks(
         turnById.set(turn.id, turn);
     }
 
+    const hasWorkInTurn = new Set<string>();
+    const lastWorkIndexByTurn = new Map<string, number>();
+    const lastAssistantIndexByTurn = new Map<string, number>();
     const lastAssistantIdByTurn = new Map<string, string>();
-    for (const item of items) {
-        if (item.kind === "assistant_message") {
+
+    for (let idx = 0; idx < items.length; idx += 1) {
+        const item = items[idx];
+        if (isInternalWorkItem(item) && "turnId" in item && item.turnId !== undefined) {
+            hasWorkInTurn.add(item.turnId);
+            lastWorkIndexByTurn.set(item.turnId, idx);
+        } else if (item.kind === "assistant_message") {
+            lastAssistantIndexByTurn.set(item.turnId, idx);
             lastAssistantIdByTurn.set(item.turnId, item.id);
         }
     }
 
+    const isIntermediateAssistant = (item: StepItem, idx: number): boolean => {
+        if (item.kind !== "assistant_message") {
+            return false;
+        }
+        if (!hasWorkInTurn.has(item.turnId)) {
+            return false;
+        }
+        const lastWorkIdx = lastWorkIndexByTurn.get(item.turnId) ?? -1;
+        const lastAssistantIdx = lastAssistantIndexByTurn.get(item.turnId) ?? -1;
+        return idx < lastWorkIdx || idx < lastAssistantIdx;
+    };
+
     const blocks: TranscriptBlock[] = [];
     let currentWork: StepItem[] = [];
+    let currentWorkTurnId: string | undefined;
 
     const flushWork = (atTail: boolean): void => {
         if (currentWork.length === 0) {
@@ -1138,9 +1488,10 @@ export function groupTranscriptBlocks(
         const hasStreaming = currentWork.some(
             (entry) =>
                 (entry.kind === "thinking" && entry.streaming === true) ||
+                (entry.kind === "assistant_message" && entry.streaming === true) ||
                 (entry.kind === "tool_call" && entry.status === "running"),
         );
-        const turnId = "turnId" in first ? first.turnId : undefined;
+        const turnId = currentWorkTurnId ?? ("turnId" in first ? first.turnId : undefined);
         const turn = turnId !== undefined ? turnById.get(turnId) : undefined;
         blocks.push({
             kind: "work_group",
@@ -1151,10 +1502,24 @@ export function groupTranscriptBlocks(
             isLive: hasStreaming || (atTail && isThreadRunning),
         });
         currentWork = [];
+        currentWorkTurnId = undefined;
     };
 
-    for (const item of items) {
-        if (isInternalWorkItem(item)) {
+    for (let idx = 0; idx < items.length; idx += 1) {
+        const item = items[idx];
+        if (isInternalWorkItem(item) || isIntermediateAssistant(item, idx)) {
+            const itemTurnId = "turnId" in item ? item.turnId : undefined;
+            if (
+                currentWork.length > 0 &&
+                currentWorkTurnId !== undefined &&
+                itemTurnId !== undefined &&
+                currentWorkTurnId !== itemTurnId
+            ) {
+                flushWork(false);
+            }
+            if (currentWork.length === 0) {
+                currentWorkTurnId = itemTurnId;
+            }
             currentWork.push(item);
         } else {
             flushWork(false);

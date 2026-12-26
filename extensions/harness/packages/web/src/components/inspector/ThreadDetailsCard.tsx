@@ -1,17 +1,21 @@
 import type {
+    BotStatusEntry,
     DiffFileRecord,
     DriverStatusEntry,
+    EventMatcher,
     ExecutionMode,
     InstanceStatusEntry,
     McpToolExposureMode,
     ProjectRecord,
     ProjectScriptRecord,
+    SessionChannelBinding,
     ThreadRecord,
     ThreadToolSurfaceStats,
+    TriggerRecord,
     TurnRecord,
     VcsStatusResponse,
 } from "@portable-devshell/harness-contracts";
-import { useEffect, useMemo, useState } from "react";
+import { createContext, useContext, useEffect, useMemo, useState } from "react";
 import {
     computeCacheHitPct,
     computeTokenUsageSummary,
@@ -20,19 +24,58 @@ import {
     formatTimeShort,
     resolveFriendlyModelLabel,
 } from "../../lib/format.js";
+import "../../styles/bots.css";
 import "../../styles/panels.css";
 import { BranchToolbar } from "../chat/BranchToolbar.js";
 import {
     BotIcon,
     ChevronRightIcon,
     FileDiffIcon,
+    LinkIcon,
     PlayIcon,
     PlusIcon,
     ProviderGlyph,
     RefreshIcon,
     SettingsIcon,
     SparklesIcon,
+    TrashIcon,
+    ZapIcon,
 } from "../ui/Icons.js";
+
+export interface ThreadAutomationContextValue {
+    readonly triggers: readonly TriggerRecord[];
+    readonly channelBindings: readonly SessionChannelBinding[];
+    readonly bots: readonly BotStatusEntry[];
+    readonly onSetTriggerEnabled?: (triggerId: string, enabled: boolean) => void | Promise<void>;
+    readonly onFireTrigger?: (triggerId: string) => void | Promise<void>;
+    readonly onDeleteTrigger?: (triggerId: string) => void | Promise<void>;
+    readonly onPromoteToBot?: (thread: ThreadRecord) => void | Promise<void>;
+    readonly onManageInBots?: (threadId: string) => void;
+}
+
+export const ThreadAutomationContext = createContext<ThreadAutomationContextValue | undefined>(
+    undefined,
+);
+
+function formatTriggerMatcherKind(matcher?: EventMatcher): string {
+    if (matcher === undefined) {
+        return "Trigger";
+    }
+    switch (matcher.kind) {
+        case "timer":
+            return matcher.cron !== undefined ? "Cron" : "Timer";
+        case "callback":
+            return "Callback";
+        case "task":
+            return "Task";
+        case "agent":
+            return "Agent";
+        case "channel":
+            return "Channel";
+        case "board":
+            return "Board";
+    }
+}
 
 export interface ThreadDetailsCardProps {
     open: boolean;
@@ -61,6 +104,14 @@ export interface ThreadDetailsCardProps {
     executionMode?: ExecutionMode;
     enableProgrammaticToolCalling?: boolean;
     onChangeExecutionMode?: (mode: ExecutionMode) => void;
+    triggers?: readonly TriggerRecord[];
+    channelBindings?: readonly SessionChannelBinding[];
+    bots?: readonly BotStatusEntry[];
+    onSetTriggerEnabled?: (triggerId: string, enabled: boolean) => void | Promise<void>;
+    onFireTrigger?: (triggerId: string) => void | Promise<void>;
+    onDeleteTrigger?: (triggerId: string) => void | Promise<void>;
+    onPromoteToBot?: (thread: ThreadRecord) => void | Promise<void>;
+    onManageInBots?: (threadId: string) => void;
 }
 
 function formatExecutionModeDisplay(mode: ExecutionMode): string {
@@ -167,7 +218,16 @@ export function ThreadDetailsCard({
     executionMode,
     enableProgrammaticToolCalling = false,
     onChangeExecutionMode,
+    triggers: propTriggers,
+    channelBindings: propChannelBindings,
+    bots: propBots,
+    onSetTriggerEnabled: propOnSetTriggerEnabled,
+    onFireTrigger: propOnFireTrigger,
+    onDeleteTrigger: propOnDeleteTrigger,
+    onPromoteToBot: propOnPromoteToBot,
+    onManageInBots: propOnManageInBots,
 }: ThreadDetailsCardProps) {
+    const automationCtx = useContext(ThreadAutomationContext);
     const [refreshingDriverIds, setRefreshingDriverIds] = useState<ReadonlySet<string>>(
         () => new Set(),
     );
@@ -235,9 +295,49 @@ export function ThreadDetailsCard({
         return () => clearInterval(timer);
     }, [open, usageLimits, cooldownUntilMs]);
 
+    const effectiveTriggers = useMemo(() => {
+        if (activeThread === undefined) {
+            return [];
+        }
+        const source = propTriggers ?? automationCtx?.triggers ?? [];
+        return source.filter((t) => t.threadId === activeThread.id);
+    }, [activeThread, propTriggers, automationCtx?.triggers]);
+
+    const effectiveBindings = useMemo(() => {
+        if (activeThread === undefined) {
+            return [];
+        }
+        const source = propChannelBindings ?? automationCtx?.channelBindings ?? [];
+        return source.filter((b) => b.threadId === activeThread.id);
+    }, [activeThread, propChannelBindings, automationCtx?.channelBindings]);
+
+    const effectiveBots = propBots ?? automationCtx?.bots ?? [];
+    const effectiveOnSetTriggerEnabled =
+        propOnSetTriggerEnabled ?? automationCtx?.onSetTriggerEnabled;
+    const effectiveOnFireTrigger = propOnFireTrigger ?? automationCtx?.onFireTrigger;
+    const effectiveOnDeleteTrigger = propOnDeleteTrigger ?? automationCtx?.onDeleteTrigger;
+    const effectiveOnPromoteToBot = propOnPromoteToBot ?? automationCtx?.onPromoteToBot;
+    const effectiveOnManageInBots = propOnManageInBots ?? automationCtx?.onManageInBots;
+
+    const botById = useMemo(() => {
+        const map = new Map<string, BotStatusEntry>();
+        for (const entry of effectiveBots) {
+            map.set(entry.config.id, entry);
+        }
+        return map;
+    }, [effectiveBots]);
+
     if (!open || activeThread === undefined) {
         return null;
     }
+
+    const isBotSession = activeThread.isBot === true || activeThread.origin === "bot";
+    const showAutomationBlock =
+        isBotSession ||
+        effectiveTriggers.length > 0 ||
+        effectiveBindings.length > 0 ||
+        effectiveOnPromoteToBot !== undefined ||
+        effectiveOnManageInBots !== undefined;
 
     const totalAdd = diffFiles.reduce((sum, f) => sum + f.additions, 0);
     const totalDel = diffFiles.reduce((sum, f) => sum + f.deletions, 0);
@@ -738,6 +838,156 @@ export function ThreadDetailsCard({
                     </div>
                 ) : null}
             </div>
+
+            {showAutomationBlock ? (
+                <>
+                    <div className="details-divider" />
+
+                    {/* Block 5: Automation & Channels */}
+                    <div className="details-block" data-testid="details-automation-section">
+                        <div className="details-automation-head">
+                            <span className="details-automation-title">
+                                <ZapIcon size={12} />
+                                <span>Automation &amp; Channels</span>
+                            </span>
+                            {isBotSession ? (
+                                <span className="details-automation-bot-pill">Bot</span>
+                            ) : null}
+                        </div>
+
+                        {effectiveBindings.length > 0 ? (
+                            <div
+                                className="details-automation-badges"
+                                data-testid="details-bound-channels"
+                            >
+                                {effectiveBindings.map((binding) => {
+                                    const channel = botById.get(binding.channelId);
+                                    const label =
+                                        binding.label ?? channel?.config.name ?? binding.channelId;
+                                    return (
+                                        <span
+                                            key={binding.id}
+                                            className="details-channel-pill"
+                                            title={
+                                                binding.targetChatId !== undefined
+                                                    ? `${label} (${binding.targetChatId})`
+                                                    : label
+                                            }
+                                        >
+                                            <LinkIcon size={10} />
+                                            <span>{label}</span>
+                                        </span>
+                                    );
+                                })}
+                            </div>
+                        ) : null}
+
+                        {effectiveTriggers.length > 0 ? (
+                            <div
+                                className="details-triggers-list"
+                                data-testid="details-triggers-list"
+                            >
+                                {effectiveTriggers.map((trig) => (
+                                    <div
+                                        key={trig.id}
+                                        className="details-trigger-item"
+                                        data-testid={`details-trigger-${trig.id}`}
+                                    >
+                                        <div className="details-trigger-item-copy">
+                                            <span
+                                                className="details-trigger-item-name"
+                                                title={trig.label}
+                                            >
+                                                {trig.label}
+                                            </span>
+                                            <span className="details-trigger-item-kind">
+                                                {formatTriggerMatcherKind(trig.matchers[0])}
+                                            </span>
+                                        </div>
+
+                                        <div className="details-trigger-item-actions">
+                                            {effectiveOnSetTriggerEnabled !== undefined ? (
+                                                <button
+                                                    type="button"
+                                                    role="switch"
+                                                    aria-checked={trig.enabled}
+                                                    aria-label={`Toggle trigger ${trig.label}`}
+                                                    className={`details-mini-switch${trig.enabled ? " details-mini-switch--on" : ""}`}
+                                                    onClick={() =>
+                                                        void effectiveOnSetTriggerEnabled(
+                                                            trig.id,
+                                                            !trig.enabled,
+                                                        )
+                                                    }
+                                                />
+                                            ) : null}
+                                            {effectiveOnFireTrigger !== undefined ? (
+                                                <button
+                                                    type="button"
+                                                    className="details-mini-icon-btn"
+                                                    aria-label={`Fire trigger ${trig.label}`}
+                                                    title="Fire trigger now"
+                                                    onClick={() =>
+                                                        void effectiveOnFireTrigger(trig.id)
+                                                    }
+                                                >
+                                                    <PlayIcon size={10} />
+                                                </button>
+                                            ) : null}
+                                            {effectiveOnDeleteTrigger !== undefined ? (
+                                                <button
+                                                    type="button"
+                                                    className="details-mini-icon-btn details-mini-icon-btn--danger"
+                                                    aria-label={`Delete trigger ${trig.label}`}
+                                                    title="Delete trigger"
+                                                    onClick={() =>
+                                                        void effectiveOnDeleteTrigger(trig.id)
+                                                    }
+                                                >
+                                                    <TrashIcon size={10} />
+                                                </button>
+                                            ) : null}
+                                        </div>
+                                    </div>
+                                ))}
+                            </div>
+                        ) : effectiveBindings.length === 0 ? (
+                            <div className="details-automation-empty">
+                                No triggers or channels bound.
+                            </div>
+                        ) : null}
+
+                        {!isBotSession && effectiveOnPromoteToBot !== undefined ? (
+                            <button
+                                type="button"
+                                className="details-action-row"
+                                data-testid="details-promote-bot-btn"
+                                onClick={() => void effectiveOnPromoteToBot(activeThread)}
+                            >
+                                <BotIcon size={13} className="details-row-icon" />
+                                <span className="details-row-text">Promote to Bot Session</span>
+                                <ChevronRightIcon size={12} className="details-row-chevron" />
+                            </button>
+                        ) : null}
+
+                        {effectiveOnManageInBots !== undefined &&
+                        (isBotSession ||
+                            effectiveTriggers.length > 0 ||
+                            effectiveBindings.length > 0) ? (
+                            <button
+                                type="button"
+                                className="details-action-row"
+                                data-testid="details-manage-bots-btn"
+                                onClick={() => effectiveOnManageInBots(activeThread.id)}
+                            >
+                                <BotIcon size={13} className="details-row-icon" />
+                                <span className="details-row-text">Manage in Bots</span>
+                                <ChevronRightIcon size={12} className="details-row-chevron" />
+                            </button>
+                        ) : null}
+                    </div>
+                </>
+            ) : null}
         </aside>
     );
 }

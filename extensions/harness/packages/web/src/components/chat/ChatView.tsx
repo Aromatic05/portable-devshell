@@ -517,9 +517,14 @@ export function ChatView({
         setIsAtBottom(nearBottom);
     });
 
+    const lastItem = items.length > 0 ? items[items.length - 1] : undefined;
     const lastItemLen =
-        items.length > 0 && "text" in items[items.length - 1]
-            ? (items[items.length - 1] as { text: string }).text.length
+        lastItem !== undefined
+            ? "text" in lastItem
+                ? lastItem.text.length
+                : lastItem.kind === "tool_call"
+                  ? (lastItem.output?.length ?? 0)
+                  : 0
             : 0;
 
     useLayoutEffect(() => {
@@ -1138,50 +1143,73 @@ export function ChatView({
                                 </span>
                             </div>
                         ) : (
-                            transcriptBlocks.map((block) => {
-                                if (block.kind === "work_group") {
-                                    const containsMatch =
-                                        activeMatchItemId !== undefined &&
-                                        block.items.some((entry) => entry.id === activeMatchItemId);
+                            (() => {
+                                const effectivePlanSteps =
+                                    threadDetail?.planSteps !== undefined &&
+                                    threadDetail.planSteps.length > 0
+                                        ? threadDetail.planSteps
+                                        : activeThread.planSteps;
+                                let lastWorkGroupIdx = -1;
+                                for (let i = transcriptBlocks.length - 1; i >= 0; i -= 1) {
+                                    if (transcriptBlocks[i].kind === "work_group") {
+                                        lastWorkGroupIdx = i;
+                                        break;
+                                    }
+                                }
+                                return transcriptBlocks.map((block, blockIdx) => {
+                                    if (block.kind === "work_group") {
+                                        const containsMatch =
+                                            activeMatchItemId !== undefined &&
+                                            block.items.some(
+                                                (entry) => entry.id === activeMatchItemId,
+                                            );
+                                        return (
+                                            <TurnWorkGroup
+                                                key={block.id}
+                                                groupId={block.id}
+                                                items={block.items}
+                                                isLive={block.isLive}
+                                                turn={block.turn}
+                                                planSteps={
+                                                    blockIdx === lastWorkGroupIdx
+                                                        ? effectivePlanSteps
+                                                        : undefined
+                                                }
+                                                toolCallVisibility={
+                                                    effectiveGlobalSettings.toolCallVisibility
+                                                }
+                                                timestampFormat={
+                                                    effectiveGlobalSettings.timestampFormat
+                                                }
+                                                forceExpanded={containsMatch}
+                                                highlightedItemId={activeMatchItemId}
+                                                onJumpToPath={handleJumpToPath}
+                                                onOpenDiffTab={onOpenDiffSheet}
+                                                onOpenFile={onOpenFile}
+                                                onRunCommand={onRunCommand}
+                                            />
+                                        );
+                                    }
                                     return (
-                                        <TurnWorkGroup
-                                            key={block.id}
-                                            groupId={block.id}
-                                            items={block.items}
-                                            isLive={block.isLive}
+                                        <StepItemView
+                                            key={block.item.id}
+                                            item={block.item}
                                             turn={block.turn}
-                                            toolCallVisibility={
-                                                effectiveGlobalSettings.toolCallVisibility
-                                            }
+                                            showTurnFooter={block.showTurnFooter}
+                                            canRollback={canRollback}
+                                            highlighted={activeMatchItemId === block.item.id}
                                             timestampFormat={
                                                 effectiveGlobalSettings.timestampFormat
                                             }
-                                            forceExpanded={containsMatch}
-                                            highlightedItemId={activeMatchItemId}
                                             onJumpToPath={handleJumpToPath}
                                             onOpenDiffTab={onOpenDiffSheet}
+                                            onRollbackTurn={handleRollback}
                                             onOpenFile={onOpenFile}
                                             onRunCommand={onRunCommand}
                                         />
                                     );
-                                }
-                                return (
-                                    <StepItemView
-                                        key={block.item.id}
-                                        item={block.item}
-                                        turn={block.turn}
-                                        showTurnFooter={block.showTurnFooter}
-                                        canRollback={canRollback}
-                                        highlighted={activeMatchItemId === block.item.id}
-                                        timestampFormat={effectiveGlobalSettings.timestampFormat}
-                                        onJumpToPath={handleJumpToPath}
-                                        onOpenDiffTab={onOpenDiffSheet}
-                                        onRollbackTurn={handleRollback}
-                                        onOpenFile={onOpenFile}
-                                        onRunCommand={onRunCommand}
-                                    />
-                                );
-                            })
+                                });
+                            })()
                         )}
                         {turns
                             .filter(

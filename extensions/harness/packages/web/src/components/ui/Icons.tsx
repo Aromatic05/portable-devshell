@@ -538,6 +538,32 @@ export function FolderIcon({ size = 14, ...props }: IconProps) {
     );
 }
 
+export function FolderPlusIcon({ size = 15, ...props }: IconProps) {
+    return (
+        <svg {...baseProps(size, props)}>
+            <path d="M3 6.5C3 5.4 3.9 4.5 5 4.5H9.2L11.2 6.8H19C20.1 6.8 21 7.7 21 8.8V17.5C21 18.6 20.1 19.5 19 19.5H5C3.9 19.5 3 18.6 3 17.5V6.5Z" />
+            <path d="M12 10.5V16M9.25 13.25H14.75" />
+        </svg>
+    );
+}
+
+export function ZapIcon({ size = 14, ...props }: IconProps) {
+    return (
+        <svg {...baseProps(size, props)}>
+            <path d="M13 2.5L4.5 13.5H11.5L10.5 21.5L19.5 10.5H12.5L13 2.5Z" />
+        </svg>
+    );
+}
+
+export function LinkIcon({ size = 14, ...props }: IconProps) {
+    return (
+        <svg {...baseProps(size, props)}>
+            <path d="M10 13.5a4.5 4.5 0 0 0 6.4 0l2.6-2.6a4.5 4.5 0 0 0-6.4-6.4l-1.5 1.5" />
+            <path d="M14 10.5a4.5 4.5 0 0 0-6.4 0l-2.6 2.6a4.5 4.5 0 0 0 6.4 6.4l1.5-1.5" />
+        </svg>
+    );
+}
+
 export function FileIcon({ size = 14, ...props }: IconProps) {
     return (
         <svg {...baseProps(size, props)}>
@@ -666,6 +692,25 @@ export function ClockIcon({ size = 13, ...props }: IconProps) {
         <svg {...baseProps(size, props)}>
             <circle cx="12" cy="12" r="8.5" />
             <path d="M12 7.5V12L15 14" />
+        </svg>
+    );
+}
+
+export function WrenchIcon({ size = 13, ...props }: IconProps) {
+    return (
+        <svg {...baseProps(size, props)}>
+            <path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z" />
+        </svg>
+    );
+}
+
+export function ListChecksIcon({ size = 13, ...props }: IconProps) {
+    return (
+        <svg {...baseProps(size, props)}>
+            <path d="M3.5 6.5L5 8L8 4.5" />
+            <path d="M3.5 12.5L5 14L8 10.5" />
+            <path d="M3.5 18.5L5 20L8 16.5" />
+            <path d="M11 6.5H20.5M11 12.5H20.5M11 18.5H20.5" />
         </svg>
     );
 }

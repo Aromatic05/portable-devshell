@@ -3515,4 +3515,295 @@ describe("HarnessClient & ConnectionSupervisor", () => {
         assert.deepEqual(await answerPromise, { ok: true });
         client.disconnect();
     });
+
+    it("projects triggers, channel bindings, plan steps, capped tool_call output deltas, and trigger/channel commands", async () => {
+        const initial = createInitialHarnessClientState();
+        const trigger1 = {
+            id: "trg_1",
+            threadId: "thr_1",
+            label: "Nightly CI Watch",
+            enabled: true,
+            once: false,
+            match: "any" as const,
+            matchers: [{ kind: "timer" as const, cron: "0 2 * * *" }],
+            deliveryMode: "followUp" as const,
+            contextMode: "shared" as const,
+            prompt: "Check CI",
+            triggerCount: 0,
+            createdAt: "2026-01-01T00:00:00.000Z",
+            updatedAt: "2026-01-01T00:00:00.000Z",
+        };
+        const binding1 = {
+            id: "bnd_1",
+            threadId: "thr_1",
+            channelId: "ch_tg",
+            label: "Ops Telegram",
+            targetChatId: "12345",
+            inboundEnabled: true,
+            outboundEnabled: true,
+            replyMode: "fallback" as const,
+            createdAt: "2026-01-01T00:00:00.000Z",
+            updatedAt: "2026-01-01T00:00:00.000Z",
+        };
+        const steps1 = [
+            { id: "s1", title: "Inspect contracts", status: "done" as const },
+            { id: "s2", title: "Wire client runtime", status: "in_progress" as const },
+        ];
+
+        const afterShell = applyShellSnapshot(
+            initial,
+            makeShellSnapshot({
+                seq: 10,
+                threads: [makeThread("thr_1")],
+                triggers: [trigger1],
+                channelBindings: [binding1],
+            }),
+        );
+        assert.deepEqual(afterShell.triggers, [trigger1]);
+        assert.deepEqual(afterShell.channelBindings, [binding1]);
+
+        const afterThread = applyThreadSnapshot(
+            setActiveThread(afterShell, "thr_1"),
+            makeThreadSnapshot({
+                seq: 10,
+                thread: makeThread("thr_1"),
+                triggers: [trigger1],
+                channelBindings: [binding1],
+                planSteps: steps1,
+                items: [
+                    {
+                        kind: "tool_call",
+                        id: "tc_stream",
+                        threadId: "thr_1",
+                        turnId: "turn_1",
+                        seq: 1,
+                        callId: "call_stream",
+                        toolName: "ds_bash_run",
+                        source: "bridge",
+                        input: { command: "pnpm test" },
+                        status: "running",
+                        exitCode: undefined,
+                        createdAt: "2026-01-01T00:00:01.000Z",
+                    },
+                ],
+            }),
+        );
+        assert.deepEqual(afterThread.threadDetails.thr_1?.triggers, [trigger1]);
+        assert.deepEqual(afterThread.threadDetails.thr_1?.channelBindings, [binding1]);
+        assert.deepEqual(afterThread.threadDetails.thr_1?.planSteps, steps1);
+
+        // Stream output deltas and verify appending + 512KB cap while preserving fields
+        const afterDelta1 = applyEventEnvelope(afterThread, {
+            seq: 11,
+            eventLogId: "log_v1",
+            timestamp: "2026-01-01T00:00:02.000Z",
+            threadId: "thr_1",
+            event: {
+                type: "item.delta",
+                threadId: "thr_1",
+                turnId: "turn_1",
+                itemId: "tc_stream",
+                field: "output",
+                delta: "line 1\n",
+            },
+        });
+        const afterDelta2 = applyEventEnvelope(afterDelta1, {
+            seq: 12,
+            eventLogId: "log_v1",
+            timestamp: "2026-01-01T00:00:03.000Z",
+            threadId: "thr_1",
+            event: {
+                type: "item.delta",
+                threadId: "thr_1",
+                turnId: "turn_1",
+                itemId: "tc_stream",
+                field: "output",
+                delta: "line 2\n",
+            },
+        });
+        const streamedItem = afterDelta2.threadDetails.thr_1?.items[0];
+        assert.equal(streamedItem?.kind, "tool_call");
+        if (streamedItem?.kind === "tool_call") {
+            assert.equal(streamedItem.output, "line 1\nline 2\n");
+            assert.equal(streamedItem.toolName, "ds_bash_run");
+            assert.deepEqual(streamedItem.input, { command: "pnpm test" });
+        }
+
+        // Verify 512KB cap on very large output delta
+        const bigChunk = "x".repeat(600 * 1024) + "TAIL_MARKER";
+        const afterBigDelta = applyEventEnvelope(afterDelta2, {
+            seq: 13,
+            eventLogId: "log_v1",
+            timestamp: "2026-01-01T00:00:04.000Z",
+            threadId: "thr_1",
+            event: {
+                type: "item.delta",
+                threadId: "thr_1",
+                turnId: "turn_1",
+                itemId: "tc_stream",
+                field: "output",
+                delta: bigChunk,
+            },
+        });
+        const cappedItem = afterBigDelta.threadDetails.thr_1?.items[0];
+        assert.equal(cappedItem?.kind, "tool_call");
+        if (cappedItem?.kind === "tool_call") {
+            assert.ok((cappedItem.output?.length ?? 0) <= 512 * 1024);
+            assert.ok(cappedItem.output?.endsWith("TAIL_MARKER"));
+        }
+
+        // Handle triggers.updated, channel_bindings.updated, thread.plan_updated
+        const trigger2 = { ...trigger1, id: "trg_2", label: "Deploy Watch" };
+        const afterTriggers = applyEventEnvelope(afterBigDelta, {
+            seq: 14,
+            eventLogId: "log_v1",
+            timestamp: "2026-01-01T00:00:05.000Z",
+            threadId: "thr_1",
+            event: {
+                type: "triggers.updated",
+                threadId: "thr_1",
+                triggers: [trigger1, trigger2],
+            },
+        });
+        assert.equal(afterTriggers.triggers.length, 2);
+        assert.equal(afterTriggers.threadDetails.thr_1?.triggers.length, 2);
+
+        const afterBindings = applyEventEnvelope(afterTriggers, {
+            seq: 15,
+            eventLogId: "log_v1",
+            timestamp: "2026-01-01T00:00:06.000Z",
+            threadId: "thr_1",
+            event: {
+                type: "channel_bindings.updated",
+                threadId: "thr_1",
+                bindings: [],
+            },
+        });
+        assert.equal(afterBindings.channelBindings.length, 0);
+        assert.equal(afterBindings.threadDetails.thr_1?.channelBindings.length, 0);
+
+        const steps2 = [
+            { id: "s1", title: "Inspect contracts", status: "done" as const },
+            { id: "s2", title: "Wire client runtime", status: "done" as const },
+        ];
+        const afterPlan = applyEventEnvelope(afterBindings, {
+            seq: 16,
+            eventLogId: "log_v1",
+            timestamp: "2026-01-01T00:00:07.000Z",
+            threadId: "thr_1",
+            event: {
+                type: "thread.plan_updated",
+                threadId: "thr_1",
+                steps: steps2,
+            },
+        });
+        assert.deepEqual(afterPlan.threadDetails.thr_1?.planSteps, steps2);
+        assert.deepEqual(afterPlan.threads.thr_1?.planSteps, steps2);
+
+        // Verify trigger/channel/bot thread commands on HarnessClient
+        const sockets: FakeWebSocket[] = [];
+        const client = new HarnessClient({
+            baseUrl: "http://127.0.0.1:4310",
+            webSocketFactory: (url) => {
+                const ws = new FakeWebSocket(url);
+                sockets.push(ws);
+                return ws;
+            },
+        });
+        client.connect();
+        sockets[0].open();
+        sockets[0].receiveServer({
+            type: "hello_ok",
+            protocolVersion: HARNESS_PROTOCOL_VERSION,
+            serverVersion: "0.1.0",
+            eventLogId: "log_trg",
+            latestSeq: 1,
+        });
+
+        const sendAndAck = async (promise: Promise<unknown>, expectedType: string) => {
+            const cmdMsg = [...sockets[0].sent]
+                .reverse()
+                .find(
+                    (msg): msg is Extract<WsClientMessage, { type: "command" }> =>
+                        msg.type === "command" && msg.command.type === expectedType,
+                );
+            assert.ok(cmdMsg !== undefined, `Expected command ${expectedType}`);
+            sockets[0].receiveServer({
+                type: "command_ack",
+                requestId: cmdMsg.requestId,
+                result: { ok: true },
+            });
+            await promise;
+            return cmdMsg.command;
+        };
+
+        const c1 = await sendAndAck(
+            client.upsertTrigger({
+                threadId: "thr_1",
+                label: "Watch build",
+                matchers: [{ kind: "timer", afterMs: 5000 }],
+            }),
+            "trigger.upsert",
+        );
+        assert.equal(c1.type, "trigger.upsert");
+
+        const c2 = await sendAndAck(
+            client.setTriggerEnabled("trg_1", false),
+            "trigger.set_enabled",
+        );
+        assert.deepEqual(c2, { type: "trigger.set_enabled", triggerId: "trg_1", enabled: false });
+
+        const c3 = await sendAndAck(client.fireTrigger("trg_1", { manual: true }), "trigger.fire");
+        assert.deepEqual(c3, {
+            type: "trigger.fire",
+            triggerId: "trg_1",
+            payload: { manual: true },
+        });
+
+        const c4 = await sendAndAck(client.deleteTrigger("trg_1"), "trigger.delete");
+        assert.deepEqual(c4, { type: "trigger.delete", triggerId: "trg_1" });
+
+        const c5 = await sendAndAck(
+            client.upsertChannelBinding({
+                threadId: "thr_1",
+                channelId: "ch_tg",
+                replyMode: "explicit_only",
+            }),
+            "channel_binding.upsert",
+        );
+        assert.equal(c5.type, "channel_binding.upsert");
+
+        const c6 = await sendAndAck(client.deleteChannelBinding("bnd_1"), "channel_binding.delete");
+        assert.deepEqual(c6, { type: "channel_binding.delete", bindingId: "bnd_1" });
+
+        const c7 = await sendAndAck(
+            client.createThread({
+                projectId: "proj_1",
+                isBot: true,
+                botPersona: { name: "Ops Bot", enabled: true },
+            }),
+            "thread.create",
+        );
+        assert.equal(c7.type, "thread.create");
+        if (c7.type === "thread.create") {
+            assert.equal(c7.isBot, true);
+            assert.deepEqual(c7.botPersona, { name: "Ops Bot", enabled: true });
+        }
+
+        const c8 = await sendAndAck(
+            client.updateThread({
+                threadId: "thr_1",
+                isBot: false,
+                botPersona: null,
+            }),
+            "thread.update",
+        );
+        assert.equal(c8.type, "thread.update");
+        if (c8.type === "thread.update") {
+            assert.equal(c8.isBot, false);
+            assert.equal(c8.botPersona, null);
+        }
+
+        client.disconnect();
+    });
 });

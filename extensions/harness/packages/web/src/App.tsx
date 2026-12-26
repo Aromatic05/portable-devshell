@@ -3,6 +3,7 @@ import type {
     ApprovalProfile,
     AttachmentRecord,
     BotConfigRecord,
+    BotPersona,
     DiffFileRecord,
     DirectoryBrowseResponse,
     DriverInstanceConfig,
@@ -20,9 +21,15 @@ import type {
     VcsStatusResponse,
 } from "@portable-devshell/harness-contracts";
 import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
+import type {
+    CreateBotSessionInput,
+    UpsertChannelBindingInput,
+    UpsertTriggerInput,
+} from "./components/bots/BotsView.js";
 import { ChatView } from "./components/chat/ChatView.js";
 import type { ResolveApprovalPayload } from "./components/chat/ComposerBanner.js";
 import type { AnswerQuestionPayload } from "./components/chat/QuestionBanner.js";
+import { ThreadAutomationContext } from "./components/inspector/ThreadDetailsCard.js";
 import type { WorkspacePanelKind, WorkspaceTab } from "./components/inspector/WorkspaceSheet.js";
 import type { CommandPaletteInitialView } from "./components/modals/CommandPalette.js";
 import { NewProjectModal, pickPreferredInstanceName } from "./components/modals/NewProjectModal.js";
@@ -209,10 +216,22 @@ function createWorkspaceTab(kind: WorkspacePanelKind): WorkspaceTab {
 }
 
 function HarnessWorkspace({ client: injectedClient }: AppProps) {
-    const { client, state } = useHarnessClient(injectedClient);
+    const {
+        client,
+        state,
+        createThread,
+        updateThread,
+        upsertTrigger,
+        deleteTrigger,
+        setTriggerEnabled,
+        fireTrigger,
+        upsertChannelBinding,
+        deleteChannelBinding,
+    } = useHarnessClient(injectedClient);
 
     const [theme, setTheme] = useState<ThemeMode>(() => getStoredTheme());
     const [activeView, setActiveView] = useState<"chat" | "bots">("chat");
+    const [selectedBotSessionId, setSelectedBotSessionId] = useState<string | undefined>(undefined);
     const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
     const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
     const [showLaunchpad, setShowLaunchpad] = useState(false);
@@ -286,10 +305,17 @@ function HarnessWorkspace({ client: injectedClient }: AppProps) {
         () => state.pendingQuestions.filter((item) => item.status === "pending"),
         [state.pendingQuestions],
     );
-    const botThreads = useMemo(
-        () => threads.filter((thread) => thread.origin === "bot"),
-        [threads],
-    );
+    const botThreads = useMemo(() => {
+        const triggerThreadIds = new Set(state.triggers.map((t) => t.threadId));
+        const bindingThreadIds = new Set(state.channelBindings.map((b) => b.threadId));
+        return threads.filter(
+            (thread) =>
+                thread.isBot === true ||
+                thread.origin === "bot" ||
+                triggerThreadIds.has(thread.id) ||
+                bindingThreadIds.has(thread.id),
+        );
+    }, [threads, state.triggers, state.channelBindings]);
     const runningBotsCount = useMemo(
         () => state.bots.filter((bot) => bot.status === "running").length,
         [state.bots],
@@ -1478,6 +1504,113 @@ function HarnessWorkspace({ client: injectedClient }: AppProps) {
         client.testBot(botId),
     );
 
+    const handleCreateBotSession = useStableCallback(
+        async (input: CreateBotSessionInput): Promise<string | undefined> => {
+            const resolvedDriverId =
+                input.driverInstanceId ?? pickBestDefaultDriver(state.drivers)?.config.id;
+            const result = await createThread({
+                projectId: input.projectId,
+                title: input.name,
+                origin: "bot",
+                isBot: true,
+                botPersona: {
+                    name: input.name,
+                    ...(input.description !== undefined ? { description: input.description } : {}),
+                    ...(input.systemPrompt !== undefined
+                        ? { systemPrompt: input.systemPrompt }
+                        : {}),
+                    enabled: true,
+                },
+                ...(resolvedDriverId !== undefined ? { driverInstanceId: resolvedDriverId } : {}),
+                ...(input.model !== undefined ? { model: input.model } : {}),
+                approvalProfile:
+                    input.approvalProfile ?? state.globalSettings.defaultApprovalProfile,
+                executionMode: input.executionMode ?? state.globalSettings.defaultExecutionMode,
+                worktree: false,
+            });
+            return extractCreatedThreadId(result);
+        },
+    );
+
+    const handleUpdateThreadBot = useStableCallback(
+        async (
+            threadId: string,
+            patch: { title?: string; isBot?: boolean; botPersona?: BotPersona | null },
+        ): Promise<void> => {
+            await updateThread({ threadId, ...patch });
+        },
+    );
+
+    const handleUpsertTrigger = useStableCallback(
+        async (input: UpsertTriggerInput): Promise<void> => {
+            await upsertTrigger(input);
+        },
+    );
+
+    const handleDeleteTrigger = useStableCallback(async (triggerId: string): Promise<void> => {
+        try {
+            await deleteTrigger(triggerId);
+        } catch (err: unknown) {
+            reportCommandError(err);
+        }
+    });
+
+    const handleSetTriggerEnabled = useStableCallback(
+        async (triggerId: string, enabled: boolean): Promise<void> => {
+            try {
+                await setTriggerEnabled(triggerId, enabled);
+            } catch (err: unknown) {
+                reportCommandError(err);
+            }
+        },
+    );
+
+    const handleFireTrigger = useStableCallback(async (triggerId: string): Promise<void> => {
+        try {
+            await fireTrigger(triggerId);
+        } catch (err: unknown) {
+            reportCommandError(err);
+        }
+    });
+
+    const handleUpsertChannelBinding = useStableCallback(
+        async (input: UpsertChannelBindingInput): Promise<void> => {
+            await upsertChannelBinding(input);
+        },
+    );
+
+    const handleDeleteChannelBinding = useStableCallback(
+        async (bindingId: string): Promise<void> => {
+            try {
+                await deleteChannelBinding(bindingId);
+            } catch (err: unknown) {
+                reportCommandError(err);
+            }
+        },
+    );
+
+    const handlePromoteToBot = useStableCallback(async (thread: ThreadRecord): Promise<void> => {
+        try {
+            await updateThread({
+                threadId: thread.id,
+                isBot: true,
+                botPersona: thread.botPersona ?? {
+                    name: thread.title,
+                    enabled: true,
+                },
+            });
+        } catch (err: unknown) {
+            reportCommandError(err);
+        }
+    });
+
+    const handleManageInBots = useStableCallback((threadId: string): void => {
+        setSelectedBotSessionId(threadId);
+        setActiveView("bots");
+        setSheetOpen(false);
+        setMobileSidebarOpen(false);
+    });
+
     const handleInitGitProject = useStableCallback(
         async (input: { name: string; instance?: string; parentDir?: string }): Promise<void> => {
             await client.initGitProject(input);
@@ -1695,6 +1828,49 @@ function HarnessWorkspace({ client: injectedClient }: AppProps) {
 
     const diffComments = activeDetail?.diffComments ?? [];
 
+    const mergedTriggers = useMemo(() => {
+        const byId = new Map(state.triggers.map((t) => [t.id, t]));
+        if (activeDetail !== undefined) {
+            for (const trig of activeDetail.triggers) {
+                byId.set(trig.id, trig);
+            }
+        }
+        return Array.from(byId.values());
+    }, [state.triggers, activeDetail]);
+
+    const mergedChannelBindings = useMemo(() => {
+        const byId = new Map(state.channelBindings.map((b) => [b.id, b]));
+        if (activeDetail !== undefined) {
+            for (const binding of activeDetail.channelBindings) {
+                byId.set(binding.id, binding);
+            }
+        }
+        return Array.from(byId.values());
+    }, [state.channelBindings, activeDetail]);
+
+    const threadAutomationContextValue = useMemo(
+        () => ({
+            triggers: mergedTriggers,
+            channelBindings: mergedChannelBindings,
+            bots: state.bots,
+            onSetTriggerEnabled: handleSetTriggerEnabled,
+            onFireTrigger: handleFireTrigger,
+            onDeleteTrigger: handleDeleteTrigger,
+            onPromoteToBot: handlePromoteToBot,
+            onManageInBots: handleManageInBots,
+        }),
+        [
+            mergedTriggers,
+            mergedChannelBindings,
+            state.bots,
+            handleSetTriggerEnabled,
+            handleFireTrigger,
+            handleDeleteTrigger,
+            handlePromoteToBot,
+            handleManageInBots,
+        ],
+    );
+
     const effectiveSheetOpen = sheetOpen && activeView !== "bots";
 
     const shellClasses = [
@@ -1725,6 +1901,7 @@ function HarnessWorkspace({ client: injectedClient }: AppProps) {
                 activeView={activeView}
                 botsCount={state.bots.length}
                 runningBotsCount={runningBotsCount}
+                botSessionsCount={botThreads.length}
                 confirmThreadDelete={state.globalSettings.confirmThreadDelete}
                 pinnedThreadIds={pinnedSet}
                 theme={theme}
@@ -1766,6 +1943,18 @@ function HarnessWorkspace({ client: injectedClient }: AppProps) {
                         projects={projects}
                         drivers={state.drivers}
                         botThreads={botThreads}
+                        allThreads={threads}
+                        triggers={mergedTriggers}
+                        channelBindings={mergedChannelBindings}
+                        initialSelectedSessionId={selectedBotSessionId}
+                        onCreateBotSession={handleCreateBotSession}
+                        onUpdateThreadBot={handleUpdateThreadBot}
+                        onUpsertTrigger={handleUpsertTrigger}
+                        onDeleteTrigger={handleDeleteTrigger}
+                        onSetTriggerEnabled={handleSetTriggerEnabled}
+                        onFireTrigger={handleFireTrigger}
+                        onUpsertChannelBinding={handleUpsertChannelBinding}
+                        onDeleteChannelBinding={handleDeleteChannelBinding}
                         onUpsertBot={handleUpsertBot}
                         onDeleteBot={handleDeleteBot}
                         onSetBotEnabled={handleSetBotEnabled}
@@ -1776,84 +1965,86 @@ function HarnessWorkspace({ client: injectedClient }: AppProps) {
                     />
                 </Suspense>
             ) : (
-                <ChatView
-                    connectionState={state.connectionState}
-                    connectionError={state.connectionError}
-                    activeThread={activeThread}
-                    activeProject={activeProject}
-                    projects={projects}
-                    threadDetail={activeDetail}
-                    toolSurfaceStats={activeDetail?.toolSurfaceStats}
-                    globalSettings={state.globalSettings}
-                    allThreads={threads}
-                    drivers={state.drivers}
-                    instances={state.instances}
-                    favoriteModels={state.favoriteModels}
-                    skills={state.skills}
-                    pendingApprovals={pendingApprovals}
-                    pendingQuestions={pendingQuestions}
-                    diffFiles={effectiveDiffFiles}
-                    vcsStatus={vcsStatus}
-                    vcsLoading={vcsLoading}
-                    terminalWsUrl={terminalConnection.wsUrl}
-                    terminalToken={terminalConnection.token}
-                    sidebarCollapsed={sidebarCollapsed}
-                    detailsOpen={detailsOpen}
-                    terminalOpen={terminalOpen}
-                    sheetOpen={sheetOpen}
-                    pendingScriptCommand={pendingScriptCommand}
-                    findOpen={findOpen}
-                    onCloseFind={() => setFindOpen(false)}
-                    onSelectThread={handleSelectThread}
-                    onSendMessage={handleSendMessage}
-                    onLaunchpadSend={handleLaunchpadSend}
-                    onOpenScratchSession={handleOpenScratchSession}
-                    onAbortThread={handleAbortThread}
-                    onRollbackTurn={handleRollbackTurn}
-                    onCompactThread={handleCompactThread}
-                    onClearThread={handleClearThread}
-                    onForkThread={handleForkThread}
-                    onSelectModel={handleSelectModel}
-                    onToggleFavoriteModel={handleToggleFavoriteModel}
-                    onRefreshDriverModels={handleRefreshDriverModels}
-                    onRefreshDriverUsage={handleRefreshDriverUsage}
-                    onChangeReasoningEffort={handleChangeReasoningEffort}
-                    onChangeApprovalProfile={handleChangeApprovalProfile}
-                    onChangeExecutionMode={handleChangeExecutionMode}
-                    onSteerQueuedTurn={handleSteerQueuedTurn}
-                    onEditQueuedTurn={handleEditQueuedTurn}
-                    onCancelQueuedTurn={handleCancelQueuedTurn}
-                    onResolveApproval={handleResolveApproval}
-                    onAnswerQuestion={handleAnswerQuestion}
-                    onSearchWorkspaceFiles={handleListWorkspaceFiles}
-                    onUploadAttachment={handleUploadAttachment}
-                    onRunTerminalCommand={handleRunTerminalCommand}
-                    onRunScript={handleRunScript}
-                    onConsumePendingScript={() => setPendingScriptCommand(undefined)}
-                    onSwitchBranch={handleSwitchBranch}
-                    onRefreshVcs={handleRefreshVcs}
-                    onSwitchInstance={handleSwitchInstance}
-                    onToggleWorktree={handleToggleWorktree}
-                    onOpenFile={handleOpenFile}
-                    onRunCommand={handleRunCommand}
-                    onResync={handleResync}
-                    onApplyToken={handleApplyToken}
-                    onClearToken={handleClearToken}
-                    onOpenSpawnModal={() => setSpawnParentThread(activeThread)}
-                    onOpenNewProject={() => setNewProjectOpen(true)}
-                    onOpenProjectSettings={handleOpenProjectSettings}
-                    onOpenSettings={handleOpenSettings}
-                    onOpenCommandPalette={() => handleOpenCommandPalette("root")}
-                    onToggleSidebarCollapse={() => setSidebarCollapsed((prev) => !prev)}
-                    onToggleDetails={() => setDetailsOpen((prev) => !prev)}
-                    onCloseDetails={() => setDetailsOpen(false)}
-                    onToggleTerminal={handleToggleTerminal}
-                    onToggleSheet={handleToggleSheet}
-                    onOpenDiffSheet={() => handleOpenSheetToKind("diff")}
-                    onOpenSubagentsSheet={() => handleOpenSheetToKind("subagents")}
-                    onToggleMobileSidebar={() => setMobileSidebarOpen((prev) => !prev)}
-                    onCopyPath={handleCopyPath}
-                />
+                <ThreadAutomationContext.Provider value={threadAutomationContextValue}>
+                    <ChatView
+                        connectionState={state.connectionState}
+                        connectionError={state.connectionError}
+                        activeThread={activeThread}
+                        activeProject={activeProject}
+                        projects={projects}
+                        threadDetail={activeDetail}
+                        toolSurfaceStats={activeDetail?.toolSurfaceStats}
+                        globalSettings={state.globalSettings}
+                        allThreads={threads}
+                        drivers={state.drivers}
+                        instances={state.instances}
+                        favoriteModels={state.favoriteModels}
+                        skills={state.skills}
+                        pendingApprovals={pendingApprovals}
+                        pendingQuestions={pendingQuestions}
+                        diffFiles={effectiveDiffFiles}
+                        vcsStatus={vcsStatus}
+                        vcsLoading={vcsLoading}
+                        terminalWsUrl={terminalConnection.wsUrl}
+                        terminalToken={terminalConnection.token}
+                        sidebarCollapsed={sidebarCollapsed}
+                        detailsOpen={detailsOpen}
+                        terminalOpen={terminalOpen}
+                        sheetOpen={sheetOpen}
+                        pendingScriptCommand={pendingScriptCommand}
+                        findOpen={findOpen}
+                        onCloseFind={() => setFindOpen(false)}
+                        onSelectThread={handleSelectThread}
+                        onSendMessage={handleSendMessage}
+                        onLaunchpadSend={handleLaunchpadSend}
+                        onOpenScratchSession={handleOpenScratchSession}
+                        onAbortThread={handleAbortThread}
+                        onRollbackTurn={handleRollbackTurn}
+                        onCompactThread={handleCompactThread}
+                        onClearThread={handleClearThread}
+                        onForkThread={handleForkThread}
+                        onSelectModel={handleSelectModel}
+                        onToggleFavoriteModel={handleToggleFavoriteModel}
+                        onRefreshDriverModels={handleRefreshDriverModels}
+                        onRefreshDriverUsage={handleRefreshDriverUsage}
+                        onChangeReasoningEffort={handleChangeReasoningEffort}
+                        onChangeApprovalProfile={handleChangeApprovalProfile}
+                        onChangeExecutionMode={handleChangeExecutionMode}
+                        onSteerQueuedTurn={handleSteerQueuedTurn}
+                        onEditQueuedTurn={handleEditQueuedTurn}
+                        onCancelQueuedTurn={handleCancelQueuedTurn}
+                        onResolveApproval={handleResolveApproval}
+                        onAnswerQuestion={handleAnswerQuestion}
+                        onSearchWorkspaceFiles={handleListWorkspaceFiles}
+                        onUploadAttachment={handleUploadAttachment}
+                        onRunTerminalCommand={handleRunTerminalCommand}
+                        onRunScript={handleRunScript}
+                        onConsumePendingScript={() => setPendingScriptCommand(undefined)}
+                        onSwitchBranch={handleSwitchBranch}
+                        onRefreshVcs={handleRefreshVcs}
+                        onSwitchInstance={handleSwitchInstance}
+                        onToggleWorktree={handleToggleWorktree}
+                        onOpenFile={handleOpenFile}
+                        onRunCommand={handleRunCommand}
+                        onResync={handleResync}
+                        onApplyToken={handleApplyToken}
+                        onClearToken={handleClearToken}
+                        onOpenSpawnModal={() => setSpawnParentThread(activeThread)}
+                        onOpenNewProject={() => setNewProjectOpen(true)}
+                        onOpenProjectSettings={handleOpenProjectSettings}
+                        onOpenSettings={handleOpenSettings}
+                        onOpenCommandPalette={() => handleOpenCommandPalette("root")}
+                        onToggleSidebarCollapse={() => setSidebarCollapsed((prev) => !prev)}
+                        onToggleDetails={() => setDetailsOpen((prev) => !prev)}
+                        onCloseDetails={() => setDetailsOpen(false)}
+                        onToggleTerminal={handleToggleTerminal}
+                        onToggleSheet={handleToggleSheet}
+                        onOpenDiffSheet={() => handleOpenSheetToKind("diff")}
+                        onOpenSubagentsSheet={() => handleOpenSheetToKind("subagents")}
+                        onToggleMobileSidebar={() => setMobileSidebarOpen((prev) => !prev)}
+                        onCopyPath={handleCopyPath}
+                    />
+                </ThreadAutomationContext.Provider>
             )}
 
             {effectiveSheetOpen ? (

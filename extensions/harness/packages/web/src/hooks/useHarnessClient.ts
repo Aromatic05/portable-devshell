@@ -1,10 +1,48 @@
-import { HarnessClient, type HarnessClientState } from "@portable-devshell/harness-client-runtime";
-import { useEffect, useMemo, useSyncExternalStore } from "react";
+import {
+    HarnessClient,
+    type HarnessClientState,
+    type SendCommandOptions,
+} from "@portable-devshell/harness-client-runtime";
+import type { HarnessCommand, JsonValue } from "@portable-devshell/harness-contracts";
+import { useCallback, useEffect, useMemo, useSyncExternalStore } from "react";
 import { getStoredToken, resolveHarnessEndpoints } from "../lib/endpoint.js";
+
+type CommandPayload<T extends HarnessCommand["type"]> = Omit<
+    Extract<HarnessCommand, { type: T }>,
+    "type"
+>;
 
 export interface UseHarnessClientResult {
     client: HarnessClient;
     state: HarnessClientState;
+    createThread: (
+        input: CommandPayload<"thread.create">,
+        options?: SendCommandOptions,
+    ) => Promise<JsonValue>;
+    updateThread: (
+        input: CommandPayload<"thread.update">,
+        options?: SendCommandOptions,
+    ) => Promise<JsonValue>;
+    upsertTrigger: (
+        input: CommandPayload<"trigger.upsert">,
+        options?: SendCommandOptions,
+    ) => Promise<JsonValue>;
+    deleteTrigger: (triggerId: string, options?: SendCommandOptions) => Promise<JsonValue>;
+    setTriggerEnabled: (
+        triggerId: string,
+        enabled: boolean,
+        options?: SendCommandOptions,
+    ) => Promise<JsonValue>;
+    fireTrigger: (
+        triggerId: string,
+        payload?: JsonValue,
+        options?: SendCommandOptions,
+    ) => Promise<JsonValue>;
+    upsertChannelBinding: (
+        input: CommandPayload<"channel_binding.upsert">,
+        options?: SendCommandOptions,
+    ) => Promise<JsonValue>;
+    deleteChannelBinding: (bindingId: string, options?: SendCommandOptions) => Promise<JsonValue>;
 }
 
 export function useHarnessClient(injectedClient?: HarnessClient): UseHarnessClientResult {
@@ -72,5 +110,57 @@ export function useHarnessClient(injectedClient?: HarnessClient): UseHarnessClie
         return undefined;
     }, [client, state.connectionState]);
 
-    return { client, state };
+    const createThread = useCallback(
+        (input: CommandPayload<"thread.create">, options?: SendCommandOptions) =>
+            client.createThread(input, options),
+        [client],
+    );
+    const updateThread = useCallback(
+        (input: CommandPayload<"thread.update">, options?: SendCommandOptions) =>
+            client.updateThread(input, options),
+        [client],
+    );
+    const upsertTrigger = useCallback(
+        (input: CommandPayload<"trigger.upsert">, options?: SendCommandOptions) =>
+            client.upsertTrigger(input, options),
+        [client],
+    );
+    const deleteTrigger = useCallback(
+        (triggerId: string, options?: SendCommandOptions) =>
+            client.deleteTrigger(triggerId, options),
+        [client],
+    );
+    const setTriggerEnabled = useCallback(
+        (triggerId: string, enabled: boolean, options?: SendCommandOptions) =>
+            client.setTriggerEnabled(triggerId, enabled, options),
+        [client],
+    );
+    const fireTrigger = useCallback(
+        (triggerId: string, payload?: JsonValue, options?: SendCommandOptions) =>
+            client.fireTrigger(triggerId, payload, options),
+        [client],
+    );
+    const upsertChannelBinding = useCallback(
+        (input: CommandPayload<"channel_binding.upsert">, options?: SendCommandOptions) =>
+            client.upsertChannelBinding(input, options),
+        [client],
+    );
+    const deleteChannelBinding = useCallback(
+        (bindingId: string, options?: SendCommandOptions) =>
+            client.deleteChannelBinding(bindingId, options),
+        [client],
+    );
+
+    return {
+        client,
+        state,
+        createThread,
+        updateThread,
+        upsertTrigger,
+        deleteTrigger,
+        setTriggerEnabled,
+        fireTrigger,
+        upsertChannelBinding,
+        deleteChannelBinding,
+    };
 }

@@ -864,6 +864,65 @@
     color: var(--accent-emerald-text);
 }
 
+/* ---- Projects Section Header Bar & Bot Thread Badge ---- */
+
+.sidebar-projects-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 4px 10px 4px 12px;
+    flex-shrink: 0;
+}
+
+.sidebar-projects-title {
+    font-size: 10.5px;
+    font-weight: 600;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    color: var(--text-muted);
+    user-select: none;
+}
+
+.sidebar-projects-add-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    height: 22px;
+    padding: 0 7px;
+    border-radius: var(--radius-xs);
+    border: 1px solid var(--border-hairline);
+    background: var(--bg-elevated);
+    color: var(--text-secondary);
+    font-size: 11px;
+    font-weight: 500;
+    cursor: pointer;
+    flex-shrink: 0;
+    transition:
+        background-color 110ms ease,
+        border-color 110ms ease,
+        color 110ms ease;
+}
+
+.sidebar-projects-add-btn:hover {
+    background: var(--bg-hover);
+    border-color: var(--border-strong);
+    color: var(--text-primary);
+}
+
+.thread-bot-badge {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 15px;
+    height: 15px;
+    border-radius: var(--radius-xs);
+    background: var(--accent-violet-soft);
+    border: 1px solid var(--accent-violet-border);
+    color: var(--accent-violet-text);
+    flex-shrink: 0;
+}
+
 /* ---- Touch / Mobile Sidebar Enhancements ---- */
 
 @media (hover: none) {
@@ -877,6 +936,11 @@
 @media (max-width: 640px) {
     .sidebar-nav-btn {
         min-height: 36px;
+    }
+
+    .sidebar-projects-add-btn {
+        min-height: 28px;
+        padding: 0 9px;
     }
 
     .sidebar-rail {

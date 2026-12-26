@@ -177,7 +177,8 @@ describe("Wave 6 Web Upgrade: BotsView UX Polish", () => {
             />,
         );
 
-        fireEvent.click(screen.getByRole("button", { name: /Add Bot/i }));
+        fireEvent.click(screen.getByTestId("bots-tab-channels"));
+        fireEvent.click(screen.getByRole("button", { name: /Add Channel/i }));
         const editor = screen.getByTestId("bots-editor-panel");
 
         // Strictly ONE Outbound URL input and ONE Shared Secret input (no duplicate adapter.configFields)
@@ -228,6 +229,7 @@ describe("Wave 6 Web Upgrade: BotsView UX Polish", () => {
             />,
         );
 
+        fireEvent.click(screen.getByTestId("bots-tab-channels"));
         const card = screen.getByTestId("bot-card-bot-hook-1");
 
         // Inbound URL box with dynamic origin + /api/webhooks/bot-hook-1
@@ -289,6 +291,7 @@ describe("Wave 6 Web Upgrade: BotsView UX Polish", () => {
             />,
         );
 
+        fireEvent.click(screen.getByTestId("bots-tab-channels"));
         const telegramCard = screen.getByTestId("bot-adapter-telegram");
         expect(within(telegramCard).getByText("Ready")).toBeInTheDocument();
         expect(within(telegramCard).getByText("Inbound")).toBeInTheDocument();
@@ -324,7 +327,7 @@ describe("Wave 6 Web Upgrade: BotsView UX Polish", () => {
         fireEvent.change(within(editor).getByLabelText(/Allowed Chat IDs/i), {
             target: { value: "123456789, -100999" },
         });
-        fireEvent.click(within(editor).getByRole("button", { name: /Create Bot/i }));
+        fireEvent.click(within(editor).getByRole("button", { name: /Create Channel|Create Bot/i }));
 
         await waitFor(() => {
             expect(onUpsertBot).toHaveBeenCalledWith(

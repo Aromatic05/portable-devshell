@@ -768,6 +768,49 @@ export class HarnessClient {
         return this.sendCommand({ type: "bot.test", botId }, options);
     }
 
+    upsertTrigger(
+        input: CommandPayload<"trigger.upsert">,
+        options?: SendCommandOptions,
+    ): Promise<JsonValue> {
+        return this.sendCommand({ type: "trigger.upsert", ...input }, options);
+    }
+
+    deleteTrigger(triggerId: string, options?: SendCommandOptions): Promise<JsonValue> {
+        return this.sendCommand({ type: "trigger.delete", triggerId }, options);
+    }
+
+    setTriggerEnabled(
+        triggerId: string,
+        enabled: boolean,
+        options?: SendCommandOptions,
+    ): Promise<JsonValue> {
+        return this.sendCommand({ type: "trigger.set_enabled", triggerId, enabled }, options);
+    }
+
+    fireTrigger(
+        triggerId: string,
+        payload?: JsonValue,
+        options?: SendCommandOptions,
+    ): Promise<JsonValue> {
+        return this.sendCommand(
+            payload === undefined
+                ? { type: "trigger.fire", triggerId }
+                : { type: "trigger.fire", triggerId, payload },
+            options,
+        );
+    }
+
+    upsertChannelBinding(
+        input: CommandPayload<"channel_binding.upsert">,
+        options?: SendCommandOptions,
+    ): Promise<JsonValue> {
+        return this.sendCommand({ type: "channel_binding.upsert", ...input }, options);
+    }
+
+    deleteChannelBinding(bindingId: string, options?: SendCommandOptions): Promise<JsonValue> {
+        return this.sendCommand({ type: "channel_binding.delete", bindingId }, options);
+    }
+
     // ---- HTTP Helpers ----
 
     async getHealth(): Promise<HarnessHealthResponse> {

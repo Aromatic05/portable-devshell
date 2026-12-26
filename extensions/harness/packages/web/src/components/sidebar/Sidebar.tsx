@@ -43,6 +43,7 @@ import {
     EditSquareIcon,
     FilterIcon,
     FolderIcon,
+    FolderPlusIcon,
     GlobeIcon,
     HarnessLogo,
     MessageSquareIcon,
@@ -81,6 +82,7 @@ export interface SidebarProps {
     activeView?: "chat" | "bots";
     botsCount?: number;
     runningBotsCount?: number;
+    botSessionsCount?: number;
     confirmThreadDelete?: boolean;
     pinnedThreadIds: ReadonlySet<string>;
     theme: ThemeMode;
@@ -165,6 +167,7 @@ export function Sidebar({
     activeView = "chat",
     botsCount = 0,
     runningBotsCount = 0,
+    botSessionsCount,
     confirmThreadDelete = true,
     pinnedThreadIds,
     theme,
@@ -829,6 +832,7 @@ export function Sidebar({
         const active = thread.id === activeThreadId;
         const isPinned = thread.pinned === true || pinnedThreadIds.has(thread.id);
         const isUnread = thread.unread === true;
+        const isBotThread = thread.isBot === true || thread.origin === "bot";
         const hasChildren = children.length > 0;
         const expanded = hasChildren ? isNodeExpanded(node) : false;
         const childCount = hasChildren ? countDescendants(node) : 0;
@@ -911,6 +915,21 @@ export function Sidebar({
                                                 className="thread-pin-icon"
                                                 aria-label="Pinned"
                                             />
+                                        ) : null}
+                                        {isBotThread ? (
+                                            <span
+                                                className="thread-bot-badge"
+                                                aria-label="Bot session"
+                                                title={
+                                                    thread.botPersona?.name !== undefined &&
+                                                    thread.botPersona.name.length > 0
+                                                        ? `Bot: ${thread.botPersona.name}`
+                                                        : "Bot session"
+                                                }
+                                                data-testid={`thread-bot-badge-${thread.id}`}
+                                            >
+                                                <BotIcon size={10} />
+                                            </span>
                                         ) : null}
                                         <span className="thread-row-title" dir="auto">
                                             {thread.title}
@@ -1104,6 +1123,19 @@ export function Sidebar({
                     <Button
                         variant="ghost"
                         size="icon"
+                        aria-label="Open or create project"
+                        title="Open or create project"
+                        data-testid="sidebar-add-project-icon-btn"
+                        onClick={() => {
+                            onOpenNewProject();
+                            onCloseMobile();
+                        }}
+                    >
+                        <FolderPlusIcon size={15} />
+                    </Button>
+                    <Button
+                        variant="ghost"
+                        size="icon"
                         aria-label="New session"
                         title="New session"
                         onClick={() => {
@@ -1129,24 +1161,71 @@ export function Sidebar({
                         >
                             <BotIcon size={14} className="sidebar-nav-icon" />
                             <span className="sidebar-nav-label">Bots</span>
-                            {runningBotsCount > 0 ? (
-                                <span
-                                    className="sidebar-nav-badge sidebar-nav-badge--running tabular-nums"
-                                    title={`${runningBotsCount} running bot${runningBotsCount === 1 ? "" : "s"}`}
-                                >
-                                    {runningBotsCount}
-                                </span>
-                            ) : botsCount > 0 ? (
-                                <span
-                                    className="sidebar-nav-badge tabular-nums"
-                                    title={`${botsCount} configured bot${botsCount === 1 ? "" : "s"}`}
-                                >
-                                    {botsCount}
-                                </span>
-                            ) : null}
+                            {(() => {
+                                const sessions = botSessionsCount ?? 0;
+                                if (sessions > 0 && runningBotsCount > 0) {
+                                    return (
+                                        <span
+                                            className="sidebar-nav-badge sidebar-nav-badge--running tabular-nums"
+                                            title={`${sessions} bot session${sessions === 1 ? "" : "s"} · ${runningBotsCount} active channel${runningBotsCount === 1 ? "" : "s"}`}
+                                        >
+                                            {sessions} · {runningBotsCount} live
+                                        </span>
+                                    );
+                                }
+                                if (runningBotsCount > 0) {
+                                    return (
+                                        <span
+                                            className="sidebar-nav-badge sidebar-nav-badge--running tabular-nums"
+                                            title={`${runningBotsCount} running channel${runningBotsCount === 1 ? "" : "s"}`}
+                                        >
+                                            {runningBotsCount}
+                                        </span>
+                                    );
+                                }
+                                if (sessions > 0) {
+                                    return (
+                                        <span
+                                            className="sidebar-nav-badge tabular-nums"
+                                            title={`${sessions} bot session${sessions === 1 ? "" : "s"}`}
+                                        >
+                                            {sessions}
+                                        </span>
+                                    );
+                                }
+                                if (botsCount > 0) {
+                                    return (
+                                        <span
+                                            className="sidebar-nav-badge tabular-nums"
+                                            title={`${botsCount} configured channel${botsCount === 1 ? "" : "s"}`}
+                                        >
+                                            {botsCount}
+                                        </span>
+                                    );
+                                }
+                                return null;
+                            })()}
                         </button>
                     </div>
                 ) : null}
+
+                <div className="sidebar-projects-header" data-testid="sidebar-projects-header">
+                    <span className="sidebar-projects-title">PROJECTS</span>
+                    <button
+                        type="button"
+                        className="sidebar-projects-add-btn"
+                        aria-label="+ Project"
+                        title="Open or create project"
+                        data-testid="sidebar-projects-add-btn"
+                        onClick={() => {
+                            onOpenNewProject();
+                            onCloseMobile();
+                        }}
+                    >
+                        <PlusIcon size={11} />
+                        <span>Project</span>
+                    </button>
+                </div>
 
                 {pendingDelete !== undefined ? (
                     <div
