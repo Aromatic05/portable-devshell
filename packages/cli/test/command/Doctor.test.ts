@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { mkdtemp, mkdir, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { Readable } from "node:stream";
 import test from "node:test";
 
@@ -633,9 +633,10 @@ test("devshell doctor flags runtimeStale, cleanup debts (with --fix retry), --qu
         const { createServer } = await import("node:net");
         const { ControlPathRuntime } = await import("@portable-devshell/shared");
         const runtimeDir = await mkdtemp(join(tmpdir(), "devshell-doctor-sock-"));
+        const socketPath = new ControlPathRuntime(runtimeDir).socketFile;
+        const socketDir = dirname(socketPath);
         try {
-            const socketPath = new ControlPathRuntime(runtimeDir).socketFile;
-            await mkdir(join(runtimeDir, "portable-devshell"), { recursive: true });
+            await mkdir(socketDir, { recursive: true });
 
             // Live listening socket must NEVER be flagged or deleted even when controlOnline === false
             const liveServer = createServer();
@@ -725,6 +726,7 @@ test("devshell doctor flags runtimeStale, cleanup debts (with --fix retry), --qu
             assert.equal(staleFixed?.severity, "pass");
             assert.equal(staleFixed?.fixed, true);
         } finally {
+            await rm(socketDir, { force: true, recursive: true });
             await rm(runtimeDir, { force: true, recursive: true });
         }
     }
