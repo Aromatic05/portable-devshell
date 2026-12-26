@@ -840,6 +840,73 @@ test("Extension Web gateway strips upstream userinfo and injects x-devshell-gate
     assert.deepEqual(seenWs, [{ token: rawToken }]);
 });
 
+test("Extension WebSocket upgrade proxy handles downstream FIN / EPIPE writes without crashing the Control process", async (t) => {
+    const uncaught: unknown[] = [];
+    const onUncaught = (error: unknown) => uncaught.push(error);
+    process.on("uncaughtException", onUncaught);
+    t.after(() => {
+        process.off("uncaughtException", onUncaught);
+    });
+
+    let upstreamBurstTimer: ReturnType<typeof setInterval> | undefined;
+    const upstream = await startUpstream(
+        t,
+        (_req, res) => {
+            res.writeHead(200, { "content-type": "text/plain" });
+            res.end("ok");
+        },
+        (ws) => {
+            ws.on("error", () => undefined);
+            // Continuously push frames to trigger writeAfterFIN / EPIPE when the client half-closes.
+            upstreamBurstTimer = setInterval(() => {
+                if (ws.readyState === WebSocket.OPEN) {
+                    ws.send("x".repeat(16 * 1024));
+                }
+            }, 2);
+            ws.once("close", () => {
+                if (upstreamBurstTimer !== undefined) {
+                    clearInterval(upstreamBurstTimer);
+                    upstreamBurstTimer = undefined;
+                }
+            });
+        },
+    );
+    t.after(() => {
+        if (upstreamBurstTimer !== undefined) {
+            clearInterval(upstreamBurstTimer);
+        }
+    });
+
+    const { extensions, getLeases } = makeEndpointExtensions("harness", () => upstream.url);
+    const gw = await startGateway(t, extensions);
+    const cookie = await gw.createSession();
+
+    const ws = await openWs(`ws://127.0.0.1:${gw.port}/web/extensions/harness/ws`, {
+        cookie,
+        origin: gw.baseUrl,
+    });
+    ws.on("error", () => undefined);
+
+    // Wait for at least one upstream frame, then send an abrupt TCP FIN while upstream keeps writing.
+    await new Promise<void>((resolve) => {
+        ws.once("message", () => resolve());
+    });
+    const rawSocket = (ws as unknown as { _socket?: import("node:net").Socket })._socket;
+    assert.ok(rawSocket !== undefined);
+    rawSocket.end();
+
+    await waitFor(() => getLeases() === 0);
+    await new Promise((r) => setTimeout(r, 40));
+
+    assert.deepEqual(uncaught, []);
+    // Confirm gateway remains healthy after the abrupt half-close.
+    const health = await fetch(`${gw.baseUrl}/web/extensions/harness/`, {
+        headers: { cookie },
+    });
+    assert.equal(health.status, 200);
+    assert.equal(await health.text(), "ok");
+});
+
 test("hasSameOrigin rejects spoofed X-Forwarded-Host when trustProxy is false, peer is non-loopback, or non-loopback publicBaseUrl is set", () => {
     const spoofHeaders = {
         host: "127.0.0.1:8080",
