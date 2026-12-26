@@ -447,10 +447,26 @@ test("parseInitCommand parses preset, sandbox, client, --yes, --no-doctor and re
     assert.throws(() => parseInitCommand(["--sandbox", "strict"]), /Unknown init sandbox option/u);
 });
 
-test("init renders copy-paste client setup snippets for claude, cursor, codex, gemini, and openai", async () => {
+test("init renders copy-paste client setup snippets for claude, cursor, codex, gemini, openai, and agy", async () => {
     const snippet = buildClientSnippet("cursor", "http://127.0.0.1:17890/local-pc/mcp", "local-pc");
     assert.equal(snippet.endpoint, "http://127.0.0.1:17890/local-pc/mcp/stateless");
     assert.match(snippet.snippet, /"mcpServers"/u);
+
+    const agySnippet = buildClientSnippet("agy", "http://127.0.0.1:17890/local-pc/mcp", "local-pc");
+    assert.equal(agySnippet.endpoint, "http://127.0.0.1:17890/local-pc/mcp/agy-session");
+    assert.equal(agySnippet.title, "Antigravity (agy)");
+    assert.deepEqual(JSON.parse(agySnippet.snippet), {
+        mcpServers: {
+            "devshell-local-pc": {
+                url: "http://127.0.0.1:17890/local-pc/mcp/agy-session",
+            },
+        },
+    });
+    assert.deepEqual(parseInitCommand(["--client", "agy", "--yes"]), {
+        client: "agy",
+        kind: "init",
+        yes: true,
+    });
 
     const view = configView({ token: "********" });
     let output = "";
@@ -478,6 +494,17 @@ test("init renders copy-paste client setup snippets for claude, cursor, codex, g
         output,
         /claude mcp add --transport http devshell-local-pc http:\/\/127\.0\.0\.1:17890\/local-pc\/mcp\/stateless/u,
     );
+
+    assert.equal(
+        await executeInit(
+            { client: "agy", kind: "init", noDoctor: true, preset: "local-coding", yes: true },
+            context,
+        ),
+        true,
+    );
+    assert.equal((result as { clientSnippet?: { client: string } }).clientSnippet?.client, "agy");
+    assert.match(output, /Client setup \(Antigravity \(agy\)\)/u);
+    assert.match(output, /http:\/\/127\.0\.0\.1:17890\/local-pc\/mcp\/agy-session/u);
 });
 
 test("init --preset local-coding --client claude falls back to local listener URL when publicBaseUrl is unset", async () => {

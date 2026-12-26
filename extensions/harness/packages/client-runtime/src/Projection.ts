@@ -24,6 +24,7 @@ import {
     type ThreadRecord,
     type ThreadToolSurfaceStats,
     type TurnRecord,
+    type UserQuestionRecord,
 } from "@portable-devshell/harness-contracts";
 import type { ConnectionState } from "./Transport.js";
 
@@ -39,6 +40,7 @@ export interface ThreadDetailState {
     diffComments: DiffCommentRecord[];
     permissionRules: PermissionRule[];
     availableCommands: SlashCommandDescriptor[];
+    readonly pendingQuestions: readonly UserQuestionRecord[];
     readonly toolSurfaceStats?: ThreadToolSurfaceStats;
     unsubscribed?: boolean;
 }
@@ -64,6 +66,7 @@ export interface HarnessClientState {
     readonly botAdapters: readonly BotAdapterDescriptor[];
     controlConnected: boolean;
     pendingApprovals: Record<string, ApprovalRecord>;
+    readonly pendingQuestions: readonly UserQuestionRecord[];
     memories: Record<string, MemoryRecord>;
     boardPosts: Record<string, BoardPostRecord[]>;
     activeThreadId?: string;
@@ -90,6 +93,7 @@ export function createInitialHarnessClientState(): HarnessClientState {
         botAdapters: [],
         controlConnected: false,
         pendingApprovals: {},
+        pendingQuestions: [],
         memories: {},
         boardPosts: {},
         threadDetails: {},
@@ -215,6 +219,30 @@ function countPendingApprovalsForThread(
     return count;
 }
 
+function upsertPendingQuestion(
+    questions: readonly UserQuestionRecord[],
+    question: UserQuestionRecord,
+): readonly UserQuestionRecord[] {
+    if (question.status !== "pending") {
+        return removePendingQuestion(questions, question.id);
+    }
+    const index = questions.findIndex((existing) => existing.id === question.id);
+    if (index === -1) {
+        return [...questions, question];
+    }
+    const next = [...questions];
+    next[index] = question;
+    return next;
+}
+
+function removePendingQuestion(
+    questions: readonly UserQuestionRecord[],
+    questionId: string,
+): readonly UserQuestionRecord[] {
+    const next = questions.filter((existing) => existing.id !== questionId);
+    return next.length === questions.length ? questions : next;
+}
+
 export function getTurnState(
     detail: ThreadDetailState | undefined,
     turnId: string,
@@ -312,6 +340,12 @@ export function applyShellSnapshot(
         botAdapters: [...(snapshot.botAdapters ?? [])],
         controlConnected: snapshot.controlConnected,
         pendingApprovals: indexById(snapshot.pendingApprovals),
+        pendingQuestions:
+            snapshot.pendingQuestions !== undefined
+                ? snapshot.pendingQuestions.filter((question) => question.status === "pending")
+                : logChanged
+                  ? []
+                  : state.pendingQuestions,
         memories: logChanged ? {} : state.memories,
         boardPosts: logChanged ? {} : state.boardPosts,
         threadDetails: nextThreadDetails,
@@ -394,6 +428,20 @@ export function applyThreadSnapshot(
         }
     }
 
+    const threadPendingQuestions =
+        snapshot.pendingQuestions !== undefined
+            ? snapshot.pendingQuestions.filter((question) => question.status === "pending")
+            : undefined;
+    const nextPendingQuestions =
+        threadPendingQuestions !== undefined
+            ? [
+                  ...state.pendingQuestions.filter(
+                      (question) => question.threadId !== snapshot.thread.id,
+                  ),
+                  ...threadPendingQuestions,
+              ]
+            : state.pendingQuestions;
+
     const detail: ThreadDetailState = {
         seq: snapshot.seq,
         eventLogId: snapshot.eventLogId,
@@ -404,6 +452,12 @@ export function applyThreadSnapshot(
         diffComments: [...snapshot.diffComments],
         permissionRules: [...(snapshot.permissionRules ?? [])],
         availableCommands: [...(snapshot.availableCommands ?? [])],
+        pendingQuestions:
+            threadPendingQuestions ??
+            state.pendingQuestions.filter(
+                (question) =>
+                    question.threadId === snapshot.thread.id && question.status === "pending",
+            ),
         ...(snapshot.toolSurfaceStats !== undefined
             ? { toolSurfaceStats: snapshot.toolSurfaceStats }
             : {}),
@@ -418,6 +472,7 @@ export function applyThreadSnapshot(
         needsResync: state.needsResync || logChanged,
         threads: nextThreads,
         pendingApprovals: nextApprovals,
+        pendingQuestions: nextPendingQuestions,
         threadDetails: {
             ...state.threadDetails,
             [snapshot.thread.id]: detail,
@@ -457,6 +512,9 @@ function resolveEventThreadId(envelope: StoredEventEnvelope): string | undefined
         case "approval.requested":
         case "approval.resolved":
             return event.approval.threadId;
+        case "question.requested":
+        case "question.resolved":
+            return event.question.threadId;
         case "diff.comment_added":
             return event.comment.threadId;
         default:
@@ -705,6 +763,20 @@ function applyEventToThreadDetail(
                 items: changed ? items : detail.items,
             };
         }
+        case "question.requested": {
+            return {
+                ...detail,
+                seq: envelope.seq,
+                pendingQuestions: upsertPendingQuestion(detail.pendingQuestions, event.question),
+            };
+        }
+        case "question.resolved": {
+            return {
+                ...detail,
+                seq: envelope.seq,
+                pendingQuestions: removePendingQuestion(detail.pendingQuestions, event.question.id),
+            };
+        }
         case "checkpoint.recorded": {
             let changed = false;
             const turns = detail.turns.map((turn) => {
@@ -901,6 +973,11 @@ function applyShellEvent(
                 }
             }
 
+            const nextPendingQuestions = state.pendingQuestions.filter(
+                (question) => !deletedThreadIds.has(question.threadId),
+            );
+            const questionsChanged = nextPendingQuestions.length !== state.pendingQuestions.length;
+
             let schedulesChanged = false;
             const nextSchedules: Record<string, ScheduleRecord> = {};
             for (const [id, schedule] of Object.entries(state.schedules)) {
@@ -943,6 +1020,7 @@ function applyShellEvent(
                 !detailsChanged &&
                 !sessionsChanged &&
                 !approvalsChanged &&
+                !questionsChanged &&
                 !schedulesChanged &&
                 !memoriesChanged &&
                 !boardPostsChanged &&
@@ -964,6 +1042,7 @@ function applyShellEvent(
                 threadDetails: detailsChanged ? nextDetails : state.threadDetails,
                 sessions: sessionsChanged ? nextSessions : state.sessions,
                 pendingApprovals: approvalsChanged ? nextApprovals : state.pendingApprovals,
+                pendingQuestions: questionsChanged ? nextPendingQuestions : state.pendingQuestions,
                 schedules: schedulesChanged ? nextSchedules : state.schedules,
                 memories: memoriesChanged ? nextMemories : state.memories,
                 boardPosts: boardPostsChanged ? nextBoardPosts : state.boardPosts,
@@ -1026,6 +1105,11 @@ function applyShellEvent(
                 }
             }
 
+            const nextPendingQuestions = state.pendingQuestions.filter(
+                (question) => question.threadId !== event.threadId,
+            );
+            const questionsChanged = nextPendingQuestions.length !== state.pendingQuestions.length;
+
             let memoriesChanged = false;
             const nextMemories: Record<string, MemoryRecord> = {};
             for (const [id, memory] of Object.entries(state.memories)) {
@@ -1036,7 +1120,14 @@ function applyShellEvent(
                 }
             }
 
-            if (!hasThread && !hasDetail && !isActive && !approvalsChanged && !memoriesChanged) {
+            if (
+                !hasThread &&
+                !hasDetail &&
+                !isActive &&
+                !approvalsChanged &&
+                !questionsChanged &&
+                !memoriesChanged
+            ) {
                 return state;
             }
 
@@ -1057,6 +1148,7 @@ function applyShellEvent(
                 threads: nextThreads,
                 threadDetails: nextDetails,
                 pendingApprovals: approvalsChanged ? pendingApprovals : state.pendingApprovals,
+                pendingQuestions: questionsChanged ? nextPendingQuestions : state.pendingQuestions,
                 memories: memoriesChanged ? nextMemories : state.memories,
                 ...(isActive ? { activeThreadId: undefined } : {}),
             };
@@ -1229,6 +1321,25 @@ function applyShellEvent(
                 ...state,
                 pendingApprovals,
                 threads,
+            };
+        }
+        case "question.requested": {
+            return {
+                ...state,
+                pendingQuestions: upsertPendingQuestion(state.pendingQuestions, event.question),
+            };
+        }
+        case "question.resolved": {
+            const nextPendingQuestions = removePendingQuestion(
+                state.pendingQuestions,
+                event.question.id,
+            );
+            if (nextPendingQuestions === state.pendingQuestions) {
+                return state;
+            }
+            return {
+                ...state,
+                pendingQuestions: nextPendingQuestions,
             };
         }
         case "memory.upserted": {

@@ -14,6 +14,7 @@ import {
     type ProjectRecord,
     type StepItem,
     type ThreadRecord,
+    type UserQuestionRecord,
 } from "@portable-devshell/harness-contracts";
 import {
     createInitialHarnessClientState,
@@ -46,6 +47,7 @@ import {
     formatTuiHelpSummary,
     getAvailableExecutionModes,
     getModelPickerOptions,
+    getPendingQuestionsForThread,
     getSelectableThreadRows,
     getSelectableTreeRows,
     isUnknownSlashCommand,
@@ -56,6 +58,7 @@ import {
     resolveEffectiveExecutionMode,
     resolveKeyAction,
     resolveNewThreadDefaults,
+    resolvePendingQuestionComposerInput,
     resolveSendMode,
     truncateHeadToWidth,
     truncateToWidth,
@@ -1837,6 +1840,7 @@ describe("Phase 2 Cockpit ViewModel: unknown slash guard, 0-thread remote projec
                     diff: [],
                     diffComments: [],
                     permissionRules: [],
+                    pendingQuestions: [],
                     availableCommands: [
                         {
                             name: "plan-mode",
@@ -2113,5 +2117,71 @@ describe("Phase 2 Cockpit ViewModel: unknown slash guard, 0-thread remote projec
         });
         assert.match(formatCliUsage(), /--inline/);
         assert.equal(formatCliHelp, formatCliUsage);
+    });
+
+    it("resolves pending questions for active thread and maps composer replies", () => {
+        const q1: UserQuestionRecord = {
+            id: "q-tui-1",
+            threadId: "t-1",
+            turnId: "turn-1",
+            source: "driver",
+            header: "Target",
+            prompt: "Choose target environment",
+            options: [
+                { id: "dev", label: "Dev" },
+                { id: "prod", label: "Prod" },
+            ],
+            allowFreeText: true,
+            status: "pending",
+            createdAt: "2026-01-01T00:00:01.000Z",
+        };
+        const qOther: UserQuestionRecord = {
+            ...q1,
+            id: "q-tui-2",
+            threadId: "t-2",
+        };
+
+        const state = makeState({
+            activeThreadId: "t-1",
+            pendingQuestions: [qOther, q1],
+        });
+        assert.deepEqual(
+            getPendingQuestionsForThread(state, "t-1").map((q) => q.id),
+            ["q-tui-1"],
+        );
+
+        // Numeric option selection
+        assert.deepEqual(resolvePendingQuestionComposerInput(q1, "2"), {
+            kind: "answer",
+            payload: { selectedOptionIds: ["prod"] },
+            summary: 'Selected "Prod"…',
+        });
+
+        // Custom free-text reply
+        assert.deepEqual(resolvePendingQuestionComposerInput(q1, "staging-eu"), {
+            kind: "answer",
+            payload: { answer: "staging-eu" },
+            summary: "Submitting answer…",
+        });
+
+        // Explicit /cancel
+        assert.deepEqual(resolvePendingQuestionComposerInput(q1, "/cancel"), {
+            kind: "answer",
+            payload: { cancelled: true },
+            summary: "Dismissing question…",
+        });
+
+        // Multi-select comma-separated numbers
+        const multiQ: UserQuestionRecord = {
+            ...q1,
+            multiSelect: true,
+            allowFreeText: false,
+        };
+        assert.deepEqual(resolvePendingQuestionComposerInput(multiQ, "1, 2"), {
+            kind: "answer",
+            payload: { selectedOptionIds: ["dev", "prod"] },
+            summary: "Sending 2 selections…",
+        });
+        assert.equal(resolvePendingQuestionComposerInput(multiQ, "not-a-number").kind, "error");
     });
 });

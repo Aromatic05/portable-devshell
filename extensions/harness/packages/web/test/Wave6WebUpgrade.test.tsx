@@ -12,6 +12,8 @@ import {
     type ProjectRecord,
     type ShellSnapshot,
     type ThreadRecord,
+    type UserQuestionRecord,
+    type WsClientMessage,
     type WsServerMessage,
 } from "@portable-devshell/harness-contracts";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
@@ -342,6 +344,7 @@ describe("Wave 6 Web Upgrade: BotsView UX Polish", () => {
 
 class FakeWave7Socket implements WebSocketLike {
     readyState = 1;
+    readonly sent: WsClientMessage[] = [];
     private readonly listeners = new Map<string, Set<(event: unknown) => void>>();
 
     addEventListener(type: string, listener: (event: unknown) => void): void {
@@ -354,8 +357,8 @@ class FakeWave7Socket implements WebSocketLike {
         this.listeners.get(type)?.delete(listener);
     }
 
-    send(_data: string): void {
-        // no-op for Wave 7 UI tests
+    send(data: string): void {
+        this.sent.push(JSON.parse(data) as WsClientMessage);
     }
 
     close(): void {
@@ -850,6 +853,157 @@ describe("Wave 7: Deep Performance & Micro-UX Polish", () => {
             fireEvent.touchEnd(pre, { changedTouches: [{ clientX: 120, clientY: 182 }] });
             expect(screen.queryByTestId("sidebar-backdrop")).not.toBeInTheDocument();
             pre.remove();
+        } finally {
+            client.disconnect();
+        }
+    });
+
+    it("renders pending UserQuestionRecord with options + free-text input and dispatches question.answer", async () => {
+        const { client, socket } = createWave7AppHarness();
+        try {
+            client.selectThread(AGY_THREAD.id);
+            render(<App client={client} />);
+
+            const question: UserQuestionRecord = {
+                id: "q-web-1",
+                threadId: AGY_THREAD.id,
+                turnId: "turn-1",
+                source: "driver",
+                header: "Deployment Target",
+                prompt: "Where should we deploy this build?",
+                options: [
+                    { id: "staging", label: "Staging", description: "Pre-production cluster" },
+                    { id: "prod", label: "Production", description: "Live traffic" },
+                ],
+                allowFreeText: true,
+                status: "pending",
+                createdAt: NOW,
+            };
+
+            act(() => {
+                socket.emitMessage({
+                    type: "event_delta",
+                    events: [
+                        {
+                            seq: 2,
+                            eventLogId: "log-w7",
+                            timestamp: NOW,
+                            threadId: AGY_THREAD.id,
+                            event: {
+                                type: "question.requested",
+                                question,
+                            },
+                        },
+                    ],
+                });
+            });
+
+            // QuestionBanner appears above composer with header, prompt, options, and free-text input
+            const banner = await screen.findByTestId("question-banner");
+            expect(within(banner).getByText("Deployment Target")).toBeInTheDocument();
+            expect(
+                within(banner).getByText("Where should we deploy this build?"),
+            ).toBeInTheDocument();
+            expect(within(banner).getByRole("button", { name: /^Staging/i })).toBeInTheDocument();
+            expect(
+                within(banner).getByRole("button", { name: /^Production/i }),
+            ).toBeInTheDocument();
+            expect(within(banner).getByLabelText("Reply to agent question")).toBeInTheDocument();
+
+            // Inbox badge includes the pending question
+            const inboxTrigger = screen.getByTestId("inbox-popover-trigger");
+            expect(inboxTrigger).toHaveAttribute(
+                "aria-label",
+                expect.stringContaining("1 pending"),
+            );
+
+            // Clicking an option pill dispatches question.answer with selectedOptionIds
+            fireEvent.click(within(banner).getByRole("button", { name: /^Staging/i }));
+
+            const optionCmd = socket.sent.find(
+                (msg): msg is Extract<WsClientMessage, { type: "command" }> =>
+                    msg.type === "command" && msg.command.type === "question.answer",
+            );
+            expect(optionCmd).toBeDefined();
+            expect(optionCmd?.command).toEqual({
+                type: "question.answer",
+                questionId: "q-web-1",
+                selectedOptionIds: ["staging"],
+            });
+
+            act(() => {
+                socket.emitMessage({
+                    type: "command_ack",
+                    requestId: optionCmd!.requestId,
+                    result: { ok: true },
+                });
+            });
+
+            // Free-text submit on a second question dispatches question.answer with answer
+            const freeTextQuestion: UserQuestionRecord = {
+                id: "q-web-2",
+                threadId: AGY_THREAD.id,
+                turnId: "turn-2",
+                source: "driver",
+                prompt: "Enter custom release tag",
+                allowFreeText: true,
+                status: "pending",
+                createdAt: NOW,
+            };
+
+            act(() => {
+                socket.emitMessage({
+                    type: "event_delta",
+                    events: [
+                        {
+                            seq: 3,
+                            eventLogId: "log-w7",
+                            timestamp: NOW,
+                            threadId: AGY_THREAD.id,
+                            event: {
+                                type: "question.resolved",
+                                question: { ...question, status: "answered" },
+                            },
+                        },
+                        {
+                            seq: 4,
+                            eventLogId: "log-w7",
+                            timestamp: NOW,
+                            threadId: AGY_THREAD.id,
+                            event: {
+                                type: "question.requested",
+                                question: freeTextQuestion,
+                            },
+                        },
+                    ],
+                });
+            });
+
+            const banner2 = await screen.findByTestId("question-banner");
+            const replyInput = within(banner2).getByLabelText("Reply to agent question");
+            fireEvent.change(replyInput, { target: { value: "v2.4.0-rc1" } });
+            fireEvent.click(within(banner2).getByRole("button", { name: /Submit/i }));
+
+            const textCmd = [...socket.sent]
+                .reverse()
+                .find(
+                    (msg): msg is Extract<WsClientMessage, { type: "command" }> =>
+                        msg.type === "command" &&
+                        msg.command.type === "question.answer" &&
+                        msg.command.questionId === "q-web-2",
+                );
+            expect(textCmd?.command).toEqual({
+                type: "question.answer",
+                questionId: "q-web-2",
+                answer: "v2.4.0-rc1",
+            });
+            act(() => {
+                socket.emitMessage({
+                    type: "command_ack",
+                    requestId: textCmd!.requestId,
+                    result: { ok: true },
+                });
+            });
         } finally {
             client.disconnect();
         }

@@ -22,6 +22,7 @@ import type {
 import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
 import { ChatView } from "./components/chat/ChatView.js";
 import type { ResolveApprovalPayload } from "./components/chat/ComposerBanner.js";
+import type { AnswerQuestionPayload } from "./components/chat/QuestionBanner.js";
 import type { WorkspacePanelKind, WorkspaceTab } from "./components/inspector/WorkspaceSheet.js";
 import type { CommandPaletteInitialView } from "./components/modals/CommandPalette.js";
 import { NewProjectModal, pickPreferredInstanceName } from "./components/modals/NewProjectModal.js";
@@ -280,6 +281,10 @@ function HarnessWorkspace({ client: injectedClient }: AppProps) {
     const pendingApprovals = useMemo(
         () => Object.values(state.pendingApprovals).filter((item) => item.status === "pending"),
         [state.pendingApprovals],
+    );
+    const pendingQuestions = useMemo(
+        () => state.pendingQuestions.filter((item) => item.status === "pending"),
+        [state.pendingQuestions],
     );
     const botThreads = useMemo(
         () => threads.filter((thread) => thread.origin === "bot"),
@@ -1173,6 +1178,20 @@ function HarnessWorkspace({ client: injectedClient }: AppProps) {
         },
     );
 
+    const handleAnswerQuestion = useStableCallback(
+        async (payload: AnswerQuestionPayload): Promise<void> => {
+            try {
+                await client.answerQuestion(payload.questionId, {
+                    selectedOptionIds: payload.selectedOptionIds,
+                    answer: payload.answer,
+                    cancelled: payload.cancelled,
+                });
+            } catch (err: unknown) {
+                reportCommandError(err);
+            }
+        },
+    );
+
     const handleResync = useStableCallback((): void => {
         if (state.connectionState === "connected") {
             client.resync();
@@ -1772,6 +1791,7 @@ function HarnessWorkspace({ client: injectedClient }: AppProps) {
                     favoriteModels={state.favoriteModels}
                     skills={state.skills}
                     pendingApprovals={pendingApprovals}
+                    pendingQuestions={pendingQuestions}
                     diffFiles={effectiveDiffFiles}
                     vcsStatus={vcsStatus}
                     vcsLoading={vcsLoading}
@@ -1804,6 +1824,7 @@ function HarnessWorkspace({ client: injectedClient }: AppProps) {
                     onEditQueuedTurn={handleEditQueuedTurn}
                     onCancelQueuedTurn={handleCancelQueuedTurn}
                     onResolveApproval={handleResolveApproval}
+                    onAnswerQuestion={handleAnswerQuestion}
                     onSearchWorkspaceFiles={handleListWorkspaceFiles}
                     onUploadAttachment={handleUploadAttachment}
                     onRunTerminalCommand={handleRunTerminalCommand}

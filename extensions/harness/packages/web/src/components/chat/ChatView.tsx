@@ -23,6 +23,7 @@ import {
     type ThreadRecord,
     type ThreadToolSurfaceStats,
     type ToolCallVisibility,
+    type UserQuestionRecord,
     type VcsStatusResponse,
 } from "@portable-devshell/harness-contracts";
 import { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
@@ -56,6 +57,7 @@ import { ComposerBanner, type ResolveApprovalPayload } from "./ComposerBanner.js
 import type { TriggerSuggestion } from "./ComposerTriggerPopover.js";
 import { FindBar } from "./FindBar.js";
 import { InboxPopover } from "./InboxPopover.js";
+import { QuestionBanner, type AnswerQuestionPayload } from "./QuestionBanner.js";
 import { StepItemView, TurnWorkGroup } from "./StepItemView.js";
 
 const LazyTerminalDrawer = lazy(() =>
@@ -77,6 +79,7 @@ export interface ChatViewProps {
     favoriteModels: readonly FavoriteModelRef[];
     skills: readonly SlashCommandDescriptor[];
     pendingApprovals: readonly ApprovalRecord[];
+    pendingQuestions?: readonly UserQuestionRecord[];
     diffFiles: readonly DiffFileRecord[];
     vcsStatus?: VcsStatusResponse;
     vcsLoading?: boolean;
@@ -124,6 +127,7 @@ export interface ChatViewProps {
     onEditQueuedTurn: (threadId: string, turnId: string, message: string) => void;
     onCancelQueuedTurn: (threadId: string, turnId: string) => void;
     onResolveApproval: (payload: ResolveApprovalPayload) => Promise<void>;
+    onAnswerQuestion?: (payload: AnswerQuestionPayload) => Promise<void>;
     onSearchWorkspaceFiles: (threadId: string, query: string) => Promise<string[]>;
     onUploadAttachment: (input: {
         name: string;
@@ -212,6 +216,7 @@ export function ChatView({
     favoriteModels,
     skills,
     pendingApprovals,
+    pendingQuestions = [],
     diffFiles,
     vcsStatus,
     vcsLoading = false,
@@ -244,6 +249,7 @@ export function ChatView({
     onEditQueuedTurn,
     onCancelQueuedTurn,
     onResolveApproval,
+    onAnswerQuestion,
     onSearchWorkspaceFiles,
     onUploadAttachment,
     onRunTerminalCommand,
@@ -741,10 +747,12 @@ export function ChatView({
                     <div className="chat-topbar-right">
                         <InboxPopover
                             pendingApprovals={pendingApprovals}
+                            pendingQuestions={pendingQuestions}
                             threads={allThreads}
                             open={inboxOpen}
                             onOpenChange={handleInboxOpenChange}
                             onResolveApproval={onResolveApproval}
+                            onAnswerQuestion={onAnswerQuestion}
                             onSelectThread={onSelectThread}
                         />
                         <Button
@@ -892,6 +900,9 @@ export function ChatView({
             approval.threadId === activeThread.id ||
             approval.threadPath.startsWith(`/${activeThread.sid}/`),
     );
+    const threadPendingQuestions = pendingQuestions.filter(
+        (question) => question.threadId === activeThread.id && question.status === "pending",
+    );
 
     const projectName = activeProject?.name ?? "Workspace";
     const monogramTone = getMonogramTone(projectName);
@@ -986,11 +997,13 @@ export function ChatView({
 
                     <InboxPopover
                         pendingApprovals={pendingApprovals}
+                        pendingQuestions={pendingQuestions}
                         threads={allThreads}
                         activeThreadId={activeThread.id}
                         open={inboxOpen}
                         onOpenChange={handleInboxOpenChange}
                         onResolveApproval={onResolveApproval}
+                        onAnswerQuestion={onAnswerQuestion}
                         onSelectThread={onSelectThread}
                     />
 
@@ -1222,6 +1235,13 @@ export function ChatView({
                         onApplyToken={onApplyToken}
                         onClearToken={onClearToken}
                     />
+
+                    {onAnswerQuestion !== undefined && threadPendingQuestions.length > 0 ? (
+                        <QuestionBanner
+                            pendingQuestions={threadPendingQuestions}
+                            onAnswerQuestion={onAnswerQuestion}
+                        />
+                    ) : null}
 
                     <ChatComposer
                         draftKey={activeThread.id}

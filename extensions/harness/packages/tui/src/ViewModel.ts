@@ -22,6 +22,7 @@ import {
     type ThreadRecord,
     type ThreadToolSurfaceStats,
     type ToolCallStepItem,
+    type UserQuestionRecord,
 } from "@portable-devshell/harness-contracts";
 import type { HarnessClientState } from "@portable-devshell/harness-client-runtime";
 
@@ -1890,6 +1891,128 @@ export function getAllPendingApprovals(state: HarnessClientState): ApprovalRecor
     return Object.values(state.pendingApprovals)
         .filter((approval) => approval.status === "pending")
         .sort((a, b) => compareStrings(a.createdAt, b.createdAt) || compareStrings(a.id, b.id));
+}
+
+export function getPendingQuestionsForThread(
+    state: HarnessClientState,
+    threadId?: string,
+): UserQuestionRecord[] {
+    if (threadId === undefined) {
+        return [];
+    }
+    return state.pendingQuestions
+        .filter((question) => question.threadId === threadId && question.status === "pending")
+        .sort((a, b) => compareStrings(a.createdAt, b.createdAt) || compareStrings(a.id, b.id));
+}
+
+export function getAllPendingQuestions(state: HarnessClientState): UserQuestionRecord[] {
+    return state.pendingQuestions
+        .filter((question) => question.status === "pending")
+        .sort((a, b) => compareStrings(a.createdAt, b.createdAt) || compareStrings(a.id, b.id));
+}
+
+export type ResolvedQuestionComposerInput =
+    | {
+          readonly kind: "answer";
+          readonly payload: {
+              readonly selectedOptionIds?: readonly string[];
+              readonly answer?: string;
+              readonly cancelled?: boolean;
+          };
+          readonly summary: string;
+      }
+    | {
+          readonly kind: "error";
+          readonly message: string;
+      };
+
+export function resolvePendingQuestionComposerInput(
+    question: UserQuestionRecord,
+    rawMessage: string,
+): ResolvedQuestionComposerInput {
+    const trimmed = rawMessage.trim();
+    if (trimmed === "/cancel" || trimmed === "/dismiss") {
+        return {
+            kind: "answer",
+            payload: { cancelled: true },
+            summary: "Dismissing question…",
+        };
+    }
+
+    let text = trimmed;
+    if (text === "/answer") {
+        return {
+            kind: "error",
+            message: "Usage: /answer <option number or reply> (or /cancel to dismiss).",
+        };
+    }
+    if (text.startsWith("/answer ")) {
+        text = text.slice("/answer ".length).trim();
+        if (text.length === 0) {
+            return {
+                kind: "error",
+                message: "Usage: /answer <option number or reply> (or /cancel to dismiss).",
+            };
+        }
+    }
+
+    const options = question.options ?? [];
+    if (options.length > 0) {
+        if (question.multiSelect === true) {
+            const tokens = text
+                .split(/[\s,]+/u)
+                .map((token) => token.trim())
+                .filter((token) => token.length > 0);
+            if (tokens.length > 0 && tokens.every((token) => /^\d+$/u.test(token))) {
+                const selectedOptionIds: string[] = [];
+                for (const token of tokens) {
+                    const index = Number.parseInt(token, 10) - 1;
+                    if (index < 0 || index >= options.length) {
+                        return {
+                            kind: "error",
+                            message: `Option number out of range (1–${options.length}).`,
+                        };
+                    }
+                    const optId = options[index].id;
+                    if (!selectedOptionIds.includes(optId)) {
+                        selectedOptionIds.push(optId);
+                    }
+                }
+                return {
+                    kind: "answer",
+                    payload: { selectedOptionIds },
+                    summary: `Sending ${selectedOptionIds.length} selection${selectedOptionIds.length === 1 ? "" : "s"}…`,
+                };
+            }
+        } else if (/^\d+$/u.test(text)) {
+            const index = Number.parseInt(text, 10) - 1;
+            if (index >= 0 && index < options.length) {
+                const chosen = options[index];
+                return {
+                    kind: "answer",
+                    payload: { selectedOptionIds: [chosen.id] },
+                    summary: `Selected "${chosen.label}"…`,
+                };
+            }
+            return {
+                kind: "error",
+                message: `Option number out of range (1–${options.length}).`,
+            };
+        }
+
+        if (question.allowFreeText === false) {
+            return {
+                kind: "error",
+                message: `Enter an option number (1–${options.length}) or /cancel to dismiss.`,
+            };
+        }
+    }
+
+    return {
+        kind: "answer",
+        payload: { answer: text },
+        summary: "Submitting answer…",
+    };
 }
 
 export function getVisibleMemories(

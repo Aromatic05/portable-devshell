@@ -5706,6 +5706,25 @@ a:hover {
     border: 1px solid var(--accent-amber-border);
 }
 
+.inbox-question-card {
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+    padding: 8px 9px;
+    border-radius: var(--radius-sm);
+    background: var(--bg-card);
+    border: 1px solid var(--accent-blue-border);
+}
+
+.inbox-question-header {
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--accent-blue-text);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
 .inbox-approval-top {
     display: flex;
     align-items: center;

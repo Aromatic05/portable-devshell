@@ -595,6 +595,29 @@ export class HarnessClient {
         );
     }
 
+    answerQuestion(
+        questionId: string,
+        response: {
+            selectedOptionIds?: readonly string[];
+            answer?: string;
+            cancelled?: boolean;
+        },
+        options?: SendCommandOptions,
+    ): Promise<JsonValue> {
+        return this.sendCommand(
+            {
+                type: "question.answer",
+                questionId,
+                ...(response.selectedOptionIds !== undefined
+                    ? { selectedOptionIds: response.selectedOptionIds }
+                    : {}),
+                ...(response.answer !== undefined ? { answer: response.answer } : {}),
+                ...(response.cancelled !== undefined ? { cancelled: response.cancelled } : {}),
+            },
+            options,
+        );
+    }
+
     upsertMemory(
         input: CommandPayload<"memory.upsert">,
         options?: SendCommandOptions,

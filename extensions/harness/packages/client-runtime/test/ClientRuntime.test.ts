@@ -25,6 +25,7 @@ import {
     type ThreadRecord,
     type ThreadToolSurfaceStats,
     type TurnRecord,
+    type UserQuestionRecord,
     type VcsMutationResult,
     type WsClientMessage,
     type WsServerMessage,
@@ -3379,6 +3380,139 @@ describe("HarnessClient & ConnectionSupervisor", () => {
             },
         ]);
 
+        client.disconnect();
+    });
+
+    it("hydrates pendingQuestions, handles question.requested/resolved, and dispatches question.answer", async () => {
+        const initial = createInitialHarnessClientState();
+        assert.deepEqual(initial.pendingQuestions, []);
+
+        const q1: UserQuestionRecord = {
+            id: "q_1",
+            threadId: "thr_1",
+            turnId: "turn_1",
+            source: "driver",
+            header: "Database",
+            prompt: "Which database should we target?",
+            options: [
+                { id: "pg", label: "PostgreSQL" },
+                { id: "sqlite", label: "SQLite" },
+            ],
+            allowFreeText: true,
+            status: "pending",
+            createdAt: "2026-01-01T00:00:01.000Z",
+        };
+        const q2: UserQuestionRecord = {
+            id: "q_2",
+            threadId: "thr_1",
+            turnId: "turn_2",
+            source: "driver",
+            prompt: "Confirm deployment target?",
+            status: "pending",
+            createdAt: "2026-01-01T00:00:02.000Z",
+        };
+
+        const afterShell = applyShellSnapshot(
+            initial,
+            makeShellSnapshot({
+                seq: 10,
+                threads: [makeThread("thr_1")],
+                pendingQuestions: [q1],
+            }),
+        );
+        assert.deepEqual(afterShell.pendingQuestions, [q1]);
+
+        const afterThread = applyThreadSnapshot(
+            setActiveThread(afterShell, "thr_1"),
+            makeThreadSnapshot({
+                seq: 10,
+                thread: makeThread("thr_1"),
+                pendingQuestions: [q1],
+            }),
+        );
+        assert.deepEqual(afterThread.pendingQuestions, [q1]);
+        assert.deepEqual(afterThread.threadDetails.thr_1?.pendingQuestions, [q1]);
+
+        const afterRequested = applyEventEnvelope(afterThread, {
+            seq: 11,
+            eventLogId: "log_v1",
+            timestamp: "2026-01-01T00:00:02.000Z",
+            threadId: "thr_1",
+            event: {
+                type: "question.requested",
+                question: q2,
+            },
+        });
+        assert.deepEqual(
+            afterRequested.pendingQuestions.map((q) => q.id),
+            ["q_1", "q_2"],
+        );
+        assert.deepEqual(
+            afterRequested.threadDetails.thr_1?.pendingQuestions.map((q) => q.id),
+            ["q_1", "q_2"],
+        );
+
+        const afterResolved = applyEventEnvelope(afterRequested, {
+            seq: 12,
+            eventLogId: "log_v1",
+            timestamp: "2026-01-01T00:00:03.000Z",
+            threadId: "thr_1",
+            event: {
+                type: "question.resolved",
+                question: { ...q1, status: "answered", selectedOptionIds: ["pg"] },
+            },
+        });
+        assert.deepEqual(
+            afterResolved.pendingQuestions.map((q) => q.id),
+            ["q_2"],
+        );
+        assert.deepEqual(
+            afterResolved.threadDetails.thr_1?.pendingQuestions.map((q) => q.id),
+            ["q_2"],
+        );
+
+        // Verify client.answerQuestion dispatches question.answer command
+        const sockets: FakeWebSocket[] = [];
+        const client = new HarnessClient({
+            baseUrl: "http://127.0.0.1:4310",
+            webSocketFactory: (url) => {
+                const ws = new FakeWebSocket(url);
+                sockets.push(ws);
+                return ws;
+            },
+        });
+        client.connect();
+        sockets[0].open();
+        sockets[0].receiveServer({
+            type: "hello_ok",
+            protocolVersion: HARNESS_PROTOCOL_VERSION,
+            serverVersion: "0.1.0",
+            eventLogId: "log_q1",
+            latestSeq: 1,
+        });
+
+        const answerPromise = client.answerQuestion("q_1", {
+            selectedOptionIds: ["pg"],
+            answer: "Use Postgres 16",
+        });
+        const sent = sockets[0].sent;
+        const cmdMsg = sent.find(
+            (msg): msg is Extract<WsClientMessage, { type: "command" }> =>
+                msg.type === "command" && msg.command.type === "question.answer",
+        );
+        assert.ok(cmdMsg !== undefined);
+        assert.deepEqual(cmdMsg.command, {
+            type: "question.answer",
+            questionId: "q_1",
+            selectedOptionIds: ["pg"],
+            answer: "Use Postgres 16",
+        });
+        sockets[0].receiveServer({
+            type: "command_ack",
+            requestId: cmdMsg.requestId,
+            result: { ok: true },
+        });
+        assert.deepEqual(await answerPromise, { ok: true });
         client.disconnect();
     });
 });

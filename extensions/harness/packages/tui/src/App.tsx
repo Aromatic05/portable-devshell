@@ -70,6 +70,7 @@ import {
     getAllPendingApprovals,
     getModelPickerOptions,
     getPendingApprovalsForThread,
+    getPendingQuestionsForThread,
     getSelectableThreadRows,
     getSelectableTreeRows,
     getVisibleMemories,
@@ -79,6 +80,7 @@ import {
     resolveEffectiveApprovalProfile,
     resolveEffectiveExecutionMode,
     resolveNewThreadDefaults,
+    resolvePendingQuestionComposerInput,
     resolveSendMode,
     truncateToWidth,
     wrapLinesToWidth,
@@ -143,6 +145,7 @@ function isStructuralClientChange(prev: HarnessClientState, next: HarnessClientS
     }
     if (
         Object.keys(prev.pendingApprovals).length !== Object.keys(next.pendingApprovals).length ||
+        prev.pendingQuestions.length !== next.pendingQuestions.length ||
         Object.keys(prev.projects).length !== Object.keys(next.projects).length ||
         Object.keys(prev.threads).length !== Object.keys(next.threads).length
     ) {
@@ -946,6 +949,11 @@ export function HarnessTuiApp({
         () => getPendingApprovalsForThread(state, state.activeThreadId),
         [state],
     );
+    const activePendingQuestions = useMemo(
+        () => getPendingQuestionsForThread(state, state.activeThreadId),
+        [state],
+    );
+    const activePendingQuestion = activePendingQuestions[0];
     const allPendingApprovals = useMemo(() => getAllPendingApprovals(state), [state]);
     const topApproval =
         detailTab === "approvals"
@@ -1565,6 +1573,39 @@ export function HarnessTuiApp({
             setComposer((prev) => composerPushHistory(prev, rawText));
             setPopupDismissedText(null);
 
+            if (
+                activePendingQuestion !== undefined &&
+                (message === "/cancel" ||
+                    message === "/dismiss" ||
+                    message === "/answer" ||
+                    message.startsWith("/answer ") ||
+                    !message.startsWith("/"))
+            ) {
+                const resolved = resolvePendingQuestionComposerInput(
+                    activePendingQuestion,
+                    message,
+                );
+                if (resolved.kind === "error") {
+                    setStatusNotice(resolved.message);
+                    return;
+                }
+                setStatusNotice(resolved.summary);
+                void client
+                    .answerQuestion(activePendingQuestion.id, resolved.payload)
+                    .then(() => {
+                        setStatusNotice(
+                            resolved.payload.cancelled === true
+                                ? "Question dismissed."
+                                : "Answer submitted.",
+                        );
+                    })
+                    .catch((error: unknown) => {
+                        const msg = error instanceof Error ? error.message : String(error);
+                        setStatusNotice(`Answer failed: ${msg}`);
+                    });
+                return;
+            }
+
             const slashCommand = parseTuiSlashCommand(message, state);
             if (slashCommand !== undefined) {
                 switch (slashCommand.kind) {
@@ -1749,6 +1790,7 @@ export function HarnessTuiApp({
             state,
             activeThread,
             activeDetail,
+            activePendingQuestion,
             client,
             performQuit,
             copyLatestContent,
@@ -1760,9 +1802,11 @@ export function HarnessTuiApp({
     // Layout geometry calculations (100% deterministic row budget matching terminal height)
     const sendModeHint = resolveSendMode(state, activeThread);
     const promptPrefix =
-        activeThread !== undefined && isAbortableRunState(activeThread.runState)
-            ? `[${sendModeHint}] ❯ `
-            : "❯ ";
+        activePendingQuestion !== undefined
+            ? "[answer] ❯ "
+            : activeThread !== undefined && isAbortableRunState(activeThread.runState)
+              ? `[${sendModeHint}] ❯ `
+              : "❯ ";
     const promptPrefixWidth = stringWidth(promptPrefix);
     const composerInnerWidth = Math.max(8, columns - promptPrefixWidth - 1);
 
@@ -1793,11 +1837,21 @@ export function HarnessTuiApp({
         overlay === null && detailTab !== "approvals" && activePendingApprovals.length > 0;
     const inlineApprovalBannerRows = showInlineApprovalBanner ? 2 : 0;
 
+    const showInlineQuestionBanner = overlay === null && activePendingQuestion !== undefined;
+    const inlineQuestionBannerRows = showInlineQuestionBanner
+        ? activePendingQuestion.options !== undefined && activePendingQuestion.options.length > 0
+            ? 3
+            : 2
+        : 0;
+
     const showSubHeader =
         overlay === null && (detailTab === "diff" || detailTab === "approvals" || scrollOffset > 0);
     const subHeaderRows = showSubHeader ? 1 : 0;
 
-    const contentHeight = Math.max(2, mainHeight - subHeaderRows - inlineApprovalBannerRows);
+    const contentHeight = Math.max(
+        2,
+        mainHeight - subHeaderRows - inlineApprovalBannerRows - inlineQuestionBannerRows,
+    );
     const detailAnchor: "bottom" | "top" = detailTab === "transcript" ? "bottom" : "top";
 
     const detailLines = useMemo(() => {
@@ -2311,6 +2365,17 @@ export function HarnessTuiApp({
                 if (event.name === "escape") {
                     if (activePopupKind !== null) {
                         setPopupDismissedText(composer.text);
+                        return;
+                    }
+                    if (activePendingQuestion !== undefined && composer.text.length === 0) {
+                        setStatusNotice("Dismissing question…");
+                        void client
+                            .answerQuestion(activePendingQuestion.id, { cancelled: true })
+                            .then(() => setStatusNotice("Question dismissed."))
+                            .catch((error: unknown) => {
+                                const msg = error instanceof Error ? error.message : String(error);
+                                setStatusNotice(`Dismiss failed: ${msg}`);
+                            });
                         return;
                     }
                     if (activeThread !== undefined && isAbortableRunState(activeThread.runState)) {
@@ -3108,6 +3173,43 @@ export function HarnessTuiApp({
         );
     };
 
+    // ---- Inline Question Banner (compact 2-3 lines in cyan above composer) ----
+    const renderInlineQuestionBanner = (): React.ReactElement | null => {
+        if (!showInlineQuestionBanner || activePendingQuestion === undefined) {
+            return null;
+        }
+        const options = activePendingQuestion.options ?? [];
+        const hasOptions = options.length > 0;
+        const headerPrefix =
+            activePendingQuestion.header !== undefined && activePendingQuestion.header.length > 0
+                ? `[${activePendingQuestion.header}] `
+                : "";
+        const promptLine = `┃ ? QUESTION ${headerPrefix}${activePendingQuestion.prompt.replace(/\s+/gu, " ").trim()}`;
+        const optionsLine = hasOptions
+            ? `┃ ${options.map((opt, idx) => `[${idx + 1}] ${opt.label}`).join("  ")}`
+            : undefined;
+        const hintLine = hasOptions
+            ? activePendingQuestion.multiSelect === true
+                ? `┃ Enter numbers (e.g. 1,2)${activePendingQuestion.allowFreeText !== false ? " or custom reply" : ""} · /cancel or Esc to dismiss`
+                : `┃ Enter number${activePendingQuestion.allowFreeText !== false ? " or custom reply" : ""} · /cancel or Esc to dismiss`
+            : "┃ Type answer and press Enter · /cancel or Esc to dismiss";
+        return (
+            <Box flexDirection="column" height={inlineQuestionBannerRows}>
+                <Text color="cyan" bold wrap="truncate">
+                    {truncateToWidth(promptLine, contentWidth)}
+                </Text>
+                {optionsLine !== undefined ? (
+                    <Text color="cyan" wrap="truncate">
+                        {truncateToWidth(optionsLine, contentWidth)}
+                    </Text>
+                ) : null}
+                <Text color="cyan" wrap="truncate">
+                    {truncateToWidth(hintLine, contentWidth)}
+                </Text>
+            </Box>
+        );
+    };
+
     const composerIndent = " ".repeat(promptPrefixWidth);
 
     return (
@@ -3234,7 +3336,10 @@ export function HarnessTuiApp({
                                 </Text>
                             ))}
                         </Box>
-                        {renderInlineApprovalBanner()}
+                        <Box flexDirection="column">
+                            {renderInlineApprovalBanner()}
+                            {renderInlineQuestionBanner()}
+                        </Box>
                     </Box>
                 )}
             </Box>
@@ -3276,7 +3381,12 @@ export function HarnessTuiApp({
                             {showPlaceholder ? (
                                 <Text color="gray" wrap="truncate">
                                     {truncateToWidth(
-                                        "Message agent, / for commands, @ for files, Ctrl+K palette…",
+                                        activePendingQuestion !== undefined
+                                            ? activePendingQuestion.options &&
+                                              activePendingQuestion.options.length > 0
+                                                ? "Enter option number or custom reply (/cancel or Esc to dismiss)…"
+                                                : "Type answer and press Enter (/cancel or Esc to dismiss)…"
+                                            : "Message agent, / for commands, @ for files, Ctrl+K palette…",
                                         composerInnerWidth,
                                     )}
                                 </Text>
