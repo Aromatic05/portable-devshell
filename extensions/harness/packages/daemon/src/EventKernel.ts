@@ -91,6 +91,9 @@ export interface EventKernelOptions {
 }
 interface ActiveWaiter {
     readonly id: string;
+    readonly threadId: string;
+    readonly label: string;
+    readonly startedAt: string;
     readonly onEvent: (event: KernelEvent) => boolean;
 }
 interface TaskWatchState {
@@ -382,6 +385,21 @@ export class EventKernel {
         }
         this.#rescheduleTimerLoop();
     }
+    listThreadWaits(threadId: string): C.ThreadBackgroundItem[] {
+        const out: C.ThreadBackgroundItem[] = [];
+        for (const w of this.#waiters.values()) {
+            if (w.threadId !== threadId) continue;
+            out.push({
+                id: `wait:${w.id}`,
+                kind: "wait",
+                status: "waiting",
+                label: w.label,
+                detail: "event_wait",
+                startedAt: w.startedAt,
+            });
+        }
+        return out;
+    }
     async waitForEvents(req: EventWaitRequest): Promise<C.EventWaitResult> {
         const startedAt = this.#now();
         const matchMode: C.EventWaitMatchMode = req.match ?? "any";
@@ -461,8 +479,28 @@ export class EventKernel {
                 resolveWait(makeRes(timedOut, aborted));
             };
             const onAbort = (): void => finish(false, true);
+            const waitLabel =
+                matchers
+                    .slice(0, 2)
+                    .map((m) =>
+                        m.kind === "task"
+                            ? `task ${m.taskId}`
+                            : m.kind === "agent"
+                              ? `agent ${m.agent ?? m.threadId ?? ""}`.trim()
+                              : m.kind === "timer"
+                                ? m.cron
+                                    ? `cron ${m.cron}`
+                                    : m.afterMs !== undefined
+                                      ? `timer ${Math.round(m.afterMs / 1000)}s`
+                                      : "timer"
+                                : m.kind,
+                    )
+                    .join(", ") + (matchers.length > 2 ? ` +${matchers.length - 2}` : "");
             const waiter: ActiveWaiter = {
                 id: waiterId,
+                threadId: req.threadId,
+                label: waitLabel || "event_wait",
+                startedAt: new Date(startedAt).toISOString(),
                 onEvent: (event): boolean => {
                     if (settled) return false;
                     let hit = false;

@@ -8,8 +8,10 @@ import type {
     ListeningPortEntry,
     MemoryRecord,
     MemoryScope,
+    PromptPreviewResponse,
     ReplayCursor,
     StepItem,
+    ThreadActivitySnapshot,
     ThreadDetailSnapshot,
     ThreadDiffQueryOptions,
     ThreadSearchHit,
@@ -123,11 +125,17 @@ export interface WorkspaceFileContentResponse {
     truncated?: boolean;
 }
 
-export interface UploadAttachmentInput {
-    name: string;
-    mimeType: string;
-    dataBase64: string;
-}
+export type UploadAttachmentInput =
+    | {
+          name: string;
+          mimeType: string;
+          dataBase64: string;
+      }
+    | {
+          file: Blob;
+          name?: string;
+          mimeType?: string;
+      };
 
 export interface TerminalExecResponse {
     stdout: string;
@@ -526,6 +534,11 @@ export class HarnessClient {
     getThreadDetail = (threadId: string): Promise<ThreadDetailSnapshot> =>
         this.fetchJson(this.threadPath(threadId)) as Promise<ThreadDetailSnapshot>;
 
+    getPromptPreview = (driverId: string, projectId?: string): Promise<PromptPreviewResponse> =>
+        this.fetchJson(
+            buildQueryPath("/api/prompts/preview", { driverId, projectId }),
+        ) as Promise<PromptPreviewResponse>;
+
     hydrateMemories(memories: readonly MemoryRecord[]): void {
         this.updateState(applyMemoriesSnapshot(this.state, memories));
     }
@@ -588,7 +601,22 @@ export class HarnessClient {
         ) as Promise<WorkspaceFileContentResponse>;
 
     async uploadAttachment(input: UploadAttachmentInput): Promise<AttachmentRecord> {
-        const data = await this.fetchJson("/api/attachments", { method: "POST", body: input });
+        let data: unknown;
+        if ("file" in input) {
+            const rawName =
+                input.name?.trim() ||
+                ("name" in input.file && typeof (input.file as { name?: unknown }).name === "string"
+                    ? (input.file as { name: string }).name.trim() || "attachment"
+                    : "attachment");
+            const mimeType =
+                input.mimeType?.trim() || input.file.type?.trim() || "application/octet-stream";
+            data = await this.fetchJson(
+                buildQueryPath("/api/attachments", { name: rawName, mimeType }),
+                { method: "POST", rawBody: input.file, contentType: "application/octet-stream" },
+            );
+        } else {
+            data = await this.fetchJson("/api/attachments", { method: "POST", body: input });
+        }
         return (
             isRecord(data) && "attachment" in data ? data.attachment : data
         ) as AttachmentRecord;
@@ -669,6 +697,9 @@ export class HarnessClient {
             await this.fetchJson(this.threadPath(threadId, "/ports")),
             "ports",
         );
+
+    getThreadActivity = (threadId: string): Promise<ThreadActivitySnapshot> =>
+        this.fetchJson(this.threadPath(threadId, "/activity")) as Promise<ThreadActivitySnapshot>;
 
     async getThreadDiff(
         threadId: string,
@@ -768,7 +799,7 @@ export class HarnessClient {
 
     private async fetchJson(
         path: string,
-        init?: { method?: string; body?: unknown },
+        init?: { method?: string; body?: unknown; rawBody?: Blob; contentType?: string },
     ): Promise<unknown> {
         const url = `${this.resolveBaseUrl()}${path.startsWith("/") ? path : `/${path}`}`;
         const headers: Record<string, string> = {
@@ -778,12 +809,22 @@ export class HarnessClient {
         const hasHdr = (name: string) => Object.keys(headers).some((k) => k.toLowerCase() === name);
         const token = this.resolveToken();
         if (token && !hasHdr("authorization")) headers.authorization = `Bearer ${token}`;
-        let body: string | undefined;
-        if (init?.body !== undefined) {
+        let body: string | Blob | undefined;
+        if (init?.rawBody !== undefined) {
+            for (const k of Object.keys(headers)) {
+                if (k.toLowerCase() === "content-type") delete headers[k];
+            }
+            headers["content-type"] = init.contentType || "application/octet-stream";
+            body = init.rawBody;
+        } else if (init?.body !== undefined) {
             if (!hasHdr("content-type")) headers["content-type"] = "application/json";
             body = JSON.stringify(init.body);
         }
-        const response = await this.fetchFn(url, {
+        const fetchRaw = this.fetchFn as (
+            input: string,
+            init?: { method?: string; headers?: Record<string, string>; body?: string | Blob },
+        ) => ReturnType<FetchLike>;
+        const response = await fetchRaw(url, {
             method: init?.method ?? "GET",
             headers,
             ...compactObj({ body }),

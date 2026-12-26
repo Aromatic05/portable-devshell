@@ -1228,4 +1228,153 @@ describe("Workspace, Security Invariants, MCP Bridge, Execution Modes, Locality 
         await h.run({ type: "thread.delete", threadId: tid });
         eq(await closed, 1001);
     });
+
+    it("7. Fast binary attachment upload round-trip & smart workspace file path resolution", async (t) => {
+        const tok = "bin-att-token";
+        const h = await createDaemonHarness(t, {
+            drivers: [createMockDriver("native")],
+            server: { gatewayToken: tok },
+        });
+        const [workDir, outDir] = [join(h.tempDir, "workspace"), join(h.tempDir, "outside")];
+        await mkdir(join(workDir, "project", "data"), { recursive: true });
+        await mkdir(join(workDir, "a"), { recursive: true });
+        await mkdir(join(workDir, "b"), { recursive: true });
+        await mkdir(outDir, { recursive: true });
+        await writeFile(join(workDir, "project", "optimize.py"), "def optimize():\n    return 1\n");
+        await writeFile(join(workDir, "project", "data", "table.csv"), "id,val\n1,42\n");
+        await writeFile(join(workDir, "project", "my file.txt"), "spaced content\n");
+        await writeFile(join(workDir, "a", "dup.py"), "a = 1\n");
+        await writeFile(join(workDir, "b", "dup.py"), "b = 2\n");
+        await writeFile(join(outDir, "secret.txt"), "top-secret\n");
+        await symlink(join(outDir, "secret.txt"), join(workDir, "project", "escape.txt"));
+
+        const url = h.started!.url;
+        const auth = { authorization: `Bearer ${tok}` };
+        const pid = await h.mkProj("SmartResolveProj", workDir);
+        const { threadId: tid } = await h.mkThread(pid);
+
+        // 1. Binary POST /api/attachments upload + download round-trip (query params)
+        const rawBytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0xde, 0xad]);
+        const binRes = await fetch(
+            `${url}/api/attachments?name=${encodeURIComponent("chart.png")}&mimeType=${encodeURIComponent("image/png")}`,
+            {
+                method: "POST",
+                headers: { ...auth, "content-type": "image/png" },
+                body: rawBytes,
+            },
+        );
+        eq(binRes.status, 200);
+        const { attachment: binAtt } = (await binRes.json()) as {
+            attachment: {
+                id: string;
+                name: string;
+                mimeType: string;
+                size: number;
+                url: string;
+                previewDataUrl?: string;
+            };
+        };
+        deq(
+            [binAtt.name, binAtt.mimeType, binAtt.size, binAtt.previewDataUrl],
+            ["chart.png", "image/png", rawBytes.byteLength, undefined],
+        );
+        const dlRes = await fetch(`${url}${binAtt.url}`);
+        eq(dlRes.status, 200);
+        eq(dlRes.headers.get("content-type"), "image/png");
+        deq(Buffer.from(await dlRes.arrayBuffer()), rawBytes);
+
+        // Binary upload via x-attachment-name header & application/octet-stream
+        const hdrRes = await fetch(`${url}/api/attachments`, {
+            method: "POST",
+            headers: {
+                ...auth,
+                "content-type": "application/octet-stream",
+                "x-attachment-name": encodeURIComponent("weights.bin"),
+            },
+            body: Buffer.from("binary-payload"),
+        });
+        eq(hdrRes.status, 200);
+        const hdrJson = (await hdrRes.json()) as {
+            attachment: { name: string; mimeType: string; url: string };
+        };
+        deq(
+            [hdrJson.attachment.name, hdrJson.attachment.mimeType],
+            ["weights.bin", "application/octet-stream"],
+        );
+        eq(await (await fetch(`${url}${hdrJson.attachment.url}`)).text(), "binary-payload");
+
+        // Form content-type is still rejected with 415
+        eq(
+            (
+                await fetch(`${url}/api/attachments`, {
+                    method: "POST",
+                    headers: { ...auth, "content-type": "application/x-www-form-urlencoded" },
+                    body: "a=b",
+                })
+            ).status,
+            415,
+        );
+
+        // 2. Smart workspace file resolution via HTTP and orchestrator
+        const byBase = await getJson<{ path: string; content: string; truncated: boolean }>(
+            `${url}/api/threads/${tid}/file?path=${encodeURIComponent("optimize.py")}`,
+            auth,
+        );
+        eq(byBase.status, 200);
+        deq(byBase.json, {
+            path: "project/optimize.py",
+            content: "def optimize():\n    return 1\n",
+            truncated: false,
+        });
+
+        const bySub = await getJson<{ path: string; content: string; truncated: boolean }>(
+            `${url}/api/threads/${tid}/file?path=${encodeURIComponent("data/table.csv:2")}`,
+            auth,
+        );
+        eq(bySub.status, 200);
+        deq(bySub.json, {
+            path: "project/data/table.csv",
+            content: "id,val\n1,42\n",
+            truncated: false,
+        });
+
+        const fileUri = `file://${join(workDir, "project", "my%20file.txt")}#L1-L2`;
+        const byUri = await getJson<{ path: string; content: string; truncated: boolean }>(
+            `${url}/api/threads/${tid}/file?path=${encodeURIComponent(fileUri)}`,
+            auth,
+        );
+        eq(byUri.status, 200);
+        deq(byUri.json, {
+            path: "project/my file.txt",
+            content: "spaced content\n",
+            truncated: false,
+        });
+
+        // Ambiguous basename fails with 409 workspace.file_ambiguous listing candidates
+        const ambRes = await fetch(
+            `${url}/api/threads/${tid}/file?path=${encodeURIComponent("dup.py")}`,
+            { headers: auth },
+        );
+        eq(ambRes.status, 409);
+        const ambJson = (await ambRes.json()) as { code: string; message: string };
+        eq(ambJson.code, "workspace.file_ambiguous");
+        ok(ambJson.message.includes("a/dup.py") && ambJson.message.includes("b/dup.py"));
+
+        // Security invariants: path traversal, file:// outside workspace, and symlinks remain rejected
+        for (const badPath of [
+            "../outside/secret.txt",
+            `file://${join(outDir, "secret.txt")}`,
+            "project/escape.txt",
+        ]) {
+            eq(
+                (
+                    await fetch(
+                        `${url}/api/threads/${tid}/file?path=${encodeURIComponent(badPath)}`,
+                        { headers: auth },
+                    )
+                ).status,
+                403,
+            );
+        }
+    });
 });

@@ -1098,4 +1098,132 @@ describe("Harness Daemon Enhancements: ContextLifecycle, Ops, VCS, FTS5, UI Rend
         eq(genCalls[1]?.id, "claude-cli");
         eq(genCalls[1]?.model, "claude-haiku-4-5");
     });
+
+    it("8. Prompts: settings.update(globalPrompt), driver.upsert(promptConfig), turnContext wiring, & GET /api/prompts/preview", async (t) => {
+        const native = createMockDriver("native");
+        const claude = createMockDriver("claude");
+        const h = await createDaemonHarness(t, {
+            drivers: [native, claude],
+            server: true,
+        });
+        const { store } = h;
+
+        const repoDir = join(h.tempDir, "prompt-repo");
+        await mkdir(repoDir, { recursive: true });
+        await writeFile(
+            join(repoDir, "AGENTS.md"),
+            "# Repo Agents Guide\nAlways use strict types.\n",
+            "utf8",
+        );
+        const pid = await h.mkProj("PromptProj", repoDir);
+        await h.run({
+            type: "project.update",
+            projectId: pid,
+            instructions: "### Coding & Verification Rules\n- Run pnpm test.",
+        });
+        await h.run({
+            type: "memory.upsert",
+            scope: "project",
+            projectId: pid,
+            key: "build.cmd",
+            title: "Build command",
+            content: "Run pnpm build",
+        });
+
+        await h.run({
+            type: "settings.update",
+            patch: { globalPrompt: "Always answer concisely." },
+        });
+        eq(store.getGlobalSettings().globalPrompt, "Always answer concisely.");
+
+        const nativeCfg = store.getDriverConfig("native-default")!;
+        await h.run({
+            type: "driver.upsert",
+            config: {
+                ...nativeCfg,
+                promptConfig: {
+                    basePrompt: "Custom native base prompt.",
+                    appendix: "Prefer parallel reads.",
+                    sections: { memory: false },
+                },
+            },
+        });
+        const savedNative = store.getDriverConfig("native-default")!;
+        deq(savedNative.promptConfig, {
+            basePrompt: "Custom native base prompt.",
+            appendix: "Prefer parallel reads.",
+            sections: { memory: false },
+        });
+
+        let seenGlobal: string | undefined;
+        let seenDriverPrompt: unknown;
+        native.onRunTurn = async (_i, ctx) => {
+            seenGlobal = ctx.globalPrompt;
+            seenDriverPrompt = ctx.driverPromptConfig;
+            return { status: "completed", assistantText: "ok" };
+        };
+        const { threadId } = await h.mkThread(pid);
+        await h.sendWait(threadId, "hello");
+        eq(seenGlobal, "Always answer concisely.");
+        deq(seenDriverPrompt, savedNative.promptConfig);
+
+        const nativeRes = await fetch(
+            `${h.started!.url}/api/prompts/preview?driverId=native-default&projectId=${encodeURIComponent(pid)}`,
+        );
+        eq(nativeRes.status, 200);
+        const nativePreview = (await nativeRes.json()) as {
+            driverId: string;
+            driverKind: string;
+            mode: string;
+            parts: Array<{ id: string; source: string; enabled: boolean; estimatedTokens: number }>;
+            combined: string;
+            totalChars: number;
+            totalEstimatedTokens: number;
+            workspaceFiles?: Array<{ filename: string; chars: number; preview: string }>;
+        };
+        deq(
+            [nativePreview.driverId, nativePreview.driverKind, nativePreview.mode],
+            ["native-default", "native", "full"],
+        );
+        const partById = new Map(nativePreview.parts.map((p) => [p.id, p]));
+        eq(partById.get("base")?.enabled, true);
+        eq(partById.get("global")?.enabled, true);
+        eq(partById.get("agent")?.enabled, true);
+        eq(partById.get("project")?.enabled, true);
+        eq(partById.get("workspace")?.enabled, true);
+        eq(partById.get("memory")?.enabled, false);
+        ok(nativePreview.combined.includes("Custom native base prompt."));
+        ok(nativePreview.combined.includes("Always answer concisely."));
+        ok(nativePreview.combined.includes("Prefer parallel reads."));
+        ok(nativePreview.combined.includes("Always use strict types."));
+        ok(!nativePreview.combined.includes("Run pnpm build"));
+        eq(nativePreview.workspaceFiles?.[0]?.filename, "AGENTS.md");
+        ok((nativePreview.workspaceFiles?.[0]?.chars ?? 0) > 10);
+        ok(
+            nativePreview.totalChars === nativePreview.combined.length &&
+                nativePreview.totalEstimatedTokens > 0,
+        );
+
+        const claudeRes = await fetch(
+            `${h.started!.url}/api/prompts/preview?driverId=claude-cli&projectId=${encodeURIComponent(pid)}`,
+        );
+        eq(claudeRes.status, 200);
+        const claudePreview = (await claudeRes.json()) as {
+            mode: string;
+            parts: Array<{ id: string }>;
+        };
+        eq(claudePreview.mode, "append");
+        eq(
+            claudePreview.parts.some((p) => p.id === "base"),
+            false,
+        );
+
+        const missingDriver = await fetch(`${h.started!.url}/api/prompts/preview`);
+        eq(missingDriver.status, 400);
+        const unknownDriver = await fetch(`${h.started!.url}/api/prompts/preview?driverId=no-such`);
+        eq(unknownDriver.status, 404);
+
+        await h.run({ type: "settings.update", patch: { globalPrompt: "" } });
+        eq(store.getGlobalSettings().globalPrompt, undefined);
+    });
 });

@@ -27,7 +27,13 @@ import {
 import { WebSocket, WebSocketServer, type RawData } from "ws";
 
 import { scanListeningPorts } from "./HarnessOps.js";
-import { constantTimeEqual, firstHeader as firstHeaderRaw, readJsonBody } from "./HttpUtils.js";
+import {
+    HttpBodyError,
+    constantTimeEqual,
+    firstHeader as firstHeaderRaw,
+    readJsonBody,
+    readRawBody,
+} from "./HttpUtils.js";
 import { OrchestratorError, type HarnessOrchestrator } from "./Orchestrator.js";
 import { TerminalSessionManager } from "./TerminalSessionManager.js";
 
@@ -40,7 +46,6 @@ const WS_HEARTBEAT_MS = 30_000;
 const BODY_TIMEOUT_MS = 15_000;
 const MAX_ATT_BYTES = 8 * 1024 * 1024;
 const MAX_ATT_REQ_BYTES = 12 * 1024 * 1024;
-const MAX_PREVIEW_BYTES = 512 * 1024;
 const ATT_TOKEN_TTL_MS = 86_400_000;
 const MAX_REPLAY_EVENTS = 1_000;
 const MAX_REPLAY_BYTES = 2 * 1024 * 1024;
@@ -73,7 +78,6 @@ const SAFE_INLINE_MIMES = new Set([
     "image/gif",
     "text/plain",
 ]);
-const SAFE_PREVIEW_MIMES = new Set(["image/png", "image/jpeg", "image/webp", "image/gif"]);
 const MIME_TYPES: Readonly<Record<string, string>> = Object.fromEntries(
     ".html:text/html; charset=utf-8|.js:text/javascript; charset=utf-8|.mjs:text/javascript; charset=utf-8|.css:text/css; charset=utf-8|.json:application/json; charset=utf-8|.svg:image/svg+xml|.png:image/png|.jpg:image/jpeg|.jpeg:image/jpeg|.webp:image/webp|.ico:image/x-icon|.woff2:font/woff2|.woff:font/woff|.map:application/json; charset=utf-8|.txt:text/plain; charset=utf-8"
         .split("|")
@@ -82,8 +86,10 @@ const MIME_TYPES: Readonly<Record<string, string>> = Object.fromEntries(
 const ERR_HTTP_STATUS: Readonly<Record<string, number>> = {
     "thread.not_found": 404,
     "project.not_found": 404,
+    "driver.not_found": 404,
     "bot.not_found": 404,
     "workspace.file_not_found": 404,
+    "workspace.file_ambiguous": 409,
     "workspace.path_forbidden": 403,
     "workspace.symlink_forbidden": 403,
     "exec.busy": 409,
@@ -526,12 +532,22 @@ export class HarnessDaemonServer {
             route.startsWith("/api/") &&
             !route.startsWith("/api/callbacks/")
         ) {
-            if (!/^application\/json(?:\s*;|$)/iu.test(firstHeader(req, "content-type") ?? "")) {
+            const ct = firstHeader(req, "content-type") ?? "";
+            const isJson = /^application\/json(?:\s*;|$)/iu.test(ct);
+            const isRawAttachment =
+                route === "/api/attachments" &&
+                Boolean(ct) &&
+                !/^(?:application\/x-www-form-urlencoded|multipart\/form-data|text\/plain)(?:\s*;|$)/iu.test(
+                    ct,
+                );
+            if (!isJson && !isRawAttachment) {
                 return writeErr(
                     res,
                     415,
                     "unsupported_media_type",
-                    "Content-Type must be application/json.",
+                    route === "/api/attachments"
+                        ? "Content-Type must be application/json or a binary media type."
+                        : "Content-Type must be application/json.",
                 );
             }
         }
@@ -704,9 +720,10 @@ export class HarnessDaemonServer {
                 : null;
         if (vcsM)
             return await this.#handleThreadVcs(req, res, decodeURIComponent(vcsM[1]!), vcsM[2]!);
-        const subM = /^\/api\/threads\/([^/]+)\/(files|file|exec|vcs|diff|items|ports)$/u.exec(
-            route,
-        );
+        const subM =
+            /^\/api\/threads\/([^/]+)\/(files|file|exec|vcs|diff|items|ports|activity)$/u.exec(
+                route,
+            );
         if (subM)
             return await this.#handleThreadSub(
                 req,
@@ -724,10 +741,32 @@ export class HarnessDaemonServer {
                 : writeErr(res, 404, "thread.not_found", `Thread "${tid}" not found.`);
         }
         if (method === "POST" && route === "/api/attachments")
-            return await this.#handleAttachmentUpload(req, res);
+            return await this.#handleAttachmentUpload(req, res, url);
         if (isAttGet && attId) return await this.#handleAttachmentDownload(res, attId);
         if (method === "GET" && route === "/api/memories")
             return writeJson(res, 200, { memories: this.#queryMemories(url) }, ae);
+        if (method === "GET" && route === "/api/prompts/preview") {
+            const driverId = url.searchParams.get("driverId")?.trim();
+            if (!driverId)
+                return writeErr(
+                    res,
+                    400,
+                    "invalid_request",
+                    "Missing required 'driverId' query parameter.",
+                );
+            return await this.#runApi(
+                res,
+                () =>
+                    this.#orch.getPromptPreview(
+                        compactObj({
+                            driverInstanceId: driverId,
+                            projectId: url.searchParams.get("projectId")?.trim() || undefined,
+                        }) as { driverInstanceId: string; projectId?: string },
+                    ),
+                400,
+                ae,
+            );
+        }
         if (method === "POST" && route === "/api/commands") {
             const r = await this.#readBodyOr400(req, res);
             if (!r.ok) return;
@@ -891,13 +930,32 @@ export class HarnessDaemonServer {
             }
             return;
         }
-        if (method === "GET" && (action === "items" || action === "ports")) {
+        if (
+            method === "GET" &&
+            (action === "items" || action === "ports" || action === "activity")
+        ) {
             if (!this.#orch.store.getThread(threadId))
                 return writeErr(res, 404, "thread.not_found", `Thread "${threadId}" not found.`);
             if (action === "ports")
                 return await this.#runApi(res, async () => ({
                     ports: await scanListeningPorts(this.#terminals.getThreadPids(threadId)),
                 }));
+            if (action === "activity")
+                return await this.#runApi(
+                    res,
+                    async () => {
+                        const ports = await scanListeningPorts(
+                            this.#terminals.getThreadPids(threadId),
+                        );
+                        return await this.#orch.getThreadActivity(
+                            threadId,
+                            ports,
+                            this.#terminals.hasSession(threadId),
+                        );
+                    },
+                    400,
+                    ae,
+                );
             const intParam = (k: string) => {
                 const n = Number.parseInt(url.searchParams.get(k) ?? "", 10);
                 return Number.isFinite(n) ? n : undefined;
@@ -931,48 +989,107 @@ export class HarnessDaemonServer {
         }
         writeErr(res, 404, "not_found", `Unknown route: ${action}`);
     }
-    async #handleAttachmentUpload(req: IncomingMessage, res: ServerResponse): Promise<void> {
-        const r = await this.#readBodyOr400(req, res, MAX_ATT_REQ_BYTES);
-        if (!r.ok) return;
-        const b = r.body;
-        if (
-            !isRecord(b) ||
-            typeof b.name !== "string" ||
-            !b.name.trim() ||
-            typeof b.mimeType !== "string" ||
-            !b.mimeType.trim() ||
-            typeof b.dataBase64 !== "string"
-        ) {
-            return writeErr(
-                res,
-                400,
-                "invalid_attachment",
-                "POST /api/attachments requires name, mimeType, and dataBase64.",
-            );
+    async #handleAttachmentUpload(
+        req: IncomingMessage,
+        res: ServerResponse,
+        url: URL,
+    ): Promise<void> {
+        const contentType = firstHeader(req, "content-type") ?? "";
+        const isJson = /^application\/json(?:\s*;|$)/iu.test(contentType);
+        let name: string;
+        let rawMime: string;
+        let buf: Buffer;
+        if (isJson) {
+            const r = await this.#readBodyOr400(req, res, MAX_ATT_REQ_BYTES);
+            if (!r.ok) return;
+            const b = r.body;
+            if (
+                !isRecord(b) ||
+                typeof b.name !== "string" ||
+                !b.name.trim() ||
+                typeof b.mimeType !== "string" ||
+                !b.mimeType.trim() ||
+                typeof b.dataBase64 !== "string"
+            ) {
+                return writeErr(
+                    res,
+                    400,
+                    "invalid_attachment",
+                    "POST /api/attachments requires name, mimeType, and dataBase64.",
+                );
+            }
+            buf = Buffer.from(b.dataBase64, "base64");
+            if (buf.byteLength > MAX_ATT_BYTES)
+                return writeErr(
+                    res,
+                    413,
+                    "attachment_too_large",
+                    `Attachment exceeds maximum size (${MAX_ATT_BYTES} bytes).`,
+                );
+            name = b.name.trim();
+            rawMime = b.mimeType;
+        } else {
+            const rawHeaderName = firstHeader(req, "x-attachment-name");
+            let decodedHeaderName = rawHeaderName;
+            if (rawHeaderName) {
+                try {
+                    decodedHeaderName = decodeURIComponent(rawHeaderName);
+                } catch {
+                    decodedHeaderName = rawHeaderName;
+                }
+            }
+            name = (url.searchParams.get("name") ?? decodedHeaderName ?? "").trim() || "attachment";
+            rawMime =
+                url.searchParams.get("mimeType")?.trim() ||
+                contentType ||
+                "application/octet-stream";
+            const rawLen = Number.parseInt(firstHeader(req, "content-length") ?? "", 10);
+            if (Number.isFinite(rawLen) && rawLen > MAX_ATT_BYTES) {
+                res.setHeader("connection", "close");
+                res.once("finish", () => req.destroy());
+                return writeErr(
+                    res,
+                    413,
+                    "attachment_too_large",
+                    `Attachment exceeds maximum size (${MAX_ATT_BYTES} bytes).`,
+                );
+            }
+            try {
+                buf = await readRawBody(req, {
+                    maxBytes: MAX_ATT_BYTES,
+                    timeoutMs: BODY_TIMEOUT_MS,
+                    tooLargeCode: "attachment_too_large",
+                    tooLargeMessage: `Attachment exceeds maximum size (${MAX_ATT_BYTES} bytes).`,
+                    onTooLarge: "pause",
+                });
+            } catch (err) {
+                if (err instanceof HttpBodyError) {
+                    if (err.statusCode === 413) {
+                        res.setHeader("connection", "close");
+                        res.once("finish", () => req.destroy());
+                    }
+                    return writeErr(res, err.statusCode, err.code, err.message);
+                }
+                return writeErr(res, 400, "invalid_attachment", errInfo(err).message);
+            }
         }
-        const buf = Buffer.from(b.dataBase64, "base64");
-        if (buf.byteLength > MAX_ATT_BYTES)
-            return writeErr(
-                res,
-                413,
-                "attachment_too_large",
-                `Attachment exceeds maximum size (${MAX_ATT_BYTES} bytes).`,
-            );
         const id = randomUUID();
         const dir = join(this.#dataDir, "attachments");
         await mkdir(dir, { recursive: true });
         const binPath = join(dir, `${id}.bin`);
         const meta: StoredAttachmentMeta = {
             id,
-            name: b.name.trim(),
-            mimeType: sanitizeMime(b.mimeType),
+            name,
+            mimeType: sanitizeMime(rawMime),
             size: buf.byteLength,
         };
-        await writeFile(binPath, buf, { mode: 0o600 });
-        await writeFile(join(dir, `${id}.json`), JSON.stringify(meta), {
-            encoding: "utf8",
-            mode: 0o600,
-        });
+        await Promise.all([
+            writeFile(binPath, buf, { mode: 0o600 }),
+            writeFile(join(dir, `${id}.json`), JSON.stringify(meta), {
+                encoding: "utf8",
+                mode: 0o600,
+            }),
+        ]);
         const prefix = sanitizePrefix(firstHeader(req, "x-forwarded-prefix")) ?? "";
         const tok = this.#signAttToken(id);
         const record: C.AttachmentRecord = {
@@ -981,9 +1098,6 @@ export class HarnessDaemonServer {
             url: tok
                 ? `${prefix}/api/attachments/${id}?att=${encodeURIComponent(tok)}`
                 : `${prefix}/api/attachments/${id}`,
-            ...(SAFE_PREVIEW_MIMES.has(meta.mimeType) && meta.size <= MAX_PREVIEW_BYTES
-                ? { previewDataUrl: `data:${meta.mimeType};base64,${b.dataBase64}` }
-                : {}),
         };
         writeJson(res, 200, { attachment: record });
     }

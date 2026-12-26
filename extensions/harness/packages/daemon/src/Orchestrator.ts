@@ -25,6 +25,7 @@ import {
     suggestPermissionRule,
 } from "@portable-devshell/harness-contracts";
 import type * as C from "@portable-devshell/harness-contracts";
+import { extractThreadActivityFromItems } from "@portable-devshell/harness-contracts";
 import { AcpDriver } from "@portable-devshell/harness-driver-acp";
 import { ClaudeCodeDriver } from "@portable-devshell/harness-driver-claude";
 import { CodexDriver } from "@portable-devshell/harness-driver-codex";
@@ -34,8 +35,11 @@ import {
     assertCapabilities,
     buildDevShellContextBlock,
     compactObj,
+    composePromptPreviewParts,
+    discoverWorkspaceInstructions,
     execShellBounded,
     formatErrorMessage,
+    formatWorkspaceInstructionsSection,
     isPathWithinRoot,
     isRecord,
     type DriverMcpInjection,
@@ -45,7 +49,10 @@ import {
     type DriverUserInputResponse,
     type EngineDriver,
 } from "@portable-devshell/harness-driver-core";
-import { NativeDriver } from "@portable-devshell/harness-driver-native";
+import {
+    DEFAULT_NATIVE_SYSTEM_PROMPT,
+    NativeDriver,
+} from "@portable-devshell/harness-driver-native";
 
 import {
     ChannelManager,
@@ -1391,6 +1398,100 @@ export class HarnessOrchestrator {
             : Promise.resolve(this.providerStatus.getStatuses());
     getDiscoveredSkills = (roots?: readonly string[]): Promise<C.SlashCommandDescriptor[]> =>
         this.skillScanner.scan(roots ? [...roots] : this.#listLocalProjectRoots());
+    async getPromptPreview(input: {
+        driverInstanceId: string;
+        projectId?: string;
+    }): Promise<C.PromptPreviewResponse> {
+        const drvCfg = this.store.getDriverConfig(input.driverInstanceId);
+        if (!drvCfg)
+            fail("driver.not_found", `Driver instance "${input.driverInstanceId}" not found.`);
+        const gs = this.store.getGlobalSettings();
+        const project = input.projectId ? this.store.getProject(input.projectId) : undefined;
+        const target: C.TargetSpec = project?.target ?? { instance: "local", path: process.cwd() };
+        const loc = await this.resolveInstanceLocality(target.instance);
+        const executionMode: C.ExecutionMode =
+            project?.defaultExecutionMode ?? drvCfg.defaultExecutionMode ?? gs.defaultExecutionMode;
+        const availableRemoteInstances = await this.#resolveRemoteInstances(
+            executionMode,
+            loc,
+            loc.resolvedName,
+            target.instance,
+            project?.allowedInstances,
+        );
+        const workspaceDocs =
+            loc.isLocalHost && project?.target.path
+                ? await discoverWorkspaceInstructions(project.target.path)
+                : [];
+        const workspaceFiles = workspaceDocs.map(({ filename, chars, preview }) => ({
+            filename,
+            chars,
+            preview,
+        }));
+        const workspaceContent = formatWorkspaceInstructionsSection(workspaceDocs);
+        const discoveredSkills =
+            loc.isLocalHost && project?.target.path
+                ? (
+                      await this.skillScanner
+                          .scan([project.target.path])
+                          .catch(() => [] as C.SlashCommandDescriptor[])
+                  ).filter((s) => s.scope === "repo" || s.scope === "project")
+                : [];
+        const skillsContent = discoveredSkills.length
+            ? `## Available Workspace Skills\n${discoveredSkills.map((s) => (s.description ? `- \`$${s.name}\`: ${s.description}` : `- \`$${s.name}\``)).join("\n")}`
+            : undefined;
+        const memorySnippets = [
+            ...(project
+                ? this.store.searchMemories({
+                      scope: "project",
+                      projectId: project.id,
+                      limit: 10,
+                  })
+                : []),
+            ...this.store.searchMemories({ scope: "global", limit: 5 }),
+        ];
+        const mode: "full" | "append" = drvCfg.driver === "native" ? "full" : "append";
+        const customBase = drvCfg.promptConfig?.basePrompt?.trim();
+        const preview = composePromptPreviewParts(
+            compactObj({
+                executionMode,
+                exposureMode:
+                    gs.toolDiscoveryMode === "eager"
+                        ? ("eager" as const)
+                        : ("deferred-proxy" as const),
+                target,
+                driverKind: drvCfg.driver,
+                attachedEnvironments: project?.attachedEnvironments,
+                availableRemoteInstances,
+                enableProgrammaticToolCalling: gs.enableProgrammaticToolCalling === true,
+                strictKeepWebSearch: gs.strictKeepWebSearch,
+                baseContent:
+                    mode === "full" ? customBase || DEFAULT_NATIVE_SYSTEM_PROMPT : undefined,
+                baseLabel:
+                    mode === "full"
+                        ? customBase
+                            ? "Base System Prompt (Custom)"
+                            : "Base System Prompt (Built-in)"
+                        : undefined,
+                globalPrompt: gs.globalPrompt,
+                driverPromptAppendix: drvCfg.promptConfig?.appendix,
+                promptSections: drvCfg.promptConfig?.sections,
+                projectInstructions: project?.instructions,
+                workspaceContent,
+                skillsContent,
+                memorySnippets,
+            }),
+        );
+        return {
+            driverId: drvCfg.id,
+            driverKind: drvCfg.driver,
+            mode,
+            parts: preview.parts,
+            combined: preview.combined,
+            totalChars: preview.totalChars,
+            totalEstimatedTokens: preview.totalEstimatedTokens,
+            workspaceFiles,
+        };
+    }
     #listLocalProjectRoots(): string[] {
         const localNames = new Set([
             "",
@@ -1735,19 +1836,72 @@ export class HarnessOrchestrator {
         threadId: string,
         relPath: string,
     ): Promise<{ path: string; content: string; truncated: boolean }> {
-        const trimmed = relPath.trim();
-        if (!trimmed) fail("invalid_request", "File path must not be empty.");
+        let cleaned = relPath.trim();
+        const hasFileScheme = /^file:\/\//iu.test(cleaned);
+        if (hasFileScheme) cleaned = cleaned.replace(/^file:\/\/(?:localhost(?=\/))?/iu, "");
+        if (hasFileScheme || /%[0-9a-f]{2}/iu.test(cleaned)) {
+            try {
+                cleaned = decodeURIComponent(cleaned);
+            } catch {
+                /* keep undecoded */
+            }
+        }
+        cleaned = cleaned
+            .replace(/#L?\d+(?:-L?\d+)?$/iu, "")
+            .replace(/:\d+(?::\d+)?$/u, "")
+            .trim();
+        if (!cleaned) fail("invalid_request", "File path must not be empty.");
+        const failAmbiguous = (matches: readonly string[]): never => {
+            const preview = matches.slice(0, 5).join(", ");
+            const extra = matches.length > 5 ? ` (+${matches.length - 5} more)` : "";
+            fail(
+                "workspace.file_ambiguous",
+                `Multiple files match "${relPath}": ${preview}${extra}.`,
+            );
+        };
         return await this.#withTargetWorkspace(
             threadId,
             async ({ workPath }) => {
                 const root = resolve(workPath);
-                const cand = resolve(root, trimmed);
+                let cand = resolve(root, cleaned);
                 if (!isPathWithinRoot(root, cand))
                     fail(
                         "workspace.path_forbidden",
                         `Path "${relPath}" escapes the thread workspace.`,
                     );
-                const lst = await lstat(cand).catch(() => undefined);
+                let lst = await lstat(cand).catch(() => undefined);
+                if (!lst) {
+                    const rawRel = cleaned.replace(/\\/gu, "/");
+                    const norm = posix.normalize(rawRel).replace(/^\.\//u, "").replace(/\/+$/u, "");
+                    const isSafeRelative =
+                        Boolean(norm) &&
+                        norm !== "." &&
+                        norm !== ".." &&
+                        !rawRel.startsWith("/") &&
+                        !posix.isAbsolute(norm) &&
+                        !rawRel.split("/").includes("..");
+                    if (isSafeRelative) {
+                        const candidates = await this.#listLocalFiles(
+                            root,
+                            norm.toLowerCase(),
+                            500,
+                            false,
+                        );
+                        const matches = candidates.filter(
+                            (entry) => entry === norm || entry.endsWith(`/${norm}`),
+                        );
+                        if (matches.length > 1) failAmbiguous(matches);
+                        if (matches.length === 1) {
+                            cand = resolve(root, matches[0]!);
+                            if (!isPathWithinRoot(root, cand))
+                                fail(
+                                    "workspace.path_forbidden",
+                                    `Path "${relPath}" escapes the thread workspace.`,
+                                );
+                            lst = await lstat(cand).catch(() => undefined);
+                        }
+                    }
+                }
                 if (!lst) fail("workspace.file_not_found", `File "${relPath}" not found.`);
                 if (lst.isSymbolicLink())
                     fail("workspace.symlink_forbidden", `Symlink "${relPath}" is not permitted.`);
@@ -1773,43 +1927,101 @@ export class HarnessOrchestrator {
                     await handle.close();
                 }
             },
-            async (session) => {
-                const norm = posix.normalize(trimmed);
-                if (posix.isAbsolute(norm) || norm === ".." || norm.startsWith("../"))
-                    fail(
-                        "workspace.path_forbidden",
-                        `Path "${relPath}" escapes the thread workspace.`,
-                    );
-                const res = await session.callTool({
-                    toolName: "ds_file_read",
-                    input: { files: [{ path: norm, view: "raw" }] },
-                });
-                if (res.isError)
-                    fail(
-                        "workspace.file_not_found",
-                        res.text || `Failed to read remote file "${relPath}".`,
-                    );
-                let raw = res.text;
-                if (isRecord(res.structured)) {
-                    const f0 = Array.isArray(res.structured.files)
-                        ? res.structured.files[0]
-                        : undefined;
-                    if (isRecord(f0)) {
-                        if (typeof f0.error === "string" && f0.error)
-                            fail("workspace.file_not_found", f0.error);
-                        if (typeof f0.content === "string") raw = f0.content;
-                    } else if (typeof res.structured.content === "string")
-                        raw = res.structured.content;
+            async (session, { workPath }) => {
+                const rawRel = cleaned.replace(/\\/gu, "/");
+                const norm = posix.normalize(rawRel);
+                let targetPath: string;
+                const isAbs = posix.isAbsolute(norm);
+                if (isAbs) {
+                    const remoteRoot = posix.normalize(workPath).replace(/\/+$/u, "") || "/";
+                    const withinRoot =
+                        remoteRoot === "/" ||
+                        norm === remoteRoot ||
+                        norm.startsWith(`${remoteRoot}/`);
+                    if (!withinRoot)
+                        fail(
+                            "workspace.path_forbidden",
+                            `Path "${relPath}" escapes the thread workspace.`,
+                        );
+                    targetPath = posix.relative(remoteRoot, norm);
+                    if (!targetPath || targetPath === ".." || targetPath.startsWith("../"))
+                        fail(
+                            "workspace.path_forbidden",
+                            `Path "${relPath}" escapes the thread workspace.`,
+                        );
+                } else {
+                    if (norm === ".." || norm.startsWith("../"))
+                        fail(
+                            "workspace.path_forbidden",
+                            `Path "${relPath}" escapes the thread workspace.`,
+                        );
+                    targetPath = norm.replace(/^\.\//u, "").replace(/\/+$/u, "");
                 }
-                const buf = Buffer.from(raw, "utf8");
-                const truncated = buf.byteLength > MAX_WORKSPACE_FILE_READ_BYTES;
-                return {
-                    path: norm,
-                    content: truncated
-                        ? buf.subarray(0, MAX_WORKSPACE_FILE_READ_BYTES).toString("utf8")
-                        : raw,
-                    truncated,
+                const readRemote = async (p: string) => {
+                    const res = await session.callTool({
+                        toolName: "ds_file_read",
+                        input: { files: [{ path: p, view: "raw" }] },
+                    });
+                    if (res.isError)
+                        return {
+                            ok: false as const,
+                            error: res.text || `Failed to read remote file "${relPath}".`,
+                        };
+                    let raw = res.text;
+                    if (isRecord(res.structured)) {
+                        const f0 = Array.isArray(res.structured.files)
+                            ? res.structured.files[0]
+                            : undefined;
+                        if (isRecord(f0)) {
+                            if (typeof f0.error === "string" && f0.error)
+                                return { ok: false as const, error: f0.error };
+                            if (typeof f0.content === "string") raw = f0.content;
+                        } else if (typeof res.structured.content === "string")
+                            raw = res.structured.content;
+                    }
+                    const buf = Buffer.from(raw, "utf8");
+                    const truncated = buf.byteLength > MAX_WORKSPACE_FILE_READ_BYTES;
+                    return {
+                        ok: true as const,
+                        result: {
+                            path: p,
+                            content: truncated
+                                ? buf.subarray(0, MAX_WORKSPACE_FILE_READ_BYTES).toString("utf8")
+                                : raw,
+                            truncated,
+                        },
+                    };
                 };
+                const first = await readRemote(targetPath);
+                if (first.ok) return first.result;
+                if (!isAbs && targetPath && !rawRel.split("/").includes("..")) {
+                    const candidates = await this.#listRemoteFiles(
+                        session,
+                        workPath,
+                        targetPath.toLowerCase(),
+                        500,
+                        false,
+                    );
+                    const matches = candidates.filter(
+                        (entry) => entry === targetPath || entry.endsWith(`/${targetPath}`),
+                    );
+                    if (matches.length > 1) failAmbiguous(matches);
+                    if (matches.length === 1) {
+                        const matchedNorm = posix.normalize(matches[0]!);
+                        if (
+                            posix.isAbsolute(matchedNorm) ||
+                            matchedNorm === ".." ||
+                            matchedNorm.startsWith("../")
+                        )
+                            fail(
+                                "workspace.path_forbidden",
+                                `Path "${relPath}" escapes the thread workspace.`,
+                            );
+                        const retry = await readRemote(matchedNorm);
+                        if (retry.ok) return retry.result;
+                    }
+                }
+                fail("workspace.file_not_found", first.error);
             },
         );
     }
@@ -3922,9 +4134,24 @@ export class HarnessOrchestrator {
             }
             case "thinking_delta":
             case "assistant_delta":
+                for (const prevId of st.streamingIds) {
+                    if (prevId === ev.itemId) continue;
+                    this.#emit(
+                        {
+                            type: "item.delta",
+                            threadId,
+                            turnId,
+                            itemId: prevId,
+                            field: "status",
+                            streaming: false,
+                        },
+                        scope,
+                    );
+                    st.streamingIds.delete(prevId);
+                }
+                st.streamingIds.add(ev.itemId);
                 if (!st.created.has(ev.itemId)) {
                     st.created.add(ev.itemId);
-                    st.streamingIds.add(ev.itemId);
                     this.#emitItem(
                         thread,
                         {
@@ -3951,6 +4178,20 @@ export class HarnessOrchestrator {
                     );
                 return;
             case "tool_start": {
+                for (const prevId of st.streamingIds) {
+                    this.#emit(
+                        {
+                            type: "item.delta",
+                            threadId,
+                            turnId,
+                            itemId: prevId,
+                            field: "status",
+                            streaming: false,
+                        },
+                        scope,
+                    );
+                }
+                st.streamingIds.clear();
                 const itemId = `tool:${turnId}:${ev.callId}`;
                 st.toolItemIds.set(ev.callId, itemId);
                 st.created.add(itemId);
@@ -4483,6 +4724,8 @@ export class HarnessOrchestrator {
                 availableRemoteInstances,
                 attachments: normalizeAttachments(attachments),
                 projectInstructions,
+                globalPrompt: gs.globalPrompt,
+                driverPromptConfig: drvCfg.promptConfig,
                 mcpBridge,
             }) as DriverTurnContext;
             const result = await driver.runTurn(drvCfg, turnContext);
@@ -5305,6 +5548,115 @@ export class HarnessOrchestrator {
             { type: "thread.send", threadId: thread.id, message: msg, mode: trigger.deliveryMode },
             true,
         );
+    }
+    async getThreadActivity(
+        threadId: string,
+        ports: readonly C.ListeningPortEntry[] = [],
+        hasTerminal = false,
+    ): Promise<C.ThreadActivitySnapshot> {
+        const thread = this.store.getThread(threadId);
+        if (!thread) fail("thread.not_found", `Thread "${threadId}" not found.`);
+        const items = this.store.listItems(threadId);
+        const turns = this.store.listTurns(threadId);
+        const extracted = extractThreadActivityFromItems(items, {
+            turns,
+            threadRunState: thread.runState,
+        });
+        const bgMap = new Map<string, C.ThreadBackgroundItem>();
+        const liveWaits = this.eventKernel.listThreadWaits(threadId);
+        const hasLiveWaits = liveWaits.length > 0;
+        for (const b of extracted.backgroundTasks) {
+            if (hasLiveWaits && b.kind === "wait" && b.detail === "event_wait") continue;
+            bgMap.set(b.id, b);
+        }
+        for (const w of liveWaits) bgMap.set(w.id, w);
+
+        // Include live DevShell running tasks when Control bridge is connected (non-blocking 2.5s timeout).
+        if (this.#controlClient?.isConnected() && thread.executionMode !== "devshell-disabled") {
+            const devTasks = await this.#listRunningDevShellTasks(thread);
+            for (const t of devTasks) bgMap.set(t.id, t);
+        }
+        if (this.#activeExecThreads.has(threadId)) {
+            bgMap.set(`exec:${threadId}`, {
+                id: `exec:${threadId}`,
+                kind: "task",
+                status: "running",
+                label: "Terminal command",
+                detail: "exec",
+            });
+        }
+        if (hasTerminal) {
+            bgMap.set(`terminal:${threadId}`, {
+                id: `terminal:${threadId}`,
+                kind: "terminal",
+                status: "running",
+                label: "Interactive terminal",
+                detail: "pty",
+            });
+        }
+        return {
+            subagents: extracted.subagents,
+            backgroundTasks: [...bgMap.values()],
+            ports,
+            totalToolCalls: extracted.totalToolCalls,
+        };
+    }
+    async #listRunningDevShellTasks(thread: C.ThreadRecord): Promise<C.ThreadBackgroundItem[]> {
+        try {
+            const ac = new AbortController();
+            const timer = setTimeout(() => ac.abort(), 2_500);
+            timer.unref?.();
+            try {
+                const active = this.#activeToolSurfaces.get(thread.id);
+                const call = active
+                    ? () =>
+                          active.callTool({
+                              toolName: "ds_task_manage",
+                              input: { command: "list", state: "running" },
+                              signal: ac.signal,
+                          })
+                    : () =>
+                          this.#withRemoteSession(
+                              thread.target.instance.trim() || "local",
+                              thread.target.worktree?.path ?? thread.target.path,
+                              (s) =>
+                                  s.callTool({
+                                      toolName: "ds_task_manage",
+                                      input: { command: "list", state: "running" },
+                                      signal: ac.signal,
+                                  }),
+                              ac.signal,
+                          );
+                const res = await call();
+                const structured = isRecord(res.structured) ? res.structured : undefined;
+                const rawTasks = Array.isArray(structured?.tasks) ? structured.tasks : [];
+                const out: C.ThreadBackgroundItem[] = [];
+                for (const raw of rawTasks) {
+                    if (!isRecord(raw)) continue;
+                    const id = typeof raw.id === "string" ? raw.id.trim() : "";
+                    if (!id) continue;
+                    const cmd =
+                        typeof raw.command === "string" && raw.command.trim()
+                            ? raw.command.trim()
+                            : id;
+                    out.push({
+                        id,
+                        kind: "task",
+                        status: "running",
+                        label: cmd.length > 56 ? `${cmd.slice(0, 55)}…` : cmd,
+                        detail: raw.pty === true ? "pty" : "devshell",
+                        ...(typeof raw.createdAtMs === "number"
+                            ? { startedAt: new Date(raw.createdAtMs).toISOString() }
+                            : {}),
+                    });
+                }
+                return out;
+            } finally {
+                clearTimeout(timer);
+            }
+        } catch {
+            return [];
+        }
     }
     async #inspectTaskForThread(params: {
         readonly threadId: string;

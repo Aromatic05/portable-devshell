@@ -253,7 +253,7 @@ const CUSTOM: Record<string, FieldFn> = {
         parseSpec(
             v,
             "patch",
-            "defaultApprovalProfile:e?:approvalProfile defaultExecutionMode:e?:executionMode toolDiscoveryMode:e?:toolDiscovery strictKeepWebSearch:b? enableProgrammaticToolCalling:b? defaultWorktree:b? autoCompactThresholdPct:@compactPct idleCompactionMode:e?:idleCompaction idleCompactionMinTokens:i? backgroundCompactionEnabled:b? handoffTokenCap:@handoffCap keepAwakeWhileRunning:b? autoTitleEnabled:b? suggestedNextPromptEnabled:b? titleInstructions:s? textGenDriverInstanceId:s? textGenModel:s? sendShortcut:e?:sendShortcut followUpBehavior:e?:followUp toolCallVisibility:e?:toolVisibility notificationMode:e?:notification notificationsOnlyWhenNeeded:b? confirmThreadDelete:b? confirmTerminalClose:b? chatWidth:e?:chatWidth diffLayout:e?:diffLayout diffIgnoreWhitespace:b? wordWrap:b? timestampFormat:e?:timestamp",
+            "defaultApprovalProfile:e?:approvalProfile defaultExecutionMode:e?:executionMode toolDiscoveryMode:e?:toolDiscovery strictKeepWebSearch:b? enableProgrammaticToolCalling:b? defaultWorktree:b? autoCompactThresholdPct:@compactPct idleCompactionMode:e?:idleCompaction idleCompactionMinTokens:i? backgroundCompactionEnabled:b? handoffTokenCap:@handoffCap keepAwakeWhileRunning:b? autoTitleEnabled:b? suggestedNextPromptEnabled:b? titleInstructions:s? globalPrompt:s?| textGenDriverInstanceId:s? textGenModel:s? sendShortcut:e?:sendShortcut followUpBehavior:e?:followUp toolCallVisibility:e?:toolVisibility notificationMode:e?:notification notificationsOnlyWhenNeeded:b? confirmThreadDelete:b? confirmTerminalClose:b? chatWidth:e?:chatWidth diffLayout:e?:diffLayout diffIgnoreWhitespace:b? wordWrap:b? timestampFormat:e?:timestamp",
         ),
     bot: (v) =>
         parseSpec(
@@ -261,11 +261,40 @@ const CUSTOM: Record<string, FieldFn> = {
             "bot",
             "name:net kind:e:channelKind enabled:b eventSubscriptions:@botEvents id:ne? defaultProjectId:s? defaultDriverInstanceId:s? defaultApprovalProfile:e?:approvalProfile defaultExecutionMode:e?:executionMode outboundUrl:s? secretRef:s? allowedChatIds:sa? config:@botCfg",
         ),
+    promptCfg: (v) => {
+        if (v === undefined || v === null) return undefined;
+        const p = parseSpec(v, "config.promptConfig", "basePrompt:s?| appendix:s?|");
+        const out: Rec = {};
+        if (typeof p.basePrompt === "string" && p.basePrompt.trim()) out.basePrompt = p.basePrompt;
+        if (typeof p.appendix === "string" && p.appendix.trim()) out.appendix = p.appendix;
+        const rawSections = (v as Rec).sections;
+        if (rawSections !== undefined && rawSections !== null) {
+            if (!isRecord(rawSections))
+                fail('Field "config.promptConfig.sections" must be a boolean record.');
+            const allowed = new Set([
+                "globalPrompt",
+                "projectInstructions",
+                "workspaceFiles",
+                "devshellContext",
+                "memory",
+                "skills",
+            ]);
+            const sections: Record<string, boolean> = {};
+            for (const [k, val] of Object.entries(rawSections)) {
+                if (!allowed.has(k)) fail(`Unknown field "config.promptConfig.sections.${k}".`);
+                if (typeof val !== "boolean")
+                    fail(`Field "config.promptConfig.sections.${k}" must be a boolean.`);
+                sections[k] = val;
+            }
+            if (Object.keys(sections).length > 0) out.sections = sections;
+        }
+        return Object.keys(out).length > 0 ? out : undefined;
+    },
     driverCfg: (v) =>
         parseSpec(
             v,
             "config",
-            "id:ne name:ne driver:e:driverKind enabled:b model:s? models:sa? apiBaseUrl:s? apiProtocol:e?:apiProtocol command:s? args:sa? envKeys:sa? defaultExecutionMode:e?:executionMode accountTag:s? defaultApprovalProfile:e?:approvalProfile defaultReasoningEffort:e?:effort extraEnv:@extraEnv",
+            "id:ne name:ne driver:e:driverKind enabled:b model:s? models:sa? apiBaseUrl:s? apiProtocol:e?:apiProtocol command:s? args:sa? envKeys:sa? defaultExecutionMode:e?:executionMode accountTag:s? defaultApprovalProfile:e?:approvalProfile defaultReasoningEffort:e?:effort extraEnv:@extraEnv promptConfig:@promptCfg",
         ),
     rule: (v) => {
         if (isRecord(v) && v.createdAt !== undefined) optStr(v, "createdAt");

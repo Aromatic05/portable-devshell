@@ -147,7 +147,7 @@ export function computeCacheHitPct(
     cachedTokens?: number,
 ): number | undefined {
     if (cachedTokens === undefined || cachedTokens <= 0) return undefined;
-    const totalPrompt = (inputTokens ?? 0) + cachedTokens;
+    const totalPrompt = Math.max(inputTokens ?? 0, cachedTokens);
     return totalPrompt > 0
         ? Math.min(100, Math.round((cachedTokens / totalPrompt) * 100))
         : undefined;

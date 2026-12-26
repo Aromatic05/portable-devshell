@@ -75,7 +75,7 @@ describe("SharedViewUtils", () => {
         eq(U.formatDurationMs(1250), "1.3s");
         eq(U.formatElapsedDuration(65_000), "1m 5s");
         eq(U.formatRelativeTime("2026-01-01T00:00:00Z", Date.parse("2026-01-01T00:05:00Z")), "5m");
-        eq(U.computeCacheHitPct(200, 800), 80);
+        eq(U.computeCacheHitPct(1000, 800), 80);
         eq(U.formatDriverLabel("claude"), "Claude");
         eq(U.formatExecutionModeLabel("devshell-strict", "long"), "Full DevShell");
         eq(U.formatApprovalProfileLabel("workspace-auto"), "Workspace Auto");

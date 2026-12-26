@@ -277,6 +277,7 @@ function capToolCallOutput(text: string): string {
 }
 const OPTIONAL_GLOBAL_SETTING_KEYS = [
     "titleInstructions",
+    "globalPrompt",
     "textGenDriverInstanceId",
     "textGenModel",
 ] as const;

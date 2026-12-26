@@ -844,17 +844,8 @@ function applyShellEvent(
             const usage = event.turn.tokenUsage;
             let tokenPatch: Partial<ThreadRecord> = {};
             if (usage !== undefined) {
-                const driverEntry = state.drivers.find(
-                    (e) => e.config.id === existing.driverInstanceId,
-                );
-                const cachedExcluded =
-                    existing.driverKind === "claude" ||
-                    (existing.driverKind === "native" &&
-                        driverEntry?.config.apiProtocol === "anthropic-messages");
-                const delta =
-                    usage.inputTokens +
-                    usage.outputTokens +
-                    (cachedExcluded ? (usage.cachedTokens ?? 0) : 0);
+                // All drivers already include cached tokens inside `inputTokens`.
+                const delta = usage.inputTokens + usage.outputTokens;
                 tokenPatch = {
                     ...(delta > 0 ? { totalTokens: (existing.totalTokens ?? 0) + delta } : {}),
                     latestInputTokens: usage.inputTokens,
