@@ -870,14 +870,15 @@ describe("Daemon Core: Store, Turns, Streaming, Compaction, Questions & Transpor
                 e instanceof DriverCapabilityError &&
                 e.missingCapabilities.includes("rollbackConversation"),
         );
-        const { threadId: nid } = await h.mkThread(pid);
-        await writeFile(join(repoDir, "app.txt"), "version-2-checkpointed\n");
+        const { threadId: nid } = await h.mkThread(pid, { worktree: true });
+        const nWorkPath = h.th(nid)!.target.worktree!.path;
+        await writeFile(join(nWorkPath, "app.txt"), "version-2-checkpointed\n");
         const { turnId: t1 } = await h.send(nid, "T1");
         await orch.effects.drain();
         ok(store.getTurn(t1)?.checkpointRef?.startsWith("refs/harness/checkpoints/"));
-        eq((await runGit(repoDir, ["rev-list", "--count", "HEAD"])).trim(), "1");
-        await writeFile(join(repoDir, "app.txt"), "version-3-bad\n");
-        await writeFile(join(repoDir, "unwanted.txt"), "remove\n");
+        eq((await runGit(nWorkPath, ["rev-list", "--count", "HEAD"])).trim(), "1");
+        await writeFile(join(nWorkPath, "app.txt"), "version-3-bad\n");
+        await writeFile(join(nWorkPath, "unwanted.txt"), "remove\n");
         await h.send(nid, "T2");
         await orch.effects.drain();
         const rb = await h.run<{ vcsRestored: boolean }>({
@@ -888,7 +889,7 @@ describe("Daemon Core: Store, Turns, Streaming, Compaction, Questions & Transpor
         deq(
             [
                 rb.vcsRestored,
-                await readFile(join(repoDir, "app.txt"), "utf8"),
+                await readFile(join(nWorkPath, "app.txt"), "utf8"),
                 store.listTurns(nid).length,
             ],
             [true, "version-2-checkpointed\n", 1],

@@ -3,9 +3,11 @@ import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 import { DatabaseSync, type SQLInputValue } from "node:sqlite";
 
-import { DEFAULT_GLOBAL_SETTINGS } from "@portable-devshell/harness-contracts";
+import { DEFAULT_GLOBAL_SETTINGS, extractUiPlainText } from "@portable-devshell/harness-contracts";
 import type * as C from "@portable-devshell/harness-contracts";
 import { compactObj } from "@portable-devshell/harness-driver-core";
+
+import { formatRestartNote } from "./ContextLifecycle.js";
 
 export interface EventStoreOptions {
     dbPath?: string;
@@ -56,6 +58,8 @@ export interface ShellRuntimeInfo {
 }
 export interface ThreadDetailExtras {
     availableCommands?: readonly C.SlashCommandDescriptor[];
+    itemLimit?: number;
+    preparedCompactionReady?: boolean;
 }
 export type EventStoreListener = (envelope: C.StoredEventEnvelope) => void;
 type DbRow = Record<string, unknown>;
@@ -102,13 +106,21 @@ const toJsonCol = (v: unknown): string | null => (v !== undefined ? JSON.stringi
 const escapeLike = (v: string): string => v.replace(/[\\%_]/gu, (ch) => `\\${ch}`);
 const snake = (k: string): string => k.replace(/[A-Z]/gu, (c) => `_${c.toLowerCase()}`);
 const toFtsQuery = (q: string): string =>
-    q
-        .replace(/[^\p{L}\p{N}_]+/gu, " ")
-        .trim()
-        .split(/\s+/u)
-        .filter(Boolean)
-        .map((t) => `"${t}"*`)
+    [...q.matchAll(/"([^"]+)"|([^\s"]+)/gu)]
+        .flatMap(([, phrase, word]) =>
+            phrase
+                ? phrase.replace(/"+/gu, " ").trim() ? [`"${phrase.replace(/"+/gu, " ").trim()}"`] : []
+                : (word ?? "").replace(/[^\p{L}\p{N}_]+/gu, " ").trim().split(/\s+/u).filter(Boolean).map((t) => `"${t}"*`),
+        )
         .join(" AND ");
+function extractItemIndexText(item: C.StepItem): string {
+    if (item.kind === "tool_call") return `${item.toolName} ${item.output ?? ""} ${item.error ?? ""}`.slice(0, 8_000);
+    if (item.kind === "agent_event") return `${item.targetPath} ${item.summary}`;
+    if (item.kind === "approval") return `${item.toolName} ${item.summary}`;
+    if (item.kind === "ui_render") return item.plainText ?? extractUiPlainText(item.spec);
+    if (item.kind === "diff_summary") return item.files.map((f) => f.path).join(" ");
+    return item.text;
+}
 function buildSchema(
     pk: string,
     skipCsv: string,
@@ -167,7 +179,7 @@ const SCHEMAS = {
     projects: buildSchema(
         "id",
         "created_at",
-        "id:s name:s target:j defaultDriverInstanceId:s? gitWorktreeDefault:b? instructions:s? isScratch:bt defaultModel:s? defaultExecutionMode:s? defaultApprovalProfile:s? defaultReasoningEffort:s? allowedInstances:j? attachedEnvironments:j? worktreeBaseRef:s? approvalRules:j? scripts:j? createdAt:s updatedAt:s",
+        "id:s name:s target:j defaultDriverInstanceId:s? gitWorktreeDefault:b? instructions:s? isScratch:bt defaultModel:s? defaultExecutionMode:s? defaultApprovalProfile:s? defaultReasoningEffort:s? allowedInstances:j? attachedEnvironments:j? worktreeBaseRef:s? worktreeSubmodules:s? worktreeSparsePatternsPath:s? worktreeRetentionLimit:n? textGenDriverInstanceId:s? textGenModel:s? approvalRules:j? scripts:j? createdAt:s updatedAt:s",
     ),
     sessions: buildSchema(
         "sid",
@@ -177,13 +189,13 @@ const SCHEMAS = {
     threads: buildSchema(
         "id",
         "sid,path,parent_thread_id,parent_path,origin,created_at",
-        "id:s sid:s projectId:s path:s parentThreadId:s? parentPath:s? origin:s lifecycle:s runState:s driverInstanceId:s driverKind:s model:s? executionMode:s target:j title:s externalSessionId:s? lastTurnId:s? pendingApprovalCount:n lastActivity:s? pinned:bt unread:bt reasoningEffort:s? approvalProfile:s? capabilityBoundary:j? contextWindow:n? totalTokens:n? latestInputTokens:n? latestCachedTokens:n? latestOutputTokens:n? compactionSummary:s? compactedUpToSeq:n? isBot:bt botPersona:j? planSteps:j? createdAt:s updatedAt:s",
+        "id:s sid:s projectId:s path:s parentThreadId:s? parentPath:s? origin:s lifecycle:s runState:s driverInstanceId:s driverKind:s model:s? executionMode:s target:j title:s externalSessionId:s? lastTurnId:s? pendingApprovalCount:n lastActivity:s? pinned:bt unread:bt isSideChat:bt forkedFromThreadId:s? forkedFromTurnId:s? groupId:s? groupName:s? snoozedUntil:s? reasoningEffort:s? approvalProfile:s? capabilityBoundary:j? contextWindow:n? totalTokens:n? latestInputTokens:n? latestCachedTokens:n? latestOutputTokens:n? promptCacheExpiresAt:s? usageLimitResetAt:s? usageLimitAutoResume:b? restartNote:s? linkedPrUrl:s? suggestedPrompt:s? compactionSummary:s? compactedUpToSeq:n? isBot:bt botPersona:j? planSteps:j? createdAt:s updatedAt:s",
         { plan_steps_json: "COALESCE(excluded.plan_steps_json, threads.plan_steps_json)" },
     ),
     turns: buildSchema(
         "id",
         "thread_id,input_text,mode,started_at",
-        "id:s threadId:s state:s inputText:s mode:s reasoningEffort:s? approvalProfile:s? checkpointRef:s? error:s? tokenUsage:j? startedAt:s finishedAt:s?",
+        "id:s threadId:s state:s inputText:s mode:s reasoningEffort:s? approvalProfile:s? isCompaction:bt checkpointRef:s? error:s? tokenUsage:j? startedAt:s finishedAt:s?",
     ),
     queued_turns: buildSchema(
         "id",
@@ -198,7 +210,7 @@ const SCHEMAS = {
     questions: buildSchema(
         "id",
         "thread_id,turn_id,source,prompt,header,options_json,multi_select,allow_free_text,created_at",
-        "id:s threadId:s turnId:s source:s prompt:s header:s? options:j? multiSelect:b? allowFreeText:b? status:s selectedOptionIds:j? answer:sr? createdAt:s resolvedAt:s?",
+        "id:s threadId:s turnId:s source:s prompt:s header:s? options:j? multiSelect:b? allowFreeText:b? status:s selectedOptionIds:j? answer:sr? answerAttachments:j? createdAt:s resolvedAt:s?",
     ),
     permission_rules: buildSchema(
         "id",
@@ -403,7 +415,7 @@ export function buildDefaultDriverConfigs(
     ];
 }
 const COLUMN_MIGRATIONS =
-    "projects:is_scratch:INTEGER NOT NULL DEFAULT 0|projects:default_model:TEXT|projects:default_execution_mode:TEXT|projects:default_approval_profile:TEXT|projects:default_reasoning_effort:TEXT|projects:allowed_instances_json:TEXT|projects:attached_environments_json:TEXT|projects:worktree_base_ref:TEXT|projects:approval_rules_json:TEXT|projects:scripts_json:TEXT|threads:pinned:INTEGER NOT NULL DEFAULT 0|threads:unread:INTEGER NOT NULL DEFAULT 0|threads:reasoning_effort:TEXT|threads:approval_profile:TEXT|threads:capability_boundary_json:TEXT|threads:context_window:INTEGER|threads:total_tokens:INTEGER|threads:latest_input_tokens:INTEGER|threads:latest_cached_tokens:INTEGER|threads:latest_output_tokens:INTEGER|threads:available_commands_json:TEXT|threads:compaction_summary:TEXT|threads:compacted_up_to_seq:INTEGER|threads:is_bot:INTEGER NOT NULL DEFAULT 0|threads:bot_persona_json:TEXT|threads:plan_steps_json:TEXT|turns:reasoning_effort:TEXT|turns:approval_profile:TEXT|approvals:suggested_rule_json:TEXT"
+    "projects:is_scratch:INTEGER NOT NULL DEFAULT 0|projects:default_model:TEXT|projects:default_execution_mode:TEXT|projects:default_approval_profile:TEXT|projects:default_reasoning_effort:TEXT|projects:allowed_instances_json:TEXT|projects:attached_environments_json:TEXT|projects:worktree_base_ref:TEXT|projects:worktree_submodules:TEXT|projects:worktree_sparse_patterns_path:TEXT|projects:worktree_retention_limit:INTEGER|projects:text_gen_driver_instance_id:TEXT|projects:text_gen_model:TEXT|projects:approval_rules_json:TEXT|projects:scripts_json:TEXT|threads:pinned:INTEGER NOT NULL DEFAULT 0|threads:unread:INTEGER NOT NULL DEFAULT 0|threads:is_side_chat:INTEGER NOT NULL DEFAULT 0|threads:forked_from_thread_id:TEXT|threads:forked_from_turn_id:TEXT|threads:group_id:TEXT|threads:group_name:TEXT|threads:snoozed_until:TEXT|threads:reasoning_effort:TEXT|threads:approval_profile:TEXT|threads:capability_boundary_json:TEXT|threads:context_window:INTEGER|threads:total_tokens:INTEGER|threads:latest_input_tokens:INTEGER|threads:latest_cached_tokens:INTEGER|threads:latest_output_tokens:INTEGER|threads:prompt_cache_expires_at:TEXT|threads:usage_limit_reset_at:TEXT|threads:usage_limit_auto_resume:INTEGER|threads:restart_note:TEXT|threads:linked_pr_url:TEXT|threads:suggested_prompt:TEXT|threads:available_commands_json:TEXT|threads:compaction_summary:TEXT|threads:compacted_up_to_seq:INTEGER|threads:is_bot:INTEGER NOT NULL DEFAULT 0|threads:bot_persona_json:TEXT|threads:plan_steps_json:TEXT|turns:reasoning_effort:TEXT|turns:approval_profile:TEXT|turns:is_compaction:INTEGER NOT NULL DEFAULT 0|approvals:suggested_rule_json:TEXT|questions:answer_attachments_json:TEXT"
         .split("|")
         .map((s) => s.split(":") as [string, string, string]);
 const SCHEMA_DDL = `
@@ -648,13 +660,14 @@ export class EventStore {
     ): C.ThreadDetailSnapshot | undefined {
         const thread = this.getThread(threadId);
         if (!thread) return undefined;
+        const page = this.listItemsPage(threadId, { limit: extras.itemLimit ?? 200 });
         return {
             eventLogId: this.#eventLogId,
             seq: this.#seq,
             thread,
             turns: this.listTurns(threadId),
             queuedTurns: this.listQueuedTurns(threadId),
-            items: this.listItems(threadId),
+            items: page.items,
             children: this.listChildThreads(threadId),
             pendingApprovals: this.listPendingApprovals(threadId),
             pendingQuestions: this.listPendingQuestions(threadId),
@@ -665,7 +678,12 @@ export class EventStore {
                 extras.availableCommands ?? this.getThreadAvailableCommands(threadId),
             triggers: this.listTriggers({ threadId }),
             channelBindings: this.listChannelBindings({ threadId }),
-            ...compactObj({ planSteps: thread.planSteps }),
+            ...compactObj({
+                planSteps: thread.planSteps,
+                hasMoreItems: page.hasMore ? true : undefined,
+                oldestItemSeq: page.hasMore ? page.oldestSeq : undefined,
+                preparedCompactionReady: extras.preparedCompactionReady ? true : undefined,
+            }),
         };
     }
     getThreadAvailableCommands(threadId: string): C.SlashCommandDescriptor[] {
@@ -706,29 +724,32 @@ export class EventStore {
     searchThreads(query: string, filter: SearchThreadsFilter = {}): C.ThreadRecord[] {
         const trimmed = query.trim();
         const limit = Math.min(Math.max(1, filter.limit ?? 50), 200);
-        const clauses: string[] = [];
-        const params: SQLInputValue[] = [];
-        if (filter.projectId !== undefined) {
-            clauses.push("t.project_id = ?");
-            params.push(filter.projectId);
+        const baseClauses: string[] = [];
+        const baseParams: SQLInputValue[] = [];
+        if (filter.projectId !== undefined) { baseClauses.push("t.project_id = ?"); baseParams.push(filter.projectId); }
+        if (filter.sid !== undefined) { baseClauses.push("t.sid = ?"); baseParams.push(filter.sid); }
+        const run = (extra?: string, extraParams: SQLInputValue[] = []) => {
+            const all = extra ? [...baseClauses, extra] : baseClauses;
+            const where = all.length ? `WHERE ${all.join(" AND ")}` : "";
+            return this.#all(`SELECT t.* FROM threads t ${where} ORDER BY t.updated_at DESC LIMIT ?`, ...baseParams, ...extraParams, limit)
+                .map((r) => decodeEntity<C.ThreadRecord>(r, SCHEMAS.threads));
+        };
+        if (!trimmed) return run();
+        const like = `%${escapeLike(trimmed)}%`;
+        const ftsExpr = this.#ftsAvailable ? toFtsQuery(trimmed) : "";
+        if (ftsExpr) {
+            try {
+                const hits = run(
+                    "(t.title LIKE ? ESCAPE '\\' OR t.path LIKE ? ESCAPE '\\' OR t.id IN (SELECT thread_id FROM items_fts WHERE items_fts MATCH ?))",
+                    [like, like, ftsExpr],
+                );
+                if (hits.length) return hits;
+            } catch { /* fall back to LIKE */ }
         }
-        if (filter.sid !== undefined) {
-            clauses.push("t.sid = ?");
-            params.push(filter.sid);
-        }
-        if (trimmed) {
-            const like = `%${escapeLike(trimmed)}%`;
-            clauses.push(
-                "(t.title LIKE ? ESCAPE '\\' OR t.path LIKE ? ESCAPE '\\' OR EXISTS (SELECT 1 FROM items i WHERE i.thread_id = t.id AND i.payload_json LIKE ? ESCAPE '\\'))",
-            );
-            params.push(like, like, like);
-        }
-        const where = clauses.length ? `WHERE ${clauses.join(" AND ")}` : "";
-        return this.#all(
-            `SELECT t.* FROM threads t ${where} ORDER BY t.updated_at DESC LIMIT ?`,
-            ...params,
-            limit,
-        ).map((r) => decodeEntity<C.ThreadRecord>(r, SCHEMAS.threads));
+        return run(
+            "(t.title LIKE ? ESCAPE '\\' OR t.path LIKE ? ESCAPE '\\' OR EXISTS (SELECT 1 FROM items i WHERE i.thread_id = t.id AND i.payload_json LIKE ? ESCAPE '\\'))",
+            [like, like, like],
+        );
     }
     getTurn = (id: string) => this.#getEntity<C.TurnRecord>("turns", id);
     listTurns = (threadId: string) =>
@@ -752,6 +773,46 @@ export class EventStore {
             "SELECT payload_json FROM items WHERE thread_id = ? ORDER BY seq ASC, rowid ASC",
             threadId,
         ).map((r) => json<C.StepItem>(r.payload_json));
+    listItemsPage(
+        threadId: string,
+        opts: { beforeSeq?: number; limit?: number } = {},
+    ): { items: C.StepItem[]; hasMore: boolean; oldestSeq?: number } {
+        const limit = Math.min(Math.max(1, opts.limit ?? 200), 500);
+        const before = opts.beforeSeq !== undefined;
+        const rows = this.#all(
+            `SELECT payload_json FROM items WHERE thread_id = ?${before ? " AND seq < ?" : ""} ORDER BY seq DESC, rowid DESC LIMIT ?`,
+            ...(before ? [threadId, opts.beforeSeq!, limit + 1] : [threadId, limit + 1]),
+        );
+        const hasMore = rows.length > limit;
+        const items = (hasMore ? rows.slice(0, limit) : rows).reverse().map((r) => json<C.StepItem>(r.payload_json));
+        return { items, hasMore, ...compactObj({ oldestSeq: items[0]?.seq }) };
+    }
+    runStepRetention(nowMs = Date.now()): { prunedItems: number } {
+        const TWO_DAYS = 2 * 86_400_000, THIRTY_DAYS = 30 * 86_400_000, MAX_BYTES = 8 * 1024;
+        let prunedItems = 0;
+        this.#tx(() => {
+            for (const t of this.listThreads()) {
+                const age = nowMs - Date.parse(t.lastActivity ?? t.updatedAt);
+                const pruneAll = (Boolean(t.parentThreadId) && age > TWO_DAYS) || age > THIRTY_DAYS;
+                const compactedUpTo = t.compactedUpToSeq ?? 0;
+                if (!pruneAll && compactedUpTo <= 0) continue;
+                for (const row of this.#all(
+                    "SELECT seq, created_at, payload_json FROM items WHERE thread_id = ? AND kind = 'tool_call' AND LENGTH(payload_json) > ?",
+                    t.id,
+                    MAX_BYTES,
+                )) {
+                    const item = json<C.StepItem>(row.payload_json);
+                    if (item.kind !== "tool_call" || !item.output || Buffer.byteLength(item.output, "utf8") <= MAX_BYTES) continue;
+                    if (!pruneAll && !(num(row.seq) <= compactedUpTo && nowMs - Date.parse(str(row.created_at)) > TWO_DAYS)) continue;
+                    const updated: C.ToolCallStepItem = { ...item, output: "[Output pruned by retention policy]" };
+                    this.#run("UPDATE items SET payload_json = ? WHERE id = ?", JSON.stringify(updated), item.id);
+                    this.#syncItemFts(updated);
+                    prunedItems += 1;
+                }
+            }
+        });
+        return { prunedItems };
+    }
     nextItemSeq = (threadId: string): number =>
         num(
             this.#get(
@@ -1167,6 +1228,9 @@ export class EventStore {
         }
         const recoveredTurns = new Set<string>();
         const touched = new Set<string>();
+        const lostByThread = new Map<string, string[]>();
+        const recordLost = (tid: string, line: string) =>
+            (lostByThread.get(tid) ?? lostByThread.set(tid, []).get(tid)!).push(line);
         for (const r of this.#all(
             `SELECT * FROM turns WHERE state IN (${ph})`,
             ...ACTIVE_RUN_STATES,
@@ -1174,6 +1238,9 @@ export class EventStore {
             const t = decodeEntity<C.TurnRecord>(r, SCHEMAS.turns);
             recoveredTurns.add(t.id);
             touched.add(t.threadId);
+            recordLost(t.threadId, `Active turn interrupted: "${t.inputText.trim().slice(0, 80)}"`);
+            const th = this.getThread(t.threadId);
+            if (th?.parentThreadId) recordLost(th.parentThreadId, `Running child agent ${th.path}`);
             emitFor(t.threadId, {
                 type: "turn.state_changed",
                 threadId: t.threadId,
@@ -1210,20 +1277,27 @@ export class EventStore {
                 });
             }
         }
-        const orphanThreads = this.#all(
-            `SELECT * FROM threads WHERE run_state IN (${ph})`,
-            ...ACTIVE_RUN_STATES,
-        );
+        const orphanThreads = this.#all(`SELECT * FROM threads WHERE run_state IN (${ph})`, ...ACTIVE_RUN_STATES);
+        const orphanSet = new Set<string>();
         for (const r of orphanThreads) {
             const t = decodeEntity<C.ThreadRecord>(r, SCHEMAS.threads);
+            orphanSet.add(t.id);
             touched.add(t.id);
+            if (!lostByThread.has(t.id)) recordLost(t.id, `Thread "${t.path}" was ${t.runState}`);
+            if (t.parentThreadId) recordLost(t.parentThreadId, `Running child agent ${t.path}`);
+        }
+        for (const tid of new Set([...orphanSet, ...lostByThread.keys()])) {
+            const t = this.getThread(tid);
+            if (!t) continue;
+            const isOrphan = orphanSet.has(tid);
             this.appendEvent(
                 {
                     type: "thread.updated",
                     thread: {
                         ...t,
-                        runState: "interrupted",
-                        pendingApprovalCount: 0,
+                        runState: isOrphan ? "interrupted" : t.runState,
+                        pendingApprovalCount: isOrphan ? 0 : t.pendingApprovalCount,
+                        ...compactObj({ restartNote: formatRestartNote(lostByThread.get(tid) ?? []) ?? t.restartNote }),
                         updatedAt: now,
                     },
                 },
@@ -1341,12 +1415,24 @@ export class EventStore {
         }
         try {
             this.#db.exec(
-                "CREATE VIRTUAL TABLE IF NOT EXISTS memories_fts USING fts5(memory_id UNINDEXED, mem_key, title, content, tags);",
+                "CREATE VIRTUAL TABLE IF NOT EXISTS memories_fts USING fts5(memory_id UNINDEXED, mem_key, title, content, tags); CREATE VIRTUAL TABLE IF NOT EXISTS items_fts USING fts5(item_id UNINDEXED, thread_id UNINDEXED, text);",
             );
             this.#ftsAvailable = true;
+            this.#backfillItemsFts();
         } catch {
             this.#ftsAvailable = false;
         }
+    }
+    #syncItemFts(item: C.StepItem): void {
+        if (!this.#ftsAvailable) return;
+        this.#run("DELETE FROM items_fts WHERE item_id = ?", item.id);
+        const text = extractItemIndexText(item).trim();
+        if (text) this.#run("INSERT INTO items_fts (item_id, thread_id, text) VALUES (?, ?, ?)", item.id, item.threadId, text);
+    }
+    #backfillItemsFts(): void {
+        if (!this.#ftsAvailable || this.#get("SELECT 1 FROM items_fts LIMIT 1")) return;
+        const rows = this.#all("SELECT payload_json FROM items");
+        if (rows.length) this.#tx(() => { for (const r of rows) this.#syncItemFts(json<C.StepItem>(r.payload_json)); });
     }
     #loadMeta(): void {
         const logRow = this.#get("SELECT value FROM meta WHERE key = 'event_log_id'");
@@ -1475,9 +1561,13 @@ export class EventStore {
         removedItemIds: readonly string[],
         ts: string,
     ): void {
-        for (const id of removedItemIds)
+        for (const id of removedItemIds) {
             this.#run("DELETE FROM items WHERE thread_id = ? AND id = ?", threadId, id);
+            if (this.#ftsAvailable) this.#run("DELETE FROM items_fts WHERE item_id = ?", id);
+        }
         for (const tid of removedTurnIds) {
+            if (this.#ftsAvailable)
+                this.#run("DELETE FROM items_fts WHERE item_id IN (SELECT id FROM items WHERE thread_id = ? AND turn_id = ?)", threadId, tid);
             this.#run("DELETE FROM items WHERE thread_id = ? AND turn_id = ?", threadId, tid);
             this.#run("DELETE FROM turns WHERE thread_id = ? AND id = ?", threadId, tid);
             this.#run("DELETE FROM queued_turns WHERE thread_id = ? AND id = ?", threadId, tid);
@@ -1494,6 +1584,7 @@ export class EventStore {
             for (const r of this.#all("SELECT id FROM memories WHERE thread_id = ?", threadId)) {
                 this.#run("DELETE FROM memories_fts WHERE memory_id = ?", str(r.id));
             }
+            this.#run("DELETE FROM items_fts WHERE thread_id = ?", threadId);
         }
         for (const table of [
             "items",
@@ -1644,6 +1735,7 @@ export class EventStore {
                      latest_input_tokens = COALESCE(?, latest_input_tokens),
                      latest_cached_tokens = COALESCE(?, latest_cached_tokens),
                      latest_output_tokens = COALESCE(?, latest_output_tokens),
+                     prompt_cache_expires_at = COALESCE(?, prompt_cache_expires_at),
                      updated_at = ? WHERE id = ?`,
                     t.state,
                     t.id,
@@ -1653,6 +1745,7 @@ export class EventStore {
                     t.tokenUsage?.inputTokens ?? null,
                     t.tokenUsage?.cachedTokens ?? null,
                     t.tokenUsage?.outputTokens ?? null,
+                    t.tokenUsage?.promptCacheExpiresAt ?? null,
                     env.timestamp,
                     t.threadId,
                 );
@@ -1669,6 +1762,7 @@ export class EventStore {
                     JSON.stringify(event.item),
                     event.item.createdAt,
                 );
+                this.#syncItemFts(event.item);
                 this.#run(
                     "UPDATE threads SET last_activity = ?, updated_at = ? WHERE id = ?",
                     env.timestamp,
@@ -1679,11 +1773,10 @@ export class EventStore {
             case "item.delta": {
                 const row = this.#get("SELECT payload_json FROM items WHERE id = ?", event.itemId);
                 if (row) {
-                    this.#run(
-                        "UPDATE items SET payload_json = ? WHERE id = ?",
-                        JSON.stringify(applyItemDelta(json<C.StepItem>(row.payload_json), event)),
-                        event.itemId,
-                    );
+                    const updated = applyItemDelta(json<C.StepItem>(row.payload_json), event);
+                    this.#run("UPDATE items SET payload_json = ? WHERE id = ?", JSON.stringify(updated), event.itemId);
+                    if (event.streaming === false || event.status !== undefined || event.field === "text" || event.field === "output")
+                        this.#syncItemFts(updated);
                 }
                 return;
             }
@@ -1727,10 +1820,11 @@ export class EventStore {
                 return this.#upsertEntity("questions", event.question);
             case "question.resolved":
                 this.#run(
-                    "UPDATE questions SET status = ?, selected_option_ids_json = ?, answer = ?, resolved_at = ? WHERE id = ?",
+                    "UPDATE questions SET status = ?, selected_option_ids_json = ?, answer = ?, answer_attachments_json = ?, resolved_at = ? WHERE id = ?",
                     event.question.status,
                     toJsonCol(event.question.selectedOptionIds),
                     event.question.answer ?? null,
+                    toJsonCol(event.question.answerAttachments),
                     event.question.resolvedAt ?? env.timestamp,
                     event.question.id,
                 );
@@ -1808,12 +1902,13 @@ export class EventStore {
                 return;
             case "thread.usage_updated":
                 this.#run(
-                    "UPDATE threads SET context_window = COALESCE(?, context_window), total_tokens = COALESCE(?, total_tokens), latest_input_tokens = COALESCE(?, latest_input_tokens), latest_cached_tokens = COALESCE(?, latest_cached_tokens), latest_output_tokens = COALESCE(?, latest_output_tokens), updated_at = ? WHERE id = ?",
+                    "UPDATE threads SET context_window = COALESCE(?, context_window), total_tokens = COALESCE(?, total_tokens), latest_input_tokens = COALESCE(?, latest_input_tokens), latest_cached_tokens = COALESCE(?, latest_cached_tokens), latest_output_tokens = COALESCE(?, latest_output_tokens), prompt_cache_expires_at = COALESCE(?, prompt_cache_expires_at), updated_at = ? WHERE id = ?",
                     event.contextWindow ?? null,
                     event.totalTokens ?? null,
                     event.latestInputTokens ?? null,
                     event.latestCachedTokens ?? null,
                     event.latestOutputTokens ?? null,
+                    event.promptCacheExpiresAt ?? null,
                     env.timestamp,
                     event.threadId,
                 );

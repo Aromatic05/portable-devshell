@@ -24,6 +24,7 @@ import {
 } from "@portable-devshell/shared";
 import { WebSocket, WebSocketServer, type RawData } from "ws";
 
+import { scanListeningPorts } from "./HarnessOps.js";
 import { constantTimeEqual, firstHeader as firstHeaderRaw, readJsonBody } from "./HttpUtils.js";
 import { OrchestratorError, type HarnessOrchestrator } from "./Orchestrator.js";
 import { TerminalSessionManager } from "./TerminalSessionManager.js";
@@ -42,6 +43,7 @@ const ATT_TOKEN_TTL_MS = 86_400_000;
 const MAX_REPLAY_EVENTS = 1_000;
 const MAX_REPLAY_BYTES = 2 * 1024 * 1024;
 const WS_CHUNK_BYTES = 1 * 1024 * 1024;
+const DELTA_COALESCE_MS = 32;
 const SAFE_ATT_ID = /^[A-Za-z0-9-]+$/u;
 const SAFE_MIME_RE = /^[a-z0-9][a-z0-9!#$&^_.+-]{0,63}\/[a-z0-9][a-z0-9!#$&^_.+-]{0,63}$/u;
 const SAFE_INLINE_MIMES = new Set([
@@ -233,6 +235,8 @@ export class HarnessDaemonServer {
     #rpcWss?: WebSocketServer;
     #terminalWss?: WebSocketServer;
     #heartbeatTimer?: ReturnType<typeof setInterval>;
+    #deltaTimer?: ReturnType<typeof setTimeout>;
+    #deltaQueue: C.StoredEventEnvelope[] = [];
     readonly #clients = new Set<WsClientSession>();
     readonly #rpcClients = new Set<RpcClientSession>();
     readonly #terminalClients = new Set<{ readonly socket: WebSocket; alive: boolean }>();
@@ -316,10 +320,11 @@ export class HarnessDaemonServer {
         const mcpBridgeUrl = `${url}/mcp/bridge`;
         this.#orch.setBridgeEndpointUrl(mcpBridgeUrl);
         this.#unsubscribeStore = this.#orch.store.subscribe((env) => {
-            if (env.event.type === "thread.deleted" || env.event.type === "thread.terminated")
-                this.#terminals.closeThread(env.event.threadId);
-            else if (env.event.type === "project.deleted")
-                this.#terminals.closeProject(env.event.projectId);
+            const ev = env.event;
+            if (ev.type === "thread.deleted" || ev.type === "thread.terminated") this.#terminals.closeThread(ev.threadId);
+            else if (ev.type === "thread.updated" && (ev.thread.lifecycle === "settled" || ev.thread.lifecycle === "archived"))
+                this.#terminals.closeThread(ev.thread.id);
+            else if (ev.type === "project.deleted") this.#terminals.closeProject(ev.projectId);
             this.#broadcastEnvelope(env);
         });
         this.#heartbeatTimer = setInterval(() => this.#reapDeadWsClients(), WS_HEARTBEAT_MS);
@@ -337,6 +342,8 @@ export class HarnessDaemonServer {
         };
     }
     async close(): Promise<void> {
+        if (this.#deltaTimer) { clearTimeout(this.#deltaTimer); this.#deltaTimer = undefined; }
+        this.#deltaQueue = [];
         if (this.#heartbeatTimer) {
             clearInterval(this.#heartbeatTimer);
             this.#heartbeatTimer = undefined;
@@ -610,11 +617,15 @@ export class HarnessDaemonServer {
         }
         const vcsM =
             method === "POST"
-                ? /^\/api\/threads\/([^/]+)\/vcs\/(stage|unstage|discard|commit)$/u.exec(route)
+                ? /^\/api\/threads\/([^/]+)\/vcs\/(stage|unstage|discard|commit|push|pr|commit-message)$/u.exec(
+                      route,
+                  )
                 : null;
         if (vcsM)
             return await this.#handleThreadVcs(req, res, decodeURIComponent(vcsM[1]!), vcsM[2]!);
-        const subM = /^\/api\/threads\/([^/]+)\/(files|file|exec|vcs|diff)$/u.exec(route);
+        const subM = /^\/api\/threads\/([^/]+)\/(files|file|exec|vcs|diff|items|ports)$/u.exec(
+            route,
+        );
         if (subM)
             return await this.#handleThreadSub(
                 req,
@@ -692,6 +703,25 @@ export class HarnessDaemonServer {
                 this.#orch.discardThreadChanges(threadId, b.paths as string[]),
             );
         }
+        if (action === "push" || action === "commit-message")
+            return await this.#runApi(res, () =>
+                action === "push" ? this.#orch.pushThreadChanges(threadId) : this.#orch.generateThreadCommitMessage(threadId),
+            );
+        if (action === "pr") {
+            if (typeof b.title !== "string" || !b.title.trim())
+                return writeErr(res, 400, "invalid_request", 'Field "title" must be a non-empty string.');
+            return await this.#runApi(res, () =>
+                this.#orch.createThreadPullRequest(
+                    threadId,
+                    compactObj({
+                        title: b.title as string,
+                        body: typeof b.body === "string" ? b.body : undefined,
+                        base: typeof b.base === "string" ? b.base : undefined,
+                        draft: typeof b.draft === "boolean" ? b.draft : undefined,
+                    }) as { title: string; body?: string; base?: string; draft?: boolean },
+                ),
+            );
+        }
         if (typeof b.message !== "string" || !b.message.trim())
             return writeErr(
                 res,
@@ -766,6 +796,14 @@ export class HarnessDaemonServer {
                 res.off("close", onClose);
             }
             return;
+        }
+        if (method === "GET" && (action === "items" || action === "ports")) {
+            if (!this.#orch.store.getThread(threadId))
+                return writeErr(res, 404, "thread.not_found", `Thread "${threadId}" not found.`);
+            if (action === "ports")
+                return await this.#runApi(res, async () => ({ ports: await scanListeningPorts(this.#terminals.getThreadPids(threadId)) }));
+            const intParam = (k: string) => { const n = Number.parseInt(url.searchParams.get(k) ?? "", 10); return Number.isFinite(n) ? n : undefined; };
+            return writeJson(res, 200, this.#orch.store.listItemsPage(threadId, compactObj({ beforeSeq: intParam("beforeSeq"), limit: intParam("limit") })));
         }
         if (method === "GET" && action === "vcs")
             return await this.#runApi(res, () => this.#orch.getThreadVcsStatus(threadId));
@@ -1247,22 +1285,44 @@ export class HarnessDaemonServer {
     ): boolean =>
         (isShell && c.subscribedShell) || Boolean(threadId && c.subscribedThreads.has(threadId));
     #broadcastEnvelope(env: C.StoredEventEnvelope): void {
-        const shell = isShellEvent(env);
-        const tid = env.threadId;
+        if (env.event.type !== "item.delta") {
+            this.#flushDeltaQueue();
+            return this.#dispatchBatch([env]);
+        }
+        const ev = env.event;
+        const prev = this.#deltaQueue.at(-1);
+        const pe = prev?.event.type === "item.delta" ? prev.event : undefined;
+        const canMerge =
+            pe && prev!.threadId === env.threadId && pe.itemId === ev.itemId && pe.field === ev.field &&
+            (ev.field === "text" || ev.field === "output") && pe.delta !== undefined && ev.delta !== undefined &&
+            !pe.replace && !ev.replace && pe.status === ev.status && pe.error === ev.error &&
+            pe.streaming === ev.streaming && pe.durationMs === ev.durationMs;
+        if (canMerge) this.#deltaQueue[this.#deltaQueue.length - 1] = { ...env, event: { ...pe, delta: `${pe.delta}${ev.delta}` } };
+        else this.#deltaQueue.push(env);
+        if (!this.#deltaTimer) {
+            this.#deltaTimer = setTimeout(() => this.#flushDeltaQueue(), DELTA_COALESCE_MS);
+            this.#deltaTimer.unref?.();
+        }
+    }
+    #flushDeltaQueue(): void {
+        if (this.#deltaTimer) { clearTimeout(this.#deltaTimer); this.#deltaTimer = undefined; }
+        if (!this.#deltaQueue.length) return;
+        const batch = this.#deltaQueue;
+        this.#deltaQueue = [];
+        this.#dispatchBatch(batch);
+    }
+    #dispatchBatch(events: readonly C.StoredEventEnvelope[]): void {
+        const filterFor = (sub: ClientSubscriptionState) =>
+            events.filter((e) => this.#matchesSub(sub, isShellEvent(e), e.threadId));
         for (const c of this.#clients) {
-            if (c.socket.readyState === WebSocket.OPEN && this.#matchesSub(c, shell, tid)) {
-                this.#sendWs(c, { type: "event_delta", events: [env] });
-            }
+            if (c.socket.readyState !== WebSocket.OPEN) continue;
+            const matched = filterFor(c);
+            if (matched.length) this.#sendWs(c, { type: "event_delta", events: matched });
         }
         for (const rc of this.#rpcClients) {
-            if (
-                !rc.closed &&
-                !rc.channel.closed &&
-                rc.eventSender &&
-                this.#matchesSub(rc, shell, tid)
-            ) {
-                void rc.eventSender.send("event_delta", { events: [env] }).catch(() => undefined);
-            }
+            if (rc.closed || rc.channel.closed || !rc.eventSender) continue;
+            const matched = filterFor(rc);
+            if (matched.length) void rc.eventSender.send("event_delta", { events: matched }).catch(() => undefined);
         }
     }
     #sendWsChunked(s: WsClientSession, events: readonly C.StoredEventEnvelope[]): void {

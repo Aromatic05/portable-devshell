@@ -1,4 +1,4 @@
-import { randomBytes } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { isAbsolute } from "node:path";
 
@@ -12,6 +12,7 @@ import {
 import {
     evaluatePermissionRules,
     extractCommandOrTargetText,
+    extractUiPlainText,
     isDescendantPath,
     parseAgentPath,
     resolveAgentReference,
@@ -45,6 +46,7 @@ export const TOOL_CALL_NAME = "tool_call";
 export const MCP_TOOL_EXPOSURE_HEADER = "x-harness-tool-exposure";
 export const MAX_TOOL_SEARCH_RESULTS = 10;
 export const MAX_TOOL_SEARCH_SCHEMA_BYTES = 8_000;
+export const MAX_UI_RENDER_BYTES = 128 * 1024;
 const MCP_SSE_KEEPALIVE_MS = 15_000;
 const AGENT_POLL_EXCERPT_CHARS = 1_200;
 const MAX_DEFERRED_SESSIONS = 256;
@@ -162,6 +164,11 @@ export interface ScopedBridgeHost {
     ): Promise<C.ChannelSendResult>;
     isLocalInstance?(instanceName: string): Promise<boolean> | boolean;
     getEffectivePolicy?(scope: BridgeScopeGrant): C.EffectivePermissionPolicy | undefined;
+    emitUiRender?(
+        scope: BridgeScopeGrant,
+        spec: C.UiRenderSpec,
+        plainText: string,
+    ): Promise<{ readonly itemId: string }> | { readonly itemId: string };
     requestBridgeApproval?(
         scope: BridgeScopeGrant,
         req: {
@@ -430,6 +437,18 @@ function defTool(
         inputSchema: { type: "object", ...(req?.length ? { required: req } : {}), properties },
     };
 }
+export const UI_RENDER_TOOL = defTool(
+    "ui_render",
+    "Render a structured interactive UI card inline in the conversation (metrics, tables, charts, controls, HTML/SVG).",
+    "title:s summary:s state:o root:o",
+    "root",
+    {
+        title: "Optional short card title.",
+        summary: "Optional fallback summary.",
+        state: "Optional flat reactive state (string | number | boolean).",
+        root: "Root UiNode ({type,...}). Types & props: box(direction:'row'|'col',gap:'none'|'sm'|'md'|'lg',pad,align,justify,wrap,tone,border,children), grid(cols:1|2|3|4|'auto',gap,children), tabs(defaultTab,tabs:[{id,label,children}]), collapsible(title,defaultOpen,children), heading(text,level:1|2|3,subtitle), text(text,tone,size,mono), badge(text,tone), callout(title,text,tone), code(code,language,diff), image(src,alt,caption), divider, metric(label,value,delta,trend:'up'|'down'|'flat',sparkline:number[]), table(columns:[{key,label,align,badge}],rows:[{[key]:val}],searchable,sortable), chart(chartType:'bar'|'line'|'area'|'pie'|'donut'|'scatter',title,labels,series:[{name,values,color}],unit), progress(label,value,max,segments,tone), slider(label,bind,min,max,step,unit), input(label,bind,inputType,placeholder,multiline), select(label,bind,variant:'dropdown'|'segmented',options:[{value,label}]), checkbox(label,bind,variant:'checkbox'|'toggle'), button(label,variant,action:{type:'set'|'reset'|'send',key,value,expr,prompt}), html|svg(content,title,height). Use {{expr}} for state interpolation and visible/repeat on any node.",
+    },
+);
 const MEMORY_TOOLS = [
     defTool(
         "memory_search",
@@ -836,7 +855,7 @@ export class ScopedMcpBridge {
                 });
             }
         }
-        tools.push(...MEMORY_TOOLS);
+        tools.push(...MEMORY_TOOLS, UI_RENDER_TOOL);
         const canSpawn =
             scope.canSpawn &&
             policy.boundary.canSpawn &&
@@ -941,6 +960,7 @@ export class ScopedMcpBridge {
             memory_get: () => this.#handleMemoryGet(scope, input),
             memory_upsert: () => this.#handleMemoryUpsert(scope, input),
             recall_threads: () => this.#handleRecallThreads(scope, input),
+            ui_render: () => this.#handleUiRender(scope, input),
             agent_spawn: () => this.#handleAgentSpawn(scope, input),
             agent_poll: () => this.#handleAgentPoll(scope, input, signal),
             agent_interact: () => this.#handleAgentInteract(scope, input),
@@ -1254,7 +1274,8 @@ export class ScopedMcpBridge {
             const isDirect =
                 (coreDs && DEVSHELL_CORE_DIRECT_TOOLS.has(t.name)) ||
                 (ptc && scope.executionMode !== "devshell-disabled" && t.name === "ds_code_eval") ||
-                t.name === AGENT_SPAWN_TOOL.name;
+                t.name === AGENT_SPAWN_TOOL.name ||
+                t.name === UI_RENDER_TOOL.name;
             (isDirect ? direct : deferred).push(t);
         }
         return { direct, deferred };
@@ -1584,6 +1605,45 @@ export class ScopedMcpBridge {
             return errRes(formatErrorMessage(e));
         }
     }
+    async #handleUiRender(scope: BridgeScopeGrant, input: Record<string, unknown>): Promise<DriverToolExecutionResult> {
+        if (!isRecord(input.root) || typeof input.root.type !== "string" || !input.root.type.trim())
+            return errRes('ui_render requires "root" to be an object with a non-empty string "type".');
+        let state: C.UiStateMap | undefined;
+        if (input.state !== undefined) {
+            if (!isRecord(input.state)) return errRes('ui_render "state" must be a flat object.');
+            const bad = Object.entries(input.state).find(([, v]) => !/^(string|number|boolean)$/u.test(typeof v));
+            if (bad) return errRes(`ui_render "state.${bad[0]}" must be string, number, or boolean.`);
+            state = input.state as C.UiStateMap;
+        }
+        const spec = compactObj({
+            title: asString(input.title)?.trim() || undefined,
+            summary: asString(input.summary)?.trim() || undefined,
+            state,
+            root: input.root as unknown as C.UiNode,
+        }) as C.UiRenderSpec;
+        if (Buffer.byteLength(JSON.stringify(spec), "utf8") > MAX_UI_RENDER_BYTES)
+            return errRes(`ui_render spec exceeds ${MAX_UI_RENDER_BYTES}-byte limit.`);
+        const plainText = extractUiPlainText(spec);
+        const itemId = this.#host.emitUiRender
+            ? (await this.#host.emitUiRender(scope, spec, plainText)).itemId
+            : (() => {
+                  const id = `ui:${randomUUID()}`;
+                  this.#host.store.appendEvent(
+                      {
+                          type: "item.appended",
+                          item: compactObj({
+                              kind: "ui_render" as const, id, threadId: scope.threadId,
+                              turnId: this.#host.store.getThread(scope.threadId)?.lastTurnId ?? "ui",
+                              seq: this.#host.store.nextItemSeq(scope.threadId), spec,
+                              plainText: plainText || undefined, createdAt: new Date().toISOString(),
+                          }) as C.UiRenderStepItem,
+                      },
+                      { projectId: scope.projectId, sid: scope.sid, threadId: scope.threadId },
+                  );
+                  return id;
+              })();
+        return okJson({ ok: true, itemId, summary: spec.title ?? spec.summary ?? "Rendered interactive UI" });
+    }
     #handleRecallThreads(
         scope: BridgeScopeGrant,
         input: Record<string, unknown>,
@@ -1869,6 +1929,8 @@ export class ScopedMcpBridge {
                     status: i.status,
                     summary: clip(i.summary),
                 };
+            if (i.kind === "ui_render")
+                return compactObj({ ...base, title: i.spec.title, summary: i.spec.summary, text: clip(i.plainText ?? extractUiPlainText(i.spec)) });
             return {
                 ...base,
                 fileCount: i.files.length,

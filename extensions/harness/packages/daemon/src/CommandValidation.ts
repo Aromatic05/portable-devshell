@@ -35,6 +35,8 @@ const E_RAW: Record<string, string> = {
     replyMode: "fallback explicit_only",
     taskOn: "exit pattern",
     agentOn: "idle completed failed message approval_needed",
+    idleCompaction: "off before_cache_expiry on_return",
+    submodules: "recursive top-level none",
 };
 const E: Record<string, ReadonlySet<string>> = Object.fromEntries(
     Object.entries(E_RAW).map(([k, v]) => [k, new Set(v.split(" "))]),
@@ -133,6 +135,8 @@ function parseField(o: Rec, f: string, kind: string): unknown {
             return reqInt(o, f, 0);
         case "i?":
             return v === undefined ? undefined : reqInt(o, f, 0);
+        case "i?|":
+            return v === undefined || v === null ? v : reqInt(o, f, 0);
         case "sa?":
             return optStrArr(v, f);
         case "sa?|":
@@ -176,7 +180,11 @@ const valScripts =
     (allowNull: boolean): FieldFn =>
     (v) =>
         optObjArr(v, "scripts", allowNull, (item) =>
-            parseSpec(item, "scripts[]", "id:ne name:ne command:ne description:s?"),
+            parseSpec(
+                item,
+                "scripts[]",
+                "id:ne name:ne command:ne description:s? runOnWorktreeCreate:b? runOnSettle:b? stopOnSettle:b? previewUrl:s?",
+            ),
         );
 const valAttachedEnvs =
     (allowNull: boolean): FieldFn =>
@@ -234,11 +242,18 @@ const CUSTOM: Record<string, FieldFn> = {
         }
         return v;
     },
+    handoffCap: (v) => {
+        if (v === undefined) return undefined;
+        if (typeof v !== "number" || !Number.isInteger(v) || v < 1_024 || v > 64_000) {
+            fail('Field "handoffTokenCap" must be an integer between 1024 and 64000.');
+        }
+        return v;
+    },
     patch: (v) =>
         parseSpec(
             v,
             "patch",
-            "defaultApprovalProfile:e?:approvalProfile defaultExecutionMode:e?:executionMode toolDiscoveryMode:e?:toolDiscovery strictKeepWebSearch:b? enableProgrammaticToolCalling:b? defaultWorktree:b? autoCompactThresholdPct:@compactPct sendShortcut:e?:sendShortcut followUpBehavior:e?:followUp toolCallVisibility:e?:toolVisibility notificationMode:e?:notification notificationsOnlyWhenNeeded:b? confirmThreadDelete:b? confirmTerminalClose:b? chatWidth:e?:chatWidth diffLayout:e?:diffLayout diffIgnoreWhitespace:b? wordWrap:b? timestampFormat:e?:timestamp",
+            "defaultApprovalProfile:e?:approvalProfile defaultExecutionMode:e?:executionMode toolDiscoveryMode:e?:toolDiscovery strictKeepWebSearch:b? enableProgrammaticToolCalling:b? defaultWorktree:b? autoCompactThresholdPct:@compactPct idleCompactionMode:e?:idleCompaction idleCompactionMinTokens:i? backgroundCompactionEnabled:b? handoffTokenCap:@handoffCap keepAwakeWhileRunning:b? autoTitleEnabled:b? suggestedNextPromptEnabled:b? titleInstructions:s? textGenDriverInstanceId:s? textGenModel:s? sendShortcut:e?:sendShortcut followUpBehavior:e?:followUp toolCallVisibility:e?:toolVisibility notificationMode:e?:notification notificationsOnlyWhenNeeded:b? confirmThreadDelete:b? confirmTerminalClose:b? chatWidth:e?:chatWidth diffLayout:e?:diffLayout diffIgnoreWhitespace:b? wordWrap:b? timestampFormat:e?:timestamp",
         ),
     bot: (v) =>
         parseSpec(
@@ -336,17 +351,17 @@ export function normalizeApprovalDecision(raw: unknown): ApprovalDecision {
 }
 const CMD_SPECS = {
     "project.create":
-        "name:ne target:@target defaultDriverInstanceId:s? gitWorktreeDefault:b? instructions:s? defaultModel:s? defaultExecutionMode:e?:executionMode defaultApprovalProfile:e?:approvalProfile defaultReasoningEffort:e?:effort allowedInstances:sa? attachedEnvironments:@envs worktreeBaseRef:s? approvalRules:@rules scripts:@scripts",
+        "name:ne target:@target defaultDriverInstanceId:s? gitWorktreeDefault:b? instructions:s? defaultModel:s? defaultExecutionMode:e?:executionMode defaultApprovalProfile:e?:approvalProfile defaultReasoningEffort:e?:effort allowedInstances:sa? attachedEnvironments:@envs worktreeBaseRef:s? worktreeSubmodules:e?:submodules worktreeSparsePatternsPath:s? worktreeRetentionLimit:i? textGenDriverInstanceId:s? textGenModel:s? approvalRules:@rules scripts:@scripts",
     "project.update":
-        "projectId:ne name:ne? target:@target? defaultDriverInstanceId:s?| gitWorktreeDefault:b? instructions:s?| defaultModel:s?| defaultExecutionMode:e?|:executionMode defaultApprovalProfile:e?|:approvalProfile defaultReasoningEffort:e?|:effort allowedInstances:sa?| attachedEnvironments:@envs| worktreeBaseRef:s?| approvalRules:@rules| scripts:@scripts|",
+        "projectId:ne name:ne? target:@target? defaultDriverInstanceId:s?| gitWorktreeDefault:b? instructions:s?| defaultModel:s?| defaultExecutionMode:e?|:executionMode defaultApprovalProfile:e?|:approvalProfile defaultReasoningEffort:e?|:effort allowedInstances:sa?| attachedEnvironments:@envs| worktreeBaseRef:s?| worktreeSubmodules:e?|:submodules worktreeSparsePatternsPath:s?| worktreeRetentionLimit:i?| textGenDriverInstanceId:s?| textGenModel:s?| approvalRules:@rules| scripts:@scripts|",
     "project.delete": "projectId:ne",
     "project.open_scratch": "instance:s?",
     "project.init_git": "name:ne instance:s? parentDir:s?",
     "project.clone_git": "url:ne instance:s? parentDir:s? name:s?",
     "thread.create":
-        "projectId:ne sid:s? parentThreadId:s? name:s? title:s? origin:e?:threadOrigin driverInstanceId:s? model:s? executionMode:e?:executionMode reasoningEffort:e?:effort approvalProfile:e?:approvalProfile capabilityBoundary:@cap target:@target? worktree:b? isBot:b? botPersona:@persona",
+        "projectId:ne sid:s? parentThreadId:s? name:s? title:s? origin:e?:threadOrigin driverInstanceId:s? model:s? executionMode:e?:executionMode reasoningEffort:e?:effort approvalProfile:e?:approvalProfile capabilityBoundary:@cap target:@target? worktree:b? groupId:s? groupName:s? isSideChat:b? isBot:b? botPersona:@persona",
     "thread.update":
-        "threadId:ne title:s? pinned:b? unread:b? archived:b? approvalProfile:e?:approvalProfile executionMode:e?:executionMode reasoningEffort:e?:effort capabilityBoundary:@cap propagateToChildren:b? isBot:b? botPersona:@persona|",
+        "threadId:ne title:s? pinned:b? unread:b? archived:b? settled:b? snoozedUntil:s?| groupId:s?| groupName:s?| usageLimitAutoResume:b? approvalProfile:e?:approvalProfile executionMode:e?:executionMode reasoningEffort:e?:effort capabilityBoundary:@cap propagateToChildren:b? isBot:b? botPersona:@persona|",
     "thread.delete": "threadId:ne",
     "thread.send":
         "threadId:ne message:s mode:e?:interactMode executionMode:e?:executionMode driverInstanceId:s? model:s? reasoningEffort:e?:effort approvalProfile:e?:approvalProfile attachments:@attachments idempotencyKey:s?",
@@ -355,14 +370,20 @@ const CMD_SPECS = {
     "thread.compact": "threadId:ne",
     "thread.abort": "threadId:ne",
     "thread.terminate": "threadId:ne reason:s?",
-    "thread.rollback": "threadId:ne turnId:ne",
+    "thread.rollback": "threadId:ne turnId:ne restoreFiles:b?",
+    "thread.edit_and_resend":
+        "threadId:ne turnId:ne message:s restoreFiles:b? attachments:@attachments",
     "thread.switch_driver": "threadId:ne driverInstanceId:ne model:s?",
     "thread.move_project": "threadId:ne projectId:ne",
-    "thread.fork": "threadId:ne title:s?",
+    "thread.fork":
+        "threadId:ne title:s? fromTurnId:s? sideChat:b? worktree:b? driverInstanceId:s? model:s? groupId:s? groupName:s?",
+    "thread.settle": "threadId:ne unsettle:b?",
+    "thread.regenerate_title": "threadId:ne",
     "thread.clear": "threadId:ne",
     "vcs.switch_branch": "threadId:ne branch:ne create:b? baseRef:s?",
     "approval.resolve": "approvalId:ne decision:@decision reason:s? rulePattern:s? ruleLabel:s?",
-    "question.answer": "questionId:ne selectedOptionIds:sa? answer:s? cancelled:b?",
+    "question.answer":
+        "questionId:ne selectedOptionIds:sa? answer:s? attachments:@attachments cancelled:b?",
     "memory.upsert":
         "scope:e:memoryScope key:ne title:ne content:s id:ne? projectId:s? threadId:s? tags:sa? sourceThreadPath:s?",
     "memory.delete": "memoryId:ne",
