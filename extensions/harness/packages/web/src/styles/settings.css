@@ -767,3 +767,131 @@
         max-width: 100%;
     }
 }
+
+.prompt-driver-pills {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+}
+.prompt-driver-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 5px 10px;
+    border-radius: var(--radius-sm, 6px);
+    border: 1px solid var(--border-subtle);
+    background: var(--bg-panel);
+    color: var(--text-secondary);
+    font-size: 12px;
+    font-weight: 500;
+    cursor: pointer;
+    transition:
+        border-color 120ms ease,
+        background-color 120ms ease,
+        color 120ms ease;
+}
+.prompt-driver-pill:hover {
+    background: var(--bg-hover);
+    color: var(--text-primary);
+}
+.prompt-driver-pill--active {
+    border-color: var(--accent-blue);
+    background: var(--accent-blue-soft);
+    color: var(--text-primary);
+}
+.prompt-section-toggles {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+}
+.prompt-section-toggle-item {
+    padding: 8px 10px;
+    border-radius: var(--radius-sm, 6px);
+    border: 1px solid var(--border-hairline);
+    background: var(--bg-panel);
+}
+.prompt-preview-header {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+}
+.prompt-preview-list {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+}
+.prompt-preview-part {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    padding: 10px 12px;
+    border-radius: var(--radius-sm, 6px);
+    border: 1px solid var(--border-subtle);
+    background: var(--bg-panel);
+}
+.prompt-preview-part--disabled {
+    opacity: 0.6;
+    border-style: dashed;
+}
+.prompt-preview-part-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+}
+.prompt-preview-code,
+.prompt-preview-raw {
+    margin: 0;
+    padding: 8px 10px;
+    border-radius: var(--radius-sm, 6px);
+    border: 1px solid var(--border-hairline);
+    background: var(--bg-card);
+    color: var(--text-secondary);
+    font-size: 11px;
+    line-height: 1.45;
+    white-space: pre-wrap;
+    word-break: break-word;
+    max-height: 180px;
+    overflow-y: auto;
+}
+.prompt-preview-raw {
+    max-height: 360px;
+}
+.prompt-workspace-files-banner {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 8px 12px;
+    border-radius: var(--radius-sm, 6px);
+    border: 1px solid var(--border-subtle);
+    background: var(--bg-elevated);
+    color: var(--text-secondary);
+    font-size: 12px;
+}
+.prompt-workspace-file-chips {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+}
+.instructions-mode-bar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+}
+.instructions-structured-grid {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+}
+@media (max-width: 720px) {
+    .prompt-section-toggles {
+        grid-template-columns: 1fr;
+    }
+}

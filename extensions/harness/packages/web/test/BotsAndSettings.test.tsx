@@ -442,4 +442,110 @@ describe("ProjectSettingsModal & Global SettingsModal", () => {
         socket.emitEventDelta([{ event: { type: "memory.deleted", memoryId: "mem-1" } }]);
         expect(within(modal).queryByText("Strict Prettier Style")).not.toBeInTheDocument();
     });
+
+    it("manages layered prompts (global prompt, per-agent toggles/appendix, composed preview) and project workspace file banner", async () => {
+        const { client, socket } = T.renderHarnessApp();
+        const previewSpy = vi
+            .spyOn(client, "getPromptPreview")
+            .mockImplementation(async (driverId) => ({
+                driverId,
+                driverKind: driverId === "drv-codex" ? "codex" : "native",
+                mode: driverId === "drv-codex" ? "append" : "full",
+                parts: [
+                    ...(driverId === "drv-codex"
+                        ? []
+                        : [
+                              {
+                                  id: "base",
+                                  source: "base" as const,
+                                  label: "Base System Prompt (Built-in)",
+                                  content: "Core working guidelines.",
+                                  enabled: true,
+                                  chars: 24,
+                                  estimatedTokens: 6,
+                              },
+                          ]),
+                    {
+                        id: "global",
+                        source: "global" as const,
+                        label: "Global Instructions",
+                        content: "## Global Instructions\nBe concise.",
+                        enabled: true,
+                        chars: 34,
+                        estimatedTokens: 9,
+                    },
+                    {
+                        id: "memory",
+                        source: "memory" as const,
+                        label: "Relevant Memory",
+                        content: "## Relevant Memory\n- Use 4 spaces.",
+                        enabled: false,
+                        chars: 34,
+                        estimatedTokens: 9,
+                    },
+                ],
+                combined: "## Global Instructions\nBe concise.",
+                totalChars: 34,
+                totalEstimatedTokens: 9,
+                workspaceFiles: [
+                    {
+                        filename: "AGENTS.md",
+                        chars: 1200,
+                        preview: "# Repo Guidelines",
+                    },
+                ],
+            }));
+
+        T.clickBtn("Providers & Environments");
+        const modal = await screen.findByTestId("settings-modal");
+        T.clickRole("tab", "Prompts", modal);
+        const panel = await within(modal).findByTestId("prompts-panel");
+
+        // 1) Global prompt save
+        T.fillLabel("Global Base Prompt", "Always verify with unit tests.", panel);
+        T.clickBtn("Save Global Instructions", panel);
+        await socket.waitMatch({
+            type: "settings.update",
+            patch: { globalPrompt: "Always verify with unit tests." },
+        });
+
+        // 2) Per-agent prompt parts: native full mode + appendix + toggle
+        T.hasTexts(panel, "Full system prompt");
+        T.fillLabel("Agent Appendix", "Batch read-only calls.", panel);
+        T.clickRole("switch", "Relevant Memory", panel);
+        T.clickBtn("Save Agent Prompt", panel);
+        await socket.waitMatch({
+            type: "driver.upsert",
+            config: expect.objectContaining({
+                id: "drv-native",
+                promptConfig: {
+                    appendix: "Batch read-only calls.",
+                    sections: { memory: false },
+                },
+            }),
+        });
+
+        // Switch to Codex driver pill -> appended mode badge
+        T.clickRole("tab", /Codex CLI/i, panel);
+        T.hasTexts(panel, "Appended to host prompt");
+
+        // 3) Composed preview renders parts, token count, and raw combined toggle
+        const previewCard = T.byId("prompt-preview-card", panel);
+        await waitFor(() =>
+            expect(T.byId("prompt-preview-totals", previewCard)).toHaveTextContent(/~9 tokens/),
+        );
+        expect(T.byId("prompt-preview-part-global", previewCard)).toHaveTextContent("[Global]");
+        expect(T.byId("prompt-preview-part-memory", previewCard)).toHaveTextContent("Disabled");
+        T.clickBtn("Raw Combined", previewCard);
+        expect(T.byId("prompt-preview-raw", previewCard)).toHaveTextContent("Be concise.");
+        expect(previewSpy).toHaveBeenCalled();
+
+        // 4) Project Instructions workspace file discovery banner
+        T.clickBtn("Close settings");
+        T.clickBtn("Project settings for portable-devshell");
+        const ed = await screen.findByTestId("project-settings-editor");
+        T.clickRole("tab", "Instructions", ed);
+        const banner = await within(ed).findByTestId("project-workspace-files-banner");
+        T.hasTexts(banner, /Auto-discovered from repo/i, /AGENTS\.md/);
+    });
 });

@@ -18,7 +18,7 @@ import type { ThemeMode } from "../../lib/theme.js";
 import "../../styles/settings.css";
 import { Dialog } from "../ui/Dialog.js";
 import * as Ic from "../ui/Icons.js";
-import { Input } from "../ui/Input.js";
+import { Input, Textarea } from "../ui/Input.js";
 import { PopoverMenu, type PopoverMenuOption } from "../ui/PopoverMenu.js";
 import {
     APPROVAL_OPTS,
@@ -51,7 +51,7 @@ import { Switch } from "../ui/Switch.js";
 import { ProjectSettingsEditor, type ProjectSettingsSectionId } from "./ProjectSettingsEditor.js";
 
 export type SettingsTabId =
-    "general" | "projects" | "providers" | "memory" | "automation" | "environments";
+    "general" | "prompts" | "projects" | "providers" | "memory" | "automation" | "environments";
 
 export interface SettingsModalProps {
     open: boolean;
@@ -582,6 +582,23 @@ const EXTRA_GLOBAL_BY_TAB: ReadonlyArray<
             ["global-language", "Language", "language locale chinese english 中文 语言"],
             ["global-appearance", "Theme & Appearance", "dark light colors"],
             ["global-shortcuts", "Keyboard Shortcuts", "hotkeys keybindings"],
+        ],
+    ],
+    [
+        "prompts",
+        "Prompts",
+        [
+            [
+                "prompts-global-base",
+                "Global Instructions (Base Prompt)",
+                "global prompt system instructions shared base",
+            ],
+            [
+                "prompts-per-agent",
+                "Per-Agent Prompt Parts & Context Toggles",
+                "driver basePrompt appendix workspaceFiles devshellContext memory skills",
+            ],
+            ["prompts-preview", "Composed Prompt Preview", "tokens preview combined layers"],
         ],
     ],
     [
@@ -2112,6 +2129,555 @@ function GeneralSettingsPanel(p: {
     );
 }
 
+const PROMPT_SECTION_DEFS: ReadonlyArray<readonly [keyof C.PromptSectionToggles, string, string]> =
+    [
+        ["globalPrompt", "Global Instructions", "Include shared workspace-wide instructions"],
+        ["projectInstructions", "Project Instructions", "Include project-level markdown rules"],
+        [
+            "workspaceFiles",
+            "Workspace Files (AGENTS.md / CLAUDE.md)",
+            "Auto-discovered repository instruction files",
+        ],
+        ["devshellContext", "DevShell Context", "Workspace topology, remotes, and MCP tool hints"],
+        ["memory", "Relevant Memory", "Injected project and global memory entries"],
+        ["skills", "Workspace Skills", "Discovered repository skills index"],
+    ];
+
+const PROMPT_SOURCE_TAGS: Readonly<Record<C.PromptPreviewPart["source"], string>> = {
+    base: "[Base]",
+    global: "[Global]",
+    agent: "[Agent]",
+    project: "[Project]",
+    workspace: "[Workspace]",
+    devshell: "[DevShell]",
+    memory: "[Memory]",
+    skills: "[Skills]",
+    bot: "[Bot]",
+};
+
+function makeAgentPromptDraft(cfg?: C.DriverInstanceConfig) {
+    return {
+        basePrompt: cfg?.promptConfig?.basePrompt ?? "",
+        appendix: cfg?.promptConfig?.appendix ?? "",
+        sections: { ...(cfg?.promptConfig?.sections ?? {}) } as Record<
+            keyof C.PromptSectionToggles,
+            boolean | undefined
+        >,
+    };
+}
+
+function PromptsPanel(p: {
+    client: HarnessClient;
+    gs: C.GlobalSettings;
+    drivers: readonly C.DriverStatusEntry[];
+    projects: readonly C.ProjectRecord[];
+    activeThread?: C.ThreadRecord;
+}) {
+    const { t } = useI18n();
+    const { client, gs, drivers, projects, activeThread } = p;
+    const [globalDraft, setGlobalDraft] = useState(gs.globalPrompt ?? "");
+    const [globalDirty, setGlobalDirty] = useState(false);
+    const globalAction = useAsyncAction();
+
+    const [selDriverId, setSelDriverId] = useState<string>(drivers[0]?.config.id ?? "");
+    const selDriver = useMemo(
+        () => drivers.find((d) => d.config.id === selDriverId) ?? drivers[0],
+        [drivers, selDriverId],
+    );
+    const [agentDraft, setAgentDraft] = useState(() => makeAgentPromptDraft(selDriver?.config));
+    const [agentDirty, setAgentDirty] = useState(false);
+    const agentAction = useAsyncAction();
+
+    const [previewProjectId, setPreviewProjectId] = useState<string>(
+        () => activeThread?.projectId ?? projects[0]?.id ?? "",
+    );
+    const [previewRaw, setPreviewRaw] = useState(false);
+    const [previewNonce, setPreviewNonce] = useState(0);
+    const [preview, setPreview] = useState<C.PromptPreviewResponse | undefined>();
+    const [previewBusy, setPreviewBusy] = useState(false);
+    const [previewErr, setPreviewErr] = useState<string | undefined>();
+
+    useEffect(() => {
+        if (!globalDirty) setGlobalDraft(gs.globalPrompt ?? "");
+    }, [gs.globalPrompt, globalDirty]);
+
+    useEffect(() => {
+        if (selDriver && selDriver.config.id !== selDriverId) setSelDriverId(selDriver.config.id);
+    }, [selDriver, selDriverId]);
+
+    const prevDriverRef = useRef<string | undefined>(selDriver?.config.id);
+    useEffect(() => {
+        if (!selDriver) return;
+        const switched = prevDriverRef.current !== selDriver.config.id;
+        prevDriverRef.current = selDriver.config.id;
+        if (switched || !agentDirty) {
+            setAgentDraft(makeAgentPromptDraft(selDriver.config));
+            setAgentDirty(false);
+            if (switched) agentAction.clear();
+        }
+    }, [selDriver?.config.id, selDriver?.config.promptConfig, agentDirty]);
+
+    useEffect(() => {
+        if (previewProjectId && !projects.some((pr) => pr.id === previewProjectId)) {
+            setPreviewProjectId(projects[0]?.id ?? "");
+        }
+    }, [projects, previewProjectId]);
+
+    useEffect(() => {
+        if (!selDriver) {
+            setPreview(undefined);
+            return;
+        }
+        let cancelled = false;
+        setPreviewBusy(true);
+        setPreviewErr(undefined);
+        void client
+            .getPromptPreview(selDriver.config.id, previewProjectId || undefined)
+            .then((res) => {
+                if (cancelled) return;
+                if (res && Array.isArray(res.parts)) setPreview(res);
+                else setPreview(undefined);
+            })
+            .catch((err: unknown) => {
+                if (!cancelled) {
+                    setPreview(undefined);
+                    setPreviewErr(err instanceof Error ? err.message : String(err));
+                }
+            })
+            .finally(() => {
+                if (!cancelled) setPreviewBusy(false);
+            });
+        return () => {
+            cancelled = true;
+        };
+    }, [
+        client,
+        selDriver?.config.id,
+        selDriver?.config.promptConfig,
+        gs.globalPrompt,
+        previewProjectId,
+        previewNonce,
+    ]);
+
+    const projectOpts = useMemo<PopoverMenuOption[]>(
+        () => [
+            { value: "", label: t("Global only (no project)") },
+            ...projects.map((pr) => ({
+                value: pr.id,
+                label: pr.name,
+                description: `${pr.target.instance}:${pr.target.path}`,
+            })),
+        ],
+        [projects, t],
+    );
+
+    const saveGlobalPrompt = (e: FormEvent) => {
+        e.preventDefault();
+        const trimmed = globalDraft.trim();
+        void globalAction
+            .run(() => client.updateGlobalSettings({ globalPrompt: trimmed }), {
+                successHint: t("Global instructions saved"),
+            })
+            .then((ok) => {
+                if (ok !== undefined) {
+                    setGlobalDraft(trimmed);
+                    setGlobalDirty(false);
+                    setPreviewNonce((n) => n + 1);
+                }
+            });
+    };
+
+    const saveAgentPrompt = (e: FormEvent) => {
+        e.preventDefault();
+        if (!selDriver) return;
+        const isNative = selDriver.config.driver === "native";
+        const sections: Record<string, boolean> = {};
+        for (const [key] of PROMPT_SECTION_DEFS) {
+            if (agentDraft.sections[key] === false) sections[key] = false;
+        }
+        const basePrompt = isNative ? agentDraft.basePrompt.trim() : "";
+        const appendix = agentDraft.appendix.trim();
+        const hasConfig = Boolean(basePrompt || appendix || Object.keys(sections).length > 0);
+        const promptConfig: C.DriverPromptConfig | undefined = hasConfig
+            ? {
+                  ...(basePrompt ? { basePrompt } : {}),
+                  ...(appendix ? { appendix } : {}),
+                  ...(Object.keys(sections).length > 0 ? { sections } : {}),
+              }
+            : undefined;
+        const { promptConfig: _prev, ...restConfig } = selDriver.config;
+        const nextConfig: C.DriverInstanceConfig = promptConfig
+            ? { ...restConfig, promptConfig }
+            : restConfig;
+        void agentAction
+            .run(() => client.upsertDriver(nextConfig), {
+                successHint: t("Agent prompt saved"),
+            })
+            .then((ok) => {
+                if (ok !== undefined) {
+                    setAgentDirty(false);
+                    setPreviewNonce((n) => n + 1);
+                }
+            });
+    };
+
+    const isNative = selDriver?.config.driver === "native";
+
+    return (
+        <div className="settings-stack" data-testid="prompts-panel">
+            <div>
+                <h3 className="settings-section-title">{t("Prompts & Instructions")}</h3>
+                <div className="settings-section-sub">
+                    {t(
+                        "Compose layered instructions across global defaults, per-agent overrides, and project workspaces.",
+                    )}
+                </div>
+            </div>
+
+            <SecGroup id="prompts-global-base" title={t("Global Instructions")}>
+                <form className="settings-card settings-form" onSubmit={saveGlobalPrompt}>
+                    <div className="settings-card-row">
+                        <span className="settings-muted">
+                            {t(
+                                "Shared across all agents and projects. Avoid duplicating repository-specific rules here.",
+                            )}
+                        </span>
+                        {globalAction.hint && <Tag variant="emerald">{globalAction.hint}</Tag>}
+                    </div>
+                    {globalAction.error && (
+                        <div className="form-error" role="alert">
+                            {globalAction.error}
+                        </div>
+                    )}
+                    <FieldRow label={t("Global Base Prompt")} htmlFor="prompts-global-textarea">
+                        <Textarea
+                            id="prompts-global-textarea"
+                            rows={4}
+                            placeholder={t(
+                                "e.g. Always be concise, prefer explicit types, and run tests after edits...",
+                            )}
+                            value={globalDraft}
+                            onChange={(e) => {
+                                setGlobalDraft(e.target.value);
+                                setGlobalDirty(true);
+                                globalAction.setHint(undefined);
+                            }}
+                        />
+                    </FieldRow>
+                    <div className="settings-form-actions">
+                        <span className="settings-muted mono tabular-nums">
+                            {t("{chars} chars · ~{tokens} tokens", {
+                                chars: globalDraft.length,
+                                tokens: Math.ceil(globalDraft.length / 4),
+                            })}
+                        </span>
+                        <div className="settings-card-actions">
+                            {globalDirty && (
+                                <Btn
+                                    size="sm"
+                                    disabled={globalAction.busy}
+                                    onClick={() => {
+                                        setGlobalDraft(gs.globalPrompt ?? "");
+                                        setGlobalDirty(false);
+                                    }}
+                                >
+                                    {t("Reset")}
+                                </Btn>
+                            )}
+                            <Btn
+                                variant="primary"
+                                size="sm"
+                                type="submit"
+                                disabled={globalAction.busy}
+                            >
+                                {globalAction.busy ? t("Saving...") : t("Save Global Instructions")}
+                            </Btn>
+                        </div>
+                    </div>
+                </form>
+            </SecGroup>
+
+            <SecGroup id="prompts-per-agent" title={t("Per-Agent Prompt Parts")}>
+                {!drivers.length ? (
+                    <div className="settings-card settings-muted">
+                        {t("No providers configured yet.")}
+                    </div>
+                ) : (
+                    <form className="settings-card settings-form" onSubmit={saveAgentPrompt}>
+                        <div className="settings-card-row">
+                            <div
+                                className="prompt-driver-pills"
+                                role="tablist"
+                                aria-label={t("Select Agent Provider")}
+                            >
+                                {drivers.map((entry) => {
+                                    const active = entry.config.id === selDriver?.config.id;
+                                    return (
+                                        <button
+                                            key={entry.config.id}
+                                            type="button"
+                                            role="tab"
+                                            aria-selected={active}
+                                            className={`prompt-driver-pill${active ? " prompt-driver-pill--active" : ""}`}
+                                            onClick={() => setSelDriverId(entry.config.id)}
+                                        >
+                                            <Ic.ProviderGlyph
+                                                driver={entry.config.driver}
+                                                hint={`${entry.config.name} ${entry.config.command ?? ""}`}
+                                                accountTag={entry.config.accountTag}
+                                                size={13}
+                                            />
+                                            <span>{entry.config.name}</span>
+                                        </button>
+                                    );
+                                })}
+                            </div>
+                            <div className="settings-card-actions">
+                                {agentAction.hint && (
+                                    <Tag variant="emerald">{agentAction.hint}</Tag>
+                                )}
+                                {selDriver && (
+                                    <Tag variant={isNative ? "blue" : "violet"}>
+                                        {isNative
+                                            ? t("Full system prompt")
+                                            : t("Appended to host prompt")}
+                                    </Tag>
+                                )}
+                            </div>
+                        </div>
+
+                        {agentAction.error && (
+                            <div className="form-error" role="alert">
+                                {agentAction.error}
+                            </div>
+                        )}
+
+                        {isNative && (
+                            <FieldRow
+                                label={t("Base System Prompt (optional override)")}
+                                htmlFor="prompts-agent-base"
+                            >
+                                <Textarea
+                                    id="prompts-agent-base"
+                                    rows={4}
+                                    placeholder={t(
+                                        "Leave empty to use built-in default working guidelines...",
+                                    )}
+                                    value={agentDraft.basePrompt}
+                                    onChange={(e) => {
+                                        setAgentDraft((d) => ({
+                                            ...d,
+                                            basePrompt: e.target.value,
+                                        }));
+                                        setAgentDirty(true);
+                                        agentAction.setHint(undefined);
+                                    }}
+                                />
+                                {agentDraft.basePrompt.trim() && (
+                                    <div className="settings-card-actions">
+                                        <Btn
+                                            size="sm"
+                                            variant="ghost"
+                                            icon={<Ic.RotateCcwIcon size={12} />}
+                                            onClick={() => {
+                                                setAgentDraft((d) => ({ ...d, basePrompt: "" }));
+                                                setAgentDirty(true);
+                                                agentAction.setHint(undefined);
+                                            }}
+                                        >
+                                            {t("Reset to default")}
+                                        </Btn>
+                                    </div>
+                                )}
+                            </FieldRow>
+                        )}
+
+                        <FieldRow label={t("Agent Appendix")} htmlFor="prompts-agent-appendix">
+                            <Textarea
+                                id="prompts-agent-appendix"
+                                rows={3}
+                                placeholder={t(
+                                    "Engine-specific instructions (no need to repeat Global Instructions)...",
+                                )}
+                                value={agentDraft.appendix}
+                                onChange={(e) => {
+                                    setAgentDraft((d) => ({ ...d, appendix: e.target.value }));
+                                    setAgentDirty(true);
+                                    agentAction.setHint(undefined);
+                                }}
+                            />
+                        </FieldRow>
+
+                        <div className="settings-group">
+                            <span className="settings-subhead">{t("Context Module Toggles")}</span>
+                            <div className="prompt-section-toggles">
+                                {PROMPT_SECTION_DEFS.map(([key, label, desc]) => (
+                                    <div key={key} className="prompt-section-toggle-item">
+                                        <Switch
+                                            checked={agentDraft.sections[key] !== false}
+                                            label={t(label)}
+                                            description={t(desc)}
+                                            ariaLabel={t(label)}
+                                            onChange={(checked) => {
+                                                setAgentDraft((d) => ({
+                                                    ...d,
+                                                    sections: { ...d.sections, [key]: checked },
+                                                }));
+                                                setAgentDirty(true);
+                                                agentAction.setHint(undefined);
+                                            }}
+                                        />
+                                    </div>
+                                ))}
+                            </div>
+                        </div>
+
+                        <div className="settings-form-actions">
+                            <span className="settings-muted">
+                                {isNative
+                                    ? t(
+                                          "Native agent controls the complete system prompt sent to the model.",
+                                      )
+                                    : t(
+                                          "CLI / ACP agents append these layers to the host CLI's built-in prompt.",
+                                      )}
+                            </span>
+                            <div className="settings-card-actions">
+                                {agentDirty && selDriver && (
+                                    <Btn
+                                        size="sm"
+                                        disabled={agentAction.busy}
+                                        onClick={() => {
+                                            setAgentDraft(makeAgentPromptDraft(selDriver.config));
+                                            setAgentDirty(false);
+                                        }}
+                                    >
+                                        {t("Reset")}
+                                    </Btn>
+                                )}
+                                <Btn
+                                    variant="primary"
+                                    size="sm"
+                                    type="submit"
+                                    disabled={agentAction.busy || !selDriver}
+                                >
+                                    {agentAction.busy ? t("Saving...") : t("Save Agent Prompt")}
+                                </Btn>
+                            </div>
+                        </div>
+                    </form>
+                )}
+            </SecGroup>
+
+            <SecGroup id="prompts-preview" title={t("Composed Prompt Preview")}>
+                <div className="settings-card settings-stack" data-testid="prompt-preview-card">
+                    <div className="prompt-preview-header">
+                        <div className="settings-card-left">
+                            <PopoverMenu
+                                ariaLabel={t("Preview project context")}
+                                size="sm"
+                                value={previewProjectId}
+                                options={projectOpts}
+                                onChange={setPreviewProjectId}
+                            />
+                            {preview && (
+                                <span
+                                    className="settings-muted mono tabular-nums"
+                                    data-testid="prompt-preview-totals"
+                                >
+                                    {t("{chars} chars · ~{tokens} tokens", {
+                                        chars: preview.totalChars,
+                                        tokens: preview.totalEstimatedTokens,
+                                    })}
+                                </span>
+                            )}
+                        </div>
+                        <div className="settings-card-actions">
+                            <Btn
+                                size="sm"
+                                variant={previewRaw ? "primary" : "ghost"}
+                                onClick={() => setPreviewRaw((v) => !v)}
+                            >
+                                {previewRaw ? t("Parts View") : t("Raw Combined")}
+                            </Btn>
+                            <Btn
+                                size="sm"
+                                disabled={previewBusy}
+                                icon={
+                                    <Ic.RefreshIcon
+                                        size={12}
+                                        className={previewBusy ? "settings-spin" : undefined}
+                                    />
+                                }
+                                onClick={() => setPreviewNonce((n) => n + 1)}
+                            >
+                                {t("Refresh")}
+                            </Btn>
+                        </div>
+                    </div>
+
+                    {previewErr ? (
+                        <div className="form-error" role="alert">
+                            {previewErr}
+                        </div>
+                    ) : previewBusy && !preview ? (
+                        <div className="settings-muted">
+                            {t("Loading composed prompt preview...")}
+                        </div>
+                    ) : !preview ? (
+                        <div className="settings-muted">
+                            {t("Prompt preview is unavailable for this driver.")}
+                        </div>
+                    ) : previewRaw ? (
+                        <pre className="prompt-preview-raw mono" data-testid="prompt-preview-raw">
+                            {preview.combined || t("(empty)")}
+                        </pre>
+                    ) : preview.parts.length === 0 ? (
+                        <div className="settings-muted">
+                            {t("No active prompt layers for this configuration.")}
+                        </div>
+                    ) : (
+                        <div className="prompt-preview-list" data-testid="prompt-preview-parts">
+                            {preview.parts.map((part) => (
+                                <div
+                                    key={part.id}
+                                    className={`prompt-preview-part${part.enabled ? "" : " prompt-preview-part--disabled"}`}
+                                    data-testid={`prompt-preview-part-${part.id}`}
+                                >
+                                    <div className="prompt-preview-part-head">
+                                        <div className="settings-card-left">
+                                            <Tag variant={part.enabled ? "blue" : "neutral"} mono>
+                                                {PROMPT_SOURCE_TAGS[part.source] ??
+                                                    `[${part.source}]`}
+                                            </Tag>
+                                            <span className="settings-card-name">
+                                                {t(part.label)}
+                                            </span>
+                                            {!part.enabled && (
+                                                <Tag variant="amber">{t("Disabled")}</Tag>
+                                            )}
+                                        </div>
+                                        <span className="settings-muted mono tabular-nums">
+                                            {t("~{tokens} tokens", {
+                                                tokens: part.estimatedTokens,
+                                            })}
+                                        </span>
+                                    </div>
+                                    <pre className="prompt-preview-code mono">
+                                        {part.content.length > 600
+                                            ? `${part.content.slice(0, 600)}…`
+                                            : part.content}
+                                    </pre>
+                                </div>
+                            ))}
+                        </div>
+                    )}
+                </div>
+            </SecGroup>
+        </div>
+    );
+}
+
 function ProjectsOverviewPanel(p: {
     projects: readonly C.ProjectRecord[];
     onSelect: (id: string) => void;
@@ -2410,6 +2976,7 @@ export function SettingsModal(p: SettingsModalProps) {
                 t("Workspace"),
                 [
                     ["general", t("General"), <Ic.SettingsIcon size={15} />],
+                    ["prompts", t("Prompts"), <Ic.SparklesIcon size={15} />],
                     [
                         "providers",
                         t("Providers"),
@@ -2645,6 +3212,17 @@ export function SettingsModal(p: SettingsModalProps) {
                     onPatch={(patch) => void gsAction.run(() => client.updateGlobalSettings(patch))}
                     onReset={() => void gsAction.run(() => client.resetGlobalSettings())}
                     onChangeTheme={p.onChangeTheme}
+                />
+            );
+        }
+        if (activeTab === "prompts") {
+            return (
+                <PromptsPanel
+                    client={client}
+                    gs={gs}
+                    drivers={drivers}
+                    projects={projects}
+                    activeThread={p.activeThread}
                 />
             );
         }
