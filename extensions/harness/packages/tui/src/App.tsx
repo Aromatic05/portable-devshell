@@ -60,21 +60,30 @@ import {
     extractAtMentionContext,
     filterSlashSuggestions,
     formatApprovalInputPreview,
+    formatBotsPanelLines,
     formatCollapsedStepSummary,
     formatCompactTokenCount,
     formatExecutionModeLabel,
     formatExpandedStepLines,
     formatFriendlyModelLabel,
+    formatPlanProgressBadge,
+    formatPlanProgressLine,
     formatStepLine,
     formatTelemetryFooter,
+    formatToolLiveTailLines,
+    formatTriggersPanelLines,
     getAllPendingApprovals,
+    getChannelBindingsForThread,
+    getEffectivePlanSteps,
     getModelPickerOptions,
     getPendingApprovalsForThread,
     getPendingQuestionsForThread,
     getSelectableThreadRows,
     getSelectableTreeRows,
+    getTriggersForThread,
     getVisibleMemories,
     isAbortableRunState,
+    isBotSessionThread,
     isReadOnlyThread,
     parseTuiSlashCommand,
     resolveEffectiveApprovalProfile,
@@ -107,6 +116,8 @@ type ActiveOverlay =
     | null
     | { readonly kind: "palette" }
     | { readonly kind: "model_picker" }
+    | { readonly kind: "triggers" }
+    | { readonly kind: "bots" }
     | { readonly kind: "help" };
 
 interface DisplayLine {
@@ -139,7 +150,10 @@ function isStructuralClientChange(prev: HarnessClientState, next: HarnessClientS
         prev.connectionError !== next.connectionError ||
         prev.shellHydrated !== next.shellHydrated ||
         prev.drivers.length !== next.drivers.length ||
-        prev.instances.length !== next.instances.length
+        prev.instances.length !== next.instances.length ||
+        prev.bots.length !== next.bots.length ||
+        prev.triggers.length !== next.triggers.length ||
+        prev.channelBindings.length !== next.channelBindings.length
     ) {
         return true;
     }
@@ -155,12 +169,19 @@ function isStructuralClientChange(prev: HarnessClientState, next: HarnessClientS
     if (activeId !== undefined) {
         const prevThread = prev.threads[activeId];
         const nextThread = next.threads[activeId];
+        const prevDetail = prev.threadDetails[activeId];
+        const nextDetail = next.threadDetails[activeId];
         if (
             prevThread?.runState !== nextThread?.runState ||
             prevThread?.model !== nextThread?.model ||
             prevThread?.executionMode !== nextThread?.executionMode ||
             prevThread?.approvalProfile !== nextThread?.approvalProfile ||
-            prevThread?.pendingApprovalCount !== nextThread?.pendingApprovalCount
+            prevThread?.pendingApprovalCount !== nextThread?.pendingApprovalCount ||
+            prevThread?.isBot !== nextThread?.isBot ||
+            prevThread?.planSteps !== nextThread?.planSteps ||
+            prevDetail?.planSteps !== nextDetail?.planSteps ||
+            prevDetail?.triggers !== nextDetail?.triggers ||
+            prevDetail?.channelBindings !== nextDetail?.channelBindings
         ) {
             return true;
         }
@@ -428,6 +449,16 @@ function buildTranscriptLines(
             if (!expandedSteps) {
                 const summary = formatCollapsedStepSummary(item);
                 pushWrappedLines(result, `${item.id}:col`, [summary], width, tone);
+                if (item.kind === "tool_call") {
+                    const liveTail = formatToolLiveTailLines(item, width);
+                    for (let i = 0; i < liveTail.length; i += 1) {
+                        result.push({
+                            key: `${item.id}:tail:${i}`,
+                            text: liveTail[i],
+                            tone: "muted",
+                        });
+                    }
+                }
             } else {
                 const expanded = formatExpandedStepLines(item, width);
                 for (let i = 0; i < expanded.length; i += 1) {
@@ -804,11 +835,20 @@ function renderSidebarTreeRow(
 
     const indent = "  ".repeat(row.depth);
     const cursor = isHighlighted && sidebarFocused ? "❯" : row.selected ? "▸" : " ";
+    const botBadge = row.isBot ? "[BOT] " : "";
+    const metaParts: string[] = [];
+    if (row.channelBindingCount > 0) {
+        metaParts.push(`ch:${row.channelBindingCount}`);
+    }
+    if (row.activeTriggerCount > 0) {
+        metaParts.push(`trg:${row.activeTriggerCount}`);
+    }
+    const metaSuffix = metaParts.length > 0 ? ` (${metaParts.join(",")})` : "";
     const foldIndicator =
         row.childCount > 0 ? ` [${row.collapsed ? "▸" : "▾"}${row.childCount}]` : "";
     const approvalSuffix = row.pendingApprovalCount > 0 ? ` !${row.pendingApprovalCount}` : "";
     const text = truncateToWidth(
-        `${cursor}${indent}${row.statusGlyph} ${row.label}${foldIndicator}${approvalSuffix}`,
+        `${cursor}${indent}${row.statusGlyph} ${botBadge}${row.label}${metaSuffix}${foldIndicator}${approvalSuffix}`,
         width,
     );
     const color =
@@ -954,6 +994,26 @@ export function HarnessTuiApp({
         [state],
     );
     const activePendingQuestion = activePendingQuestions[0];
+    const activePlanSteps = useMemo(
+        () => getEffectivePlanSteps(activeThread, activeDetail),
+        [activeThread, activeDetail],
+    );
+    const activePlanBadge = useMemo(
+        () => formatPlanProgressBadge(activePlanSteps),
+        [activePlanSteps],
+    );
+    const activeTriggers = useMemo(
+        () => getTriggersForThread(state, state.activeThreadId),
+        [state],
+    );
+    const activeTriggerCount = useMemo(
+        () => activeTriggers.filter((trigger) => trigger.enabled).length,
+        [activeTriggers],
+    );
+    const activeChannelBindings = useMemo(
+        () => getChannelBindingsForThread(state, state.activeThreadId),
+        [state],
+    );
     const allPendingApprovals = useMemo(() => getAllPendingApprovals(state), [state]);
     const topApproval =
         detailTab === "approvals"
@@ -1495,6 +1555,24 @@ export function HarnessTuiApp({
                 },
             },
             {
+                key: "act:triggers",
+                label: "Inspect Triggers & Bound Channels",
+                detail: "View active schedules, callbacks & mounted channels (/triggers)",
+                category: "action",
+                action: () => {
+                    setOverlay({ kind: "triggers" });
+                },
+            },
+            {
+                key: "act:bots",
+                label: "Show Bot Sessions & Global Channels",
+                detail: "Inspect bot sessions, mounted channels & adapters (/bots)",
+                category: "action",
+                action: () => {
+                    setOverlay({ kind: "bots" });
+                },
+            },
+            {
                 key: "act:help",
                 label: "Show Keyboard Shortcuts & Help",
                 detail: "Open shortcut cheat sheet (?)",
@@ -1511,9 +1589,10 @@ export function HarnessTuiApp({
         for (const hit of remoteSearchHits) {
             seenThreadIds.add(hit.id);
             const proj = state.projects[hit.projectId];
+            const botPrefix = isBotSessionThread(hit) ? "[BOT] " : "";
             threadItems.push({
                 key: `thr:${hit.id}`,
-                label: `${proj ? `${proj.name} › ` : ""}${hit.path}`,
+                label: `${botPrefix}${proj ? `${proj.name} › ` : ""}${hit.path}`,
                 detail: hit.matchExcerpt ?? hit.title,
                 category: "thread",
                 threadId: hit.id,
@@ -1525,12 +1604,13 @@ export function HarnessTuiApp({
                 continue;
             }
             const proj = state.projects[thread.projectId];
+            const botPrefix = isBotSessionThread(thread) ? "[BOT] " : "";
             const hay =
-                `${proj?.name ?? ""} ${thread.path} ${thread.title} ${thread.target.instance}`.toLowerCase();
+                `${botPrefix}${proj?.name ?? ""} ${thread.path} ${thread.title} ${thread.botPersona?.name ?? ""} ${thread.target.instance}`.toLowerCase();
             if (q.length === 0 || hay.includes(q)) {
                 threadItems.push({
                     key: `thr:${thread.id}`,
-                    label: `${proj ? `${proj.name} › ` : ""}${thread.path}`,
+                    label: `${botPrefix}${proj ? `${proj.name} › ` : ""}${thread.path}`,
                     detail: `${thread.title} [${thread.target.instance}]`,
                     category: "thread",
                     threadId: thread.id,
@@ -1610,6 +1690,12 @@ export function HarnessTuiApp({
             if (slashCommand !== undefined) {
                 switch (slashCommand.kind) {
                     case "bots": {
+                        setOverlay({ kind: "bots" });
+                        setStatusNotice(slashCommand.summary);
+                        return;
+                    }
+                    case "triggers": {
+                        setOverlay({ kind: "triggers" });
                         setStatusNotice(slashCommand.summary);
                         return;
                     }
@@ -1845,7 +1931,11 @@ export function HarnessTuiApp({
         : 0;
 
     const showSubHeader =
-        overlay === null && (detailTab === "diff" || detailTab === "approvals" || scrollOffset > 0);
+        overlay === null &&
+        (detailTab === "diff" ||
+            detailTab === "approvals" ||
+            (detailTab === "transcript" && activePlanSteps.length > 0) ||
+            scrollOffset > 0);
     const subHeaderRows = showSubHeader ? 1 : 0;
 
     const contentHeight = Math.max(
@@ -2115,7 +2205,11 @@ export function HarnessTuiApp({
                         setOverlay(null);
                         return;
                     }
-                    if (overlay.kind === "help") {
+                    if (
+                        overlay.kind === "help" ||
+                        overlay.kind === "triggers" ||
+                        overlay.kind === "bots"
+                    ) {
                         if (event.name === "enter" || event.name === "space") {
                             setOverlay(null);
                         }
@@ -2591,7 +2685,11 @@ export function HarnessTuiApp({
                     setOverlayQuery((prev) => prev + event.text);
                     return;
                 }
-                if (overlay?.kind === "help") {
+                if (
+                    overlay?.kind === "help" ||
+                    overlay?.kind === "triggers" ||
+                    overlay?.kind === "bots"
+                ) {
                     if (event.text === "?" || event.text === "q") {
                         setOverlay(null);
                     }
@@ -2802,9 +2900,10 @@ export function HarnessTuiApp({
             : activeProject?.target.instance && activeProject.target.instance !== "local"
               ? ` [${activeProject.target.instance}]`
               : "";
+    const botBreadcrumbPrefix = isBotSessionThread(activeThread) ? "[BOT] " : "";
     const breadcrumb =
         activeThread !== undefined
-            ? `${activeProject?.name ?? "project"} › ${activeThread.path}${hostTag}`
+            ? `${botBreadcrumbPrefix}${activeProject?.name ?? "project"} › ${activeThread.path}${hostTag}`
             : activeProject !== undefined
               ? `${activeProject.name}${hostTag}`
               : "DevShell Harness";
@@ -2824,13 +2923,17 @@ export function HarnessTuiApp({
     const alertWidth = approvalAlertText.length > 0 ? stringWidth(approvalAlertText) + 1 : 0;
 
     const remainingForLeftAndModel = Math.max(8, columns - tabsWidth - alertWidth - 4);
+    const planBadgeWidth =
+        activePlanBadge.length > 0 && remainingForLeftAndModel >= 44
+            ? stringWidth(activePlanBadge) + 2
+            : 0;
     const modelBudget =
-        remainingForLeftAndModel >= 36
-            ? Math.min(28, Math.floor(remainingForLeftAndModel * 0.42))
+        remainingForLeftAndModel - planBadgeWidth >= 36
+            ? Math.min(28, Math.floor((remainingForLeftAndModel - planBadgeWidth) * 0.42))
             : 0;
     const breadcrumbBudget = Math.max(
         6,
-        remainingForLeftAndModel - (modelBudget > 0 ? modelBudget + 2 : 0),
+        remainingForLeftAndModel - planBadgeWidth - (modelBudget > 0 ? modelBudget + 2 : 0),
     );
 
     // ---- Hairline Divider / Status Notice ----
@@ -2854,6 +2957,9 @@ export function HarnessTuiApp({
         approvalProfile: activeApprovalProfile,
         toolSurfaceStats: activeDetail?.toolSurfaceStats,
         bots: state.bots,
+        planSteps: activePlanSteps,
+        activeTriggerCount,
+        channelBindingCount: activeChannelBindings.length,
         mouseEnabled,
         inlineMode,
     });
@@ -2894,6 +3000,24 @@ export function HarnessTuiApp({
                 </Text>
             );
         }
+        if (detailTab === "transcript" && activePlanSteps.length > 0) {
+            const allDone = activePlanSteps.every((step) => step.status === "done");
+            const hasBlocked = activePlanSteps.some((step) => step.status === "blocked");
+            const scrollSuffix =
+                scrollOffset > 0
+                    ? ` · ${detailWindow.hasAbove ? "↑" : ""}${detailWindow.hasBelow ? "↓" : ""} ${detailWindow.startIndex + 1}-${detailWindow.endIndex}/${detailWindow.total}`
+                    : "";
+            const planLine = `${formatPlanProgressLine(activePlanSteps)}${scrollSuffix}`;
+            return (
+                <Text
+                    color={allDone ? "green" : hasBlocked ? "yellow" : "cyan"}
+                    bold
+                    wrap="truncate"
+                >
+                    {truncateToWidth(planLine, contentWidth)}
+                </Text>
+            );
+        }
         const scrollText = `${detailWindow.hasAbove ? "↑" : ""}${detailWindow.hasBelow ? "↓" : ""} lines ${detailWindow.startIndex + 1}-${detailWindow.endIndex}/${detailWindow.total} (PgUp/PgDn)`;
         return (
             <Text color="gray" wrap="truncate">
@@ -2906,6 +3030,73 @@ export function HarnessTuiApp({
     const renderOverlay = (): React.ReactElement => {
         const innerW = Math.max(16, contentWidth - 2);
         const listBudget = Math.max(1, mainHeight - 3);
+
+        if (overlay?.kind === "triggers") {
+            const panelLines = formatTriggersPanelLines(state, activeThread?.id).slice(
+                0,
+                Math.max(1, mainHeight - 2),
+            );
+            return (
+                <Box flexDirection="column" height={mainHeight} paddingX={1}>
+                    <Text bold color="cyan" wrap="truncate">
+                        {truncateToWidth(
+                            "TRIGGERS & MOUNTED CHANNELS (Esc / Enter / q to close)",
+                            innerW,
+                        )}
+                    </Text>
+                    {panelLines.map((line, i) => (
+                        <Text
+                            key={`trg:${i}`}
+                            bold={!line.startsWith(" ")}
+                            color={
+                                !line.startsWith(" ")
+                                    ? "yellow"
+                                    : line.trimStart().startsWith("error:")
+                                      ? "red"
+                                      : line.trimStart().startsWith("●")
+                                        ? "green"
+                                        : undefined
+                            }
+                            wrap="truncate"
+                        >
+                            {truncateToWidth(line, innerW)}
+                        </Text>
+                    ))}
+                </Box>
+            );
+        }
+
+        if (overlay?.kind === "bots") {
+            const panelLines = formatBotsPanelLines(state).slice(0, Math.max(1, mainHeight - 2));
+            return (
+                <Box flexDirection="column" height={mainHeight} paddingX={1}>
+                    <Text bold color="cyan" wrap="truncate">
+                        {truncateToWidth(
+                            "BOT SESSIONS & GLOBAL CHANNELS (Esc / Enter / q to close)",
+                            innerW,
+                        )}
+                    </Text>
+                    {panelLines.map((line, i) => (
+                        <Text
+                            key={`bot:${i}`}
+                            bold={!line.startsWith(" ")}
+                            color={
+                                !line.startsWith(" ")
+                                    ? "yellow"
+                                    : line.trimStart().startsWith("✗")
+                                      ? "red"
+                                      : line.trimStart().startsWith("●")
+                                        ? "green"
+                                        : undefined
+                            }
+                            wrap="truncate"
+                        >
+                            {truncateToWidth(line, innerW)}
+                        </Text>
+                    ))}
+                </Box>
+            );
+        }
 
         if (overlay?.kind === "help") {
             const helpLines = [
@@ -2924,7 +3115,7 @@ export function HarnessTuiApp({
                 "APPROVALS, DIFF & CLIPBOARD",
                 "  Ctrl+Y/R/S/D    Approve / Suggested Rule / Session / Deny (safe while typing!)",
                 "  Alt+S / Alt+Y   Stage All changes (Diff tab) / OSC 52 Copy reply or diff",
-                "  Slash commands  /model /mode /approval /new /compact /fork /clear /rollback /host /quit",
+                "  Slash commands  /model /mode /approval /new /compact /fork /clear /rollback /bots /triggers /host /quit",
             ].slice(0, mainHeight - 2);
             return (
                 <Box flexDirection="column" height={mainHeight} paddingX={1}>
@@ -3224,6 +3415,21 @@ export function HarnessTuiApp({
                     {modelBudget > 0 ? (
                         <Text color="magenta" wrap="truncate">
                             {truncateToWidth(friendlyModel, modelBudget)}
+                        </Text>
+                    ) : null}
+                    {planBadgeWidth > 0 ? (
+                        <Text
+                            bold
+                            color={
+                                activePlanSteps.every((step) => step.status === "done")
+                                    ? "green"
+                                    : activePlanSteps.some((step) => step.status === "blocked")
+                                      ? "yellow"
+                                      : "cyan"
+                            }
+                            wrap="truncate"
+                        >
+                            {activePlanBadge}
                         </Text>
                     ) : null}
                 </Box>

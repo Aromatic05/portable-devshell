@@ -8,23 +8,31 @@ import {
     type BotStatusEntry,
     type DriverKind,
     type DriverStatusEntry,
+    type EventMatcher,
     type ExecutionMode,
     type InteractMode,
+    type JsonObject,
     type JsonValue,
     type MemoryRecord,
     type ProjectRecord,
     type ReasoningEffort,
     type RunState,
+    type SessionChannelBinding,
     type SlashCommandDescriptor,
     type StepItem,
     type ThinkingStepItem,
     type ThreadLifecycle,
+    type ThreadPlanStep,
     type ThreadRecord,
     type ThreadToolSurfaceStats,
     type ToolCallStepItem,
+    type TriggerRecord,
     type UserQuestionRecord,
 } from "@portable-devshell/harness-contracts";
-import type { HarnessClientState } from "@portable-devshell/harness-client-runtime";
+import type {
+    HarnessClientState,
+    ThreadDetailState,
+} from "@portable-devshell/harness-client-runtime";
 
 export type TuiMode = "browse" | "compose";
 
@@ -137,7 +145,12 @@ export const BUILTIN_TUI_SLASH_COMMANDS: readonly TuiSlashSuggestion[] = [
     },
     {
         name: "/bots",
-        description: "Show connected bot adapters status",
+        description: "Show bot sessions & global channel adapters",
+        source: "builtin",
+    },
+    {
+        name: "/triggers",
+        description: "Show active triggers & bound channels for current thread",
         source: "builtin",
     },
     {
@@ -165,6 +178,7 @@ export const BUILTIN_TUI_SLASH_COMMANDS: readonly TuiSlashSuggestion[] = [
 
 export type TuiSlashCommand =
     | { readonly kind: "bots"; readonly summary: string }
+    | { readonly kind: "triggers"; readonly summary: string; readonly threadId?: string }
     | { readonly kind: "help"; readonly summary: string }
     | {
           readonly kind: "set_execution_mode";
@@ -229,6 +243,10 @@ export interface TreeThreadRow {
     readonly childCount: number;
     readonly collapsed: boolean;
     readonly selected: boolean;
+    readonly isBot: boolean;
+    readonly botPersonaName?: string;
+    readonly channelBindingCount: number;
+    readonly activeTriggerCount: number;
 }
 
 export type TreeRow = TreeProjectRow | TreeThreadRow;
@@ -557,6 +575,339 @@ export function resolveSendMode(
     return driverEntry?.capabilities.steer === true ? "steer" : "followUp";
 }
 
+export function isBotSessionThread(thread?: Pick<ThreadRecord, "isBot" | "origin">): boolean {
+    if (thread === undefined) {
+        return false;
+    }
+    return thread.isBot === true || thread.origin === "bot";
+}
+
+export function getEffectivePlanSteps(
+    thread?: Pick<ThreadRecord, "planSteps">,
+    detail?: Pick<ThreadDetailState, "planSteps">,
+): readonly ThreadPlanStep[] {
+    if (detail?.planSteps !== undefined && detail.planSteps.length > 0) {
+        return detail.planSteps;
+    }
+    if (thread?.planSteps !== undefined && thread.planSteps.length > 0) {
+        return thread.planSteps;
+    }
+    return [];
+}
+
+export function formatPlanProgressBadge(planSteps?: readonly ThreadPlanStep[]): string {
+    if (planSteps === undefined || planSteps.length === 0) {
+        return "";
+    }
+    const done = planSteps.filter((step) => step.status === "done").length;
+    return `Tasks ${done}/${planSteps.length}`;
+}
+
+export function formatPlanProgressLine(
+    planSteps?: readonly ThreadPlanStep[],
+    maxWidth?: number,
+): string {
+    if (planSteps === undefined || planSteps.length === 0) {
+        return "";
+    }
+    const done = planSteps.filter((step) => step.status === "done").length;
+    const blocked = planSteps.find((step) => step.status === "blocked");
+    const active = planSteps.find((step) => step.status === "in_progress");
+    const badge = `Tasks ${done}/${planSteps.length}`;
+
+    let line: string;
+    if (active !== undefined) {
+        line = `${badge} · ▶ ${collapseWhitespace(active.title)}`;
+    } else if (blocked !== undefined) {
+        line = `${badge} · ! blocked: ${collapseWhitespace(blocked.title)}`;
+    } else if (done === planSteps.length) {
+        line = `${badge} · ✓ all done`;
+    } else {
+        const nextPending = planSteps.find((step) => step.status === "pending");
+        line =
+            nextPending !== undefined
+                ? `${badge} · ○ ${collapseWhitespace(nextPending.title)}`
+                : badge;
+    }
+
+    return maxWidth !== undefined ? truncateToWidth(line, maxWidth) : line;
+}
+
+export function getTriggersForThread(
+    state: HarnessClientState,
+    threadId?: string,
+): readonly TriggerRecord[] {
+    if (threadId === undefined) {
+        return [];
+    }
+    const detail = state.threadDetails[threadId];
+    const source =
+        detail !== undefined && detail.triggers !== undefined
+            ? detail.triggers
+            : state.triggers.filter((trigger) => trigger.threadId === threadId);
+    return [...source].sort(
+        (a, b) =>
+            Number(b.enabled) - Number(a.enabled) ||
+            compareStrings(a.label, b.label) ||
+            compareStrings(a.id, b.id),
+    );
+}
+
+export function getChannelBindingsForThread(
+    state: HarnessClientState,
+    threadId?: string,
+): readonly SessionChannelBinding[] {
+    if (threadId === undefined) {
+        return [];
+    }
+    const detail = state.threadDetails[threadId];
+    const source =
+        detail !== undefined && detail.channelBindings !== undefined
+            ? detail.channelBindings
+            : state.channelBindings.filter((binding) => binding.threadId === threadId);
+    return [...source].sort(
+        (a, b) => compareStrings(a.channelId, b.channelId) || compareStrings(a.id, b.id),
+    );
+}
+
+export function getBotSessionThreads(state: HarnessClientState): ThreadRecord[] {
+    return Object.values(state.threads)
+        .filter((thread) => isBotSessionThread(thread))
+        .sort(
+            (a, b) =>
+                compareStrings(a.botPersona?.name ?? a.title, b.botPersona?.name ?? b.title) ||
+                compareStrings(a.path, b.path) ||
+                compareStrings(a.id, b.id),
+        );
+}
+
+function formatCompactDuration(ms: number): string {
+    if (!Number.isFinite(ms) || ms < 0) {
+        return "0ms";
+    }
+    if (ms < 1000) {
+        return `${Math.round(ms)}ms`;
+    }
+    if (ms < 60_000) {
+        const sec = ms / 1000;
+        return `${Number.isInteger(sec) ? sec : sec.toFixed(1)}s`;
+    }
+    if (ms < 3_600_000) {
+        const totalSec = Math.round(ms / 1000);
+        const mins = Math.floor(totalSec / 60);
+        const remSec = totalSec % 60;
+        return remSec === 0 ? `${mins}m` : `${mins}m${remSec}s`;
+    }
+    const hours = ms / 3_600_000;
+    return `${Number.isInteger(hours) ? hours : hours.toFixed(1)}h`;
+}
+
+function isJsonObject(value: JsonValue | undefined): value is JsonObject {
+    return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+export function formatEventMatcherSummary(matcher: EventMatcher | JsonObject): string {
+    const raw = matcher as Record<string, unknown>;
+    const kind = typeof raw.kind === "string" ? raw.kind : "event";
+    switch (kind) {
+        case "task": {
+            const taskId = typeof raw.taskId === "string" ? raw.taskId : "?";
+            const on = typeof raw.on === "string" ? `(${raw.on})` : "";
+            return `task:${taskId}${on}`;
+        }
+        case "agent": {
+            const target =
+                typeof raw.agent === "string"
+                    ? raw.agent
+                    : typeof raw.threadId === "string"
+                      ? raw.threadId
+                      : "any";
+            const on = typeof raw.on === "string" ? `(${raw.on})` : "";
+            return `agent:${target}${on}`;
+        }
+        case "timer": {
+            if (typeof raw.cron === "string" && raw.cron.trim().length > 0) {
+                return `cron:${raw.cron.trim()}`;
+            }
+            if (typeof raw.afterMs === "number") {
+                return `timer:${formatCompactDuration(raw.afterMs)}`;
+            }
+            if (typeof raw.at === "string" && raw.at.trim().length > 0) {
+                return `at:${raw.at.trim()}`;
+            }
+            return "timer";
+        }
+        case "callback": {
+            const cbId = typeof raw.callbackId === "string" ? raw.callbackId : "auto";
+            return `callback:${cbId}`;
+        }
+        case "channel": {
+            const target =
+                typeof raw.channelId === "string"
+                    ? raw.channelId
+                    : typeof raw.bindingId === "string"
+                      ? raw.bindingId
+                      : "any";
+            const from = typeof raw.from === "string" ? ` from:${raw.from}` : "";
+            return `channel:${target}${from}`;
+        }
+        case "board": {
+            const topic =
+                typeof raw.topic === "string" && raw.topic.trim().length > 0
+                    ? `:${raw.topic.trim()}`
+                    : "";
+            return `board${topic}`;
+        }
+        default:
+            return kind;
+    }
+}
+
+function resolveChannelDisplayLabel(
+    state: HarnessClientState,
+    binding: SessionChannelBinding,
+): string {
+    if (binding.label !== undefined && binding.label.trim().length > 0) {
+        return binding.label.trim();
+    }
+    const bot = state.bots.find((entry) => entry.config.id === binding.channelId);
+    if (bot !== undefined) {
+        return `${bot.config.name}[${bot.config.kind}]`;
+    }
+    const channel = state.channels.find((entry) => entry.id === binding.channelId);
+    if (channel !== undefined) {
+        return `${channel.name}[${channel.kind}]`;
+    }
+    return binding.channelId;
+}
+
+function formatBindingFlags(binding: SessionChannelBinding): string {
+    const dirs: string[] = [];
+    if (binding.inboundEnabled) {
+        dirs.push("in");
+    }
+    if (binding.outboundEnabled) {
+        dirs.push("out");
+    }
+    const dirLabel = dirs.length > 0 ? dirs.join("/") : "off";
+    return binding.replyMode === "explicit_only" ? `${dirLabel},explicit` : dirLabel;
+}
+
+export function formatTriggersSummary(state: HarnessClientState, threadId?: string): string {
+    const targetThreadId = threadId ?? state.activeThreadId;
+    if (targetThreadId === undefined) {
+        const activeGlobal = state.triggers.filter((trigger) => trigger.enabled).length;
+        if (state.triggers.length === 0 && state.channelBindings.length === 0) {
+            return "No active thread selected (no triggers or bound channels).";
+        }
+        return `Global: Triggers (${activeGlobal}/${state.triggers.length} active) · Bound Channels (${state.channelBindings.length})`;
+    }
+
+    const triggers = getTriggersForThread(state, targetThreadId);
+    const bindings = getChannelBindingsForThread(state, targetThreadId);
+    if (triggers.length === 0 && bindings.length === 0) {
+        return "No triggers or bound channels for this thread.";
+    }
+
+    const parts: string[] = [];
+    if (triggers.length > 0) {
+        const activeCount = triggers.filter((trigger) => trigger.enabled).length;
+        const details = triggers
+            .map((trigger) => {
+                const matcherDesc = trigger.matchers
+                    .slice(0, 2)
+                    .map((matcher) => formatEventMatcherSummary(matcher))
+                    .join(",");
+                const extra = trigger.matchers.length > 2 ? `+${trigger.matchers.length - 2}` : "";
+                const stateTag = trigger.enabled ? "on" : "off";
+                const onceTag = trigger.once ? ",once" : "";
+                return `${trigger.label}[${matcherDesc}${extra}:${stateTag}${onceTag}]`;
+            })
+            .join(", ");
+        parts.push(`Triggers (${activeCount}/${triggers.length} active): ${details}`);
+    }
+    if (bindings.length > 0) {
+        const details = bindings
+            .map((binding) => {
+                const label = resolveChannelDisplayLabel(state, binding);
+                const chatSuffix =
+                    binding.targetChatId !== undefined && binding.targetChatId.length > 0
+                        ? `@${binding.targetChatId}`
+                        : "";
+                return `${label}${chatSuffix}[${formatBindingFlags(binding)}]`;
+            })
+            .join(", ");
+        parts.push(`Channels (${bindings.length} bound): ${details}`);
+    }
+    return parts.join(" · ");
+}
+
+export function formatTriggersPanelLines(state: HarnessClientState, threadId?: string): string[] {
+    const targetThreadId = threadId ?? state.activeThreadId;
+    const thread = targetThreadId !== undefined ? state.threads[targetThreadId] : undefined;
+    const triggers =
+        targetThreadId !== undefined ? getTriggersForThread(state, targetThreadId) : state.triggers;
+    const bindings =
+        targetThreadId !== undefined
+            ? getChannelBindingsForThread(state, targetThreadId)
+            : state.channelBindings;
+    const lines: string[] = [];
+
+    if (thread !== undefined) {
+        const botTag = isBotSessionThread(thread) ? "[BOT] " : "";
+        const personaSuffix = thread.botPersona?.name ? ` (${thread.botPersona.name})` : "";
+        lines.push(`SESSION: ${botTag}${thread.path}${personaSuffix}`);
+    } else {
+        lines.push("SESSION: (no active thread — showing global state)");
+    }
+
+    const activeTriggerCount = triggers.filter((t) => t.enabled).length;
+    lines.push(`TRIGGERS (${activeTriggerCount}/${triggers.length} active)`);
+    if (triggers.length === 0) {
+        lines.push("  No triggers registered for this session.");
+    } else {
+        for (const trigger of triggers) {
+            const glyph = trigger.enabled ? "●" : "○";
+            const matchersText = trigger.matchers
+                .map((m) => formatEventMatcherSummary(m))
+                .join(", ");
+            const flags = [
+                trigger.once ? "once" : "repeat",
+                trigger.deliveryMode,
+                ...(trigger.contextMode === "isolated" ? ["isolated"] : []),
+                ...(trigger.triggerCount > 0 ? [`fired:${trigger.triggerCount}`] : []),
+            ].join(", ");
+            lines.push(`  ${glyph} ${trigger.label} [${matchersText || "none"}] (${flags})`);
+            if (trigger.nextFireAt !== undefined) {
+                lines.push(`    next: ${trigger.nextFireAt}`);
+            }
+            if (trigger.lastError !== undefined && trigger.lastError.length > 0) {
+                lines.push(`    error: ${previewText(trigger.lastError, 80)}`);
+            }
+        }
+    }
+
+    lines.push(`MOUNTED CHANNELS (${bindings.length})`);
+    if (bindings.length === 0) {
+        lines.push("  No channels mounted to this session.");
+    } else {
+        for (const binding of bindings) {
+            const label = resolveChannelDisplayLabel(state, binding);
+            const chatInfo =
+                binding.targetChatId !== undefined && binding.targetChatId.length > 0
+                    ? ` · chat:${binding.targetChatId}`
+                    : "";
+            const allowInfo =
+                binding.allowedChatIds !== undefined && binding.allowedChatIds.length > 0
+                    ? ` · allow:${binding.allowedChatIds.length}`
+                    : "";
+            lines.push(`  ▪ ${label} [${formatBindingFlags(binding)}]${chatInfo}${allowInfo}`);
+        }
+    }
+
+    return lines;
+}
+
 export function countConnectedBots(bots: readonly BotStatusEntry[]): number {
     return bots.filter((bot) => bot.connected).length;
 }
@@ -581,6 +932,88 @@ export function formatBotsSummary(bots: readonly BotStatusEntry[]): string {
         })
         .join(", ");
     return `Bots (${connected}/${bots.length} connected): ${details}`;
+}
+
+export function formatBotsAndSessionsSummary(state: HarnessClientState): string {
+    const botSessions = getBotSessionThreads(state);
+    if (botSessions.length === 0) {
+        return formatBotsSummary(state.bots);
+    }
+
+    const sessionDetails = botSessions
+        .map((thread) => {
+            const name = thread.botPersona?.name?.trim() || thread.title || thread.path;
+            const channelCount = getChannelBindingsForThread(state, thread.id).length;
+            const triggers = getTriggersForThread(state, thread.id);
+            const activeTriggers = triggers.filter((t) => t.enabled).length;
+            const trgLabel =
+                activeTriggers === triggers.length
+                    ? `trg:${triggers.length}`
+                    : `trg:${activeTriggers}/${triggers.length}`;
+            return `${name}[ch:${channelCount},${trgLabel}]`;
+        })
+        .join(", ");
+
+    const parts: string[] = [`Bot Sessions (${botSessions.length}): ${sessionDetails}`];
+    if (state.bots.length > 0) {
+        const connected = countConnectedBots(state.bots);
+        const channelDetails = state.bots
+            .map((bot) => {
+                const statusLabel = bot.connected ? "connected" : bot.status;
+                return `${bot.config.name}[${bot.config.kind}:${statusLabel}]`;
+            })
+            .join(", ");
+        parts.push(`Channels (${connected}/${state.bots.length} connected): ${channelDetails}`);
+    } else {
+        parts.push("Channels: none");
+    }
+    return parts.join(" · ");
+}
+
+export function formatBotsPanelLines(state: HarnessClientState): string[] {
+    const botSessions = getBotSessionThreads(state);
+    const lines: string[] = [];
+
+    lines.push(`BOT SESSIONS (${botSessions.length})`);
+    if (botSessions.length === 0) {
+        lines.push("  No bot sessions found.");
+    } else {
+        for (const thread of botSessions) {
+            const glyph = getThreadRunStatusGlyph(
+                thread.runState,
+                thread.lifecycle,
+                thread.pendingApprovalCount,
+            );
+            const name = thread.botPersona?.name?.trim() || thread.title || thread.path;
+            const channelCount = getChannelBindingsForThread(state, thread.id).length;
+            const triggers = getTriggersForThread(state, thread.id);
+            const activeTriggers = triggers.filter((t) => t.enabled).length;
+            const activeTag = state.activeThreadId === thread.id ? " [active]" : "";
+            lines.push(
+                `  ${glyph} ${name} (${thread.path}) · ch:${channelCount} · trg:${activeTriggers}/${triggers.length}${activeTag}`,
+            );
+        }
+    }
+
+    const connected = countConnectedBots(state.bots);
+    lines.push(`GLOBAL CHANNELS (${connected}/${state.bots.length} connected)`);
+    if (state.bots.length === 0) {
+        lines.push("  No global channel adapters configured.");
+    } else {
+        for (const bot of state.bots) {
+            const glyph = bot.connected ? "●" : bot.status === "error" ? "✗" : "○";
+            const statusLabel = bot.connected ? "connected" : bot.status;
+            const extra =
+                bot.lastError !== undefined && bot.lastError.length > 0
+                    ? ` — ${previewText(bot.lastError, 60)}`
+                    : bot.detail !== undefined && bot.detail.length > 0
+                      ? ` — ${previewText(bot.detail, 60)}`
+                      : "";
+            lines.push(`  ${glyph} ${bot.config.name} [${bot.config.kind}:${statusLabel}]${extra}`);
+        }
+    }
+
+    return lines;
 }
 
 export function parseApprovalProfileInput(raw: string): ApprovalProfile | undefined {
@@ -730,7 +1163,7 @@ export function formatTuiHelpSummary(state: HarnessClientState): string {
     const worktreeFlag = globalSettings.defaultWorktree ? "on" : "off";
     const botsBadge = formatBotsStatusBadge(state.bots);
     const parts = [
-        "Commands: /model /mode /approval /new /compact /fork /diff /approvals /board /copy /bots /help /quit",
+        "Commands: /model /mode /approval /new /compact /fork /diff /approvals /board /copy /bots /triggers /help /quit",
         `Defaults: ${defaultModeLabel}, ${globalSettings.defaultApprovalProfile}, wt:${worktreeFlag}`,
         ...(botsBadge.length > 0 ? [botsBadge] : []),
     ];
@@ -778,7 +1211,15 @@ export function parseTuiSlashCommand(
     const arg = firstSpace === -1 ? "" : trimmed.slice(firstSpace).trim();
 
     if (command === "/bots") {
-        return { kind: "bots", summary: formatBotsSummary(state.bots) };
+        return { kind: "bots", summary: formatBotsAndSessionsSummary(state) };
+    }
+
+    if (command === "/triggers") {
+        return {
+            kind: "triggers",
+            summary: formatTriggersSummary(state),
+            ...(state.activeThreadId !== undefined ? { threadId: state.activeThreadId } : {}),
+        };
     }
 
     if (command === "/help") {
@@ -1054,6 +1495,9 @@ export interface TelemetryFooterOptions {
     readonly approvalProfile: ApprovalProfile;
     readonly toolSurfaceStats?: ThreadToolSurfaceStats;
     readonly bots: readonly BotStatusEntry[];
+    readonly planSteps?: readonly ThreadPlanStep[];
+    readonly activeTriggerCount?: number;
+    readonly channelBindingCount?: number;
     readonly mouseEnabled?: boolean;
     readonly inlineMode?: boolean;
 }
@@ -1063,12 +1507,21 @@ export function formatTelemetryFooter(opts: TelemetryFooterOptions): string {
     const wide = opts.columns >= 112;
     const ctxText = opts.thread !== undefined ? formatThreadContextSummary(opts.thread) : "";
     const cacheText = formatCacheHitRate(opts.thread);
+    const tasksText = formatPlanProgressBadge(opts.planSteps);
     const modeText = formatExecutionModeLabel(opts.executionMode, wide ? "long" : "compact");
     const approvalText = opts.approvalProfile;
     const hostInstance = opts.thread?.target.instance ?? opts.project?.target.instance;
     const hostText =
         hostInstance !== undefined && hostInstance.length > 0 ? `[${hostInstance}]` : "";
     const toolsText = formatToolSurfaceSummary(opts.toolSurfaceStats);
+    const triggersText =
+        opts.activeTriggerCount !== undefined && opts.activeTriggerCount > 0
+            ? `trg:${opts.activeTriggerCount}`
+            : "";
+    const channelsText =
+        opts.channelBindingCount !== undefined && opts.channelBindingCount > 0
+            ? `ch:${opts.channelBindingCount}`
+            : "";
     const botsConnected = countConnectedBots(opts.bots);
     const botsText = opts.bots.length > 0 ? `Bots ${botsConnected}/${opts.bots.length}` : "";
     const mouseText = opts.mouseEnabled ? "mouse" : "";
@@ -1080,10 +1533,13 @@ export function formatTelemetryFooter(opts: TelemetryFooterOptions): string {
     const prioritized = [
         ctxText,
         cacheText,
+        tasksText,
         modeText,
         approvalText,
         hostText,
         toolsText,
+        channelsText,
+        triggersText,
         botsText,
         mouseText,
         hintsText,
@@ -1237,6 +1693,143 @@ export function extractAtMentionContext(text: string, cursor: number): AtMention
     return null;
 }
 
+export type TuiSemanticToolKind =
+    | "shell"
+    | "event_wait"
+    | "trigger_upsert"
+    | "trigger_list"
+    | "trigger_delete"
+    | "channel_send"
+    | "channel_reply"
+    | "channel_list"
+    | "other";
+
+const ANSI_ESC = String.fromCharCode(0x1b);
+const ANSI_BEL = String.fromCharCode(0x07);
+const ANSI_ESCAPE_RE = new RegExp(
+    `${ANSI_ESC}(?:\\[[0-?]*[ -/]*[@-~]|\\][^${ANSI_BEL}${ANSI_ESC}]*(?:${ANSI_BEL}|${ANSI_ESC}\\\\)|[@-Z\\\\-_])`,
+    "gu",
+);
+
+function normalizeToolBaseName(toolName: string): string {
+    const lower = toolName.trim().toLowerCase();
+    const afterDoubleUnderscore = lower.includes("__")
+        ? lower.slice(lower.lastIndexOf("__") + 2)
+        : lower;
+    const afterColon = afterDoubleUnderscore.includes(":")
+        ? afterDoubleUnderscore.slice(afterDoubleUnderscore.lastIndexOf(":") + 1)
+        : afterDoubleUnderscore;
+    return afterColon.startsWith("ds_") ? afterColon.slice(3) : afterColon;
+}
+
+export function classifyTuiToolKind(toolName: string): TuiSemanticToolKind {
+    const base = normalizeToolBaseName(toolName);
+    if (base === "event_wait" || base === "wait_event" || base === "wait_for_event") {
+        return "event_wait";
+    }
+    if (base === "trigger_upsert") {
+        return "trigger_upsert";
+    }
+    if (base === "trigger_list") {
+        return "trigger_list";
+    }
+    if (base === "trigger_delete") {
+        return "trigger_delete";
+    }
+    if (base === "channel_send" || base === "send_channel" || base === "bot_send") {
+        return "channel_send";
+    }
+    if (base === "channel_reply") {
+        return "channel_reply";
+    }
+    if (base === "channel_list") {
+        return "channel_list";
+    }
+    if (
+        base.includes("bash") ||
+        base.includes("shell") ||
+        base.includes("exec") ||
+        base.includes("command") ||
+        base.includes("terminal") ||
+        base === "run" ||
+        base.endsWith("_run")
+    ) {
+        return "shell";
+    }
+    return "other";
+}
+
+function sanitizeTerminalOutputLines(raw: string): string[] {
+    const rawLines = raw.replace(/\r\n/gu, "\n").split("\n");
+    const cleaned: string[] = [];
+    for (const line of rawLines) {
+        // Resolve carriage-return progress bar overwrites to their latest frame.
+        let resolved = line;
+        if (resolved.includes("\r")) {
+            const segments = resolved.split("\r");
+            resolved = "";
+            for (let i = segments.length - 1; i >= 0; i -= 1) {
+                if (segments[i].length > 0) {
+                    resolved = segments[i];
+                    break;
+                }
+            }
+        }
+        cleaned.push(resolved.replace(ANSI_ESCAPE_RE, "").replace(/\t/gu, "    "));
+    }
+    // Trim trailing empty lines caused by trailing newlines.
+    while (cleaned.length > 0 && cleaned[cleaned.length - 1].trim().length === 0) {
+        cleaned.pop();
+    }
+    return cleaned;
+}
+
+function extractShellCommandText(input: JsonValue): string | undefined {
+    if (!isJsonObject(input)) {
+        return undefined;
+    }
+    const candidate =
+        typeof input.command === "string"
+            ? input.command
+            : typeof input.cmd === "string"
+              ? input.cmd
+              : typeof input.CommandLine === "string"
+                ? input.CommandLine
+                : typeof input.script === "string"
+                  ? input.script
+                  : undefined;
+    if (candidate === undefined) {
+        return undefined;
+    }
+    const collapsed = collapseWhitespace(candidate);
+    return collapsed.length > 0 ? collapsed : undefined;
+}
+
+function formatToolMeta(item: ToolCallStepItem): string {
+    const parts: string[] = [];
+    if (item.durationMs !== undefined) {
+        parts.push(`${item.durationMs}ms`);
+    }
+    if (item.exitCode !== undefined && item.exitCode !== 0) {
+        parts.push(`exit ${item.exitCode}`);
+    }
+    return parts.length > 0 ? ` (${parts.join(", ")})` : "";
+}
+
+function lastNonEmptyOutputPreview(output: string | undefined, maxChars = 64): string {
+    if (output === undefined || output.trim().length === 0) {
+        return "";
+    }
+    const lines = sanitizeTerminalOutputLines(output);
+    for (let i = lines.length - 1; i >= 0; i -= 1) {
+        const trimmed = lines[i].trim();
+        if (trimmed.length > 0) {
+            return previewText(trimmed, maxChars);
+        }
+    }
+    return "";
+}
+
 export function formatCollapsedStepSummary(item: ToolCallStepItem | ThinkingStepItem): string {
     if (item.kind === "thinking") {
         const preview = previewText(item.text, 72);
@@ -1251,10 +1844,158 @@ export function formatCollapsedStepSummary(item: ToolCallStepItem | ThinkingStep
               : item.status === "cancelled"
                 ? "⊘"
                 : "●";
-    const dur = item.durationMs !== undefined ? ` (${item.durationMs}ms)` : "";
+    const meta = formatToolMeta(item);
+    const kind = classifyTuiToolKind(item.toolName);
+    const inputObj = isJsonObject(item.input) ? item.input : undefined;
+    const errorDetail =
+        item.error !== undefined && item.error.trim().length > 0 ? previewText(item.error, 64) : "";
+
+    if (kind === "shell") {
+        const cmd = extractShellCommandText(item.input);
+        if (cmd !== undefined) {
+            const cmdPreview = previewText(cmd, 72);
+            const detail =
+                errorDetail.length > 0
+                    ? errorDetail
+                    : item.status === "running"
+                      ? ""
+                      : lastNonEmptyOutputPreview(item.output, 64);
+            return detail.length > 0
+                ? `${glyph} $ ${cmdPreview}${meta} — ${detail}`
+                : `${glyph} $ ${cmdPreview}${meta}`;
+        }
+    }
+
+    if (kind === "event_wait") {
+        const mode = typeof inputObj?.match === "string" ? inputObj.match : "any";
+        const eventsArr = Array.isArray(inputObj?.events) ? inputObj.events : [];
+        const described = eventsArr
+            .slice(0, 3)
+            .map((ev) => (isJsonObject(ev) ? formatEventMatcherSummary(ev) : String(ev)));
+        const extra = eventsArr.length > 3 ? `, +${eventsArr.length - 3}` : "";
+        const eventsClause =
+            described.length > 0 ? `${mode} (${described.join(", ")}${extra})` : mode;
+        const timeoutClause =
+            typeof inputObj?.timeoutMs === "number"
+                ? ` [timeout ${formatCompactDuration(inputObj.timeoutMs)}]`
+                : "";
+        const verb =
+            item.status === "running"
+                ? "waiting for"
+                : item.status === "completed"
+                  ? "waited for"
+                  : item.status === "cancelled"
+                    ? "cancelled wait for"
+                    : "wait failed for";
+        const detail =
+            errorDetail.length > 0
+                ? errorDetail
+                : item.status === "running"
+                  ? ""
+                  : lastNonEmptyOutputPreview(item.output, 64);
+        const base = `${glyph} event_wait${meta} · ${verb} ${eventsClause}${timeoutClause}`;
+        return detail.length > 0 ? `${base} — ${detail}` : base;
+    }
+
+    if (kind === "trigger_upsert") {
+        const label =
+            typeof inputObj?.label === "string" && inputObj.label.trim().length > 0
+                ? `"${previewText(inputObj.label, 48)}"`
+                : "trigger";
+        const matchersArr = Array.isArray(inputObj?.matchers) ? inputObj.matchers : [];
+        const matcherSummary = matchersArr
+            .slice(0, 2)
+            .map((m) => (isJsonObject(m) ? formatEventMatcherSummary(m) : String(m)));
+        const extra = matchersArr.length > 2 ? `+${matchersArr.length - 2}` : "";
+        const tags: string[] = [];
+        if (matcherSummary.length > 0) {
+            tags.push(`${matcherSummary.join(",")}${extra}`);
+        } else if (typeof inputObj?.cronExpr === "string" && inputObj.cronExpr.trim().length > 0) {
+            tags.push(`cron:${inputObj.cronExpr.trim()}`);
+        }
+        if (typeof inputObj?.deliveryMode === "string") {
+            tags.push(inputObj.deliveryMode);
+        }
+        if (inputObj?.once === true) {
+            tags.push("once");
+        }
+        if (inputObj?.enabled === false) {
+            tags.push("disabled");
+        }
+        const tagClause = tags.length > 0 ? ` [${tags.join(", ")}]` : "";
+        const base = `${glyph} trigger_upsert${meta} · ${label}${tagClause}`;
+        return errorDetail.length > 0 ? `${base} — ${errorDetail}` : base;
+    }
+
+    if (kind === "trigger_list") {
+        const detail =
+            errorDetail.length > 0 ? errorDetail : lastNonEmptyOutputPreview(item.output, 64);
+        const base = `${glyph} trigger_list${meta} · list triggers`;
+        return detail.length > 0 ? `${base} — ${detail}` : base;
+    }
+
+    if (kind === "trigger_delete") {
+        const triggerId =
+            typeof inputObj?.triggerId === "string"
+                ? inputObj.triggerId
+                : typeof inputObj?.id === "string"
+                  ? inputObj.id
+                  : undefined;
+        const targetClause = triggerId !== undefined ? ` ${triggerId}` : "";
+        const base = `${glyph} trigger_delete${meta} · delete trigger${targetClause}`;
+        return errorDetail.length > 0 ? `${base} — ${errorDetail}` : base;
+    }
+
+    if (kind === "channel_send") {
+        const target =
+            typeof inputObj?.channelId === "string"
+                ? inputObj.channelId
+                : typeof inputObj?.bindingId === "string"
+                  ? inputObj.bindingId
+                  : "channel";
+        const chatSuffix =
+            typeof inputObj?.chatId === "string" && inputObj.chatId.trim().length > 0
+                ? ` (${inputObj.chatId.trim()})`
+                : "";
+        const rawMsg =
+            typeof inputObj?.text === "string"
+                ? inputObj.text
+                : typeof inputObj?.message === "string"
+                  ? inputObj.message
+                  : undefined;
+        const msgClause =
+            rawMsg !== undefined && rawMsg.trim().length > 0
+                ? `: "${previewText(rawMsg, 56)}"`
+                : "";
+        const base = `${glyph} channel_send${meta} · -> ${target}${chatSuffix}${msgClause}`;
+        return errorDetail.length > 0 ? `${base} — ${errorDetail}` : base;
+    }
+
+    if (kind === "channel_reply") {
+        const rawMsg =
+            typeof inputObj?.text === "string"
+                ? inputObj.text
+                : typeof inputObj?.message === "string"
+                  ? inputObj.message
+                  : undefined;
+        const msgClause =
+            rawMsg !== undefined && rawMsg.trim().length > 0
+                ? `: "${previewText(rawMsg, 60)}"`
+                : "";
+        const base = `${glyph} channel_reply${meta} · reply${msgClause}`;
+        return errorDetail.length > 0 ? `${base} — ${errorDetail}` : base;
+    }
+
+    if (kind === "channel_list") {
+        const detail =
+            errorDetail.length > 0 ? errorDetail : lastNonEmptyOutputPreview(item.output, 64);
+        const base = `${glyph} channel_list${meta} · list bound channels`;
+        return detail.length > 0 ? `${base} — ${detail}` : base;
+    }
+
     let detail = "";
-    if (item.error && item.error.trim().length > 0) {
-        detail = previewText(item.error, 64);
+    if (errorDetail.length > 0) {
+        detail = errorDetail;
     } else if (item.output && item.output.trim().length > 0) {
         detail = previewText(item.output, 64);
     } else {
@@ -1264,9 +2005,46 @@ export function formatCollapsedStepSummary(item: ToolCallStepItem | ThinkingStep
         }
     }
     return detail.length > 0
-        ? `${glyph} ${item.toolName}${dur} — ${detail}`
-        : `${glyph} ${item.toolName}${dur}`;
+        ? `${glyph} ${item.toolName}${meta} — ${detail}`
+        : `${glyph} ${item.toolName}${meta}`;
 }
+
+export function formatToolLiveTailLines(
+    item: ToolCallStepItem,
+    width: number,
+    maxLines = 4,
+): string[] {
+    if (item.status !== "running" || item.output === undefined || item.output.length === 0) {
+        return [];
+    }
+    const kind = classifyTuiToolKind(item.toolName);
+    if (kind !== "shell" && kind !== "event_wait") {
+        return [];
+    }
+    const cap = Math.max(1, Math.min(8, Math.floor(maxLines)));
+    const safeWidth = Math.max(8, Math.floor(width));
+    const cleaned = sanitizeTerminalOutputLines(item.output);
+    if (cleaned.length === 0) {
+        return [];
+    }
+    const result: string[] = [];
+    if (cleaned.length > cap) {
+        const omitted = cleaned.length - cap;
+        result.push(
+            truncateToWidth(
+                `  │ … (+${omitted} earlier ${omitted === 1 ? "line" : "lines"})`,
+                safeWidth,
+            ),
+        );
+    }
+    const tail = cleaned.slice(-cap);
+    for (const line of tail) {
+        result.push(truncateToWidth(`  │ ${line}`, safeWidth));
+    }
+    return result;
+}
+
+const MAX_EXPANDED_TOOL_OUTPUT_LINES = 60;
 
 export function formatExpandedStepLines(
     item: ToolCallStepItem | ThinkingStepItem,
@@ -1293,7 +2071,13 @@ export function formatExpandedStepLines(
     }
     if (item.output && item.output.trim().length > 0) {
         lines.push("  output:");
-        for (const line of wrapLinesToWidth(item.output.split(/\r?\n/u), bodyWidth - 2)) {
+        const sanitized = sanitizeTerminalOutputLines(item.output);
+        const omitted = Math.max(0, sanitized.length - MAX_EXPANDED_TOOL_OUTPUT_LINES);
+        if (omitted > 0) {
+            lines.push(`    … (${omitted} earlier ${omitted === 1 ? "line" : "lines"} omitted)`);
+        }
+        const visible = omitted > 0 ? sanitized.slice(-MAX_EXPANDED_TOOL_OUTPUT_LINES) : sanitized;
+        for (const line of wrapLinesToWidth(visible, bodyWidth - 2)) {
             lines.push(`    ${line}`);
         }
     }
@@ -1549,6 +2333,12 @@ export function buildTreeRows(
             const pendingApprovalCount = countThreadPendingApprovals(state, thread);
             const childCount = countDescendants(thread.id, new Set([thread.id]));
             const collapsed = childCount > 0 && (collapsedThreadIds?.has(thread.id) ?? false);
+            const isBot = isBotSessionThread(thread);
+            const botPersonaName = thread.botPersona?.name?.trim();
+            const channelBindingCount = getChannelBindingsForThread(state, thread.id).length;
+            const activeTriggerCount = getTriggersForThread(state, thread.id).filter(
+                (trigger) => trigger.enabled,
+            ).length;
             rows.push({
                 kind: "thread",
                 key: `thread:${thread.id}`,
@@ -1574,6 +2364,12 @@ export function buildTreeRows(
                 childCount,
                 collapsed,
                 selected: state.activeThreadId === thread.id,
+                isBot,
+                ...(botPersonaName !== undefined && botPersonaName.length > 0
+                    ? { botPersonaName }
+                    : {}),
+                channelBindingCount,
+                activeTriggerCount,
             });
             if (collapsed) {
                 markDescendantsVisited(thread.id);

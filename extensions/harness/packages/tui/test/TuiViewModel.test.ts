@@ -12,8 +12,12 @@ import {
     type BotStatusEntry,
     type DriverStatusEntry,
     type ProjectRecord,
+    type SessionChannelBinding,
     type StepItem,
+    type ThreadPlanStep,
     type ThreadRecord,
+    type ToolCallStepItem,
+    type TriggerRecord,
     type UserQuestionRecord,
 } from "@portable-devshell/harness-contracts";
 import {
@@ -25,6 +29,7 @@ import {
     BUILTIN_TUI_SLASH_COMMANDS,
     EXECUTION_MODES,
     buildTreeRows,
+    classifyTuiToolKind,
     computeDetailScrollWindow,
     computeTreeWindow,
     countConnectedBots,
@@ -33,23 +38,36 @@ import {
     extractAtMentionContext,
     filterSlashSuggestions,
     formatApprovalInputPreview,
+    formatBotsAndSessionsSummary,
+    formatBotsPanelLines,
     formatBotsStatusBadge,
     formatBotsSummary,
     formatCacheHitRate,
     formatCollapsedStepSummary,
+    formatEventMatcherSummary,
     formatExecutionModeLabel,
     formatExpandedStepLines,
     formatFriendlyModelLabel,
     formatKeybindingHelpLine,
+    formatPlanProgressBadge,
+    formatPlanProgressLine,
     formatStepLine,
     formatTelemetryFooter,
+    formatToolLiveTailLines,
     formatToolSurfaceSummary,
+    formatTriggersPanelLines,
+    formatTriggersSummary,
     formatTuiHelpSummary,
     getAvailableExecutionModes,
+    getBotSessionThreads,
+    getChannelBindingsForThread,
+    getEffectivePlanSteps,
     getModelPickerOptions,
     getPendingQuestionsForThread,
     getSelectableThreadRows,
     getSelectableTreeRows,
+    getTriggersForThread,
+    isBotSessionThread,
     isUnknownSlashCommand,
     parseApprovalProfileInput,
     parseExecutionModeInput,
@@ -1841,6 +1859,9 @@ describe("Phase 2 Cockpit ViewModel: unknown slash guard, 0-thread remote projec
                     diffComments: [],
                     permissionRules: [],
                     pendingQuestions: [],
+                    triggers: [],
+                    channelBindings: [],
+                    planSteps: [],
                     availableCommands: [
                         {
                             name: "plan-mode",
@@ -2092,7 +2113,19 @@ describe("Phase 2 Cockpit ViewModel: unknown slash guard, 0-thread remote projec
             createdAt: "2026-01-01T00:00:00.000Z",
         };
         const collapsed = formatCollapsedStepSummary(toolItem);
-        assert.equal(collapsed, "✓ ds_bash_run (120ms) — all 42 tests passed");
+        assert.equal(collapsed, "✓ $ pnpm test (120ms) — all 42 tests passed");
+
+        const genericItem: ToolCallStepItem = {
+            ...toolItem,
+            id: "s-2",
+            toolName: "file_read",
+            input: { path: "src/App.tsx" },
+            output: "42 lines read",
+        };
+        assert.equal(
+            formatCollapsedStepSummary(genericItem),
+            "✓ file_read (120ms) — 42 lines read",
+        );
 
         const expanded = formatExpandedStepLines(toolItem, 60);
         assert.ok(expanded.length >= 4);
@@ -2183,5 +2216,442 @@ describe("Phase 2 Cockpit ViewModel: unknown slash guard, 0-thread remote projec
             summary: "Sending 2 selections…",
         });
         assert.equal(resolvePendingQuestionComposerInput(multiQ, "not-a-number").kind, "error");
+    });
+});
+
+describe("Semantic tool rendering, streaming output tail, plan progress, Bot Sessions, and /triggers", () => {
+    function makeToolCall(
+        overrides: Partial<ToolCallStepItem> & Pick<ToolCallStepItem, "toolName">,
+    ): ToolCallStepItem {
+        return {
+            kind: "tool_call",
+            id: "tc-1",
+            threadId: "t-1",
+            turnId: "turn-1",
+            seq: 1,
+            callId: "call-1",
+            source: "bridge",
+            input: {},
+            status: "completed",
+            createdAt: "2026-01-01T00:00:00.000Z",
+            ...overrides,
+        };
+    }
+
+    it("renders shell/bash tool calls with $ <command> preview and capped ANSI-safe live streaming tail", () => {
+        assert.equal(classifyTuiToolKind("ds_bash_run"), "shell");
+        assert.equal(classifyTuiToolKind("mcp__devshell__bash_run"), "shell");
+        assert.equal(classifyTuiToolKind("run_command"), "shell");
+
+        const runningShell = makeToolCall({
+            toolName: "ds_bash_run",
+            input: { command: "pnpm --filter @portable-devshell/harness-tui test" },
+            status: "running",
+            output: [
+                "\u001b[32mline 1\u001b[0m",
+                "line 2",
+                "loading 10%\rloading 50%\rloading 100%",
+                "line 4",
+                "line 5 with a very long trailing message that must truncate cleanly",
+                "line 6 final",
+                "",
+            ].join("\n"),
+        });
+
+        assert.equal(
+            formatCollapsedStepSummary(runningShell),
+            "● $ pnpm --filter @portable-devshell/harness-tui test",
+        );
+
+        const tailLines = formatToolLiveTailLines(runningShell, 44, 3);
+        // 1 omitted indicator + 3 tail lines = 4 capped lines
+        assert.equal(tailLines.length, 4);
+        assert.equal(tailLines[0], "  │ … (+3 earlier lines)");
+        assert.equal(tailLines[1], "  │ line 4");
+        assert.ok(tailLines[2].startsWith("  │ line 5"));
+        assert.equal(tailLines[3], "  │ line 6 final");
+        for (const line of tailLines) {
+            assert.ok(stringWidth(line) <= 44, `Tail line overflowed 44 cols: "${line}"`);
+            assert.ok(!line.includes("\u001b"), "ANSI escape leaked into tail line");
+        }
+
+        // Carriage-return overwrite resolution keeps latest frame when within tail window
+        const progressShell = makeToolCall({
+            toolName: "bash",
+            input: { cmd: "curl -O https://example.com/archive.tgz" },
+            status: "running",
+            output: "0%\r50%\r\u001b[1m100% done\u001b[0m\n",
+        });
+        assert.deepEqual(formatToolLiveTailLines(progressShell, 60, 4), ["  │ 100% done"]);
+
+        // Completed/failed shell calls emit no live tail and include exitCode + last output/error
+        const failedShell = makeToolCall({
+            toolName: "ds_bash_run",
+            input: { command: "pnpm build" },
+            status: "failed",
+            durationMs: 340,
+            exitCode: 2,
+            output: "compiling...\nerror TS2304: Cannot find name 'foo'\n",
+        });
+        assert.equal(
+            formatCollapsedStepSummary(failedShell),
+            "✗ $ pnpm build (340ms, exit 2) — error TS2304: Cannot find name 'foo'",
+        );
+        assert.deepEqual(formatToolLiveTailLines(failedShell, 80, 4), []);
+
+        // Expanded output caps very large logs cleanly
+        const hugeLog = Array.from({ length: 100 }, (_, i) => `row-${i + 1}`).join("\n");
+        const expanded = formatExpandedStepLines(
+            makeToolCall({
+                toolName: "ds_bash_run",
+                input: { command: "cat huge.log" },
+                output: hugeLog,
+            }),
+            80,
+        );
+        assert.ok(expanded.some((l) => l.includes("40 earlier lines omitted")));
+        assert.ok(expanded.some((l) => l.includes("row-100")));
+    });
+
+    it("renders semantic summaries for event_wait, trigger_*, and channel_* tools", () => {
+        const waitRunning = makeToolCall({
+            toolName: "mcp__devshell__event_wait",
+            status: "running",
+            input: {
+                match: "any",
+                timeoutMs: 120_000,
+                events: [
+                    { kind: "task", taskId: "build-1", on: "exit" },
+                    { kind: "timer", afterMs: 30_000 },
+                ],
+            },
+            output: "[event_wait] waiting (15s elapsed, 0/2 matched)...\n",
+        });
+        assert.equal(classifyTuiToolKind(waitRunning.toolName), "event_wait");
+        assert.equal(
+            formatCollapsedStepSummary(waitRunning),
+            "● event_wait · waiting for any (task:build-1(exit), timer:30s) [timeout 2m]",
+        );
+        assert.deepEqual(formatToolLiveTailLines(waitRunning, 80, 3), [
+            "  │ [event_wait] waiting (15s elapsed, 0/2 matched)...",
+        ]);
+
+        const triggerUpsert = makeToolCall({
+            toolName: "trigger_upsert",
+            durationMs: 25,
+            input: {
+                label: "Nightly Digest",
+                matchers: [{ kind: "timer", cron: "0 9 * * *" }],
+                deliveryMode: "followUp",
+                once: true,
+            },
+        });
+        assert.equal(
+            formatCollapsedStepSummary(triggerUpsert),
+            '✓ trigger_upsert (25ms) · "Nightly Digest" [cron:0 9 * * *, followUp, once]',
+        );
+
+        const triggerList = makeToolCall({
+            toolName: "ds_trigger_list",
+            durationMs: 8,
+            output: "2 active triggers",
+        });
+        assert.equal(
+            formatCollapsedStepSummary(triggerList),
+            "✓ trigger_list (8ms) · list triggers — 2 active triggers",
+        );
+
+        const triggerDelete = makeToolCall({
+            toolName: "trigger_delete",
+            durationMs: 11,
+            input: { triggerId: "trg-99" },
+        });
+        assert.equal(
+            formatCollapsedStepSummary(triggerDelete),
+            "✓ trigger_delete (11ms) · delete trigger trg-99",
+        );
+
+        const channelSend = makeToolCall({
+            toolName: "channel_send",
+            durationMs: 95,
+            input: {
+                channelId: "tg-ops",
+                chatId: "-10042",
+                text: "Release v1.4.0 deployed cleanly",
+            },
+        });
+        assert.equal(
+            formatCollapsedStepSummary(channelSend),
+            '✓ channel_send (95ms) · -> tg-ops (-10042): "Release v1.4.0 deployed cleanly"',
+        );
+
+        const channelReply = makeToolCall({
+            toolName: "channel_reply",
+            durationMs: 40,
+            input: { text: "Acknowledged, checking logs now." },
+        });
+        assert.equal(
+            formatCollapsedStepSummary(channelReply),
+            '✓ channel_reply (40ms) · reply: "Acknowledged, checking logs now."',
+        );
+
+        const channelList = makeToolCall({
+            toolName: "channel_list",
+            durationMs: 6,
+            output: "1 bound channel",
+        });
+        assert.equal(
+            formatCollapsedStepSummary(channelList),
+            "✓ channel_list (6ms) · list bound channels — 1 bound channel",
+        );
+    });
+
+    it("formats compact Tasks done/total plan progress badges and work headers", () => {
+        const threadSteps: ThreadPlanStep[] = [
+            { id: "p1", title: "Inspect codebase", status: "done" },
+            { id: "p2", title: "Implement TUI changes", status: "in_progress" },
+            { id: "p3", title: "Run verification", status: "pending" },
+        ];
+        const detailSteps: ThreadPlanStep[] = [
+            { id: "p1", title: "Inspect codebase", status: "done" },
+            { id: "p2", title: "Implement TUI changes", status: "done" },
+            { id: "p3", title: "Run verification", status: "in_progress" },
+        ];
+
+        assert.equal(formatPlanProgressBadge([]), "");
+        assert.equal(formatPlanProgressBadge(threadSteps), "Tasks 1/3");
+        assert.equal(formatPlanProgressLine(threadSteps), "Tasks 1/3 · ▶ Implement TUI changes");
+
+        // threadDetail.planSteps overrides thread.planSteps when non-empty
+        const effective = getEffectivePlanSteps(
+            { planSteps: threadSteps },
+            { planSteps: detailSteps },
+        );
+        assert.equal(formatPlanProgressBadge(effective), "Tasks 2/3");
+        assert.equal(formatPlanProgressLine(effective), "Tasks 2/3 · ▶ Run verification");
+
+        // Fallback to thread.planSteps when detail has none
+        const fallback = getEffectivePlanSteps({ planSteps: threadSteps }, { planSteps: [] });
+        assert.equal(formatPlanProgressBadge(fallback), "Tasks 1/3");
+
+        // All done & blocked states
+        assert.equal(
+            formatPlanProgressLine([
+                { id: "1", title: "A", status: "done" },
+                { id: "2", title: "B", status: "done" },
+            ]),
+            "Tasks 2/2 · ✓ all done",
+        );
+        assert.equal(
+            formatPlanProgressLine([
+                { id: "1", title: "A", status: "done" },
+                { id: "2", title: "Waiting on credentials", status: "blocked" },
+            ]),
+            "Tasks 1/2 · ! blocked: Waiting on credentials",
+        );
+
+        // Telemetry footer surfaces Tasks x/y, ch:N, and trg:M within width
+        const footer = formatTelemetryFooter({
+            columns: 140,
+            executionMode: "local-hybrid",
+            approvalProfile: "workspace-auto",
+            bots: [],
+            planSteps: detailSteps,
+            channelBindingCount: 2,
+            activeTriggerCount: 3,
+        });
+        assert.ok(stringWidth(footer) <= 138);
+        assert.match(footer, /Tasks 2\/3/);
+        assert.match(footer, /ch:2/);
+        assert.match(footer, /trg:3/);
+    });
+
+    it("marks Bot Sessions in sidebar tree rows and powers /triggers and enriched /bots commands", () => {
+        const project = makeProject("proj-1", "Ops");
+        const normalThread = makeThread({
+            id: "t-user",
+            sid: "u11111",
+            projectId: "proj-1",
+            path: "/u11111/main",
+            title: "Normal Chat",
+            createdAt: "2026-01-01T00:00:01.000Z",
+        });
+        const botFlagThread = makeThread({
+            id: "t-bot-1",
+            sid: "b22222",
+            projectId: "proj-1",
+            path: "/b22222/main",
+            title: "Ops Watchdog",
+            isBot: true,
+            botPersona: { name: "Ops Bot", enabled: true },
+            runState: "running",
+            createdAt: "2026-01-01T00:00:02.000Z",
+        });
+        const botOriginThread = makeThread({
+            id: "t-bot-2",
+            sid: "b33333",
+            projectId: "proj-1",
+            path: "/b33333/main",
+            origin: "bot",
+            title: "Alert Relay",
+            createdAt: "2026-01-01T00:00:03.000Z",
+        });
+
+        const trgCron: TriggerRecord = {
+            id: "trg-1",
+            threadId: "t-bot-1",
+            label: "Health Check",
+            enabled: true,
+            once: false,
+            match: "any",
+            matchers: [{ kind: "timer", cron: "*/5 * * * *" }],
+            deliveryMode: "followUp",
+            contextMode: "shared",
+            triggerCount: 4,
+            nextFireAt: "2026-01-01T00:05:00.000Z",
+            createdAt: "2026-01-01T00:00:00.000Z",
+            updatedAt: "2026-01-01T00:00:00.000Z",
+        };
+        const trgCallback: TriggerRecord = {
+            id: "trg-2",
+            threadId: "t-bot-1",
+            label: "Deploy Hook",
+            enabled: false,
+            once: true,
+            match: "any",
+            matchers: [{ kind: "callback", callbackId: "cb-deploy" }],
+            deliveryMode: "steer",
+            contextMode: "isolated",
+            triggerCount: 0,
+            createdAt: "2026-01-01T00:00:00.000Z",
+            updatedAt: "2026-01-01T00:00:00.000Z",
+        };
+        const binding1: SessionChannelBinding = {
+            id: "bind-1",
+            threadId: "t-bot-1",
+            channelId: "bot-tg",
+            targetChatId: "chat-ops",
+            inboundEnabled: true,
+            outboundEnabled: true,
+            replyMode: "fallback",
+            createdAt: "2026-01-01T00:00:00.000Z",
+            updatedAt: "2026-01-01T00:00:00.000Z",
+        };
+        const binding2: SessionChannelBinding = {
+            id: "bind-2",
+            threadId: "t-bot-2",
+            channelId: "bot-feishu",
+            label: "Feishu OnCall",
+            inboundEnabled: true,
+            outboundEnabled: false,
+            replyMode: "explicit_only",
+            createdAt: "2026-01-01T00:00:00.000Z",
+            updatedAt: "2026-01-01T00:00:00.000Z",
+        };
+
+        const globalBots: BotStatusEntry[] = [
+            makeBotEntry("bot-tg", "TG Ops", "telegram", true, "running"),
+            makeBotEntry("bot-feishu", "Feishu Alert", "feishu", false, "stopped"),
+        ];
+
+        const state = makeState({
+            activeThreadId: "t-bot-1",
+            projects: { [project.id]: project },
+            threads: {
+                [normalThread.id]: normalThread,
+                [botFlagThread.id]: botFlagThread,
+                [botOriginThread.id]: botOriginThread,
+            },
+            bots: globalBots,
+            triggers: [trgCron, trgCallback],
+            channelBindings: [binding1, binding2],
+        });
+
+        assert.equal(isBotSessionThread(normalThread), false);
+        assert.equal(isBotSessionThread(botFlagThread), true);
+        assert.equal(isBotSessionThread(botOriginThread), true);
+        assert.deepEqual(
+            getBotSessionThreads(state).map((t) => t.id),
+            ["t-bot-2", "t-bot-1"],
+        );
+        assert.equal(getTriggersForThread(state, "t-bot-1").length, 2);
+        assert.equal(getChannelBindingsForThread(state, "t-bot-1").length, 1);
+
+        // Tree rows carry bot markers and binding/trigger counts
+        const treeThreads = getSelectableThreadRows(buildTreeRows(state));
+        const userRow = treeThreads.find((r) => r.threadId === "t-user");
+        const bot1Row = treeThreads.find((r) => r.threadId === "t-bot-1");
+        const bot2Row = treeThreads.find((r) => r.threadId === "t-bot-2");
+        assert.equal(userRow?.isBot, false);
+        assert.equal(userRow?.channelBindingCount, 0);
+        assert.equal(userRow?.activeTriggerCount, 0);
+
+        assert.equal(bot1Row?.isBot, true);
+        assert.equal(bot1Row?.botPersonaName, "Ops Bot");
+        assert.equal(bot1Row?.channelBindingCount, 1);
+        assert.equal(bot1Row?.activeTriggerCount, 1);
+
+        assert.equal(bot2Row?.isBot, true);
+        assert.equal(bot2Row?.channelBindingCount, 1);
+        assert.equal(bot2Row?.activeTriggerCount, 0);
+
+        // /triggers is registered, recognized, and formats active triggers + bound channels
+        assert.ok(BUILTIN_TUI_SLASH_COMMANDS.some((cmd) => cmd.name === "/triggers"));
+        assert.equal(isUnknownSlashCommand("/triggers"), false);
+        assert.equal(
+            formatEventMatcherSummary({ kind: "timer", cron: "*/5 * * * *" }),
+            "cron:*/5 * * * *",
+        );
+
+        const triggersCmd = parseTuiSlashCommand("/triggers", state);
+        assert.equal(triggersCmd?.kind, "triggers");
+        if (triggersCmd?.kind === "triggers") {
+            assert.equal(triggersCmd.threadId, "t-bot-1");
+            assert.match(triggersCmd.summary, /Triggers \(1\/2 active\)/);
+            assert.match(triggersCmd.summary, /Health Check\[cron:\*\/5 \* \* \* \*:on\]/);
+            assert.match(triggersCmd.summary, /Deploy Hook\[callback:cb-deploy:off,once\]/);
+            assert.match(
+                triggersCmd.summary,
+                /Channels \(1 bound\): TG Ops\[telegram\]@chat-ops\[in\/out\]/,
+            );
+        }
+        assert.equal(
+            formatTriggersSummary(state, "t-user"),
+            "No triggers or bound channels for this thread.",
+        );
+
+        const triggerPanelLines = formatTriggersPanelLines(state, "t-bot-1");
+        assert.ok(triggerPanelLines.some((l) => l.includes("[BOT] /b22222/main (Ops Bot)")));
+        assert.ok(triggerPanelLines.some((l) => l.includes("TRIGGERS (1/2 active)")));
+        assert.ok(triggerPanelLines.some((l) => l.includes("MOUNTED CHANNELS (1)")));
+
+        // Enriched /bots command shows Bot Sessions (with ch & trg counts) alongside global Channels
+        const botsCmd = parseTuiSlashCommand("/bots", state);
+        assert.equal(botsCmd?.kind, "bots");
+        if (botsCmd?.kind === "bots") {
+            assert.match(botsCmd.summary, /Bot Sessions \(2\):/);
+            assert.match(botsCmd.summary, /Ops Bot\[ch:1,trg:1\/2\]/);
+            assert.match(botsCmd.summary, /Alert Relay\[ch:1,trg:0\]/);
+            assert.match(
+                botsCmd.summary,
+                /Channels \(1\/2 connected\): TG Ops\[telegram:connected\], Feishu Alert\[feishu:stopped\]/,
+            );
+        }
+        assert.equal(
+            formatBotsAndSessionsSummary(state),
+            botsCmd?.kind === "bots" ? botsCmd.summary : "",
+        );
+
+        const botsPanelLines = formatBotsPanelLines(state);
+        assert.ok(botsPanelLines.some((l) => l.includes("BOT SESSIONS (2)")));
+        assert.ok(
+            botsPanelLines.some((l) =>
+                l.includes("Ops Bot (/b22222/main) · ch:1 · trg:1/2 [active]"),
+            ),
+        );
+        assert.ok(botsPanelLines.some((l) => l.includes("GLOBAL CHANNELS (1/2 connected)")));
+
+        // /help lists /triggers alongside /bots
+        assert.match(formatTuiHelpSummary(state), /\/triggers/);
     });
 });
