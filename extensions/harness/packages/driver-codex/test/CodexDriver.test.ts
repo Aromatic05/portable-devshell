@@ -17,6 +17,7 @@ import type {
     DriverMcpInjection,
     DriverTurnContext,
     DriverTurnEvent,
+    DriverUserInputRequest,
     ManagedChildProcess,
     ProcessSpawner,
 } from "@portable-devshell/harness-driver-core";
@@ -24,9 +25,11 @@ import type {
 import {
     CODEX_DRIVER_CAPABILITIES,
     CODEX_MCP_TOKEN_ENV_VAR,
+    CODEX_MCP_TOOL_PREFIX,
     CODEX_STRICT_DISABLED_FEATURES,
     CodexDriver,
     mapApprovalDecisionToCodex,
+    mapApprovalProfileToCodexPolicy,
     parseCodexRateLimits,
     parseCodexTokenUsagePayload,
 } from "../src/index.js";
@@ -256,20 +259,26 @@ test("CodexDriver devshell-strict sets --disable flags before app-server, read-o
         "strictKeepWebSearch: true must keep native web_search enabled",
     );
     assert.ok(preArgs.includes('sandbox_mode="read-only"'));
+    assert.ok(preArgs.includes('approval_policy="on-request"'));
     assert.ok(
         preArgs.includes(
             'mcp_servers.devshell.http_headers.x-harness-tool-exposure="deferred-proxy"',
         ),
     );
     assert.equal(strictDefault.threadStartParams?.sandbox, "read-only");
+    assert.equal(strictDefault.threadStartParams?.approvalPolicy, "on-request");
     assert.deepEqual(strictDefault.turnStartParams?.sandboxPolicy, { type: "readOnly" });
+    assert.equal(strictDefault.turnStartParams?.approvalPolicy, "on-request");
 
     const devInstr = String(strictDefault.threadStartParams?.developerInstructions ?? "");
-    assert.match(
-        devInstr,
-        /Attached environments: primary=local \(\/tmp\/codex-repo\); attached=gpu-box \(GPU, workspace: \/srv\/ml\)\./,
-    );
-    assert.match(devInstr, /tool_search.*tool_call/);
+    assert.match(devInstr, /<devshell_context>/);
+    assert.match(devInstr, /<\/devshell_context>/);
+    assert.match(devInstr, /mcp__devshell_harness__ds_file_read/);
+    assert.match(devInstr, /mcp__devshell_harness__ds_file_edit/);
+    assert.match(devInstr, /mcp__devshell_harness__ds_bash_run/);
+    assert.match(devInstr, /## Attached Environments/);
+    assert.match(devInstr, /`gpu-box` \(GPU\): workspace=\/srv\/ml/);
+    assert.match(devInstr, /mcp__devshell_harness__tool_search.*mcp__devshell_harness__tool_call/);
 
     // 2) strictKeepWebSearch: false disables web_search; avoids duplicate --disable flags; default exposureMode = deferred-proxy
     const strictNoWeb = await runStrictTurn({
@@ -297,10 +306,14 @@ test("CodexDriver devshell-strict sets --disable flags before app-server, read-o
         ),
     );
 
-    // 3) devshell-disabled cleanly omits MCP server config and token env var
+    // 3) devshell-disabled cleanly omits MCP server config, token env var, and <devshell_context> / attached envs
     const disabledRun = await runStrictTurn({
         executionMode: "devshell-disabled",
         mcpBridge: undefined,
+        attachedEnvironments: [
+            { instance: "local", workspace: "/tmp/codex-repo" },
+            { instance: "gpu-box", workspace: "/srv/ml", label: "GPU" },
+        ],
     });
     assert.equal(disabledRun.res.status, "completed");
     assert.equal(
@@ -309,6 +322,11 @@ test("CodexDriver devshell-strict sets --disable flags before app-server, read-o
     );
     assert.equal(disabledRun.capturedEnv?.[CODEX_MCP_TOKEN_ENV_VAR], undefined);
     assert.equal(disabledRun.threadStartParams?.sandbox, "danger-full-access");
+    const disabledDevInstr = String(disabledRun.threadStartParams?.developerInstructions ?? "");
+    assert.match(disabledDevInstr, /Follow AGENTS\.md/);
+    assert.equal(disabledDevInstr.includes("<devshell_context>"), false);
+    assert.equal(disabledDevInstr.includes("gpu-box"), false);
+    assert.equal(disabledDevInstr.includes(CODEX_MCP_TOOL_PREFIX), false);
 });
 
 test("CodexDriver observes collabAgentToolCall native subagent items in item/started and item/completed", async () => {
@@ -973,6 +991,14 @@ test("CodexDriver runs app-server turn with developerInstructions, turn/start po
     assert.ok(
         events.some((e) => e.type === "driver_metadata_discovered" && e.contextWindow === 400_000),
     );
+    // Verify token_usage events emit per-step parsed.last (NOT cumulative sum!)
+    const tokenUsageEvents = events.filter(
+        (e): e is Extract<DriverTurnEvent, { type: "token_usage" }> => e.type === "token_usage",
+    );
+    assert.deepEqual(tokenUsageEvents, [
+        { type: "token_usage", inputTokens: 200, outputTokens: 50, cachedTokens: 80 },
+        { type: "token_usage", inputTokens: 300, outputTokens: 80, cachedTokens: 100 },
+    ]);
     // Verify only codex rate limit update emitted (non-codex ignored)
     const rlEvents = events.filter(
         (e): e is Extract<DriverTurnEvent, { type: "rate_limit_update" }> =>
@@ -1036,7 +1062,10 @@ test("CodexDriver passes developerInstructions on thread/resume and maps supervi
     }
 
     // supervised: read-only / readOnly + untrusted
-    assert.equal(observedTurns[0]?.resumeParams?.developerInstructions, "Keep changes minimal");
+    const supervisedDevInstr = String(observedTurns[0]?.resumeParams?.developerInstructions ?? "");
+    assert.match(supervisedDevInstr, /Keep changes minimal/);
+    assert.match(supervisedDevInstr, /<devshell_context>/);
+    assert.match(supervisedDevInstr, /mcp__devshell_harness__ds_\*/);
     assert.equal(observedTurns[0]?.resumeParams?.sandbox, "read-only");
     assert.deepEqual(observedTurns[0]?.turnParams?.sandboxPolicy, { type: "readOnly" });
     assert.equal(observedTurns[0]?.turnParams?.approvalPolicy, "untrusted");
@@ -1163,4 +1192,534 @@ test("CodexDriver supports codex exec --json fallback and parses rateLimits/toke
         last: { inputTokens: 30, outputTokens: 5, cachedTokens: 10 },
         modelContextWindow: 256_000,
     });
+});
+
+test("CodexDriver devshell-strict + full-auto maps to on-request, auto-accepts devshell-harness MCP approvals, and declines native writes", async () => {
+    // Verify policy mapping never returns "never" in devshell-strict
+    assert.equal(
+        mapApprovalProfileToCodexPolicy("plan", "devshell-strict").approvalPolicy,
+        "untrusted",
+    );
+    assert.equal(
+        mapApprovalProfileToCodexPolicy("supervised", "devshell-strict").approvalPolicy,
+        "untrusted",
+    );
+    assert.equal(
+        mapApprovalProfileToCodexPolicy("workspace-auto", "devshell-strict").approvalPolicy,
+        "on-request",
+    );
+    assert.equal(
+        mapApprovalProfileToCodexPolicy("full-auto", "devshell-strict").approvalPolicy,
+        "on-request",
+    );
+    assert.equal(
+        mapApprovalProfileToCodexPolicy("full-auto", "local-hybrid").approvalPolicy,
+        "never",
+    );
+
+    const replies = new Map<string, Record<string, unknown>>();
+    const spawner: ProcessSpawner = () =>
+        new FakeProcess({
+            onMessage: (msg, p) => {
+                if (typeof msg.method === "string") {
+                    if (msg.method === "initialize") {
+                        p.sendJson({ jsonrpc: "2.0", id: msg.id, result: {} });
+                    } else if (msg.method === "thread/start") {
+                        p.sendJson({
+                            jsonrpc: "2.0",
+                            id: msg.id,
+                            result: { thread: { id: "strict-thr-1" } },
+                        });
+                    } else if (msg.method === "turn/start") {
+                        p.sendJson({
+                            jsonrpc: "2.0",
+                            id: msg.id,
+                            result: { turn: { id: "strict-turn-1" } },
+                        });
+                        // 1. Bridge MCP tool approval via item/tool/requestApproval
+                        p.sendJson({
+                            jsonrpc: "2.0",
+                            id: "req-mcp-tool",
+                            method: "item/tool/requestApproval",
+                            params: {
+                                server: "devshell-harness",
+                                toolName: "mcp__devshell_harness__ds_file_edit",
+                            },
+                        });
+                        // 2. Bridge MCP tool approval via mcpServer/elicitation/request
+                        p.sendJson({
+                            jsonrpc: "2.0",
+                            id: "req-mcp-elicit",
+                            method: "mcpServer/elicitation/request",
+                            params: {
+                                threadId: "strict-thr-1",
+                                turnId: "strict-turn-1",
+                                serverName: "devshell-harness",
+                                environmentId: null,
+                                mode: "form",
+                                _meta: { codex_approval_kind: "mcp_tool_call" },
+                                message: 'Allow devshell-harness to run "ds_bash_run"?',
+                                requestedSchema: { type: "object", properties: {} },
+                            },
+                        });
+                        // 3. Native fileChange approval -> MUST be auto-declined
+                        p.sendJson({
+                            jsonrpc: "2.0",
+                            id: "req-native-file",
+                            method: "item/fileChange/requestApproval",
+                            params: { itemId: "fc-1", reason: "Write file directly" },
+                        });
+                        // 4. Native commandExecution approval -> MUST be auto-declined
+                        p.sendJson({
+                            jsonrpc: "2.0",
+                            id: "req-native-cmd",
+                            method: "item/commandExecution/requestApproval",
+                            params: { itemId: "cmd-1", command: "rm -rf /tmp/foo" },
+                        });
+                        // 5. Legacy applyPatchApproval -> MUST be auto-declined
+                        p.sendJson({
+                            jsonrpc: "2.0",
+                            id: "req-legacy-patch",
+                            method: "applyPatchApproval",
+                            params: { callId: "patch-1" },
+                        });
+                    }
+                } else if (typeof msg.id === "string") {
+                    replies.set(msg.id, msg.result as Record<string, unknown>);
+                    if (replies.size === 5) {
+                        p.sendJson({
+                            jsonrpc: "2.0",
+                            method: "turn/completed",
+                            params: { turn: { id: "strict-turn-1", status: "completed" } },
+                        });
+                    }
+                }
+            },
+        });
+
+    const driver = new CodexDriver({ spawner, baseEnv: { PATH: "/usr/bin" } });
+    const { context, approvals } = createContext({
+        approvalProfile: "full-auto",
+        mcpBridge: {
+            endpointUrl: "http://127.0.0.1:4444/mcp",
+            bearerToken: "bridge-token",
+            serverName: "devshell-harness",
+            exposureMode: "eager",
+        },
+        thread: createThread({ executionMode: "devshell-strict" }),
+    });
+
+    const result = await driver.runTurn(createInstance(), context);
+    assert.equal(result.status, "completed");
+    // None of these should prompt the user at the Codex RPC layer (bridge handles MCP, strict declines native)
+    assert.equal(approvals.length, 0);
+    assert.deepEqual(replies.get("req-mcp-tool"), { decision: "accept" });
+    assert.deepEqual(replies.get("req-mcp-elicit"), {
+        action: "accept",
+        content: {},
+        _meta: null,
+    });
+    assert.deepEqual(replies.get("req-native-file"), { decision: "decline" });
+    assert.deepEqual(replies.get("req-native-cmd"), { decision: "decline" });
+    assert.ok(
+        typeof (replies.get("req-legacy-patch")?.decision as { denied?: unknown } | undefined)
+            ?.denied === "object",
+    );
+
+    await driver.dispose();
+});
+
+test("CodexDriver WarmProcessPool reuses a single codex app-server across consecutive turns and evicts on mode change or dispose", async () => {
+    let spawnCount = 0;
+    const spawnedProcs: FakeProcess[] = [];
+    const seenMethodsByProc: string[][] = [];
+
+    const spawner: ProcessSpawner = () => {
+        const procIdx = spawnCount;
+        spawnCount += 1;
+        const methods: string[] = [];
+        seenMethodsByProc.push(methods);
+        let turnCounter = 0;
+
+        const proc = new FakeProcess({
+            onMessage: (msg, p) => {
+                if (typeof msg.method !== "string") return;
+                methods.push(msg.method);
+                if (msg.method === "initialize") {
+                    p.sendJson({ jsonrpc: "2.0", id: msg.id, result: {} });
+                } else if (msg.method === "thread/start") {
+                    p.sendJson({
+                        jsonrpc: "2.0",
+                        id: msg.id,
+                        result: { thread: { id: `warm-thr-${procIdx + 1}` } },
+                    });
+                } else if (msg.method === "thread/resume") {
+                    const params = msg.params as { threadId?: string } | undefined;
+                    p.sendJson({
+                        jsonrpc: "2.0",
+                        id: msg.id,
+                        result: { thread: { id: params?.threadId ?? `warm-thr-${procIdx + 1}` } },
+                    });
+                } else if (msg.method === "turn/start") {
+                    turnCounter += 1;
+                    const tid = `warm-turn-${procIdx + 1}-${turnCounter}`;
+                    p.sendJson({ jsonrpc: "2.0", id: msg.id, result: { turn: { id: tid } } });
+                    p.sendJson({
+                        jsonrpc: "2.0",
+                        method: "item/agentMessage/delta",
+                        params: {
+                            itemId: `msg-${tid}`,
+                            delta: `reply-${procIdx + 1}-${turnCounter}`,
+                        },
+                    });
+                    p.sendJson({
+                        jsonrpc: "2.0",
+                        method: "turn/completed",
+                        params: { turn: { id: tid, status: "completed" } },
+                    });
+                }
+            },
+        });
+        spawnedProcs.push(proc);
+        return proc;
+    };
+
+    const driver = new CodexDriver({
+        spawner,
+        baseEnv: { PATH: "/usr/bin" },
+        warmProcessIdleTtlMs: 60_000,
+    });
+    const instance = createInstance();
+
+    // Turn 1: cold spawn -> initialize -> thread/start -> turn/start
+    const turn1 = createContext({
+        turnId: "t1",
+        approvalProfile: "workspace-auto",
+        thread: createThread({ id: "warm-thread", executionMode: "local-hybrid" }),
+    });
+    const res1 = await driver.runTurn(instance, turn1.context);
+    assert.equal(res1.status, "completed");
+    assert.equal(res1.externalSessionId, "warm-thr-1");
+    assert.equal(res1.assistantText, "reply-1-1");
+    assert.equal(spawnCount, 1);
+    assert.equal(spawnedProcs[0]?.killed, false);
+
+    // Turn 2: same threadId + same config -> warm reuse (1 spawn total, NO initialize / thread/resume!)
+    const turn2 = createContext({
+        turnId: "t2",
+        approvalProfile: "workspace-auto",
+        thread: createThread({
+            id: "warm-thread",
+            executionMode: "local-hybrid",
+            externalSessionId: "warm-thr-1",
+        }),
+    });
+    const res2 = await driver.runTurn(instance, turn2.context);
+    assert.equal(res2.status, "completed");
+    assert.equal(res2.externalSessionId, "warm-thr-1");
+    assert.equal(res2.assistantText, "reply-1-2");
+    assert.equal(spawnCount, 1);
+    assert.deepEqual(seenMethodsByProc[0], [
+        "initialize",
+        "initialized",
+        "thread/start",
+        "turn/start",
+        "turn/start",
+    ]);
+
+    // Turn 3: executionMode changes -> fingerprint mismatch evicts proc 0 and spawns proc 1
+    const turn3 = createContext({
+        turnId: "t3",
+        approvalProfile: "workspace-auto",
+        thread: createThread({
+            id: "warm-thread",
+            executionMode: "devshell-strict",
+            externalSessionId: "warm-thr-1",
+        }),
+    });
+    const res3 = await driver.runTurn(instance, turn3.context);
+    assert.equal(res3.status, "completed");
+    assert.equal(spawnCount, 2);
+    assert.equal(spawnedProcs[0]?.killed, true);
+    assert.equal(spawnedProcs[1]?.killed, false);
+    assert.deepEqual(seenMethodsByProc[1], [
+        "initialize",
+        "initialized",
+        "thread/resume",
+        "turn/start",
+    ]);
+
+    // dispose() kills remaining warm process
+    await driver.dispose();
+    assert.equal(spawnedProcs[1]?.killed, true);
+});
+
+test("CodexDriver routes item/tool/requestUserInput and elicitation/create through context.requestUserInput", async () => {
+    const replies = new Map<string, Record<string, unknown>>();
+    const capturedInputs: DriverUserInputRequest[] = [];
+
+    const spawner: ProcessSpawner = () =>
+        new FakeProcess({
+            onMessage: (msg, p) => {
+                if (typeof msg.method === "string") {
+                    if (msg.method === "initialize") {
+                        p.sendJson({ jsonrpc: "2.0", id: msg.id, result: {} });
+                    } else if (msg.method === "thread/start") {
+                        p.sendJson({
+                            jsonrpc: "2.0",
+                            id: msg.id,
+                            result: { thread: { id: "input-thr-1" } },
+                        });
+                    } else if (msg.method === "turn/start") {
+                        p.sendJson({
+                            jsonrpc: "2.0",
+                            id: msg.id,
+                            result: { turn: { id: "input-turn-1" } },
+                        });
+                        p.sendJson({
+                            jsonrpc: "2.0",
+                            id: "req-user-input-1",
+                            method: "item/tool/requestUserInput",
+                            params: {
+                                threadId: "input-thr-1",
+                                turnId: "input-turn-1",
+                                itemId: "ask-1",
+                                isBlocking: true,
+                                autoResolutionMs: null,
+                                questions: [
+                                    {
+                                        id: "q_env",
+                                        header: "Target Env",
+                                        question: "Which environment should I deploy to?",
+                                        isOther: false,
+                                        isSecret: false,
+                                        options: [
+                                            { label: "Staging", description: "Pre-prod cluster" },
+                                            { label: "Production", description: "Live cluster" },
+                                        ],
+                                    },
+                                    {
+                                        id: "q_note",
+                                        header: "Release Note",
+                                        question: "Add an optional release note",
+                                        isOther: true,
+                                        isSecret: false,
+                                        options: null,
+                                    },
+                                ],
+                            },
+                        });
+                        p.sendJson({
+                            jsonrpc: "2.0",
+                            id: "req-elicit-1",
+                            method: "elicitation/create",
+                            params: {
+                                message: "Confirm deployment tag",
+                                requestedSchema: {
+                                    type: "object",
+                                    properties: {
+                                        tag: {
+                                            type: "string",
+                                            title: "Version Tag",
+                                            description: "Enter git tag",
+                                        },
+                                    },
+                                },
+                            },
+                        });
+                    }
+                } else if (typeof msg.id === "string") {
+                    replies.set(msg.id, msg.result as Record<string, unknown>);
+                    if (replies.size === 2) {
+                        p.sendJson({
+                            jsonrpc: "2.0",
+                            method: "turn/completed",
+                            params: { turn: { id: "input-turn-1", status: "completed" } },
+                        });
+                    }
+                }
+            },
+        });
+
+    const driver = new CodexDriver({ spawner, baseEnv: { PATH: "/usr/bin" } });
+    const { context } = createContext({
+        requestUserInput: async (req) => {
+            capturedInputs.push(req);
+            if (req.header === "Target Env") {
+                return { cancelled: false, selectedOptionIds: ["Staging"] };
+            }
+            if (req.header === "Release Note") {
+                return { cancelled: false, answer: "hotfix-42" };
+            }
+            return { cancelled: false, answer: "v1.2.3" };
+        },
+    });
+
+    const result = await driver.runTurn(createInstance(), context);
+    assert.equal(result.status, "completed");
+    assert.equal(capturedInputs.length, 3);
+    assert.deepEqual(capturedInputs[0]?.options, [
+        { id: "Staging", label: "Staging", description: "Pre-prod cluster" },
+        { id: "Production", label: "Production", description: "Live cluster" },
+    ]);
+    assert.deepEqual(replies.get("req-user-input-1"), {
+        answers: {
+            q_env: { answers: ["Staging"] },
+            q_note: { answers: ["hotfix-42"] },
+        },
+    });
+    assert.deepEqual(replies.get("req-elicit-1"), {
+        action: "accept",
+        content: { tag: "v1.2.3" },
+    });
+
+    // When requestUserInput is unavailable, returns empty/cancel gracefully without RPC error
+    const fallbackReplies = new Map<string, Record<string, unknown>>();
+    const fallbackDriver = new CodexDriver({
+        spawner: () =>
+            new FakeProcess({
+                onMessage: (msg, p) => {
+                    if (typeof msg.method === "string") {
+                        if (msg.method === "initialize") {
+                            p.sendJson({ jsonrpc: "2.0", id: msg.id, result: {} });
+                        } else if (msg.method === "thread/start") {
+                            p.sendJson({
+                                jsonrpc: "2.0",
+                                id: msg.id,
+                                result: { thread: { id: "fallback-thr-1" } },
+                            });
+                        } else if (msg.method === "turn/start") {
+                            p.sendJson({
+                                jsonrpc: "2.0",
+                                id: msg.id,
+                                result: { turn: { id: "fallback-turn-1" } },
+                            });
+                            p.sendJson({
+                                jsonrpc: "2.0",
+                                id: "fb-1",
+                                method: "item/tool/requestUserInput",
+                                params: {
+                                    questions: [{ id: "q1", header: "H", question: "Q?" }],
+                                },
+                            });
+                            p.sendJson({
+                                jsonrpc: "2.0",
+                                id: "fb-2",
+                                method: "elicitation/create",
+                                params: { message: "Confirm?" },
+                            });
+                        }
+                    } else if (typeof msg.id === "string") {
+                        fallbackReplies.set(msg.id, msg.result as Record<string, unknown>);
+                        if (fallbackReplies.size === 2) {
+                            p.sendJson({
+                                jsonrpc: "2.0",
+                                method: "turn/completed",
+                                params: { turn: { id: "fallback-turn-1", status: "completed" } },
+                            });
+                        }
+                    }
+                },
+            }),
+        baseEnv: { PATH: "/usr/bin" },
+    });
+    const { context: noInputCtx } = createContext({ requestUserInput: undefined });
+    const fbRes = await fallbackDriver.runTurn(createInstance(), noInputCtx);
+    assert.equal(fbRes.status, "completed");
+    assert.deepEqual(fallbackReplies.get("fb-1"), { answers: {} });
+    assert.deepEqual(fallbackReplies.get("fb-2"), { action: "cancel" });
+
+    await driver.dispose();
+    await fallbackDriver.dispose();
+});
+
+test("CodexDriver thread/tokenUsage/updated emits per-step parsed.last fill while returning cumulative turn tokenUsage", async () => {
+    const spawner: ProcessSpawner = () =>
+        new FakeProcess({
+            onMessage: (msg, p) => {
+                if (msg.method === "initialize") {
+                    p.sendJson({ jsonrpc: "2.0", id: msg.id, result: {} });
+                } else if (msg.method === "thread/start") {
+                    p.sendJson({
+                        jsonrpc: "2.0",
+                        id: msg.id,
+                        result: { thread: { id: "tok-thr-1" } },
+                    });
+                } else if (msg.method === "turn/start") {
+                    p.sendJson({
+                        jsonrpc: "2.0",
+                        id: msg.id,
+                        result: { turn: { id: "tok-turn-1" } },
+                    });
+                    // Step 1: 20k context window fill
+                    p.sendJson({
+                        jsonrpc: "2.0",
+                        method: "thread/tokenUsage/updated",
+                        params: {
+                            tokenUsage: {
+                                total: {
+                                    inputTokens: 20_000,
+                                    outputTokens: 400,
+                                    cachedInputTokens: 5_000,
+                                },
+                                last: {
+                                    inputTokens: 20_000,
+                                    outputTokens: 400,
+                                    cachedInputTokens: 5_000,
+                                },
+                                modelContextWindow: 200_000,
+                            },
+                        },
+                    });
+                    // Step 2: 24k context window fill (cumulative total is 44k)
+                    p.sendJson({
+                        jsonrpc: "2.0",
+                        method: "thread/tokenUsage/updated",
+                        params: {
+                            tokenUsage: {
+                                total: {
+                                    inputTokens: 44_000,
+                                    outputTokens: 900,
+                                    cachedInputTokens: 23_000,
+                                },
+                                last: {
+                                    inputTokens: 24_000,
+                                    outputTokens: 500,
+                                    cachedInputTokens: 18_000,
+                                },
+                                modelContextWindow: 200_000,
+                            },
+                        },
+                    });
+                    p.sendJson({
+                        jsonrpc: "2.0",
+                        method: "turn/completed",
+                        params: { turn: { id: "tok-turn-1", status: "completed" } },
+                    });
+                }
+            },
+        });
+
+    const driver = new CodexDriver({ spawner, baseEnv: { PATH: "/usr/bin" } });
+    const { context, events } = createContext();
+    const res = await driver.runTurn(createInstance(), context);
+    assert.equal(res.status, "completed");
+
+    // Emitted events reflect TRUE single-step context fill (20k then 24k, NOT 20k then 44k!)
+    const tokenEvents = events.filter(
+        (e): e is Extract<DriverTurnEvent, { type: "token_usage" }> => e.type === "token_usage",
+    );
+    assert.deepEqual(tokenEvents, [
+        { type: "token_usage", inputTokens: 20_000, outputTokens: 400, cachedTokens: 5_000 },
+        { type: "token_usage", inputTokens: 24_000, outputTokens: 500, cachedTokens: 18_000 },
+    ]);
+
+    // Returned turn usage still accurately reflects cumulative turn usage
+    assert.deepEqual(res.tokenUsage, {
+        inputTokens: 44_000,
+        outputTokens: 900,
+        cachedTokens: 23_000,
+    });
+
+    await driver.dispose();
 });

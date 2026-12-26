@@ -21,6 +21,7 @@ import type {
     DriverMcpInjection,
     DriverTurnContext,
     DriverTurnEvent,
+    DriverUserInputRequest,
     ManagedChildProcess,
     ProcessSpawner,
 } from "@portable-devshell/harness-driver-core";
@@ -30,6 +31,7 @@ import {
     CLAUDE_DRIVER_CAPABILITIES,
     ClaudeCodeDriver,
     formatClaudeControlResponse,
+    parseClaudeStreamLine,
     parseModelUsageContextWindow,
     parseUsage,
 } from "../src/index.js";
@@ -959,7 +961,7 @@ test("ClaudeCodeDriver maps approvalProfile, executionMode, and reasoningEffort 
     }
 });
 
-test("StreamJson parseUsage sums cached tokens into inputTokens and parseModelUsageContextWindow prefers active model key", () => {
+test("StreamJson parseUsage sums cached tokens into inputTokens, keeps cachedTokens strictly cache_read_input_tokens, and parses message_start/message_delta stream usage", () => {
     assert.deepEqual(
         parseUsage({
             input_tokens: 1200,
@@ -970,9 +972,72 @@ test("StreamJson parseUsage sums cached tokens into inputTokens and parseModelUs
         {
             inputTokens: 1950,
             outputTokens: 340,
-            cachedTokens: 750,
+            cachedTokens: 500,
         },
     );
+
+    assert.deepEqual(
+        parseUsage({
+            input_tokens: 1000,
+            output_tokens: 20,
+            cache_creation_input_tokens: 400,
+        }),
+        {
+            inputTokens: 1400,
+            outputTokens: 20,
+        },
+    );
+
+    const startEvt = parseClaudeStreamLine(
+        JSON.stringify({
+            type: "stream_event",
+            event: {
+                type: "message_start",
+                message: {
+                    id: "msg-1",
+                    role: "assistant",
+                    usage: {
+                        input_tokens: 100,
+                        cache_read_input_tokens: 800,
+                        cache_creation_input_tokens: 200,
+                        output_tokens: 1,
+                    },
+                },
+            },
+        }),
+    );
+    assert.deepEqual(startEvt, {
+        kind: "stream_usage",
+        phase: "message_start",
+        usage: {
+            inputTokens: 1100,
+            outputTokens: 1,
+            cachedTokens: 800,
+        },
+        hasInputTokens: true,
+    });
+
+    const deltaEvt = parseClaudeStreamLine(
+        JSON.stringify({
+            type: "stream_event",
+            event: {
+                type: "message_delta",
+                delta: { stop_reason: "end_turn" },
+                usage: {
+                    output_tokens: 95,
+                },
+            },
+        }),
+    );
+    assert.deepEqual(deltaEvt, {
+        kind: "stream_usage",
+        phase: "message_delta",
+        usage: {
+            inputTokens: 0,
+            outputTokens: 95,
+        },
+        hasInputTokens: false,
+    });
 
     const modelUsage = {
         "claude-haiku-4-5": { contextWindow: 200_000 },
@@ -1082,7 +1147,7 @@ test("ClaudeCodeDriver formats control_response cleanly and handles attachments 
         assert.deepEqual(result.tokenUsage, {
             inputTokens: 1950,
             outputTokens: 340,
-            cachedTokens: 750,
+            cachedTokens: 500,
         });
 
         const metaEvent = events.find(
@@ -1214,10 +1279,12 @@ test("ClaudeCodeDriver supports strictKeepWebSearch toggle, custom exposureMode,
     assert.equal(parsedMcp1.mcpServers.devshell.headers["x-harness-tool-exposure"], "eager");
     const appendIdx = observedArgs.indexOf("--append-system-prompt");
     assert.ok(appendIdx !== -1);
-    assert.match(
-        observedArgs[appendIdx + 1] ?? "",
-        /Attached environments: primary=local \(\/tmp\/workspace\); attached=build-vm \(Builder, workspace: \/srv\/build\)\./,
-    );
+    const appendPrompt = observedArgs[appendIdx + 1] ?? "";
+    assert.match(appendPrompt, /<devshell_context>/);
+    assert.match(appendPrompt, /mcp__devshell-harness__ds_file_read/);
+    assert.match(appendPrompt, /ToolSearch/);
+    assert.match(appendPrompt, /## Attached Environments/);
+    assert.match(appendPrompt, /- `build-vm` \(Builder\): workspace=\/srv\/build/);
 
     // Native Agent and Task tool_use blocks carry clear subagent_type and description metadata
     const agentStart = strictNoWebCtx.events.find(
@@ -1248,9 +1315,12 @@ test("ClaudeCodeDriver supports strictKeepWebSearch toggle, custom exposureMode,
         "Verify test fixtures across driver packages",
     );
 
-    // 2) devshell-disabled cleanly omits --mcp-config, --tools, and --strict-mcp-config
+    // 2) devshell-disabled cleanly omits --mcp-config, --tools, --strict-mcp-config, and DevShell context text
     const disabledCtx = createContext({
         thread: createThread({ executionMode: "devshell-disabled" }),
+        projectInstructions: "Only keep plain project rules.",
+        attachedEnvironments: [{ instance: "build-vm", workspace: "/srv/build" }],
+        enableProgrammaticToolCalling: true,
         mcpBridge: undefined,
     });
     const res2 = await driver.runTurn(createInstance(), disabledCtx.context);
@@ -1258,4 +1328,408 @@ test("ClaudeCodeDriver supports strictKeepWebSearch toggle, custom exposureMode,
     assert.equal(observedArgs.includes("--mcp-config"), false);
     assert.equal(observedArgs.includes("--tools"), false);
     assert.equal(observedArgs.includes("--strict-mcp-config"), false);
+    const disabledAppendIdx = observedArgs.indexOf("--append-system-prompt");
+    assert.ok(disabledAppendIdx !== -1);
+    const disabledPrompt = observedArgs[disabledAppendIdx + 1] ?? "";
+    assert.match(disabledPrompt, /Only keep plain project rules\./);
+    assert.equal(disabledPrompt.includes("<devshell_context>"), false);
+    assert.equal(disabledPrompt.includes("mcp__devshell-harness__"), false);
+    assert.equal(disabledPrompt.includes("build-vm"), false);
+});
+
+test("ClaudeCodeDriver devshell-strict + full-auto auto-allows devshell-harness MCP and strict helpers without prompting while denying native Bash/Write", async () => {
+    const controlResponses: Array<{
+        requestId: string;
+        behavior: string;
+        message?: string;
+        updatedInput?: Record<string, unknown>;
+    }> = [];
+
+    const spawner: ProcessSpawner = () =>
+        new FakeProcess({
+            onStdinLine: (line, p) => {
+                const msg = JSON.parse(line) as {
+                    type?: string;
+                    response?: {
+                        request_id?: string;
+                        response?: {
+                            behavior?: string;
+                            message?: string;
+                            updatedInput?: Record<string, unknown>;
+                        };
+                    };
+                };
+                if (msg.type === "user") {
+                    const requests = [
+                        {
+                            request_id: "req-mcp-1",
+                            tool_name: "mcp__devshell-harness__ds_bash_run",
+                            input: { command: "ls" },
+                        },
+                        {
+                            request_id: "req-skill-1",
+                            tool_name: "Skill",
+                            input: { skill: "review" },
+                        },
+                        {
+                            request_id: "req-toolsearch-1",
+                            tool_name: "ToolSearch",
+                            input: { query: "select:mcp__devshell-harness__ds_file_read" },
+                        },
+                        {
+                            request_id: "req-bash-1",
+                            tool_name: "Bash",
+                            input: { command: "whoami" },
+                        },
+                        {
+                            request_id: "req-write-1",
+                            tool_name: "Write",
+                            input: { file_path: "/tmp/a.txt", content: "hi" },
+                        },
+                    ];
+                    for (const req of requests) {
+                        p.pushStdoutJson({
+                            type: "control_request",
+                            request_id: req.request_id,
+                            request: {
+                                subtype: "can_use_tool",
+                                tool_name: req.tool_name,
+                                input: req.input,
+                            },
+                        });
+                    }
+                } else if (msg.type === "control_response" && msg.response?.request_id) {
+                    controlResponses.push({
+                        requestId: msg.response.request_id,
+                        behavior: msg.response.response?.behavior ?? "",
+                        message: msg.response.response?.message,
+                        updatedInput: msg.response.response?.updatedInput,
+                    });
+                    if (controlResponses.length === 5) {
+                        p.pushStdoutJson({
+                            type: "result",
+                            subtype: "success",
+                            session_id: "sess-strict-auto",
+                            result: "All checks handled",
+                        });
+                        p.finish(0);
+                    }
+                }
+            },
+        });
+
+    const driver = new ClaudeCodeDriver({
+        spawner,
+        hasManagedMcpConfig: async () => false,
+        baseEnv: { PATH: "/usr/bin" },
+    });
+
+    const { context, approvals } = createContext({
+        approvalProfile: "full-auto",
+        thread: createThread({
+            executionMode: "devshell-strict",
+            approvalProfile: "full-auto",
+        }),
+        mcpBridge: {
+            endpointUrl: "http://127.0.0.1:4312/mcp",
+            bearerToken: "tok",
+            serverName: "devshell-harness",
+            exposureMode: "eager",
+        },
+    });
+
+    const result = await driver.runTurn(createInstance(), context);
+    assert.equal(result.status, "completed");
+    assert.equal(approvals.length, 0, "Should never trigger Harness approval spam");
+
+    const byId = new Map(controlResponses.map((r) => [r.requestId, r]));
+    assert.equal(byId.get("req-mcp-1")?.behavior, "allow");
+    assert.deepEqual(byId.get("req-mcp-1")?.updatedInput, { command: "ls" });
+    assert.equal(byId.get("req-skill-1")?.behavior, "allow");
+    assert.equal(byId.get("req-toolsearch-1")?.behavior, "allow");
+
+    assert.equal(byId.get("req-bash-1")?.behavior, "deny");
+    assert.match(byId.get("req-bash-1")?.message ?? "", /mcp__devshell-harness__ds_\*/);
+    assert.equal(byId.get("req-write-1")?.behavior, "deny");
+    assert.match(byId.get("req-write-1")?.message ?? "", /Full DevShell mode/);
+});
+
+test("ClaudeCodeDriver routes AskUserQuestion through requestUserInput and denies when cancelled or unavailable", async () => {
+    const receivedInputs: DriverUserInputRequest[] = [];
+    const controlResponses: Array<{
+        requestId: string;
+        behavior: string;
+        message?: string;
+        updatedInput?: Record<string, unknown>;
+    }> = [];
+
+    const spawner: ProcessSpawner = () =>
+        new FakeProcess({
+            onStdinLine: (line, p) => {
+                const msg = JSON.parse(line) as {
+                    type?: string;
+                    response?: {
+                        request_id?: string;
+                        response?: {
+                            behavior?: string;
+                            message?: string;
+                            updatedInput?: Record<string, unknown>;
+                        };
+                    };
+                };
+                if (msg.type === "user") {
+                    p.pushStdoutJson({
+                        type: "control_request",
+                        request_id: "req-ask-1",
+                        request: {
+                            subtype: "can_use_tool",
+                            tool_name: "AskUserQuestion",
+                            input: {
+                                questions: [
+                                    {
+                                        question: "Which database should we use?",
+                                        header: "Database",
+                                        multiSelect: false,
+                                        options: [
+                                            { label: "PostgreSQL", description: "Relational SQL" },
+                                            { label: "SQLite", description: "Embedded DB" },
+                                        ],
+                                    },
+                                    {
+                                        question: "Enable caching?",
+                                        header: "Cache",
+                                        multiSelect: true,
+                                        options: [
+                                            { label: "Redis", description: "In-memory store" },
+                                            { label: "Memory", description: "Process LRU" },
+                                        ],
+                                    },
+                                ],
+                            },
+                        },
+                    });
+                } else if (msg.type === "control_response" && msg.response?.request_id) {
+                    controlResponses.push({
+                        requestId: msg.response.request_id,
+                        behavior: msg.response.response?.behavior ?? "",
+                        message: msg.response.response?.message,
+                        updatedInput: msg.response.response?.updatedInput,
+                    });
+                    p.pushStdoutJson({
+                        type: "result",
+                        subtype: "success",
+                        result: "Done",
+                    });
+                    p.finish(0);
+                }
+            },
+        });
+
+    const driver = new ClaudeCodeDriver({
+        spawner,
+        hasManagedMcpConfig: async () => false,
+        baseEnv: { PATH: "/usr/bin" },
+    });
+
+    // 1) Answered interactively
+    const answeredCtx = createContext({
+        requestUserInput: async (req) => {
+            receivedInputs.push(req);
+            if (req.header === "Database") {
+                return { cancelled: false, selectedOptionIds: ["PostgreSQL"] };
+            }
+            return { cancelled: false, selectedOptionIds: ["Redis", "Memory"] };
+        },
+    });
+    const res1 = await driver.runTurn(createInstance(), answeredCtx.context);
+    assert.equal(res1.status, "completed");
+    assert.equal(answeredCtx.approvals.length, 0);
+    assert.equal(receivedInputs.length, 2);
+    assert.equal(receivedInputs[0]?.source, "driver");
+    assert.equal(receivedInputs[0]?.allowFreeText, true);
+    assert.equal(receivedInputs[0]?.options?.[0]?.label, "PostgreSQL");
+    assert.equal(controlResponses[0]?.behavior, "allow");
+    assert.deepEqual(controlResponses[0]?.updatedInput?.answers, {
+        "Which database should we use?": "PostgreSQL",
+        "Enable caching?": "Redis, Memory",
+    });
+
+    // 2) Cancelled by user
+    controlResponses.length = 0;
+    const cancelledCtx = createContext({
+        thread: createThread({ id: "thread-ask-cancel" }),
+        requestUserInput: async () => ({ cancelled: true }),
+    });
+    const res2 = await driver.runTurn(createInstance(), cancelledCtx.context);
+    assert.equal(res2.status, "completed");
+    assert.equal(controlResponses[0]?.behavior, "deny");
+    assert.equal(controlResponses[0]?.message, "User cancelled interactive question.");
+
+    // 3) requestUserInput unavailable
+    controlResponses.length = 0;
+    const missingCtx = createContext({
+        thread: createThread({ id: "thread-ask-missing" }),
+        requestUserInput: undefined,
+    });
+    const res3 = await driver.runTurn(createInstance(), missingCtx.context);
+    assert.equal(res3.status, "completed");
+    assert.equal(controlResponses[0]?.behavior, "deny");
+    assert.equal(controlResponses[0]?.message, "User cancelled interactive question.");
+});
+
+test("ClaudeCodeDriver reuses a warm persistent claude process across consecutive turns and cleans up temp MCP dir on dispose", async () => {
+    let spawnCount = 0;
+    let mcpConfigPath = "";
+    let procRef: FakeProcess | undefined;
+    let turnCounter = 0;
+
+    const spawner: ProcessSpawner = (_cmd, args) => {
+        spawnCount += 1;
+        const mcpIdx = args.indexOf("--mcp-config");
+        if (mcpIdx !== -1) {
+            mcpConfigPath = args[mcpIdx + 1] ?? "";
+        }
+        const proc = new FakeProcess({
+            onStdinLine: (line, p) => {
+                const msg = JSON.parse(line) as { type?: string };
+                if (msg.type === "user") {
+                    turnCounter += 1;
+                    if (turnCounter === 1) {
+                        p.pushStdoutJson({
+                            type: "system",
+                            subtype: "init",
+                            session_id: "warm-sess-1",
+                            model: "claude-sonnet-4-6",
+                        });
+                    }
+                    p.pushStdoutJson({
+                        type: "stream_event",
+                        event: {
+                            type: "message_start",
+                            message: {
+                                usage: {
+                                    input_tokens: 100 * turnCounter,
+                                    cache_read_input_tokens: 500 * turnCounter,
+                                    cache_creation_input_tokens: 50,
+                                    output_tokens: 1,
+                                },
+                            },
+                        },
+                    });
+                    p.pushStdoutJson({
+                        type: "stream_event",
+                        event: {
+                            type: "content_block_delta",
+                            index: 0,
+                            delta: { type: "text_delta", text: `Reply ${turnCounter}` },
+                        },
+                    });
+                    p.pushStdoutJson({
+                        type: "stream_event",
+                        event: {
+                            type: "message_delta",
+                            usage: { output_tokens: 20 * turnCounter },
+                        },
+                    });
+                    p.pushStdoutJson({
+                        type: "result",
+                        subtype: "success",
+                        session_id: "warm-sess-1",
+                        result: `Reply ${turnCounter}`,
+                        usage: {
+                            input_tokens: 100 * turnCounter,
+                            cache_read_input_tokens: 500 * turnCounter,
+                            cache_creation_input_tokens: 50,
+                            output_tokens: 20 * turnCounter,
+                        },
+                    });
+                    // Intentionally do NOT call p.finish(0) so the persistent stream-json process stays warm!
+                }
+            },
+            onKill: (_sig, p) => {
+                p.finish(0);
+            },
+        });
+        procRef = proc;
+        return proc;
+    };
+
+    const driver = new ClaudeCodeDriver({
+        spawner,
+        hasManagedMcpConfig: async () => false,
+        baseEnv: { PATH: "/usr/bin" },
+        warmProcessIdleTtlMs: 60_000,
+    });
+
+    const mcpBridge: DriverMcpInjection = {
+        endpointUrl: "http://127.0.0.1:4312/mcp",
+        bearerToken: "warm-token",
+        serverName: "devshell-harness",
+        exposureMode: "eager",
+    };
+
+    // Turn 1: cold spawn
+    const turn1Ctx = createContext({
+        turnId: "turn-warm-1",
+        inputText: "Hello turn 1",
+        approvalProfile: "full-auto",
+        thread: createThread({
+            id: "thread-warm-1",
+            executionMode: "devshell-strict",
+            approvalProfile: "full-auto",
+        }),
+        mcpBridge,
+    });
+    const res1 = await driver.runTurn(createInstance(), turn1Ctx.context);
+    assert.equal(res1.status, "completed");
+    assert.equal(res1.assistantText, "Reply 1");
+    assert.equal(res1.externalSessionId, "warm-sess-1");
+    assert.equal(spawnCount, 1);
+    assert.equal(procRef?.stdin.writableEnded, false);
+    assert.ok(mcpConfigPath);
+    // Temp MCP config must remain accessible while process is warm in pool
+    await access(mcpConfigPath);
+
+    // Mid-turn token_usage events emitted for message_start and message_delta (preserving input/cached tokens!)
+    const turn1UsageEvents = turn1Ctx.events.filter(
+        (e): e is Extract<DriverTurnEvent, { type: "token_usage" }> => e.type === "token_usage",
+    );
+    assert.equal(turn1UsageEvents.length, 3);
+    assert.deepEqual(turn1UsageEvents[0], {
+        type: "token_usage",
+        inputTokens: 650,
+        outputTokens: 1,
+        cachedTokens: 500,
+    });
+    assert.deepEqual(turn1UsageEvents[1], {
+        type: "token_usage",
+        inputTokens: 650,
+        outputTokens: 20,
+        cachedTokens: 500,
+    });
+
+    // Turn 2: warm hit on same threadId & matching externalSessionId (1 spawn total!)
+    const turn2Ctx = createContext({
+        turnId: "turn-warm-2",
+        inputText: "Follow-up turn 2",
+        approvalProfile: "full-auto",
+        thread: createThread({
+            id: "thread-warm-1",
+            executionMode: "devshell-strict",
+            approvalProfile: "full-auto",
+            externalSessionId: "warm-sess-1",
+        }),
+        mcpBridge,
+    });
+    const res2 = await driver.runTurn(createInstance(), turn2Ctx.context);
+    assert.equal(res2.status, "completed");
+    assert.equal(res2.assistantText, "Reply 2");
+    assert.equal(res2.externalSessionId, "warm-sess-1");
+    assert.equal(spawnCount, 1, "Expected WarmProcessPool to reuse existing claude process");
+    assert.equal(procRef?.stdinLines.length, 2);
+
+    // Dispose terminates warm child and cleans up temp MCP config directory
+    await driver.dispose();
+    assert.equal(procRef?.killed, true);
+    await assert.rejects(access(mcpConfigPath));
 });

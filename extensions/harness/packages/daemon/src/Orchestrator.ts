@@ -69,6 +69,7 @@ import {
     type ToolCallStepItem,
     type ToolDiscoveryMode,
     type TurnRecord,
+    type UserQuestionRecord,
     type VcsBranchInfo,
     type VcsMutationResult,
     type VcsStatusResponse,
@@ -83,6 +84,8 @@ import {
     type DriverMcpInjection,
     type DriverTurnContext,
     type DriverTurnEvent,
+    type DriverUserInputRequest,
+    type DriverUserInputResponse,
     type EngineDriver,
 } from "@portable-devshell/harness-driver-core";
 import { NativeDriver } from "@portable-devshell/harness-driver-native";
@@ -509,6 +512,185 @@ export class ApprovalQueue {
     }
 }
 
+export interface QuestionRequestInput {
+    readonly threadId: string;
+    readonly turnId: string;
+    readonly request: DriverUserInputRequest;
+    readonly signal?: AbortSignal;
+}
+
+export interface QuestionAnswerInput {
+    readonly questionId: string;
+    readonly selectedOptionIds?: readonly string[];
+    readonly answer?: string;
+    readonly cancelled?: boolean;
+}
+
+interface PendingQuestionEntry {
+    readonly question: UserQuestionRecord;
+    readonly resolve: (response: DriverUserInputResponse) => void;
+    readonly cleanup: () => void;
+}
+
+export class QuestionQueue {
+    readonly #store: EventStore;
+    readonly #pending = new Map<string, PendingQuestionEntry>();
+
+    constructor(store: EventStore) {
+        this.#store = store;
+    }
+
+    async requestUserInput(input: QuestionRequestInput): Promise<DriverUserInputResponse> {
+        if (input.signal?.aborted) {
+            return { cancelled: true };
+        }
+
+        const thread = this.#store.getThread(input.threadId);
+        const now = new Date().toISOString();
+        const questionId = randomUUID();
+        const question: UserQuestionRecord = {
+            id: questionId,
+            threadId: input.threadId,
+            turnId: input.turnId,
+            source: input.request.source ?? "driver",
+            prompt: input.request.prompt,
+            ...(input.request.header !== undefined ? { header: input.request.header } : {}),
+            ...(input.request.options !== undefined ? { options: input.request.options } : {}),
+            ...(input.request.multiSelect !== undefined
+                ? { multiSelect: input.request.multiSelect }
+                : {}),
+            ...(input.request.allowFreeText !== undefined
+                ? { allowFreeText: input.request.allowFreeText }
+                : {}),
+            status: "pending",
+            createdAt: now,
+        };
+
+        const scope = {
+            projectId: thread?.projectId,
+            sid: thread?.sid,
+            threadId: input.threadId,
+        };
+
+        this.#store.appendEvent({ type: "question.requested", question }, scope);
+
+        return await new Promise<DriverUserInputResponse>((resolveResponse) => {
+            const onAbort = () => {
+                const entry = this.#pending.get(questionId);
+                if (!entry) return;
+                this.#pending.delete(questionId);
+                entry.cleanup();
+                const cancelled: UserQuestionRecord = {
+                    ...entry.question,
+                    status: "cancelled",
+                    resolvedAt: new Date().toISOString(),
+                };
+                this.#store.appendEvent({ type: "question.resolved", question: cancelled }, scope);
+                resolveResponse({ cancelled: true });
+            };
+
+            input.signal?.addEventListener("abort", onAbort, { once: true });
+
+            this.#pending.set(questionId, {
+                question,
+                resolve: resolveResponse,
+                cleanup: () => {
+                    input.signal?.removeEventListener("abort", onAbort);
+                },
+            });
+        });
+    }
+
+    answerQuestion(input: QuestionAnswerInput): UserQuestionRecord {
+        const stored = this.#store.getQuestion(input.questionId);
+        if (!stored) {
+            throw new OrchestratorError(
+                "question.not_found",
+                `Question "${input.questionId}" not found.`,
+            );
+        }
+        if (stored.status !== "pending") {
+            throw new OrchestratorError(
+                "question.already_resolved",
+                `Question "${input.questionId}" is already ${stored.status}.`,
+            );
+        }
+
+        const isCancelled = input.cancelled === true;
+        const resolvedAt = new Date().toISOString();
+        const thread = this.#store.getThread(stored.threadId);
+        const scope = {
+            projectId: thread?.projectId,
+            sid: thread?.sid,
+            threadId: stored.threadId,
+        };
+
+        const updated: UserQuestionRecord = {
+            ...stored,
+            status: isCancelled ? "cancelled" : "answered",
+            ...(!isCancelled && input.selectedOptionIds !== undefined
+                ? { selectedOptionIds: [...input.selectedOptionIds] }
+                : {}),
+            ...(!isCancelled && input.answer !== undefined ? { answer: input.answer } : {}),
+            resolvedAt,
+        };
+
+        this.#store.appendEvent({ type: "question.resolved", question: updated }, scope);
+
+        const pending = this.#pending.get(input.questionId);
+        if (pending) {
+            this.#pending.delete(input.questionId);
+            pending.cleanup();
+            pending.resolve({
+                cancelled: isCancelled,
+                ...(!isCancelled && input.selectedOptionIds !== undefined
+                    ? { selectedOptionIds: [...input.selectedOptionIds] }
+                    : {}),
+                ...(!isCancelled && input.answer !== undefined ? { answer: input.answer } : {}),
+            });
+        }
+
+        return updated;
+    }
+
+    cancelThreadQuestions(threadId: string): void {
+        const matching: PendingQuestionEntry[] = [];
+        for (const [id, entry] of this.#pending.entries()) {
+            if (entry.question.threadId === threadId) {
+                this.#pending.delete(id);
+                matching.push(entry);
+            }
+        }
+        if (matching.length === 0) return;
+        const thread = this.#store.getThread(threadId);
+        const scope = {
+            projectId: thread?.projectId,
+            sid: thread?.sid,
+            threadId,
+        };
+        const resolvedAt = new Date().toISOString();
+        for (const entry of matching) {
+            entry.cleanup();
+            const cancelled: UserQuestionRecord = {
+                ...entry.question,
+                status: "cancelled",
+                resolvedAt,
+            };
+            this.#store.appendEvent({ type: "question.resolved", question: cancelled }, scope);
+            entry.resolve({ cancelled: true });
+        }
+    }
+
+    cancelAll(): void {
+        const entries = [...this.#pending.values()];
+        this.#pending.clear();
+        for (const entry of entries) {
+            entry.cleanup();
+            entry.resolve({ cancelled: true });
+        }
+    }
+}
+
 export interface HarnessOrchestratorOptions {
     readonly store: EventStore;
     readonly effects?: EffectWorker;
@@ -538,6 +720,7 @@ export class HarnessOrchestrator {
     readonly registry: DriverRegistry;
     readonly vcs: VcsService;
     readonly approvals: ApprovalQueue;
+    readonly questions: QuestionQueue;
     readonly bridge: ScopedMcpBridge;
     readonly channels: ChannelManager;
     readonly usageQuota: UsageQuotaManager;
@@ -622,6 +805,7 @@ export class HarnessOrchestrator {
         });
 
         this.approvals = new ApprovalQueue(this.store);
+        this.questions = new QuestionQueue(this.store);
         this.bridge = new ScopedMcpBridge({
             store: this.store,
             spawnAgent: async (scope, input) => await this.#bridgeSpawnAgent(scope, input),
@@ -731,6 +915,7 @@ export class HarnessOrchestrator {
         this.providerStatus.close();
         await this.channels.stop();
         this.approvals.cancelAll();
+        this.questions.cancelAll();
         for (const [threadId, controller] of this.#activeTurnControllers.entries()) {
             this.#bumpAbortEpoch(threadId);
             controller.abort();
@@ -750,10 +935,10 @@ export class HarnessOrchestrator {
         driverKind: DriverKind,
         toolDiscoveryMode: ToolDiscoveryMode,
     ): McpToolExposureMode {
-        if (toolDiscoveryMode === "eager") {
+        if (toolDiscoveryMode === "eager" || driverKind === "claude") {
             return "eager";
         }
-        return driverKind === "claude" ? "deferred" : "deferred-proxy";
+        return "deferred-proxy";
     }
 
     #resolveEffectiveAllowedInstances(
@@ -2285,6 +2470,17 @@ export class HarnessOrchestrator {
                 );
                 return { approvalId: resolved.id, status: resolved.status };
             }
+            case "question.answer": {
+                const resolved = this.questions.answerQuestion({
+                    questionId: command.questionId,
+                    ...(command.selectedOptionIds !== undefined
+                        ? { selectedOptionIds: command.selectedOptionIds }
+                        : {}),
+                    ...(command.answer !== undefined ? { answer: command.answer } : {}),
+                    ...(command.cancelled !== undefined ? { cancelled: command.cancelled } : {}),
+                });
+                return { questionId: resolved.id, status: resolved.status };
+            }
             case "memory.upsert": {
                 const mem = this.#upsertMemoryRecord(command);
                 return { memoryId: mem.id, key: mem.key, scope: mem.scope };
@@ -3296,6 +3492,7 @@ export class HarnessOrchestrator {
             await this.#handleThreadAbort(target.id).catch(() => undefined);
             this.bridge.revokeThreadScopes(target.id);
             this.approvals.clearThreadSessionApprovals(target.id);
+            this.questions.cancelThreadQuestions(target.id);
             this.#autoWakeupCounts.delete(target.id);
             this.#abortEpochs.delete(target.id);
             this.#threadAvailableCommands.delete(target.id);
@@ -3379,16 +3576,91 @@ export class HarnessOrchestrator {
         const sourceItems = this.store.listItems(source.id);
         const now = new Date().toISOString();
         const scope = { projectId: forked.projectId, sid: forked.sid, threadId: forked.id };
+        let lastClonedSeq = 0;
+        const clonedItems: StepItem[] = [];
         for (const item of sourceItems) {
             if (item.kind === "approval") continue;
+            const seq = this.store.nextItemSeq(forked.id);
+            lastClonedSeq = seq;
             const cloned: StepItem = {
                 ...item,
                 id: `fork:${randomUUID()}`,
                 threadId: forked.id,
-                seq: this.store.nextItemSeq(forked.id),
+                seq,
                 createdAt: now,
             };
+            clonedItems.push(cloned);
             this.store.appendEvent({ type: "item.appended", item: cloned }, scope);
+        }
+
+        const driverConfig = this.#resolveDriverConfig(source.driverInstanceId);
+        const driver = this.registry.get(driverConfig.driver);
+        if (
+            driver &&
+            !driver.capabilities.fork &&
+            (clonedItems.length > 0 || source.compactionSummary?.trim())
+        ) {
+            const handoffLines: string[] = [];
+            if (source.compactionSummary?.trim()) {
+                handoffLines.push(
+                    `Prior summary: ${source.compactionSummary.trim().slice(0, 1_200)}`,
+                );
+            }
+            const userMsgs = clonedItems
+                .filter(
+                    (item): item is Extract<StepItem, { kind: "user_message" }> =>
+                        item.kind === "user_message",
+                )
+                .slice(-5);
+            if (userMsgs.length > 0) {
+                handoffLines.push(
+                    `Recent user messages from forked thread "${source.title}":\n${userMsgs
+                        .map((m) => `- ${m.text.trim().slice(0, 300)}`)
+                        .join("\n")}`,
+                );
+            }
+            const toolNames = [
+                ...new Set(
+                    clonedItems
+                        .filter(
+                            (item): item is ToolCallStepItem =>
+                                item.kind === "tool_call" && item.toolName.length > 0,
+                        )
+                        .map((t) => t.toolName),
+                ),
+            ];
+            if (toolNames.length > 0) {
+                handoffLines.push(`Tools used: ${toolNames.slice(0, 12).join(", ")}`);
+            }
+            const assistantMsgs = clonedItems
+                .filter(
+                    (item): item is Extract<StepItem, { kind: "assistant_message" }> =>
+                        item.kind === "assistant_message" && item.text.trim().length > 0,
+                )
+                .slice(-2);
+            if (assistantMsgs.length > 0) {
+                handoffLines.push(
+                    `Latest assistant responses:\n${assistantMsgs
+                        .map((m) => `- ${m.text.trim().slice(0, 800)}`)
+                        .join("\n")}`,
+                );
+            }
+            const handoffSummary = handoffLines.join("\n\n").trim();
+            if (handoffSummary.length > 0) {
+                const latestForked = this.store.getThread(forked.id) ?? forked;
+                this.store.appendEvent(
+                    {
+                        type: "thread.updated",
+                        thread: {
+                            ...latestForked,
+                            compactionSummary: handoffSummary,
+                            ...(lastClonedSeq > 0 ? { compactedUpToSeq: lastClonedSeq } : {}),
+                            updatedAt: now,
+                        },
+                    },
+                    scope,
+                );
+            }
         }
 
         return {
@@ -3965,6 +4237,7 @@ export class HarnessOrchestrator {
             await this.#handleThreadAbort(target.id).catch(() => undefined);
             this.bridge.revokeThreadScopes(target.id);
             this.approvals.clearThreadSessionApprovals(target.id);
+            this.questions.cancelThreadQuestions(target.id);
             this.#autoWakeupCounts.delete(target.id);
             this.#abortEpochs.delete(target.id);
             this.#threadAvailableCommands.delete(target.id);
@@ -4416,6 +4689,50 @@ export class HarnessOrchestrator {
                 }
             }
 
+            let availableRemoteInstances: string[] | undefined;
+            if (effectiveExecutionMode !== "devshell-disabled") {
+                const instanceSnapshot = await this.#fetchControlInstances(false);
+                if (instanceSnapshot.controlConnected && instanceSnapshot.entries.length > 0) {
+                    const allowedSet =
+                        effectiveAllowedInstances !== undefined
+                            ? new Set(
+                                  effectiveAllowedInstances
+                                      .map((name) => name.trim())
+                                      .filter((name) => name.length > 0),
+                              )
+                            : undefined;
+                    const primaryNames = new Set<string>([
+                        primaryInstance,
+                        thread.target.instance.trim(),
+                        ...(locality.isLocalHost ? ["local"] : []),
+                    ]);
+                    const remotes: string[] = [];
+                    const seenRemotes = new Set<string>();
+                    for (const entry of instanceSnapshot.entries) {
+                        const name = entry.name.trim();
+                        if (
+                            !name ||
+                            !entry.ready ||
+                            seenRemotes.has(name) ||
+                            primaryNames.has(name)
+                        ) {
+                            continue;
+                        }
+                        if (locality.isLocalHost && entry.kind === "local") {
+                            continue;
+                        }
+                        if (allowedSet !== undefined && !allowedSet.has(name)) {
+                            continue;
+                        }
+                        seenRemotes.add(name);
+                        remotes.push(name);
+                    }
+                    if (remotes.length > 0) {
+                        availableRemoteInstances = remotes;
+                    }
+                }
+            }
+
             // Optional Control IPC workspace session for DevShell Bridge tools (skipped in devshell-disabled)
             let toolSurface: BridgeToolSurface | undefined;
             if (
@@ -4850,6 +5167,28 @@ export class HarnessOrchestrator {
                         pendingMetadataOps.push(op);
                         return;
                     }
+
+                    case "compaction_applied": {
+                        const latest = this.store.getThread(threadId);
+                        if (latest) {
+                            const nextCutoff = ev.compactedUpToSeq ?? latest.compactedUpToSeq;
+                            this.store.appendEvent(
+                                {
+                                    type: "thread.updated",
+                                    thread: {
+                                        ...latest,
+                                        compactionSummary: ev.summary,
+                                        ...(nextCutoff !== undefined
+                                            ? { compactedUpToSeq: nextCutoff }
+                                            : {}),
+                                        updatedAt: now,
+                                    },
+                                },
+                                eventScope,
+                            );
+                        }
+                        return;
+                    }
                 }
             };
 
@@ -4871,11 +5210,15 @@ export class HarnessOrchestrator {
                     skillWorkspaceRoots,
                 );
                 effectiveInputText = skillExpansion.expandedPrompt;
+            } else if (
+                !latestThread.externalSessionId &&
+                latestThread.compactionSummary?.trim() &&
+                this.store.listTurns(threadId).length <= 1
+            ) {
+                effectiveInputText = `[Prior Conversation Context]\n${latestThread.compactionSummary.trim()}\n\n---\n\n${effectiveInputText}`;
             }
 
-            const turnContext: DriverTurnContext & {
-                readonly enableProgrammaticToolCalling?: boolean;
-            } = {
+            const turnContext: DriverTurnContext = {
                 thread: latestThread,
                 turnId,
                 inputText: effectiveInputText,
@@ -4890,6 +5233,7 @@ export class HarnessOrchestrator {
                 enableProgrammaticToolCalling:
                     globalSettings.enableProgrammaticToolCalling === true,
                 ...(attachedEnvs !== undefined ? { attachedEnvironments: attachedEnvs } : {}),
+                ...(availableRemoteInstances !== undefined ? { availableRemoteInstances } : {}),
                 ...(normalizedAttachments !== undefined
                     ? { attachments: normalizedAttachments }
                     : {}),
@@ -4909,6 +5253,13 @@ export class HarnessOrchestrator {
                         toolName: req.toolName,
                         summary: req.summary,
                         input: req.input,
+                        signal: abortController.signal,
+                    }),
+                requestUserInput: async (req) =>
+                    await this.questions.requestUserInput({
+                        threadId,
+                        turnId,
+                        request: req,
                         signal: abortController.signal,
                     }),
                 emit: emitDriverEvent,

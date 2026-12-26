@@ -58,6 +58,13 @@ export interface ClaudeStreamDeltaEvent {
     delta: string;
 }
 
+export interface ClaudeStreamUsageEvent {
+    kind: "stream_usage";
+    phase: "message_start" | "message_delta";
+    usage: TokenUsage;
+    hasInputTokens: boolean;
+}
+
 export interface ClaudeAssistantToolUse {
     kind: "tool_use";
     id: string;
@@ -131,6 +138,7 @@ export interface ClaudeControlResponseEvent {
 export type ParsedClaudeEvent =
     | ClaudeInitEvent
     | ClaudeStreamDeltaEvent
+    | ClaudeStreamUsageEvent
     | ClaudeAssistantEvent
     | ClaudeUserEvent
     | ClaudeResultEvent
@@ -303,10 +311,7 @@ export function parseUsage(raw: unknown): TokenUsage | undefined {
         return undefined;
     }
 
-    const cachedTokens =
-        cacheRead !== undefined || cacheCreation !== undefined
-            ? (cacheRead ?? 0) + (cacheCreation ?? 0)
-            : undefined;
+    const cachedTokens = cacheRead !== undefined ? cacheRead : undefined;
     const totalInputTokens = (baseInput ?? 0) + (cacheRead ?? 0) + (cacheCreation ?? 0);
 
     return {
@@ -314,6 +319,20 @@ export function parseUsage(raw: unknown): TokenUsage | undefined {
         outputTokens: outputTokens ?? 0,
         ...(cachedTokens !== undefined ? { cachedTokens } : {}),
     };
+}
+
+function hasUsageInputFields(raw: unknown): boolean {
+    if (!isRecord(raw)) return false;
+    return (
+        asNumber(raw.input_tokens) !== undefined ||
+        asNumber(raw.inputTokens) !== undefined ||
+        asNumber(raw.cache_read_input_tokens) !== undefined ||
+        asNumber(raw.cacheReadInputTokens) !== undefined ||
+        asNumber(raw.cached_tokens) !== undefined ||
+        asNumber(raw.cachedTokens) !== undefined ||
+        asNumber(raw.cache_creation_input_tokens) !== undefined ||
+        asNumber(raw.cacheCreationInputTokens) !== undefined
+    );
 }
 
 function parseAssistantBlocks(rawContent: unknown): ClaudeAssistantBlock[] {
@@ -457,34 +476,67 @@ export function parseClaudeStreamLine(
     if (type === "stream_event") {
         const event = raw.event;
         if (!isRecord(event)) return null;
-        if (asString(event.type) !== "content_block_delta") return null;
+        const eventType = asString(event.type);
 
-        const delta = event.delta;
-        if (!isRecord(delta)) return null;
-        const index = asNumber(event.index) ?? 0;
-        const deltaType = asString(delta.type);
+        if (eventType === "content_block_delta") {
+            const delta = event.delta;
+            if (!isRecord(delta)) return null;
+            const index = asNumber(event.index) ?? 0;
+            const deltaType = asString(delta.type);
 
-        if (deltaType === "text_delta") {
-            const text = asString(delta.text);
-            if (text !== undefined) {
-                return {
-                    kind: "stream_delta",
-                    deltaType: "text",
-                    index,
-                    delta: text,
-                };
+            if (deltaType === "text_delta") {
+                const text = asString(delta.text);
+                if (text !== undefined) {
+                    return {
+                        kind: "stream_delta",
+                        deltaType: "text",
+                        index,
+                        delta: text,
+                    };
+                }
+            } else if (deltaType === "thinking_delta") {
+                const thinking = asString(delta.thinking);
+                if (thinking !== undefined) {
+                    return {
+                        kind: "stream_delta",
+                        deltaType: "thinking",
+                        index,
+                        delta: thinking,
+                    };
+                }
             }
-        } else if (deltaType === "thinking_delta") {
-            const thinking = asString(delta.thinking);
-            if (thinking !== undefined) {
-                return {
-                    kind: "stream_delta",
-                    deltaType: "thinking",
-                    index,
-                    delta: thinking,
-                };
-            }
+            return null;
         }
+
+        if (eventType === "message_start") {
+            const message = isRecord(event.message) ? event.message : undefined;
+            const rawUsage = message?.usage ?? event.usage;
+            const usage = parseUsage(rawUsage);
+            if (usage) {
+                return {
+                    kind: "stream_usage",
+                    phase: "message_start",
+                    usage,
+                    hasInputTokens: hasUsageInputFields(rawUsage),
+                };
+            }
+            return null;
+        }
+
+        if (eventType === "message_delta") {
+            const rawUsage = event.usage;
+            const usage = parseUsage(rawUsage);
+            if (usage) {
+                return {
+                    kind: "stream_usage",
+                    phase: "message_delta",
+                    usage,
+                    hasInputTokens: hasUsageInputFields(rawUsage),
+                };
+            }
+            return null;
+        }
+
         return null;
     }
 
@@ -692,12 +744,13 @@ export function formatClaudeControlResponse(
     decision: ApprovalDecision,
     input: JsonValue,
     permissionSuggestions?: readonly JsonValue[],
+    denyMessage?: string,
 ): string {
     const updatedInput = isRecord(input) ? input : {};
     const innerResponse: Record<string, unknown> = !isApprovalAllowed(decision)
         ? {
               behavior: "deny",
-              message: "Denied by user approval policy",
+              message: denyMessage ?? "Denied by user approval policy",
           }
         : {
               behavior: "allow",

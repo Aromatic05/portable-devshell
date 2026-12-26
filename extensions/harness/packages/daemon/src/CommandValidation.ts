@@ -1122,6 +1122,20 @@ export function validateHarnessCommand(raw: unknown): HarnessCommand {
             };
         }
 
+        case "question.answer": {
+            const questionId = requireNonEmptyString(raw, "questionId");
+            const selectedOptionIds = optionalStringArray(raw, "selectedOptionIds");
+            const answer = optionalString(raw, "answer");
+            const cancelled = optionalBoolean(raw, "cancelled");
+            return {
+                type: "question.answer",
+                questionId,
+                ...(selectedOptionIds !== undefined ? { selectedOptionIds } : {}),
+                ...(answer !== undefined ? { answer } : {}),
+                ...(cancelled !== undefined ? { cancelled } : {}),
+            };
+        }
+
         case "memory.upsert": {
             const id = optionalNonEmptyString(raw, "id");
             const scope = requireEnum<MemoryScope>(raw, "scope", VALID_MEMORY_SCOPES);

@@ -505,7 +505,7 @@ export class WebhookChannelAdapter implements ChannelAdapter {
                 (this.#eventSubscriptions.has("turn.completed") ||
                     (event.turn.state === "failed" &&
                         this.#eventSubscriptions.has("turn.failed")))) ||
-            (event.type === "approval.requested" &&
+            ((event.type === "approval.requested" || event.type === "question.requested") &&
                 this.#eventSubscriptions.has("approval.requested")) ||
             (event.type === "schedules.updated" &&
                 this.#eventSubscriptions.has("schedule.triggered"));
@@ -865,6 +865,31 @@ export class TelegramChannelAdapter implements ChannelAdapter {
                 text,
                 replyMarkup,
                 `Sent approval request ${approval.id}`,
+            );
+            return;
+        }
+
+        if (event.type === "question.requested") {
+            if (!this.#eventSubscriptions.has("approval.requested")) return;
+            const question = event.question;
+            const chatId = this.#resolveOutboundChatId(question.threadId);
+            if (!chatId) return;
+
+            const optionLines =
+                question.options && question.options.length > 0
+                    ? question.options.map((opt) => `- ${opt.label} (${opt.id})`)
+                    : [];
+            const text = [
+                question.header ? `Question (${question.header})` : "Question from agent",
+                question.prompt,
+                ...optionLines,
+                `ID: ${question.id}`,
+            ].join("\n");
+            await this.#sendTelegramMessage(
+                chatId,
+                text,
+                undefined,
+                `Sent question request ${question.id}`,
             );
             return;
         }

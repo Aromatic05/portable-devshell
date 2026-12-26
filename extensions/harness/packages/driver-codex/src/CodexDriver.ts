@@ -11,19 +11,19 @@ import type {
     ExecutionMode,
     JsonObject,
     JsonValue,
-    MemoryRecord,
     ModelDescriptor,
-    ProjectAttachedEnvironment,
     ReasoningEffort,
     SlashCommandDescriptor,
     TokenUsage,
     ToolCallSource,
     UsageQuotaWindow,
+    UserQuestionOption,
 } from "@portable-devshell/harness-contracts";
 import {
     asBoolean,
     asNumber,
     asString,
+    buildDevShellContextBlock,
     defaultProcessSpawner,
     isApprovalAllowed,
     isRecord,
@@ -33,13 +33,16 @@ import {
     stripAmbientCredentials,
     terminateChildProcess,
     toJsonValue,
+    WarmProcessPool,
     type DriverHealthStatus,
     type DriverMcpInjection,
     type DriverTurnContext,
     type DriverTurnResult,
+    type DriverUserInputResponse,
     type EngineDriver,
     type ManagedChildProcess,
     type ProcessSpawner,
+    type WarmProcessHandle,
 } from "@portable-devshell/harness-driver-core";
 
 export const CODEX_MCP_TOKEN_ENV_VAR = "DEVSHELL_HARNESS_MCP_TOKEN";
@@ -137,6 +140,8 @@ export const CODEX_STRICT_DISABLED_FEATURES: readonly string[] = [
     "sleep_tool",
 ];
 
+export const CODEX_MCP_TOOL_PREFIX = "mcp__devshell_harness__";
+
 export interface CodexDriverOptions {
     spawner?: ProcessSpawner;
     baseEnv?: Readonly<Record<string, string | undefined>>;
@@ -144,7 +149,94 @@ export interface CodexDriverOptions {
     rpcTimeoutMs?: number;
     refreshTimeoutMs?: number;
     abortGraceMs?: number;
+    warmProcessIdleTtlMs?: number;
     workspaceCwd?: string;
+}
+
+interface WarmProcessExitEvent {
+    readonly error?: Error;
+    readonly code?: number | null;
+    readonly signal?: NodeJS.Signals | null;
+    readonly detail?: string;
+}
+
+class WarmCodexProcessHandle implements WarmProcessHandle {
+    readonly child: ManagedChildProcess;
+    readonly rpc: StdioJsonRpcClient;
+    private readonly abortGraceMs: number;
+    private readonly stderrDecoder = new StringDecoder("utf8");
+    stderrBuffer = "";
+    codexThreadId?: string;
+    resolvedThreadModel?: string;
+    lastTotalUsage?: TokenUsage;
+    exited = false;
+    private closed = false;
+    onProcessExit?: (event: WarmProcessExitEvent) => void;
+
+    constructor(child: ManagedChildProcess, rpc: StdioJsonRpcClient, abortGraceMs: number) {
+        this.child = child;
+        this.rpc = rpc;
+        this.abortGraceMs = abortGraceMs;
+
+        child.stderr?.on("data", (chunk: Buffer | string) => {
+            if (this.stderrBuffer.length < 16_384) {
+                this.stderrBuffer +=
+                    typeof chunk === "string" ? chunk : this.stderrDecoder.write(chunk);
+            }
+        });
+
+        child.once("error", (error) => {
+            this.exited = true;
+            this.rpc.close(error);
+            this.onProcessExit?.({ error });
+        });
+
+        child.once("close", (code, signal) => {
+            this.exited = true;
+            if (this.stderrBuffer.length < 16_384) {
+                this.stderrBuffer += this.stderrDecoder.end();
+            }
+            const detail =
+                this.stderrBuffer.trim() ||
+                (signal
+                    ? `Codex app-server terminated by signal ${signal}`
+                    : `Codex app-server exited with code ${code ?? -1}`);
+            this.rpc.close(new Error(detail));
+            this.onProcessExit?.({ code, signal, detail });
+        });
+    }
+
+    resetTurnStderr(): void {
+        this.stderrBuffer = "";
+    }
+
+    isAlive(): boolean {
+        return (
+            !this.closed &&
+            !this.exited &&
+            !this.child.killed &&
+            this.child.exitCode === null &&
+            this.child.signalCode === null
+        );
+    }
+
+    detachTurnHandlers(): void {
+        this.onProcessExit = undefined;
+        this.rpc.setNotificationHandler(() => {});
+        this.rpc.setRequestHandler(async (method) => {
+            throw new JsonRpcError(-32601, `Method not found: ${method}`);
+        });
+    }
+
+    close(): void {
+        if (this.closed) return;
+        this.closed = true;
+        this.detachTurnHandlers();
+        this.rpc.close();
+        if (!this.exited) {
+            terminateChildProcess(this.child, this.abortGraceMs);
+        }
+    }
 }
 
 interface ActiveCodexTurn {
@@ -628,20 +720,19 @@ function resolveEffectiveMcpBridge(
     return context.mcpBridge;
 }
 
-function mapApprovalProfileToCodexPolicy(
+export function mapApprovalProfileToCodexPolicy(
     profile: ApprovalProfile,
     executionMode: ExecutionMode,
 ): CodexTurnPolicy {
     if (executionMode === "devshell-strict") {
+        // Codex >= 0.180 requires approval for ALL MCP tool calls under sandbox_mode="read-only".
+        // Pairing read-only with approvalPolicy="never" causes Codex to hard-reject every
+        // devshell-harness MCP call before it can reach ScopedMcpBridge.
         return {
             sandboxMode: "read-only",
             sandboxPolicy: { type: "readOnly" },
             approvalPolicy:
-                profile === "plan" || profile === "supervised"
-                    ? "untrusted"
-                    : profile === "workspace-auto"
-                      ? "on-request"
-                      : "never",
+                profile === "plan" || profile === "supervised" ? "untrusted" : "on-request",
             interactionMode: profile === "plan" ? "plan" : "default",
         };
     }
@@ -678,73 +769,195 @@ function mapApprovalProfileToCodexPolicy(
     }
 }
 
-function formatAttachedEnvironmentsLine(
-    target: DriverTurnContext["thread"]["target"],
-    attachedEnvironments?: readonly ProjectAttachedEnvironment[],
-): string | undefined {
-    if (!attachedEnvironments || attachedEnvironments.length === 0) return undefined;
-    const primaryInstance = target.instance;
-    const remoteEnvs = attachedEnvironments.filter(
-        (env) => env.instance && env.instance !== primaryInstance,
-    );
-    if (remoteEnvs.length === 0) return undefined;
-
-    const primaryPath = target.worktree?.path ?? target.path;
-    const primaryDesc = primaryPath ? `${primaryInstance} (${primaryPath})` : primaryInstance;
-    const attachedDesc = remoteEnvs.map((env) => {
-        const details: string[] = [];
-        if (env.label?.trim()) details.push(env.label.trim());
-        if (env.workspace?.trim()) details.push(`workspace: ${env.workspace.trim()}`);
-        return details.length > 0 ? `${env.instance} (${details.join(", ")})` : env.instance;
-    });
-
-    return `Attached environments: primary=${primaryDesc}; attached=${attachedDesc.join(", ")}.`;
+function isBridgeMcpServerName(
+    serverName: string | undefined,
+    effectiveMcpBridge?: DriverMcpInjection,
+): boolean {
+    if (!serverName) return false;
+    const normalized = serverName.trim().toLowerCase();
+    if (!normalized) return false;
+    if (normalized === "devshell-harness" || normalized === "devshell_harness") {
+        return true;
+    }
+    if (effectiveMcpBridge?.serverName) {
+        const bridgeName = effectiveMcpBridge.serverName.trim().toLowerCase();
+        if (normalized === bridgeName || normalized === bridgeName.replace(/-/gu, "_")) {
+            return true;
+        }
+    }
+    return false;
 }
 
-function buildCodexDeveloperInstructions(
-    projectInstructions?: string,
-    memorySnippets?: readonly MemoryRecord[],
-    options?: {
-        target?: DriverTurnContext["thread"]["target"];
-        attachedEnvironments?: readonly ProjectAttachedEnvironment[];
-        mcpBridge?: DriverMcpInjection;
-    },
-): string | undefined {
-    const sections: string[] = [];
-    const trimmedInstructions = projectInstructions?.trim();
-    if (trimmedInstructions) {
-        sections.push(trimmedInstructions);
+function isBridgeMcpToolName(
+    toolName: string | undefined,
+    effectiveMcpBridge?: DriverMcpInjection,
+): boolean {
+    if (!toolName) return false;
+    const trimmed = toolName.trim();
+    if (!trimmed) return false;
+    if (
+        trimmed.startsWith("mcp__devshell_harness__") ||
+        trimmed.startsWith("mcp__devshell-harness__") ||
+        trimmed.startsWith("devshell-harness.") ||
+        trimmed.startsWith("devshell_harness.")
+    ) {
+        return true;
     }
-
-    if (memorySnippets && memorySnippets.length > 0) {
-        const lines: string[] = [];
-        for (const snippet of memorySnippets) {
-            const content = snippet.content.trim();
-            if (!content) continue;
-            lines.push(`- [${snippet.scope}] ${content}`);
-        }
-        if (lines.length > 0) {
-            sections.push(`## Relevant Memory\n${lines.join("\n")}`);
-        }
-    }
-
-    if (options?.target) {
-        const attachedLine = formatAttachedEnvironmentsLine(
-            options.target,
-            options.attachedEnvironments,
-        );
-        if (attachedLine) {
-            sections.push(attachedLine);
+    if (effectiveMcpBridge?.serverName) {
+        const raw = effectiveMcpBridge.serverName.trim();
+        const underscored = raw.replace(/-/gu, "_");
+        if (
+            trimmed.startsWith(`mcp__${raw}__`) ||
+            trimmed.startsWith(`mcp__${underscored}__`) ||
+            trimmed.startsWith(`${raw}.`) ||
+            trimmed.startsWith(`${underscored}.`)
+        ) {
+            return true;
         }
     }
+    return false;
+}
 
-    if (options?.mcpBridge?.exposureMode === "deferred-proxy") {
-        sections.push(
-            "DevShell MCP uses deferred-proxy discovery: use tool_search to find tools and tool_call to invoke them.",
-        );
+function isBridgeMcpApprovalPayload(
+    payload: Record<string, unknown>,
+    effectiveExecutionMode: ExecutionMode,
+    effectiveMcpBridge?: DriverMcpInjection,
+): boolean {
+    if (effectiveExecutionMode === "devshell-disabled") return false;
+    const meta = isRecord(payload._meta) ? payload._meta : undefined;
+    const item = isRecord(payload.item) ? payload.item : undefined;
+
+    const candidateServers = [
+        asString(payload.server),
+        asString(payload.serverName),
+        asString(payload.server_name),
+        asString(payload.mcpServer),
+        asString(payload.mcp_server),
+        meta ? asString(meta.server) : undefined,
+        meta ? asString(meta.serverName) : undefined,
+        meta ? asString(meta.server_name) : undefined,
+        item ? asString(item.server) : undefined,
+        item ? asString(item.serverName) : undefined,
+    ];
+    if (candidateServers.some((server) => isBridgeMcpServerName(server, effectiveMcpBridge))) {
+        return true;
     }
 
-    return sections.length > 0 ? sections.join("\n\n") : undefined;
+    const candidateTools = [
+        asString(payload.toolName),
+        asString(payload.tool_name),
+        asString(payload.tool),
+        asString(payload.name),
+        meta ? asString(meta.toolName) : undefined,
+        meta ? asString(meta.tool_name) : undefined,
+        meta ? asString(meta.tool) : undefined,
+        item ? asString(item.toolName) : undefined,
+        item ? asString(item.tool) : undefined,
+        item ? asString(item.name) : undefined,
+    ];
+    return candidateTools.some((tool) => isBridgeMcpToolName(tool, effectiveMcpBridge));
+}
+
+function getElicitationFormProperties(
+    payload: Record<string, unknown>,
+): Record<string, unknown> | undefined {
+    const schema = isRecord(payload.requestedSchema)
+        ? payload.requestedSchema
+        : isRecord(payload.requested_schema)
+          ? payload.requested_schema
+          : undefined;
+    if (!schema || !isRecord(schema.properties)) return undefined;
+    return Object.keys(schema.properties).length > 0 ? schema.properties : undefined;
+}
+
+function parseSchemaFieldOptions(prop: Record<string, unknown>): UserQuestionOption[] {
+    const options: UserQuestionOption[] = [];
+    const seen = new Set<string>();
+
+    const appendOption = (id: string, label: string, description?: string): void => {
+        const trimmedId = id.trim();
+        const trimmedLabel = label.trim();
+        if (!trimmedId || !trimmedLabel || seen.has(trimmedId)) return;
+        seen.add(trimmedId);
+        options.push({
+            id: trimmedId,
+            label: trimmedLabel,
+            ...(description?.trim() ? { description: description.trim() } : {}),
+        });
+    };
+
+    if (Array.isArray(prop.oneOf)) {
+        for (const entry of prop.oneOf) {
+            if (!isRecord(entry)) continue;
+            const value = asString(entry.const);
+            if (!value) continue;
+            appendOption(value, asString(entry.title) ?? value, asString(entry.description));
+        }
+    }
+
+    if (options.length === 0 && Array.isArray(prop.enum)) {
+        const enumNames = Array.isArray(prop.enumNames) ? prop.enumNames : [];
+        for (let i = 0; i < prop.enum.length; i += 1) {
+            const rawVal = prop.enum[i];
+            if (typeof rawVal !== "string") continue;
+            const rawLabel = typeof enumNames[i] === "string" ? enumNames[i] : rawVal;
+            appendOption(rawVal, rawLabel);
+        }
+    }
+
+    if (options.length === 0 && isRecord(prop.items)) {
+        const itemSchema = prop.items;
+        if (Array.isArray(itemSchema.anyOf)) {
+            for (const entry of itemSchema.anyOf) {
+                if (!isRecord(entry)) continue;
+                const value = asString(entry.const);
+                if (!value) continue;
+                appendOption(value, asString(entry.title) ?? value, asString(entry.description));
+            }
+        } else if (Array.isArray(itemSchema.enum)) {
+            for (const rawVal of itemSchema.enum) {
+                if (typeof rawVal === "string") {
+                    appendOption(rawVal, rawVal);
+                }
+            }
+        }
+    }
+
+    return options;
+}
+
+function coerceElicitationFieldValue(
+    prop: Record<string, unknown>,
+    response: DriverUserInputResponse,
+): JsonValue | undefined {
+    const propType = asString(prop.type);
+    const selected = response.selectedOptionIds?.filter((id) => id.trim().length > 0) ?? [];
+    const freeText = response.answer?.trim();
+
+    if (propType === "array") {
+        if (selected.length > 0) return [...selected];
+        if (freeText) return [freeText];
+        return [];
+    }
+
+    const rawValue = selected[0] ?? freeText;
+    if (rawValue === undefined) return undefined;
+
+    if (propType === "boolean") {
+        const lower = rawValue.toLowerCase();
+        if (lower === "true" || lower === "yes" || lower === "1") return true;
+        if (lower === "false" || lower === "no" || lower === "0") return false;
+        return Boolean(rawValue);
+    }
+
+    if (propType === "number" || propType === "integer") {
+        const parsed = Number(rawValue);
+        if (Number.isFinite(parsed)) {
+            return propType === "integer" ? Math.trunc(parsed) : parsed;
+        }
+    }
+
+    return rawValue;
 }
 
 function buildChildEnv(
@@ -1442,6 +1655,7 @@ export class CodexDriver implements EngineDriver {
     private readonly abortGraceMs: number;
     private readonly workspaceCwd?: string;
     private readonly activeTurns = new Map<string, ActiveCodexTurn>();
+    private readonly warmPool: WarmProcessPool<WarmCodexProcessHandle>;
 
     constructor(options: CodexDriverOptions = {}) {
         this.spawner = options.spawner ?? defaultProcessSpawner;
@@ -1451,6 +1665,9 @@ export class CodexDriver implements EngineDriver {
         this.refreshTimeoutMs = options.refreshTimeoutMs ?? 10_000;
         this.abortGraceMs = options.abortGraceMs ?? 2_000;
         this.workspaceCwd = options.workspaceCwd;
+        this.warmPool = new WarmProcessPool<WarmCodexProcessHandle>({
+            idleTtlMs: options.warmProcessIdleTtlMs,
+        });
     }
 
     async probe(instance: DriverInstanceConfig, signal?: AbortSignal): Promise<DriverHealthStatus> {
@@ -1801,6 +2018,7 @@ export class CodexDriver implements EngineDriver {
         const configArgs = buildConfigArgs(instance, context);
 
         if (isExecFallbackMode(instance.args)) {
+            await this.warmPool.evict(context.thread.id);
             return this.runExecTurn(command, instance, context, configArgs, env, cwd);
         }
 
@@ -1815,14 +2033,17 @@ export class CodexDriver implements EngineDriver {
 
     async abort(threadId: string): Promise<void> {
         const active = this.activeTurns.get(threadId);
-        if (!active) return;
-        await active.abort();
+        if (active) {
+            await active.abort();
+        }
+        await this.warmPool.evict(threadId);
     }
 
     async dispose(): Promise<void> {
-        await Promise.allSettled(
-            [...this.activeTurns.values()].map(async (active) => active.abort()),
-        );
+        await Promise.allSettled([
+            this.warmPool.disposeAll(),
+            ...[...this.activeTurns.values()].map(async (active) => active.abort()),
+        ]);
     }
 
     private async fetchAllModels(
@@ -1964,45 +2185,121 @@ export class CodexDriver implements EngineDriver {
         const effectiveExecutionMode = resolveEffectiveExecutionMode(context);
         const effectiveMcpBridge = resolveEffectiveMcpBridge(context, effectiveExecutionMode);
         const args: string[] = [...configArgs, "app-server", ...(instance.args ?? [])];
-        context.emit({ type: "startup_phase", phase: "spawning_codex" });
 
-        let child: ManagedChildProcess;
-        try {
-            child = this.spawner(command, args, {
-                cwd: cwd || undefined,
-                env,
-                stdio: ["pipe", "pipe", "pipe"],
-            });
-        } catch (error) {
-            return {
-                status: "failed",
-                error: error instanceof Error ? error.message : String(error),
-            };
+        const model = context.thread.model ?? instance.model;
+        const approvalProfile: ApprovalProfile =
+            context.approvalProfile ??
+            context.thread.approvalProfile ??
+            instance.defaultApprovalProfile ??
+            "supervised";
+        const policy = mapApprovalProfileToCodexPolicy(approvalProfile, effectiveExecutionMode);
+        const requestedSandbox = resolveRequestedSandbox(instance.args);
+        const effectiveSandbox =
+            effectiveExecutionMode === "devshell-strict"
+                ? "read-only"
+                : (requestedSandbox ?? policy.sandboxMode);
+        const reasoningEffort =
+            context.reasoningEffort ??
+            context.thread.reasoningEffort ??
+            instance.defaultReasoningEffort;
+        const effectiveEffort =
+            reasoningEffort && reasoningEffort !== "none" ? reasoningEffort : undefined;
+        const developerInstructions = buildDevShellContextBlock({
+            executionMode: effectiveExecutionMode,
+            exposureMode: effectiveMcpBridge?.exposureMode,
+            mcpToolPrefix: CODEX_MCP_TOOL_PREFIX,
+            target: context.thread.target,
+            attachedEnvironments: context.attachedEnvironments,
+            availableRemoteInstances: context.availableRemoteInstances,
+            enableProgrammaticToolCalling: context.enableProgrammaticToolCalling,
+            strictKeepWebSearch: context.strictKeepWebSearch,
+            driverKind: "codex",
+            projectInstructions: context.projectInstructions,
+            memorySnippets: context.memorySnippets,
+        });
+
+        const warmKey = context.thread.id;
+        const warmFingerprint = JSON.stringify({
+            instanceId: instance.id,
+            command,
+            args,
+            cwd,
+            executionMode: effectiveExecutionMode,
+            approvalProfile,
+            mcpUrl: effectiveMcpBridge?.endpointUrl ?? null,
+            mcpToken: effectiveMcpBridge?.bearerToken ?? null,
+            mcpServerName: effectiveMcpBridge?.serverName ?? null,
+            mcpExposureMode: effectiveMcpBridge?.exposureMode ?? null,
+            model: model ?? null,
+            reasoningEffort: effectiveEffort ?? null,
+            developerInstructions: developerInstructions ?? null,
+        });
+
+        let warmHandle: WarmCodexProcessHandle | undefined;
+        let reusedWarm = false;
+        const candidate = this.warmPool.take(warmKey, warmFingerprint);
+        if (candidate) {
+            const expectedThreadId = context.thread.externalSessionId ?? candidate.codexThreadId;
+            if (
+                candidate.isAlive() &&
+                candidate.codexThreadId !== undefined &&
+                candidate.codexThreadId === expectedThreadId
+            ) {
+                warmHandle = candidate;
+                reusedWarm = true;
+            } else {
+                candidate.close();
+            }
         }
 
-        if (!child.stdin || !child.stdout) {
-            terminateChildProcess(child, this.abortGraceMs);
-            return {
-                status: "failed",
-                error: "Codex app-server stdio streams are unavailable",
-            };
+        if (!warmHandle) {
+            context.emit({ type: "startup_phase", phase: "spawning_codex" });
+            let child: ManagedChildProcess;
+            try {
+                child = this.spawner(command, args, {
+                    cwd: cwd || undefined,
+                    env,
+                    stdio: ["pipe", "pipe", "pipe"],
+                });
+            } catch (error) {
+                return {
+                    status: "failed",
+                    error: error instanceof Error ? error.message : String(error),
+                };
+            }
+
+            if (!child.stdin || !child.stdout) {
+                terminateChildProcess(child, this.abortGraceMs);
+                return {
+                    status: "failed",
+                    error: "Codex app-server stdio streams are unavailable",
+                };
+            }
+
+            const rpcClient = new StdioJsonRpcClient(child.stdin, child.stdout, this.rpcTimeoutMs);
+            warmHandle = new WarmCodexProcessHandle(child, rpcClient, this.abortGraceMs);
         }
 
-        const rpc = new StdioJsonRpcClient(child.stdin, child.stdout, this.rpcTimeoutMs);
+        const handle = warmHandle;
+        const { child, rpc } = handle;
+        handle.resetTurnStderr();
+
         const approvalController = new AbortController();
-        const stderrDecoder = new StringDecoder("utf8");
-        let stderrBuffer = "";
-        let externalSessionId = context.thread.externalSessionId;
+        let externalSessionId = reusedWarm
+            ? handle.codexThreadId
+            : context.thread.externalSessionId;
         let activeCodexTurnId: string | undefined;
         let assistantText = "";
         let tokenUsage: TokenUsage | undefined;
-        let baselineTotalUsage: TokenUsage | undefined;
+        let baselineTotalUsage: TokenUsage | undefined = reusedWarm
+            ? handle.lastTotalUsage
+            : undefined;
         let emittedContextWindow: number | undefined;
         let aborted = false;
         let interruptSentForTurnId: string | undefined;
         let interruptSentWithoutTurnId = false;
-        let exited = false;
         let killTimer: ReturnType<typeof setTimeout> | undefined;
+        let finalResult: DriverTurnResult | undefined;
 
         const streamedItems = new Set<string>();
         const startedTools = new Set<string>();
@@ -2018,29 +2315,7 @@ export class CodexDriver implements EngineDriver {
             };
         });
 
-        child.stderr?.on("data", (chunk: Buffer | string) => {
-            if (stderrBuffer.length < 16_384) {
-                stderrBuffer += typeof chunk === "string" ? chunk : stderrDecoder.write(chunk);
-            }
-        });
-
-        child.once("error", (error) => {
-            exited = true;
-            if (!approvalController.signal.aborted) {
-                approvalController.abort();
-            }
-            rpc.close(error);
-            resolveTurn({
-                status: aborted ? "aborted" : "failed",
-                error: aborted ? undefined : error.message,
-                assistantText: assistantText || undefined,
-                externalSessionId,
-                tokenUsage,
-            });
-        });
-
-        child.once("close", (code, signal) => {
-            exited = true;
+        handle.onProcessExit = (exitEvent) => {
             if (killTimer) {
                 clearTimeout(killTimer);
                 killTimer = undefined;
@@ -2048,23 +2323,15 @@ export class CodexDriver implements EngineDriver {
             if (!approvalController.signal.aborted) {
                 approvalController.abort();
             }
-            if (stderrBuffer.length < 16_384) {
-                stderrBuffer += stderrDecoder.end();
-            }
-            const detail =
-                stderrBuffer.trim() ||
-                (signal
-                    ? `Codex app-server terminated by signal ${signal}`
-                    : `Codex app-server exited with code ${code ?? -1}`);
-            rpc.close(new Error(detail));
+            const errMessage = exitEvent.error?.message ?? exitEvent.detail ?? "Codex exited";
             resolveTurn({
                 status: aborted ? "aborted" : "failed",
-                error: aborted ? undefined : detail,
+                error: aborted ? undefined : errMessage,
                 assistantText: assistantText || undefined,
                 externalSessionId,
                 tokenUsage,
             });
-        });
+        };
 
         const recordTokenUsageUpdate = (payload: unknown): void => {
             const parsed = parseCodexTokenUsagePayload(payload);
@@ -2091,12 +2358,21 @@ export class CodexDriver implements EngineDriver {
 
             if (delta) {
                 tokenUsage = addTokenUsage(tokenUsage, delta);
+            }
+
+            // Orchestrator treats `token_usage` events as single-step context window fill.
+            // Emit `parsed.last` (the latest model step's input/cached/output tokens) rather
+            // than the cumulative multi-step sum so the context gauge reflects true fill.
+            const latestStepUsage =
+                parsed.last ??
+                (delta && (delta.inputTokens > 0 || delta.outputTokens > 0) ? delta : undefined);
+            if (latestStepUsage) {
                 context.emit({
                     type: "token_usage",
-                    inputTokens: tokenUsage.inputTokens,
-                    outputTokens: tokenUsage.outputTokens,
-                    ...(tokenUsage.cachedTokens !== undefined
-                        ? { cachedTokens: tokenUsage.cachedTokens }
+                    inputTokens: latestStepUsage.inputTokens,
+                    outputTokens: latestStepUsage.outputTokens,
+                    ...(latestStepUsage.cachedTokens !== undefined
+                        ? { cachedTokens: latestStepUsage.cachedTokens }
                         : {}),
                 });
             }
@@ -2293,16 +2569,301 @@ export class CodexDriver implements EngineDriver {
             }
         });
 
+        const handleElicitationFormRequest = async (
+            payload: Record<string, unknown>,
+            formProperties: Record<string, unknown>,
+            includeMetaField: boolean,
+        ): Promise<Record<string, unknown>> => {
+            const cancelReply: Record<string, unknown> = includeMetaField
+                ? { action: "cancel", content: null, _meta: null }
+                : { action: "cancel" };
+            if (
+                !context.requestUserInput ||
+                aborted ||
+                handle.exited ||
+                approvalController.signal.aborted
+            ) {
+                return cancelReply;
+            }
+
+            const baseMessage = asString(payload.message)?.trim();
+            const content: Record<string, JsonValue> = {};
+
+            for (const [fieldKey, rawProp] of Object.entries(formProperties)) {
+                if (!isRecord(rawProp)) continue;
+                const title = asString(rawProp.title)?.trim();
+                const description = asString(rawProp.description)?.trim();
+                const promptText = description ?? title ?? baseMessage ?? `Provide ${fieldKey}`;
+                const options = parseSchemaFieldOptions(rawProp);
+                const multiSelect = asString(rawProp.type) === "array";
+
+                let response: DriverUserInputResponse;
+                try {
+                    response = await context.requestUserInput({
+                        prompt: promptText,
+                        ...(title ? { header: title } : baseMessage ? { header: baseMessage } : {}),
+                        source: "driver",
+                        ...(options.length > 0 ? { options } : {}),
+                        ...(multiSelect ? { multiSelect: true } : {}),
+                        allowFreeText: options.length === 0,
+                    });
+                } catch {
+                    return cancelReply;
+                }
+
+                if (response.cancelled) {
+                    return cancelReply;
+                }
+
+                const coerced = coerceElicitationFieldValue(rawProp, response);
+                if (coerced !== undefined) {
+                    content[fieldKey] = coerced;
+                }
+            }
+
+            return includeMetaField
+                ? { action: "accept", content, _meta: null }
+                : { action: "accept", content };
+        };
+
         rpc.setRequestHandler(async (method, params) => {
             const payload = isRecord(params) ? params : {};
+
+            if (method === "item/tool/requestUserInput") {
+                const answers: Record<string, { answers: string[] }> = {};
+                if (
+                    aborted ||
+                    handle.exited ||
+                    approvalController.signal.aborted ||
+                    !context.requestUserInput
+                ) {
+                    return { answers };
+                }
+
+                const rawQuestions = Array.isArray(payload.questions) ? payload.questions : [];
+                for (let idx = 0; idx < rawQuestions.length; idx += 1) {
+                    const rawQ = rawQuestions[idx];
+                    if (!isRecord(rawQ)) continue;
+                    const questionId = asString(rawQ.id)?.trim() || `question_${idx + 1}`;
+                    const header = asString(rawQ.header)?.trim() || undefined;
+                    const questionText =
+                        asString(rawQ.question)?.trim() ?? header ?? "Please provide input";
+                    const rawOptions = Array.isArray(rawQ.options) ? rawQ.options : [];
+                    const options: UserQuestionOption[] = [];
+                    const optionIdToLabel = new Map<string, string>();
+
+                    for (const rawOpt of rawOptions) {
+                        if (!isRecord(rawOpt)) continue;
+                        const label = asString(rawOpt.label)?.trim();
+                        if (!label) continue;
+                        const optId = asString(rawOpt.id)?.trim() || label;
+                        const description = asString(rawOpt.description)?.trim() || undefined;
+                        if (!optionIdToLabel.has(optId)) {
+                            optionIdToLabel.set(optId, label);
+                            options.push({
+                                id: optId,
+                                label,
+                                ...(description ? { description } : {}),
+                            });
+                        }
+                    }
+
+                    const allowFreeText =
+                        asBoolean(rawQ.isOther) ??
+                        asBoolean(rawQ.is_other) ??
+                        (options.length === 0 ? true : undefined);
+                    const multiSelect = asBoolean(rawQ.multiSelect) ?? asBoolean(rawQ.multi_select);
+
+                    let response: DriverUserInputResponse;
+                    try {
+                        response = await context.requestUserInput({
+                            prompt: questionText,
+                            ...(header ? { header } : {}),
+                            source: "driver",
+                            ...(options.length > 0 ? { options } : {}),
+                            ...(multiSelect !== undefined ? { multiSelect } : {}),
+                            ...(allowFreeText !== undefined ? { allowFreeText } : {}),
+                        });
+                    } catch {
+                        return { answers };
+                    }
+
+                    if (response.cancelled) {
+                        return { answers };
+                    }
+
+                    const resolvedAnswers: string[] = [];
+                    if (response.selectedOptionIds) {
+                        for (const selectedId of response.selectedOptionIds) {
+                            const resolved = (optionIdToLabel.get(selectedId) ?? selectedId).trim();
+                            if (resolved && !resolvedAnswers.includes(resolved)) {
+                                resolvedAnswers.push(resolved);
+                            }
+                        }
+                    }
+                    const freeText = response.answer?.trim();
+                    if (freeText && !resolvedAnswers.includes(freeText)) {
+                        resolvedAnswers.push(freeText);
+                    }
+                    answers[questionId] = { answers: resolvedAnswers };
+                }
+
+                return { answers };
+            }
+
+            if (method === "elicitation/create") {
+                if (
+                    aborted ||
+                    handle.exited ||
+                    approvalController.signal.aborted ||
+                    !context.requestUserInput
+                ) {
+                    return { action: "cancel" };
+                }
+
+                const formProps = getElicitationFormProperties(payload);
+                if (formProps) {
+                    return handleElicitationFormRequest(payload, formProps, false);
+                }
+
+                const promptText = asString(payload.message)?.trim() || "Provide input";
+                let response: DriverUserInputResponse;
+                try {
+                    response = await context.requestUserInput({
+                        prompt: promptText,
+                        source: "driver",
+                        allowFreeText: true,
+                    });
+                } catch {
+                    return { action: "cancel" };
+                }
+                if (response.cancelled) {
+                    return { action: "cancel" };
+                }
+                return {
+                    action: "accept",
+                    content: response.answer !== undefined ? { value: response.answer } : {},
+                };
+            }
+
+            if (method === "mcpServer/elicitation/request" || method === "mcpServer/elicitation") {
+                if (aborted || handle.exited || approvalController.signal.aborted) {
+                    return { action: "cancel", content: null, _meta: null };
+                }
+
+                const formProps = getElicitationFormProperties(payload);
+                const isBridgeMcp = isBridgeMcpApprovalPayload(
+                    payload,
+                    effectiveExecutionMode,
+                    effectiveMcpBridge,
+                );
+
+                // ScopedMcpBridge enforces Harness's permission profile and ACL rules on every
+                // devshell-harness MCP call, so auto-accept Codex's outer approval prompt to
+                // avoid hard-rejection or double-prompting.
+                if (isBridgeMcp && !formProps) {
+                    return { action: "accept", content: {}, _meta: null };
+                }
+
+                if (formProps) {
+                    return handleElicitationFormRequest(payload, formProps, true);
+                }
+
+                if (effectiveExecutionMode === "devshell-strict") {
+                    return { action: "decline", content: null, _meta: null };
+                }
+
+                const serverName =
+                    asString(payload.serverName) ?? asString(payload.server) ?? "mcp";
+                const summary =
+                    asString(payload.message)?.trim() || `Approve MCP request for ${serverName}`;
+                let decision: ApprovalDecision = "deny";
+                try {
+                    decision = await context.requestApproval({
+                        source: "driver",
+                        toolName: serverName,
+                        summary,
+                        input: toJsonValue(payload),
+                        signal: approvalController.signal,
+                    });
+                } catch {
+                    decision = "deny";
+                }
+                return isApprovalAllowed(decision)
+                    ? { action: "accept", content: {}, _meta: null }
+                    : { action: "decline", content: null, _meta: null };
+            }
+
+            if (method === "applyPatchApproval" || method === "execCommandApproval") {
+                if (
+                    aborted ||
+                    handle.exited ||
+                    approvalController.signal.aborted ||
+                    effectiveExecutionMode === "devshell-strict"
+                ) {
+                    return {
+                        decision: {
+                            denied: {
+                                rejection:
+                                    "Native file/command execution is disabled in devshell-strict mode",
+                            },
+                        },
+                    };
+                }
+
+                const toolName =
+                    method === "applyPatchApproval" ? "fileChange" : "commandExecution";
+                const summary = asString(payload.reason) ?? `Approve Codex ${toolName}`;
+                let decision: ApprovalDecision = "deny";
+                try {
+                    decision = await context.requestApproval({
+                        source: "driver",
+                        toolName,
+                        summary,
+                        input: toJsonValue(payload),
+                        signal: approvalController.signal,
+                    });
+                } catch {
+                    decision = "deny";
+                }
+                if (!isApprovalAllowed(decision)) {
+                    return { decision: { denied: { rejection: "Denied by user" } } };
+                }
+                return {
+                    decision: isSessionScopeApproval(decision)
+                        ? "approved_for_session"
+                        : "approved",
+                };
+            }
 
             if (
                 method === "item/commandExecution/requestApproval" ||
                 method === "item/fileChange/requestApproval" ||
+                method === "item/tool/requestApproval" ||
+                method === "item/permissions/requestApproval" ||
                 method.endsWith("/requestApproval")
             ) {
-                if (aborted || exited || approvalController.signal.aborted) {
-                    return { decision: "decline" };
+                const isPermissionsRequest = method === "item/permissions/requestApproval";
+                const declineReply = isPermissionsRequest
+                    ? { permissions: {}, scope: "turn" }
+                    : { decision: "decline" };
+
+                if (aborted || handle.exited || approvalController.signal.aborted) {
+                    return declineReply;
+                }
+
+                if (
+                    !isPermissionsRequest &&
+                    isBridgeMcpApprovalPayload(payload, effectiveExecutionMode, effectiveMcpBridge)
+                ) {
+                    // ScopedMcpBridge already enforces Harness approval profiles and ACLs.
+                    return { decision: "accept" };
+                }
+
+                // In devshell-strict, block ALL non-bridge native mutating/executing approvals so
+                // Codex cannot bypass DevShell isolation.
+                if (effectiveExecutionMode === "devshell-strict") {
+                    return declineReply;
                 }
 
                 const isCommand = method.includes("commandExecution");
@@ -2327,6 +2888,15 @@ export class CodexDriver implements EngineDriver {
                     decision = "deny";
                 }
 
+                if (isPermissionsRequest) {
+                    return isApprovalAllowed(decision)
+                        ? {
+                              permissions: isRecord(payload.permissions) ? payload.permissions : {},
+                              scope: isSessionScopeApproval(decision) ? "session" : "turn",
+                          }
+                        : { permissions: {}, scope: "turn" };
+                }
+
                 return {
                     decision: mapApprovalDecisionToCodex(decision),
                 };
@@ -2336,7 +2906,7 @@ export class CodexDriver implements EngineDriver {
         });
 
         const sendTurnInterrupt = async (): Promise<void> => {
-            if (exited || turnSettled || !externalSessionId) {
+            if (handle.exited || turnSettled || !externalSessionId) {
                 return;
             }
             if (activeCodexTurnId) {
@@ -2374,9 +2944,9 @@ export class CodexDriver implements EngineDriver {
             }
 
             // Start hard-kill timer concurrently with turn/interrupt so abort never stalls sequentially.
-            if (firstAbort && !exited && !turnSettled && !killTimer) {
+            if (firstAbort && !handle.exited && !turnSettled && !killTimer) {
                 killTimer = setTimeout(() => {
-                    if (!exited) {
+                    if (!handle.exited) {
                         terminateChildProcess(child, this.abortGraceMs);
                     }
                 }, this.abortGraceMs);
@@ -2387,7 +2957,13 @@ export class CodexDriver implements EngineDriver {
         };
 
         const performSteer = async (message: string): Promise<boolean> => {
-            if (aborted || exited || turnSettled || !externalSessionId || !activeCodexTurnId) {
+            if (
+                aborted ||
+                handle.exited ||
+                turnSettled ||
+                !externalSessionId ||
+                !activeCodexTurnId
+            ) {
                 return false;
             }
             try {
@@ -2422,78 +2998,60 @@ export class CodexDriver implements EngineDriver {
         }
 
         try {
-            context.emit({ type: "startup_phase", phase: "initializing_codex" });
-            await rpc.request("initialize", CODEX_INITIALIZE_PARAMS);
-            rpc.notify("initialized", {});
+            if (!reusedWarm) {
+                context.emit({ type: "startup_phase", phase: "initializing_codex" });
+                await rpc.request("initialize", CODEX_INITIALIZE_PARAMS);
+                rpc.notify("initialized", {});
 
-            const model = context.thread.model ?? instance.model;
-            const approvalProfile: ApprovalProfile =
-                context.approvalProfile ??
-                context.thread.approvalProfile ??
-                instance.defaultApprovalProfile ??
-                "supervised";
-            const policy = mapApprovalProfileToCodexPolicy(approvalProfile, effectiveExecutionMode);
-            const requestedSandbox = resolveRequestedSandbox(instance.args);
-            const effectiveSandbox =
-                effectiveExecutionMode === "devshell-strict"
-                    ? "read-only"
-                    : (requestedSandbox ?? policy.sandboxMode);
-            const reasoningEffort =
-                context.reasoningEffort ??
-                context.thread.reasoningEffort ??
-                instance.defaultReasoningEffort;
-            const effectiveEffort =
-                reasoningEffort && reasoningEffort !== "none" ? reasoningEffort : undefined;
-            const developerInstructions = buildCodexDeveloperInstructions(
-                context.projectInstructions,
-                context.memorySnippets,
-                {
-                    target: context.thread.target,
-                    attachedEnvironments: context.attachedEnvironments,
-                    mcpBridge: effectiveMcpBridge,
-                },
-            );
+                const threadResponse = context.thread.externalSessionId
+                    ? await rpc.request("thread/resume", {
+                          threadId: context.thread.externalSessionId,
+                          ...(cwd ? { cwd } : {}),
+                          ...(model ? { model } : {}),
+                          sandbox: effectiveSandbox,
+                          approvalPolicy: policy.approvalPolicy,
+                          ...(developerInstructions ? { developerInstructions } : {}),
+                      })
+                    : await rpc.request("thread/start", {
+                          ...(cwd ? { cwd } : {}),
+                          ...(model ? { model } : {}),
+                          sandbox: effectiveSandbox,
+                          approvalPolicy: policy.approvalPolicy,
+                          ...(developerInstructions ? { developerInstructions } : {}),
+                      });
 
-            const threadResponse = context.thread.externalSessionId
-                ? await rpc.request("thread/resume", {
-                      threadId: context.thread.externalSessionId,
-                      ...(cwd ? { cwd } : {}),
-                      ...(model ? { model } : {}),
-                      sandbox: effectiveSandbox,
-                      approvalPolicy: policy.approvalPolicy,
-                      ...(developerInstructions ? { developerInstructions } : {}),
-                  })
-                : await rpc.request("thread/start", {
-                      ...(cwd ? { cwd } : {}),
-                      ...(model ? { model } : {}),
-                      sandbox: effectiveSandbox,
-                      approvalPolicy: policy.approvalPolicy,
-                      ...(developerInstructions ? { developerInstructions } : {}),
-                  });
+                const resolvedThreadId = this.extractThreadId(threadResponse) ?? externalSessionId;
+                if (resolvedThreadId) {
+                    externalSessionId = resolvedThreadId;
+                    handle.codexThreadId = resolvedThreadId;
+                    context.emit({
+                        type: "external_session",
+                        externalSessionId: resolvedThreadId,
+                    });
+                }
 
-            const resolvedThreadId = this.extractThreadId(threadResponse) ?? externalSessionId;
-            if (resolvedThreadId) {
-                externalSessionId = resolvedThreadId;
+                handle.resolvedThreadModel = isRecord(threadResponse)
+                    ? (asString(threadResponse.model) ??
+                      (isRecord(threadResponse.thread)
+                          ? asString(threadResponse.thread.model)
+                          : undefined))
+                    : undefined;
+            } else if (externalSessionId) {
                 context.emit({
                     type: "external_session",
-                    externalSessionId: resolvedThreadId,
+                    externalSessionId,
                 });
             }
 
             if (aborted) {
-                return {
+                finalResult = {
                     status: "aborted",
                     externalSessionId,
                 };
+                return finalResult;
             }
 
-            const resolvedThreadModel = isRecord(threadResponse)
-                ? (asString(threadResponse.model) ??
-                  (isRecord(threadResponse.thread)
-                      ? asString(threadResponse.thread.model)
-                      : undefined))
-                : undefined;
-            const effectiveModel = model ?? resolvedThreadModel;
+            const effectiveModel = model ?? handle.resolvedThreadModel;
 
             const turnStartParams: Record<string, unknown> = {
                 threadId: externalSessionId,
@@ -2524,23 +3082,26 @@ export class CodexDriver implements EngineDriver {
                 await sendTurnInterrupt();
             }
 
-            return await turnDone;
+            finalResult = await turnDone;
+            return finalResult;
         } catch (error) {
             if (aborted || context.signal.aborted) {
-                return {
+                finalResult = {
                     status: "aborted",
                     assistantText: assistantText || undefined,
                     externalSessionId,
                     tokenUsage,
                 };
+                return finalResult;
             }
-            return {
+            finalResult = {
                 status: "failed",
                 error: error instanceof Error ? error.message : String(error),
                 assistantText: assistantText || undefined,
                 externalSessionId,
                 tokenUsage,
             };
+            return finalResult;
         } finally {
             context.signal.removeEventListener("abort", onSignalAbort);
             if (this.activeTurns.get(threadId) === activeTurn) {
@@ -2553,9 +3114,23 @@ export class CodexDriver implements EngineDriver {
             if (!approvalController.signal.aborted) {
                 approvalController.abort();
             }
-            rpc.close();
-            if (!exited) {
-                terminateChildProcess(child, this.abortGraceMs);
+
+            if (baselineTotalUsage) {
+                handle.lastTotalUsage = baselineTotalUsage;
+            }
+
+            const canKeepWarm =
+                finalResult?.status === "completed" &&
+                !aborted &&
+                !context.signal.aborted &&
+                handle.isAlive() &&
+                handle.codexThreadId !== undefined;
+
+            if (canKeepWarm) {
+                handle.detachTurnHandlers();
+                this.warmPool.release(warmKey, warmFingerprint, handle);
+            } else {
+                handle.close();
             }
         }
     }

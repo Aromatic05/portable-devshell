@@ -50,6 +50,9 @@ import {
     type ThreadRecord,
     type TokenUsage,
     type TurnRecord,
+    type UserQuestionOption,
+    type UserQuestionRecord,
+    type UserQuestionStatus,
 } from "@portable-devshell/harness-contracts";
 
 export interface EventStoreOptions {
@@ -697,6 +700,7 @@ export class EventStore {
             sessions: this.listSessions(),
             threads: this.listThreads(),
             pendingApprovals: this.listPendingApprovals(),
+            pendingQuestions: this.listPendingQuestions(),
             drivers: runtime.drivers,
             instances: runtime.instances,
             channels: runtime.channels,
@@ -726,6 +730,7 @@ export class EventStore {
             items: this.listItems(threadId),
             children: this.listChildThreads(threadId),
             pendingApprovals: this.listPendingApprovals(threadId),
+            pendingQuestions: this.listPendingQuestions(threadId),
             diff,
             diffComments: this.listDiffComments(threadId),
             permissionRules: this.listEffectivePermissionRules(thread.projectId, thread.id),
@@ -982,6 +987,30 @@ export class EventStore {
                       )
                       .all() as DbRow[]);
         return rows.map((row) => this.#rowToApproval(row));
+    }
+
+    // ---- Questions ----
+
+    getQuestion(questionId: string): UserQuestionRecord | undefined {
+        const row = this.#db.prepare("SELECT * FROM questions WHERE id = ?").get(questionId) as
+            DbRow | undefined;
+        return row ? this.#rowToQuestion(row) : undefined;
+    }
+
+    listPendingQuestions(threadId?: string): UserQuestionRecord[] {
+        const rows =
+            threadId !== undefined
+                ? (this.#db
+                      .prepare(
+                          "SELECT * FROM questions WHERE status = 'pending' AND thread_id = ? ORDER BY created_at ASC",
+                      )
+                      .all(threadId) as DbRow[])
+                : (this.#db
+                      .prepare(
+                          "SELECT * FROM questions WHERE status = 'pending' ORDER BY created_at ASC",
+                      )
+                      .all() as DbRow[]);
+        return rows.map((row) => this.#rowToQuestion(row));
     }
 
     // ---- Permission Rules ----
@@ -1495,6 +1524,10 @@ export class EventStore {
             .prepare("SELECT * FROM approvals WHERE status = 'pending'")
             .all() as DbRow[];
 
+        const orphanQuestions = this.#db
+            .prepare("SELECT * FROM questions WHERE status = 'pending'")
+            .all() as DbRow[];
+
         const recoveredTurnIds = new Set<string>();
         const touchedThreadIds = new Set<string>();
         const now = new Date().toISOString();
@@ -1514,6 +1547,24 @@ export class EventStore {
                     projectId: thread?.projectId,
                     sid: thread?.sid,
                     threadId: approval.threadId,
+                },
+            );
+        }
+
+        for (const row of orphanQuestions) {
+            const question = this.#rowToQuestion(row);
+            const cancelled: UserQuestionRecord = {
+                ...question,
+                status: "cancelled",
+                resolvedAt: now,
+            };
+            const thread = this.getThread(question.threadId);
+            this.appendEvent(
+                { type: "question.resolved", question: cancelled },
+                {
+                    projectId: thread?.projectId,
+                    sid: thread?.sid,
+                    threadId: question.threadId,
                 },
             );
         }
@@ -1805,6 +1856,25 @@ export class EventStore {
             );
             CREATE INDEX IF NOT EXISTS idx_approvals_status ON approvals(status);
             CREATE INDEX IF NOT EXISTS idx_approvals_thread ON approvals(thread_id, status);
+
+            CREATE TABLE IF NOT EXISTS questions (
+                id TEXT PRIMARY KEY,
+                thread_id TEXT NOT NULL,
+                turn_id TEXT NOT NULL,
+                source TEXT NOT NULL,
+                prompt TEXT NOT NULL,
+                header TEXT,
+                options_json TEXT,
+                multi_select INTEGER,
+                allow_free_text INTEGER,
+                status TEXT NOT NULL,
+                selected_option_ids_json TEXT,
+                answer TEXT,
+                created_at TEXT NOT NULL,
+                resolved_at TEXT
+            );
+            CREATE INDEX IF NOT EXISTS idx_questions_status ON questions(status);
+            CREATE INDEX IF NOT EXISTS idx_questions_thread ON questions(thread_id, status);
 
             CREATE TABLE IF NOT EXISTS permission_rules (
                 id TEXT PRIMARY KEY,
@@ -2147,6 +2217,10 @@ export class EventStore {
             case "approval.resolved":
                 threadId ??= event.approval.threadId;
                 break;
+            case "question.requested":
+            case "question.resolved":
+                threadId ??= event.question.threadId;
+                break;
             case "memory.upserted":
                 projectId ??= event.memory.projectId;
                 threadId ??= event.memory.threadId;
@@ -2219,6 +2293,7 @@ export class EventStore {
         this.#db.prepare("DELETE FROM turns WHERE thread_id = ?").run(threadId);
         this.#db.prepare("DELETE FROM queued_turns WHERE thread_id = ?").run(threadId);
         this.#db.prepare("DELETE FROM approvals WHERE thread_id = ?").run(threadId);
+        this.#db.prepare("DELETE FROM questions WHERE thread_id = ?").run(threadId);
         this.#db.prepare("DELETE FROM diff_comments WHERE thread_id = ?").run(threadId);
         this.#db.prepare("DELETE FROM permission_rules WHERE thread_id = ?").run(threadId);
         this.#db.prepare("DELETE FROM memories WHERE thread_id = ?").run(threadId);
@@ -2748,6 +2823,62 @@ export class EventStore {
                 return;
             }
 
+            case "question.requested": {
+                const q = event.question;
+                this.#db
+                    .prepare(
+                        `INSERT INTO questions (
+                            id, thread_id, turn_id, source, prompt, header,
+                            options_json, multi_select, allow_free_text,
+                            status, selected_option_ids_json, answer, created_at, resolved_at
+                         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                         ON CONFLICT(id) DO UPDATE SET
+                            status = excluded.status,
+                            selected_option_ids_json = excluded.selected_option_ids_json,
+                            answer = excluded.answer,
+                            resolved_at = excluded.resolved_at`,
+                    )
+                    .run(
+                        q.id,
+                        q.threadId,
+                        q.turnId,
+                        q.source,
+                        q.prompt,
+                        q.header ?? null,
+                        q.options !== undefined ? JSON.stringify(q.options) : null,
+                        q.multiSelect !== undefined ? (q.multiSelect ? 1 : 0) : null,
+                        q.allowFreeText !== undefined ? (q.allowFreeText ? 1 : 0) : null,
+                        q.status,
+                        q.selectedOptionIds !== undefined
+                            ? JSON.stringify(q.selectedOptionIds)
+                            : null,
+                        q.answer ?? null,
+                        q.createdAt,
+                        q.resolvedAt ?? null,
+                    );
+                return;
+            }
+
+            case "question.resolved": {
+                const q = event.question;
+                this.#db
+                    .prepare(
+                        `UPDATE questions
+                         SET status = ?, selected_option_ids_json = ?, answer = ?, resolved_at = ?
+                         WHERE id = ?`,
+                    )
+                    .run(
+                        q.status,
+                        q.selectedOptionIds !== undefined
+                            ? JSON.stringify(q.selectedOptionIds)
+                            : null,
+                        q.answer ?? null,
+                        q.resolvedAt ?? envelope.timestamp,
+                        q.id,
+                    );
+                return;
+            }
+
             case "memory.upserted": {
                 const m = event.memory;
                 this.#db
@@ -3144,6 +3275,38 @@ export class EventStore {
             status: asString(row.status) as ApprovalStatus,
             ...(decision !== undefined ? { decision } : {}),
             ...(reason !== undefined ? { reason } : {}),
+            createdAt: asString(row.created_at),
+            ...(resolvedAt !== undefined ? { resolvedAt } : {}),
+        };
+    }
+
+    #rowToQuestion(row: DbRow): UserQuestionRecord {
+        const header = asOptionalString(row.header);
+        const options = parseOptionalJson<UserQuestionOption[]>(row.options_json);
+        const multiSelect =
+            row.multi_select !== null && row.multi_select !== undefined
+                ? asNumber(row.multi_select) !== 0
+                : undefined;
+        const allowFreeText =
+            row.allow_free_text !== null && row.allow_free_text !== undefined
+                ? asNumber(row.allow_free_text) !== 0
+                : undefined;
+        const selectedOptionIds = parseOptionalJson<string[]>(row.selected_option_ids_json);
+        const answer = typeof row.answer === "string" ? row.answer : undefined;
+        const resolvedAt = asOptionalString(row.resolved_at);
+        return {
+            id: asString(row.id),
+            threadId: asString(row.thread_id),
+            turnId: asString(row.turn_id),
+            source: asString(row.source) as UserQuestionRecord["source"],
+            prompt: asString(row.prompt),
+            ...(header !== undefined ? { header } : {}),
+            ...(options !== undefined ? { options } : {}),
+            ...(multiSelect !== undefined ? { multiSelect } : {}),
+            ...(allowFreeText !== undefined ? { allowFreeText } : {}),
+            status: asString(row.status) as UserQuestionStatus,
+            ...(selectedOptionIds !== undefined ? { selectedOptionIds } : {}),
+            ...(answer !== undefined ? { answer } : {}),
             createdAt: asString(row.created_at),
             ...(resolvedAt !== undefined ? { resolvedAt } : {}),
         };

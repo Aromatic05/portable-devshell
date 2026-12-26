@@ -24,6 +24,7 @@ import {
     type DriverMcpInjection,
     type DriverTurnContext,
     type DriverTurnEvent,
+    type DriverUserInputRequest,
     type ManagedChildProcess,
     type ProcessSpawner,
 } from "@portable-devshell/harness-driver-core";
@@ -33,7 +34,7 @@ import {
     ACP_PROTOCOL_VERSION,
     AcpDriver,
     buildAcpMcpServers,
-    buildNewSessionContextBlock,
+    cleanupManagedAgyStrictAgents,
     ensureManagedAgyStrictAgent,
     extractAcpToolIdentity,
     inferAgyModelContextWindow,
@@ -1023,7 +1024,7 @@ test("AcpDriver injects project instructions and shared memory on new session on
     assert.equal(capturedPrompts.length, 1);
     assert.match(capturedPrompts[0] ?? "", /## Project Instructions/);
     assert.match(capturedPrompts[0] ?? "", /Follow strict TypeScript rules\./);
-    assert.match(capturedPrompts[0] ?? "", /## Shared Memory/);
+    assert.match(capturedPrompts[0] ?? "", /## Relevant Memory/);
     assert.match(capturedPrompts[0] ?? "", /Always run pnpm build before tests\./);
     assert.match(capturedPrompts[0] ?? "", /Fix the bug$/);
 
@@ -1692,7 +1693,7 @@ test("AcpDriver auto-prepends acp arg for agy, sends unadvertised HTTP MCP + _me
         value: "gemini-4-neon-xhigh",
     });
 
-    // Turn 2: session/resume in deferred-proxy mode omits eagerMcpServers while still resending set_config_option
+    // Turn 2: session/resume in deferred-proxy mode ALSO sends eagerMcpServers (eliminates double-lazy) while still resending set_config_option
     const mcpBridgeDeferred: DriverMcpInjection = {
         endpointUrl: "http://127.0.0.1:4555/mcp",
         bearerToken: "agy-tok",
@@ -1714,7 +1715,7 @@ test("AcpDriver auto-prepends acp arg for agy, sends unadvertised HTTP MCP + _me
     const meta2 = sessionCalls[2]?.params._meta as {
         antigravity?: { eagerMcpServers?: string[]; systemPrompt?: { append?: string } };
     };
-    assert.equal(meta2?.antigravity?.eagerMcpServers, undefined);
+    assert.deepEqual(meta2?.antigravity?.eagerMcpServers, ["devshell"]);
     assert.match(meta2?.antigravity?.systemPrompt?.append ?? "", /Use strict types\./u);
     assert.match(meta2?.antigravity?.systemPrompt?.append ?? "", /tool_search/u);
     // resendCurrentValue: true behavior even when currentValue already matches "gemini-4-neon"
@@ -2245,46 +2246,52 @@ test("AcpDriver falls back to text attachment refs when promptCapabilities.image
     assert.equal(slowRes.assistantText, "tick1tick2");
 });
 
-test("parseAgyModelsOutput assigns contextWindow, supportsVision, and isDefault (preferring gemini-4-neon)", () => {
+test("parseAgyModelsOutput assigns contextWindow, supportsVision, and isDefault (honoring default markers without hardcoded model names)", () => {
     assert.equal(inferAgyModelContextWindow("gemini-4-neon"), 1_000_000);
     assert.equal(inferAgyModelContextWindow("claude-opus-5-5"), 200_000);
     assert.equal(inferAgyModelContextWindow("gpt-5.4"), 400_000);
     assert.equal(inferAgyModelContextWindow("orchestrator-neon"), 200_000);
 
-    // Prefers gemini-4-neon even when listed after other models
-    const withNeon = parseAgyModelsOutput(
+    // Honors explicit (default) marker from `agy models` regardless of model name or position
+    const withExplicitDefault = parseAgyModelsOutput(
         [
             "claude-opus-5-5-high\tClaude Opus 5.5 (High)",
             "claude-opus-5-5-max\tClaude Opus 5.5 (Max)",
             "gpt-5.4-medium\tGPT-5.4 (Medium)",
-            "gpt-5.4-high\tGPT-5.4 (High)",
+            "gpt-5.4-high\tGPT-5.4 (High) (default)",
             "gemini-4-neon-medium\tGemini Neon (Medium)",
             "gemini-4-neon-high\tGemini Neon (High)",
         ].join("\n"),
     );
-    assert.equal(withNeon.length, 3);
-    assert.equal(withNeon[0]?.id, "claude-opus-5-5");
-    assert.equal(withNeon[0]?.contextWindow, 200_000);
-    assert.equal(withNeon[0]?.supportsVision, true);
-    assert.equal(withNeon[0]?.isDefault, undefined);
-    assert.equal(withNeon[1]?.id, "gpt-5.4");
-    assert.equal(withNeon[1]?.contextWindow, 400_000);
-    assert.equal(withNeon[1]?.supportsVision, true);
-    assert.equal(withNeon[1]?.isDefault, undefined);
-    assert.equal(withNeon[2]?.id, "gemini-4-neon");
-    assert.equal(withNeon[2]?.contextWindow, 1_000_000);
-    assert.equal(withNeon[2]?.supportsVision, true);
-    assert.equal(withNeon[2]?.isDefault, true);
+    assert.equal(withExplicitDefault.length, 3);
+    assert.equal(withExplicitDefault[0]?.id, "claude-opus-5-5");
+    assert.equal(withExplicitDefault[0]?.contextWindow, 200_000);
+    assert.equal(withExplicitDefault[0]?.supportsVision, true);
+    assert.equal(withExplicitDefault[0]?.isDefault, undefined);
+    assert.equal(withExplicitDefault[1]?.id, "gpt-5.4");
+    assert.equal(withExplicitDefault[1]?.label, "GPT-5.4");
+    assert.equal(withExplicitDefault[1]?.contextWindow, 400_000);
+    assert.equal(withExplicitDefault[1]?.supportsVision, true);
+    assert.equal(withExplicitDefault[1]?.isDefault, true);
+    assert.equal(withExplicitDefault[2]?.id, "gemini-4-neon");
+    assert.equal(withExplicitDefault[2]?.contextWindow, 1_000_000);
+    assert.equal(withExplicitDefault[2]?.supportsVision, true);
+    assert.equal(withExplicitDefault[2]?.isDefault, undefined);
 
-    // Falls back to index 0 when gemini-4-neon is absent
-    const withoutNeon = parseAgyModelsOutput(
-        ["claude-sonnet-4-5\tClaude Sonnet 4.5", "gpt-5.4\tGPT-5.4"].join("\n"),
+    // Without an explicit default marker, falls back to index 0 (never hardcoded to gemini-4-neon)
+    const withoutMarker = parseAgyModelsOutput(
+        [
+            "claude-sonnet-4-5\tClaude Sonnet 4.5",
+            "gpt-5.4\tGPT-5.4",
+            "gemini-4-neon-high\tGemini Neon (High)",
+        ].join("\n"),
     );
-    assert.equal(withoutNeon[0]?.id, "claude-sonnet-4-5");
-    assert.equal(withoutNeon[0]?.isDefault, true);
-    assert.equal(withoutNeon[0]?.contextWindow, 200_000);
-    assert.equal(withoutNeon[1]?.isDefault, undefined);
-    assert.equal(withoutNeon[1]?.contextWindow, 400_000);
+    assert.equal(withoutMarker[0]?.id, "claude-sonnet-4-5");
+    assert.equal(withoutMarker[0]?.isDefault, true);
+    assert.equal(withoutMarker[0]?.contextWindow, 200_000);
+    assert.equal(withoutMarker[1]?.isDefault, undefined);
+    assert.equal(withoutMarker[1]?.contextWindow, 400_000);
+    assert.equal(withoutMarker[2]?.isDefault, undefined);
 });
 
 test("agy devshell-strict writes managed agent file (with/without search_web), passes --agent, and denies non-bridge/non-helper permissions", async () => {
@@ -2298,6 +2305,9 @@ test("agy devshell-strict writes managed agent file (with/without search_web), p
         assert.match(withWebContent, /name: devshell-strict/u);
         assert.match(withWebContent, /excludeDefaultComponents: true/u);
         assert.match(withWebContent, / {2}- search_web/u);
+        assert.match(withWebContent, /ds_file_read/u);
+        assert.match(withWebContent, /ds_bash_run/u);
+        assert.match(withWebContent, /devshell-harness/u);
         const withWebStat = await stat(withWebPath);
         assert.equal(withWebStat.mode & 0o777, 0o600);
 
@@ -2310,9 +2320,10 @@ test("agy devshell-strict writes managed agent file (with/without search_web), p
         const noWebStat = await stat(noWebPath);
         assert.equal(noWebStat.mode & 0o777, 0o600);
 
-        // Full runTurn check: passes --agent devshell-strict-noweb and denies local/search_web tools without prompting
+        // Full runTurn check: passes --agent devshell-strict-noweb, sends eagerMcpServers, and denies local/search_web tools without prompting
         const spawnedArgs: Array<readonly string[]> = [];
         const permOutcomes = new Map<string, Record<string, unknown>>();
+        let capturedStrictNewParams: Record<string, unknown> | undefined;
         let promptId: string | number | undefined;
 
         const spawner: ProcessSpawner = (_cmd, args) => {
@@ -2331,6 +2342,7 @@ test("agy devshell-strict writes managed agent file (with/without search_web), p
                                 },
                             });
                         } else if (msg.method === "session/new") {
+                            capturedStrictNewParams = msg.params as Record<string, unknown>;
                             p.sendJson({
                                 jsonrpc: "2.0",
                                 id: msg.id,
@@ -2452,6 +2464,14 @@ test("agy devshell-strict writes managed agent file (with/without search_web), p
         );
         assert.equal(res.status, "completed");
         assert.deepEqual(spawnedArgs[0], ["acp", "--agent", "devshell-strict-noweb"]);
+        const strictMeta = capturedStrictNewParams?._meta as {
+            antigravity?: { eagerMcpServers?: string[]; systemPrompt?: { append?: string } };
+        };
+        assert.deepEqual(strictMeta?.antigravity?.eagerMcpServers, ["devshell"]);
+        assert.match(
+            strictMeta?.antigravity?.systemPrompt?.append ?? "",
+            /Local filesystem and shell built-in tools are intentionally disabled/u,
+        );
         assert.equal(approvals.length, 0);
         assert.deepEqual(permOutcomes.get("perm-builtin"), {
             outcome: { outcome: "selected", optionId: "deny-sh" },
@@ -2510,12 +2530,18 @@ test("agy devshell-strict writes managed agent file (with/without search_web), p
         );
         assert.equal(resExplicit.status, "completed");
         assert.deepEqual(spawnedArgs[1], ["acp", "--agent", "custom-agent"]);
+
+        // cleanupManagedAgyStrictAgents removes both managed files cleanly and is idempotent
+        await cleanupManagedAgyStrictAgents(tempHome);
+        await assert.rejects(() => stat(withWebPath), /ENOENT/u);
+        await assert.rejects(() => stat(noWebPath), /ENOENT/u);
+        await cleanupManagedAgyStrictAgents(tempHome);
     } finally {
         await rm(tempHome, { recursive: true, force: true });
     }
 });
 
-test("buildAcpMcpServers includes x-harness-tool-exposure header, buildNewSessionContextBlock renders attachedEnvironments and deferred-proxy hint, and devshell-disabled omits MCP bridge", async () => {
+test("buildAcpMcpServers includes x-harness-tool-exposure header, unified devshell_context omits Attached Environments in devshell-disabled, and includes strict/hybrid/remote/PTC guidance", async () => {
     const defaultServers = buildAcpMcpServers({
         endpointUrl: "http://127.0.0.1:4555/mcp",
         bearerToken: "tok-1",
@@ -2549,37 +2575,7 @@ test("buildAcpMcpServers includes x-harness-tool-exposure header, buildNewSessio
         { name: "Authorization", value: "Bearer tok-3" },
     ]);
 
-    // Attached environments only appended when at least one remote environment exists
-    const localOnlyBlock = buildNewSessionContextBlock(undefined, undefined, {
-        primaryInstance: "local",
-        primaryWorkspace: "/repo",
-        attachedEnvironments: [{ instance: "local", workspace: "/repo" }],
-    });
-    assert.equal(localOnlyBlock, undefined);
-
-    const remoteBlock = buildNewSessionContextBlock("Be concise.", undefined, {
-        primaryInstance: "local",
-        primaryWorkspace: "/repo",
-        attachedEnvironments: [
-            { instance: "gpu-box", workspace: "/work" },
-            { instance: "staging" },
-        ],
-        mcpBridge: {
-            endpointUrl: "http://127.0.0.1:4555/mcp",
-            bearerToken: "tok",
-            serverName: "devshell",
-            exposureMode: "deferred-proxy",
-        },
-    });
-    assert.ok(remoteBlock);
-    assert.match(remoteBlock, /## Attached Environments/u);
-    assert.match(remoteBlock, /primary \(local: \/repo\), \(gpu-box: \/work\), \(staging: home\)/u);
-    assert.match(remoteBlock, /ds_\*/u);
-    assert.match(remoteBlock, /tool_search/u);
-    assert.match(remoteBlock, /tool_call/u);
-
-    // devshell-disabled suppresses MCP servers even if mcpBridge was passed
-    let capturedNewParams: Record<string, unknown> | undefined;
+    const capturedSessionNew: Array<Record<string, unknown>> = [];
     const spawner: ProcessSpawner = () =>
         new FakeProcess({
             onMessage: (msg, p) => {
@@ -2590,15 +2586,18 @@ test("buildAcpMcpServers includes x-harness-tool-exposure header, buildNewSessio
                         result: {
                             protocolVersion: 1,
                             agentInfo: { name: "antigravity", version: "1.6.3" },
-                            agentCapabilities: { mcpCapabilities: { http: true } },
+                            agentCapabilities: {
+                                mcpCapabilities: { http: true },
+                                _meta: { antigravity: { systemPrompt: { append: true } } },
+                            },
                         },
                     });
                 } else if (msg.method === "session/new") {
-                    capturedNewParams = msg.params as Record<string, unknown>;
+                    capturedSessionNew.push(msg.params as Record<string, unknown>);
                     p.sendJson({
                         jsonrpc: "2.0",
                         id: msg.id,
-                        result: { sessionId: "disabled-sess-1" },
+                        result: { sessionId: `ctx-sess-${capturedSessionNew.length}` },
                     });
                 } else if (msg.method === "session/prompt") {
                     p.sendJson({
@@ -2611,8 +2610,16 @@ test("buildAcpMcpServers includes x-harness-tool-exposure header, buildNewSessio
         });
 
     const driver = new AcpDriver({ spawner, baseEnv: { PATH: "/usr/bin" } });
-    const { context } = createContext({
-        thread: createThread({ executionMode: "devshell-disabled" }),
+
+    // 1. devshell-disabled suppresses MCP servers AND omits Attached Environments / <devshell_context>
+    const disabledCtx = createContext({
+        thread: createThread({ id: "t-disabled", executionMode: "devshell-disabled" }),
+        projectInstructions: "Plain project instructions only.",
+        attachedEnvironments: [
+            { instance: "gpu-box", workspace: "/work" },
+            { instance: "staging" },
+        ],
+        enableProgrammaticToolCalling: true,
         mcpBridge: {
             endpointUrl: "http://127.0.0.1:4555/mcp",
             bearerToken: "tok",
@@ -2620,10 +2627,97 @@ test("buildAcpMcpServers includes x-harness-tool-exposure header, buildNewSessio
             exposureMode: "eager",
         },
     });
-    const res = await driver.runTurn(createInstance({ command: "agy", args: ["acp"] }), context);
-    assert.equal(res.status, "completed");
-    assert.deepEqual(capturedNewParams?.mcpServers, []);
-    assert.equal(capturedNewParams?._meta, undefined);
+    const resDisabled = await driver.runTurn(
+        createInstance({ command: "agy", args: ["acp"] }),
+        disabledCtx.context,
+    );
+    assert.equal(resDisabled.status, "completed");
+    assert.deepEqual(capturedSessionNew[0]?.mcpServers, []);
+    const disabledMeta = capturedSessionNew[0]?._meta as {
+        antigravity?: { eagerMcpServers?: string[]; systemPrompt?: { append?: string } };
+    };
+    assert.equal(disabledMeta?.antigravity?.eagerMcpServers, undefined);
+    assert.match(
+        disabledMeta?.antigravity?.systemPrompt?.append ?? "",
+        /Plain project instructions only\./u,
+    );
+    assert.doesNotMatch(
+        disabledMeta?.antigravity?.systemPrompt?.append ?? "",
+        /Attached Environments|<devshell_context>|ds_code_eval|tool_search/u,
+    );
+
+    // 2. devshell-disabled without projectInstructions/memory omits _meta completely
+    const disabledEmptyCtx = createContext({
+        thread: createThread({ id: "t-disabled-empty", executionMode: "devshell-disabled" }),
+        attachedEnvironments: [{ instance: "gpu-box", workspace: "/work" }],
+        mcpBridge: {
+            endpointUrl: "http://127.0.0.1:4555/mcp",
+            bearerToken: "tok",
+            serverName: "devshell",
+            exposureMode: "eager",
+        },
+    });
+    const resDisabledEmpty = await driver.runTurn(
+        createInstance({ command: "agy", args: ["acp"] }),
+        disabledEmptyCtx.context,
+    );
+    assert.equal(resDisabledEmpty.status, "completed");
+    assert.equal(capturedSessionNew[1]?._meta, undefined);
+
+    // 3. local-hybrid renders local-vs-remote guidance, Attached Environments, deferred-proxy, PTC, AND eagerMcpServers
+    const hybridCtx = createContext({
+        thread: createThread({ id: "t-hybrid", executionMode: "local-hybrid" }),
+        projectInstructions: "Be concise.",
+        attachedEnvironments: [
+            { instance: "gpu-box", workspace: "/work" },
+            { instance: "staging" },
+        ],
+        enableProgrammaticToolCalling: true,
+        mcpBridge: {
+            endpointUrl: "http://127.0.0.1:4555/mcp",
+            bearerToken: "tok",
+            serverName: "devshell-harness",
+            exposureMode: "deferred-proxy",
+        },
+    });
+    const resHybrid = await driver.runTurn(
+        createInstance({ command: "agy", args: ["acp"] }),
+        hybridCtx.context,
+    );
+    assert.equal(resHybrid.status, "completed");
+    const hybridMeta = capturedSessionNew[2]?._meta as {
+        antigravity?: { eagerMcpServers?: string[]; systemPrompt?: { append?: string } };
+    };
+    assert.deepEqual(hybridMeta?.antigravity?.eagerMcpServers, ["devshell-harness"]);
+    const hybridPrompt = hybridMeta?.antigravity?.systemPrompt?.append ?? "";
+    assert.match(hybridPrompt, /Prefer native built-in tools/u);
+    assert.match(hybridPrompt, /## Attached Environments/u);
+    assert.match(hybridPrompt, /`gpu-box`: workspace=\/work/u);
+    assert.match(hybridPrompt, /`staging`/u);
+    assert.match(hybridPrompt, /tool_search/u);
+    assert.match(hybridPrompt, /ds_code_eval/u);
+
+    // 4. non-strict deferred mode omits eagerMcpServers
+    const deferredOnlyCtx = createContext({
+        thread: createThread({ id: "t-deferred", executionMode: "local-hybrid" }),
+        mcpBridge: {
+            endpointUrl: "http://127.0.0.1:4555/mcp",
+            bearerToken: "tok",
+            serverName: "devshell-harness",
+            exposureMode: "deferred",
+        },
+    });
+    const resDeferred = await driver.runTurn(
+        createInstance({ command: "agy", args: ["acp"] }),
+        deferredOnlyCtx.context,
+    );
+    assert.equal(resDeferred.status, "completed");
+    const deferredMeta = capturedSessionNew[3]?._meta as {
+        antigravity?: { eagerMcpServers?: string[] };
+    };
+    assert.equal(deferredMeta?.antigravity?.eagerMcpServers, undefined);
+
+    await driver.dispose();
 });
 
 test("extractAcpToolIdentity and session/update enrich invoke_subagent and swarm summaries", async () => {
@@ -2727,4 +2821,343 @@ test("extractAcpToolIdentity and session/update enrich invoke_subagent and swarm
     assert.equal(approvals.length, 1);
     assert.equal(approvals[0]?.toolName, "swarm");
     assert.equal(approvals[0]?.summary, "Swarm add: reviewer");
+});
+
+test("AcpDriver WarmProcessPool reuses a live process across consecutive turns on the same thread, evicts on executionMode change, and closes on dispose", async () => {
+    const tempHome = await mkdtemp(join(tmpdir(), "devshell-acp-warm-home-"));
+    try {
+        let spawnCount = 0;
+        const spawnedProcs: FakeProcess[] = [];
+        const methodsByProc: Array<string[]> = [];
+
+        const spawner: ProcessSpawner = () => {
+            spawnCount += 1;
+            const procIndex = spawnCount - 1;
+            const methods: string[] = [];
+            methodsByProc.push(methods);
+            const proc = new FakeProcess({
+                onMessage: (msg, p) => {
+                    if (typeof msg.method !== "string") return;
+                    methods.push(msg.method);
+                    if (msg.method === "initialize") {
+                        p.sendJson({
+                            jsonrpc: "2.0",
+                            id: msg.id,
+                            result: {
+                                protocolVersion: 1,
+                                agentInfo: { name: "antigravity", version: "1.6.3" },
+                                agentCapabilities: {
+                                    loadSession: true,
+                                    sessionCapabilities: { resume: {} },
+                                },
+                            },
+                        });
+                    } else if (msg.method === "session/new") {
+                        p.sendJson({
+                            jsonrpc: "2.0",
+                            id: msg.id,
+                            result: { sessionId: `warm-sess-${procIndex + 1}` },
+                        });
+                    } else if (msg.method === "session/resume") {
+                        const params = msg.params as { sessionId?: string };
+                        p.sendJson({
+                            jsonrpc: "2.0",
+                            id: msg.id,
+                            result: { sessionId: params.sessionId ?? `warm-sess-${procIndex + 1}` },
+                        });
+                    } else if (msg.method === "session/prompt") {
+                        const params = msg.params as { prompt?: Array<{ text?: string }> };
+                        const text = params.prompt?.[0]?.text ?? "";
+                        p.sendJson({
+                            jsonrpc: "2.0",
+                            method: "session/update",
+                            params: {
+                                sessionId: `warm-sess-${procIndex + 1}`,
+                                update: {
+                                    sessionUpdate: "agent_message_chunk",
+                                    content: { type: "text", text: `reply:${text}` },
+                                },
+                            },
+                        });
+                        p.sendJson({
+                            jsonrpc: "2.0",
+                            id: msg.id,
+                            result: { stopReason: "end_turn" },
+                        });
+                    }
+                },
+            });
+            spawnedProcs.push(proc);
+            return proc;
+        };
+
+        const driver = new AcpDriver({
+            spawner,
+            baseEnv: { PATH: "/usr/bin", HOME: tempHome },
+            warmProcessIdleTtlMs: 60_000,
+        });
+        const instance = createInstance({ command: "agy", args: ["acp"] });
+
+        // Turn 1: cold start spawns process #1
+        const t1 = createContext({
+            thread: createThread({ id: "thread-warm-1", executionMode: "local-hybrid" }),
+            turnId: "turn-1",
+            inputText: "first",
+        });
+        const r1 = await driver.runTurn(instance, t1.context);
+        assert.equal(r1.status, "completed");
+        assert.equal(r1.externalSessionId, "warm-sess-1");
+        assert.equal(spawnCount, 1);
+        assert.equal(spawnedProcs[0]?.killed, false);
+
+        // Turn 2: same threadId + same fingerprint reuses process #1 (spawnCount stays 1!)
+        const t2 = createContext({
+            thread: createThread({
+                id: "thread-warm-1",
+                executionMode: "local-hybrid",
+                externalSessionId: "warm-sess-1",
+            }),
+            turnId: "turn-2",
+            inputText: "second",
+        });
+        const r2 = await driver.runTurn(instance, t2.context);
+        assert.equal(r2.status, "completed");
+        assert.equal(r2.assistantText, "reply:second");
+        assert.equal(spawnCount, 1);
+        assert.deepEqual(methodsByProc[0], [
+            "initialize",
+            "session/new",
+            "session/prompt",
+            "session/prompt",
+        ]);
+        assert.ok(
+            t2.events.some((e) => e.type === "startup_phase" && e.phase === "reusing_acp"),
+            "Warm turn should emit reusing_acp startup phase",
+        );
+
+        // Turn 3: changing executionMode evicts process #1 and spawns process #2
+        const t3 = createContext({
+            thread: createThread({
+                id: "thread-warm-1",
+                executionMode: "devshell-strict",
+                externalSessionId: "warm-sess-1",
+            }),
+            turnId: "turn-3",
+            inputText: "third",
+        });
+        const r3 = await driver.runTurn(instance, t3.context);
+        assert.equal(r3.status, "completed");
+        assert.equal(spawnCount, 2);
+        assert.equal(spawnedProcs[0]?.killed, true);
+        assert.equal(spawnedProcs[1]?.killed, false);
+
+        // dispose() terminates any remaining warm process cleanly
+        await driver.dispose();
+        assert.equal(spawnedProcs[1]?.killed, true);
+    } finally {
+        await rm(tempHome, { recursive: true, force: true });
+    }
+});
+
+test("AcpDriver routes ask_question (interaction_*) and elicitation/create through context.requestUserInput and handles mid-turn token_usage updates", async () => {
+    let interactionOutcome: Record<string, unknown> | undefined;
+    let askQuestionOutcome: Record<string, unknown> | undefined;
+    let elicitationOutcome: Record<string, unknown> | undefined;
+    let elicitationCancelOutcome: Record<string, unknown> | undefined;
+    let promptId: string | number | undefined;
+
+    const spawner: ProcessSpawner = () =>
+        new FakeProcess({
+            onMessage: (msg, p) => {
+                if (typeof msg.method === "string") {
+                    if (msg.method === "initialize") {
+                        p.sendJson({
+                            jsonrpc: "2.0",
+                            id: msg.id,
+                            result: {
+                                protocolVersion: 1,
+                                agentInfo: { name: "antigravity", version: "1.6.3" },
+                                agentCapabilities: {},
+                            },
+                        });
+                    } else if (msg.method === "session/new") {
+                        p.sendJson({
+                            jsonrpc: "2.0",
+                            id: msg.id,
+                            result: { sessionId: "ui-sess-1" },
+                        });
+                    } else if (msg.method === "session/prompt") {
+                        promptId = msg.id as string | number;
+                        // Mid-turn tokenUsage update in session/update
+                        p.sendJson({
+                            jsonrpc: "2.0",
+                            method: "session/update",
+                            params: {
+                                sessionId: "ui-sess-1",
+                                update: {
+                                    sessionUpdate: "usage_update",
+                                    tokenUsage: {
+                                        inputTokens: 420,
+                                        outputTokens: 85,
+                                        cachedTokens: 120,
+                                    },
+                                },
+                            },
+                        });
+                        // 1. interaction_* request -> routed to requestUserInput (source: "driver")
+                        p.sendJson({
+                            jsonrpc: "2.0",
+                            id: "q-interaction",
+                            method: "session/request_permission",
+                            params: {
+                                sessionId: "ui-sess-1",
+                                toolCall: {
+                                    toolCallId: "interaction_99",
+                                    title: "Pick a test runner",
+                                },
+                                options: [
+                                    { optionId: "opt-node", name: "node:test" },
+                                    { optionId: "opt-vitest", name: "Vitest" },
+                                ],
+                            },
+                        });
+                    }
+                } else if (msg.id === "q-interaction") {
+                    interactionOutcome = msg.result as Record<string, unknown>;
+                    // 2. ask_question toolName with free-text answer matching option name
+                    p.sendJson({
+                        jsonrpc: "2.0",
+                        id: "q-ask",
+                        method: "session/request_permission",
+                        params: {
+                            sessionId: "ui-sess-1",
+                            toolCall: {
+                                toolCallId: "tc-ask-1",
+                                toolName: "ask_question",
+                                title: "Deploy now?",
+                            },
+                            options: [
+                                { optionId: "opt-yes", name: "Yes" },
+                                { optionId: "opt-no", name: "No" },
+                            ],
+                        },
+                    });
+                } else if (msg.id === "q-ask") {
+                    askQuestionOutcome = msg.result as Record<string, unknown>;
+                    // 3. elicitation/create accepted with schema enum options
+                    p.sendJson({
+                        jsonrpc: "2.0",
+                        id: "elicit-accept",
+                        method: "elicitation/create",
+                        params: {
+                            mode: "form",
+                            message: "Select target environment",
+                            requestedSchema: {
+                                properties: {
+                                    env: {
+                                        title: "Target environment?",
+                                        enum: ["staging", "prod"],
+                                        enumNames: ["Staging", "Production"],
+                                    },
+                                },
+                            },
+                        },
+                    });
+                } else if (msg.id === "elicit-accept") {
+                    elicitationOutcome = msg.result as Record<string, unknown>;
+                    // 4. elicitation/create cancelled by user
+                    p.sendJson({
+                        jsonrpc: "2.0",
+                        id: "elicit-cancel",
+                        method: "elicitation/create",
+                        params: {
+                            mode: "form",
+                            message: "Optional notes?",
+                        },
+                    });
+                } else if (msg.id === "elicit-cancel") {
+                    elicitationCancelOutcome = msg.result as Record<string, unknown>;
+                    p.sendJson({
+                        jsonrpc: "2.0",
+                        id: promptId,
+                        result: { stopReason: "end_turn" },
+                    });
+                }
+            },
+        });
+
+    const receivedRequests: DriverUserInputRequest[] = [];
+    const driver = new AcpDriver({
+        spawner,
+        baseEnv: { PATH: "/usr/bin" },
+        warmProcessIdleTtlMs: 0,
+    });
+
+    const { context, events, approvals } = createContext({
+        requestUserInput: async (req) => {
+            receivedRequests.push(req);
+            if (receivedRequests.length === 1) {
+                return { cancelled: false, selectedOptionIds: ["opt-vitest"] };
+            }
+            if (receivedRequests.length === 2) {
+                return { cancelled: false, answer: "No" };
+            }
+            if (receivedRequests.length === 3) {
+                return { cancelled: false, selectedOptionIds: ["prod"] };
+            }
+            return { cancelled: true };
+        },
+    });
+
+    const res = await driver.runTurn(createInstance({ command: "agy", args: ["acp"] }), context);
+    assert.equal(res.status, "completed");
+    assert.equal(approvals.length, 0);
+
+    // 4 interactive prompts received via requestUserInput
+    assert.equal(receivedRequests.length, 4);
+    assert.equal(receivedRequests[0]?.source, "driver");
+    assert.equal(receivedRequests[0]?.prompt, "Pick a test runner");
+    assert.deepEqual(receivedRequests[0]?.options, [
+        { id: "opt-node", label: "node:test" },
+        { id: "opt-vitest", label: "Vitest" },
+    ]);
+    assert.deepEqual(interactionOutcome, {
+        outcome: { outcome: "selected", optionId: "opt-vitest" },
+    });
+
+    assert.equal(receivedRequests[1]?.source, "driver");
+    assert.deepEqual(askQuestionOutcome, {
+        outcome: { outcome: "selected", optionId: "opt-no" },
+    });
+
+    assert.equal(receivedRequests[2]?.source, "driver");
+    assert.equal(receivedRequests[2]?.prompt, "Target environment?");
+    assert.equal(receivedRequests[2]?.header, "Select target environment");
+    assert.deepEqual(receivedRequests[2]?.options, [
+        { id: "staging", label: "Staging" },
+        { id: "prod", label: "Production" },
+    ]);
+    assert.deepEqual(elicitationOutcome, {
+        action: "accept",
+        content: { answer: "prod" },
+    });
+
+    assert.deepEqual(elicitationCancelOutcome, { action: "cancel" });
+
+    // Mid-turn token_usage emitted and returned on turn result
+    const usageEvents = events.filter(
+        (e): e is Extract<DriverTurnEvent, { type: "token_usage" }> => e.type === "token_usage",
+    );
+    assert.equal(usageEvents.length, 1);
+    assert.deepEqual(usageEvents[0], {
+        type: "token_usage",
+        inputTokens: 420,
+        outputTokens: 85,
+        cachedTokens: 120,
+    });
+    assert.deepEqual(res.tokenUsage, {
+        inputTokens: 420,
+        outputTokens: 85,
+        cachedTokens: 120,
+    });
 });

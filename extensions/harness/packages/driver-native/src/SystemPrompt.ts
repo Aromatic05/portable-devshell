@@ -14,7 +14,6 @@ export const DEFAULT_NATIVE_SYSTEM_PROMPT = [
     "- Read relevant files before modifying code; never guess file contents or APIs.",
     "- Keep changes minimal, focused, and consistent with repository conventions.",
     "- Prefer dedicated file tools (`ds_file_read`, `ds_file_glob`, `ds_file_grep`) over shell commands (`cat`, `find`, `grep`), and issue independent read-only tool calls in parallel.",
-    "- For multi-step tasks, track progress with `plan_update` (and inspect with `plan_read`) so your checklist persists across turns and compaction.",
     "- When editing files with `ds_file_edit`, always read the target file first and format patches using `*** Begin Patch` / `*** Update File: <path>` / `*** End Patch` with exact context lines.",
     "- Verify code changes with appropriate build, lint, or test commands when available.",
     "- Report exact file paths, command results, and any unresolved issues clearly and concisely.",
@@ -300,6 +299,11 @@ function buildToolGuidanceSection(tools: readonly DriverToolDescriptor[]): strin
             "- `ds_code_eval`: Run short programmatic scripts to batch multi-file reads, searches, or cross-environment inspections in a single round-trip.",
         );
     }
+    if (names.has("ask_user")) {
+        lines.push(
+            "- `ask_user`: Ask the user a concise clarifying question (with optional choices) when blocked by genuine ambiguity.",
+        );
+    }
     if (names.has("tool_search") && names.has("tool_call")) {
         const deferredExamples = names.has("ds_code_eval")
             ? "background tasks `ds_task_*`, remote/extension tools, memory, board, and subagent management"
@@ -317,23 +321,42 @@ function buildAttachedEnvironmentsSection(
     primaryInstance: string,
     primaryWorkspace: string | undefined,
     attachedEnvironments: readonly ProjectAttachedEnvironment[] | undefined,
+    availableRemoteInstances?: readonly string[],
 ): string | undefined {
-    if (!attachedEnvironments || attachedEnvironments.length === 0) return undefined;
-    const seen = new Set<string>([primaryInstance]);
-    const remotes: ProjectAttachedEnvironment[] = [];
-    for (const env of attachedEnvironments) {
-        const instance = env.instance.trim();
-        if (!instance || seen.has(instance)) continue;
-        seen.add(instance);
-        remotes.push(env);
-    }
-    if (remotes.length === 0) return undefined;
-
     const primaryEntry = `${primaryInstance}: ${primaryWorkspace?.trim() || "home"} (primary)`;
-    const remoteEntries = remotes.map(
-        (env) => `${env.instance.trim()}: ${env.workspace?.trim() || "home"}`,
-    );
-    return `## Attached Environments\n${[primaryEntry, ...remoteEntries].join(", ")} — pass \`instance\` on supported \`ds_*\` tools to target a remote environment.`;
+
+    if (attachedEnvironments && attachedEnvironments.length > 0) {
+        const seen = new Set<string>([primaryInstance]);
+        const remotes: ProjectAttachedEnvironment[] = [];
+        for (const env of attachedEnvironments) {
+            const instance = env.instance.trim();
+            if (!instance || seen.has(instance)) continue;
+            seen.add(instance);
+            remotes.push(env);
+        }
+        if (remotes.length > 0) {
+            const remoteEntries = remotes.map(
+                (env) => `${env.instance.trim()}: ${env.workspace?.trim() || "home"}`,
+            );
+            return `## Attached Environments\n${[primaryEntry, ...remoteEntries].join(", ")} — pass \`instance\` on supported \`ds_*\` tools to target a remote environment (omit \`instance\` for the primary workspace; never pass a filesystem path as \`instance\`).`;
+        }
+    }
+
+    if (availableRemoteInstances && availableRemoteInstances.length > 0) {
+        const seen = new Set<string>([primaryInstance]);
+        const remoteNames: string[] = [];
+        for (const raw of availableRemoteInstances) {
+            const name = raw.trim();
+            if (!name || seen.has(name)) continue;
+            seen.add(name);
+            remoteNames.push(name);
+        }
+        if (remoteNames.length > 0) {
+            return `## Attached Environments\n${[primaryEntry, ...remoteNames].join(", ")} — pass \`instance\` on supported \`ds_*\` tools to target a remote environment (omit \`instance\` for the primary workspace; never pass a filesystem path as \`instance\`).`;
+        }
+    }
+
+    return undefined;
 }
 
 export interface BuildNativeSystemPromptOptions {
@@ -341,6 +364,7 @@ export interface BuildNativeSystemPromptOptions {
     thread: ThreadRecord;
     tools: readonly DriverToolDescriptor[];
     attachedEnvironments?: readonly ProjectAttachedEnvironment[];
+    availableRemoteInstances?: readonly string[];
     primaryInstance?: string;
     discoverWorkspaceFiles?: boolean;
     enableProgrammaticToolCalling?: boolean;
@@ -369,7 +393,9 @@ export async function buildNativeSystemPrompt(
         sections.push(toolGuidance);
     }
 
-    if (options.enableProgrammaticToolCalling === true) {
+    const isDevShellDisabled = thread.executionMode === "devshell-disabled";
+
+    if (!isDevShellDisabled && options.enableProgrammaticToolCalling === true) {
         sections.push(
             [
                 "## Batch / Programmatic Tool Calling (PTC)",
@@ -394,13 +420,16 @@ export async function buildNativeSystemPrompt(
     }
     sections.push(`## Workspace & Runtime Context\n${envLines.join("\n")}`);
 
-    const attachedEnvsSection = buildAttachedEnvironmentsSection(
-        primaryInstance,
-        cwd,
-        options.attachedEnvironments,
-    );
-    if (attachedEnvsSection) {
-        sections.push(attachedEnvsSection);
+    if (!isDevShellDisabled) {
+        const attachedEnvsSection = buildAttachedEnvironmentsSection(
+            primaryInstance,
+            cwd,
+            options.attachedEnvironments,
+            options.availableRemoteInstances,
+        );
+        if (attachedEnvsSection) {
+            sections.push(attachedEnvsSection);
+        }
     }
 
     if (workspaceCtx && workspaceCtx.instructions.length > 0) {

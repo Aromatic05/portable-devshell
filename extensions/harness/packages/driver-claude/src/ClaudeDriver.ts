@@ -13,31 +13,34 @@ import type {
     DriverUsageLimits,
     ExecutionMode,
     JsonValue,
-    MemoryRecord,
     ModelDescriptor,
-    ProjectAttachedEnvironment,
     ReasoningEffort,
     SlashCommandDescriptor,
     TokenUsage,
     ToolCallSource,
     UsageQuotaWindow,
+    UserQuestionOption,
 } from "@portable-devshell/harness-contracts";
 import {
     asBoolean,
     asNumber,
     asString,
+    buildDevShellContextBlock,
     defaultProcessSpawner,
     isRecord,
     stripAmbientCredentials,
     terminateChildProcess,
     toJsonValue,
+    WarmProcessPool,
     type DriverHealthStatus,
     type DriverMcpInjection,
     type DriverTurnContext,
     type DriverTurnResult,
+    type DriverUserInputResponse,
     type EngineDriver,
     type ManagedChildProcess,
     type ProcessSpawner,
+    type WarmProcessHandle,
 } from "@portable-devshell/harness-driver-core";
 
 import {
@@ -139,6 +142,7 @@ export interface ClaudeDriverOptions {
     probeTimeoutMs?: number;
     tempDir?: string;
     abortGraceMs?: number;
+    warmProcessIdleTtlMs?: number;
     hasManagedMcpConfig?: () => Promise<boolean>;
 }
 
@@ -227,11 +231,350 @@ export const CLAUDE_STRICT_HELPER_TOOLS: readonly string[] = [
 
 export const CLAUDE_STRICT_WEB_TOOLS: readonly string[] = ["WebSearch", "WebFetch"];
 
+const CLAUDE_STRICT_DISALLOWED_BUILTINS: ReadonlySet<string> = new Set([
+    "Bash",
+    "Edit",
+    "Write",
+    "Read",
+    "MultiEdit",
+    "NotebookEdit",
+    "Glob",
+    "Grep",
+    "Agent",
+    "Task",
+]);
+
+const CLAUDE_STRICT_ALWAYS_HELPERS: ReadonlySet<string> = new Set([
+    "Skill",
+    "ToolSearch",
+    "TodoWrite",
+]);
+
+const CLAUDE_STRICT_WEB_HELPER_SET: ReadonlySet<string> = new Set(CLAUDE_STRICT_WEB_TOOLS);
+
+const CLAUDE_STRICT_BUILTIN_DENY_MESSAGE =
+    "Local filesystem/shell built-in tools are disabled in Full DevShell mode. Use mcp__devshell-harness__ds_* tools instead.";
+
+const CLAUDE_ASK_USER_CANCELLED_MESSAGE = "User cancelled interactive question.";
+
 export function buildClaudeStrictToolsWhitelist(strictKeepWebSearch?: boolean): string {
     return [
         ...CLAUDE_STRICT_HELPER_TOOLS,
         ...(strictKeepWebSearch !== false ? CLAUDE_STRICT_WEB_TOOLS : []),
     ].join(",");
+}
+
+function resolveEffectiveApprovalProfile(
+    instance: DriverInstanceConfig,
+    context: DriverTurnContext,
+): ApprovalProfile {
+    return (
+        context.approvalProfile ??
+        context.thread.approvalProfile ??
+        instance.defaultApprovalProfile ??
+        "supervised"
+    );
+}
+
+function isDevShellHarnessMcpTool(toolName: string, mcpBridge?: DriverMcpInjection): boolean {
+    if (toolName.startsWith("mcp__devshell-harness__")) {
+        return true;
+    }
+    if (mcpBridge && toolName.startsWith(`mcp__${mcpBridge.serverName}__`)) {
+        return true;
+    }
+    return false;
+}
+
+function isAllowedStrictHelperTool(
+    toolName: string,
+    executionMode: ExecutionMode,
+    strictKeepWebSearch?: boolean,
+): boolean {
+    if (CLAUDE_STRICT_ALWAYS_HELPERS.has(toolName)) {
+        return true;
+    }
+    if (CLAUDE_STRICT_WEB_HELPER_SET.has(toolName)) {
+        return executionMode !== "devshell-strict" || strictKeepWebSearch !== false;
+    }
+    return false;
+}
+
+interface ParsedAskUserQuestion {
+    readonly question: string;
+    readonly header?: string;
+    readonly options?: readonly UserQuestionOption[];
+    readonly optionIdToLabel: ReadonlyMap<string, string>;
+    readonly multiSelect?: boolean;
+}
+
+function parseAskUserOptions(rawOptions: unknown): {
+    options?: readonly UserQuestionOption[];
+    optionIdToLabel: Map<string, string>;
+} {
+    const optionIdToLabel = new Map<string, string>();
+    if (!Array.isArray(rawOptions) || rawOptions.length === 0) {
+        return { optionIdToLabel };
+    }
+    const options: UserQuestionOption[] = [];
+    for (let i = 0; i < rawOptions.length; i += 1) {
+        const item = rawOptions[i];
+        if (!isRecord(item)) continue;
+        const label = asString(item.label)?.trim();
+        if (!label) continue;
+        const rawId = asString(item.id)?.trim();
+        let id = rawId && !optionIdToLabel.has(rawId) ? rawId : label;
+        if (optionIdToLabel.has(id)) {
+            id = `${label}#${i + 1}`;
+        }
+        const description = asString(item.description)?.trim() || undefined;
+        optionIdToLabel.set(id, label);
+        options.push({
+            id,
+            label,
+            ...(description ? { description } : {}),
+        });
+    }
+    return {
+        ...(options.length > 0 ? { options } : {}),
+        optionIdToLabel,
+    };
+}
+
+function parseAskUserQuestions(input: JsonValue, fallbackPrompt: string): ParsedAskUserQuestion[] {
+    const inputObj = isRecord(input) ? input : {};
+    const questions: ParsedAskUserQuestion[] = [];
+
+    if (Array.isArray(inputObj.questions)) {
+        for (const rawQ of inputObj.questions) {
+            if (!isRecord(rawQ)) continue;
+            const question = asString(rawQ.question)?.trim();
+            if (!question) continue;
+            const header = asString(rawQ.header)?.trim() || undefined;
+            const multiSelect = asBoolean(rawQ.multiSelect) ?? asBoolean(rawQ.multi_select);
+            const { options, optionIdToLabel } = parseAskUserOptions(rawQ.options);
+            questions.push({
+                question,
+                ...(header ? { header } : {}),
+                ...(options ? { options } : {}),
+                optionIdToLabel,
+                ...(multiSelect !== undefined ? { multiSelect } : {}),
+            });
+        }
+    }
+
+    if (questions.length === 0) {
+        const singleQuestion = asString(inputObj.question)?.trim() || fallbackPrompt;
+        const header = asString(inputObj.header)?.trim() || undefined;
+        const multiSelect = asBoolean(inputObj.multiSelect) ?? asBoolean(inputObj.multi_select);
+        const { options, optionIdToLabel } = parseAskUserOptions(inputObj.options);
+        questions.push({
+            question: singleQuestion,
+            ...(header ? { header } : {}),
+            ...(options ? { options } : {}),
+            optionIdToLabel,
+            ...(multiSelect !== undefined ? { multiSelect } : {}),
+        });
+    }
+
+    return questions;
+}
+
+function formatUserInputAnswer(
+    response: DriverUserInputResponse,
+    optionIdToLabel: ReadonlyMap<string, string>,
+): string {
+    const selectedLabels: string[] = [];
+    if (response.selectedOptionIds) {
+        for (const id of response.selectedOptionIds) {
+            const resolved = (optionIdToLabel.get(id) ?? id).trim();
+            if (resolved && !selectedLabels.includes(resolved)) {
+                selectedLabels.push(resolved);
+            }
+        }
+    }
+    const freeText = response.answer?.trim() ?? "";
+    if (selectedLabels.length > 0) {
+        const joined = selectedLabels.join(", ");
+        if (!freeText || freeText === joined || selectedLabels.includes(freeText)) {
+            return joined;
+        }
+        return `${joined}; ${freeText}`;
+    }
+    return freeText;
+}
+
+function normalizeFingerprintHeaders(
+    headers?: Record<string, string>,
+): ReadonlyArray<readonly [string, string]> | null {
+    if (!headers) return null;
+    const entries: Array<readonly [string, string]> = [];
+    for (const [key, value] of Object.entries(headers)) {
+        if (key.toLowerCase() === "authorization") continue;
+        entries.push([key, value]);
+    }
+    entries.sort(([a], [b]) => a.localeCompare(b));
+    return entries.length > 0 ? entries : null;
+}
+
+class WarmClaudeProcessHandle implements WarmProcessHandle {
+    readonly child: ManagedChildProcess;
+    sessionId?: string;
+    activeModel?: string;
+
+    private readonly abortGraceMs: number;
+    private readonly mcpHandle?: McpConfigHandle;
+    private readonly stdoutDecoder = new StringDecoder("utf8");
+    private readonly stderrDecoder = new StringDecoder("utf8");
+    private stdoutBuffer = "";
+    private stderrBuffer = "";
+    private exited = false;
+    private closed = false;
+    private exitCode: number | null = null;
+    private exitSignal: NodeJS.Signals | null = null;
+    private spawnError?: Error;
+    private onLine?: (line: string) => void;
+    private onExit?: (code: number | null, signal: NodeJS.Signals | null, error?: Error) => void;
+    private mcpCleanupPromise?: Promise<void>;
+    private closePromise?: Promise<void>;
+
+    constructor(
+        child: ManagedChildProcess,
+        abortGraceMs: number,
+        mcpHandle?: McpConfigHandle,
+        initialSessionId?: string,
+        initialModel?: string,
+    ) {
+        this.child = child;
+        this.abortGraceMs = abortGraceMs;
+        this.mcpHandle = mcpHandle;
+        this.sessionId = initialSessionId;
+        this.activeModel = initialModel;
+
+        child.stdout?.on("data", (chunk: Buffer | string) => {
+            this.stdoutBuffer +=
+                typeof chunk === "string" ? chunk : this.stdoutDecoder.write(chunk);
+            this.drainStdout(false);
+        });
+
+        child.stderr?.on("data", (chunk: Buffer | string) => {
+            if (this.stderrBuffer.length < 16_384) {
+                this.stderrBuffer +=
+                    typeof chunk === "string" ? chunk : this.stderrDecoder.write(chunk);
+            }
+        });
+
+        child.stdin?.on("error", () => {
+            // Ignore EPIPE when child exits before stdin closes.
+        });
+
+        child.once("error", (error) => {
+            this.spawnError = error;
+            this.exited = true;
+            if (this.onExit) {
+                this.onExit(null, null, error);
+            } else {
+                void this.cleanupMcpDir();
+            }
+        });
+
+        child.once("close", (code, signal) => {
+            this.exited = true;
+            this.exitCode = code;
+            this.exitSignal = signal;
+            if (this.stderrBuffer.length < 16_384) {
+                this.stderrBuffer += this.stderrDecoder.end();
+            }
+            this.drainStdout(true);
+            if (this.onExit) {
+                this.onExit(code, signal, this.spawnError);
+            } else {
+                void this.cleanupMcpDir();
+            }
+        });
+    }
+
+    get hasExited(): boolean {
+        return this.exited;
+    }
+
+    get lastStderr(): string {
+        return this.stderrBuffer;
+    }
+
+    attachTurn(
+        onLine: (line: string) => void,
+        onExit: (code: number | null, signal: NodeJS.Signals | null, error?: Error) => void,
+    ): void {
+        this.stderrBuffer = "";
+        this.onLine = onLine;
+        this.onExit = onExit;
+        if (this.stdoutBuffer.length > 0) {
+            this.drainStdout(false);
+        }
+        if (this.exited) {
+            onExit(this.exitCode, this.exitSignal, this.spawnError);
+        }
+    }
+
+    detachTurn(): void {
+        this.onLine = undefined;
+        this.onExit = undefined;
+    }
+
+    isAlive(): boolean {
+        if (this.closed || this.exited) return false;
+        if (this.child.exitCode !== null) return false;
+        if (this.child.signalCode !== undefined && this.child.signalCode !== null) return false;
+        if (this.child.killed) return false;
+        const stdin = this.child.stdin;
+        return Boolean(stdin && !stdin.destroyed && stdin.writable && !stdin.writableEnded);
+    }
+
+    async cleanupMcpDir(): Promise<void> {
+        if (!this.mcpHandle) return;
+        if (!this.mcpCleanupPromise) {
+            const dirPath = this.mcpHandle.dirPath;
+            this.mcpCleanupPromise = rm(dirPath, { recursive: true, force: true }).catch(() => {
+                // Best-effort cleanup of temp MCP config directory.
+            });
+        }
+        await this.mcpCleanupPromise;
+    }
+
+    async close(): Promise<void> {
+        if (this.closePromise) {
+            return this.closePromise;
+        }
+        this.closed = true;
+        this.onLine = undefined;
+        this.onExit = undefined;
+        this.closePromise = (async () => {
+            if (!this.exited) {
+                terminateChildProcess(this.child, this.abortGraceMs);
+            }
+            await this.cleanupMcpDir();
+        })();
+        return this.closePromise;
+    }
+
+    private drainStdout(flushRemainder: boolean): void {
+        if (flushRemainder) {
+            this.stdoutBuffer += this.stdoutDecoder.end();
+        }
+        let newlineIndex = this.stdoutBuffer.indexOf("\n");
+        while (newlineIndex !== -1) {
+            const line = this.stdoutBuffer.slice(0, newlineIndex);
+            this.stdoutBuffer = this.stdoutBuffer.slice(newlineIndex + 1);
+            this.onLine?.(line);
+            newlineIndex = this.stdoutBuffer.indexOf("\n");
+        }
+        if (flushRemainder && this.stdoutBuffer.trim()) {
+            const remainder = this.stdoutBuffer;
+            this.stdoutBuffer = "";
+            this.onLine?.(remainder);
+        }
+    }
 }
 
 function resolveEffectiveExecutionMode(context: DriverTurnContext): ExecutionMode {
@@ -428,66 +771,24 @@ function mapReasoningEffortToClaudeEffort(effort: ReasoningEffort | undefined): 
     }
 }
 
-function formatAttachedEnvironmentsLine(
-    target: DriverTurnContext["thread"]["target"],
-    attachedEnvironments?: readonly ProjectAttachedEnvironment[],
+function buildClaudeSystemContext(
+    context: DriverTurnContext,
+    effectiveExecutionMode: ExecutionMode,
+    effectiveMcpBridge?: DriverMcpInjection,
 ): string | undefined {
-    if (!attachedEnvironments || attachedEnvironments.length === 0) return undefined;
-    const primaryInstance = target.instance;
-    const remoteEnvs = attachedEnvironments.filter(
-        (env) => env.instance && env.instance !== primaryInstance,
-    );
-    if (remoteEnvs.length === 0) return undefined;
-
-    const primaryPath = target.worktree?.path ?? target.path;
-    const primaryDesc = primaryPath ? `${primaryInstance} (${primaryPath})` : primaryInstance;
-    const attachedDesc = remoteEnvs.map((env) => {
-        const details: string[] = [];
-        if (env.label?.trim()) details.push(env.label.trim());
-        if (env.workspace?.trim()) details.push(`workspace: ${env.workspace.trim()}`);
-        return details.length > 0 ? `${env.instance} (${details.join(", ")})` : env.instance;
+    return buildDevShellContextBlock({
+        mcpToolPrefix: "mcp__devshell-harness__",
+        executionMode: effectiveExecutionMode,
+        exposureMode: effectiveMcpBridge?.exposureMode,
+        target: context.thread.target,
+        attachedEnvironments: context.attachedEnvironments,
+        availableRemoteInstances: context.availableRemoteInstances,
+        enableProgrammaticToolCalling: context.enableProgrammaticToolCalling,
+        strictKeepWebSearch: context.strictKeepWebSearch,
+        driverKind: "claude",
+        projectInstructions: context.projectInstructions,
+        memorySnippets: context.memorySnippets,
     });
-
-    return `Attached environments: primary=${primaryDesc}; attached=${attachedDesc.join(", ")}.`;
-}
-
-function buildClaudeAppendSystemPrompt(
-    projectInstructions?: string,
-    memorySnippets?: readonly MemoryRecord[],
-    options?: {
-        target?: DriverTurnContext["thread"]["target"];
-        attachedEnvironments?: readonly ProjectAttachedEnvironment[];
-    },
-): string | undefined {
-    const sections: string[] = [];
-    const trimmedInstructions = projectInstructions?.trim();
-    if (trimmedInstructions) {
-        sections.push(trimmedInstructions);
-    }
-
-    if (memorySnippets && memorySnippets.length > 0) {
-        const lines: string[] = [];
-        for (const snippet of memorySnippets) {
-            const content = snippet.content.trim();
-            if (!content) continue;
-            lines.push(`- [${snippet.scope}] ${content}`);
-        }
-        if (lines.length > 0) {
-            sections.push(`## Relevant Memory\n${lines.join("\n")}`);
-        }
-    }
-
-    if (options?.target) {
-        const attachedLine = formatAttachedEnvironmentsLine(
-            options.target,
-            options.attachedEnvironments,
-        );
-        if (attachedLine) {
-            sections.push(attachedLine);
-        }
-    }
-
-    return sections.length > 0 ? sections.join("\n\n") : undefined;
 }
 
 const MAX_INLINE_IMAGE_BYTES = 20 * 1024 * 1024;
@@ -996,6 +1297,7 @@ export class ClaudeCodeDriver implements EngineDriver {
     private readonly abortGraceMs: number;
     private readonly checkManagedMcpConfig: () => Promise<boolean>;
     private readonly activeTurns = new Map<string, ActiveClaudeTurn>();
+    private readonly warmPool: WarmProcessPool<WarmClaudeProcessHandle>;
 
     constructor(options: ClaudeDriverOptions = {}) {
         this.spawner = options.spawner ?? defaultProcessSpawner;
@@ -1005,6 +1307,11 @@ export class ClaudeCodeDriver implements EngineDriver {
         this.abortGraceMs = options.abortGraceMs ?? 2_000;
         this.checkManagedMcpConfig =
             options.hasManagedMcpConfig ?? (() => hasClaudeManagedMcpConfig());
+        this.warmPool = new WarmProcessPool<WarmClaudeProcessHandle>({
+            ...(options.warmProcessIdleTtlMs !== undefined
+                ? { idleTtlMs: options.warmProcessIdleTtlMs }
+                : {}),
+        });
     }
 
     async probe(instance: DriverInstanceConfig, signal?: AbortSignal): Promise<DriverHealthStatus> {
@@ -1181,7 +1488,20 @@ export class ClaudeCodeDriver implements EngineDriver {
         const cwd = context.thread.target.worktree?.path ?? context.thread.target.path;
         const effectiveExecutionMode = resolveEffectiveExecutionMode(context);
         const effectiveMcpBridge = resolveEffectiveMcpBridge(context, effectiveExecutionMode);
+        const approvalProfile = resolveEffectiveApprovalProfile(instance, context);
+        const model = context.thread.model ?? instance.model;
+        const reasoningEffort =
+            context.reasoningEffort ??
+            context.thread.reasoningEffort ??
+            instance.defaultReasoningEffort;
+        const appendSystemPrompt = buildClaudeSystemContext(
+            context,
+            effectiveExecutionMode,
+            effectiveMcpBridge,
+        );
+
         let mcpHandle: McpConfigHandle | undefined;
+        let processHandle: WarmClaudeProcessHandle | undefined;
 
         try {
             context.emit({ type: "startup_phase", phase: "preparing_claude" });
@@ -1191,25 +1511,103 @@ export class ClaudeCodeDriver implements EngineDriver {
                 prepareClaudeUserPayload(context.inputText, context.attachments),
             ]);
 
-            if (effectiveMcpBridge) {
-                mcpHandle = await createTempMcpConfig(this.tempDir, effectiveMcpBridge);
-            }
-
             if (context.signal.aborted) {
                 return { status: "aborted" };
             }
 
-            const args = this.buildArgs(instance, context, managedMcpConfig, mcpHandle?.filePath);
-            context.emit({ type: "startup_phase", phase: "spawning_claude" });
-
-            const child = this.spawner(command, args, {
-                cwd: cwd || undefined,
-                env,
-                stdio: ["pipe", "pipe", "pipe"],
+            const fingerprint = JSON.stringify({
+                instanceId: instance.id,
+                command,
+                cwd: cwd || "",
+                effectiveExecutionMode,
+                approvalProfile,
+                model: model ?? null,
+                reasoningEffort: reasoningEffort ?? null,
+                mcpUrl: effectiveMcpBridge?.endpointUrl ?? null,
+                mcpToken: effectiveMcpBridge?.bearerToken ?? null,
+                mcpServerName: effectiveMcpBridge?.serverName ?? null,
+                mcpExposureMode: effectiveMcpBridge?.exposureMode ?? null,
+                mcpHeaders: normalizeFingerprintHeaders(effectiveMcpBridge?.headers),
+                appendSystemPrompt: appendSystemPrompt ?? null,
+                strictKeepWebSearch:
+                    effectiveExecutionMode === "devshell-strict"
+                        ? context.strictKeepWebSearch !== false
+                        : null,
+                managedMcpConfig:
+                    effectiveExecutionMode === "devshell-strict" ? managedMcpConfig : null,
+                instanceArgs: instance.args ?? null,
             });
 
-            return await this.executeChildTurn(child, instance, context, userPayload);
+            const warmCandidate = this.warmPool.take(context.thread.id, fingerprint);
+            if (warmCandidate) {
+                const expectedSessionId =
+                    context.thread.externalSessionId ?? warmCandidate.sessionId;
+                if (warmCandidate.isAlive() && warmCandidate.sessionId === expectedSessionId) {
+                    processHandle = warmCandidate;
+                } else {
+                    await warmCandidate.close();
+                }
+            }
+
+            if (!processHandle) {
+                if (effectiveMcpBridge) {
+                    mcpHandle = await createTempMcpConfig(this.tempDir, effectiveMcpBridge);
+                }
+
+                if (context.signal.aborted) {
+                    if (mcpHandle) {
+                        await rm(mcpHandle.dirPath, { recursive: true, force: true }).catch(() => {
+                            // Best-effort cleanup of temp MCP config directory.
+                        });
+                        mcpHandle = undefined;
+                    }
+                    return { status: "aborted" };
+                }
+
+                const args = this.buildArgs(
+                    instance,
+                    context,
+                    managedMcpConfig,
+                    mcpHandle?.filePath,
+                    appendSystemPrompt,
+                );
+                context.emit({ type: "startup_phase", phase: "spawning_claude" });
+
+                const child = this.spawner(command, args, {
+                    cwd: cwd || undefined,
+                    env,
+                    stdio: ["pipe", "pipe", "pipe"],
+                });
+
+                processHandle = new WarmClaudeProcessHandle(
+                    child,
+                    this.abortGraceMs,
+                    mcpHandle,
+                    context.thread.externalSessionId,
+                    model,
+                );
+                mcpHandle = undefined;
+            }
+
+            return await this.executeChildTurn(
+                processHandle,
+                instance,
+                context,
+                userPayload,
+                fingerprint,
+                effectiveExecutionMode,
+                approvalProfile,
+                effectiveMcpBridge,
+            );
         } catch (error) {
+            if (mcpHandle) {
+                await rm(mcpHandle.dirPath, { recursive: true, force: true }).catch(() => {
+                    // Best-effort cleanup of temp MCP config directory.
+                });
+            }
+            if (processHandle) {
+                await processHandle.close();
+            }
             if (context.signal.aborted) {
                 return { status: "aborted" };
             }
@@ -1217,12 +1615,6 @@ export class ClaudeCodeDriver implements EngineDriver {
                 status: "failed",
                 error: error instanceof Error ? error.message : String(error),
             };
-        } finally {
-            if (mcpHandle) {
-                await rm(mcpHandle.dirPath, { recursive: true, force: true }).catch(() => {
-                    // Best-effort cleanup of temp MCP config directory.
-                });
-            }
         }
     }
 
@@ -1247,14 +1639,17 @@ export class ClaudeCodeDriver implements EngineDriver {
 
     async abort(threadId: string): Promise<void> {
         const active = this.activeTurns.get(threadId);
-        if (!active) return;
-        active.abort();
+        if (active) {
+            active.abort();
+        }
+        await this.warmPool.evict(threadId);
     }
 
     async dispose(): Promise<void> {
         for (const active of this.activeTurns.values()) {
             active.abort();
         }
+        await this.warmPool.disposeAll();
     }
 
     private async runControlProbe(
@@ -1516,6 +1911,7 @@ export class ClaudeCodeDriver implements EngineDriver {
         context: DriverTurnContext,
         managedMcpConfig: boolean,
         mcpConfigPath?: string,
+        appendSystemPrompt?: string,
     ): string[] {
         const args: string[] = [
             "--print",
@@ -1534,11 +1930,7 @@ export class ClaudeCodeDriver implements EngineDriver {
         }
 
         if (!hasCliFlag(instance.args, "--permission-mode")) {
-            const approvalProfile: ApprovalProfile =
-                context.approvalProfile ??
-                context.thread.approvalProfile ??
-                instance.defaultApprovalProfile ??
-                "supervised";
+            const approvalProfile = resolveEffectiveApprovalProfile(instance, context);
             const permissionMode = mapApprovalProfileToClaudePermissionMode(
                 approvalProfile,
                 executionMode,
@@ -1566,14 +1958,10 @@ export class ClaudeCodeDriver implements EngineDriver {
         }
 
         if (!hasCliFlag(instance.args, "--append-system-prompt")) {
-            const appendPrompt = buildClaudeAppendSystemPrompt(
-                context.projectInstructions,
-                context.memorySnippets,
-                {
-                    target: context.thread.target,
-                    attachedEnvironments: context.attachedEnvironments,
-                },
-            );
+            const effectiveMcpBridge = resolveEffectiveMcpBridge(context, executionMode);
+            const appendPrompt =
+                appendSystemPrompt ??
+                buildClaudeSystemContext(context, executionMode, effectiveMcpBridge);
             if (appendPrompt) {
                 args.push("--append-system-prompt", appendPrompt);
             }
@@ -1609,20 +1997,22 @@ export class ClaudeCodeDriver implements EngineDriver {
     }
 
     private executeChildTurn(
-        child: ManagedChildProcess,
+        handle: WarmClaudeProcessHandle,
         instance: DriverInstanceConfig,
         context: DriverTurnContext,
         userPayload: { text: string; images: readonly ClaudeUserImageBlock[] },
+        fingerprint: string,
+        effectiveExecutionMode: ExecutionMode,
+        approvalProfile: ApprovalProfile,
+        effectiveMcpBridge?: DriverMcpInjection,
     ): Promise<DriverTurnResult> {
         return new Promise<DriverTurnResult>((resolve) => {
-            let stdoutBuffer = "";
-            let stderrBuffer = "";
-            const stdoutDecoder = new StringDecoder("utf8");
-            const stderrDecoder = new StringDecoder("utf8");
-            let externalSessionId = context.thread.externalSessionId;
-            let activeModel = context.thread.model ?? instance.model;
+            const child = handle.child;
+            let externalSessionId = context.thread.externalSessionId ?? handle.sessionId;
+            let activeModel = context.thread.model ?? handle.activeModel ?? instance.model;
             let assistantText = "";
             let tokenUsage: TokenUsage | undefined;
+            let currentStepUsage: TokenUsage | undefined;
             let resultError: string | undefined;
             let spawnError: Error | undefined;
             let receivedResult = false;
@@ -1640,6 +2030,19 @@ export class ClaudeCodeDriver implements EngineDriver {
             const pendingControlRequests = new Set<Promise<void>>();
             const approvalController = new AbortController();
 
+            const writeStdinSafely = (payload: string): boolean => {
+                const stdin = child.stdin;
+                if (!stdin || stdin.destroyed || !stdin.writable || activeTurn.stdinClosed) {
+                    return false;
+                }
+                try {
+                    stdin.write(payload);
+                    return true;
+                } catch {
+                    return false;
+                }
+            };
+
             const endStdinSafely = (): void => {
                 activeTurn.stdinClosed = true;
                 const stdin = child.stdin;
@@ -1653,14 +2056,14 @@ export class ClaudeCodeDriver implements EngineDriver {
             };
 
             const escalateToSignals = (): void => {
-                if (activeTurn.exited) return;
+                if (activeTurn.exited || handle.hasExited) return;
                 try {
                     child.kill("SIGINT");
                 } catch {
                     // Ignore if already exited.
                 }
                 activeTurn.escalationTimer = setTimeout(() => {
-                    if (!activeTurn.exited) {
+                    if (!activeTurn.exited && !handle.hasExited) {
                         terminateChildProcess(child, this.abortGraceMs);
                     }
                 }, this.abortGraceMs);
@@ -1679,22 +2082,13 @@ export class ClaudeCodeDriver implements EngineDriver {
                     if (!approvalController.signal.aborted) {
                         approvalController.abort(context.signal.reason);
                     }
-                    if (activeTurn.exited) return;
+                    if (activeTurn.exited || handle.hasExited) return;
 
-                    let interruptSent = false;
-                    const stdin = child.stdin;
-                    if (stdin && !stdin.destroyed && stdin.writable && !activeTurn.stdinClosed) {
-                        try {
-                            stdin.write(
-                                formatClaudeControlRequest(interruptRequestId, {
-                                    subtype: "interrupt",
-                                }),
-                            );
-                            interruptSent = true;
-                        } catch {
-                            interruptSent = false;
-                        }
-                    }
+                    const interruptSent = writeStdinSafely(
+                        formatClaudeControlRequest(interruptRequestId, {
+                            subtype: "interrupt",
+                        }),
+                    );
 
                     if (!interruptSent) {
                         escalateToSignals();
@@ -1716,9 +2110,138 @@ export class ClaudeCodeDriver implements EngineDriver {
             };
             context.signal.addEventListener("abort", onSignalAbort, { once: true });
 
-            const scheduleStdinCloseAfterControls = (): void => {
-                if (pendingControlRequests.size === 0 || activeTurn.aborted || activeTurn.exited) {
-                    endStdinSafely();
+            let settled = false;
+
+            const cleanupTurnState = (): void => {
+                if (activeTurn.killTimer) {
+                    clearTimeout(activeTurn.killTimer);
+                    activeTurn.killTimer = undefined;
+                }
+                if (activeTurn.escalationTimer) {
+                    clearTimeout(activeTurn.escalationTimer);
+                    activeTurn.escalationTimer = undefined;
+                }
+                if (!approvalController.signal.aborted) {
+                    approvalController.abort();
+                }
+                context.signal.removeEventListener("abort", onSignalAbort);
+                if (this.activeTurns.get(threadId) === activeTurn) {
+                    this.activeTurns.delete(threadId);
+                }
+                handle.detachTurn();
+            };
+
+            const buildTurnResult = (
+                code: number | null,
+                signal: NodeJS.Signals | null,
+            ): DriverTurnResult => {
+                if (activeTurn.aborted || context.signal.aborted) {
+                    return {
+                        status: "aborted",
+                        assistantText: assistantText || undefined,
+                        externalSessionId,
+                        tokenUsage,
+                    };
+                }
+
+                if (spawnError) {
+                    return {
+                        status: "failed",
+                        error: spawnError.message,
+                        assistantText: assistantText || undefined,
+                        externalSessionId,
+                        tokenUsage,
+                    };
+                }
+
+                if (resultError) {
+                    return {
+                        status: "failed",
+                        error: resultError,
+                        assistantText: assistantText || undefined,
+                        externalSessionId,
+                        tokenUsage,
+                    };
+                }
+
+                if (code !== null && code !== 0 && !receivedResult) {
+                    const detail =
+                        handle.lastStderr.trim() ||
+                        (signal
+                            ? `Claude process terminated by signal ${signal}`
+                            : `Claude process exited with code ${code ?? -1}`);
+                    return {
+                        status: "failed",
+                        error: detail,
+                        assistantText: assistantText || undefined,
+                        externalSessionId,
+                        tokenUsage,
+                    };
+                }
+
+                if (code === null && signal && !receivedResult) {
+                    const detail =
+                        handle.lastStderr.trim() || `Claude process terminated by signal ${signal}`;
+                    return {
+                        status: "failed",
+                        error: detail,
+                        assistantText: assistantText || undefined,
+                        externalSessionId,
+                        tokenUsage,
+                    };
+                }
+
+                return {
+                    status: "completed",
+                    assistantText: assistantText || undefined,
+                    externalSessionId,
+                    tokenUsage,
+                };
+            };
+
+            const finalizeAndClose = (code: number | null, signal: NodeJS.Signals | null): void => {
+                if (settled) return;
+                settled = true;
+                activeTurn.exited = true;
+                activeTurn.stdinClosed = true;
+                cleanupTurnState();
+                const result = buildTurnResult(code, signal);
+                void handle.close().finally(() => {
+                    resolve(result);
+                });
+            };
+
+            const completeAndMaybePool = (): void => {
+                if (settled) return;
+                if (!activeTurn.aborted && activeTurn.pendingSteers > 0) {
+                    return;
+                }
+                if (
+                    !activeTurn.aborted &&
+                    !context.signal.aborted &&
+                    !resultError &&
+                    !spawnError &&
+                    handle.isAlive()
+                ) {
+                    settled = true;
+                    cleanupTurnState();
+                    this.warmPool.release(threadId, fingerprint, handle);
+                    resolve({
+                        status: "completed",
+                        assistantText: assistantText || undefined,
+                        externalSessionId,
+                        tokenUsage,
+                    });
+                    return;
+                }
+                finalizeAndClose(null, null);
+            };
+
+            const scheduleTurnCompletion = (): void => {
+                if (pendingControlRequests.size === 0 || activeTurn.aborted || handle.hasExited) {
+                    queueMicrotask(() => {
+                        completeAndMaybePool();
+                    });
                     return;
                 }
                 const controlsSettled = Promise.allSettled([...pendingControlRequests]);
@@ -1732,9 +2255,18 @@ export class ClaudeCodeDriver implements EngineDriver {
                     });
                 });
                 void Promise.race([controlsSettled, abortRace]).then(() => {
-                    if (activeTurn.pendingSteers === 0 || activeTurn.aborted) {
-                        endStdinSafely();
-                    }
+                    completeAndMaybePool();
+                });
+            };
+
+            const emitTokenUsage = (usage: TokenUsage): void => {
+                context.emit({
+                    type: "token_usage",
+                    inputTokens: usage.inputTokens,
+                    outputTokens: usage.outputTokens,
+                    ...(usage.cachedTokens !== undefined
+                        ? { cachedTokens: usage.cachedTokens }
+                        : {}),
                 });
             };
 
@@ -1762,13 +2294,17 @@ export class ClaudeCodeDriver implements EngineDriver {
                     case "init": {
                         if (parsed.model) {
                             activeModel = parsed.model;
+                            handle.activeModel = parsed.model;
                         }
-                        if (parsed.sessionId && parsed.sessionId !== externalSessionId) {
-                            externalSessionId = parsed.sessionId;
-                            context.emit({
-                                type: "external_session",
-                                externalSessionId: parsed.sessionId,
-                            });
+                        if (parsed.sessionId) {
+                            handle.sessionId = parsed.sessionId;
+                            if (parsed.sessionId !== externalSessionId) {
+                                externalSessionId = parsed.sessionId;
+                                context.emit({
+                                    type: "external_session",
+                                    externalSessionId: parsed.sessionId,
+                                });
+                            }
                         }
                         if (parsed.slashCommands && parsed.slashCommands.length > 0) {
                             context.emit({
@@ -1802,12 +2338,29 @@ export class ClaudeCodeDriver implements EngineDriver {
                         }
                         break;
                     }
+                    case "stream_usage": {
+                        if (parsed.phase === "message_start") {
+                            currentStepUsage = parsed.usage;
+                        } else {
+                            const mergedInputTokens = parsed.hasInputTokens
+                                ? parsed.usage.inputTokens
+                                : (currentStepUsage?.inputTokens ?? parsed.usage.inputTokens);
+                            const mergedCachedTokens = parsed.hasInputTokens
+                                ? (parsed.usage.cachedTokens ?? currentStepUsage?.cachedTokens)
+                                : currentStepUsage?.cachedTokens;
+                            currentStepUsage = {
+                                inputTokens: mergedInputTokens,
+                                outputTokens: parsed.usage.outputTokens,
+                                ...(mergedCachedTokens !== undefined
+                                    ? { cachedTokens: mergedCachedTokens }
+                                    : {}),
+                            };
+                        }
+                        tokenUsage = currentStepUsage;
+                        emitTokenUsage(currentStepUsage);
+                        break;
+                    }
                     case "assistant": {
-                        const effectiveExecutionMode = resolveEffectiveExecutionMode(context);
-                        const effectiveMcpBridge = resolveEffectiveMcpBridge(
-                            context,
-                            effectiveExecutionMode,
-                        );
                         for (const block of parsed.blocks) {
                             if (block.kind === "tool_use") {
                                 if (!emittedToolCalls.has(block.id)) {
@@ -1905,12 +2458,15 @@ export class ClaudeCodeDriver implements EngineDriver {
                     }
                     case "result": {
                         receivedResult = true;
-                        if (parsed.sessionId && parsed.sessionId !== externalSessionId) {
-                            externalSessionId = parsed.sessionId;
-                            context.emit({
-                                type: "external_session",
-                                externalSessionId: parsed.sessionId,
-                            });
+                        if (parsed.sessionId) {
+                            handle.sessionId = parsed.sessionId;
+                            if (parsed.sessionId !== externalSessionId) {
+                                externalSessionId = parsed.sessionId;
+                                context.emit({
+                                    type: "external_session",
+                                    externalSessionId: parsed.sessionId,
+                                });
+                            }
                         }
                         if (parsed.contextWindow !== undefined) {
                             context.emit({
@@ -1920,14 +2476,7 @@ export class ClaudeCodeDriver implements EngineDriver {
                         }
                         if (parsed.usage) {
                             tokenUsage = parsed.usage;
-                            context.emit({
-                                type: "token_usage",
-                                inputTokens: parsed.usage.inputTokens,
-                                outputTokens: parsed.usage.outputTokens,
-                                ...(parsed.usage.cachedTokens !== undefined
-                                    ? { cachedTokens: parsed.usage.cachedTokens }
-                                    : {}),
-                            });
+                            emitTokenUsage(parsed.usage);
                         }
                         if (parsed.isError) {
                             resultError = parsed.errorMessage ?? "Claude turn failed";
@@ -1946,8 +2495,11 @@ export class ClaudeCodeDriver implements EngineDriver {
                             streamedThinkingInCurrentMessage = false;
                             currentAssistantItemId = undefined;
                             currentThinkingItemId = undefined;
+                        } else if (activeTurn.aborted) {
+                            endStdinSafely();
+                            finalizeAndClose(null, null);
                         } else {
-                            scheduleStdinCloseAfterControls();
+                            scheduleTurnCompletion();
                         }
                         break;
                     }
@@ -1955,10 +2507,161 @@ export class ClaudeCodeDriver implements EngineDriver {
                         if (
                             activeTurn.aborted ||
                             activeTurn.exited ||
+                            handle.hasExited ||
                             approvalController.signal.aborted
                         ) {
                             break;
                         }
+
+                        // 1. In devshell-strict, immediately deny disallowed local FS/shell built-ins.
+                        if (
+                            effectiveExecutionMode === "devshell-strict" &&
+                            CLAUDE_STRICT_DISALLOWED_BUILTINS.has(parsed.toolName)
+                        ) {
+                            writeStdinSafely(
+                                formatClaudeControlResponse(
+                                    parsed.requestId,
+                                    "deny",
+                                    parsed.input,
+                                    undefined,
+                                    CLAUDE_STRICT_BUILTIN_DENY_MESSAGE,
+                                ),
+                            );
+                            break;
+                        }
+
+                        // 2. Route AskUserQuestion through interactive requestUserInput.
+                        if (parsed.toolName === "AskUserQuestion") {
+                            if (!context.requestUserInput) {
+                                writeStdinSafely(
+                                    formatClaudeControlResponse(
+                                        parsed.requestId,
+                                        "deny",
+                                        parsed.input,
+                                        undefined,
+                                        CLAUDE_ASK_USER_CANCELLED_MESSAGE,
+                                    ),
+                                );
+                                break;
+                            }
+                            const askUserInput = context.requestUserInput;
+                            const askPromise = (async () => {
+                                const questions = parseAskUserQuestions(
+                                    parsed.input,
+                                    parsed.summary,
+                                );
+                                const answers: Record<string, string> = {};
+                                let cancelled = false;
+
+                                for (const q of questions) {
+                                    if (
+                                        activeTurn.aborted ||
+                                        activeTurn.exited ||
+                                        handle.hasExited ||
+                                        approvalController.signal.aborted
+                                    ) {
+                                        return;
+                                    }
+                                    try {
+                                        const response = await askUserInput({
+                                            prompt: q.question,
+                                            ...(q.header ? { header: q.header } : {}),
+                                            source: "driver",
+                                            ...(q.options ? { options: q.options } : {}),
+                                            ...(q.multiSelect !== undefined
+                                                ? { multiSelect: q.multiSelect }
+                                                : {}),
+                                            allowFreeText: true,
+                                        });
+                                        if (response.cancelled) {
+                                            cancelled = true;
+                                            break;
+                                        }
+                                        answers[q.question] = formatUserInputAnswer(
+                                            response,
+                                            q.optionIdToLabel,
+                                        );
+                                    } catch {
+                                        cancelled = true;
+                                        break;
+                                    }
+                                }
+
+                                if (
+                                    activeTurn.aborted ||
+                                    activeTurn.exited ||
+                                    handle.hasExited ||
+                                    approvalController.signal.aborted
+                                ) {
+                                    return;
+                                }
+
+                                if (cancelled) {
+                                    writeStdinSafely(
+                                        formatClaudeControlResponse(
+                                            parsed.requestId,
+                                            "deny",
+                                            parsed.input,
+                                            undefined,
+                                            CLAUDE_ASK_USER_CANCELLED_MESSAGE,
+                                        ),
+                                    );
+                                    return;
+                                }
+
+                                const baseInput = isRecord(parsed.input) ? parsed.input : {};
+                                const updatedInput = toJsonValue({
+                                    ...baseInput,
+                                    answers,
+                                });
+                                writeStdinSafely(
+                                    formatClaudeControlResponse(
+                                        parsed.requestId,
+                                        "approve",
+                                        updatedInput,
+                                    ),
+                                );
+                            })();
+                            pendingControlRequests.add(askPromise);
+                            void askPromise.finally(() => {
+                                pendingControlRequests.delete(askPromise);
+                            });
+                            break;
+                        }
+
+                        // 3. Auto-allow DevShell Harness MCP calls at Claude's control_request layer
+                        //    so ScopedMcpBridge performs the single authoritative Harness ACL & approval check.
+                        if (isDevShellHarnessMcpTool(parsed.toolName, effectiveMcpBridge)) {
+                            writeStdinSafely(
+                                formatClaudeControlResponse(
+                                    parsed.requestId,
+                                    "approve",
+                                    parsed.input,
+                                ),
+                            );
+                            break;
+                        }
+
+                        // 4. In full-auto, auto-allow permitted strict helper tools without prompting.
+                        if (
+                            approvalProfile === "full-auto" &&
+                            isAllowedStrictHelperTool(
+                                parsed.toolName,
+                                effectiveExecutionMode,
+                                context.strictKeepWebSearch,
+                            )
+                        ) {
+                            writeStdinSafely(
+                                formatClaudeControlResponse(
+                                    parsed.requestId,
+                                    "approve",
+                                    parsed.input,
+                                ),
+                            );
+                            break;
+                        }
+
+                        // 5. All other tool permission requests delegate to Harness requestApproval.
                         const controlPromise = (async () => {
                             let decision: ApprovalDecision = "deny";
                             try {
@@ -1975,25 +2678,19 @@ export class ClaudeCodeDriver implements EngineDriver {
                             if (
                                 activeTurn.aborted ||
                                 activeTurn.exited ||
+                                handle.hasExited ||
                                 approvalController.signal.aborted
                             ) {
                                 return;
                             }
-                            const stdin = child.stdin;
-                            if (stdin && !stdin.destroyed && stdin.writable) {
-                                try {
-                                    stdin.write(
-                                        formatClaudeControlResponse(
-                                            parsed.requestId,
-                                            decision,
-                                            parsed.input,
-                                            parsed.permissionSuggestions,
-                                        ),
-                                    );
-                                } catch {
-                                    // Ignore write errors if child exited.
-                                }
-                            }
+                            writeStdinSafely(
+                                formatClaudeControlResponse(
+                                    parsed.requestId,
+                                    decision,
+                                    parsed.input,
+                                    parsed.permissionSuggestions,
+                                ),
+                            );
                         })();
                         pendingControlRequests.add(controlPromise);
                         void controlPromise.finally(() => {
@@ -2004,136 +2701,17 @@ export class ClaudeCodeDriver implements EngineDriver {
                 }
             };
 
-            const drainBuffer = (flushRemainder: boolean): void => {
-                if (flushRemainder) {
-                    stdoutBuffer += stdoutDecoder.end();
+            handle.attachTurn(handleLine, (code, signal, error) => {
+                if (error) {
+                    spawnError = error;
                 }
-                let newlineIndex = stdoutBuffer.indexOf("\n");
-                while (newlineIndex !== -1) {
-                    const line = stdoutBuffer.slice(0, newlineIndex);
-                    stdoutBuffer = stdoutBuffer.slice(newlineIndex + 1);
-                    handleLine(line);
-                    newlineIndex = stdoutBuffer.indexOf("\n");
-                }
-                if (flushRemainder && stdoutBuffer.trim()) {
-                    const remainder = stdoutBuffer;
-                    stdoutBuffer = "";
-                    handleLine(remainder);
-                }
-            };
-
-            child.stdout?.on("data", (chunk: Buffer | string) => {
-                stdoutBuffer += typeof chunk === "string" ? chunk : stdoutDecoder.write(chunk);
-                drainBuffer(false);
-            });
-
-            child.stderr?.on("data", (chunk: Buffer | string) => {
-                if (stderrBuffer.length < 16_384) {
-                    stderrBuffer += typeof chunk === "string" ? chunk : stderrDecoder.write(chunk);
-                }
-            });
-
-            child.stdin?.on("error", () => {
-                // Ignore EPIPE when child exits before stdin closes.
-            });
-
-            let settled = false;
-            const finalize = (code: number | null, signal: NodeJS.Signals | null): void => {
-                if (settled) return;
-                settled = true;
-                activeTurn.exited = true;
-                activeTurn.stdinClosed = true;
-                if (activeTurn.killTimer) {
-                    clearTimeout(activeTurn.killTimer);
-                    activeTurn.killTimer = undefined;
-                }
-                if (activeTurn.escalationTimer) {
-                    clearTimeout(activeTurn.escalationTimer);
-                    activeTurn.escalationTimer = undefined;
-                }
-                if (!approvalController.signal.aborted) {
-                    approvalController.abort();
-                }
-                context.signal.removeEventListener("abort", onSignalAbort);
-                if (this.activeTurns.get(threadId) === activeTurn) {
-                    this.activeTurns.delete(threadId);
-                }
-
-                if (stderrBuffer.length < 16_384) {
-                    stderrBuffer += stderrDecoder.end();
-                }
-                drainBuffer(true);
-
-                if (activeTurn.aborted || context.signal.aborted) {
-                    resolve({
-                        status: "aborted",
-                        assistantText: assistantText || undefined,
-                        externalSessionId,
-                        tokenUsage,
-                    });
-                    return;
-                }
-
-                if (spawnError) {
-                    resolve({
-                        status: "failed",
-                        error: spawnError.message,
-                        assistantText: assistantText || undefined,
-                        externalSessionId,
-                        tokenUsage,
-                    });
-                    return;
-                }
-
-                if (resultError) {
-                    resolve({
-                        status: "failed",
-                        error: resultError,
-                        assistantText: assistantText || undefined,
-                        externalSessionId,
-                        tokenUsage,
-                    });
-                    return;
-                }
-
-                if (code !== 0 && !receivedResult) {
-                    const detail =
-                        stderrBuffer.trim() ||
-                        (signal
-                            ? `Claude process terminated by signal ${signal}`
-                            : `Claude process exited with code ${code ?? -1}`);
-                    resolve({
-                        status: "failed",
-                        error: detail,
-                        assistantText: assistantText || undefined,
-                        externalSessionId,
-                        tokenUsage,
-                    });
-                    return;
-                }
-
-                resolve({
-                    status: "completed",
-                    assistantText: assistantText || undefined,
-                    externalSessionId,
-                    tokenUsage,
-                });
-            };
-
-            child.once("error", (error) => {
-                spawnError = error;
-                finalize(null, null);
-            });
-
-            child.once("close", (code, signal) => {
-                finalize(code, signal);
+                finalizeAndClose(code, signal);
             });
 
             // Re-check abort right after attaching listeners so a pre-spawn race never leaks.
             if (context.signal.aborted) {
                 activeTurn.abort();
-                terminateChildProcess(child, this.abortGraceMs);
-                finalize(null, null);
+                finalizeAndClose(null, null);
                 return;
             }
 
@@ -2144,13 +2722,11 @@ export class ClaudeCodeDriver implements EngineDriver {
                     );
                 } catch (error) {
                     spawnError = error instanceof Error ? error : new Error(String(error));
-                    terminateChildProcess(child, this.abortGraceMs);
-                    finalize(null, null);
+                    finalizeAndClose(null, null);
                 }
             } else {
                 spawnError = new Error("Claude child process stdin is not writable");
-                terminateChildProcess(child, this.abortGraceMs);
-                finalize(null, null);
+                finalizeAndClose(null, null);
             }
         });
     }

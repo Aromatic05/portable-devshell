@@ -599,7 +599,7 @@ describe("Wave 4 Harness Upgrade (Global Settings, Attached Envs, 3-Tier Executi
                 disabledClaudeRes.threadId,
             );
             assert.equal(preDetailDisabled?.toolSurfaceStats?.devshellEnabled, false);
-            assert.equal(preDetailDisabled?.toolSurfaceStats?.exposureMode, "deferred");
+            assert.equal(preDetailDisabled?.toolSurfaceStats?.exposureMode, "eager");
 
             await orchestrator.handleCommand({
                 type: "thread.send",
@@ -715,7 +715,7 @@ describe("Wave 4 Harness Upgrade (Global Settings, Attached Envs, 3-Tier Executi
             );
             assert.equal(nativeCodeEvalOutput, "executed:ds_task_inspect@local");
 
-            // --- D. devshell-strict on claude (deferred mode + core ds_* direct) ---
+            // --- D. devshell-strict on claude (eager mode — Claude CLI defers MCP tools natively via ToolSearch) ---
             const strictClaudeRes = (await orchestrator.handleCommand({
                 type: "thread.create",
                 projectId: projRes.projectId,
@@ -724,15 +724,18 @@ describe("Wave 4 Harness Upgrade (Global Settings, Attached Envs, 3-Tier Executi
             })) as { threadId: string };
 
             claudeDriver.onRunTurn = async (_inst, ctx) => {
-                assert.equal(ctx.mcpBridge?.exposureMode, "deferred");
+                assert.equal(ctx.mcpBridge?.exposureMode, "eager");
                 const tools = await ctx.toolExecutor!.listTools();
                 const names = tools.map((t) => t.name);
                 assert.ok(names.includes("ds_file_read"));
                 assert.ok(names.includes("ds_bash_run"));
-                assert.ok(names.includes(TOOL_SEARCH_NAME));
+                assert.ok(
+                    !names.includes(TOOL_SEARCH_NAME),
+                    "Claude uses eager mode so native ToolSearch loads tools in 1 hop",
+                );
                 assert.ok(
                     !names.includes(TOOL_CALL_NAME),
-                    "Claude uses native deferred mode, not tool_call proxy",
+                    "Claude uses eager mode, not tool_call proxy",
                 );
                 return { status: "completed", assistantText: "strict-claude-ok" };
             };
@@ -746,7 +749,8 @@ describe("Wave 4 Harness Upgrade (Global Settings, Attached Envs, 3-Tier Executi
                 () => store.getThread(strictClaudeRes.threadId)?.runState === "completed",
             );
             const strictDetail = await orchestrator.getThreadDetail(strictClaudeRes.threadId);
-            assert.equal(strictDetail?.toolSurfaceStats?.exposureMode, "deferred");
+            assert.equal(strictDetail?.toolSurfaceStats?.exposureMode, "eager");
+            assert.equal(strictDetail?.toolSurfaceStats?.searchableCount, 0);
             assert.equal(strictDetail?.toolSurfaceStats?.devshellEnabled, true);
 
             // --- E. Remote local-hybrid on codex keeps remote DevShell tools (excludeLocalBuiltins=false) ---
@@ -791,6 +795,16 @@ describe("Wave 4 Harness Upgrade (Global Settings, Attached Envs, 3-Tier Executi
             const eagerPreview = await orchestrator.getThreadDetail(strictClaudeRes.threadId);
             assert.equal(eagerPreview?.toolSurfaceStats?.exposureMode, "eager");
             assert.equal(eagerPreview?.toolSurfaceStats?.searchableCount, 0);
+            // Newly created codex thread under eager mode also previews as eager (previously deferred-proxy)
+            const eagerCodexRes = (await orchestrator.handleCommand({
+                type: "thread.create",
+                projectId: projRes.projectId,
+                driverInstanceId: "codex-cli",
+                executionMode: "local-hybrid",
+            })) as { threadId: string };
+            const eagerCodexPreview = await orchestrator.getThreadDetail(eagerCodexRes.threadId);
+            assert.equal(eagerCodexPreview?.toolSurfaceStats?.exposureMode, "eager");
+            assert.equal(eagerCodexPreview?.toolSurfaceStats?.searchableCount, 0);
 
             await orchestrator.close();
             store.close();

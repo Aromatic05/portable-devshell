@@ -12,6 +12,7 @@ import type {
     ThreadRecord,
     TokenUsage,
     ToolCallStepItem,
+    UserQuestionOption,
 } from "@portable-devshell/harness-contracts";
 import {
     asBoolean,
@@ -121,6 +122,50 @@ export const NATIVE_SLASH_COMMANDS: readonly SlashCommandDescriptor[] = [
     },
 ];
 
+export const ASK_USER_TOOL_NAME = "ask_user";
+
+const ASK_USER_TOOL_DESCRIPTOR: DriverToolDescriptor = {
+    name: ASK_USER_TOOL_NAME,
+    description:
+        "Ask the user a clarifying question (optionally with structured choices) and wait for their answer.",
+    inputSchema: {
+        type: "object",
+        properties: {
+            prompt: {
+                type: "string",
+                description: "The question to ask the user.",
+            },
+            header: {
+                type: "string",
+                description: "Optional short header or topic for the question.",
+            },
+            options: {
+                type: "array",
+                description: "Optional selectable options to present to the user.",
+                items: {
+                    type: "object",
+                    properties: {
+                        id: { type: "string" },
+                        label: { type: "string" },
+                        description: { type: "string" },
+                    },
+                    required: ["id", "label"],
+                },
+            },
+            multiSelect: {
+                type: "boolean",
+                description: "Allow selecting multiple options.",
+            },
+            allowFreeText: {
+                type: "boolean",
+                description: "Allow entering a custom free-text response.",
+            },
+        },
+        required: ["prompt"],
+    },
+    source: "builtin",
+};
+
 export const PLAN_MODE_READ_ONLY_TOOLS: ReadonlySet<string> = new Set([
     "tool_search",
     "ds_file_read",
@@ -134,6 +179,7 @@ export const PLAN_MODE_READ_ONLY_TOOLS: ReadonlySet<string> = new Set([
     "recall_threads",
     "board_read",
     "agent_poll",
+    ASK_USER_TOOL_NAME,
 ]);
 
 export const WORKSPACE_AUTO_ALLOWED_TOOLS: ReadonlySet<string> = new Set([
@@ -156,6 +202,11 @@ export const PARALLEL_SAFE_READ_ONLY_TOOLS: ReadonlySet<string> = new Set([
 ]);
 
 const DYNAMIC_TOOL_REFRESH_TRIGGERS: ReadonlySet<string> = new Set(["agent_spawn", "agent_manage"]);
+
+const DOOM_LOOP_IDENTICAL_CALL_EXEMPT_TOOLS: ReadonlySet<string> = new Set([
+    "agent_poll",
+    "ds_task_input",
+]);
 
 const DEFAULT_MAX_STEPS = 64;
 const DOOM_LOOP_REPEAT_THRESHOLD = 3;
@@ -199,6 +250,29 @@ function getProxiedToolName(toolName: string, input?: JsonValue): string | undef
     }
     const innerName = asString(input.name)?.trim();
     return innerName && innerName.length > 0 ? innerName : undefined;
+}
+
+function formatDisplayToolName(toolName: string, input?: JsonValue): string {
+    const proxied = getProxiedToolName(toolName, input);
+    return proxied ? `tool_call -> ${proxied}` : toolName;
+}
+
+function parseAskUserOptions(raw: unknown): readonly UserQuestionOption[] | undefined {
+    if (!Array.isArray(raw)) return undefined;
+    const options: UserQuestionOption[] = [];
+    for (const entry of raw) {
+        if (!isRecord(entry)) continue;
+        const id = asString(entry.id)?.trim();
+        const label = asString(entry.label)?.trim();
+        if (!id || !label) continue;
+        const description = asString(entry.description)?.trim();
+        options.push({
+            id,
+            label,
+            ...(description ? { description } : {}),
+        });
+    }
+    return options.length > 0 ? options : undefined;
 }
 
 function isPlanModeReadOnlyTool(toolName: string): boolean {
@@ -602,9 +676,7 @@ export interface NativeDriverOptions {
     requireApprovalForTools?: readonly string[] | ((tool: DriverToolDescriptor) => boolean);
 }
 
-export interface NativeTurnContext extends DriverTurnContext {
-    readonly enableProgrammaticToolCalling?: boolean;
-}
+export type NativeTurnContext = DriverTurnContext;
 
 interface ActiveRunState {
     steerQueue: string[];
@@ -1023,7 +1095,7 @@ export class NativeDriver implements EngineDriver {
 
     async runTurn(
         instance: DriverInstanceConfig,
-        context: NativeTurnContext,
+        context: DriverTurnContext,
     ): Promise<DriverTurnResult> {
         const runController = new AbortController();
         const onParentAbort = (): void => {
@@ -1086,9 +1158,20 @@ export class NativeDriver implements EngineDriver {
 
             const channel = this.resolveChannel(instance);
             const hasBridgeToolExecutor = context.toolExecutor !== undefined;
-            let allTools: readonly DriverToolDescriptor[] = context.toolExecutor
-                ? await context.toolExecutor.listTools()
-                : [];
+            const withNativeBuiltinTools = (
+                tools: readonly DriverToolDescriptor[],
+            ): readonly DriverToolDescriptor[] => {
+                if (
+                    context.requestUserInput !== undefined &&
+                    !tools.some((tool) => tool.name === ASK_USER_TOOL_NAME)
+                ) {
+                    return [...tools, ASK_USER_TOOL_DESCRIPTOR];
+                }
+                return tools;
+            };
+            let allTools: readonly DriverToolDescriptor[] = withNativeBuiltinTools(
+                context.toolExecutor ? await context.toolExecutor.listTools() : [],
+            );
             let visibleTools: readonly DriverToolDescriptor[] =
                 approvalProfile === "plan"
                     ? allTools.filter((tool) => isToolVisibleInPlanMode(tool.name))
@@ -1108,6 +1191,7 @@ export class NativeDriver implements EngineDriver {
                 thread: context.thread,
                 tools: visibleTools,
                 attachedEnvironments: context.attachedEnvironments,
+                availableRemoteInstances: context.availableRemoteInstances,
                 primaryInstance: context.thread.target.instance,
                 enableProgrammaticToolCalling,
             });
@@ -1393,6 +1477,23 @@ export class NativeDriver implements EngineDriver {
                                 });
                                 activeCompactionSummary = compacted.summary;
                                 compactedPrefixIndex = nextPrefixIndex;
+                                const compactedUpToSeq =
+                                    itemsToCompact[itemsToCompact.length - 1]?.seq;
+                                if (compactedUpToSeq !== undefined) {
+                                    effectiveCompactedUpToSeq = Math.max(
+                                        effectiveCompactedUpToSeq,
+                                        compactedUpToSeq,
+                                    );
+                                    this.threadCompactions.set(context.thread.id, {
+                                        summary: activeCompactionSummary,
+                                        compactedUpToSeq: effectiveCompactedUpToSeq,
+                                    });
+                                    context.emit({
+                                        type: "compaction_applied",
+                                        summary: activeCompactionSummary,
+                                        compactedUpToSeq: effectiveCompactedUpToSeq,
+                                    });
+                                }
                             }
 
                             // Also tighten budget on retry so oversized tool results get pruned aggressively.
@@ -1546,11 +1647,12 @@ export class NativeDriver implements EngineDriver {
                 ): Promise<ExecutedToolOutcome> => {
                     const descriptor = toolMap.get(call.name);
                     const source = descriptor?.source ?? "bridge";
+                    const displayToolName = formatDisplayToolName(call.name, call.arguments);
                     if (!alreadyEmittedStart) {
                         context.emit({
                             type: "tool_start",
                             callId: call.id,
-                            toolName: call.name,
+                            toolName: displayToolName,
                             source,
                             input: call.arguments,
                         });
@@ -1622,7 +1724,100 @@ export class NativeDriver implements EngineDriver {
                     }
 
                     if (!errorText) {
-                        if (!context.toolExecutor) {
+                        if (call.name === ASK_USER_TOOL_NAME) {
+                            if (!context.requestUserInput) {
+                                errorText =
+                                    "Interactive user input is not available in this session.";
+                            } else {
+                                const args = isRecord(call.arguments) ? call.arguments : {};
+                                const promptText =
+                                    asString(args.prompt)?.trim() ??
+                                    asString(args.question)?.trim() ??
+                                    "";
+                                if (!promptText) {
+                                    errorText = 'Tool "ask_user" requires a non-empty "prompt".';
+                                } else {
+                                    const header = asString(args.header)?.trim() || undefined;
+                                    const options = parseAskUserOptions(args.options);
+                                    const multiSelect = asBoolean(args.multiSelect);
+                                    const allowFreeText = asBoolean(args.allowFreeText);
+                                    try {
+                                        const response = await context.requestUserInput({
+                                            prompt: promptText,
+                                            source: "driver",
+                                            ...(header !== undefined ? { header } : {}),
+                                            ...(options !== undefined ? { options } : {}),
+                                            ...(multiSelect !== undefined ? { multiSelect } : {}),
+                                            ...(allowFreeText !== undefined
+                                                ? { allowFreeText }
+                                                : {}),
+                                        });
+                                        if (runController.signal.aborted) {
+                                            return {
+                                                call,
+                                                source,
+                                                errorText: "Aborted",
+                                                status: "cancelled",
+                                                durationMs: Date.now() - startedAt,
+                                                aborted: true,
+                                            };
+                                        }
+                                        if (response.cancelled) {
+                                            output =
+                                                "User cancelled the question without providing an answer.";
+                                        } else {
+                                            const parts: string[] = [];
+                                            if (
+                                                response.selectedOptionIds &&
+                                                response.selectedOptionIds.length > 0
+                                            ) {
+                                                const labelById = new Map(
+                                                    (options ?? []).map((opt) => [
+                                                        opt.id,
+                                                        opt.label,
+                                                    ]),
+                                                );
+                                                const formattedSelections =
+                                                    response.selectedOptionIds.map((id) => {
+                                                        const label = labelById.get(id);
+                                                        return label ? `${id} (${label})` : id;
+                                                    });
+                                                parts.push(
+                                                    `Selected options: ${formattedSelections.join(", ")}`,
+                                                );
+                                            }
+                                            if (
+                                                response.answer !== undefined &&
+                                                response.answer.trim().length > 0
+                                            ) {
+                                                parts.push(
+                                                    parts.length > 0
+                                                        ? `Answer: ${response.answer}`
+                                                        : response.answer,
+                                                );
+                                            }
+                                            output =
+                                                parts.length > 0
+                                                    ? parts.join("\n")
+                                                    : "User submitted an empty response.";
+                                        }
+                                    } catch (error: unknown) {
+                                        if (runController.signal.aborted || isAbortError(error)) {
+                                            return {
+                                                call,
+                                                source,
+                                                errorText: "Aborted",
+                                                status: "cancelled",
+                                                durationMs: Date.now() - startedAt,
+                                                aborted: true,
+                                            };
+                                        }
+                                        errorText =
+                                            error instanceof Error ? error.message : String(error);
+                                    }
+                                }
+                            }
+                        } else if (!context.toolExecutor) {
                             errorText = `No tool executor available for "${call.name}"`;
                         } else {
                             try {
@@ -1716,7 +1911,7 @@ export class NativeDriver implements EngineDriver {
                         context.emit({
                             type: "tool_start",
                             callId: skipped.id,
-                            toolName: skipped.name,
+                            toolName: formatDisplayToolName(skipped.name, skipped.arguments),
                             source,
                             input: skipped.arguments,
                         });
@@ -1765,7 +1960,7 @@ export class NativeDriver implements EngineDriver {
                             context.emit({
                                 type: "tool_start",
                                 callId: call.id,
-                                toolName: call.name,
+                                toolName: formatDisplayToolName(call.name, call.arguments),
                                 source: descriptor?.source ?? "bridge",
                                 input: call.arguments,
                             });
@@ -1797,12 +1992,20 @@ export class NativeDriver implements EngineDriver {
                         }
 
                         // Doom-loop guard checks
-                        const callSig = `${outcome.call.name}:${stableJsonForKey(outcome.call.arguments)}`;
-                        if (callSig === lastToolCallSignature) {
-                            consecutiveIdenticalCalls += 1;
+                        const effectiveToolName =
+                            getProxiedToolName(outcome.call.name, outcome.call.arguments) ??
+                            outcome.call.name;
+                        if (DOOM_LOOP_IDENTICAL_CALL_EXEMPT_TOOLS.has(effectiveToolName)) {
+                            lastToolCallSignature = "";
+                            consecutiveIdenticalCalls = 0;
                         } else {
-                            lastToolCallSignature = callSig;
-                            consecutiveIdenticalCalls = 1;
+                            const callSig = `${outcome.call.name}:${stableJsonForKey(outcome.call.arguments)}`;
+                            if (callSig === lastToolCallSignature) {
+                                consecutiveIdenticalCalls += 1;
+                            } else {
+                                lastToolCallSignature = callSig;
+                                consecutiveIdenticalCalls = 1;
+                            }
                         }
 
                         if (outcome.errorText && outcome.status === "failed") {
@@ -1836,7 +2039,7 @@ export class NativeDriver implements EngineDriver {
                 // to preserve 100% KV cache prefix stability.
                 const isDeferredProxyMode = toolMap.has("tool_call");
                 if (shouldRefreshTools && !isDeferredProxyMode && context.toolExecutor) {
-                    allTools = await context.toolExecutor.listTools();
+                    allTools = withNativeBuiltinTools(await context.toolExecutor.listTools());
                     visibleTools =
                         approvalProfile === "plan"
                             ? allTools.filter((tool) => isToolVisibleInPlanMode(tool.name))

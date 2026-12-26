@@ -13,18 +13,18 @@ import type {
     DriverUsageLimits,
     JsonObject,
     JsonValue,
-    MemoryRecord,
     ModelDescriptor,
-    ProjectAttachedEnvironment,
     ReasoningEffort,
     SlashCommandDescriptor,
     TokenUsage,
     ToolCallSource,
     UsageQuotaWindow,
+    UserQuestionOption,
 } from "@portable-devshell/harness-contracts";
 import {
     asNumber,
     asString,
+    buildDevShellContextBlock,
     defaultProcessSpawner,
     isApprovalAllowed,
     isRecord,
@@ -35,13 +35,16 @@ import {
     stripAmbientCredentials,
     terminateChildProcess,
     toJsonValue,
+    WarmProcessPool,
     type DriverHealthStatus,
     type DriverMcpInjection,
     type DriverTurnContext,
     type DriverTurnResult,
+    type DriverUserInputResponse,
     type EngineDriver,
     type ManagedChildProcess,
     type ProcessSpawner,
+    type WarmProcessHandle,
 } from "@portable-devshell/harness-driver-core";
 
 export const ACP_PROTOCOL_VERSION = 1;
@@ -113,6 +116,7 @@ export interface AcpDriverOptions {
     promptIdleTimeoutMs?: number;
     promptMaxTimeoutMs?: number;
     abortGraceMs?: number;
+    warmProcessIdleTtlMs?: number;
 }
 
 interface ActiveAcpTurn {
@@ -231,7 +235,9 @@ export async function ensureManagedAgyStrictAgent(
         ...toolLines,
         "---",
         "You are running inside Portable DevShell Harness in strict DevShell mode.",
-        "Use the DevShell MCP tools (and `tool_search` / `tool_call`) for all file, shell, task, memory, and subagent operations.",
+        "Local filesystem and shell built-in tools are intentionally disabled.",
+        "DevShell MCP tools (`ds_file_read`, `ds_file_edit`, `ds_file_glob`, `ds_file_grep`, `ds_bash_run`, `tool_search`, `tool_call`, `agent_spawn`) are attached directly via MCP server `devshell-harness`.",
+        "Use those DevShell MCP tools (and `tool_search` / `tool_call` for additional DevShell, memory, and collaboration tools) for all workspace file, shell, task, memory, and subagent operations.",
         "",
     ].join("\n");
 
@@ -265,6 +271,27 @@ export async function ensureManagedAgyStrictAgent(
     }
 
     return agentName;
+}
+
+export async function cleanupManagedAgyStrictAgents(homeDir?: string): Promise<void> {
+    const resolvedHome = homeDir?.trim() || homedir();
+    const agentsDir = join(resolvedHome, ".gemini", "config", "agents");
+    const targets = ["devshell-strict.md", "devshell-strict-noweb.md"];
+    await Promise.all(
+        targets.map(async (filename) => {
+            try {
+                await unlink(join(agentsDir, filename));
+            } catch (error) {
+                const code =
+                    typeof error === "object" && error !== null && "code" in error
+                        ? (error as { code?: unknown }).code
+                        : undefined;
+                if (code !== "ENOENT") {
+                    throw error;
+                }
+            }
+        }),
+    );
 }
 
 function isAgyAgentName(name: string | undefined): boolean {
@@ -368,6 +395,7 @@ interface RawModelEntry {
     readonly id: string;
     readonly label?: string;
     readonly description?: string;
+    readonly isDefault?: boolean;
 }
 
 export function inferAgyModelContextWindow(modelId: string): number {
@@ -392,6 +420,7 @@ function groupEffortSuffixedModels(entries: readonly RawModelEntry[]): ModelDesc
         readonly efforts: Set<ReasoningEffort>;
         readonly rawEntries: RawModelEntry[];
         hasBaseExact: boolean;
+        isDefault: boolean;
     }
 
     const groups: ModelGroup[] = [];
@@ -416,6 +445,7 @@ function groupEffortSuffixedModels(entries: readonly RawModelEntry[]): ModelDesc
                 efforts: new Set<ReasoningEffort>(),
                 rawEntries: [],
                 hasBaseExact: !effort,
+                isDefault: entry.isDefault === true,
             };
             groupByStem.set(stem, group);
             groups.push(group);
@@ -428,6 +458,9 @@ function groupEffortSuffixedModels(entries: readonly RawModelEntry[]): ModelDesc
             }
             if (!effort) {
                 group.hasBaseExact = true;
+            }
+            if (entry.isDefault === true) {
+                group.isDefault = true;
             }
         }
 
@@ -455,6 +488,7 @@ function groupEffortSuffixedModels(entries: readonly RawModelEntry[]): ModelDesc
                 defaultEffort,
                 contextWindow: inferAgyModelContextWindow(group.stem),
                 supportsVision: true,
+                ...(group.isDefault ? { isDefault: true } : {}),
             });
             continue;
         }
@@ -471,15 +505,14 @@ function groupEffortSuffixedModels(entries: readonly RawModelEntry[]): ModelDesc
                 : {}),
             contextWindow: inferAgyModelContextWindow(single.id),
             supportsVision: true,
+            ...(single.isDefault ? { isDefault: true } : {}),
         });
     }
 
     if (descriptors.length > 0 && !descriptors.some((item) => item.isDefault === true)) {
-        const preferredIndex = descriptors.findIndex((item) => item.id === "gemini-4-neon");
-        const defaultIndex = preferredIndex >= 0 ? preferredIndex : 0;
-        const chosen = descriptors[defaultIndex];
+        const chosen = descriptors[0];
         if (chosen) {
-            descriptors[defaultIndex] = {
+            descriptors[0] = {
                 ...chosen,
                 isDefault: true,
             };
@@ -489,15 +522,28 @@ function groupEffortSuffixedModels(entries: readonly RawModelEntry[]): ModelDesc
     return descriptors;
 }
 
+const DEFAULT_MODEL_TAG_REGEX = /(?:^|\s)(?:\(default\)|\[default\])(?=\s|$)/iu;
+const DEFAULT_MODEL_TAG_STRIP_REGEX = /\s*(?:\(default\)|\[default\])/giu;
+
 export function parseAgyModelsOutput(stdout: string): ModelDescriptor[] {
     const rawEntries: RawModelEntry[] = [];
     const seen = new Set<string>();
     const modelIdPattern = /^[A-Za-z0-9][A-Za-z0-9._:/-]*$/u;
 
     for (const rawLine of stdout.split("\n")) {
-        const line = stripTerminalNoise(rawLine);
+        let line = stripTerminalNoise(rawLine);
         if (!line) continue;
         if (line.toLowerCase().startsWith("fetching ")) continue;
+
+        let isDefault = false;
+        if (/^\*\s+/u.test(line)) {
+            isDefault = true;
+            line = line.replace(/^\*\s+/u, "").trim();
+        }
+        if (DEFAULT_MODEL_TAG_REGEX.test(line)) {
+            isDefault = true;
+            line = line.replace(DEFAULT_MODEL_TAG_STRIP_REGEX, "").trim();
+        }
 
         let id = "";
         let label: string | undefined;
@@ -527,6 +573,7 @@ export function parseAgyModelsOutput(stdout: string): ModelDescriptor[] {
         rawEntries.push({
             id,
             ...(label ? { label } : {}),
+            ...(isDefault ? { isDefault: true } : {}),
         });
     }
 
@@ -1311,63 +1358,6 @@ function parseAvailableCommands(raw: unknown): SlashCommandDescriptor[] {
     return commands;
 }
 
-export function buildNewSessionContextBlock(
-    projectInstructions?: string,
-    memorySnippets?: readonly MemoryRecord[],
-    options?: {
-        readonly attachedEnvironments?: readonly ProjectAttachedEnvironment[];
-        readonly primaryInstance?: string;
-        readonly primaryWorkspace?: string;
-        readonly mcpBridge?: DriverMcpInjection;
-    },
-): string | undefined {
-    const sections: string[] = [];
-
-    const trimmedInstructions = projectInstructions?.trim();
-    if (trimmedInstructions) {
-        sections.push(`## Project Instructions\n${trimmedInstructions}`);
-    }
-
-    if (memorySnippets && memorySnippets.length > 0) {
-        const renderedMemories = memorySnippets.map((record) => {
-            const tagLine = record.tags.length > 0 ? ` [${record.tags.join(", ")}]` : "";
-            return `### [${record.scope}/${record.key}] ${record.title}${tagLine}\n${record.content.trim()}`;
-        });
-        sections.push(`## Shared Memory\n${renderedMemories.join("\n\n")}`);
-    }
-
-    const primaryInstance = options?.primaryInstance?.trim();
-    const remoteEnvs = (options?.attachedEnvironments ?? []).filter(
-        (env) => env.instance.trim().length > 0 && env.instance !== primaryInstance,
-    );
-    if (remoteEnvs.length > 0) {
-        const primaryEntry = primaryInstance
-            ? options?.attachedEnvironments?.find((env) => env.instance === primaryInstance)
-            : undefined;
-        const primaryWs =
-            primaryEntry?.workspace?.trim() || options?.primaryWorkspace?.trim() || "home";
-        const envParts: string[] = [];
-        if (primaryInstance) {
-            envParts.push(`primary (${primaryInstance}: ${primaryWs})`);
-        }
-        for (const env of remoteEnvs) {
-            envParts.push(`(${env.instance}: ${env.workspace?.trim() || "home"})`);
-        }
-        sections.push(
-            `## Attached Environments\n${envParts.join(", ")}. Pass \`instance\` on \`ds_*\` tools to target a remote environment.`,
-        );
-    }
-
-    if (options?.mcpBridge?.exposureMode === "deferred-proxy") {
-        sections.push(
-            "## DevShell Tool Discovery\nUse `tool_search` and `tool_call` for additional DevShell, memory, and collaboration tools.",
-        );
-    }
-
-    if (sections.length === 0) return undefined;
-    return `<devshell_context>\n${sections.join("\n\n")}\n</devshell_context>`;
-}
-
 function extractContentText(content: unknown): string {
     if (typeof content === "string") {
         return content;
@@ -1494,12 +1484,32 @@ function selectPermissionOutcome(
 
 function parseTokenUsage(raw: unknown): TokenUsage | undefined {
     if (!isRecord(raw)) return undefined;
-    const usage = isRecord(raw.usage) ? raw.usage : raw;
+    const usage = isRecord(raw.usage)
+        ? raw.usage
+        : isRecord(raw.tokenUsage)
+          ? raw.tokenUsage
+          : isRecord(raw.token_usage)
+            ? raw.token_usage
+            : raw;
     if (!isRecord(usage)) return undefined;
-    const inputTokens = asNumber(usage.inputTokens) ?? asNumber(usage.input_tokens);
-    const outputTokens = asNumber(usage.outputTokens) ?? asNumber(usage.output_tokens);
+    const inputTokens =
+        asNumber(usage.inputTokens) ??
+        asNumber(usage.input_tokens) ??
+        asNumber(usage.promptTokens) ??
+        asNumber(usage.prompt_tokens);
+    const outputTokens =
+        asNumber(usage.outputTokens) ??
+        asNumber(usage.output_tokens) ??
+        asNumber(usage.completionTokens) ??
+        asNumber(usage.completion_tokens);
     if (inputTokens === undefined && outputTokens === undefined) return undefined;
-    const cachedTokens = asNumber(usage.cachedTokens) ?? asNumber(usage.cached_tokens);
+    const cachedTokens =
+        asNumber(usage.cachedTokens) ??
+        asNumber(usage.cached_tokens) ??
+        asNumber(usage.cachedInputTokens) ??
+        asNumber(usage.cached_input_tokens) ??
+        asNumber(usage.cacheReadInputTokens) ??
+        asNumber(usage.cache_read_input_tokens);
     return {
         inputTokens: inputTokens ?? 0,
         outputTokens: outputTokens ?? 0,
@@ -1989,6 +1999,241 @@ function formatElicitationNotice(params: unknown): string {
     return "ACP agent requested interactive user input (elicitation cancelled).";
 }
 
+interface ParsedElicitationRequest {
+    readonly prompt: string;
+    readonly header?: string;
+    readonly options?: readonly UserQuestionOption[];
+    readonly multiSelect?: boolean;
+}
+
+function parseSchemaFieldOptions(field: Record<string, unknown>): {
+    readonly options?: readonly UserQuestionOption[];
+    readonly multiSelect?: boolean;
+} {
+    const parseEnumList = (
+        rawEnum: unknown,
+        rawNames?: unknown,
+    ): UserQuestionOption[] | undefined => {
+        if (!Array.isArray(rawEnum)) return undefined;
+        const names = Array.isArray(rawNames) ? rawNames : undefined;
+        const opts: UserQuestionOption[] = [];
+        for (let i = 0; i < rawEnum.length; i += 1) {
+            const val = rawEnum[i];
+            if (typeof val !== "string" && typeof val !== "number" && typeof val !== "boolean") {
+                continue;
+            }
+            const id = String(val);
+            const labelRaw = names?.[i];
+            const label = typeof labelRaw === "string" && labelRaw.trim() ? labelRaw.trim() : id;
+            opts.push({ id, label });
+        }
+        return opts.length > 0 ? opts : undefined;
+    };
+
+    const parseOneOfList = (rawList: unknown): UserQuestionOption[] | undefined => {
+        if (!Array.isArray(rawList)) return undefined;
+        const opts: UserQuestionOption[] = [];
+        for (const item of rawList) {
+            if (!isRecord(item)) continue;
+            const constVal = item.const;
+            if (
+                typeof constVal !== "string" &&
+                typeof constVal !== "number" &&
+                typeof constVal !== "boolean"
+            ) {
+                continue;
+            }
+            const id = String(constVal);
+            const label = asString(item.title)?.trim() || id;
+            const description = asString(item.description)?.trim();
+            opts.push({
+                id,
+                label,
+                ...(description ? { description } : {}),
+            });
+        }
+        return opts.length > 0 ? opts : undefined;
+    };
+
+    const directEnum = parseEnumList(field.enum, field.enumNames);
+    if (directEnum) return { options: directEnum };
+
+    const directOneOf = parseOneOfList(field.oneOf) ?? parseOneOfList(field.anyOf);
+    if (directOneOf) return { options: directOneOf };
+
+    if (isRecord(field.items)) {
+        const itemEnum = parseEnumList(field.items.enum, field.items.enumNames);
+        if (itemEnum) return { options: itemEnum, multiSelect: true };
+        const itemOneOf = parseOneOfList(field.items.oneOf) ?? parseOneOfList(field.items.anyOf);
+        if (itemOneOf) return { options: itemOneOf, multiSelect: true };
+    }
+
+    return {};
+}
+
+function parseElicitationRequest(params: unknown): ParsedElicitationRequest {
+    if (!isRecord(params)) {
+        return { prompt: "Agent requested input" };
+    }
+    const message = asString(params.message)?.trim();
+    const schema = isRecord(params.requestedSchema) ? params.requestedSchema : undefined;
+    const properties = schema && isRecord(schema.properties) ? schema.properties : undefined;
+    const titles: string[] = [];
+    let extractedOptions: readonly UserQuestionOption[] | undefined;
+    let multiSelect: boolean | undefined;
+
+    if (properties) {
+        for (const [key, field] of Object.entries(properties)) {
+            if (key.endsWith("_other")) continue;
+            if (!isRecord(field)) continue;
+            const title = asString(field.title)?.trim();
+            const description = asString(field.description)?.trim();
+            if (title) {
+                titles.push(description ? `${title}: ${description}` : title);
+            } else if (description) {
+                titles.push(description);
+            }
+            if (!extractedOptions) {
+                const parsedOpts = parseSchemaFieldOptions(field);
+                if (parsedOpts.options) {
+                    extractedOptions = parsedOpts.options;
+                    multiSelect = parsedOpts.multiSelect;
+                }
+            }
+        }
+    }
+
+    const prompt = titles.length > 0 ? titles.join("\n") : message || "Agent requested input";
+    const header = titles.length > 0 && message && message !== prompt ? message : undefined;
+
+    return {
+        prompt,
+        ...(header ? { header } : {}),
+        ...(extractedOptions ? { options: extractedOptions } : {}),
+        ...(multiSelect ? { multiSelect } : {}),
+    };
+}
+
+class WarmAcpProcessHandle implements WarmProcessHandle {
+    readonly child: ManagedChildProcess;
+    readonly rpc: StdioJsonRpcClient;
+    readonly abortGraceMs: number;
+    readonly stderrDecoder = new StringDecoder("utf8");
+    stderrBuffer = "";
+    exited = false;
+    closed = false;
+    sessionId?: string;
+    isAgySession: boolean;
+    canSteer = false;
+    supportsImagePrompt = false;
+    agentCapabilities: Record<string, unknown> = {};
+    sessionState: AcpSessionState = {
+        availableModels: [],
+        hasModelsField: false,
+        availableModes: [],
+        hasModesField: false,
+        configOptions: [],
+    };
+    currentModeId?: string;
+    onProcessExit?: (error: Error) => void;
+
+    constructor(
+        child: ManagedChildProcess,
+        rpc: StdioJsonRpcClient,
+        isAgyCmd: boolean,
+        abortGraceMs: number,
+    ) {
+        this.child = child;
+        this.rpc = rpc;
+        this.isAgySession = isAgyCmd;
+        this.abortGraceMs = abortGraceMs;
+
+        child.stderr?.on("data", (chunk: Buffer | string) => {
+            if (this.stderrBuffer.length < 16_384) {
+                this.stderrBuffer +=
+                    typeof chunk === "string" ? chunk : this.stderrDecoder.write(chunk);
+            }
+        });
+
+        child.once("error", (error) => {
+            this.exited = true;
+            this.onProcessExit?.(error);
+            this.rpc.close(error);
+        });
+
+        child.once("close", (code, signal) => {
+            this.exited = true;
+            if (this.stderrBuffer.length < 16_384) {
+                this.stderrBuffer += this.stderrDecoder.end();
+            }
+            const detail =
+                this.stderrBuffer.trim() ||
+                (signal
+                    ? `ACP process terminated by signal ${signal}`
+                    : `ACP process exited with code ${code ?? -1}`);
+            const err = new Error(detail);
+            this.onProcessExit?.(err);
+            this.rpc.close(err);
+        });
+    }
+
+    isAlive(): boolean {
+        return (
+            !this.exited &&
+            !this.closed &&
+            !this.child.killed &&
+            this.child.exitCode === null &&
+            (this.child.signalCode === undefined || this.child.signalCode === null)
+        );
+    }
+
+    close(): void {
+        if (this.closed) return;
+        this.closed = true;
+        this.onProcessExit = undefined;
+        this.rpc.close();
+        if (!this.exited) {
+            terminateChildProcess(this.child, this.abortGraceMs);
+        }
+    }
+}
+
+function buildWarmProcessFingerprint(params: {
+    readonly instanceId: string;
+    readonly command: string;
+    readonly args: readonly string[];
+    readonly cwd: string;
+    readonly executionMode: string;
+    readonly approvalProfile?: ApprovalProfile;
+    readonly mcpBridge?: DriverMcpInjection;
+    readonly model?: string;
+    readonly reasoningEffort?: ReasoningEffort;
+    readonly strictKeepWebSearch?: boolean;
+}): string {
+    const sortedHeaders = params.mcpBridge?.headers
+        ? Object.entries(params.mcpBridge.headers).sort(([a], [b]) => a.localeCompare(b))
+        : undefined;
+    return JSON.stringify({
+        instanceId: params.instanceId,
+        command: params.command,
+        args: params.args,
+        cwd: params.cwd,
+        executionMode: params.executionMode,
+        approvalProfile: params.approvalProfile ?? "",
+        mcpUrl: params.mcpBridge?.endpointUrl ?? "",
+        mcpToken: params.mcpBridge?.bearerToken ?? "",
+        mcpExposureMode: params.mcpBridge?.exposureMode ?? "",
+        mcpServerName: params.mcpBridge?.serverName ?? "",
+        ...(sortedHeaders ? { mcpHeaders: sortedHeaders } : {}),
+        model: params.model ?? "",
+        reasoningEffort: params.reasoningEffort ?? "",
+        strictKeepWebSearch:
+            params.executionMode === "devshell-strict"
+                ? params.strictKeepWebSearch !== false
+                : true,
+    });
+}
+
 export class AcpDriver implements EngineDriver {
     readonly kind = "acp" as const;
     readonly capabilities: DriverCapabilities = ACP_DRIVER_CAPABILITIES;
@@ -2003,6 +2248,7 @@ export class AcpDriver implements EngineDriver {
     private readonly promptMaxTimeoutMs: number;
     private readonly abortGraceMs: number;
     private readonly activeTurns = new Map<string, ActiveAcpTurn>();
+    readonly #warmPool: WarmProcessPool<WarmAcpProcessHandle>;
 
     constructor(options: AcpDriverOptions = {}) {
         this.spawner = options.spawner ?? defaultProcessSpawner;
@@ -2015,6 +2261,11 @@ export class AcpDriver implements EngineDriver {
         this.promptIdleTimeoutMs = options.promptIdleTimeoutMs ?? DEFAULT_PROMPT_IDLE_TIMEOUT_MS;
         this.promptMaxTimeoutMs = options.promptMaxTimeoutMs ?? DEFAULT_PROMPT_MAX_TIMEOUT_MS;
         this.abortGraceMs = options.abortGraceMs ?? 2_000;
+        const poolingDisabled = options.warmProcessIdleTtlMs === 0;
+        this.#warmPool = new WarmProcessPool<WarmAcpProcessHandle>({
+            idleTtlMs: options.warmProcessIdleTtlMs,
+            ...(poolingDisabled ? { maxSize: 0 } : {}),
+        });
     }
 
     async probe(instance: DriverInstanceConfig, signal?: AbortSignal): Promise<DriverHealthStatus> {
@@ -2261,44 +2512,90 @@ export class AcpDriver implements EngineDriver {
         const effectiveWorkspaceScope =
             context.capabilityBoundary?.workspaceScope ??
             context.thread.capabilityBoundary?.workspaceScope;
+        const desiredEffort =
+            context.reasoningEffort ??
+            context.thread.reasoningEffort ??
+            instance.defaultReasoningEffort;
+        const desiredModel = context.thread.model ?? instance.model;
+        const threadId = context.thread.id;
+        const fingerprint = buildWarmProcessFingerprint({
+            instanceId: instance.id,
+            command: instance.command,
+            args,
+            cwd: sessionCwd,
+            executionMode: effectiveExecutionMode,
+            approvalProfile: effectiveApprovalProfile,
+            mcpBridge: effectiveMcpBridge,
+            model: desiredModel,
+            reasoningEffort: desiredEffort,
+            strictKeepWebSearch: keepWebSearch,
+        });
 
-        context.emit({ type: "startup_phase", phase: "spawning_acp" });
-
-        let child: ManagedChildProcess;
-        try {
-            child = this.spawner(instance.command, args, {
-                cwd: cwd || undefined,
-                env,
-                stdio: ["pipe", "pipe", "pipe"],
-            });
-        } catch (error) {
-            return {
-                status: "failed",
-                error: error instanceof Error ? error.message : String(error),
-            };
+        const warmCandidate = this.#warmPool.take(threadId, fingerprint);
+        let warmHandle: WarmAcpProcessHandle | undefined;
+        if (warmCandidate) {
+            const expectedSessionId = context.thread.externalSessionId ?? warmCandidate.sessionId;
+            if (
+                warmCandidate.isAlive() &&
+                warmCandidate.sessionId !== undefined &&
+                warmCandidate.sessionId === expectedSessionId
+            ) {
+                warmHandle = warmCandidate;
+            } else {
+                warmCandidate.close();
+            }
         }
 
-        if (!child.stdin || !child.stdout) {
-            terminateChildProcess(child, this.abortGraceMs);
-            return {
-                status: "failed",
-                error: "ACP stdio streams are unavailable",
-            };
+        const isWarmHit = warmHandle !== undefined;
+        let handle: WarmAcpProcessHandle;
+        if (warmHandle) {
+            handle = warmHandle;
+            handle.stderrBuffer = "";
+            context.emit({ type: "startup_phase", phase: "reusing_acp" });
+        } else {
+            context.emit({ type: "startup_phase", phase: "spawning_acp" });
+
+            let child: ManagedChildProcess;
+            try {
+                child = this.spawner(instance.command, args, {
+                    cwd: cwd || undefined,
+                    env,
+                    stdio: ["pipe", "pipe", "pipe"],
+                });
+            } catch (error) {
+                return {
+                    status: "failed",
+                    error: error instanceof Error ? error.message : String(error),
+                };
+            }
+
+            if (!child.stdin || !child.stdout) {
+                terminateChildProcess(child, this.abortGraceMs);
+                return {
+                    status: "failed",
+                    error: "ACP stdio streams are unavailable",
+                };
+            }
+
+            const freshRpc = new StdioJsonRpcClient(child.stdin, child.stdout, this.rpcTimeoutMs);
+            handle = new WarmAcpProcessHandle(child, freshRpc, isAgyCmd, this.abortGraceMs);
         }
 
-        const rpc = new StdioJsonRpcClient(child.stdin, child.stdout, this.rpcTimeoutMs);
+        const child = handle.child;
+        const rpc = handle.rpc;
         const approvalController = new AbortController();
-        const stderrDecoder = new StringDecoder("utf8");
-        let stderrBuffer = "";
-        let isAgySession = isAgyCmd;
-        let canSteer = false;
+        let isAgySession = handle.isAgySession;
+        let canSteer = handle.canSteer;
+        let supportsImagePrompt = handle.supportsImagePrompt;
+        let agentCapabilities: Record<string, unknown> = handle.agentCapabilities;
+        let sessionState: AcpSessionState = handle.sessionState;
         let promptInFlight = false;
-        let externalSessionId = context.thread.externalSessionId;
-        let currentModeId: string | undefined;
+        let externalSessionId = isWarmHit ? handle.sessionId : context.thread.externalSessionId;
+        let currentModeId = handle.currentModeId;
         let assistantText = "";
         let tokenUsage: TokenUsage | undefined;
         let aborted = false;
-        let exited = false;
+        let releasedToPool = false;
         let suppressUpdates = false;
         let killTimer: ReturnType<typeof setTimeout> | undefined;
         let onPromptActivity: (() => void) | undefined;
@@ -2334,22 +2631,7 @@ export class AcpDriver implements EngineDriver {
             }
         };
 
-        child.stderr?.on("data", (chunk: Buffer | string) => {
-            if (stderrBuffer.length < 16_384) {
-                stderrBuffer += typeof chunk === "string" ? chunk : stderrDecoder.write(chunk);
-            }
-        });
-
-        child.once("error", (error) => {
-            exited = true;
-            if (!approvalController.signal.aborted) {
-                approvalController.abort();
-            }
-            rpc.close(error);
-        });
-
-        child.once("close", (code, signal) => {
-            exited = true;
+        handle.onProcessExit = () => {
             if (killTimer) {
                 clearTimeout(killTimer);
                 killTimer = undefined;
@@ -2357,22 +2639,29 @@ export class AcpDriver implements EngineDriver {
             if (!approvalController.signal.aborted) {
                 approvalController.abort();
             }
-            if (stderrBuffer.length < 16_384) {
-                stderrBuffer += stderrDecoder.end();
-            }
-            const detail =
-                stderrBuffer.trim() ||
-                (signal
-                    ? `ACP process terminated by signal ${signal}`
-                    : `ACP process exited with code ${code ?? -1}`);
-            rpc.close(new Error(detail));
-        });
+        };
 
         rpc.setNotificationHandler((method, params) => {
             onPromptActivity?.();
             if (method !== "session/update" || !isRecord(params)) return;
             const update = isRecord(params.update) ? params.update : params;
             const kind = asString(update.sessionUpdate) ?? asString(update.session_update);
+
+            if (!suppressUpdates) {
+                const midTurnUsage = parseTokenUsage(update) ?? parseTokenUsage(params);
+                if (midTurnUsage) {
+                    tokenUsage = midTurnUsage;
+                    context.emit({
+                        type: "token_usage",
+                        inputTokens: midTurnUsage.inputTokens,
+                        outputTokens: midTurnUsage.outputTokens,
+                        ...(midTurnUsage.cachedTokens !== undefined
+                            ? { cachedTokens: midTurnUsage.cachedTokens }
+                            : {}),
+                    });
+                }
+            }
+
             if (!kind) return;
 
             if (kind === "available_commands_update") {
@@ -2547,6 +2836,43 @@ export class AcpDriver implements EngineDriver {
             onPromptActivity?.();
 
             if (method === "elicitation/create") {
+                if (aborted || handle.exited || approvalController.signal.aborted) {
+                    return { action: "cancel" };
+                }
+                if (context.requestUserInput) {
+                    const parsed = parseElicitationRequest(params);
+                    pendingApprovalCount += 1;
+                    pausePromptIdleTimer?.();
+                    let resp: DriverUserInputResponse;
+                    try {
+                        resp = await context.requestUserInput({
+                            prompt: parsed.prompt,
+                            ...(parsed.header ? { header: parsed.header } : {}),
+                            source: "driver",
+                            ...(parsed.options ? { options: parsed.options } : {}),
+                            ...(parsed.multiSelect ? { multiSelect: parsed.multiSelect } : {}),
+                            allowFreeText: true,
+                        });
+                    } catch {
+                        resp = { cancelled: true };
+                    } finally {
+                        pendingApprovalCount = Math.max(0, pendingApprovalCount - 1);
+                        if (pendingApprovalCount === 0) {
+                            resumePromptIdleTimer?.();
+                        }
+                    }
+                    if (resp.cancelled) {
+                        return { action: "cancel" };
+                    }
+                    const resolvedAnswer =
+                        resp.answer && resp.answer.length > 0
+                            ? resp.answer
+                            : (resp.selectedOptionIds?.join(", ") ?? resp.answer ?? "");
+                    return {
+                        action: "accept",
+                        content: { answer: resolvedAnswer },
+                    };
+                }
                 context.emit({
                     type: "notice",
                     level: "info",
@@ -2556,7 +2882,7 @@ export class AcpDriver implements EngineDriver {
             }
 
             if (method === "session/request_permission") {
-                if (aborted || exited || approvalController.signal.aborted) {
+                if (aborted || handle.exited || approvalController.signal.aborted) {
                     return { outcome: { outcome: "cancelled" } };
                 }
 
@@ -2569,6 +2895,53 @@ export class AcpDriver implements EngineDriver {
                 // permission method but are user choices, NOT tool permission approvals.
                 if (isInteractionQuestionRequest(toolCall, identity.toolName)) {
                     const questionText = asString(toolCall.title)?.trim() || identity.summary;
+                    if (context.requestUserInput) {
+                        const questionOptions: UserQuestionOption[] = options.map((opt) => ({
+                            id: opt.optionId,
+                            label: opt.name?.trim() || opt.optionId,
+                        }));
+                        pendingApprovalCount += 1;
+                        pausePromptIdleTimer?.();
+                        let resp: DriverUserInputResponse;
+                        try {
+                            resp = await context.requestUserInput({
+                                prompt: questionText,
+                                source: "driver",
+                                ...(questionOptions.length > 0 ? { options: questionOptions } : {}),
+                                allowFreeText: true,
+                            });
+                        } catch {
+                            resp = { cancelled: true };
+                        } finally {
+                            pendingApprovalCount = Math.max(0, pendingApprovalCount - 1);
+                            if (pendingApprovalCount === 0) {
+                                resumePromptIdleTimer?.();
+                            }
+                        }
+                        if (!resp.cancelled) {
+                            const selectedId = resp.selectedOptionIds?.find((id) =>
+                                options.some((opt) => opt.optionId === id),
+                            );
+                            const trimmedAnswer = resp.answer?.trim();
+                            const matchedByAnswer =
+                                !selectedId && trimmedAnswer
+                                    ? options.find(
+                                          (opt) =>
+                                              opt.optionId === trimmedAnswer ||
+                                              opt.name?.trim().toLowerCase() ===
+                                                  trimmedAnswer.toLowerCase(),
+                                      )?.optionId
+                                    : undefined;
+                            const chosenOptionId =
+                                selectedId ?? matchedByAnswer ?? options[0]?.optionId;
+                            if (chosenOptionId) {
+                                return {
+                                    outcome: { outcome: "selected", optionId: chosenOptionId },
+                                };
+                            }
+                        }
+                        return { outcome: { outcome: "cancelled" } };
+                    }
                     const optionLabels = options
                         .map((opt) => opt.name?.trim() || opt.optionId)
                         .filter((label) => label.length > 0);
@@ -2657,13 +3030,13 @@ export class AcpDriver implements EngineDriver {
                 approvalController.abort(context.signal.reason);
             }
 
-            if (!exited && externalSessionId) {
+            if (!handle.exited && externalSessionId) {
                 rpc.notify("session/cancel", { sessionId: externalSessionId });
             }
 
-            if (!exited) {
+            if (!handle.exited) {
                 killTimer = setTimeout(() => {
-                    if (!exited) {
+                    if (!handle.exited) {
                         terminateChildProcess(child, this.abortGraceMs);
                     }
                 }, this.abortGraceMs);
@@ -2680,7 +3053,7 @@ export class AcpDriver implements EngineDriver {
                     !canSteer ||
                     !promptInFlight ||
                     aborted ||
-                    exited ||
+                    handle.exited ||
                     !externalSessionId
                 ) {
                     return false;
@@ -2704,7 +3077,6 @@ export class AcpDriver implements EngineDriver {
                 }
             },
         };
-        const threadId = context.thread.id;
         this.activeTurns.set(threadId, activeTurn);
 
         const onSignalAbort = (): void => {
@@ -2716,263 +3088,9 @@ export class AcpDriver implements EngineDriver {
         }
 
         try {
-            context.emit({ type: "startup_phase", phase: "initializing_acp" });
-
-            const initResponse = await rpc.request("initialize", {
-                protocolVersion: ACP_PROTOCOL_VERSION,
-                clientCapabilities: {},
-                clientInfo: {
-                    name: "portable-devshell-harness",
-                    version: "0.1.0",
-                },
-            });
-
-            const agentInfo =
-                isRecord(initResponse) && isRecord(initResponse.agentInfo)
-                    ? initResponse.agentInfo
-                    : undefined;
-            const agentName = agentInfo ? asString(agentInfo.name) : undefined;
-            const agentVersion = agentInfo ? asString(agentInfo.version) : undefined;
-            if (isAgyAgentName(agentName)) {
-                isAgySession = true;
-            }
-            canSteer = isAgySession && antigravitySteersWithPrompt(agentVersion);
-
-            const agentCapabilities =
-                isRecord(initResponse) && isRecord(initResponse.agentCapabilities)
-                    ? initResponse.agentCapabilities
-                    : {};
-            const supportsLoadSession =
-                agentCapabilities.loadSession === true || agentCapabilities.load_session === true;
-            const sessionCapabilities = isRecord(agentCapabilities.sessionCapabilities)
-                ? agentCapabilities.sessionCapabilities
-                : isRecord(agentCapabilities.session_capabilities)
-                  ? agentCapabilities.session_capabilities
-                  : undefined;
-            const supportsResumeSession =
-                (sessionCapabilities !== undefined &&
-                    sessionCapabilities.resume !== undefined &&
-                    sessionCapabilities.resume !== null &&
-                    sessionCapabilities.resume !== false) ||
-                agentCapabilities.resumeSession === true ||
-                agentCapabilities.resume_session === true;
-            const mcpCapabilities = isRecord(agentCapabilities.mcpCapabilities)
-                ? agentCapabilities.mcpCapabilities
-                : isRecord(agentCapabilities.mcp_capabilities)
-                  ? agentCapabilities.mcp_capabilities
-                  : undefined;
-            const supportsHttpMcp = mcpCapabilities?.http === true;
-            const promptCapabilities = isRecord(agentCapabilities.promptCapabilities)
-                ? agentCapabilities.promptCapabilities
-                : isRecord(agentCapabilities.prompt_capabilities)
-                  ? agentCapabilities.prompt_capabilities
-                  : undefined;
-            const supportsImagePrompt = promptCapabilities?.image === true;
-
-            let mcpServers: AcpHttpMcpServer[] = [];
-            if (effectiveMcpBridge) {
-                // agy 1.5.22+ does not advertise mcpCapabilities.http: true, yet accepts HTTP MCP servers.
-                if (supportsHttpMcp || isAgySession) {
-                    mcpServers = buildAcpMcpServers(effectiveMcpBridge);
-                } else {
-                    context.emit({
-                        type: "notice",
-                        level: "warning",
-                        text: "ACP agent does not advertise HTTP MCP support (agentCapabilities.mcpCapabilities.http); omitting DevShell HTTP MCP bridge.",
-                    });
-                }
-            }
-
-            const systemAppend = buildNewSessionContextBlock(
-                context.projectInstructions,
-                context.memorySnippets,
-                {
-                    attachedEnvironments: context.attachedEnvironments,
-                    primaryInstance: context.thread.target.instance,
-                    primaryWorkspace: context.thread.target.path,
-                    mcpBridge: effectiveMcpBridge,
-                },
-            );
-            let sessionMeta: Record<string, unknown> | undefined;
-            let systemPromptSentViaMeta = false;
-            if (isAgySession) {
-                const parsedAgentVersion = parseAntigravityVersion(agentVersion);
-                const antigravityMeta: Record<string, unknown> = {};
-                if (
-                    effectiveMcpBridge &&
-                    effectiveMcpBridge.exposureMode === "eager" &&
-                    mcpServers.length > 0 &&
-                    (parsedAgentVersion === undefined ||
-                        compareAntigravityVersions(parsedAgentVersion, EAGER_MCP_SERVERS_RELEASE) >=
-                            0)
-                ) {
-                    antigravityMeta.eagerMcpServers = [effectiveMcpBridge.serverName];
-                }
-                if (
-                    systemAppend !== undefined &&
-                    !isSystemPromptAppendExplicitlyDisabled(agentCapabilities)
-                ) {
-                    antigravityMeta.systemPrompt = { append: systemAppend };
-                    systemPromptSentViaMeta = true;
-                }
-                if (Object.keys(antigravityMeta).length > 0) {
-                    sessionMeta = { antigravity: antigravityMeta };
-                }
-            }
-
-            const authMethods = parseAcpAuthMethods(
-                isRecord(initResponse) ? initResponse.authMethods : undefined,
-            );
-            let authenticated = false;
-
-            const tryAuthenticate = async (ignoreMethodNotFound: boolean): Promise<boolean> => {
-                const methodId = selectAcpAuthMethodId(authMethods, isAgySession);
-                if (!methodId) return false;
-                try {
-                    await rpc.request("authenticate", { methodId });
-                    authenticated = true;
-                    return true;
-                } catch (error) {
-                    if (
-                        ignoreMethodNotFound &&
-                        error instanceof JsonRpcError &&
-                        error.code === -32601
-                    ) {
-                        return false;
-                    }
-                    throw error;
-                }
-            };
-
-            if (isAgySession && authMethods.length > 0) {
-                await tryAuthenticate(true);
-            }
-
             let isNewSession = false;
-            const setupSession = async (): Promise<unknown> => {
-                const existingSessionId = context.thread.externalSessionId;
-                const metaField = sessionMeta !== undefined ? { _meta: sessionMeta } : {};
-
-                const runResume = async (): Promise<unknown> => {
-                    const response = await rpc.request("session/resume", {
-                        sessionId: existingSessionId,
-                        cwd: sessionCwd,
-                        mcpServers,
-                        ...metaField,
-                    });
-                    const resumedId =
-                        isRecord(response) && asString(response.sessionId)
-                            ? asString(response.sessionId)
-                            : existingSessionId;
-                    externalSessionId = resumedId;
-                    return response;
-                };
-
-                const runLoad = async (): Promise<unknown> => {
-                    suppressUpdates = true;
-                    try {
-                        const response = await rpc.request("session/load", {
-                            sessionId: existingSessionId,
-                            cwd: sessionCwd,
-                            mcpServers,
-                            ...metaField,
-                        });
-                        const loadedId =
-                            isRecord(response) && asString(response.sessionId)
-                                ? asString(response.sessionId)
-                                : existingSessionId;
-                        externalSessionId = loadedId;
-                        return response;
-                    } finally {
-                        suppressUpdates = false;
-                    }
-                };
-
-                if (existingSessionId) {
-                    if (isAgySession && supportsResumeSession) {
-                        try {
-                            return await runResume();
-                        } catch (error) {
-                            if (
-                                error instanceof JsonRpcError &&
-                                error.code === -32601 &&
-                                supportsLoadSession
-                            ) {
-                                return await runLoad();
-                            }
-                            throw error;
-                        }
-                    }
-                    if (supportsLoadSession) {
-                        return await runLoad();
-                    }
-                    if (supportsResumeSession) {
-                        return await runResume();
-                    }
-                }
-
-                isNewSession = true;
-                const created = await rpc.request("session/new", {
-                    cwd: sessionCwd,
-                    mcpServers,
-                    ...metaField,
-                });
-                const createdId = isRecord(created) ? asString(created.sessionId) : undefined;
-                if (!createdId) {
-                    throw new Error("ACP session/new response did not include sessionId");
-                }
-                externalSessionId = createdId;
-                return created;
-            };
-
-            let sessionResponse: unknown;
-            try {
-                sessionResponse = await setupSession();
-            } catch (error) {
-                if (
-                    !authenticated &&
-                    error instanceof JsonRpcError &&
-                    error.code === -32000 &&
-                    (await tryAuthenticate(false))
-                ) {
-                    isNewSession = false;
-                    sessionResponse = await setupSession();
-                } else {
-                    throw error;
-                }
-            }
-
-            const sessionState = parseAcpSessionState(sessionResponse);
-            if (currentModeId === undefined && sessionState.currentModeId !== undefined) {
-                currentModeId = sessionState.currentModeId;
-            }
-
-            const discoveredSessionMeta = extractDiscoveredMetadataFromSessionState(sessionState);
-            if (discoveredSessionMeta.models.length > 0 || discoveredSessionMeta.modes.length > 0) {
-                context.emit({
-                    type: "driver_metadata_discovered",
-                    ...(discoveredSessionMeta.models.length > 0
-                        ? { models: discoveredSessionMeta.models }
-                        : {}),
-                    ...(discoveredSessionMeta.modes.length > 0
-                        ? { modes: discoveredSessionMeta.modes }
-                        : {}),
-                });
-            }
-
-            if (externalSessionId) {
-                context.emit({
-                    type: "external_session",
-                    externalSessionId,
-                });
-            }
-
-            if (aborted) {
-                return {
-                    status: "aborted",
-                    externalSessionId,
-                };
-            }
+            let systemAppend: string | undefined;
+            let systemPromptSentViaMeta = false;
 
             const runOptionalSessionMutation = async (
                 method: string,
@@ -2983,7 +3101,7 @@ export class AcpDriver implements EngineDriver {
                     await rpc.request(method, params);
                     return true;
                 } catch (error) {
-                    if (aborted || context.signal.aborted || exited) {
+                    if (aborted || context.signal.aborted || handle.exited) {
                         throw error;
                     }
                     const unsupported = error instanceof JsonRpcError && error.code === -32601;
@@ -2999,54 +3117,8 @@ export class AcpDriver implements EngineDriver {
                 }
             };
 
-            const desiredEffort =
-                context.reasoningEffort ??
-                context.thread.reasoningEffort ??
-                instance.defaultReasoningEffort;
-            const desiredModel = context.thread.model ?? instance.model;
-            if (externalSessionId) {
-                const modelConfig = sessionState.configOptions.find(
-                    (opt) => opt.category === "model" || opt.id === "model",
-                );
-                if (modelConfig) {
-                    const targetModel =
-                        desiredModel ?? (isAgySession ? modelConfig.currentValue : undefined);
-                    if (targetModel) {
-                        const concreteModelValue = resolveConcreteAcpModelId(
-                            targetModel,
-                            desiredEffort,
-                            modelConfig.options.map((choice) => choice.value),
-                        );
-                        // agy can advertise a current model it has not bound yet; always resend!
-                        if (isAgySession || concreteModelValue !== modelConfig.currentValue) {
-                            await runOptionalSessionMutation(
-                                "session/set_config_option",
-                                {
-                                    sessionId: externalSessionId,
-                                    configId: modelConfig.id,
-                                    value: concreteModelValue,
-                                },
-                                `model "${concreteModelValue}"`,
-                            );
-                        }
-                    }
-                } else if (sessionState.hasModelsField && desiredModel) {
-                    const concreteModelId = resolveConcreteAcpModelId(
-                        desiredModel,
-                        desiredEffort,
-                        sessionState.availableModels.map((m) => m.modelId),
-                    );
-                    if (isAgySession || concreteModelId !== sessionState.currentModelId) {
-                        await runOptionalSessionMutation(
-                            "session/set_model",
-                            { sessionId: externalSessionId, modelId: concreteModelId },
-                            `model "${concreteModelId}"`,
-                        );
-                    }
-                }
-            }
-
-            if (effectiveApprovalProfile && externalSessionId) {
+            const syncApprovalProfileMode = async (): Promise<void> => {
+                if (!effectiveApprovalProfile || !externalSessionId) return;
                 if (sessionState.availableModes.length > 0) {
                     const availableModeIds = sessionState.availableModes.map((mode) => mode.id);
                     const matchedModeId = isAgySession
@@ -3085,7 +3157,8 @@ export class AcpDriver implements EngineDriver {
                         const modeIsAvailable =
                             matchedModeValue !== undefined &&
                             availableModeIds.includes(matchedModeValue);
-                        if (modeIsAvailable && matchedModeValue !== modeConfig.currentValue) {
+                        const effectiveCurrentMode = currentModeId ?? modeConfig.currentValue;
+                        if (modeIsAvailable && matchedModeValue !== effectiveCurrentMode) {
                             const applied = await runOptionalSessionMutation(
                                 "session/set_config_option",
                                 {
@@ -3101,34 +3174,377 @@ export class AcpDriver implements EngineDriver {
                         }
                     }
                 }
-            }
+            };
 
-            if (desiredEffort && externalSessionId) {
-                const effortConfig = sessionState.configOptions.find(
-                    (opt) =>
-                        opt.category === "thought_level" ||
-                        opt.category === "reasoning_effort" ||
-                        opt.id === "thought_level" ||
-                        opt.id === "reasoning_effort" ||
-                        opt.id === "reasoningEffort",
-                );
-                if (effortConfig && effortConfig.options.length > 0) {
-                    const lowerEffort = desiredEffort.toLowerCase();
-                    const matchedChoice = effortConfig.options.find(
-                        (choice) => choice.value.toLowerCase() === lowerEffort,
-                    );
-                    if (matchedChoice && matchedChoice.value !== effortConfig.currentValue) {
-                        await runOptionalSessionMutation(
-                            "session/set_config_option",
-                            {
-                                sessionId: externalSessionId,
-                                configId: effortConfig.id,
-                                value: matchedChoice.value,
-                            },
-                            `reasoning effort "${matchedChoice.value}"`,
-                        );
+            if (!isWarmHit) {
+                context.emit({ type: "startup_phase", phase: "initializing_acp" });
+
+                const initResponse = await rpc.request("initialize", {
+                    protocolVersion: ACP_PROTOCOL_VERSION,
+                    clientCapabilities: {},
+                    clientInfo: {
+                        name: "portable-devshell-harness",
+                        version: "0.1.0",
+                    },
+                });
+
+                const agentInfo =
+                    isRecord(initResponse) && isRecord(initResponse.agentInfo)
+                        ? initResponse.agentInfo
+                        : undefined;
+                const agentName = agentInfo ? asString(agentInfo.name) : undefined;
+                const agentVersion = agentInfo ? asString(agentInfo.version) : undefined;
+                if (isAgyAgentName(agentName)) {
+                    isAgySession = true;
+                }
+                canSteer = isAgySession && antigravitySteersWithPrompt(agentVersion);
+
+                agentCapabilities =
+                    isRecord(initResponse) && isRecord(initResponse.agentCapabilities)
+                        ? initResponse.agentCapabilities
+                        : {};
+                const supportsLoadSession =
+                    agentCapabilities.loadSession === true ||
+                    agentCapabilities.load_session === true;
+                const sessionCapabilities = isRecord(agentCapabilities.sessionCapabilities)
+                    ? agentCapabilities.sessionCapabilities
+                    : isRecord(agentCapabilities.session_capabilities)
+                      ? agentCapabilities.session_capabilities
+                      : undefined;
+                const supportsResumeSession =
+                    (sessionCapabilities !== undefined &&
+                        sessionCapabilities.resume !== undefined &&
+                        sessionCapabilities.resume !== null &&
+                        sessionCapabilities.resume !== false) ||
+                    agentCapabilities.resumeSession === true ||
+                    agentCapabilities.resume_session === true;
+                const mcpCapabilities = isRecord(agentCapabilities.mcpCapabilities)
+                    ? agentCapabilities.mcpCapabilities
+                    : isRecord(agentCapabilities.mcp_capabilities)
+                      ? agentCapabilities.mcp_capabilities
+                      : undefined;
+                const supportsHttpMcp = mcpCapabilities?.http === true;
+                const promptCapabilities = isRecord(agentCapabilities.promptCapabilities)
+                    ? agentCapabilities.promptCapabilities
+                    : isRecord(agentCapabilities.prompt_capabilities)
+                      ? agentCapabilities.prompt_capabilities
+                      : undefined;
+                supportsImagePrompt = promptCapabilities?.image === true;
+
+                let mcpServers: AcpHttpMcpServer[] = [];
+                if (effectiveMcpBridge) {
+                    // agy 1.5.22+ does not advertise mcpCapabilities.http: true, yet accepts HTTP MCP servers.
+                    if (supportsHttpMcp || isAgySession) {
+                        mcpServers = buildAcpMcpServers(effectiveMcpBridge);
+                    } else {
+                        context.emit({
+                            type: "notice",
+                            level: "warning",
+                            text: "ACP agent does not advertise HTTP MCP support (agentCapabilities.mcpCapabilities.http); omitting DevShell HTTP MCP bridge.",
+                        });
                     }
                 }
+
+                const effectiveExposureMode = effectiveMcpBridge
+                    ? (effectiveMcpBridge.exposureMode ?? "deferred-proxy")
+                    : undefined;
+
+                systemAppend = buildDevShellContextBlock({
+                    executionMode: effectiveExecutionMode,
+                    exposureMode: effectiveExposureMode,
+                    mcpToolPrefix: "",
+                    target: context.thread.target,
+                    attachedEnvironments: context.attachedEnvironments,
+                    availableRemoteInstances: context.availableRemoteInstances,
+                    enableProgrammaticToolCalling: context.enableProgrammaticToolCalling,
+                    strictKeepWebSearch: keepWebSearch,
+                    driverKind: "acp",
+                    projectInstructions: context.projectInstructions,
+                    memorySnippets: context.memorySnippets,
+                });
+
+                let sessionMeta: Record<string, unknown> | undefined;
+                if (isAgySession) {
+                    const parsedAgentVersion = parseAntigravityVersion(agentVersion);
+                    const antigravityMeta: Record<string, unknown> = {};
+                    if (
+                        effectiveMcpBridge &&
+                        mcpServers.length > 0 &&
+                        (effectiveExposureMode === "eager" ||
+                            effectiveExposureMode === "deferred-proxy" ||
+                            effectiveExecutionMode === "devshell-strict") &&
+                        (parsedAgentVersion === undefined ||
+                            compareAntigravityVersions(
+                                parsedAgentVersion,
+                                EAGER_MCP_SERVERS_RELEASE,
+                            ) >= 0)
+                    ) {
+                        antigravityMeta.eagerMcpServers = [
+                            effectiveMcpBridge.serverName || "devshell-harness",
+                        ];
+                    }
+                    if (
+                        systemAppend !== undefined &&
+                        !isSystemPromptAppendExplicitlyDisabled(agentCapabilities)
+                    ) {
+                        antigravityMeta.systemPrompt = { append: systemAppend };
+                        systemPromptSentViaMeta = true;
+                    }
+                    if (Object.keys(antigravityMeta).length > 0) {
+                        sessionMeta = { antigravity: antigravityMeta };
+                    }
+                }
+
+                const authMethods = parseAcpAuthMethods(
+                    isRecord(initResponse) ? initResponse.authMethods : undefined,
+                );
+                let authenticated = false;
+
+                const tryAuthenticate = async (ignoreMethodNotFound: boolean): Promise<boolean> => {
+                    const methodId = selectAcpAuthMethodId(authMethods, isAgySession);
+                    if (!methodId) return false;
+                    try {
+                        await rpc.request("authenticate", { methodId });
+                        authenticated = true;
+                        return true;
+                    } catch (error) {
+                        if (
+                            ignoreMethodNotFound &&
+                            error instanceof JsonRpcError &&
+                            error.code === -32601
+                        ) {
+                            return false;
+                        }
+                        throw error;
+                    }
+                };
+
+                if (isAgySession && authMethods.length > 0) {
+                    await tryAuthenticate(true);
+                }
+
+                const setupSession = async (): Promise<unknown> => {
+                    const existingSessionId = context.thread.externalSessionId;
+                    const metaField = sessionMeta !== undefined ? { _meta: sessionMeta } : {};
+
+                    const runResume = async (): Promise<unknown> => {
+                        const response = await rpc.request("session/resume", {
+                            sessionId: existingSessionId,
+                            cwd: sessionCwd,
+                            mcpServers,
+                            ...metaField,
+                        });
+                        const resumedId =
+                            isRecord(response) && asString(response.sessionId)
+                                ? asString(response.sessionId)
+                                : existingSessionId;
+                        externalSessionId = resumedId;
+                        return response;
+                    };
+
+                    const runLoad = async (): Promise<unknown> => {
+                        suppressUpdates = true;
+                        try {
+                            const response = await rpc.request("session/load", {
+                                sessionId: existingSessionId,
+                                cwd: sessionCwd,
+                                mcpServers,
+                                ...metaField,
+                            });
+                            const loadedId =
+                                isRecord(response) && asString(response.sessionId)
+                                    ? asString(response.sessionId)
+                                    : existingSessionId;
+                            externalSessionId = loadedId;
+                            return response;
+                        } finally {
+                            suppressUpdates = false;
+                        }
+                    };
+
+                    if (existingSessionId) {
+                        if (isAgySession && supportsResumeSession) {
+                            try {
+                                return await runResume();
+                            } catch (error) {
+                                if (
+                                    error instanceof JsonRpcError &&
+                                    error.code === -32601 &&
+                                    supportsLoadSession
+                                ) {
+                                    return await runLoad();
+                                }
+                                throw error;
+                            }
+                        }
+                        if (supportsLoadSession) {
+                            return await runLoad();
+                        }
+                        if (supportsResumeSession) {
+                            return await runResume();
+                        }
+                    }
+
+                    isNewSession = true;
+                    const created = await rpc.request("session/new", {
+                        cwd: sessionCwd,
+                        mcpServers,
+                        ...metaField,
+                    });
+                    const createdId = isRecord(created) ? asString(created.sessionId) : undefined;
+                    if (!createdId) {
+                        throw new Error("ACP session/new response did not include sessionId");
+                    }
+                    externalSessionId = createdId;
+                    return created;
+                };
+
+                let sessionResponse: unknown;
+                try {
+                    sessionResponse = await setupSession();
+                } catch (error) {
+                    if (
+                        !authenticated &&
+                        error instanceof JsonRpcError &&
+                        error.code === -32000 &&
+                        (await tryAuthenticate(false))
+                    ) {
+                        isNewSession = false;
+                        sessionResponse = await setupSession();
+                    } else {
+                        throw error;
+                    }
+                }
+
+                sessionState = parseAcpSessionState(sessionResponse);
+                if (currentModeId === undefined && sessionState.currentModeId !== undefined) {
+                    currentModeId = sessionState.currentModeId;
+                }
+
+                handle.isAgySession = isAgySession;
+                handle.canSteer = canSteer;
+                handle.supportsImagePrompt = supportsImagePrompt;
+                handle.agentCapabilities = agentCapabilities;
+                handle.sessionState = sessionState;
+                handle.sessionId = externalSessionId;
+                handle.currentModeId = currentModeId;
+
+                const discoveredSessionMeta =
+                    extractDiscoveredMetadataFromSessionState(sessionState);
+                if (
+                    discoveredSessionMeta.models.length > 0 ||
+                    discoveredSessionMeta.modes.length > 0
+                ) {
+                    context.emit({
+                        type: "driver_metadata_discovered",
+                        ...(discoveredSessionMeta.models.length > 0
+                            ? { models: discoveredSessionMeta.models }
+                            : {}),
+                        ...(discoveredSessionMeta.modes.length > 0
+                            ? { modes: discoveredSessionMeta.modes }
+                            : {}),
+                    });
+                }
+
+                if (externalSessionId) {
+                    context.emit({
+                        type: "external_session",
+                        externalSessionId,
+                    });
+                }
+
+                if (aborted) {
+                    return {
+                        status: "aborted",
+                        externalSessionId,
+                    };
+                }
+
+                if (externalSessionId) {
+                    const modelConfig = sessionState.configOptions.find(
+                        (opt) => opt.category === "model" || opt.id === "model",
+                    );
+                    if (modelConfig) {
+                        const targetModel =
+                            desiredModel ?? (isAgySession ? modelConfig.currentValue : undefined);
+                        if (targetModel) {
+                            const concreteModelValue = resolveConcreteAcpModelId(
+                                targetModel,
+                                desiredEffort,
+                                modelConfig.options.map((choice) => choice.value),
+                            );
+                            // agy can advertise a current model it has not bound yet; always resend!
+                            if (isAgySession || concreteModelValue !== modelConfig.currentValue) {
+                                await runOptionalSessionMutation(
+                                    "session/set_config_option",
+                                    {
+                                        sessionId: externalSessionId,
+                                        configId: modelConfig.id,
+                                        value: concreteModelValue,
+                                    },
+                                    `model "${concreteModelValue}"`,
+                                );
+                            }
+                        }
+                    } else if (sessionState.hasModelsField && desiredModel) {
+                        const concreteModelId = resolveConcreteAcpModelId(
+                            desiredModel,
+                            desiredEffort,
+                            sessionState.availableModels.map((m) => m.modelId),
+                        );
+                        if (isAgySession || concreteModelId !== sessionState.currentModelId) {
+                            await runOptionalSessionMutation(
+                                "session/set_model",
+                                { sessionId: externalSessionId, modelId: concreteModelId },
+                                `model "${concreteModelId}"`,
+                            );
+                        }
+                    }
+                }
+
+                await syncApprovalProfileMode();
+
+                if (desiredEffort && externalSessionId) {
+                    const effortConfig = sessionState.configOptions.find(
+                        (opt) =>
+                            opt.category === "thought_level" ||
+                            opt.category === "reasoning_effort" ||
+                            opt.id === "thought_level" ||
+                            opt.id === "reasoning_effort" ||
+                            opt.id === "reasoningEffort",
+                    );
+                    if (effortConfig && effortConfig.options.length > 0) {
+                        const lowerEffort = desiredEffort.toLowerCase();
+                        const matchedChoice = effortConfig.options.find(
+                            (choice) => choice.value.toLowerCase() === lowerEffort,
+                        );
+                        if (matchedChoice && matchedChoice.value !== effortConfig.currentValue) {
+                            await runOptionalSessionMutation(
+                                "session/set_config_option",
+                                {
+                                    sessionId: externalSessionId,
+                                    configId: effortConfig.id,
+                                    value: matchedChoice.value,
+                                },
+                                `reasoning effort "${matchedChoice.value}"`,
+                            );
+                        }
+                    }
+                }
+            } else {
+                if (externalSessionId) {
+                    context.emit({
+                        type: "external_session",
+                        externalSessionId,
+                    });
+                }
+                if (aborted) {
+                    return {
+                        status: "aborted",
+                        externalSessionId,
+                    };
+                }
+                await syncApprovalProfileMode();
             }
 
             if (aborted) {
@@ -3175,10 +3591,10 @@ export class AcpDriver implements EngineDriver {
                         timedOut = true;
                         clearWatchdogs();
                         reject(new Error(`ACP session/prompt ${label} timed out after ${ms}ms`));
-                        if (!exited && externalSessionId) {
+                        if (!handle.exited && externalSessionId) {
                             rpc.notify("session/cancel", { sessionId: externalSessionId });
                         }
-                        if (!exited) {
+                        if (!handle.exited) {
                             terminateChildProcess(child, this.abortGraceMs);
                         }
                     };
@@ -3241,7 +3657,12 @@ export class AcpDriver implements EngineDriver {
                     const response = await Promise.race([primaryPromise, timeoutPromise]);
                     // If steering prompts were dispatched mid-turn, wait for them to finish too
                     // (bounded by the same watchdogs).
-                    while (inFlightSteerPrompts.length > 0 && !aborted && !exited && !timedOut) {
+                    while (
+                        inFlightSteerPrompts.length > 0 &&
+                        !aborted &&
+                        !handle.exited &&
+                        !timedOut
+                    ) {
                         const pending = inFlightSteerPrompts.splice(0);
                         await Promise.race([Promise.allSettled(pending), timeoutPromise]);
                     }
@@ -3280,6 +3701,33 @@ export class AcpDriver implements EngineDriver {
                 };
             }
 
+            if (
+                !aborted &&
+                !context.signal.aborted &&
+                !handle.exited &&
+                externalSessionId &&
+                handle.isAlive()
+            ) {
+                await rpc.drainServerRequests();
+                if (!aborted && !context.signal.aborted && !handle.exited && handle.isAlive()) {
+                    handle.sessionId = externalSessionId;
+                    handle.currentModeId = currentModeId;
+                    handle.sessionState = sessionState;
+                    handle.onProcessExit = undefined;
+                    rpc.setNotificationHandler(() => {
+                        // Idle warm process: ignore late notifications until next turn binds its handler.
+                    });
+                    rpc.setRequestHandler(async (method) => {
+                        throw new JsonRpcError(
+                            -32601,
+                            `No active turn to handle request: ${method}`,
+                        );
+                    });
+                    this.#warmPool.release(threadId, fingerprint, handle);
+                    releasedToPool = true;
+                }
+            }
+
             return {
                 status: "completed",
                 assistantText: assistantText || undefined,
@@ -3314,9 +3762,8 @@ export class AcpDriver implements EngineDriver {
             if (!approvalController.signal.aborted) {
                 approvalController.abort();
             }
-            rpc.close();
-            if (!exited) {
-                terminateChildProcess(child, this.abortGraceMs);
+            if (!releasedToPool) {
+                handle.close();
             }
         }
     }
@@ -3329,13 +3776,16 @@ export class AcpDriver implements EngineDriver {
 
     async abort(threadId: string): Promise<void> {
         const active = this.activeTurns.get(threadId);
-        if (!active) return;
-        active.abort();
+        if (active) {
+            active.abort();
+        }
+        await this.#warmPool.evict(threadId);
     }
 
     async dispose(): Promise<void> {
         for (const active of this.activeTurns.values()) {
             active.abort();
         }
+        await this.#warmPool.disposeAll();
     }
 }

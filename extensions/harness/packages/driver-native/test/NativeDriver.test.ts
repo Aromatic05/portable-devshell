@@ -17,6 +17,7 @@ import type { DriverToolDescriptor, DriverTurnEvent } from "@portable-devshell/h
 
 import {
     AnthropicMessagesChannel,
+    ASK_USER_TOOL_NAME,
     buildNativeSystemPrompt,
     clearWorkspacePromptCache,
     compileContext,
@@ -24,6 +25,7 @@ import {
     ContextOverflowError,
     DEFAULT_ANTHROPIC_MAX_TOKENS,
     DEFAULT_MAX_RETRIES,
+    DEFAULT_NATIVE_SYSTEM_PROMPT,
     findKnownContextWindow,
     isRetryableModelError,
     MAX_INLINE_MEMORY_CHARS,
@@ -2605,12 +2607,12 @@ describe("Native Engine v2 Overhaul", () => {
                     };
                     yield { type: "done" };
                 } else if (turnStep <= 4) {
-                    // Repeat identical call 3 times to trigger doom-loop guard!
+                    // Repeat identical non-exempt tool call 3 times to trigger doom-loop guard!
                     yield {
                         type: "tool_call",
                         id: `loop_${turnStep}`,
-                        name: "agent_poll",
-                        arguments: { id: "c1" },
+                        name: "ds_file_read",
+                        arguments: { path: "README.md" },
                     };
                     yield { type: "done" };
                 } else {
@@ -2656,6 +2658,12 @@ describe("Native Engine v2 Overhaul", () => {
                             inputSchema: { type: "object" },
                             source: "bridge",
                         },
+                        {
+                            name: "ds_file_read",
+                            description: "Read file",
+                            inputSchema: { type: "object" },
+                            source: "bridge",
+                        },
                         ...(spawned
                             ? [
                                   {
@@ -2690,11 +2698,11 @@ describe("Native Engine v2 Overhaul", () => {
         // Dynamic tool refresh exposed agent_poll on step 2 in the SAME turn!
         assert.deepEqual(
             recordedReqs[0].tools.map((t) => t.name),
-            ["agent_spawn"],
+            ["agent_spawn", "ds_file_read"],
         );
         assert.deepEqual(
             recordedReqs[1].tools.map((t) => t.name),
-            ["agent_spawn", "agent_poll"],
+            ["agent_spawn", "ds_file_read", "agent_poll"],
         );
         // Doom-loop guard injected corrective guidance before step 5!
         assert.ok(
@@ -3725,5 +3733,387 @@ describe("Native Engine v2 Overhaul", () => {
         const match = /\(\+(\d+) more memories;/.exec(memoryMsg.content);
         assert.ok(match);
         assert.equal(renderedLines.length + Number(match[1]), manyMemories.length);
+    });
+
+    it("cleans plan_update from DEFAULT_NATIVE_SYSTEM_PROMPT, gates Attached Environments & PTC on devshell-disabled, and renders availableRemoteInstances", async () => {
+        assert.doesNotMatch(DEFAULT_NATIVE_SYSTEM_PROMPT, /plan_update|plan_read/);
+
+        // Even if attachedEnvironments, availableRemoteInstances, and PTC are provided,
+        // devshell-disabled must NEVER mention Attached Environments or ds_*.
+        const disabledPrompt = await buildNativeSystemPrompt({
+            thread: {
+                ...makeThread("t-disabled-gate"),
+                executionMode: "devshell-disabled",
+                target: { instance: "local", path: "/repo" },
+            },
+            tools: [],
+            attachedEnvironments: [
+                { instance: "local", workspace: "/repo" },
+                { instance: "gpu-box", workspace: "/srv/train" },
+            ],
+            availableRemoteInstances: ["gpu-box", "staging"],
+            enableProgrammaticToolCalling: true,
+            primaryInstance: "local",
+            discoverWorkspaceFiles: false,
+        });
+        assert.doesNotMatch(disabledPrompt, /Attached Environments/);
+        assert.doesNotMatch(disabledPrompt, /ds_/);
+        assert.doesNotMatch(disabledPrompt, /gpu-box|staging/);
+
+        // When not disabled and no explicit attachedEnvironments, availableRemoteInstances is rendered.
+        const remoteOnlyPrompt = await buildNativeSystemPrompt({
+            thread: {
+                ...makeThread("t-remote-avail"),
+                executionMode: "local-hybrid",
+                target: { instance: "local", path: "/repo" },
+            },
+            tools: [],
+            availableRemoteInstances: ["gpu-box", "staging"],
+            primaryInstance: "local",
+            discoverWorkspaceFiles: false,
+        });
+        assert.match(remoteOnlyPrompt, /## Attached Environments/);
+        assert.match(remoteOnlyPrompt, /local: \/repo \(primary\)/);
+        assert.match(remoteOnlyPrompt, /gpu-box, staging/);
+    });
+
+    it("registers native ask_user tool when requestUserInput is provided, works in plan mode, and handles answers & cancellation", async () => {
+        const recordedRequests: ModelStreamRequest[] = [];
+        let step = 0;
+        const driver = new NativeDriver({
+            channelFactory: () => ({
+                async *stream(req: ModelStreamRequest): AsyncIterable<ModelStreamChunk> {
+                    recordedRequests.push({
+                        ...req,
+                        messages: [...req.messages],
+                        tools: [...req.tools],
+                    });
+                    step += 1;
+                    if (step === 1) {
+                        yield {
+                            type: "tool_call",
+                            id: "ask-1",
+                            name: ASK_USER_TOOL_NAME,
+                            arguments: {
+                                header: "Database",
+                                prompt: "Which database should we target?",
+                                options: [
+                                    { id: "pg", label: "PostgreSQL" },
+                                    { id: "sqlite", label: "SQLite" },
+                                ],
+                                allowFreeText: true,
+                            },
+                        };
+                        yield { type: "done" };
+                    } else if (step === 2) {
+                        yield {
+                            type: "tool_call",
+                            id: "ask-2",
+                            name: ASK_USER_TOOL_NAME,
+                            arguments: {
+                                prompt: "Confirm migration window?",
+                            },
+                        };
+                        yield { type: "done" };
+                    } else {
+                        yield { type: "text_delta", delta: "Proceeding with PostgreSQL." };
+                        yield { type: "done" };
+                    }
+                },
+            }),
+        });
+
+        let questionCount = 0;
+        let approvalCalls = 0;
+        const res = await driver.runTurn(
+            {
+                id: "native-ask",
+                name: "AskUser",
+                driver: "native",
+                enabled: true,
+                apiProtocol: "mock",
+            },
+            {
+                thread: makeThread("t-ask-user"),
+                turnId: "turn-ask-1",
+                inputText: "Set up DB",
+                mode: "followUp",
+                approvalProfile: "plan",
+                history: [],
+                requestApproval: async () => {
+                    approvalCalls += 1;
+                    return "approve";
+                },
+                requestUserInput: async (req) => {
+                    questionCount += 1;
+                    if (questionCount === 1) {
+                        assert.equal(req.header, "Database");
+                        assert.equal(req.options?.length, 2);
+                        return {
+                            cancelled: false,
+                            selectedOptionIds: ["pg"],
+                            answer: "Use version 16",
+                        };
+                    }
+                    return { cancelled: true };
+                },
+                emit: () => {},
+                signal: new AbortController().signal,
+            },
+        );
+
+        assert.equal(res.status, "completed");
+        assert.equal(res.assistantText, "Proceeding with PostgreSQL.");
+        assert.equal(approvalCalls, 0, "ask_user must never trigger tool approval");
+        assert.equal(questionCount, 2);
+        assert.ok(recordedRequests[0].tools.some((t) => t.name === ASK_USER_TOOL_NAME));
+        assert.match(recordedRequests[0].messages[0].content, /`ask_user`/);
+
+        // Verify tool outputs fed back to the model
+        const toolMsgs = recordedRequests[2].messages.filter((m) => m.role === "tool");
+        assert.equal(toolMsgs.length, 2);
+        assert.match(toolMsgs[0].content, /Selected options: pg \(PostgreSQL\)/);
+        assert.match(toolMsgs[0].content, /Answer: Use version 16/);
+        assert.match(toolMsgs[1].content, /cancelled/i);
+    });
+
+    it("exempts agent_poll and ds_task_input (direct and proxied) from identical-call doom-loop guard and emits tool_call -> innerName cleanly", async () => {
+        const recordedRequests: ModelStreamRequest[] = [];
+        let step = 0;
+        const driver = new NativeDriver({
+            channelFactory: () => ({
+                async *stream(req: ModelStreamRequest): AsyncIterable<ModelStreamChunk> {
+                    recordedRequests.push({
+                        ...req,
+                        messages: [...req.messages],
+                        tools: [...req.tools],
+                    });
+                    step += 1;
+                    if (step <= 4) {
+                        // Poll agent_poll 4 identical times in a row — must NOT trigger doom-loop guard!
+                        yield {
+                            type: "tool_call",
+                            id: `poll_${step}`,
+                            name: "agent_poll",
+                            arguments: { agents: ["worker-1"], cursor: 0 },
+                        };
+                        yield { type: "done" };
+                    } else if (step <= 8) {
+                        // Call ds_task_input via tool_call deferred proxy 4 times in a row — also exempt!
+                        yield {
+                            type: "tool_call",
+                            id: `proxy_task_${step}`,
+                            name: "tool_call",
+                            arguments: {
+                                name: "ds_task_input",
+                                arguments: { taskId: "bg-1", input: "" },
+                            },
+                        };
+                        yield { type: "done" };
+                    } else {
+                        yield { type: "text_delta", delta: "All polling finished cleanly." };
+                        yield { type: "done" };
+                    }
+                },
+            }),
+        });
+
+        const events: DriverTurnEvent[] = [];
+        const res = await driver.runTurn(
+            {
+                id: "native-poll",
+                name: "Poll",
+                driver: "native",
+                enabled: true,
+                apiProtocol: "mock",
+            },
+            {
+                thread: makeThread("t-poll-exempt"),
+                turnId: "turn-poll-1",
+                inputText: "Wait for child and task",
+                mode: "followUp",
+                approvalProfile: "full-auto",
+                history: [],
+                toolExecutor: {
+                    listTools: async () => [
+                        {
+                            name: "agent_poll",
+                            description: "Poll child agents",
+                            inputSchema: { type: "object" },
+                            source: "bridge",
+                        },
+                        {
+                            name: "tool_call",
+                            description: "Call deferred tool",
+                            inputSchema: { type: "object" },
+                            source: "bridge",
+                        },
+                    ],
+                    callTool: async () => ({ output: "running" }),
+                },
+                requestApproval: async () => "approve",
+                emit: (ev) => events.push(ev),
+                signal: new AbortController().signal,
+            },
+        );
+
+        assert.equal(res.status, "completed");
+        assert.equal(res.assistantText, "All polling finished cleanly.");
+        assert.ok(
+            !events.some(
+                (ev) => ev.type === "notice" && /repeated the exact same tool call/i.test(ev.text),
+            ),
+            "agent_poll and ds_task_input must not trigger identical-call doom-loop guard",
+        );
+
+        // Verify deferred-proxy tool_start displays `tool_call -> ds_task_input`
+        const proxiedStarts = events.filter(
+            (ev): ev is Extract<DriverTurnEvent, { type: "tool_start" }> =>
+                ev.type === "tool_start" && ev.callId.startsWith("proxy_task_"),
+        );
+        assert.equal(proxiedStarts.length, 4);
+        assert.equal(proxiedStarts[0].toolName, "tool_call -> ds_task_input");
+
+        // Verify ContextCompiler normalizes persisted `tool_call -> ds_task_input` back to `tool_call` on replay
+        const replayed = compileContext([
+            {
+                kind: "user_message",
+                id: "u-replay",
+                threadId: "t-poll-exempt",
+                turnId: "turn-poll-1",
+                seq: 1,
+                text: "Check task",
+                createdAt: "2026-01-01T00:00:00.000Z",
+            },
+            {
+                kind: "tool_call",
+                id: "tc-replay",
+                threadId: "t-poll-exempt",
+                turnId: "turn-poll-1",
+                seq: 2,
+                callId: "proxy_task_5",
+                toolName: "tool_call -> ds_task_input",
+                source: "bridge",
+                input: { name: "ds_task_input", arguments: { taskId: "bg-1" } },
+                status: "completed",
+                output: "running",
+                createdAt: "2026-01-01T00:00:01.000Z",
+            },
+        ]);
+        const assistantWithCall = replayed.messages.find(
+            (m) => m.toolCalls && m.toolCalls.length > 0,
+        );
+        assert.equal(assistantWithCall?.toolCalls?.[0]?.name, "tool_call");
+    });
+
+    it("emits compaction_applied on auto-overflow recovery and persists compaction state across subsequent turns", async () => {
+        let streamCalls = 0;
+        const recordedRequests: ModelStreamRequest[] = [];
+        const driver = new NativeDriver({
+            channelFactory: () => ({
+                async *stream(req: ModelStreamRequest): AsyncIterable<ModelStreamChunk> {
+                    streamCalls += 1;
+                    if (
+                        req.tools.length === 0 &&
+                        req.messages[0]?.content.includes("context summarization assistant")
+                    ) {
+                        yield {
+                            type: "text_delta",
+                            delta: "## User Goal & Constraints\nPreserved auto-overflow summary.",
+                        };
+                        yield { type: "done" };
+                        return;
+                    }
+                    recordedRequests.push({
+                        ...req,
+                        messages: [...req.messages],
+                        tools: [...req.tools],
+                    });
+                    if (streamCalls === 1) {
+                        throw new ContextOverflowError("context_length_exceeded", 400);
+                    }
+                    yield { type: "text_delta", delta: `Response #${recordedRequests.length}` };
+                    yield { type: "done" };
+                },
+            }),
+        });
+
+        const history: readonly StepItem[] = [
+            {
+                kind: "user_message",
+                id: "ovf-1",
+                threadId: "t-ovf-persist",
+                turnId: "turn-0",
+                seq: 1,
+                text: "Old requirement 1",
+                createdAt: "2026-01-01T00:00:00.000Z",
+            },
+            {
+                kind: "assistant_message",
+                id: "ovf-2",
+                threadId: "t-ovf-persist",
+                turnId: "turn-0",
+                seq: 2,
+                text: "Old reply 1",
+                createdAt: "2026-01-01T00:00:01.000Z",
+            },
+            {
+                kind: "user_message",
+                id: "ovf-3",
+                threadId: "t-ovf-persist",
+                turnId: "turn-1",
+                seq: 3,
+                text: "Old requirement 2",
+                createdAt: "2026-01-01T00:00:02.000Z",
+            },
+        ];
+
+        const events: DriverTurnEvent[] = [];
+        const instance: DriverInstanceConfig = {
+            id: "native-ovf-persist",
+            name: "OvfPersist",
+            driver: "native",
+            enabled: true,
+            apiProtocol: "openai-responses",
+        };
+        const res1 = await driver.runTurn(instance, {
+            thread: makeThread("t-ovf-persist"),
+            turnId: "turn-2",
+            inputText: "Continue after overflow",
+            mode: "followUp",
+            history,
+            requestApproval: async () => "approve",
+            emit: (ev) => events.push(ev),
+            signal: new AbortController().signal,
+        });
+        assert.equal(res1.status, "completed");
+
+        const compactionEvent = events.find(
+            (ev): ev is Extract<DriverTurnEvent, { type: "compaction_applied" }> =>
+                ev.type === "compaction_applied",
+        );
+        assert.ok(compactionEvent, "expected compaction_applied event on auto-overflow recovery");
+        assert.match(compactionEvent.summary, /Preserved auto-overflow summary/);
+        assert.ok(
+            compactionEvent.compactedUpToSeq !== undefined && compactionEvent.compactedUpToSeq >= 1,
+        );
+
+        // Next turn (even without thread.compactionSummary hydrated) uses persisted this.threadCompactions!
+        const res2 = await driver.runTurn(instance, {
+            thread: makeThread("t-ovf-persist"),
+            turnId: "turn-3",
+            inputText: "Next turn",
+            mode: "followUp",
+            history,
+            requestApproval: async () => "approve",
+            emit: () => {},
+            signal: new AbortController().signal,
+        });
+        assert.equal(res2.status, "completed");
+        const nextTurnReq = recordedRequests[recordedRequests.length - 1];
+        assert.ok(
+            nextTurnReq.messages.some((m) => m.content.includes("Preserved auto-overflow summary")),
+            "next turn should reuse persisted auto-overflow compaction summary",
+        );
     });
 });

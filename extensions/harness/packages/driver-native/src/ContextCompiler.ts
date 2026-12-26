@@ -457,10 +457,13 @@ function groupHistoryIntoAtomicMessages(
             const messages: CompiledMessage[] = [];
             const toolCalls: CompiledToolCall[] = toolItems.map((tc) => {
                 const tcMeta = metaMap?.get(tc.id);
+                const wireName = tc.toolName.startsWith("tool_call -> ")
+                    ? "tool_call"
+                    : tc.toolName;
                 return {
                     id: tc.callId,
                     ...(tcMeta?.toolCallItemId ? { itemId: tcMeta.toolCallItemId } : {}),
-                    name: tc.toolName,
+                    name: wireName,
                     arguments: tc.input,
                 };
             });
@@ -530,10 +533,13 @@ function groupHistoryIntoAtomicMessages(
             const messages: CompiledMessage[] = [];
             const toolCalls: CompiledToolCall[] = toolItems.map((tc) => {
                 const tcMeta = metaMap?.get(tc.id);
+                const wireName = tc.toolName.startsWith("tool_call -> ")
+                    ? "tool_call"
+                    : tc.toolName;
                 return {
                     id: tc.callId,
                     ...(tcMeta?.toolCallItemId ? { itemId: tcMeta.toolCallItemId } : {}),
-                    name: tc.toolName,
+                    name: wireName,
                     arguments: tc.input,
                 };
             });
