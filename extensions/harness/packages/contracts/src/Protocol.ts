@@ -44,6 +44,7 @@ import type {
     TriggerRecord,
     TurnRecord,
     UserQuestionRecord,
+    WorktreeSubmodulesMode,
 } from "./Domain.js";
 import type { ReplayCursor, StoredEventEnvelope } from "./Events.js";
 import type { ApprovalProfile, CapabilityBoundary, PermissionRule } from "./Permissions.js";
@@ -85,12 +86,22 @@ export interface VcsStatusResponse {
     currentBranch?: string;
     branches: VcsBranchInfo[];
     worktrees?: Array<{ path: string; branch?: string; head?: string }>;
+    readonly ahead?: number;
+    readonly behind?: number;
+}
+
+export interface ListeningPortEntry {
+    readonly port: number;
+    readonly pid?: number;
+    readonly command?: string;
+    readonly url: string;
 }
 
 export interface VcsMutationResult {
     readonly ok: boolean;
     readonly summary: string;
     readonly commitHash?: string;
+    readonly prUrl?: string;
 }
 
 export interface ShellSnapshot {
@@ -132,6 +143,9 @@ export interface ThreadDetailSnapshot {
     readonly triggers?: readonly TriggerRecord[];
     readonly channelBindings?: readonly SessionChannelBinding[];
     readonly planSteps?: readonly ThreadPlanStep[];
+    readonly hasMoreItems?: boolean;
+    readonly oldestItemSeq?: number;
+    readonly preparedCompactionReady?: boolean;
 }
 
 export type HarnessCommand =
@@ -149,6 +163,11 @@ export type HarnessCommand =
           allowedInstances?: readonly string[];
           attachedEnvironments?: readonly ProjectAttachedEnvironment[];
           worktreeBaseRef?: string;
+          worktreeSubmodules?: WorktreeSubmodulesMode;
+          worktreeSparsePatternsPath?: string;
+          worktreeRetentionLimit?: number;
+          textGenDriverInstanceId?: string;
+          textGenModel?: string;
           approvalRules?: readonly PermissionRule[];
           scripts?: readonly ProjectScriptRecord[];
       }
@@ -167,6 +186,11 @@ export type HarnessCommand =
           allowedInstances?: readonly string[] | null;
           attachedEnvironments?: readonly ProjectAttachedEnvironment[] | null;
           worktreeBaseRef?: string | null;
+          worktreeSubmodules?: WorktreeSubmodulesMode | null;
+          worktreeSparsePatternsPath?: string | null;
+          worktreeRetentionLimit?: number | null;
+          textGenDriverInstanceId?: string | null;
+          textGenModel?: string | null;
           approvalRules?: readonly PermissionRule[] | null;
           scripts?: readonly ProjectScriptRecord[] | null;
       }
@@ -196,6 +220,9 @@ export type HarnessCommand =
           capabilityBoundary?: Partial<CapabilityBoundary>;
           target?: TargetSpec;
           worktree?: boolean;
+          groupId?: string;
+          groupName?: string;
+          isSideChat?: boolean;
           isBot?: boolean;
           botPersona?: BotPersona;
       }
@@ -206,6 +233,11 @@ export type HarnessCommand =
           pinned?: boolean;
           unread?: boolean;
           archived?: boolean;
+          settled?: boolean;
+          snoozedUntil?: string | null;
+          groupId?: string | null;
+          groupName?: string | null;
+          usageLimitAutoResume?: boolean;
           approvalProfile?: ApprovalProfile;
           executionMode?: ExecutionMode;
           reasoningEffort?: ReasoningEffort;
@@ -233,10 +265,13 @@ export type HarnessCommand =
     | { type: "thread.compact"; threadId: string }
     | { type: "thread.abort"; threadId: string }
     | { type: "thread.terminate"; threadId: string; reason?: string }
-    | { type: "thread.rollback"; threadId: string; turnId: string }
+    | { type: "thread.rollback"; threadId: string; turnId: string; restoreFiles?: boolean }
+    | { type: "thread.edit_and_resend"; threadId: string; turnId: string; message: string; restoreFiles?: boolean; attachments?: readonly (AttachmentRecord | AttachmentRef)[] }
     | { type: "thread.switch_driver"; threadId: string; driverInstanceId: string; model?: string }
     | { type: "thread.move_project"; threadId: string; projectId: string }
-    | { type: "thread.fork"; threadId: string; title?: string }
+    | { type: "thread.fork"; threadId: string; title?: string; fromTurnId?: string; sideChat?: boolean; worktree?: boolean; driverInstanceId?: string; model?: string; groupId?: string; groupName?: string }
+    | { type: "thread.settle"; threadId: string; unsettle?: boolean }
+    | { type: "thread.regenerate_title"; threadId: string }
     | { type: "thread.clear"; threadId: string }
     | {
           type: "vcs.switch_branch";
@@ -258,6 +293,7 @@ export type HarnessCommand =
           questionId: string;
           selectedOptionIds?: readonly string[];
           answer?: string;
+          attachments?: readonly (AttachmentRecord | AttachmentRef)[];
           cancelled?: boolean;
       }
     | {

@@ -5,9 +5,11 @@ import type {
     DirectoryBrowseResponse,
     HarnessCommand,
     JsonValue,
+    ListeningPortEntry,
     MemoryRecord,
     MemoryScope,
     ReplayCursor,
+    StepItem,
     ThreadDetailSnapshot,
     ThreadDiffQueryOptions,
     ThreadSearchHit,
@@ -24,6 +26,7 @@ import {
     applyThreadSnapshot,
     createInitialHarnessClientState,
     markNeedsResync,
+    prependOlderThreadItems,
     removeThreadDetail,
     setActiveThread,
     type HarnessClientState,
@@ -352,8 +355,12 @@ export class HarnessClient {
     abortThread = this.cmdId("thread.abort", "threadId");
     terminateThread = (threadId: string, reason?: string, o?: SendCommandOptions) =>
         this.sendCommand({ type: "thread.terminate", threadId, ...compactObj({ reason }) }, o);
-    rollbackThread = (threadId: string, turnId: string, o?: SendCommandOptions) =>
-        this.sendCommand({ type: "thread.rollback", threadId, turnId }, o);
+    rollbackThread = (threadId: string, turnId: string, o?: SendCommandOptions & { restoreFiles?: boolean }) =>
+        this.sendCommand({ type: "thread.rollback", threadId, turnId, ...compactObj({ restoreFiles: o?.restoreFiles }) }, o);
+    editAndResend = this.cmd("thread.edit_and_resend");
+    settleThread = (threadId: string, unsettle?: boolean, o?: SendCommandOptions) =>
+        this.sendCommand({ type: "thread.settle", threadId, ...compactObj({ unsettle }) }, o);
+    regenerateTitle = this.cmdId("thread.regenerate_title", "threadId");
     switchDriver = (
         threadId: string,
         driverInstanceId: string,
@@ -366,8 +373,15 @@ export class HarnessClient {
         );
     moveThreadProject = (threadId: string, projectId: string, o?: SendCommandOptions) =>
         this.sendCommand({ type: "thread.move_project", threadId, projectId }, o);
-    forkThread = (threadId: string, title?: string, o?: SendCommandOptions) =>
-        this.sendCommand({ type: "thread.fork", threadId, ...compactObj({ title }) }, o);
+    forkThread = (
+        threadId: string,
+        opts?: string | Omit<Extract<HarnessCommand, { type: "thread.fork" }>, "type" | "threadId">,
+        o?: SendCommandOptions,
+    ) =>
+        this.sendCommand(
+            { type: "thread.fork", threadId, ...compactObj(typeof opts === "string" ? { title: opts } : (opts ?? {})) },
+            o,
+        );
     clearThread = this.cmdId("thread.clear", "threadId");
 
     switchBranch(
@@ -601,6 +615,34 @@ export class HarnessClient {
         stageAll?: boolean,
     ): Promise<VcsMutationResult> =>
         this.postThread(threadId, "/vcs/commit", { message, ...compactObj({ stageAll }) });
+
+    pushThreadChanges = (threadId: string): Promise<VcsMutationResult> =>
+        this.postThread(threadId, "/vcs/push", {});
+    createPullRequest = (
+        threadId: string,
+        input?: { title?: string; body?: string; base?: string; draft?: boolean },
+    ): Promise<VcsMutationResult> => this.postThread(threadId, "/vcs/pr", compactObj(input ?? {}));
+    generateCommitMessage = (threadId: string): Promise<{ message: string }> =>
+        this.postThread(threadId, "/vcs/commit-message", {});
+
+    async loadOlderItems(
+        threadId: string,
+        beforeSeq: number,
+        limit = 80,
+    ): Promise<{ items: StepItem[]; hasMore: boolean; oldestSeq?: number }> {
+        const data = (await this.fetchJson(buildQueryPath(this.threadPath(threadId, "/items"), { beforeSeq, limit }))) as {
+            items?: StepItem[];
+            hasMore?: boolean;
+            oldestSeq?: number;
+        };
+        const [items, hasMore] = [Array.isArray(data.items) ? data.items : [], Boolean(data.hasMore)];
+        if (items.length || !hasMore)
+            this.updateState(prependOlderThreadItems(this.state, threadId, items, hasMore, data.oldestSeq));
+        return { items, hasMore, ...compactObj({ oldestSeq: data.oldestSeq }) };
+    }
+
+    getThreadPorts = async (threadId: string): Promise<ListeningPortEntry[]> =>
+        unwrapList<ListeningPortEntry>(await this.fetchJson(this.threadPath(threadId, "/ports")), "ports");
 
     async getThreadDiff(
         threadId: string,
