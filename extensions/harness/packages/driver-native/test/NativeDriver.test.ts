@@ -3562,7 +3562,7 @@ describe("Native Engine v2 Overhaul", () => {
 
         const planDriver = new NativeDriver({
             channelFactory: () => ({
-                async *stream(req: ModelStreamRequest) {
+                async *stream(req: ModelStreamRequest): AsyncIterable<ModelStreamChunk> {
                     planReqs.push({
                         ...req,
                         messages: [...req.messages],

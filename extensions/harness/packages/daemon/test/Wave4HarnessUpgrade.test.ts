@@ -355,7 +355,7 @@ describe("Wave 4 Harness Upgrade (Global Settings, Attached Envs, 3-Tier Executi
                     defaultWorktree: true,
                     sendShortcut: "mod-enter",
                 },
-            })) as { settings: GlobalSettings };
+            })) as unknown as { settings: GlobalSettings };
 
             assert.equal(updatedRes.settings.defaultApprovalProfile, "full-auto");
             assert.equal(updatedRes.settings.defaultExecutionMode, "devshell-disabled");
@@ -423,7 +423,7 @@ describe("Wave 4 Harness Upgrade (Global Settings, Attached Envs, 3-Tier Executi
             // Reset global settings back to defaults
             const resetRes = (await orchestrator2.handleCommand({
                 type: "settings.reset",
-            })) as { settings: GlobalSettings };
+            })) as unknown as { settings: GlobalSettings };
             assert.equal(
                 resetRes.settings.defaultApprovalProfile,
                 DEFAULT_GLOBAL_SETTINGS.defaultApprovalProfile,
@@ -851,7 +851,7 @@ describe("Wave 4 Harness Upgrade (Global Settings, Attached Envs, 3-Tier Executi
                         secretRef: "super-secret-token-42",
                         eventSubscriptions: ["turn.completed", "approval.requested"],
                     },
-                })) as { botId: string; bots: BotStatusEntry[] };
+                })) as unknown as { botId: string; bots: BotStatusEntry[] };
 
                 assert.ok(upsertWebhook.botId);
                 const webhookStatus = upsertWebhook.bots.find(
@@ -879,7 +879,7 @@ describe("Wave 4 Harness Upgrade (Global Settings, Attached Envs, 3-Tier Executi
                         eventSubscriptions: ["turn.completed"],
                         config: { botTokenRef: "TELEGRAM_BOT_TOKEN" },
                     },
-                })) as { botId: string; bots: BotStatusEntry[] };
+                })) as unknown as { botId: string; bots: BotStatusEntry[] };
 
                 const telegramStatus = upsertTelegram.bots.find(
                     (b) => b.config.id === upsertTelegram.botId,

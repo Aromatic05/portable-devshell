@@ -2297,7 +2297,7 @@ test("agy devshell-strict writes managed agent file (with/without search_web), p
         const withWebContent = await readFile(withWebPath, "utf8");
         assert.match(withWebContent, /name: devshell-strict/u);
         assert.match(withWebContent, /excludeDefaultComponents: true/u);
-        assert.match(withWebContent, /  - search_web/u);
+        assert.match(withWebContent, / {2}- search_web/u);
         const withWebStat = await stat(withWebPath);
         assert.equal(withWebStat.mode & 0o777, 0o600);
 
