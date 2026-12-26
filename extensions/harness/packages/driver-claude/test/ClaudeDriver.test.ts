@@ -522,11 +522,11 @@ test("StreamJson parseUsage, stream_usage, parseModelUsageContextWindow, control
             '{"input_tokens":1200,"output_tokens":340,"cache_read_input_tokens":500,"cache_creation_input_tokens":250}',
         ),
     );
-    deq(u1, { inputTokens: 1950, outputTokens: 340, cachedTokens: 500 });
+    deq(u1, { inputTokens: 1950, outputTokens: 340, cachedTokens: 500, cacheCreationTokens: 250 });
     const u2 = Cl.parseUsage(
         j('{"input_tokens":1000,"output_tokens":20,"cache_creation_input_tokens":400}'),
     );
-    deq(u2, { inputTokens: 1400, outputTokens: 20 });
+    deq(u2, { inputTokens: 1400, outputTokens: 20, cacheCreationTokens: 400 });
 
     const sStart = Cl.parseClaudeStreamLine(
         '{"type":"stream_event","event":{"type":"message_start","message":{"id":"m1","role":"assistant","usage":{"input_tokens":100,"cache_read_input_tokens":800,"cache_creation_input_tokens":200,"output_tokens":1}}}}',
@@ -534,7 +534,7 @@ test("StreamJson parseUsage, stream_usage, parseModelUsageContextWindow, control
     deq(
         sStart,
         j(
-            '{"kind":"stream_usage","phase":"message_start","usage":{"inputTokens":1100,"outputTokens":1,"cachedTokens":800},"hasInputTokens":true}',
+            '{"kind":"stream_usage","phase":"message_start","usage":{"inputTokens":1100,"outputTokens":1,"cachedTokens":800,"cacheCreationTokens":200},"hasInputTokens":true}',
         ),
     );
     const sDelta = Cl.parseClaudeStreamLine(
@@ -600,7 +600,14 @@ test("StreamJson parseUsage, stream_usage, parseModelUsageContextWindow, control
         const { context, events } = mkCtx({ inputText: "Inspect attached files", attachments });
         const res = await driver.runTurn(mkInst(), context);
         eq(res.status, "completed");
-        deq(res.tokenUsage, { inputTokens: 1950, outputTokens: 340, cachedTokens: 500 });
+        const { promptCacheExpiresAt: exp, ...usage } = res.tokenUsage ?? {};
+        deq(usage, {
+            inputTokens: 1950,
+            outputTokens: 340,
+            cachedTokens: 500,
+            cacheCreationTokens: 250,
+        });
+        ok(exp);
         eq(ofType(events, "driver_metadata_discovered")[0]?.contextWindow, 1_000_000);
         eq(ofType(events, "rate_limit_update")[0]?.limits.windows[0]?.usedPercent, 35);
     } finally {
@@ -872,10 +879,26 @@ test("ClaudeCodeDriver reuses warm persistent process across turns and cleans up
     await access(mcpPath);
     const u1 = ofType(c1.events, "token_usage");
     eq(u1.length, 3);
-    deq(u1.slice(0, 2), [
-        { type: "token_usage", inputTokens: 650, outputTokens: 1, cachedTokens: 500 },
-        { type: "token_usage", inputTokens: 650, outputTokens: 20, cachedTokens: 500 },
-    ]);
+    deq(
+        u1.slice(0, 2).map(({ promptCacheExpiresAt: _exp, ...rest }) => rest),
+        [
+            {
+                type: "token_usage",
+                inputTokens: 650,
+                outputTokens: 1,
+                cachedTokens: 500,
+                cacheCreationTokens: 50,
+            },
+            {
+                type: "token_usage",
+                inputTokens: 650,
+                outputTokens: 20,
+                cachedTokens: 500,
+                cacheCreationTokens: 50,
+            },
+        ],
+    );
+    ok(u1[0]?.promptCacheExpiresAt && u1[1]?.promptCacheExpiresAt);
 
     const r2 = await driver.runTurn(mkInst(), mkWarm("t2", "Follow-up 2", "warm-sess-1").context);
     deq(
@@ -948,4 +971,242 @@ test("ClaudeCodeDriver emits plan_updated from TodoWrite/TaskCreate/TaskUpdate a
         ),
     );
     await driver.dispose();
+});
+
+test("ClaudeCodeDriver cache TTL inference, rateLimitResetAt, compactConversation, and forkSession", async () => {
+    const onUser =
+        (fn: (p: FakeProc, m: Rec) => void): D.ProcessSpawner =>
+        () =>
+            new FakeProc({
+                onLine: (m, p) => {
+                    if (m.type === "user") fn(p, m);
+                },
+            });
+
+    for (const [label, extraEnv, createTok, expectedTtl] of [
+        ["api key -> 5m TTL", { ANTHROPIC_API_KEY: "sk-ant" }, 120, 300_000],
+        ["subscription -> 60m TTL", {}, 120, 3_600_000],
+        ["100% cache hit -> no TTL", { ANTHROPIC_API_KEY: "sk-ant" }, 0, null],
+    ] as ReadonlyArray<[string, Record<string, string>, number, number | null]>) {
+        const before = Date.now();
+        const drv = mkDriver(
+            onUser((p) => {
+                p.raw(
+                    `{"type":"result","subtype":"success","session_id":"s-ttl","result":"ok","usage":{"input_tokens":10,"output_tokens":5,"cache_read_input_tokens":90,"cache_creation_input_tokens":${createTok}}}`,
+                );
+                p.finish(0);
+            }),
+            { baseEnv: { PATH: "/usr/bin", ...extraEnv } },
+        );
+        const { context, events } = mkCtx();
+        const res = await drv.runTurn(mkInst({ envKeys: Object.keys(extraEnv) }), context);
+        const ev = ofType(events, "token_usage")[0];
+        eq(ev?.cacheCreationTokens, createTok, label);
+        if (expectedTtl === null)
+            deq(
+                [ev?.promptCacheExpiresAt, res.tokenUsage?.promptCacheExpiresAt],
+                [undefined, undefined],
+                label,
+            );
+        else {
+            const d = Date.parse(ev?.promptCacheExpiresAt ?? "") - before;
+            ok(d >= expectedTtl - 5_000 && d <= expectedTtl + 10_000, label);
+        }
+        await drv.dispose();
+    }
+
+    for (const [frames, expectedReset] of [
+        [
+            [
+                '{"type":"rate_limit_event","rate_limit_info":{"rateLimitType":"five_hour","utilization":1,"resetsAt":"2026-12-26T18:00:00.000Z","status":"rejected"}}',
+                '{"type":"result","subtype":"error_during_execution","is_error":true,"result":"Rate limit exceeded"}',
+            ],
+            "2026-12-26T18:00:00.000Z",
+        ],
+        [
+            [
+                '{"type":"result","subtype":"error_during_execution","is_error":true,"result":"429 Too Many Requests; resets at 2026-12-26T19:30:00Z"}',
+            ],
+            "2026-12-26T19:30:00Z",
+        ],
+    ] as const) {
+        const drv = mkDriver(
+            onUser((p) => {
+                frames.forEach((f) => p.raw(f));
+                p.finish(1);
+            }),
+        );
+        const res = await drv.runTurn(mkInst(), mkCtx().context);
+        deq([res.status, res.rateLimitResetAt], ["failed", expectedReset]);
+        await drv.dispose();
+    }
+
+    const seenArgs: (readonly string[])[] = [];
+    const seenMsgs: string[] = [];
+    for (const [sid, line, wantOk, wantSummary] of [
+        [undefined, null, false],
+        [
+            "sid-1",
+            '{"type":"result","subtype":"success","session_id":"sid-1","result":"Compacted summary"}',
+            true,
+            "Compacted summary",
+        ],
+        [
+            "sid-1",
+            '{"type":"result","subtype":"error_during_execution","is_error":true,"result":"failed"}',
+            false,
+        ],
+    ] as ReadonlyArray<[string | undefined, string | null, boolean, string?]>) {
+        const drv = mkDriver((_cmd, args) => {
+            seenArgs.push(args);
+            return new FakeProc({
+                onLine: (m, p) => {
+                    if (m.type !== "user") return;
+                    seenMsgs.push(String((m.message as Rec | undefined)?.content ?? ""));
+                    if (line) p.raw(line);
+                    p.finish(wantOk ? 0 : 1);
+                },
+            });
+        });
+        deq(
+            await drv.compactConversation(mkInst(), mkThread({ externalSessionId: sid })),
+            wantSummary ? { compacted: wantOk, summary: wantSummary } : { compacted: wantOk },
+        );
+        await drv.dispose();
+    }
+    ok(seenArgs.some((a) => a.includes("--resume") && a.includes("sid-1")));
+    ok(seenMsgs.includes("/compact"));
+
+    for (const [sid, fromTurn, succeed, expected] of [
+        [undefined, undefined, false, { forked: false }],
+        ["sid-src", "turn-1", false, { forked: false }],
+        ["sid-src", undefined, true, { forked: true, externalSessionId: "sid-fork-1" }],
+        ["sid-src", undefined, false, { forked: false }],
+    ] as ReadonlyArray<
+        [
+            string | undefined,
+            string | undefined,
+            boolean,
+            { forked: boolean; externalSessionId?: string },
+        ]
+    >) {
+        const drv = mkDriver(
+            () =>
+                new FakeProc({
+                    onLine: (m, p) => {
+                        if (m.type !== "control_request") return;
+                        if (succeed) {
+                            p.raw('{"type":"system","subtype":"init","session_id":"sid-fork-1"}');
+                            p.finish(0);
+                        } else {
+                            p.ctrlErr(m.request_id, "unsupported --fork-session");
+                            p.finish(1);
+                        }
+                    },
+                }),
+        );
+        deq(
+            await drv.forkSession(
+                mkInst(),
+                mkThread({ externalSessionId: sid }),
+                mkThread({ id: "thread-fork" }),
+                fromTurn,
+            ),
+            expected,
+        );
+        await drv.dispose();
+    }
+});
+
+test("ClaudeCodeDriver emits thread_title_updated and supports generateText", async () => {
+    const titleDrv = mkDriver(
+        () =>
+            new FakeProc({
+                onLine: (m, p) => {
+                    if (m.type !== "user") return;
+                    p.raw('{"type":"custom-title","customTitle":"  Refactor auth middleware  "}');
+                    p.raw('{"type":"summary","summary":"Auth middleware summary"}');
+                    p.raw(
+                        '{"type":"system","subtype":"session_title","title":"System title update"}',
+                    );
+                    p.raw(
+                        '{"type":"result","subtype":"success","session_id":"s-title","result":"done"}',
+                    );
+                    p.finish(0);
+                },
+            }),
+    );
+    const { context, events } = mkCtx();
+    eq((await titleDrv.runTurn(mkInst(), context)).status, "completed");
+    deq(
+        ofType(events, "thread_title_updated").map((e) => e.title),
+        ["Refactor auth middleware", "Auth middleware summary", "System title update"],
+    );
+    await titleDrv.dispose();
+
+    let seenCmd = "";
+    let seenArgs: readonly string[] = [];
+    let seenEnv: Record<string, string | undefined> | undefined;
+    let seenStdin = "";
+    const genDrv = mkDriver((cmd, args, opts) => {
+        seenCmd = cmd;
+        seenArgs = args;
+        seenEnv = opts.env;
+        const p = new FakeProc();
+        p.stdin.on("data", (c: Buffer | string) => {
+            seenStdin += c.toString();
+        });
+        p.stdin.on("end", () => {
+            p.stdout.write("  Concise Thread Title \n");
+            p.finish(0);
+        });
+        return p;
+    });
+    const out = await genDrv.generateText(
+        mkInst({ command: "/custom/claude", model: "claude-haiku-4-5", extraEnv: { FOO: "bar" } }),
+        "Summarize this conversation",
+        "Write a short title.",
+    );
+    eq(out, "Concise Thread Title");
+    eq(seenCmd, "/custom/claude");
+    eq(seenEnv?.FOO, "bar");
+    eq(seenStdin, "Summarize this conversation");
+    deq(seenArgs, [
+        "-p",
+        "--output-format",
+        "text",
+        "--no-session-persistence",
+        "--max-turns",
+        "1",
+        "--model",
+        "claude-haiku-4-5",
+        "--system-prompt",
+        "Write a short title.",
+    ]);
+
+    const failDrv = mkDriver(() => {
+        const p = new FakeProc();
+        p.stdin.on("end", () => {
+            p.stderr.write("CLI error");
+            p.finish(1);
+        });
+        return p;
+    });
+    await assert.rejects(() => failDrv.generateText(mkInst(), "hello"), /CLI error/);
+
+    let killed = false;
+    const ac = new AbortController();
+    const abortDrv = mkDriver(
+        () =>
+            new FakeProc({
+                onKill: () => {
+                    killed = true;
+                },
+            }),
+    );
+    const pending = abortDrv.generateText(mkInst(), "wait", undefined, ac.signal);
+    ac.abort();
+    await assert.rejects(() => pending, /Aborted/);
+    eq(killed, true);
+    await Promise.all([genDrv.dispose(), failDrv.dispose(), abortDrv.dispose()]);
 });

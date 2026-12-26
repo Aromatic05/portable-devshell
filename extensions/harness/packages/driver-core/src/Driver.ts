@@ -114,7 +114,14 @@ export type DriverTurnEvent =
     | { type: "tool_progress"; callId: string; chunk: string }
     | { type: "tool_end"; callId: string; output?: string; error?: string; durationMs?: number }
     | { type: "external_session"; externalSessionId: string }
-    | { type: "token_usage"; inputTokens: number; outputTokens: number; cachedTokens?: number }
+    | {
+          type: "token_usage";
+          inputTokens: number;
+          outputTokens: number;
+          cachedTokens?: number;
+          cacheCreationTokens?: number;
+          promptCacheExpiresAt?: string;
+      }
     | { type: "notice"; level: SystemNoticeLevel; text: string }
     | { type: "available_commands"; commands: readonly SlashCommandDescriptor[] }
     | { type: "rate_limit_update"; limits: DriverUsageLimits }
@@ -126,7 +133,8 @@ export type DriverTurnEvent =
           contextWindow?: number;
       }
     | { type: "compaction_applied"; summary: string; compactedUpToSeq?: number }
-    | { type: "plan_updated"; steps: readonly ThreadPlanStep[] };
+    | { type: "plan_updated"; steps: readonly ThreadPlanStep[] }
+    | { type: "thread_title_updated"; title: string };
 
 export interface DriverTurnContext {
     thread: ThreadRecord;
@@ -159,6 +167,7 @@ export interface DriverTurnResult {
     error?: string;
     externalSessionId?: string;
     tokenUsage?: TokenUsage;
+    readonly rateLimitResetAt?: string;
 }
 
 export interface DriverHealthStatus {
@@ -202,5 +211,17 @@ export interface EngineDriver {
         signal?: AbortSignal,
         history?: readonly StepItem[],
     ): Promise<boolean | { readonly compacted: boolean; readonly summary?: string }>;
+    forkSession?(
+        instance: DriverInstanceConfig,
+        sourceThread: ThreadRecord,
+        targetThread: ThreadRecord,
+        fromTurnId?: string,
+    ): Promise<{ readonly forked: boolean; readonly externalSessionId?: string }>;
+    generateText?(
+        instance: DriverInstanceConfig,
+        prompt: string,
+        systemPrompt?: string,
+        signal?: AbortSignal,
+    ): Promise<string | undefined>;
     dispose?(): Promise<void>;
 }

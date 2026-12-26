@@ -255,7 +255,12 @@ describe("WorkspaceSheet Diff/Files, TerminalDrawer, BranchToolbar & ThreadDetai
                 (l) => l.kind === "meta",
             ),
         ).toBe(true);
-        T.hasTexts(T.byId("thread-details-card"), "feat/harness-web", "1 subagent", "18k / 200k");
+        T.hasTexts(
+            await screen.findByTestId("thread-details-card"),
+            "feat/harness-web",
+            "1 subagent",
+            "18k / 200k",
+        );
         T.noId("workspace-sheet");
 
         T.clickBtn("Toggle terminal drawer");
@@ -333,7 +338,7 @@ describe("WorkspaceSheet Diff/Files, TerminalDrawer, BranchToolbar & ThreadDetai
         await waitFor(() =>
             expect(screen.getAllByTestId("branch-picker-trigger").length).toBeGreaterThanOrEqual(1),
         );
-        const details = T.byId("thread-details-card");
+        const details = await screen.findByTestId("thread-details-card");
         const quota = T.byId("details-quota-block", details);
         T.hasTexts(quota, "5h window", "62% left");
         const refreshBtn = within(quota).getByRole("button", { name: "Refresh Quota" });

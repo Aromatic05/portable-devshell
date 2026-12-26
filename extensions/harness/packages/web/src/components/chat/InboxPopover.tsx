@@ -1,6 +1,7 @@
 import type * as C from "@portable-devshell/harness-contracts";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { formatRelativeTime, getRunStateDotClass } from "../../lib/format.js";
+import { useI18n } from "../../lib/i18n.js";
 import * as Ic from "../ui/Icons.js";
 import { Btn, IconBtn, Tag } from "../ui/Primitives.js";
 import type { ResolveApprovalPayload } from "./ComposerBanner.js";
@@ -31,6 +32,7 @@ export function InboxPopover({
     onAnswerQuestion,
     onSelectThread,
 }: InboxPopoverProps) {
+    const { t } = useI18n();
     const [unctrlOpen, setUnctrlOpen] = useState(false);
     const open = ctrlOpen ?? unctrlOpen;
     const setOpen = (next: boolean | ((p: boolean) => boolean)) => {
@@ -105,13 +107,15 @@ export function InboxPopover({
                 testId="inbox-popover-trigger"
                 label={
                     hasPending
-                        ? `Approvals and activity inbox (${totalPending} pending)`
-                        : "Approvals and activity inbox"
+                        ? t("Approvals and activity inbox ({count} pending)", {
+                              count: totalPending,
+                          })
+                        : t("Approvals and activity inbox")
                 }
                 title={
                     hasPending
-                        ? `${totalPending} pending item${totalPending === 1 ? "" : "s"}`
-                        : "Approvals & Activity Inbox"
+                        ? t("{count} pending", { count: totalPending })
+                        : t("Approvals & Activity Inbox")
                 }
                 aria-expanded={open}
                 onClick={() => setOpen((p) => !p)}
@@ -143,18 +147,27 @@ export function InboxPopover({
                 <div
                     className="inbox-popover"
                     role="dialog"
-                    aria-label="Approvals and activity inbox"
+                    aria-label={t("Approvals and activity inbox")}
                     data-testid="inbox-popover"
                 >
                     <div className="inbox-popover-head">
-                        <span className="inbox-popover-title">Inbox</span>
-                        {hasPending && <Tag variant="amber">{totalPending} pending</Tag>}
+                        <span className="inbox-popover-title">{t("Inbox")}</span>
+                        {hasPending && (
+                            <Tag variant="amber">
+                                {t("{count} pending", { count: totalPending })}
+                            </Tag>
+                        )}
                     </div>
                     <div className="inbox-popover-body">
                         {pendingQuestions.length > 0 && (
                             <>
-                                <section className="inbox-section" aria-label="Pending questions">
-                                    <div className="inbox-section-label">Pending Questions</div>
+                                <section
+                                    className="inbox-section"
+                                    aria-label={t("Pending Questions")}
+                                >
+                                    <div className="inbox-section-label">
+                                        {t("Pending Questions")}
+                                    </div>
                                     <div className="inbox-list">
                                         {pendingQuestions.map((q) => {
                                             const busy = busyIds.has(`q:${q.id}`);
@@ -238,7 +251,7 @@ export function InboxPopover({
                                                                     )
                                                                 }
                                                             >
-                                                                Dismiss
+                                                                {t("Dismiss")}
                                                             </Btn>
                                                         )}
                                                         <Btn
@@ -246,7 +259,7 @@ export function InboxPopover({
                                                             className="inbox-open-thread-btn"
                                                             onClick={() => jump(q.threadId)}
                                                         >
-                                                            Open Thread{" "}
+                                                            {t("Open Thread")}{" "}
                                                             <Ic.ArrowUpRightIcon size={11} />
                                                         </Btn>
                                                     </div>
@@ -259,10 +272,10 @@ export function InboxPopover({
                             </>
                         )}
 
-                        <section className="inbox-section" aria-label="Pending approvals">
-                            <div className="inbox-section-label">Pending Approvals</div>
+                        <section className="inbox-section" aria-label={t("Pending Approvals")}>
+                            <div className="inbox-section-label">{t("Pending Approvals")}</div>
                             {!pendingApprovals.length ? (
-                                <div className="inbox-empty-note">No pending approvals.</div>
+                                <div className="inbox-empty-note">{t("No pending approvals.")}</div>
                             ) : (
                                 <div className="inbox-list">
                                     {pendingApprovals.map((a) => {
@@ -313,13 +326,13 @@ export function InboxPopover({
                                                         icon={<Ic.CheckIcon size={11} />}
                                                         onClick={() => resolve("approve")}
                                                     >
-                                                        Approve
+                                                        {t("Approve")}
                                                     </Btn>
                                                     <Btn
                                                         disabled={busy}
                                                         onClick={() => resolve("approve_session")}
                                                     >
-                                                        Session
+                                                        {t("Session")}
                                                     </Btn>
                                                     <Btn
                                                         variant="danger"
@@ -327,14 +340,14 @@ export function InboxPopover({
                                                         icon={<Ic.XIcon size={11} />}
                                                         onClick={() => resolve("deny")}
                                                     >
-                                                        Deny
+                                                        {t("Deny")}
                                                     </Btn>
                                                     <Btn
                                                         variant="ghost"
                                                         className="inbox-open-thread-btn"
                                                         onClick={() => jump(a.threadId)}
                                                     >
-                                                        Open Thread{" "}
+                                                        {t("Open Thread")}{" "}
                                                         <Ic.ArrowUpRightIcon size={11} />
                                                     </Btn>
                                                 </div>
@@ -348,38 +361,40 @@ export function InboxPopover({
                         <div className="inbox-divider" />
                         <section
                             className="inbox-section"
-                            aria-label="Needs attention and recent activity"
+                            aria-label={t("Needs Attention & Recent")}
                         >
-                            <div className="inbox-section-label">Needs Attention &amp; Recent</div>
+                            <div className="inbox-section-label">
+                                {t("Needs Attention & Recent")}
+                            </div>
                             {!activity.length ? (
-                                <div className="inbox-empty-note">All caught up.</div>
+                                <div className="inbox-empty-note">{t("All caught up.")}</div>
                             ) : (
                                 <div className="inbox-list">
-                                    {activity.map((t) => {
+                                    {activity.map((th) => {
                                         const [lbl, v] =
-                                            t.runState === "failed"
+                                            th.runState === "failed"
                                                 ? (["Failed", "rose"] as const)
-                                                : t.unread
+                                                : th.unread
                                                   ? (["Unread", "blue"] as const)
                                                   : (["Completed", "emerald"] as const);
                                         return (
                                             <button
-                                                key={t.id}
+                                                key={th.id}
                                                 type="button"
-                                                className={`inbox-activity-row${t.id === activeThreadId ? " inbox-activity-row--active" : ""}`}
-                                                onClick={() => jump(t.id)}
+                                                className={`inbox-activity-row${th.id === activeThreadId ? " inbox-activity-row--active" : ""}`}
+                                                onClick={() => jump(th.id)}
                                             >
                                                 <span
-                                                    className={getRunStateDotClass(t.runState)}
+                                                    className={getRunStateDotClass(th.runState)}
                                                     aria-hidden="true"
                                                 />
                                                 <span className="inbox-activity-title" dir="auto">
-                                                    {t.title}
+                                                    {th.title}
                                                 </span>
-                                                <Tag variant={v}>{lbl}</Tag>
+                                                <Tag variant={v}>{t(lbl)}</Tag>
                                                 <span className="inbox-item-time tabular-nums">
                                                     {formatRelativeTime(
-                                                        t.lastActivity ?? t.updatedAt,
+                                                        th.lastActivity ?? th.updatedAt,
                                                     )}
                                                 </span>
                                             </button>

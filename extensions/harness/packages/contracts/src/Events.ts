@@ -44,6 +44,7 @@ export type HarnessEvent =
           readonly targetTurnId: string;
           readonly removedTurnIds: readonly string[];
           readonly removedItemIds: readonly string[];
+          readonly restoredFiles?: boolean;
       }
     | { type: "turn.started"; turn: TurnRecord }
     | { readonly type: "turn.queued"; readonly turn: TurnRecord }
@@ -136,6 +137,7 @@ export type HarnessEvent =
           readonly latestInputTokens?: number;
           readonly latestCachedTokens?: number;
           readonly latestOutputTokens?: number;
+          readonly promptCacheExpiresAt?: string;
       }
     | { readonly type: "settings.updated"; readonly settings: GlobalSettings }
     | { readonly type: "bots.updated"; readonly bots: readonly BotStatusEntry[] }

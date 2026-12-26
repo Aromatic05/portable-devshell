@@ -32,6 +32,7 @@ import {
     DEFAULT_MAX_RETRIES,
     DEFAULT_NATIVE_SYSTEM_PROMPT,
     findKnownContextWindow,
+    formatStepItemLine,
     isRetryableModelError,
     MAX_INLINE_MEMORY_CHARS,
     NATIVE_DRIVER_CAPABILITIES,
@@ -2090,4 +2091,99 @@ test("Native v2: deferred-proxy KV stability, plan-mode tool_search/tool_call en
     eq(toolMsgs.length, 2);
     match(toolMsgs[0].content, /Selected options: pg \(PostgreSQL\).*Answer: Use version 16/s);
     match(toolMsgs[1].content, /cancelled/i);
+});
+
+test("NativeDriver: Anthropic promptCacheExpiresAt, generateText, and ui_render step formatting", async () => {
+    const mkCh = (chunks: ModelStreamChunk[], reqs?: ModelStreamRequest[]) => ({
+        channelFactory: () => ({
+            async *stream(req: ModelStreamRequest): AsyncIterable<ModelStreamChunk> {
+                reqs?.push(req);
+                for (const c of chunks) yield c;
+            },
+        }),
+    });
+    for (const [proto, createTok, expectExp] of [
+        ["anthropic-messages", 250, true],
+        ["anthropic-messages", 0, false],
+        ["openai-responses", 250, false],
+    ] as const) {
+        const before = Date.now();
+        const drv = new NativeDriver(
+            mkCh([
+                td("ok"),
+                {
+                    type: "usage",
+                    inputTokens: 300,
+                    outputTokens: 10,
+                    cachedTokens: 50,
+                    cacheCreationTokens: createTok,
+                },
+                DONE,
+            ]),
+        );
+        const { res, events } = await runTurn(
+            drv,
+            { thread: mkThread("t-cache"), inputText: "hi" },
+            { apiProtocol: proto },
+        );
+        const uEv = evOf(events, "token_usage")[0];
+        ok(uEv);
+        eq(uEv.cacheCreationTokens, createTok);
+        if (expectExp) {
+            const delta = Date.parse(uEv.promptCacheExpiresAt ?? "") - before;
+            ok(delta >= 295_000 && delta <= 310_000);
+            eq(res.tokenUsage?.promptCacheExpiresAt, uEv.promptCacheExpiresAt);
+        } else eq(uEv.promptCacheExpiresAt, undefined);
+    }
+
+    const genReqs: ModelStreamRequest[] = [];
+    const oai = mkInst({ id: "n-gen", apiProtocol: "openai-responses", model: "gpt-5.4" });
+    const genDrv = new NativeDriver(mkCh([td("  Concise title \n"), DONE], genReqs));
+    eq(await genDrv.generateText(oai, "Summarize", "Be brief"), "Concise title");
+    deq(
+        [genReqs[0]?.maxTokens, genReqs[0]?.reasoningEffort, genReqs[0]?.tools.length],
+        [256, "none", 0],
+    );
+    eq(await genDrv.generateText({ ...oai, apiProtocol: "mock" }, "Summarize"), undefined);
+    eq(await new NativeDriver({ env: {} }).generateText(oai, "Summarize"), undefined);
+    const errDrv = new NativeDriver({
+        channelFactory: () => ({
+            async *stream(): AsyncIterable<ModelStreamChunk> {
+                if (Date.now() < 0) yield DONE;
+                throw new Error("boom");
+            },
+        }),
+    });
+    eq(await errDrv.generateText(oai, "Summarize"), undefined);
+
+    const mkUi = (ov: { plainText?: string; summary?: string; title?: string }): StepItem => ({
+        kind: "ui_render",
+        id: "ui-1",
+        ...baseItem(1),
+        ...(ov.plainText !== undefined ? { plainText: ov.plainText } : {}),
+        spec: {
+            ...(ov.title ? { title: ov.title } : {}),
+            ...(ov.summary ? { summary: ov.summary } : {}),
+            root: { type: "text", text: "x" },
+        },
+    });
+    for (const [ov, compactLine, verboseLine] of [
+        [
+            { plainText: "Revenue up 20%", summary: "Sum", title: "T" },
+            "- UI: Revenue up 20%",
+            "UI: Revenue up 20%",
+        ],
+        [{ summary: "Latency chart", title: "T" }, "- UI: Latency chart", "UI: Latency chart"],
+        [{ title: "Build Status" }, "- UI: Build Status", "UI: Build Status"],
+        [{}, "- UI: [UI]", "UI: [UI]"],
+    ] as const) {
+        const item = mkUi(ov);
+        eq(formatStepItemLine(item, false), compactLine);
+        eq(formatStepItemLine(item, true), verboseLine);
+    }
+    ok(
+        compileContext([mkUi({ title: "Metrics" })]).messages.some((m) =>
+            m.content.includes("[UI] Metrics"),
+        ),
+    );
 });

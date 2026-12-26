@@ -93,7 +93,8 @@ export type ParsedClaudeEvent =
           response?: Record<string, unknown>;
           error?: string;
       }
-    | { kind: "tool_progress"; toolUseId: string; chunk: string; isCumulative?: boolean };
+    | { kind: "tool_progress"; toolUseId: string; chunk: string; isCumulative?: boolean }
+    | { kind: "thread_title_updated"; title: string };
 export interface ClaudeUserImageBlock {
     readonly mediaType: string;
     readonly data: string;
@@ -205,7 +206,7 @@ export function parseUsage(raw: unknown): TokenUsage | undefined {
     return {
         inputTokens: (base ?? 0) + (read ?? 0) + (create ?? 0),
         outputTokens: out ?? 0,
-        ...compactObj({ cachedTokens: read }),
+        ...compactObj({ cachedTokens: read, cacheCreationTokens: create }),
     };
 }
 
@@ -215,14 +216,17 @@ function sumModelUsage(raw: unknown): TokenUsage | undefined {
         .map(parseUsage)
         .filter((u): u is TokenUsage => Boolean(u));
     if (!list.length) return undefined;
-    const cached = list.filter((u) => u.cachedTokens !== undefined);
-    const cachedTokens = cached.length
-        ? cached.reduce((s, u) => s + (u.cachedTokens ?? 0), 0)
-        : undefined;
+    const sumOpt = (k: "cachedTokens" | "cacheCreationTokens") => {
+        const vals = list.map((u) => u[k]).filter((v): v is number => v !== undefined);
+        return vals.length ? vals.reduce((s, v) => s + v, 0) : undefined;
+    };
     return {
         inputTokens: list.reduce((s, u) => s + u.inputTokens, 0),
         outputTokens: list.reduce((s, u) => s + u.outputTokens, 0),
-        ...compactObj({ cachedTokens }),
+        ...compactObj({
+            cachedTokens: sumOpt("cachedTokens"),
+            cacheCreationTokens: sumOpt("cacheCreationTokens"),
+        }),
     };
 }
 
@@ -327,6 +331,13 @@ export function parseClaudeStreamLine(
         (type === "system" && /^(tool|task|mcp)_progress$/u.test(asString(raw.subtype) ?? ""))
     ) {
         return parseToolProgress(raw, type !== "tool_progress");
+    }
+    if (type === "custom-title" || type === "summary" || type === "system") {
+        const title =
+            type === "summary"
+                ? pickString(raw, "summary", "title")
+                : pickString(raw, "customTitle", "custom_title", "title");
+        if (title) return { kind: "thread_title_updated", title };
     }
     if (type === "stream_event") return isRecord(raw.event) ? parseStreamEvent(raw.event) : null;
     if (type === "assistant" && Array.isArray(content)) {

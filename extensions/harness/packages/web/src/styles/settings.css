@@ -320,6 +320,21 @@
     position: absolute;
     right: 6px;
 }
+.settings-search-kbd {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    height: 18px;
+    min-width: 18px;
+    padding: 0 4px;
+    background: var(--bg-card);
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--radius-xs);
+    font-family: var(--font-mono);
+    font-size: 10px;
+    color: var(--text-muted);
+    pointer-events: none;
+}
 .settings-nav-group-label {
     font-weight: 600;
     padding: 2px 8px 4px;
@@ -399,19 +414,29 @@
 .settings-spin {
     animation: spin 700ms linear infinite;
 }
-.settings-dialog {
+.ui-dialog.settings-dialog {
     width: min(980px, calc(100vw - 32px));
     height: min(720px, calc(100vh - 48px));
     max-height: calc(100vh - 32px);
 }
 .settings-layout {
+    position: relative;
     display: grid;
-    grid-template-columns: 220px 1fr;
+    grid-template-columns: 220px minmax(0, 1fr);
     height: 100%;
     min-height: 0;
 }
 .settings-nav-compact-search-btn {
     display: none;
+    width: 36px;
+    height: 32px;
+    align-items: center;
+    justify-content: center;
+    margin: 0 auto;
+    background: var(--bg-input);
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--radius-sm);
+    color: var(--text-secondary);
 }
 .settings-nav-search-icon-inline {
     left: 8px;
@@ -445,7 +470,7 @@
 }
 .providers-master-detail {
     display: grid;
-    grid-template-columns: 220px 1fr;
+    grid-template-columns: 220px minmax(0, 1fr);
     gap: 14px;
     align-items: start;
 }
@@ -488,6 +513,17 @@
     height: 6px;
     border-radius: 2px;
     background: rgb(128 128 128 / 30%);
+}
+.theme-preview-card {
+    height: 22px;
+}
+.settings-card.settings-form {
+    gap: 12px;
+}
+:is(.attached-env-main, .permission-rule-main, .project-settings-hero-copy) {
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
 }
 .theme-choice-card--active {
     border-color: var(--accent-blue);
@@ -616,13 +652,22 @@
         justify-content: center;
         padding: 8px;
     }
-    :where(
+    :is(
         .providers-master-detail,
         .permission-rule-form-grid,
         .env-kv-row,
         .attached-env-form-grid,
         .theme-choice-grid
     ) {
+        grid-template-columns: 1fr;
+    }
+}
+@media (max-width: 640px) {
+    :is(.settings-row, .settings-form-actions, .attached-env-row) {
+        flex-direction: column;
+        align-items: stretch;
+    }
+    .attached-env-path-input-row {
         grid-template-columns: 1fr;
     }
 }

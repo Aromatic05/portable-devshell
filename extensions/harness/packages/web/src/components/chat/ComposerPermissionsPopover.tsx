@@ -1,5 +1,6 @@
 import type { ApprovalProfile, ExecutionMode } from "@portable-devshell/harness-contracts";
 import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import { useI18n } from "../../lib/i18n.js";
 import "../../styles/panels.css";
 import * as Ic from "../ui/Icons.js";
 
@@ -101,6 +102,7 @@ export function ComposerPermissionsPopover({
     onChangeApprovalProfile,
     onChangeExecutionMode,
 }: ComposerPermissionsPopoverProps) {
+    const { t } = useI18n();
     const popRef = useRef<HTMLDivElement | null>(null);
     const profRefs = useRef<Array<HTMLButtonElement | null>>([]);
     const modeRefs = useRef<Array<HTMLButtonElement | null>>([]);
@@ -140,11 +142,11 @@ export function ComposerPermissionsPopover({
     if (!open) return null;
     const shownProf = prevProf ?? approvalProfile;
     const shownMode = prevMode ?? executionMode;
-    const profDesc = APPROVAL_OPTS.find(([v]) => v === shownProf)?.[3] ?? "";
+    const profDesc = t(APPROVAL_OPTS.find(([v]) => v === shownProf)?.[3] ?? "");
     const modeDesc =
         shownMode === "devshell-strict" && !supportsStrictMode
-            ? "Unavailable for this driver — requires disabling built-in tools."
-            : (EXEC_OPTS.find(([v]) => v === shownMode)?.[3] ?? "");
+            ? t("Unavailable for this driver — requires disabling built-in tools.")
+            : t(EXEC_OPTS.find(([v]) => v === shownMode)?.[3] ?? "");
     const isModeDis = (i: number) => EXEC_OPTS[i]?.[0] === "devshell-strict" && !supportsStrictMode;
 
     return (
@@ -152,15 +154,15 @@ export function ComposerPermissionsPopover({
             ref={popRef}
             className="composer-perm-popover"
             role="dialog"
-            aria-label="Permissions and DevShell tools"
+            aria-label={t("Permissions and DevShell tools")}
             data-testid="composer-perm-popover"
         >
             <div className="composer-perm-section">
-                <div className="composer-perm-section-label">Permissions</div>
+                <div className="composer-perm-section-label">{t("Permissions")}</div>
                 <div
                     className="composer-perm-segmented composer-perm-segmented--4"
                     role="radiogroup"
-                    aria-label="Approval profile"
+                    aria-label={t("Approval profile")}
                     onMouseLeave={() => setPrevProf(undefined)}
                 >
                     {APPROVAL_OPTS.map(([val, label, icon], idx) => {
@@ -192,7 +194,7 @@ export function ComposerPermissionsPopover({
                                 }}
                             >
                                 <span className="composer-perm-seg-icon">{icon}</span>
-                                <span className="composer-perm-seg-label">{label}</span>
+                                <span className="composer-perm-seg-label">{t(label)}</span>
                             </button>
                         );
                     })}
@@ -201,11 +203,11 @@ export function ComposerPermissionsPopover({
             </div>
             <div className="composer-perm-divider" />
             <div className="composer-perm-section">
-                <div className="composer-perm-section-label">DevShell Tools</div>
+                <div className="composer-perm-section-label">{t("DevShell Tools")}</div>
                 <div
                     className="composer-perm-segmented composer-perm-segmented--3"
                     role="radiogroup"
-                    aria-label="DevShell tools mode"
+                    aria-label={t("DevShell tools mode")}
                     onMouseLeave={() => setPrevMode(undefined)}
                 >
                     {EXEC_OPTS.map(([val, label, icon], idx) => {
@@ -242,7 +244,7 @@ export function ComposerPermissionsPopover({
                                     }}
                                 >
                                     <span className="composer-perm-seg-icon">{icon}</span>
-                                    <span className="composer-perm-seg-label">{label}</span>
+                                    <span className="composer-perm-seg-label">{t(label)}</span>
                                 </button>
                             </span>
                         );
@@ -257,7 +259,7 @@ export function ComposerPermissionsPopover({
                     >
                         <Ic.ShieldAlertIcon size={13} className="composer-perm-warning-icon" />
                         <span>
-                            Remote workspace: DevShell off disables remote file/shell access.
+                            {t("Remote workspace: DevShell off disables remote file/shell access.")}
                         </span>
                     </div>
                 )}

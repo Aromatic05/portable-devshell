@@ -1,6 +1,7 @@
 import { pickPreferredDriverId } from "@portable-devshell/harness-client-runtime";
 import type * as C from "@portable-devshell/harness-contracts";
 import { useEffect, useMemo, useRef, type FormEvent } from "react";
+import { useI18n } from "../../lib/i18n.js";
 import { Badge } from "../ui/Badge.js";
 import { Dialog } from "../ui/Dialog.js";
 import {
@@ -48,6 +49,7 @@ function SpawnChildForm({
     onClose: () => void;
     onSubmit: SpawnChildModalProps["onSubmit"];
 }) {
+    const { t } = useI18n();
     const [d, patch] = useDraftState(() => ({
         name: "",
         driverInstanceId: resolveSpawnDriver(parentThread, drivers),
@@ -67,14 +69,16 @@ function SpawnChildForm({
         }
     }, [drivers, d.driverInstanceId, parentThread, patch]);
 
-    const drvOpts = useMemo(() => buildDriverMenuOptions(drivers, { rich: true }), [drivers]);
+    const drvOpts = useMemo(() => buildDriverMenuOptions(drivers, { rich: true }), [drivers, t]);
 
     const submit = (e: FormEvent) => {
         e.preventDefault();
         const name = d.name.trim();
         if (!VALID_CHILD.test(name)) {
             action.setError(
-                "Child name must start with a letter/digit and use only letters, digits, '.', '_', or '-'.",
+                t(
+                    "Child name must start with a letter/digit and use only letters, digits, '.', '_', or '-'.",
+                ),
             );
             return;
         }
@@ -98,7 +102,7 @@ function SpawnChildForm({
             style={{ display: "flex", flexDirection: "column", gap: 12 }}
         >
             <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
-                <span className="form-label">Parent Path</span>
+                <span className="form-label">{t("Parent Path")}</span>
                 <Badge variant="neutral" size="sm" mono dir="ltr">
                     {parentThread.path}
                 </Badge>
@@ -112,19 +116,19 @@ function SpawnChildForm({
                 }}
                 size="md"
                 rows={[
-                    field("name", "Subagent Name", {
+                    field("name", t("Subagent Name"), {
                         id: "child-name",
                         dir: "ltr",
                         placeholder: "codex-review",
                         required: true,
                         hint: (
                             <span className="mono" dir="ltr">
-                                Target path: {parentThread.path}/{d.name.trim() || "<name>"}
+                                {t("Target path:")} {parentThread.path}/{d.name.trim() || "<name>"}
                             </span>
                         ),
                     }),
                     [
-                        field("driverInstanceId", "Engine Driver", {
+                        field("driverInstanceId", t("Engine Driver"), {
                             id: "child-driver",
                             options: drvOpts,
                             onValue: (v) => {
@@ -132,28 +136,29 @@ function SpawnChildForm({
                                 patch({ driverInstanceId: v });
                             },
                         }),
-                        field("executionMode", "Execution Mode", {
+                        field("executionMode", t("Execution Mode"), {
                             id: "child-mode",
                             options: SPAWN_EXEC_OPTS,
                         }),
                     ],
-                    field("task", "Task Instructions (optional)", {
+                    field("task", t("Task Instructions (optional)"), {
                         id: "child-task",
                         type: "textarea",
-                        placeholder:
+                        placeholder: t(
                             "Audit diff in packages/web and report edge cases back to parent...",
+                        ),
                     }),
-                    field("worktree", "Isolate subagent in dedicated Git worktree", {
+                    field("worktree", t("Isolate subagent in dedicated Git worktree"), {
                         type: "switch",
                     }),
                 ]}
             />
             <div className="modal-inline-footer">
                 <Btn variant="ghost" size="sm" onClick={onClose} disabled={action.busy}>
-                    Cancel
+                    {t("Cancel")}
                 </Btn>
                 <Btn variant="primary" size="sm" type="submit" disabled={action.busy}>
-                    {action.busy ? "Spawning..." : "Spawn Subagent"}
+                    {action.busy ? t("Spawning...") : t("Spawn Subagent")}
                 </Btn>
             </div>
         </form>
@@ -167,9 +172,10 @@ export function SpawnChildModal({
     onClose,
     onSubmit,
 }: SpawnChildModalProps) {
+    const { t } = useI18n();
     if (!parentThread) return null;
     return (
-        <Dialog open={open} title="Spawn Subagent" onClose={onClose}>
+        <Dialog open={open} title={t("Spawn Subagent")} onClose={onClose}>
             {open && (
                 <SpawnChildForm
                     parentThread={parentThread}

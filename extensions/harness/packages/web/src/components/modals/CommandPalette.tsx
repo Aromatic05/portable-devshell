@@ -13,6 +13,7 @@ import {
     type ReactNode,
 } from "react";
 import * as Fmt from "../../lib/format.js";
+import { t, useI18n } from "../../lib/i18n.js";
 import "../../styles/palette-sidebar.css";
 import * as Ic from "../ui/Icons.js";
 import { Dot, Monogram, parseTable, useAsyncAction, useDebouncedQuery } from "../ui/Primitives.js";
@@ -47,6 +48,12 @@ export interface CommandPaletteProps {
     onOpenWorkspaceFile: (filePath: string) => void;
     onTogglePinThread: (thread: C.ThreadRecord) => void;
     onForkThread: (threadId: string) => void;
+    onSettleThread?: (threadId: string, unsettle?: boolean) => void;
+    onRegenerateTitle?: (threadId: string) => void;
+    onCopyPromptLink?: () => void;
+    onTriageIssue?: () => void;
+    onReopenClosedThread?: () => void;
+    hasClosedThread?: boolean;
     onCopyPath: (path: string) => void;
     onCopyThreadLink: (thread: C.ThreadRecord) => void;
 }
@@ -242,31 +249,32 @@ function getViewMeta(view: PaletteView, submitting: boolean, browseIsNew: boolea
     const submit =
         view.kind === "add-project-browse"
             ? submitting
-                ? "Adding..."
+                ? t("Adding...")
                 : browseIsNew
-                  ? "Create & Add"
-                  : "Add"
+                  ? t("Create & Add")
+                  : t("Add")
             : view.kind === "add-project-new-git"
               ? submitting
-                  ? "Creating..."
-                  : "Create"
+                  ? t("Creating...")
+                  : t("Create")
               : view.kind === "add-project-clone"
                 ? submitting
-                    ? "Cloning..."
-                    : "Clone"
+                    ? t("Cloning...")
+                    : t("Clone")
                 : view.kind === "rename-thread"
-                  ? "Save"
+                  ? t("Save")
                   : undefined;
     return {
-        crumb: m.crumb ? m.crumb.replace("{i}", inst) : undefined,
-        aria: m.aria,
-        ph: m.ph,
-        enter: m.enter,
+        crumb: m.crumb ? t(m.crumb, { i: inst }) : undefined,
+        aria: t(m.aria),
+        ph: t(m.ph),
+        enter: t(m.enter),
         submit,
     };
 }
 
 export function CommandPalette(props: CommandPaletteProps) {
+    const { t } = useI18n();
     const {
         open,
         client,
@@ -294,6 +302,12 @@ export function CommandPalette(props: CommandPaletteProps) {
         onOpenWorkspaceFile,
         onTogglePinThread,
         onForkThread,
+        onSettleThread,
+        onRegenerateTitle,
+        onCopyPromptLink,
+        onTriageIssue,
+        onReopenClosedThread,
+        hasClosedThread = false,
         onCopyPath,
         onCopyThreadLink,
     } = props;
@@ -654,11 +668,57 @@ export function CommandPalette(props: CommandPaletteProps) {
                     closeThen(onOpenShortcuts),
                     "⌘/",
                 ],
+                ...(onCopyPromptLink
+                    ? [
+                          [
+                              "act-copy-prompt-link",
+                              "Copy Prompt Link",
+                              "Copy shareable URL with current draft prefilled",
+                              "copy prompt link url share draft",
+                              <Ic.LinkIcon size={14} />,
+                              closeThen(onCopyPromptLink),
+                          ] as [string, string, string, string, ReactNode, () => void],
+                      ]
+                    : []),
+                ...(onTriageIssue
+                    ? [
+                          [
+                              "act-triage-issue",
+                              "Triage an Issue",
+                              "Open a scratch thread prefilled with daemon diagnostics",
+                              "triage issue bug diagnostics health report",
+                              <Ic.ShieldAlertIcon size={14} />,
+                              closeThen(onTriageIssue),
+                          ] as [string, string, string, string, ReactNode, () => void],
+                      ]
+                    : []),
+                ...(onReopenClosedThread && hasClosedThread
+                    ? [
+                          [
+                              "act-reopen-closed",
+                              "Reopen Closed Thread",
+                              "Jump back to the most recently closed or switched-away thread",
+                              "reopen closed thread history undo back",
+                              <Ic.RotateCcwIcon size={14} />,
+                              closeThen(onReopenClosedThread),
+                              "⌘⇧T",
+                          ] as [string, string, string, string, ReactNode, () => void, string],
+                      ]
+                    : []),
             ];
             const list: Entry[] = quickRows
                 .filter((r) => !r[7] || hasActive)
                 .map(([id, label, sub, kw, icon, run, hint]) =>
-                    pe(id, "Quick Actions", label, sub, kw, icon, run, hint ? { hint } : undefined),
+                    pe(
+                        id,
+                        "Quick Actions",
+                        t(label),
+                        t(sub),
+                        `${kw} ${label}`,
+                        icon,
+                        run,
+                        hint ? { hint: t(hint) } : undefined,
+                    ),
                 );
 
             if (activeThread) {
@@ -696,6 +756,41 @@ export function CommandPalette(props: CommandPaletteProps) {
                         <Ic.GitBranchIcon size={14} />,
                         closeThen(() => onForkThread(activeThread.id)),
                     ],
+                    ...(onSettleThread
+                        ? [
+                              [
+                                  "settle",
+                                  activeThread.lifecycle === "settled"
+                                      ? "Reopen Thread"
+                                      : "Settle Thread",
+                                  activeThread.title,
+                                  "settle reopen finish complete thread",
+                                  activeThread.lifecycle === "settled" ? (
+                                      <Ic.RotateCcwIcon size={14} />
+                                  ) : (
+                                      <Ic.CheckIcon size={14} />
+                                  ),
+                                  closeThen(() =>
+                                      onSettleThread(
+                                          activeThread.id,
+                                          activeThread.lifecycle === "settled",
+                                      ),
+                                  ),
+                              ] as [string, string, string, string, ReactNode, () => void],
+                          ]
+                        : []),
+                    ...(onRegenerateTitle
+                        ? [
+                              [
+                                  "regen-title",
+                                  "Regenerate Title",
+                                  activeThread.title,
+                                  "regenerate title auto rename summarize",
+                                  <Ic.SparklesIcon size={14} />,
+                                  closeThen(() => onRegenerateTitle(activeThread.id)),
+                              ] as [string, string, string, string, ReactNode, () => void],
+                          ]
+                        : []),
                     [
                         "clear",
                         "Clear Thread",
@@ -739,7 +834,18 @@ export function CommandPalette(props: CommandPaletteProps) {
                     ],
                 ];
                 tRows.forEach(([k, l, s, kw, ic, run, ex]) =>
-                    list.push(pe(`thread-act-${k}`, "Active Thread", l, s, kw, ic, run, ex)),
+                    list.push(
+                        pe(
+                            `thread-act-${k}`,
+                            "Active Thread",
+                            t(l),
+                            t(s),
+                            `${kw} ${l}`,
+                            ic,
+                            run,
+                            ex,
+                        ),
+                    ),
                 );
             }
             if (!actionsOnly) {
@@ -756,27 +862,27 @@ export function CommandPalette(props: CommandPaletteProps) {
                             closeThen(() =>
                                 latest ? onSelectThread(latest.id) : onOpenNewThread(p.id),
                             ),
-                            { hint: latest ? "Open latest" : "New session" },
+                            { hint: latest ? t("Open latest") : t("New session") },
                         ),
                         pe(
                             `proj-new-thread-${p.id}`,
                             "Projects",
-                            `New thread in ${p.name}`,
+                            t("New thread in {name}", { name: p.name }),
                             `${p.target.instance}:${p.target.path}`,
                             `new thread session ${p.name} ${p.target.instance}`,
                             <Ic.PlusIcon size={14} />,
                             closeThen(() => onOpenNewThread(p.id)),
-                            { hint: "New session" },
+                            { hint: t("New session") },
                         ),
                         pe(
                             `proj-settings-${p.id}`,
                             "Projects",
-                            `Project Settings: ${p.name}`,
-                            "Runtime, instructions, memory, permissions & scripts",
+                            t("Project Settings: {name}", { name: p.name }),
+                            t("Runtime, instructions, memory, permissions & scripts"),
                             `project settings ${p.name} instructions scripts`,
                             <Ic.SettingsIcon size={14} />,
                             closeThen(() => onOpenProjectSettings(p.id)),
-                            { hint: "Settings" },
+                            { hint: t("Settings") },
                         ),
                     );
                 }
@@ -808,7 +914,7 @@ export function CommandPalette(props: CommandPaletteProps) {
                             `msg-hit-${h.id}`,
                             "In Messages",
                             h.title,
-                            `Matched in messages · ${h.path}`,
+                            t("Matched in messages · {path}", { path: h.path }),
                             "",
                             <Ic.MessageSquareIcon size={14} />,
                             closeThen(() => onSelectThread(h.id)),
@@ -830,14 +936,14 @@ export function CommandPalette(props: CommandPaletteProps) {
                             `${p.name} ${p.target.instance} ${p.target.path}`,
                             <Monogram name={p.name} />,
                             closeThen(() => onOpenNewThread(p.id)),
-                            { hint: "New session" },
+                            { hint: t("New session") },
                         ),
                     ),
                     pe(
                         "switch-no-project",
                         "Quick Actions",
-                        "No project",
-                        "Start a scratch session without creating a project",
+                        t("No project"),
+                        t("Start a scratch session without creating a project"),
                         "no project scratch empty quick",
                         <Ic.SparklesIcon size={14} />,
                         closeThen(() => void onOpenScratchSession()),
@@ -846,8 +952,8 @@ export function CommandPalette(props: CommandPaletteProps) {
                     pe(
                         "switch-add-project",
                         "Quick Actions",
-                        "+ Add Project",
-                        "Create, browse ~/ folder, or clone a repository",
+                        t("+ Add Project"),
+                        t("Create, browse ~/ folder, or clone a repository"),
                         "add project new folder clone git",
                         <Ic.PlusIcon size={14} />,
                         startAddProj,
@@ -872,7 +978,8 @@ export function CommandPalette(props: CommandPaletteProps) {
                         `inst-${i.name}`,
                         "Instances",
                         i.name,
-                        i.homeDirectory ?? (i.kind === "local" ? "Local host" : "Remote DevShell"),
+                        i.homeDirectory ??
+                            (i.kind === "local" ? t("Local host") : t("Remote DevShell")),
                         `${i.name} ${i.kind ?? ""} ${i.homeDirectory ?? ""}`,
                         <span style={{ display: "inline-flex", alignItems: "center", gap: 5 }}>
                             <Dot status={i.ready ? "completed" : "failed"} />
@@ -884,7 +991,10 @@ export function CommandPalette(props: CommandPaletteProps) {
                                 instance: i.name,
                                 homeDirectory: i.homeDirectory,
                             }),
-                        { hint: i.ready ? "Ready" : "Offline", monoSub: Boolean(i.homeDirectory) },
+                        {
+                            hint: i.ready ? t("Ready") : t("Offline"),
+                            monoSub: Boolean(i.homeDirectory),
+                        },
                     ),
                 ),
                 query,
@@ -897,8 +1007,10 @@ export function CommandPalette(props: CommandPaletteProps) {
                     pe(
                         "src-new-git",
                         "Add Project",
-                        "New project",
-                        `Create a new Git repository by name on ${view.instance}`,
+                        t("New project"),
+                        t("Create a new Git repository by name on {instance}", {
+                            instance: view.instance,
+                        }),
                         "new project create git init repo",
                         <Ic.PlusIcon size={14} />,
                         () => pushView({ kind: "add-project-new-git", ...base }),
@@ -907,8 +1019,8 @@ export function CommandPalette(props: CommandPaletteProps) {
                     pe(
                         "src-browse",
                         "Add Project",
-                        "Browse folder",
-                        `Browse directories on ${view.instance} (~/...)`,
+                        t("Browse folder"),
+                        t("Browse directories on {instance} (~/...)", { instance: view.instance }),
                         "browse folder directory filesystem path home",
                         <Ic.FolderIcon size={14} />,
                         () => pushView({ kind: "add-project-browse", ...base }, "~/"),
@@ -917,8 +1029,10 @@ export function CommandPalette(props: CommandPaletteProps) {
                     pe(
                         "src-clone",
                         "Add Project",
-                        "Git URL",
-                        `Clone a remote repository URL onto ${view.instance}`,
+                        t("Git URL"),
+                        t("Clone a remote repository URL onto {instance}", {
+                            instance: view.instance,
+                        }),
                         "git url clone remote github gitlab",
                         <Ic.GlobeIcon size={14} />,
                         () => pushView({ kind: "add-project-clone", ...base }),
@@ -946,7 +1060,7 @@ export function CommandPalette(props: CommandPaletteProps) {
                             setQuery(disp);
                             setSelIdx(0);
                         },
-                        { hint: "Parent folder", monoLabel: true, monoSub: true },
+                        { hint: t("Parent folder"), monoLabel: true, monoSub: true },
                     ),
                 );
             }
@@ -975,7 +1089,7 @@ export function CommandPalette(props: CommandPaletteProps) {
                             setQuery(disp);
                             setSelIdx(0);
                         },
-                        { hint: "Open", monoLabel: true, monoSub: true },
+                        { hint: t("Open"), monoLabel: true, monoSub: true },
                     ),
                 );
             }
@@ -986,8 +1100,8 @@ export function CommandPalette(props: CommandPaletteProps) {
                     pe(
                         "browse-create-and-add",
                         "Add Project",
-                        `Create & Add "${name}"`,
-                        `${resolved} on ${view.instance}`,
+                        t('Create & Add "{name}"', { name }),
+                        `${resolved} · ${view.instance}`,
                         name,
                         <Ic.PlusIcon size={14} />,
                         () => void runSubmit(),
@@ -1008,7 +1122,7 @@ export function CommandPalette(props: CommandPaletteProps) {
                         fp,
                         <Ic.FileIcon size={14} />,
                         closeThen(() => onOpenWorkspaceFile(fp)),
-                        { monoLabel: true, hint: "Open" },
+                        { monoLabel: true, hint: t("Open") },
                     ),
                 ),
                 query,
@@ -1037,6 +1151,7 @@ export function CommandPalette(props: CommandPaletteProps) {
         runSubmit,
         client,
         onSafe,
+        t,
     ]);
 
     const clamped = entries.length ? Math.min(selIdx, entries.length - 1) : 0;
@@ -1140,20 +1255,26 @@ export function CommandPalette(props: CommandPaletteProps) {
         const isClone = view.kind === "add-project-clone";
         const repo = isClone ? inferRepo(query) : "";
         const title = isNew
-            ? query.trim() || "New Git project"
+            ? query.trim() || t("New Git project")
             : isClone
-              ? repo || "Clone Git repository"
+              ? repo || t("Clone Git repository")
               : view.kind === "rename-thread"
                 ? query.trim() || view.thread.title
                 : "";
         const sub = isNew
             ? query.trim()
-                ? `Creates ~/projects/${query.trim()} on ${view.instance}`
-                : `Initializes inside ~/projects/ on ${view.instance}`
+                ? t("Creates ~/projects/{name} on {instance}", {
+                      name: query.trim(),
+                      instance: view.instance,
+                  })
+                : t("Initializes inside ~/projects/ on {instance}", { instance: view.instance })
             : isClone
               ? repo
-                  ? `Clones into ~/projects/${repo} on ${view.instance}`
-                  : `Clones into ~/projects/ on ${view.instance}`
+                  ? t("Clones into ~/projects/{repo} on {instance}", {
+                        repo,
+                        instance: view.instance,
+                    })
+                  : t("Clones into ~/projects/ on {instance}", { instance: view.instance })
               : view.kind === "rename-thread"
                 ? view.thread.path
                 : "";
@@ -1196,7 +1317,7 @@ export function CommandPalette(props: CommandPaletteProps) {
             view.kind === "add-project-source" || view.kind === "add-project-instance";
         return (
             <div key={g} className="palette-group">
-                <div className="palette-group-label">{g}</div>
+                <div className="palette-group-label">{t(g)}</div>
                 {items.map(({ entry, idx }) => (
                     <button
                         key={entry.id}
@@ -1242,12 +1363,12 @@ export function CommandPalette(props: CommandPaletteProps) {
 
     const emptyText =
         view.kind === "add-project-browse" && browseLoading
-            ? "Loading directories..."
+            ? t("Loading directories...")
             : view.kind === "files" && fileLoading
-              ? "Searching workspace files..."
+              ? t("Searching workspace files...")
               : view.kind === "add-project-browse"
-                ? "No matching subdirectories. Press Ctrl+Enter to add this path."
-                : "No matching results.";
+                ? t("No matching subdirectories. Press Ctrl+Enter to add this path.")
+                : t("No matching results.");
 
     return (
         <div
@@ -1262,15 +1383,15 @@ export function CommandPalette(props: CommandPaletteProps) {
                 className="palette-modal palette-modal--drill"
                 role="dialog"
                 aria-modal="true"
-                aria-label="Command palette"
+                aria-label={t("Command palette")}
             >
                 <div className="palette-input-row palette-input-row--drill">
                     {canBack ? (
                         <button
                             type="button"
                             className="palette-back-btn"
-                            aria-label="Go back"
-                            title="Back (Backspace / Esc)"
+                            aria-label={t("Go back")}
+                            title={t("Back (Backspace / Esc)")}
                             onClick={popView}
                         >
                             <svg
@@ -1317,7 +1438,7 @@ export function CommandPalette(props: CommandPaletteProps) {
                         <button
                             type="button"
                             className={`palette-hidden-toggle${effHidden ? " palette-hidden-toggle--active" : ""}`}
-                            title="Toggle dotfiles"
+                            title={t("Toggle dotfiles")}
                             aria-pressed={effHidden}
                             onClick={() => setIncludeHidden((p) => !p)}
                         >
@@ -1345,8 +1466,10 @@ export function CommandPalette(props: CommandPaletteProps) {
                         </span>
                         <span>
                             {browseIsNew
-                                ? "Path does not exist yet"
-                                : `Adds as "${inferName(resolvePath(query, browseRes))}"`}
+                                ? t("Path does not exist yet")
+                                : t('Adds as "{name}"', {
+                                      name: inferName(resolvePath(query, browseRes)),
+                                  })}
                         </span>
                     </div>
                 )}
@@ -1365,37 +1488,33 @@ export function CommandPalette(props: CommandPaletteProps) {
                         GROUPS.map(renderGroup)
                     )}
                     {view.kind === "root" && msgLoading && (
-                        <div className="palette-loading-row">Searching messages...</div>
+                        <div className="palette-loading-row">{t("Searching messages...")}</div>
                     )}
                 </div>
 
                 <div className="palette-footer palette-footer--dynamic">
                     <div className="palette-footer-keys">
                         <span>
-                            <kbd className="kbd">↑↓</kbd> Move
+                            <kbd className="kbd">↑↓</kbd> {t("Move")}
                         </span>
                         <span>
                             <kbd className="kbd">↵</kbd> {meta.enter}
                         </span>
                         {view.kind === "add-project-browse" && (
                             <span>
-                                <kbd className="kbd">Tab</kbd> Complete
+                                <kbd className="kbd">Tab</kbd> {t("Complete")}
                             </span>
                         )}
                         {canBack && (
                             <span>
-                                <kbd className="kbd">Backspace</kbd> Back
+                                <kbd className="kbd">Backspace</kbd> {t("Back")}
                             </span>
                         )}
                         <span>
-                            <kbd className="kbd">Esc</kbd> {canBack ? "Back" : "Close"}
+                            <kbd className="kbd">Esc</kbd> {canBack ? t("Back") : t("Close")}
                         </span>
                     </div>
-                    {view.kind === "root" && (
-                        <span>
-                            Type <kbd className="kbd">&gt;</kbd> for actions
-                        </span>
-                    )}
+                    {view.kind === "root" && <span>{t("Type > for actions")}</span>}
                 </div>
             </div>
         </div>

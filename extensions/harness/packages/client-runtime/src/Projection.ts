@@ -46,6 +46,9 @@ export interface ThreadDetailState {
     readonly triggers: readonly TriggerRecord[];
     readonly channelBindings: readonly SessionChannelBinding[];
     readonly planSteps: readonly ThreadPlanStep[];
+    readonly hasMoreItems?: boolean;
+    readonly oldestItemSeq?: number;
+    readonly preparedCompactionReady?: boolean;
     unsubscribed?: boolean;
 }
 
@@ -171,6 +174,27 @@ export function removeThreadDetail(
     const nextDetails = { ...state.threadDetails };
     delete nextDetails[threadId];
     return { ...state, threadDetails: nextDetails };
+}
+
+export function prependOlderThreadItems(
+    state: HarnessClientState,
+    threadId: string,
+    olderItems: readonly StepItem[],
+    hasMoreItems: boolean,
+    oldestItemSeq?: number,
+): HarnessClientState {
+    const detail = state.threadDetails[threadId];
+    if (!detail) return state;
+    const seen = new Set(detail.items.map((i) => i.id));
+    const unique = olderItems.filter((i) => !seen.has(i.id));
+    const items = unique.length ? [...unique, ...detail.items] : detail.items;
+    const next = {
+        ...detail,
+        items,
+        hasMoreItems,
+        ...compactObj({ oldestItemSeq: oldestItemSeq ?? items[0]?.seq }),
+    };
+    return { ...state, threadDetails: { ...state.threadDetails, [threadId]: next } };
 }
 
 export function getTurnState(
@@ -410,6 +434,9 @@ export function applyThreadSnapshot(
         planSteps: [...(snapshot.planSteps ?? snapshot.thread.planSteps ?? [])],
         ...compactObj({
             toolSurfaceStats: snapshot.toolSurfaceStats,
+            hasMoreItems: snapshot.hasMoreItems,
+            oldestItemSeq: snapshot.oldestItemSeq,
+            preparedCompactionReady: snapshot.preparedCompactionReady,
             unsubscribed:
                 state.activeThreadId !== undefined && state.activeThreadId !== threadId
                     ? true
@@ -948,6 +975,7 @@ function applyShellEvent(
                     latestInputTokens: event.latestInputTokens,
                     latestCachedTokens: event.latestCachedTokens,
                     latestOutputTokens: event.latestOutputTokens,
+                    promptCacheExpiresAt: event.promptCacheExpiresAt,
                 }),
                 updatedAt: envelope.timestamp,
             });

@@ -1654,3 +1654,94 @@ test("AcpDriver streams deduplicated incremental tool_progress deltas and emits 
     );
     await driver.dispose();
 });
+
+test("AcpDriver forkSession uses warm session/fork when advertised and falls back cleanly otherwise", async () => {
+    const cases: ReadonlyArray<
+        [
+            string,
+            boolean,
+            boolean,
+            string | undefined,
+            { forked: boolean; externalSessionId?: string },
+        ]
+    > = [
+        [
+            "advertised fork succeeds",
+            true,
+            false,
+            undefined,
+            { forked: true, externalSessionId: "acp-fork-2" },
+        ],
+        ["advertised fork RPC error falls back", true, true, undefined, { forked: false }],
+        ["unadvertised fork falls back", false, false, undefined, { forked: false }],
+        ["fromTurnId falls back", true, false, "turn-1", { forked: false }],
+    ];
+    for (const [label, adv, failRpc, fromTurnId, expected] of cases) {
+        let forkCalls = 0;
+        const driver = mkDriver(
+            mockAcp({
+                init: initRes({ sessionCapabilities: adv ? { fork: {} } : {} }),
+                sid: "acp-src-1",
+                onMethod: (m, msg, p) => {
+                    if (m !== "session/fork") return;
+                    forkCalls += 1;
+                    if (failRpc)
+                        p.send({
+                            jsonrpc: "2.0",
+                            id: msg.id,
+                            error: { code: -32601, message: "not supported" },
+                        });
+                    else p.reply(msg.id, { sessionId: "acp-fork-2" });
+                    return true;
+                },
+            }),
+            { warmProcessIdleTtlMs: 60_000 },
+        );
+        const inst = mkInst({ id: "acp-fork-test", command: "acp-agent", args: [] });
+        const thr = mkThread({ id: "thr-acp-fork", driverInstanceId: inst.id });
+        eq(
+            (await runOn(driver, { thread: thr, turnId: "t1", inputText: "hi" }, inst)).res
+                .externalSessionId,
+            "acp-src-1",
+            label,
+        );
+        deq(
+            await driver.forkSession(
+                inst,
+                { ...thr, externalSessionId: "acp-src-1" },
+                { ...thr, id: "thr-acp-fork-2" },
+                fromTurnId,
+            ),
+            expected,
+            label,
+        );
+        eq(forkCalls, adv && !fromTurnId ? 1 : 0, label);
+        await driver.dispose();
+    }
+    const cold = mkDriver(() => new FakeProcess());
+    const t = mkThread({ id: "thr-cold", runState: "idle", externalSessionId: "acp-cold-sid" });
+    deq(await cold.forkSession(mkInst(), t, { ...t, id: "thr-cold-2" }), { forked: false });
+    await cold.dispose();
+});
+
+test("AcpDriver emits thread_title_updated for session_info_update and session_title_update", async () => {
+    const spawner = mockAcp({
+        sid: "acp-title-sid",
+        onPrompt: (_msg, p, st) => {
+            p.upd(st.sid, "session_info_update", { title: "Inspect database migration" });
+            p.upd(st.sid, "session_title_update", { title: "Fix migration rollback" });
+            p.upd(st.sid, "tool_call", tcObj("tc-1", "Run psql"));
+            p.tcu(st.sid, "tc-1", { status: "completed", rawOutput: "ok" });
+            p.msg(st.sid, "Done.");
+        },
+    });
+    const { res, events, driver } = await runAcp(spawner, {}, agyInst(), {
+        warmProcessIdleTtlMs: 0,
+    });
+    eq(res.status, "completed");
+    deq(
+        evOf(events, "thread_title_updated").map((e) => e.title),
+        ["Inspect database migration", "Fix migration rollback"],
+    );
+    await driver.dispose();
+});

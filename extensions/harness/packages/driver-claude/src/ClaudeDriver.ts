@@ -17,6 +17,7 @@ import type {
     ReasoningEffort,
     SlashCommandDescriptor,
     ThreadPlanStep,
+    ThreadRecord,
     TokenUsage,
     ToolCallSource,
     UsageQuotaWindow,
@@ -741,16 +742,23 @@ interface TurnRunnerConfig {
     executionMode: ExecutionMode;
     approvalProfile: ApprovalProfile;
     mcpBridge?: DriverMcpInjection;
+    hasApiKey: boolean;
     abortGraceMs: number;
     activeTurns: Map<string, ClaudeTurnRunner>;
     warmPool: WarmProcessPool<WarmClaudeProcessHandle>;
 }
+
+const RATE_LIMIT_ERR_RE =
+    /\b429\b|rate[\s_-]?limit|too many requests|overloaded|usage[\s_-]?limit|limit reached/iu;
+const ISO_TS_RE = /\b\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})\b/u;
 
 class ClaudeTurnRunner {
     private externalSessionId?: string;
     private assistantText = "";
     private tokenUsage?: TokenUsage;
     private stepUsage?: TokenUsage;
+    private rateLimitResetAt?: string;
+    private lastRateLimitResetAt?: string;
     private resultError?: string;
     private spawnError?: Error;
     private receivedResult = false;
@@ -895,6 +903,7 @@ class ClaudeTurnRunner {
             assistantText: this.assistantText || undefined,
             externalSessionId: this.externalSessionId,
             tokenUsage: this.tokenUsage,
+            ...compactObj({ rateLimitResetAt: this.rateLimitResetAt }),
         };
         if (canPool) {
             warmPool.release(context.thread.id, fingerprint, handle);
@@ -997,13 +1006,13 @@ class ClaudeTurnRunner {
         if (!parsed) return;
         const emit = context.emit;
         const emitUsage = (u: TokenUsage) => {
-            this.tokenUsage = u;
-            emit({
-                type: "token_usage",
-                inputTokens: u.inputTokens,
-                outputTokens: u.outputTokens,
-                ...compactObj({ cachedTokens: u.cachedTokens }),
-            });
+            const ttl = this.cfg.hasApiKey ? 300_000 : 3_600_000;
+            const exp =
+                (u.cacheCreationTokens ?? 0) > 0
+                    ? new Date(Date.now() + ttl).toISOString()
+                    : undefined;
+            this.tokenUsage = { ...u, ...compactObj({ promptCacheExpiresAt: exp }) };
+            emit({ type: "token_usage", ...this.tokenUsage });
         };
         const resetMsg = () => {
             this.streamed = { assistant: false, thinking: false };
@@ -1024,20 +1033,23 @@ class ClaudeTurnRunner {
                 break;
             }
             case "stream_usage": {
+                const { usage: u, hasInputTokens: hi } = parsed;
                 const prev = this.stepUsage;
-                const inputTokens = parsed.hasInputTokens
-                    ? parsed.usage.inputTokens
-                    : (prev?.inputTokens ?? parsed.usage.inputTokens);
-                const cachedTokens = parsed.hasInputTokens
-                    ? (parsed.usage.cachedTokens ?? prev?.cachedTokens)
-                    : prev?.cachedTokens;
                 this.stepUsage =
                     parsed.phase === "message_start"
-                        ? parsed.usage
+                        ? u
                         : {
-                              inputTokens,
-                              outputTokens: parsed.usage.outputTokens,
-                              ...compactObj({ cachedTokens }),
+                              inputTokens: hi
+                                  ? u.inputTokens
+                                  : (prev?.inputTokens ?? u.inputTokens),
+                              outputTokens: u.outputTokens,
+                              ...compactObj({
+                                  cachedTokens:
+                                      (hi ? u.cachedTokens : undefined) ?? prev?.cachedTokens,
+                                  cacheCreationTokens:
+                                      (hi ? u.cacheCreationTokens : undefined) ??
+                                      prev?.cacheCreationTokens,
+                              }),
                           };
                 emitUsage(this.stepUsage);
                 break;
@@ -1098,6 +1110,11 @@ class ClaudeTurnRunner {
                 break;
             case "rate_limit_event": {
                 this.rateLimits.set(parsed.window.id, parsed.window);
+                if (parsed.window.resetsAt) {
+                    this.lastRateLimitResetAt = parsed.window.resetsAt;
+                    if (parsed.status === "rejected" || parsed.window.usedPercent >= 100)
+                        this.rateLimitResetAt = parsed.window.resetsAt;
+                }
                 const message =
                     parsed.status && parsed.status !== "allowed"
                         ? `Rate limit status: ${parsed.status}`
@@ -1125,8 +1142,12 @@ class ClaudeTurnRunner {
                         contextWindow: parsed.contextWindow,
                     });
                 if (parsed.usage) emitUsage(parsed.usage);
-                if (parsed.isError) this.resultError = parsed.errorMessage ?? "Claude turn failed";
-                else if (!this.assistantText && parsed.resultText)
+                if (parsed.isError) {
+                    this.resultError = parsed.errorMessage ?? "Claude turn failed";
+                    if (RATE_LIMIT_ERR_RE.test(this.resultError))
+                        this.rateLimitResetAt ??=
+                            ISO_TS_RE.exec(this.resultError)?.[0] ?? this.lastRateLimitResetAt;
+                } else if (!this.assistantText && parsed.resultText)
                     this.emitDelta("assistant", parsed.resultText);
                 if (!this.aborted && this.pendingSteers > 0) {
                     this.pendingSteers -= 1;
@@ -1151,6 +1172,9 @@ class ClaudeTurnRunner {
                 break;
             case "control_request":
                 this.handleControlRequest(parsed);
+                break;
+            case "thread_title_updated":
+                emit({ type: "thread_title_updated", title: parsed.title });
                 break;
         }
     }
@@ -1399,6 +1423,7 @@ export class ClaudeCodeDriver implements EngineDriver {
                 executionMode,
                 approvalProfile,
                 mcpBridge,
+                hasApiKey: Boolean(env.ANTHROPIC_API_KEY),
                 abortGraceMs: this.abortGraceMs,
                 activeTurns: this.activeTurns,
                 warmPool: this.warmPool,
@@ -1414,6 +1439,247 @@ export class ClaudeCodeDriver implements EngineDriver {
 
     async steer(threadId: string, message: string): Promise<boolean> {
         return this.activeTurns.get(threadId)?.steer(message) ?? false;
+    }
+
+    async generateText(
+        instance: DriverInstanceConfig,
+        prompt: string,
+        systemPrompt?: string,
+        signal?: AbortSignal,
+    ): Promise<string | undefined> {
+        if (signal?.aborted) throw new Error("Aborted");
+        if (!prompt.trim()) return undefined;
+        const model = instance.model?.trim() || undefined;
+        const sys = systemPrompt?.trim() || undefined;
+        const args = [
+            "-p",
+            "--output-format",
+            "text",
+            "--no-session-persistence",
+            "--max-turns",
+            "1",
+            ...(model ? ["--model", model] : []),
+            ...(sys ? ["--system-prompt", sys] : []),
+        ];
+        const child = this.spawner(instance.command ?? "claude", args, {
+            env: buildChildEnv(this.baseEnv, instance, true),
+            stdio: ["pipe", "pipe", "pipe"],
+        });
+        if (!child.stdout) {
+            terminateChildProcess(child, this.abortGraceMs);
+            throw new Error("Claude stdout stream is unavailable");
+        }
+        return await new Promise<string | undefined>((resolve, reject) => {
+            let settled = false;
+            let stdout = "";
+            let stderr = "";
+            const outDec = new StringDecoder("utf8");
+            const errDec = new StringDecoder("utf8");
+            const done = (fn: () => void) => {
+                if (settled) return;
+                settled = true;
+                clearTimeout(timer);
+                signal?.removeEventListener("abort", onAbort);
+                fn();
+            };
+            const stop = (msg: string) => {
+                terminateChildProcess(child, this.abortGraceMs);
+                done(() => reject(new Error(msg)));
+            };
+            const onAbort = () => stop("Aborted");
+            const timer = setTimeout(
+                () => stop(`Claude generateText timed out after ${this.probeTimeoutMs}ms`),
+                this.probeTimeoutMs,
+            );
+            timer.unref?.();
+            signal?.addEventListener("abort", onAbort, { once: true });
+            if (signal?.aborted) return onAbort();
+
+            child.stdin?.on("error", () => {});
+            child.stdout!.on("data", (chunk: Buffer | string) => {
+                if (stdout.length < 65_536)
+                    stdout += typeof chunk === "string" ? chunk : outDec.write(chunk);
+            });
+            child.stderr?.on("data", (chunk: Buffer | string) => {
+                if (stderr.length < 16_384)
+                    stderr += typeof chunk === "string" ? chunk : errDec.write(chunk);
+            });
+            child.once("error", (err) => done(() => reject(err)));
+            child.once("close", (code, sig) => {
+                if (stdout.length < 65_536) stdout += outDec.end();
+                if (stderr.length < 16_384) stderr += errDec.end();
+                done(() => {
+                    if (code !== 0) {
+                        reject(
+                            new Error(
+                                stderr.trim() ||
+                                    stdout.trim() ||
+                                    (sig
+                                        ? `Claude generateText terminated by signal ${sig}`
+                                        : `Claude generateText exited with code ${code ?? -1}`),
+                            ),
+                        );
+                        return;
+                    }
+                    resolve(stdout.trim() || undefined);
+                });
+            });
+            try {
+                const stdin = writableStdin(child);
+                if (stdin) {
+                    stdin.write(prompt);
+                    stdin.end();
+                }
+            } catch (err) {
+                stop(formatErrorMessage(err));
+            }
+        });
+    }
+
+    async compactConversation(
+        instance: DriverInstanceConfig,
+        thread: ThreadRecord,
+        signal?: AbortSignal,
+    ) {
+        const sid = thread.externalSessionId;
+        if (!sid || signal?.aborted) return { compacted: false };
+        await this.warmPool.evict(thread.id);
+        const model = thread.model ?? instance.model;
+        let text = "";
+        let streamed = false;
+        const args = [
+            ...BASE_STREAM_ARGS,
+            "--resume",
+            sid,
+            ...(model ? ["--model", model] : []),
+            ...(instance.args ?? []),
+        ];
+        return this.runResumeCmd<{ readonly compacted: boolean; readonly summary?: string }>(
+            instance,
+            thread,
+            { compacted: false },
+            {
+                args,
+                stdin: formatClaudeUserMessage("/compact"),
+                timeoutMs: this.probeTimeoutMs * 4,
+                signal,
+                model,
+            },
+            (p, done) => {
+                if (p.kind === "stream_delta" && p.deltaType === "text") {
+                    streamed = true;
+                    text += p.delta;
+                } else if (p.kind === "assistant" && !streamed)
+                    text += p.blocks.map((b) => (b.kind === "text" ? b.text : "")).join("");
+                else if (p.kind === "result")
+                    done(
+                        p.isError
+                            ? { compacted: false }
+                            : {
+                                  compacted: true,
+                                  ...compactObj({
+                                      summary: (text || p.resultText)?.trim() || undefined,
+                                  }),
+                              },
+                    );
+            },
+        );
+    }
+
+    async forkSession(
+        instance: DriverInstanceConfig,
+        sourceThread: ThreadRecord,
+        _targetThread: ThreadRecord,
+        fromTurnId?: string,
+    ) {
+        const sid = sourceThread.externalSessionId;
+        if (!sid || fromTurnId) return { forked: false };
+        const mcp = (await this.hasManagedMcp()) ? [] : ["--strict-mcp-config"];
+        return this.runResumeCmd<{ readonly forked: boolean; readonly externalSessionId?: string }>(
+            instance,
+            sourceThread,
+            { forked: false },
+            {
+                args: [...PROBE_ARGS, "--resume", sid, "--fork-session", ...mcp],
+                stdin: formatClaudeControlRequest("fork-init-1", { subtype: "initialize" }),
+                forProbe: true,
+                timeoutMs: this.probeTimeoutMs,
+            },
+            (p, done, child) => {
+                const accept = (next?: string) => {
+                    if (!next || next === sid) return false;
+                    done({ forked: true, externalSessionId: next });
+                    return true;
+                };
+                if (p.kind === "init") accept(p.sessionId);
+                else if (p.kind === "control_response" && p.requestId === "fork-init-1") {
+                    if (p.subtype === "error") done({ forked: false });
+                    else if (!accept(pickString(p.response, "session_id", "sessionId")))
+                        writableStdin(child)?.end();
+                } else if (p.kind === "result" && (p.isError || !accept(p.sessionId)))
+                    done({ forked: false });
+            },
+        );
+    }
+
+    private runResumeCmd<T>(
+        instance: DriverInstanceConfig,
+        thread: ThreadRecord,
+        fallback: T,
+        cfg: {
+            args: readonly string[];
+            stdin: string;
+            forProbe?: boolean;
+            timeoutMs: number;
+            signal?: AbortSignal;
+            model?: string;
+        },
+        onEvent: (
+            p: NonNullable<ReturnType<typeof parseClaudeStreamLine>>,
+            done: (r: T) => void,
+            child: ManagedChildProcess,
+        ) => void,
+    ): Promise<T> {
+        let child: ManagedChildProcess;
+        try {
+            child = this.spawner(instance.command ?? "claude", cfg.args, {
+                cwd: (thread.target.worktree?.path ?? thread.target.path) || undefined,
+                env: buildChildEnv(this.baseEnv, instance, cfg.forProbe),
+                stdio: ["pipe", "pipe", "pipe"],
+            });
+        } catch {
+            return Promise.resolve(fallback);
+        }
+        if (!child.stdin || !child.stdout) {
+            terminateChildProcess(child, this.abortGraceMs);
+            return Promise.resolve(fallback);
+        }
+        const handle = new WarmClaudeProcessHandle(child, this.abortGraceMs);
+        return new Promise<T>((resolve) => {
+            let settled = false;
+            const done = (r: T) => {
+                if (settled) return;
+                settled = true;
+                clearTimeout(timer);
+                cfg.signal?.removeEventListener("abort", onAbort);
+                void handle.close();
+                resolve(r);
+            };
+            const onAbort = () => done(fallback);
+            const timer = setTimeout(onAbort, cfg.timeoutMs);
+            timer.unref?.();
+            cfg.signal?.addEventListener("abort", onAbort, { once: true });
+            if (cfg.signal?.aborted) return onAbort();
+            handle.attachTurn((line) => {
+                const p = parseClaudeStreamLine(line, cfg.model);
+                if (p) onEvent(p, done, child);
+            }, onAbort);
+            try {
+                writableStdin(child)?.write(cfg.stdin);
+            } catch {
+                onAbort();
+            }
+        });
     }
 
     async abort(threadId: string): Promise<void> {

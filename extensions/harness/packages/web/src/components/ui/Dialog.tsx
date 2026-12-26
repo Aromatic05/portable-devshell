@@ -1,4 +1,5 @@
 import { useEffect, useRef, type ReactNode } from "react";
+import { useI18n } from "../../lib/i18n.js";
 import { Button } from "./Button.js";
 import { XIcon } from "./Icons.js";
 
@@ -23,6 +24,7 @@ export function Dialog({
     className,
     children,
 }: DialogProps) {
+    const { t } = useI18n();
     const previousFocusRef = useRef<HTMLElement | null>(null);
     const backdropMouseDownRef = useRef(false);
     const onCloseRef = useRef(onClose);
@@ -99,8 +101,8 @@ export function Dialog({
                             <Button
                                 variant="ghost"
                                 size="icon"
-                                aria-label="Close dialog"
-                                title="Close (Esc)"
+                                aria-label={t("Close dialog")}
+                                title={t("Close (Esc)")}
                                 onClick={onClose}
                             >
                                 <XIcon size={15} />

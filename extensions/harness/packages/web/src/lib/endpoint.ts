@@ -149,3 +149,103 @@ export function resolveHarnessEndpoints(href?: string): HarnessEndpoints {
         ...(token !== undefined ? { token } : {}),
     };
 }
+
+export interface ProjectSlugLike {
+    readonly id: string;
+    readonly name: string;
+    readonly slug?: string;
+}
+
+export interface ParsedRouteLocation {
+    readonly projectRef?: string;
+    readonly threadId?: string;
+}
+
+const RESERVED_ROOT_SEGMENTS = new Set(["api", "assets", "ws", "rpc", "terminal", "index.html"]);
+
+const rawSlug = (p: ProjectSlugLike): string =>
+    (p.slug?.trim() || p.name)
+        .toLowerCase()
+        .replace(/[^\p{L}\p{N}]+/gu, "-")
+        .replace(/^-+|-+$/gu, "") || p.id.slice(0, 8);
+
+export function slugifyProject(
+    project: ProjectSlugLike,
+    allProjects?: readonly ProjectSlugLike[],
+): string {
+    const base = rawSlug(project);
+    if (!allProjects || allProjects.length < 2) return base;
+    let collisions = 0;
+    for (const p of allProjects) {
+        if (rawSlug(p) === base) collisions += 1;
+        if (collisions > 1) return `${base}-${project.id.slice(0, 6)}`;
+    }
+    return base;
+}
+
+export function resolveAppBasePath(): string {
+    if (typeof document !== "undefined") {
+        const baseElHref = document.querySelector("base")?.getAttribute("href")?.trim();
+        if (baseElHref) {
+            try {
+                const parsed = new URL(baseElHref, window.location.href);
+                return stripIndexHtmlAndTrailingSlash(parsed.pathname);
+            } catch {
+                // fall through
+            }
+        }
+    }
+    if (typeof window !== "undefined") {
+        const p = window.location.pathname;
+        if (p === "/web/extensions/harness" || p.startsWith("/web/extensions/harness/")) {
+            return "/web/extensions/harness";
+        }
+    }
+    return "";
+}
+
+const safeDecode = (s: string): string => {
+    try {
+        return decodeURIComponent(s);
+    } catch {
+        return s;
+    }
+};
+
+export function parseRouteLocation(
+    loc: { pathname: string; hash: string },
+    basePath = "",
+): ParsedRouteLocation {
+    const cleanBase = stripIndexHtmlAndTrailingSlash(basePath);
+    let rel = loc.pathname;
+    if (cleanBase && (rel === cleanBase || rel.startsWith(`${cleanBase}/`))) {
+        rel = rel.slice(cleanBase.length);
+    }
+    const segs = rel.split("/").filter(Boolean).map(safeDecode);
+    if (segs.length >= 2 && !RESERVED_ROOT_SEGMENTS.has(segs[0]!)) {
+        return { projectRef: segs[0], threadId: segs[1] };
+    }
+    if (segs.length === 1 && !RESERVED_ROOT_SEGMENTS.has(segs[0]!)) {
+        return { projectRef: segs[0] };
+    }
+    const cleanHash = loc.hash.replace(/^#/u, "");
+    if (cleanHash.startsWith("thread=")) {
+        const tid = safeDecode(cleanHash.slice(7));
+        if (tid) return { threadId: tid };
+    }
+    return {};
+}
+
+export function buildThreadRoutePath(
+    basePath: string,
+    projectSlug: string | undefined,
+    threadId: string,
+): string {
+    const cleanBase = stripIndexHtmlAndTrailingSlash(basePath);
+    return `${cleanBase}/${encodeURIComponent(projectSlug || "p")}/${encodeURIComponent(threadId)}`;
+}
+
+export function buildThreadShareUrl(projectSlug: string | undefined, threadId: string): string {
+    const path = buildThreadRoutePath(resolveAppBasePath(), projectSlug, threadId);
+    return typeof window !== "undefined" ? `${window.location.origin}${path}` : path;
+}

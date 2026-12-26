@@ -3,6 +3,7 @@ import type * as C from "@portable-devshell/harness-contracts";
 import { useEffect, useMemo, useState, type FormEvent } from "react";
 import { resolveBaseUrlFromHref } from "../../lib/endpoint.js";
 import * as Fmt from "../../lib/format.js";
+import { t, useI18n } from "../../lib/i18n.js";
 import "../../styles/bots.css";
 import type { BadgeVariant } from "../ui/Badge.js";
 import * as Ic from "../ui/Icons.js";
@@ -24,6 +25,7 @@ import {
     mkOpts,
     parseCommaList,
     Tag,
+    translateOpts,
     useAsyncAction,
     useDraftState,
 } from "../ui/Primitives.js";
@@ -177,8 +179,9 @@ const cbCurl = (u: string, sec: boolean) =>
     `curl -X POST "${u}" -H "Content-Type: application/json"${sec ? ' -H "X-Harness-Secret: <secret>"' : ""} -d '{"event":"ping"}'`;
 
 function fmtTestRes(res: C.JsonValue): { ok: boolean; message: string } {
-    if (res == null) return { ok: true, message: "Test succeeded" };
-    if (typeof res === "boolean") return { ok: res, message: res ? "Test passed" : "Test failed" };
+    if (res == null) return { ok: true, message: t("Test succeeded") };
+    if (typeof res === "boolean")
+        return { ok: res, message: res ? t("Test passed") : t("Test failed") };
     if (typeof res === "string") return { ok: true, message: res };
     if (typeof res === "object" && !Array.isArray(res)) {
         const ok = typeof res.ok === "boolean" ? res.ok : true;
@@ -189,18 +192,19 @@ function fmtTestRes(res: C.JsonValue): { ok: boolean; message: string } {
             (typeof res.statusCode === "number"
                 ? `HTTP ${res.statusCode}`
                 : ok
-                  ? "Test request delivered"
-                  : "Test check failed");
+                  ? t("Test request delivered")
+                  : t("Test check failed"));
         return { ok, message: msg };
     }
     return { ok: true, message: JSON.stringify(res) };
 }
 
 const WebhookBox = ({ botId, compact = false }: { botId?: string; compact?: boolean }) => {
+    const { t } = useI18n();
     const url = whUrl(botId);
     return (
         <EndpointCopyBox
-            label="Inbound Webhook URL"
+            label={t("Inbound Webhook URL")}
             url={url}
             curl={whCurl(url)}
             preview={!botId}
@@ -218,6 +222,7 @@ function RecentDeliveries({
     botId: string;
     deliveries: readonly C.BotDeliveryRecord[];
 }) {
+    const { t } = useI18n();
     const [col, setCol] = useState(false);
     const [all, setAll] = useState(false);
     if (!deliveries.length) return null;
@@ -232,7 +237,7 @@ function RecentDeliveries({
             >
                 <span className="bots-deliveries-title-wrap">
                     {col ? <Ic.ChevronRightIcon size={12} /> : <Ic.ChevronDownIcon size={12} />}
-                    <span>Recent Deliveries ({deliveries.length})</span>
+                    <span>{t("Recent Deliveries ({count})", { count: deliveries.length })}</span>
                 </span>
             </button>
             {!col && (
@@ -277,7 +282,9 @@ function RecentDeliveries({
                             className="bots-deliveries-more"
                             onClick={() => setAll((p) => !p)}
                         >
-                            {all ? "Show fewer" : `Show all ${deliveries.length}`}
+                            {all
+                                ? t("Show fewer")
+                                : t("Show all {count}", { count: deliveries.length })}
                         </button>
                     )}
                 </div>
@@ -358,11 +365,11 @@ function buildMatcher(d: ReturnType<typeof makeTrigDraft>): {
     callbackSecret?: string;
     err?: string;
 } {
-    if (!d.label.trim()) return { err: "Trigger label is required." };
+    if (!d.label.trim()) return { err: t("Trigger label is required.") };
     if (d.preset === "cron")
         return d.cron.trim()
             ? { matcher: { kind: "timer", cron: d.cron.trim() } }
-            : { err: "Cron expression is required." };
+            : { err: t("Cron expression is required.") };
     if (d.preset === "timer") {
         const n = Number(d.afterAmount);
         return Number.isFinite(n) && n > 0
@@ -379,7 +386,7 @@ function buildMatcher(d: ReturnType<typeof makeTrigDraft>): {
                       ),
                   },
               }
-            : { err: "Enter a positive delay." };
+            : { err: t("Enter a positive delay.") };
     }
     if (d.preset === "callback") {
         const callbackId = d.callbackId.trim();
@@ -389,11 +396,11 @@ function buildMatcher(d: ReturnType<typeof makeTrigDraft>): {
                   callbackId,
                   callbackSecret: d.callbackSecret.trim() || undefined,
               }
-            : { err: "Callback ID is required." };
+            : { err: t("Callback ID is required.") };
     }
     return d.taskId.trim()
         ? { matcher: { kind: "task", taskId: d.taskId.trim(), on: "exit" } }
-        : { err: "Task ID is required." };
+        : { err: t("Task ID is required.") };
 }
 
 function SessionChannelsSection({
@@ -415,6 +422,7 @@ function SessionChannelsSection({
     onUpsert?: (input: UpsertChannelBindingInput) => Promise<void>;
     onDelete?: (bindingId: string) => Promise<void>;
 }) {
+    const { t } = useI18n();
     const [open, setOpen] = useState(false);
     const [mount, patch, reset] = useDraftState(() => ({
         channelId: bots[0]?.config.id ?? "",
@@ -431,7 +439,7 @@ function SessionChannelsSection({
         e.preventDefault();
         if (!onUpsert) return;
         const chId = mount.channelId || bots[0]?.config.id || "";
-        if (!chId) return act.setError("Select a channel adapter first.");
+        if (!chId) return act.setError(t("Select a channel adapter first."));
         void act.run(async () => {
             const allowed = parseCommaList(mount.allowedChatIdsText);
             await onUpsert({
@@ -460,7 +468,9 @@ function SessionChannelsSection({
     return (
         <section className="bots-subsection">
             <div className="bots-subsection-head">
-                <h4 className="bots-subsection-title">Mounted Channels ({bindings.length})</h4>
+                <h4 className="bots-subsection-title">
+                    {t("Mounted Channels ({count})", { count: bindings.length })}
+                </h4>
                 <Btn
                     testId={`mount-channel-btn-${tid}`}
                     disabled={!bots.length}
@@ -471,7 +481,7 @@ function SessionChannelsSection({
                         setOpen((x) => !x);
                     }}
                 >
-                    Mount Channel
+                    {t("Mount Channel")}
                 </Btn>
             </div>
             {open && (
@@ -487,20 +497,25 @@ function SessionChannelsSection({
                         rowClass="bots-form-grid"
                         rows={[
                             [
-                                menuFld("channelId", "Channel", `mount-ch-${tid}`, channelOpts),
-                                fld("label", "Binding Label", `mount-lbl-${tid}`, "e.g. Ops Group"),
+                                menuFld("channelId", t("Channel"), `mount-ch-${tid}`, channelOpts),
+                                fld(
+                                    "label",
+                                    t("Binding Label"),
+                                    `mount-lbl-${tid}`,
+                                    t("e.g. Ops Group"),
+                                ),
                                 fld(
                                     "targetChatId",
-                                    "Target Chat ID",
+                                    t("Target Chat ID"),
                                     `mount-chat-${tid}`,
                                     "-100123456 or ops",
                                     { dir: "ltr" },
                                 ),
                                 menuFld(
                                     "replyMode",
-                                    "Reply Mode",
+                                    t("Reply Mode"),
                                     `mount-reply-${tid}`,
-                                    REPLY_OPTS,
+                                    translateOpts(REPLY_OPTS, t),
                                 ),
                             ],
                         ]}
@@ -509,26 +524,26 @@ function SessionChannelsSection({
                         <Switch
                             checked={mount.inboundEnabled}
                             onChange={(v) => patch({ inboundEnabled: v })}
-                            label="Inbound"
+                            label={t("Inbound")}
                         />
                         <Switch
                             checked={mount.outboundEnabled}
                             onChange={(v) => patch({ outboundEnabled: v })}
-                            label="Outbound"
+                            label={t("Outbound")}
                         />
                     </div>
                     <div className="bots-form-actions">
                         <Btn variant="ghost" onClick={() => setOpen(false)}>
-                            Cancel
+                            {t("Cancel")}
                         </Btn>
                         <Btn variant="primary" type="submit" disabled={act.busy}>
-                            Save Binding
+                            {t("Save Binding")}
                         </Btn>
                     </div>
                 </form>
             )}
             {!bindings.length ? (
-                <div className="bots-muted-empty">No channels mounted to this session.</div>
+                <div className="bots-muted-empty">{t("No channels mounted to this session.")}</div>
             ) : (
                 <div className="bots-list">
                     {bindings.map((b) => {
@@ -578,6 +593,7 @@ function SessionTriggersSection({
     onToggle?: (triggerId: string, enabled: boolean) => Promise<void>;
     onFire?: (triggerId: string) => Promise<void>;
 }) {
+    const { t } = useI18n();
     const [open, setOpen] = useState(false);
     const [trig, patch, reset] = useDraftState(() => makeTrigDraft("cron"));
     const act = useAsyncAction();
@@ -610,7 +626,9 @@ function SessionTriggersSection({
     return (
         <section className="bots-subsection">
             <div className="bots-subsection-head">
-                <h4 className="bots-subsection-title">Triggers ({triggers.length})</h4>
+                <h4 className="bots-subsection-title">
+                    {t("Triggers ({count})", { count: triggers.length })}
+                </h4>
                 <Btn
                     testId={`add-trigger-btn-${tid}`}
                     icon={<Ic.ZapIcon size={12} />}
@@ -620,7 +638,7 @@ function SessionTriggersSection({
                         setOpen((x) => !x);
                     }}
                 >
-                    Add Trigger
+                    {t("Add Trigger")}
                 </Btn>
             </div>
             {open && (
@@ -638,7 +656,7 @@ function SessionTriggersSection({
                                 className={`bots-preset-btn${trig.preset === pid ? " bots-preset-btn--active" : ""}`}
                                 onClick={() => patch({ preset: pid, once: pid === "timer" })}
                             >
-                                {pl}
+                                {t(pl)}
                             </button>
                         ))}
                     </div>
@@ -648,13 +666,19 @@ function SessionTriggersSection({
                         rowClass="bots-form-grid"
                         rows={[
                             [
-                                fld("label", "Label", `trig-label-${tid}`, "Morning CI Summary", {
-                                    required: true,
-                                }),
+                                fld(
+                                    "label",
+                                    t("Label"),
+                                    `trig-label-${tid}`,
+                                    "Morning CI Summary",
+                                    {
+                                        required: true,
+                                    },
+                                ),
                                 trig.preset === "cron" &&
                                     fld(
                                         "cron",
-                                        "Cron Expression",
+                                        t("Cron Expression"),
                                         `trig-cron-${tid}`,
                                         "0 9 * * *",
                                         { dir: "ltr" },
@@ -662,7 +686,7 @@ function SessionTriggersSection({
                                 trig.preset === "timer" && {
                                     key: "timer-delay",
                                     render: (
-                                        <FieldRow label="Delay" htmlFor={`trig-delay-${tid}`}>
+                                        <FieldRow label={t("Delay")} htmlFor={`trig-delay-${tid}`}>
                                             <div className="bots-timer-row">
                                                 <Input
                                                     id={`trig-delay-${tid}`}
@@ -676,7 +700,7 @@ function SessionTriggersSection({
                                                 <PopoverMenu
                                                     ariaLabel="Timer delay unit"
                                                     value={trig.afterUnit}
-                                                    options={TIMER_UNITS}
+                                                    options={translateOpts(TIMER_UNITS, t)}
                                                     onChange={(v) =>
                                                         patch({ afterUnit: v as "s" | "m" | "h" })
                                                     }
@@ -688,7 +712,7 @@ function SessionTriggersSection({
                                 trig.preset === "callback" &&
                                     fld(
                                         "callbackId",
-                                        "Callback ID",
+                                        t("Callback ID"),
                                         `trig-cbid-${tid}`,
                                         "gh-release",
                                         { dir: "ltr" },
@@ -696,28 +720,39 @@ function SessionTriggersSection({
                                 trig.preset === "callback" &&
                                     fld(
                                         "callbackSecret",
-                                        "Callback Secret (optional)",
+                                        t("Callback Secret (optional)"),
                                         `trig-cbsec-${tid}`,
                                         "CALLBACK_SECRET",
                                         { dir: "ltr" },
                                     ),
                                 trig.preset === "watcher" &&
-                                    fld("taskId", "Task ID", `trig-task-${tid}`, "build-task-1", {
-                                        dir: "ltr",
-                                    }),
+                                    fld(
+                                        "taskId",
+                                        t("Task ID"),
+                                        `trig-task-${tid}`,
+                                        "build-task-1",
+                                        {
+                                            dir: "ltr",
+                                        },
+                                    ),
                                 menuFld(
                                     "deliveryMode",
-                                    "Delivery",
+                                    t("Delivery"),
                                     `trig-deliv-${tid}`,
-                                    DELIVERY_OPTS,
+                                    translateOpts(DELIVERY_OPTS, t),
                                 ),
-                                menuFld("contextMode", "Context", `trig-ctx-${tid}`, CONTEXT_OPTS),
+                                menuFld(
+                                    "contextMode",
+                                    t("Context"),
+                                    `trig-ctx-${tid}`,
+                                    translateOpts(CONTEXT_OPTS, t),
+                                ),
                             ],
                             fld(
                                 "prompt",
-                                "Prompt (optional)",
+                                t("Prompt (optional)"),
                                 `trig-prompt-${tid}`,
-                                "Prompt injected when trigger fires...",
+                                t("Prompt injected when trigger fires..."),
                                 { type: "textarea", rows: 2 },
                             ),
                         ]}
@@ -726,25 +761,27 @@ function SessionTriggersSection({
                         <Switch
                             checked={trig.once}
                             onChange={(once) => patch({ once })}
-                            label="Fire once"
+                            label={t("Fire once")}
                         />
                         <div className="bots-btn-group">
                             <Btn variant="ghost" onClick={() => setOpen(false)}>
-                                Cancel
+                                {t("Cancel")}
                             </Btn>
                             <Btn variant="primary" type="submit" disabled={act.busy}>
-                                Create Trigger
+                                {t("Create Trigger")}
                             </Btn>
                         </div>
                     </div>
                 </form>
             )}
             {!triggers.length ? (
-                <div className="bots-muted-empty">No triggers configured on this session.</div>
+                <div className="bots-muted-empty">
+                    {t("No triggers configured on this session.")}
+                </div>
             ) : (
                 <div className="bots-list">
-                    {triggers.map((t) => {
-                        const m = t.matchers[0];
+                    {triggers.map((tr) => {
+                        const m = tr.matchers[0];
                         const badge = m
                             ? m.kind === "timer" && m.cron
                                 ? "Cron"
@@ -752,52 +789,52 @@ function SessionTriggersSection({
                             : "Event";
                         const detail = m ? formatEventMatcherSummary(m) : "";
                         const cid =
-                            t.callbackId?.trim() ||
-                            t.matchers.find((x) => x.kind === "callback")?.callbackId?.trim();
+                            tr.callbackId?.trim() ||
+                            tr.matchers.find((x) => x.kind === "callback")?.callbackId?.trim();
                         const url = cid ? cbUrl(cid) : "";
                         return (
                             <div
-                                key={t.id}
+                                key={tr.id}
                                 className="bots-trigger-row"
-                                data-testid={`trigger-row-${t.id}`}
+                                data-testid={`trigger-row-${tr.id}`}
                             >
                                 <div className="bots-list-row">
                                     <div className="bots-list-row-main">
                                         <Ic.ClockIcon size={12} />
-                                        <span className="bots-list-row-title">{t.label}</span>
+                                        <span className="bots-list-row-title">{tr.label}</span>
                                         <Tag variant="violet">{badge}</Tag>
                                         {detail && (
                                             <code className="mono bots-muted">{detail}</code>
                                         )}
-                                        {t.triggerCount > 0 && (
+                                        {tr.triggerCount > 0 && (
                                             <span className="bots-muted tabular-nums">
-                                                · {t.triggerCount}×
+                                                · {tr.triggerCount}×
                                             </span>
                                         )}
                                     </div>
                                     <div className="bots-btn-group">
                                         <Switch
-                                            checked={t.enabled}
-                                            ariaLabel={`Toggle trigger ${t.label}`}
-                                            onChange={(en) => void onToggle?.(t.id, en)}
+                                            checked={tr.enabled}
+                                            ariaLabel={`Toggle trigger ${tr.label}`}
+                                            onChange={(en) => void onToggle?.(tr.id, en)}
                                         />
                                         <Btn
-                                            testId={`fire-trigger-${t.id}`}
-                                            disabled={firingId === t.id}
+                                            testId={`fire-trigger-${tr.id}`}
+                                            disabled={firingId === tr.id}
                                             icon={<Ic.PlayIcon size={10} />}
                                             onClick={() => {
                                                 if (!onFire) return;
-                                                setFiringId(t.id);
-                                                void onFire(t.id).finally(() =>
+                                                setFiringId(tr.id);
+                                                void onFire(tr.id).finally(() =>
                                                     setFiringId(undefined),
                                                 );
                                             }}
                                         >
-                                            Fire Now
+                                            {t("Fire Now")}
                                         </Btn>
                                         <IconBtn
-                                            label={`Delete trigger ${t.label}`}
-                                            onClick={() => void onDelete?.(t.id)}
+                                            label={`Delete trigger ${tr.label}`}
+                                            onClick={() => void onDelete?.(tr.id)}
                                         >
                                             <Ic.TrashIcon size={12} />
                                         </IconBtn>
@@ -806,28 +843,28 @@ function SessionTriggersSection({
                                 {cid && (
                                     <div
                                         className="bots-callback-strip"
-                                        data-testid={`trigger-callback-box-${t.id}`}
+                                        data-testid={`trigger-callback-box-${tr.id}`}
                                     >
                                         <code
                                             className="bots-callback-url mono"
-                                            data-testid={`trigger-callback-url-${t.id}`}
+                                            data-testid={`trigger-callback-url-${tr.id}`}
                                         >
                                             {url}
                                         </code>
                                         <div className="bots-callback-actions">
                                             <CopyButton
                                                 text={url}
-                                                label="Copy Callback URL"
-                                                copiedLabel="Copied!"
+                                                label={t("Copy Callback URL")}
+                                                copiedLabel={t("Copied!")}
                                                 variant="secondary"
-                                                testId={`copy-callback-url-${t.id}`}
+                                                testId={`copy-callback-url-${tr.id}`}
                                             />
                                             <CopyButton
-                                                text={cbCurl(url, Boolean(t.callbackSecret))}
-                                                label="Copy curl"
-                                                copiedLabel="Copied!"
+                                                text={cbCurl(url, Boolean(tr.callbackSecret))}
+                                                label={t("Copy curl")}
+                                                copiedLabel={t("Copied!")}
                                                 variant="ghost"
-                                                testId={`copy-callback-curl-${t.id}`}
+                                                testId={`copy-callback-curl-${tr.id}`}
                                             />
                                         </div>
                                     </div>
@@ -866,6 +903,7 @@ function BotSessionCard({
     onToggleExpand: () => void;
     p: BotsViewProps;
 }) {
+    const { t } = useI18n();
     const tid = thread.id;
     const [persona, patchPersona] = useDraftState(() => ({
         name: thread.botPersona?.name ?? thread.title,
@@ -891,7 +929,7 @@ function BotSessionCard({
                 });
                 window.setTimeout(() => personaAct.setHint(undefined), 1800);
             },
-            { successHint: "Persona saved" },
+            { successHint: t("Persona saved") },
         );
     };
 
@@ -933,8 +971,14 @@ function BotSessionCard({
                             ))}
                             {triggers.length > 0 && (
                                 <Tag variant="violet">
-                                    {triggers.length}{" "}
-                                    {triggers.length === 1 ? "trigger" : "triggers"}
+                                    {t(
+                                        triggers.length === 1
+                                            ? "{count} trigger"
+                                            : "{count} triggers",
+                                        {
+                                            count: triggers.length,
+                                        },
+                                    )}
                                 </Tag>
                             )}
                         </div>
@@ -949,7 +993,7 @@ function BotSessionCard({
                         icon={<Ic.MessageSquareIcon size={12} />}
                         onClick={() => p.onSelectThread(tid)}
                     >
-                        Open Chat
+                        {t("Open Chat")}
                     </Btn>
                 </div>
             </div>
@@ -957,7 +1001,7 @@ function BotSessionCard({
                 <div className="bots-session-detail" data-testid={`bot-session-detail-${tid}`}>
                     <section className="bots-subsection">
                         <div className="bots-subsection-head">
-                            <h4 className="bots-subsection-title">Persona &amp; Instructions</h4>
+                            <h4 className="bots-subsection-title">{t("Persona & Instructions")}</h4>
                             <Switch
                                 checked={persona.enabled}
                                 ariaLabel={`Toggle bot persona ${persona.name}`}
@@ -970,12 +1014,12 @@ function BotSessionCard({
                             rowClass="bots-form-grid"
                             rows={[
                                 [
-                                    fld("name", "Name", `persona-name-${tid}`),
-                                    fld("description", "Description", `persona-desc-${tid}`),
+                                    fld("name", t("Name"), `persona-name-${tid}`),
+                                    fld("description", t("Description"), `persona-desc-${tid}`),
                                 ],
                                 fld(
                                     "systemPrompt",
-                                    "System Prompt",
+                                    t("System Prompt"),
                                     `persona-prompt-${tid}`,
                                     undefined,
                                     { type: "textarea" },
@@ -993,7 +1037,7 @@ function BotSessionCard({
                                 disabled={personaAct.busy || !p.onUpdateThreadBot}
                                 onClick={savePersona}
                             >
-                                Save Persona
+                                {t("Save Persona")}
                             </Btn>
                         </div>
                     </section>
@@ -1046,6 +1090,7 @@ function ChannelEditorForm({
     onClose: () => void;
     onSubmit: (e: FormEvent) => void;
 }) {
+    const { t } = useI18n();
     const extra = extraFieldsOf(
         draft.kind,
         botAdapters.find((a) => a.kind === draft.kind),
@@ -1054,8 +1099,10 @@ function ChannelEditorForm({
     return (
         <form className="bots-card bots-editor" data-testid="bots-editor-panel" onSubmit={onSubmit}>
             <div className="bots-card-head">
-                <h3 className="bots-section-title">{draft.id ? "Edit Channel" : "New Channel"}</h3>
-                <IconBtn label="Close editor" onClick={onClose}>
+                <h3 className="bots-section-title">
+                    {draft.id ? t("Edit Channel") : t("New Channel")}
+                </h3>
+                <IconBtn label={t("Close")} onClick={onClose}>
                     <Ic.XIcon size={14} />
                 </IconBtn>
             </div>
@@ -1070,26 +1117,31 @@ function ChannelEditorForm({
                 rowClass="bots-form-grid"
                 rows={[
                     [
-                        fld("name", "Name", "bot-name", "Deploy Notifications Webhook", {
+                        fld("name", t("Name"), "bot-name", "Deploy Notifications Webhook", {
                             required: true,
                         }),
-                        menuFld("kind", "Adapter", "bot-kind", adapterOpts, {
+                        menuFld("kind", t("Adapter"), "bot-kind", adapterOpts, {
                             disabled: Boolean(draft.id),
                             onValue: (v) => reset(makeBotDraft(v as C.ChannelKind, botAdapters)),
                         }),
-                        menuFld("defaultProjectId", "Default Project", "bot-proj", projectOpts),
-                        menuFld("defaultDriverInstanceId", "Default Driver", "bot-drv", driverOpts),
+                        menuFld("defaultProjectId", t("Default Project"), "bot-proj", projectOpts),
+                        menuFld(
+                            "defaultDriverInstanceId",
+                            t("Default Driver"),
+                            "bot-drv",
+                            driverOpts,
+                        ),
                         menuFld(
                             "defaultApprovalProfile",
-                            "Permission Profile",
+                            t("Permission Profile"),
                             "bot-approval",
-                            BOT_APPROVAL_OPTS,
+                            translateOpts(BOT_APPROVAL_OPTS, t),
                         ),
                         menuFld(
                             "defaultExecutionMode",
-                            "Execution Mode",
+                            t("Execution Mode"),
                             "bot-exec",
-                            BOT_EXEC_OPTS,
+                            translateOpts(BOT_EXEC_OPTS, t),
                         ),
                     ],
                 ]}
@@ -1104,14 +1156,14 @@ function ChannelEditorForm({
                             [
                                 fld(
                                     "outboundUrl",
-                                    "Outbound Webhook URL",
+                                    t("Outbound Webhook URL"),
                                     "bot-outbound",
                                     "https://hooks.example.com/harness",
                                     { dir: "ltr" },
                                 ),
                                 fld(
                                     "secretRef",
-                                    "Shared Secret (env var or value)",
+                                    t("Shared Secret (env var or value)"),
                                     "bot-secret",
                                     "HARNESS_WEBHOOK_SECRET",
                                     { dir: "ltr" },
@@ -1124,9 +1176,9 @@ function ChannelEditorForm({
             )}
             {draft.kind === "telegram" && (
                 <div className="bots-form-section" data-testid="telegram-settings-section">
-                    <h4 className="bots-subsection-title">Telegram Settings</h4>
+                    <h4 className="bots-subsection-title">{t("Telegram Settings")}</h4>
                     <div className="bots-form-grid">
-                        <FieldRow label="Bot Token (env var or value)" htmlFor="tg-token">
+                        <FieldRow label={t("Bot Token (env var or value)")} htmlFor="tg-token">
                             <Input
                                 id="tg-token"
                                 size="sm"
@@ -1136,7 +1188,7 @@ function ChannelEditorForm({
                                 onChange={(e) => patchCfg("botTokenRef", e.target.value)}
                             />
                         </FieldRow>
-                        <FieldRow label="API Base URL (optional)" htmlFor="tg-api">
+                        <FieldRow label={t("API Base URL (optional)")} htmlFor="tg-api">
                             <Input
                                 id="tg-api"
                                 size="sm"
@@ -1148,7 +1200,7 @@ function ChannelEditorForm({
                         </FieldRow>
                     </div>
                     <div className="bots-hint">
-                        Tip: Get your numeric chat ID from @userinfobot or @RawDataBot.
+                        {t("Tip: Get your numeric chat ID from @userinfobot or @RawDataBot.")}
                     </div>
                 </div>
             )}
@@ -1169,7 +1221,7 @@ function ChannelEditorForm({
                     ))}
                 </div>
             )}
-            <FieldRow label="Allowed Chat IDs (comma separated)" htmlFor="bot-chats">
+            <FieldRow label={t("Allowed Chat IDs (comma separated)")} htmlFor="bot-chats">
                 <Input
                     id="bot-chats"
                     size="sm"
@@ -1196,8 +1248,8 @@ function ChannelEditorForm({
                                 }
                             />
                             <span>
-                                <strong>{label}</strong>
-                                <small>{desc}</small>
+                                <strong>{t(label)}</strong>
+                                <small>{t(desc)}</small>
                             </span>
                         </label>
                     );
@@ -1207,14 +1259,18 @@ function ChannelEditorForm({
                 <Switch
                     checked={draft.enabled}
                     onChange={(enabled) => patch({ enabled })}
-                    label="Enable channel"
+                    label={t("Enable channel")}
                 />
                 <div className="bots-btn-group">
                     <Btn variant="ghost" size="sm" onClick={onClose}>
-                        Cancel
+                        {t("Cancel")}
                     </Btn>
                     <Btn variant="primary" size="sm" type="submit" disabled={saving}>
-                        {saving ? "Saving..." : draft.id ? "Save Channel" : "Create Channel"}
+                        {saving
+                            ? t("Saving...")
+                            : draft.id
+                              ? t("Save Channel")
+                              : t("Create Channel")}
                     </Btn>
                 </div>
             </div>
@@ -1243,6 +1299,7 @@ function ChannelCard({
     onEdit: () => void;
     onDelete: () => Promise<void>;
 }) {
+    const { t } = useI18n();
     const { config: c } = entry;
     const [bv, bl] = STATUS_BADGE[entry.status];
     return (
@@ -1251,7 +1308,7 @@ function ChannelCard({
                 <div className="bots-card-title-group">
                     <span className="bots-card-name">{c.name}</span>
                     <Tag>{kindLabel(c.kind)}</Tag>
-                    <Tag variant={bv}>{bl}</Tag>
+                    <Tag variant={bv}>{t(bl)}</Tag>
                 </div>
                 <Switch
                     checked={c.enabled}
@@ -1303,14 +1360,14 @@ function ChannelCard({
                     }
                     onClick={onTest}
                 >
-                    Test
+                    {t("Test")}
                 </Btn>
                 <Btn variant="ghost" icon={<Ic.PencilIcon size={11} />} onClick={onEdit}>
-                    Edit
+                    {t("Edit")}
                 </Btn>
                 <ConfirmButton
-                    label="Delete"
-                    confirmLabel="Confirm Delete"
+                    label={t("Delete")}
+                    confirmLabel={t("Confirm Delete")}
                     variant="ghost"
                     icon={<Ic.TrashIcon size={11} />}
                     onConfirm={onDelete}
@@ -1321,6 +1378,7 @@ function ChannelCard({
 }
 
 export function BotsView(props: BotsViewProps) {
+    const { t } = useI18n();
     const {
         bots,
         botAdapters,
@@ -1395,20 +1453,23 @@ export function BotsView(props: BotsViewProps) {
 
     const projOpts = useMemo<PopoverMenuOption[]>(
         () => [
-            { value: "", label: "No default project" },
+            { value: "", label: t("No default project") },
             ...projects.map((p) => ({
                 value: p.id,
                 label: p.name,
                 description: p.target.instance,
             })),
         ],
-        [projects],
+        [projects, t],
     );
     const sProjOpts = useMemo<PopoverMenuOption[]>(
         () => projects.map((p) => ({ value: p.id, label: p.name })),
         [projects],
     );
-    const drvOpts = useMemo(() => buildDriverMenuOptions(drivers, "Workspace default"), [drivers]);
+    const drvOpts = useMemo(
+        () => buildDriverMenuOptions(drivers, "Workspace default"),
+        [drivers, t],
+    );
     const chOpts = useMemo<PopoverMenuOption[]>(
         () =>
             bots.map((b) => ({
@@ -1422,12 +1483,12 @@ export function BotsView(props: BotsViewProps) {
         const l = botAdapters.map((a) => ({
             value: a.kind,
             label: a.label,
-            description: a.implemented ? "Ready" : "Coming soon",
+            description: a.implemented ? t("Ready") : t("Coming soon"),
         }));
         return l.some((o) => o.value === "webhook")
             ? l
             : [{ value: "webhook", label: "Webhook" }, ...l];
-    }, [botAdapters]);
+    }, [botAdapters, t]);
 
     const runningCount = bots.filter((b) => b.status === "running").length;
     const kindLabel = (k: C.ChannelKind) =>
@@ -1443,7 +1504,7 @@ export function BotsView(props: BotsViewProps) {
         if (!onCreateBotSession) return;
         const pid = sDraft.projectId || projects[0]?.id || "";
         if (!sDraft.name.trim() || !pid)
-            return sessAct.setError("Session name and project are required.");
+            return sessAct.setError(t("Session name and project are required."));
         void sessAct.run(async () => {
             const id = await onCreateBotSession({
                 projectId: pid,
@@ -1463,7 +1524,7 @@ export function BotsView(props: BotsViewProps) {
 
     const saveBot = (e: FormEvent) => {
         e.preventDefault();
-        if (!bDraft.name.trim()) return botAct.setError("Channel name is required.");
+        if (!bDraft.name.trim()) return botAct.setError(t("Channel name is required."));
         void botAct.run(async () => {
             const cleanCfg: Record<string, string> = {};
             for (const [k, v] of Object.entries(bDraft.config))
@@ -1509,8 +1570,8 @@ export function BotsView(props: BotsViewProps) {
                 <div className="bots-header-left">
                     {onOpenMobileSidebar && (
                         <IconBtn
-                            label="Open navigation sidebar"
-                            className="mobile-menu-btn"
+                            label={t("Open navigation sidebar")}
+                            className="mobile-only"
                             onClick={onOpenMobileSidebar}
                         >
                             <Ic.MenuIcon size={16} />
@@ -1519,19 +1580,20 @@ export function BotsView(props: BotsViewProps) {
                     <div className="bots-header-title-wrap">
                         <div className="bots-header-title-row">
                             <Ic.BotIcon size={17} />
-                            <h1 className="bots-header-title">Bots &amp; Channels</h1>
+                            <h1 className="bots-header-title">{t("Bots & Channels")}</h1>
                             <Tag variant={runningCount > 0 ? "emerald" : "neutral"}>
-                                {runningCount} running
+                                {t("{count} running", { count: runningCount })}
                             </Tag>
                         </div>
                         <p className="bots-header-sub">
-                            Manage autonomous Bot Sessions, mounted messaging channels, and event
-                            triggers.
+                            {t(
+                                "Manage autonomous Bot Sessions, mounted messaging channels, and event triggers.",
+                            )}
                         </p>
                     </div>
                 </div>
                 <div className="bots-header-actions">
-                    <div className="bots-tabs" role="tablist" aria-label="Bots sections">
+                    <div className="bots-tabs" role="tablist" aria-label={t("Bots sections")}>
                         {(
                             [
                                 ["sessions", "Bot Sessions", sessions.length],
@@ -1547,7 +1609,7 @@ export function BotsView(props: BotsViewProps) {
                                 className={`bots-tab${activeTab === tid ? " bots-tab--active" : ""}`}
                                 onClick={() => setActiveTab(tid)}
                             >
-                                <span>{label}</span>
+                                <span>{t(label)}</span>
                                 <span className="bots-tab-count">{count}</span>
                             </button>
                         ))}
@@ -1564,7 +1626,7 @@ export function BotsView(props: BotsViewProps) {
                                 setCreatorOpen((p) => !p);
                             }}
                         >
-                            New Bot Session
+                            {t("New Bot Session")}
                         </Btn>
                     ) : (
                         <Btn
@@ -1574,12 +1636,12 @@ export function BotsView(props: BotsViewProps) {
                             icon={<Ic.PlusIcon size={13} />}
                             onClick={() => openEditor("webhook")}
                         >
-                            Add Channel
+                            {t("Add Channel")}
                         </Btn>
                     )}
                     {onBackToThreads && (
                         <Btn variant="ghost" size="sm" onClick={onBackToThreads}>
-                            Back to Chat
+                            {t("Back to Chat")}
                         </Btn>
                     )}
                 </div>
@@ -1592,12 +1654,13 @@ export function BotsView(props: BotsViewProps) {
                                 <div className="bots-banner-copy">
                                     <Ic.LinkIcon size={14} />
                                     <span>
-                                        No messaging channels configured yet. Connect Telegram,
-                                        Webhook, or Discord to mount onto your Bot Sessions.
+                                        {t(
+                                            "No messaging channels configured yet. Connect Telegram, Webhook, or Discord to mount onto your Bot Sessions.",
+                                        )}
                                     </span>
                                 </div>
                                 <Btn onClick={() => setActiveTab("channels")}>
-                                    Configure Channels
+                                    {t("Configure Channels")}
                                 </Btn>
                             </div>
                         )}
@@ -1608,9 +1671,9 @@ export function BotsView(props: BotsViewProps) {
                                 onSubmit={createSession}
                             >
                                 <div className="bots-card-head">
-                                    <h3 className="bots-section-title">New Bot Session</h3>
+                                    <h3 className="bots-section-title">{t("New Bot Session")}</h3>
                                     <IconBtn
-                                        label="Close creator"
+                                        label={t("Close")}
                                         onClick={() => setCreatorOpen(false)}
                                     >
                                         <Ic.XIcon size={14} />
@@ -1632,47 +1695,49 @@ export function BotsView(props: BotsViewProps) {
                                         [
                                             fld(
                                                 "name",
-                                                "Bot Name",
+                                                t("Bot Name"),
                                                 "new-bot-name",
-                                                "Release Monitor Bot",
+                                                t("Release Monitor Bot"),
                                                 { required: true },
                                             ),
                                             menuFld(
                                                 "projectId",
-                                                "Project",
+                                                t("Project"),
                                                 "new-bot-proj",
                                                 sProjOpts,
                                             ),
                                             fld(
                                                 "description",
-                                                "Description",
+                                                t("Description"),
                                                 "new-bot-desc",
-                                                "Watches CI runs and alerts team",
+                                                t("Watches CI runs and alerts team"),
                                             ),
                                             menuFld(
                                                 "driverInstanceId",
-                                                "Driver",
+                                                t("Driver"),
                                                 "new-bot-driver",
                                                 drvOpts,
                                             ),
                                             menuFld(
                                                 "approvalProfile",
-                                                "Permission Profile",
+                                                t("Permission Profile"),
                                                 "new-bot-approval",
-                                                BOT_APPROVAL_OPTS,
+                                                translateOpts(BOT_APPROVAL_OPTS, t),
                                             ),
                                             menuFld(
                                                 "executionMode",
-                                                "Execution Mode",
+                                                t("Execution Mode"),
                                                 "new-bot-exec",
-                                                BOT_EXEC_OPTS,
+                                                translateOpts(BOT_EXEC_OPTS, t),
                                             ),
                                         ],
                                         fld(
                                             "systemPrompt",
-                                            "System Prompt / Persona Instructions",
+                                            t("System Prompt / Persona Instructions"),
                                             "new-bot-prompt",
-                                            "You are an autonomous assistant monitoring repository health...",
+                                            t(
+                                                "You are an autonomous assistant monitoring repository health...",
+                                            ),
                                             { type: "textarea" },
                                         ),
                                     ]}
@@ -1683,7 +1748,7 @@ export function BotsView(props: BotsViewProps) {
                                         size="sm"
                                         onClick={() => setCreatorOpen(false)}
                                     >
-                                        Cancel
+                                        {t("Cancel")}
                                     </Btn>
                                     <Btn
                                         variant="primary"
@@ -1691,7 +1756,7 @@ export function BotsView(props: BotsViewProps) {
                                         type="submit"
                                         disabled={sessAct.busy}
                                     >
-                                        {sessAct.busy ? "Creating..." : "Create Bot Session"}
+                                        {sessAct.busy ? t("Creating...") : t("Create Bot Session")}
                                     </Btn>
                                 </div>
                             </form>
@@ -1699,10 +1764,11 @@ export function BotsView(props: BotsViewProps) {
                         {!sessions.length ? (
                             <div className="bots-empty" data-testid="bot-sessions-empty-state">
                                 <Ic.BotIcon size={22} />
-                                <h3>No Bot Sessions yet</h3>
+                                <h3>{t("No Bot Sessions yet")}</h3>
                                 <p>
-                                    Create a persistent Bot Session or promote any thread from its
-                                    Details card.
+                                    {t(
+                                        "Create a persistent Bot Session or promote any thread from its Details card.",
+                                    )}
                                 </p>
                             </div>
                         ) : (
@@ -1747,12 +1813,12 @@ export function BotsView(props: BotsViewProps) {
                         )}
                         <section className="bots-section">
                             <h2 className="bots-section-title">
-                                Configured Channels ({bots.length})
+                                {t("Configured Channels ({count})", { count: bots.length })}
                             </h2>
                             {!bots.length ? (
                                 <div className="bots-empty" data-testid="bots-empty-state">
                                     <Ic.GlobeIcon size={20} />
-                                    <p>No messaging channels configured yet.</p>
+                                    <p>{t("No messaging channels configured yet.")}</p>
                                 </div>
                             ) : (
                                 <div className="bots-cards-grid">
@@ -1782,7 +1848,9 @@ export function BotsView(props: BotsViewProps) {
                             )}
                         </section>
                         <section className="bots-section">
-                            <h2 className="bots-section-title">Available Channel Adapters</h2>
+                            <h2 className="bots-section-title">
+                                {t("Available Channel Adapters")}
+                            </h2>
                             <div className="bots-adapters-grid">
                                 {botAdapters.map((a) => (
                                     <div
@@ -1793,21 +1861,21 @@ export function BotsView(props: BotsViewProps) {
                                         <div className="bots-card-head">
                                             <span className="bots-card-name">{a.label}</span>
                                             <Tag variant={a.implemented ? "emerald" : "neutral"}>
-                                                {a.implemented ? "Ready" : "Planned"}
+                                                {a.implemented ? t("Ready") : t("Planned")}
                                             </Tag>
                                         </div>
                                         <p className="bots-adapter-desc">{a.description}</p>
                                         <div className="bots-adapter-caps">
-                                            {a.supportsInbound && <Tag>Inbound</Tag>}
-                                            {a.supportsOutbound && <Tag>Outbound</Tag>}
-                                            {a.supportsApprovals && <Tag>Approvals</Tag>}
+                                            {a.supportsInbound && <Tag>{t("Inbound")}</Tag>}
+                                            {a.supportsOutbound && <Tag>{t("Outbound")}</Tag>}
+                                            {a.supportsApprovals && <Tag>{t("Approvals")}</Tag>}
                                         </div>
                                         <Btn
                                             disabled={!a.implemented}
                                             icon={<Ic.PlusIcon size={11} />}
                                             onClick={() => openEditor(a.kind)}
                                         >
-                                            Configure
+                                            {t("Configure")}
                                         </Btn>
                                     </div>
                                 ))}

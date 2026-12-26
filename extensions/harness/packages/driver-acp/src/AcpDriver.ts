@@ -14,6 +14,7 @@ import type {
     ModelDescriptor,
     ReasoningEffort,
     SlashCommandDescriptor,
+    ThreadRecord,
     TokenUsage,
     ToolCallSource,
     UsageQuotaWindow,
@@ -982,6 +983,12 @@ function onNotification(ts: TurnState, method: string, params: unknown): void {
         }
         return;
     }
+    if (kind === "session_info_update" || kind === "session_title_update") {
+        const title =
+            pickString(upd, "title", "name") ?? pickString(upd.sessionInfo, "title", "name");
+        if (!ts.suppress && title) ts.ctx.emit({ type: "thread_title_updated", title });
+        return;
+    }
     if (ts.suppress) return;
 
     if (kind === "agent_message_chunk" || kind === "agent_thought_chunk") {
@@ -1232,6 +1239,7 @@ export class AcpDriver implements EngineDriver {
         { abort: () => void; steer?: (m: string) => Promise<boolean> }
     >();
     readonly #warmPool: WarmProcessPool<WarmAcpProcessHandle>;
+    readonly #warmFp = new Map<string, string>();
 
     constructor(options: AcpDriverOptions = {}) {
         this.opts = options;
@@ -1907,6 +1915,7 @@ export class AcpDriver implements EngineDriver {
                         throw new JsonRpcError(-32601, `No active turn to handle request: ${m}`);
                     });
                     this.#warmPool.release(thread.id, fp, handle);
+                    this.#warmFp.set(thread.id, fp);
                     released = true;
                 }
             }
@@ -1930,13 +1939,53 @@ export class AcpDriver implements EngineDriver {
         return active?.steer ? await active.steer(message) : false;
     }
 
+    async forkSession(
+        _instance: DriverInstanceConfig,
+        sourceThread: ThreadRecord,
+        _targetThread: ThreadRecord,
+        fromTurnId?: string,
+    ) {
+        const sid = sourceThread.externalSessionId;
+        const fp = sid && !fromTurnId ? this.#warmFp.get(sourceThread.id) : undefined;
+        const warm = fp ? this.#warmPool.take(sourceThread.id, fp) : undefined;
+        if (!warm) return { forked: false };
+        try {
+            const caps = pickRec(
+                warm.agentCapabilities,
+                "sessionCapabilities",
+                "session_capabilities",
+            );
+            if (!warm.isAlive() || !caps?.fork) return { forked: false };
+            const cwd = sourceThread.target.worktree?.path ?? sourceThread.target.path;
+            const res = await warm.rpc.request("session/fork", {
+                sessionId: sid,
+                ...compactObj({ cwd: cwd || undefined }),
+                mcpServers: [],
+            });
+            const next = isRecord(res) ? pickString(res, "sessionId", "session_id") : undefined;
+            return next && next !== sid
+                ? { forked: true, externalSessionId: next }
+                : { forked: false };
+        } catch {
+            return { forked: false };
+        } finally {
+            if (warm.isAlive()) this.#warmPool.release(sourceThread.id, fp!, warm);
+            else {
+                this.#warmFp.delete(sourceThread.id);
+                warm.close();
+            }
+        }
+    }
+
     async abort(threadId: string): Promise<void> {
         this.activeTurns.get(threadId)?.abort();
+        this.#warmFp.delete(threadId);
         await this.#warmPool.evict(threadId);
     }
 
     async dispose(): Promise<void> {
         for (const active of this.activeTurns.values()) active.abort();
+        this.#warmFp.clear();
         await this.#warmPool.disposeAll();
     }
 }

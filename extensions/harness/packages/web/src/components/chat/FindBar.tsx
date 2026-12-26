@@ -1,4 +1,5 @@
 import { useEffect, useRef, type KeyboardEvent } from "react";
+import { useI18n } from "../../lib/i18n.js";
 import { Button } from "../ui/Button.js";
 import { ChevronDownIcon, ChevronUpIcon, SearchIcon, XIcon } from "../ui/Icons.js";
 
@@ -23,6 +24,7 @@ export function FindBar({
     onPrev,
     onClose,
 }: FindBarProps) {
+    const { t } = useI18n();
     const inputRef = useRef<HTMLInputElement | null>(null);
 
     useEffect(() => {
@@ -63,14 +65,19 @@ export function FindBar({
               : `${activeMatchIndex + 1} / ${matchCount}`;
 
     return (
-        <div className="find-bar" role="search" aria-label="Find in thread" data-testid="find-bar">
+        <div
+            className="find-bar"
+            role="search"
+            aria-label={t("Find in thread")}
+            data-testid="find-bar"
+        >
             <SearchIcon size={14} style={{ color: "var(--text-muted)", flexShrink: 0 }} />
             <input
                 ref={inputRef}
                 type="text"
                 className="find-bar-input"
-                aria-label="Find in conversation"
-                placeholder="Find in thread..."
+                aria-label={t("Find in conversation")}
+                placeholder={t("Find in thread...")}
                 value={query}
                 onChange={(event) => onChangeQuery(event.target.value)}
                 onKeyDown={handleKeyDown}
@@ -81,8 +88,8 @@ export function FindBar({
             <Button
                 variant="ghost"
                 size="icon"
-                aria-label="Previous match"
-                title="Previous match (Shift+Enter)"
+                aria-label={t("Previous match")}
+                title={t("Previous match (Shift+Enter)")}
                 disabled={matchCount === 0}
                 onClick={onPrev}
             >
@@ -91,8 +98,8 @@ export function FindBar({
             <Button
                 variant="ghost"
                 size="icon"
-                aria-label="Next match"
-                title="Next match (Enter)"
+                aria-label={t("Next match")}
+                title={t("Next match (Enter)")}
                 disabled={matchCount === 0}
                 onClick={onNext}
             >
@@ -101,8 +108,8 @@ export function FindBar({
             <Button
                 variant="ghost"
                 size="icon"
-                aria-label="Close find"
-                title="Close (Esc)"
+                aria-label={t("Close find")}
+                title={t("Close (Esc)")}
                 onClick={onClose}
             >
                 <XIcon size={14} />

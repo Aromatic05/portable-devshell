@@ -12,6 +12,7 @@ import type {
     ModelDescriptor,
     ReasoningEffort,
     SlashCommandDescriptor,
+    ThreadRecord,
     TokenUsage,
     UsageQuotaWindow,
 } from "@portable-devshell/harness-contracts";
@@ -167,6 +168,11 @@ const emitUsage = (emit: DriverTurnContext["emit"], u: TokenUsage) =>
         outputTokens: u.outputTokens,
         ...compactObj({ cachedTokens: u.cachedTokens }),
     });
+const RATE_LIMIT_ERR_RE =
+    /\b429\b|rate[\s_-]?limit|usage[\s_-]?limit|too many requests|quota|limit reached/iu;
+const ISO_TS_RE = /\b\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})\b/u;
+const STEER_UNCONFIRMED_WARN = "Steer message may not have been delivered before turn ended.";
+
 const buildTurnResult = (
     status: DriverTurnResult["status"],
     f: {
@@ -174,6 +180,7 @@ const buildTurnResult = (
         assistantText?: string;
         externalSessionId?: string;
         tokenUsage?: TokenUsage;
+        rateLimitResetAt?: string;
     },
 ): DriverTurnResult => ({
     status,
@@ -966,7 +973,10 @@ type CodexNotifState = {
     tokenUsage?: TokenUsage;
     baselineTotalUsage?: TokenUsage;
     emittedContextWindow?: number;
+    rateLimitResetAt?: string;
+    lastRateLimitResetAt?: string;
     aborted: boolean;
+    readonly pendingSteers: string[];
     readonly streamedItems: Set<string>;
     readonly startedTools: Set<string>;
     readonly toolStartTimes: Map<string, number>;
@@ -1055,6 +1065,20 @@ function handleCodexNotification(state: CodexNotifState, method: string, params:
         const item = asRec(payload.item);
         if (!item) return;
         if (isTodoList(item)) return emitPlan(item);
+        if (item.type === "userMessage" || item.type === "user_message") {
+            const seenKey = asString(item.id) ? `user:${asString(item.id)}` : undefined;
+            if ((seenKey && state.streamedItems.has(seenKey)) || !state.pendingSteers.length)
+                return;
+            if (seenKey) state.streamedItems.add(seenKey);
+            const parts = Array.isArray(item.content)
+                ? item.content.map((c) => asString(asRec(c)?.text) ?? "").join("")
+                : "";
+            const txt = (asString(item.text) ?? parts).trim();
+            const idx = txt ? state.pendingSteers.indexOf(txt) : -1;
+            if (idx >= 0 || !txt || txt !== context.inputText.trim())
+                state.pendingSteers.splice(idx >= 0 ? idx : 0, 1);
+            return;
+        }
         const isDone = method === "item/completed";
         if (isDone && (item.type === "agentMessage" || item.type === "agent_message")) {
             const itemId = asString(item.id) ?? `${context.turnId}:assistant`;
@@ -1090,7 +1114,19 @@ function handleCodexNotification(state: CodexNotifState, method: string, params:
         }
     } else if (method === "account/rateLimits/updated") {
         const limits = parseCodexRateLimits(payload, "passive_stream");
-        if (limits) context.emit({ type: "rate_limit_update", limits });
+        if (!limits) return;
+        context.emit({ type: "rate_limit_update", limits });
+        state.lastRateLimitResetAt =
+            limits.windows.find((w) => w.resetsAt)?.resetsAt ?? state.lastRateLimitResetAt;
+        const hit = limits.windows.find(
+            (w) => w.resetsAt && (w.usedPercent >= 100 || w.remainingPercent <= 0),
+        );
+        if (hit?.resetsAt) state.rateLimitResetAt = hit.resetsAt;
+    } else if (method === "thread/name/updated" || method === "thread/title/updated") {
+        const title =
+            pickString(payload, "threadName", "thread_name", "name", "title") ??
+            pickString(payload.thread, "threadName", "thread_name", "name", "title");
+        if (title) context.emit({ type: "thread_title_updated", title });
     } else if (method === "thread/tokenUsage/updated" || method === "turn/tokenUsage") {
         recordCodexTokenUsage(state, payload);
     } else if (method === "turn/completed") {
@@ -1100,12 +1136,25 @@ function handleCodexNotification(state: CodexNotifState, method: string, params:
         if (status === "interrupted" || status === "cancelled" || state.aborted) {
             state.resolveTurn("aborted");
         } else if (status === "failed") {
-            const e = turnObj.error;
-            const msg = isRecord(e) ? asString(e.message) : asString(e);
-            state.resolveTurn("failed", msg ?? "Codex turn failed");
-        } else {
-            state.resolveTurn("completed");
-        }
+            const errRec = asRec(turnObj.error);
+            const msg =
+                (errRec ? asString(errRec.message) : asString(turnObj.error)) ??
+                "Codex turn failed";
+            const raw = errRec?.resetsAt ?? errRec?.resets_at;
+            if (
+                raw !== undefined ||
+                RATE_LIMIT_ERR_RE.test(msg) ||
+                /usageLimit|rateLimit/iu.test(String(errRec?.codexErrorInfo ?? ""))
+            ) {
+                const n = typeof raw === "number" && raw > 0 ? raw : 0;
+                state.rateLimitResetAt =
+                    asOptionalString(raw) ??
+                    (n ? new Date(n < 1e12 ? n * 1000 : n).toISOString() : undefined) ??
+                    ISO_TS_RE.exec(msg)?.[0] ??
+                    state.lastRateLimitResetAt;
+            }
+            state.resolveTurn("failed", msg);
+        } else state.resolveTurn("completed");
     }
 }
 
@@ -1275,6 +1324,7 @@ export class CodexDriver implements EngineDriver {
         { abort: () => Promise<void>; steer?: (m: string) => Promise<boolean> }
     >();
     private readonly warmPool: WarmProcessPool<WarmCodexProcessHandle>;
+    private readonly warmFp = new Map<string, string>();
 
     constructor(options: CodexDriverOptions = {}) {
         this.spawner = options.spawner ?? defaultProcessSpawner;
@@ -1496,16 +1546,82 @@ export class CodexDriver implements EngineDriver {
         return (await this.activeTurns.get(threadId)?.steer?.(message)) ?? false;
     }
 
+    async compactConversation(
+        instance: DriverInstanceConfig,
+        thread: ThreadRecord,
+        signal?: AbortSignal,
+    ) {
+        const sid = thread.externalSessionId;
+        const res =
+            sid && !signal?.aborted
+                ? await this.withCodexRpc(instance, thread, "thread/compact/start", sid, signal)
+                : undefined;
+        return { compacted: res !== undefined };
+    }
+
+    async forkSession(
+        instance: DriverInstanceConfig,
+        sourceThread: ThreadRecord,
+        _targetThread: ThreadRecord,
+        fromTurnId?: string,
+    ) {
+        const sid = sourceThread.externalSessionId;
+        const res =
+            sid && !fromTurnId
+                ? await this.withCodexRpc(instance, sourceThread, "thread/fork", sid)
+                : undefined;
+        const externalSessionId = extractNestedId(res, "thread", "threadId");
+        return externalSessionId && externalSessionId !== sid
+            ? { forked: true, externalSessionId }
+            : { forked: false };
+    }
+
     async abort(threadId: string): Promise<void> {
         await this.activeTurns.get(threadId)?.abort();
+        this.warmFp.delete(threadId);
         await this.warmPool.evict(threadId);
     }
 
     async dispose(): Promise<void> {
+        this.warmFp.clear();
         await Promise.allSettled([
             this.warmPool.disposeAll(),
             ...[...this.activeTurns.values()].map(async (a) => a.abort()),
         ]);
+    }
+
+    private async withCodexRpc(
+        instance: DriverInstanceConfig,
+        thread: ThreadRecord,
+        method: string,
+        sid: string,
+        signal?: AbortSignal,
+    ): Promise<unknown> {
+        const call = (rpc: StdioJsonRpcClient) =>
+            rpc.request(method, { threadId: sid }, this.rpcTimeoutMs).then((v) => v ?? true);
+        const fp = this.warmFp.get(thread.id);
+        const warm = fp ? this.warmPool.take(thread.id, fp) : undefined;
+        if (warm?.isAlive() && warm.codexThreadId === sid) {
+            try {
+                return await call(warm.rpc);
+            } catch {
+                return undefined;
+            } finally {
+                if (warm.isAlive()) this.warmPool.release(thread.id, fp!, warm);
+                else {
+                    this.warmFp.delete(thread.id);
+                    warm.close();
+                }
+            }
+        }
+        if (warm) {
+            this.warmFp.delete(thread.id);
+            warm.close();
+        }
+        const r = await this.withAppServerSession(instance, this.rpcTimeoutMs, signal, (rpc) =>
+            call(rpc),
+        );
+        return r.ok ? r.value : undefined;
     }
 
     private childEnv(inst: DriverInstanceConfig): Record<string, string> {
@@ -1682,13 +1798,17 @@ export class CodexDriver implements EngineDriver {
             };
         });
 
-        const finish = (status: DriverTurnResult["status"], error?: string) =>
-            buildTurnResult(status, {
+        const finish = (status: DriverTurnResult["status"], error?: string) => {
+            if (state.pendingSteers.splice(0).length)
+                context.emit({ type: "notice", level: "warning", text: STEER_UNCONFIRMED_WARN });
+            return buildTurnResult(status, {
                 error,
                 assistantText: state.assistantText,
                 externalSessionId: extId,
                 tokenUsage: state.tokenUsage,
+                rateLimitResetAt: state.rateLimitResetAt,
             });
+        };
 
         const state: CodexNotifState = {
             context,
@@ -1696,6 +1816,7 @@ export class CodexDriver implements EngineDriver {
             assistantText: "",
             baselineTotalUsage: reusedWarm ? handle.lastTotalUsage : undefined,
             aborted: false,
+            pendingSteers: [],
             streamedItems: new Set(),
             startedTools: new Set(),
             toolStartTimes: new Map(),
@@ -1752,14 +1873,20 @@ export class CodexDriver implements EngineDriver {
             steer: async (message) => {
                 const tid = state.activeCodexTurnId;
                 if (state.aborted || handle.exited || settled || !extId || !tid) return false;
+                const text = message.trim();
                 const p = {
                     threadId: extId,
                     expectedTurnId: tid,
                     input: [{ type: "text", text: message }],
                 };
+                state.pendingSteers.push(text);
                 return rpc.request("turn/steer", p, this.rpcTimeoutMs).then(
                     () => true,
-                    () => false,
+                    () => {
+                        const i = state.pendingSteers.lastIndexOf(text);
+                        if (i >= 0) state.pendingSteers.splice(i, 1);
+                        return false;
+                    },
                 );
             },
         });
@@ -1846,7 +1973,11 @@ export class CodexDriver implements EngineDriver {
             if (keep) {
                 handle.detachTurnHandlers();
                 this.warmPool.release(warmKey, warmFp, handle);
-            } else handle.close();
+                this.warmFp.set(warmKey, warmFp);
+            } else {
+                this.warmFp.delete(warmKey);
+                handle.close();
+            }
         }
     }
 

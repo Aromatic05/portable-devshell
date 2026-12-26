@@ -8,7 +8,7 @@ import type * as C from "@portable-devshell/harness-contracts";
 import { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useStableCallback } from "../../hooks/useStableCallback.js";
 import * as Fmt from "../../lib/format.js";
-import { ThreadDetailsCard } from "../inspector/ThreadDetailsCard.js";
+import { useI18n } from "../../lib/i18n.js";
 import * as Ic from "../ui/Icons.js";
 import { Btn, IconBtn, Monogram, useCopyFeedback, useDraftState } from "../ui/Primitives.js";
 import { BranchToolbar } from "./BranchToolbar.js";
@@ -22,6 +22,9 @@ import { StepItemView, TurnWorkGroup } from "./StepItemView.js";
 
 const LazyTerminalDrawer = lazy(() =>
     import("../inspector/TerminalDrawer.js").then((m) => ({ default: m.TerminalDrawer })),
+);
+const LazyThreadDetailsCard = lazy(() =>
+    import("../inspector/ThreadDetailsCard.js").then((m) => ({ default: m.ThreadDetailsCard })),
 );
 
 export interface ChatViewProps {
@@ -73,9 +76,32 @@ export interface ChatViewProps {
     onOpenScratchSession: (instance?: string) => void | Promise<void>;
     onAbortThread: (threadId: string) => void;
     onRollbackTurn: (threadId: string, turnId: string) => void;
+    onEditAndResend?: (input: {
+        threadId: string;
+        turnId: string;
+        message: string;
+        restoreFiles?: boolean;
+        attachments?: readonly C.AttachmentRecord[];
+    }) => void;
     onCompactThread: (threadId: string) => void;
     onClearThread: (threadId: string) => void;
-    onForkThread: (threadId: string) => void;
+    onForkThread: (
+        threadId: string,
+        opts?: {
+            fromTurnId?: string;
+            sideChat?: boolean;
+            initialPrompt?: string;
+            prefillDraft?: string;
+        },
+    ) => void;
+    onSettleThread?: (threadId: string, unsettle?: boolean) => void;
+    onSnoozeThread?: (threadId: string, snoozedUntil: string | null) => void;
+    onRegenerateTitle?: (threadId: string) => void;
+    onLoadOlderItems?: (threadId: string, beforeSeq: number) => Promise<void> | void;
+    onToggleAutoResume?: (threadId: string, enabled: boolean) => void;
+    onLoadThreadPorts?: (threadId: string) => Promise<C.ListeningPortEntry[]>;
+    externalDraft?: { text: string; mode?: "replace" | "append"; nonce: number };
+    externalFiles?: { files: File[]; nonce: number };
     onSelectModel: (threadId: string, driverInstanceId: string, model?: string) => void;
     onToggleFavoriteModel: (driverInstanceId: string, model: string) => void;
     onRefreshDriverModels: (driverInstanceId: string) => void | Promise<void>;
@@ -146,6 +172,7 @@ function filterByVisibility(items: readonly C.StepItem[], vis: C.ToolCallVisibil
 }
 
 export function ChatView(p: ChatViewProps) {
+    const { t } = useI18n();
     const {
         connectionState,
         connectionError,
@@ -180,9 +207,18 @@ export function ChatView(p: ChatViewProps) {
         onOpenScratchSession,
         onAbortThread,
         onRollbackTurn,
+        onEditAndResend,
         onCompactThread,
         onClearThread,
         onForkThread,
+        onSettleThread,
+        onSnoozeThread,
+        onRegenerateTitle,
+        onLoadOlderItems,
+        onToggleAutoResume,
+        onLoadThreadPorts,
+        externalDraft,
+        externalFiles,
         onSelectModel,
         onToggleFavoriteModel,
         onRefreshDriverModels,
@@ -232,11 +268,41 @@ export function ChatView(p: ChatViewProps) {
     const [findQuery, setFindQuery] = useState("");
     const [findIndex, setFindIndex] = useState(0);
     const [isAtBottom, setIsAtBottom] = useState(true);
+    const [loadingOlder, setLoadingOlder] = useState(false);
+    const [editTarget, setEditTarget] = useState<{ turnId: string; restoreFiles: boolean }>();
+    const [localDraft, setLocalDraft] = useState<{
+        text: string;
+        mode?: "replace" | "append";
+        nonce: number;
+    }>();
+    const [selToolbar, setSelToolbar] = useState<{ text: string; top: number; left: number }>();
+    const [nowMs, setNowMs] = useState(() => Date.now());
 
+    const stageRef = useRef<HTMLDivElement | null>(null);
     const transcriptRef = useRef<HTMLDivElement | null>(null);
     const innerRef = useRef<HTMLDivElement | null>(null);
     const stickyRef = useRef(true);
+    const prependScrollRef = useRef<{
+        threadId: string;
+        scrollHeight: number;
+        scrollTop: number;
+    } | null>(null);
     const touched = useRef({ profile: false, mode: false });
+    const draftNonceRef = useRef(1);
+
+    const pushLocalDraft = useStableCallback(
+        (text: string, mode: "replace" | "append" = "replace") =>
+            setLocalDraft({ text, mode, nonce: ++draftNonceRef.current }),
+    );
+    const mergedExternalDraft = useMemo(
+        () =>
+            !externalDraft
+                ? localDraft
+                : !localDraft || externalDraft.nonce >= localDraft.nonce
+                  ? externalDraft
+                  : localDraft,
+        [externalDraft, localDraft],
+    );
 
     const [launch, patchLaunch] = useDraftState(() => {
         const p0 = projects[0];
@@ -331,9 +397,49 @@ export function ChatView(p: ChatViewProps) {
     const activeId = activeThread?.id;
     useEffect(() => {
         stickyRef.current = true;
+        prependScrollRef.current = null;
         setIsAtBottom(true);
         setFindQuery("");
         setFindIndex(0);
+        setEditTarget(undefined);
+        setSelToolbar(undefined);
+    }, [activeId]);
+    useEffect(() => {
+        if (!activeThread?.usageLimitResetAt) return undefined;
+        setNowMs(Date.now());
+        const id = window.setInterval(() => setNowMs(Date.now()), 1000);
+        return () => window.clearInterval(id);
+    }, [activeThread?.usageLimitResetAt]);
+    useEffect(() => {
+        if (!activeId) return undefined;
+        const updateSel = () => {
+            const sel = window.getSelection?.(),
+                txt = sel?.toString().trim() ?? "";
+            const range =
+                sel && !sel.isCollapsed && txt && sel.rangeCount && stageRef.current
+                    ? sel.getRangeAt(0)
+                    : undefined;
+            const el =
+                range &&
+                (range.commonAncestorContainer.nodeType === 1
+                    ? (range.commonAncestorContainer as Element)
+                    : range.commonAncestorContainer.parentElement);
+            if (!range || !el?.closest(".step-assistant, .uir-card"))
+                return setSelToolbar(undefined);
+            const r = range.getBoundingClientRect(),
+                st = stageRef.current!.getBoundingClientRect();
+            setSelToolbar({
+                text: txt.slice(0, 1200),
+                top: Math.max(8, r.top - st.top - 36),
+                left: Math.max(12, Math.min(st.width - 190, r.left - st.left)),
+            });
+        };
+        document.addEventListener("mouseup", updateSel);
+        document.addEventListener("keyup", updateSel);
+        return () => {
+            document.removeEventListener("mouseup", updateSel);
+            document.removeEventListener("keyup", updateSel);
+        };
     }, [activeId]);
     useEffect(() => {
         if (!findOpen) {
@@ -382,10 +488,18 @@ export function ChatView(p: ChatViewProps) {
               : 0
         : 0;
 
+    const firstSeq = items[0]?.seq;
     useLayoutEffect(() => {
-        if (transcriptRef.current && stickyRef.current)
-            transcriptRef.current.scrollTop = transcriptRef.current.scrollHeight;
-    }, [items.length, lastLen, activeId]);
+        const el = transcriptRef.current;
+        if (!el) return;
+        const prep = prependScrollRef.current;
+        if (prep && prep.threadId === activeId && el.scrollHeight > prep.scrollHeight) {
+            el.scrollTop = prep.scrollTop + (el.scrollHeight - prep.scrollHeight);
+            prependScrollRef.current = null;
+            return;
+        }
+        if (stickyRef.current) el.scrollTop = el.scrollHeight;
+    }, [items.length, firstSeq, lastLen, activeId]);
 
     useEffect(() => {
         const inner = innerRef.current;
@@ -424,24 +538,74 @@ export function ChatView(p: ChatViewProps) {
         if (next && detailsOpen) (onCloseDetails ?? onToggleDetails)();
     });
 
-    const onSlashAction = useStableCallback((action: NonNullable<TriggerSuggestion["action"]>) => {
-        if (action === "compact" && activeThread) onCompactThread(activeThread.id);
-        else if (action === "spawn") onOpenSpawnModal();
-        else if (action === "diff") onOpenDiffSheet();
-        else if (action === "memory") onOpenSettings("memory");
-        else if (action === "clear" && activeThread) onClearThread(activeThread.id);
-        else if (action === "fork" && activeThread) onForkThread(activeThread.id);
-        else if (action === "usage") onOpenSettings("providers");
-        else if (action === "settings") onOpenSettings("general");
-        else if (action === "rollback" && activeThread) {
-            const cp = [...turns].reverse().find((t) => t.checkpointRef);
-            if (cp) onRollbackTurn(activeThread.id, cp.id);
-        }
-    });
+    const onSlashAction = useStableCallback(
+        (action: NonNullable<TriggerSuggestion["action"]>, arg?: string) => {
+            const id = activeThread?.id;
+            const handlers: Partial<Record<NonNullable<TriggerSuggestion["action"]>, () => void>> =
+                {
+                    spawn: onOpenSpawnModal,
+                    diff: onOpenDiffSheet,
+                    memory: () => onOpenSettings("memory"),
+                    usage: () => onOpenSettings("providers"),
+                    settings: () => onOpenSettings("general"),
+                    ...(id && {
+                        compact: () => onCompactThread(id),
+                        clear: () => onClearThread(id),
+                        fork: () => onForkThread(id),
+                        settle: () => onSettleThread?.(id, activeThread.lifecycle === "settled"),
+                        title: () => onRegenerateTitle?.(id),
+                        snooze: () =>
+                            onSnoozeThread?.(
+                                id,
+                                new Date(
+                                    Date.now() +
+                                        Math.max(1, Number.parseInt(arg ?? "60", 10) || 60) *
+                                            60_000,
+                                ).toISOString(),
+                            ),
+                        side: () =>
+                            onForkThread(id, {
+                                sideChat: true,
+                                ...(arg ? { initialPrompt: arg } : {}),
+                            }),
+                        btw: () =>
+                            onForkThread(id, {
+                                sideChat: true,
+                                ...(arg ? { initialPrompt: arg } : {}),
+                            }),
+                        rollback: () => {
+                            const cp = [...turns].reverse().find((t) => t.checkpointRef);
+                            if (cp) onRollbackTurn(id, cp.id);
+                        },
+                    }),
+                };
+            handlers[action]?.();
+        },
+    );
 
     const jumpPath = useStableCallback((path: string) => {
         const m = threadByPath.get(path);
         if (m) onSelectThread(m.id);
+    });
+    const stableOpenDiffSheet = useStableCallback(() => onOpenDiffSheet());
+    const stableOpenFile = useStableCallback((path: string, line?: number) =>
+        onOpenFile(path, line),
+    );
+    const stableRunCommand = useStableCallback((command: string) => onRunCommand(command));
+    const handleRollbackTurn = useStableCallback((turnId: string) => {
+        if (activeThread) onRollbackTurn(activeThread.id, turnId);
+    });
+    const handleForkFromTurn = useStableCallback((turnId: string) => {
+        if (activeThread) onForkThread(activeThread.id, { fromTurnId: turnId });
+    });
+    const handleEditFromTurn = useStableCallback(
+        (turnId: string, text: string, restoreFiles: boolean) => {
+            setEditTarget({ turnId, restoreFiles });
+            pushLocalDraft(text);
+        },
+    );
+    const handleSendPrompt = useStableCallback((prompt: string) => {
+        if (activeThread) onSendMessage(activeThread.id, prompt, "followUp", effExecMode);
     });
 
     const connPill =
@@ -460,24 +624,28 @@ export function ChatView(p: ChatViewProps) {
                 />
                 <span>
                     {connectionState === "reconnecting"
-                        ? "Reconnecting..."
+                        ? t("Reconnecting...")
                         : connectionState === "connecting"
-                          ? "Connecting..."
+                          ? t("Connecting...")
                           : connectionState === "auth_failed"
-                            ? "Auth required"
-                            : "Disconnected · Reconnect"}
+                            ? t("Auth required")
+                            : t("Disconnected · Reconnect")}
                 </span>
             </button>
         );
 
     const sidebarBtns = (
         <>
-            <IconBtn label="Open sidebar" className="mobile-only" onClick={onToggleMobileSidebar}>
+            <IconBtn
+                label={t("Open sidebar")}
+                className="mobile-only"
+                onClick={onToggleMobileSidebar}
+            >
                 <Ic.MenuIcon size={16} />
             </IconBtn>
             {sidebarCollapsed && (
                 <IconBtn
-                    label="Expand sidebar"
+                    label={t("Expand sidebar")}
                     className="desktop-only"
                     onClick={onToggleSidebarCollapse}
                 >
@@ -494,7 +662,7 @@ export function ChatView(p: ChatViewProps) {
                 <header className="chat-topbar">
                     <div className="chat-topbar-left">
                         {sidebarBtns}
-                        <span className="topbar-thread-title">New Session</span>
+                        <span className="topbar-thread-title">{t("New Session")}</span>
                     </div>
                     <div className="chat-topbar-right">
                         <InboxPopover
@@ -508,14 +676,14 @@ export function ChatView(p: ChatViewProps) {
                             onSelectThread={onSelectThread}
                         />
                         <IconBtn
-                            label="Command palette"
-                            title="Command palette (⌘K)"
+                            label={t("Command palette")}
+                            title={t("Command palette (⌘K)")}
                             onClick={onOpenCommandPalette}
                         >
                             <Ic.CommandIcon size={15} />
                         </IconBtn>
                         <IconBtn
-                            label="Toggle workspace sheet"
+                            label={t("Toggle workspace sheet")}
                             variant={sheetOpen ? "secondary" : "ghost"}
                             onClick={onToggleSheet}
                         >
@@ -528,8 +696,10 @@ export function ChatView(p: ChatViewProps) {
                     <div className="launchpad-container">
                         <h1 className="launchpad-headline">
                             {selProj
-                                ? `What would you like to build in ${selProj.name}?`
-                                : "What would you like to build?"}
+                                ? t("What would you like to build in {name}?", {
+                                      name: selProj.name,
+                                  })
+                                : t("What would you like to build?")}
                         </h1>
                         <ComposerBanner
                             connectionState={connectionState}
@@ -572,8 +742,9 @@ export function ChatView(p: ChatViewProps) {
                             globalSettings={gs}
                             isRemoteWorkspace={isRemote(selProj?.target.instance, instances)}
                             instanceName={selProj?.target.instance ?? "local"}
-                            leftActionLabel="New project"
+                            leftActionLabel={t("New project")}
                             skills={skills}
+                            externalDraft={mergedExternalDraft}
                             onLeftAction={onOpenNewProject}
                             onSelectModel={(driverId, model) => patchLaunch({ driverId, model })}
                             onToggleFavoriteModel={onToggleFavoriteModel}
@@ -612,7 +783,7 @@ export function ChatView(p: ChatViewProps) {
                                 icon={<Ic.SparklesIcon size={12} />}
                                 onClick={() => void onOpenScratchSession()}
                             >
-                                Or start without a project
+                                {t("Or start without a project")}
                             </Btn>
                         </div>
                     </div>
@@ -627,10 +798,43 @@ export function ChatView(p: ChatViewProps) {
     const threadQuestions = pendingQuestions.filter(
         (q) => q.threadId === activeThread.id && q.status === "pending",
     );
-    const projName = activeProject?.name ?? "Workspace";
+    const projName = activeProject?.name ?? t("Workspace");
     const planSteps = threadDetail?.planSteps?.length
         ? threadDetail.planSteps
         : activeThread.planSteps;
+    const childSideChats = allThreads.filter(
+        (t) => t.parentThreadId === activeThread.id && t.isSideChat,
+    );
+    const parentThread =
+        activeThread.isSideChat && activeThread.parentThreadId
+            ? allThreads.find((t) => t.id === activeThread.parentThreadId)
+            : undefined;
+    const lastSideAnswer = activeThread.isSideChat
+        ? [...items]
+              .reverse()
+              .find(
+                  (i): i is C.AssistantMessageStepItem =>
+                      i.kind === "assistant_message" && Boolean(i.text.trim()),
+              )
+        : undefined;
+    const resetMs = activeThread.usageLimitResetAt
+        ? Date.parse(activeThread.usageLimitResetAt)
+        : Number.NaN;
+    const resetSec = !Number.isNaN(resetMs)
+        ? Math.max(0, Math.ceil((resetMs - nowMs) / 1000))
+        : undefined;
+    const hasWorktree = activeThread.target.worktree !== undefined;
+    const useSelQuote = (side: boolean) => {
+        if (!selToolbar) return;
+        const quoted = `${selToolbar.text
+            .split("\n")
+            .map((l) => `> ${l}`)
+            .join("\n")}\n\n`;
+        if (side) onForkThread(activeThread.id, { sideChat: true, prefillDraft: quoted });
+        else pushLocalDraft(quoted, "append");
+        window.getSelection?.()?.removeAllRanges();
+        setSelToolbar(undefined);
+    };
     let lastWorkIdx = -1;
     for (let i = blocks.length - 1; i >= 0; i -= 1)
         if (blocks[i].kind === "work_group") {
@@ -647,7 +851,7 @@ export function ChatView(p: ChatViewProps) {
                         <button
                             type="button"
                             className="topbar-project-btn"
-                            title={`Open Project Settings for ${projName}`}
+                            title={t("Open Project Settings for {name}", { name: projName })}
                             onClick={() => onOpenProjectSettings(activeProject.id, "general")}
                         >
                             <Monogram name={projName} />
@@ -667,9 +871,11 @@ export function ChatView(p: ChatViewProps) {
                     <button
                         type="button"
                         className="topbar-copy-path-btn"
-                        aria-label={`Copy path ${activeThread.path}`}
+                        aria-label={t("Copy path {path}", { path: activeThread.path })}
                         title={
-                            copiedPath ? `Copied ${activeThread.path}` : `Copy ${activeThread.path}`
+                            copiedPath
+                                ? t("Copied {path}", { path: activeThread.path })
+                                : t("Copy {path}", { path: activeThread.path })
                         }
                         onClick={() => {
                             onCopyPath(activeThread.path);
@@ -684,11 +890,11 @@ export function ChatView(p: ChatViewProps) {
                     {isRunning && (
                         <Btn
                             variant="danger"
-                            aria-label="Stop run"
+                            aria-label={t("Stop run")}
                             icon={<Ic.StopIcon size={11} />}
                             onClick={() => onAbortThread(activeThread.id)}
                         >
-                            Stop
+                            {t("Stop")}
                         </Btn>
                     )}
                     <InboxPopover
@@ -703,8 +909,8 @@ export function ChatView(p: ChatViewProps) {
                         onSelectThread={onSelectThread}
                     />
                     <IconBtn
-                        label="Command palette"
-                        title="Command palette (⌘K)"
+                        label={t("Command palette")}
+                        title={t("Command palette (⌘K)")}
                         onClick={onOpenCommandPalette}
                     >
                         <Ic.CommandIcon size={15} />
@@ -712,11 +918,11 @@ export function ChatView(p: ChatViewProps) {
                     <div
                         className="topbar-surface-trio"
                         role="toolbar"
-                        aria-label="Workspace surfaces"
+                        aria-label={t("Workspace surfaces")}
                     >
                         <IconBtn
-                            label="Toggle thread details"
-                            title="Thread details"
+                            label={t("Toggle thread details")}
+                            title={t("Thread details")}
                             variant={detailsOpen ? "secondary" : "ghost"}
                             aria-pressed={detailsOpen}
                             onClick={() => {
@@ -727,8 +933,8 @@ export function ChatView(p: ChatViewProps) {
                             <Ic.ListDetailsIcon size={15} />
                         </IconBtn>
                         <IconBtn
-                            label="Toggle terminal drawer"
-                            title="Terminal drawer"
+                            label={t("Toggle terminal drawer")}
+                            title={t("Terminal drawer")}
                             variant={terminalOpen ? "secondary" : "ghost"}
                             aria-pressed={terminalOpen}
                             onClick={onToggleTerminal}
@@ -736,8 +942,8 @@ export function ChatView(p: ChatViewProps) {
                             <Ic.PanelBottomIcon size={15} />
                         </IconBtn>
                         <IconBtn
-                            label="Toggle workspace sheet"
-                            title="Workspace sheet (Diff, Files, Tools)"
+                            label={t("Toggle workspace sheet")}
+                            title={t("Workspace sheet (Diff, Files, Tools)")}
                             variant={sheetOpen ? "secondary" : "ghost"}
                             className="topbar-context-btn"
                             aria-pressed={sheetOpen}
@@ -752,8 +958,123 @@ export function ChatView(p: ChatViewProps) {
                 </div>
             </header>
 
-            <div className={`chat-stage${detailsOpen ? " chat-stage--details-open" : ""}`}>
+            <div
+                ref={stageRef}
+                className={`chat-stage${detailsOpen ? " chat-stage--details-open" : ""}`}
+            >
                 {connPill}
+                {(childSideChats.length > 0 || parentThread) && (
+                    <div className="side-chats-bar" data-testid="side-chats-bar">
+                        {parentThread ? (
+                            <>
+                                <Btn
+                                    size="xs"
+                                    variant="ghost"
+                                    icon={
+                                        <Ic.ChevronRightIcon
+                                            size={11}
+                                            style={{ transform: "rotate(180deg)" }}
+                                        />
+                                    }
+                                    onClick={() => onSelectThread(parentThread.id)}
+                                >
+                                    {t("Back to {title}", { title: parentThread.title })}
+                                </Btn>
+                                {lastSideAnswer && (
+                                    <Btn
+                                        size="xs"
+                                        variant="primary"
+                                        testId="side-chat-add-to-parent"
+                                        icon={<Ic.ArrowUpRightIcon size={11} />}
+                                        onClick={() => {
+                                            onSendMessage(
+                                                parentThread.id,
+                                                `From side chat (${activeThread.title}):\n\n${lastSideAnswer.text}`,
+                                                "followUp",
+                                                parentThread.executionMode,
+                                            );
+                                            onSelectThread(parentThread.id);
+                                        }}
+                                    >
+                                        {t("Add to chat")}
+                                    </Btn>
+                                )}
+                            </>
+                        ) : (
+                            <>
+                                <span className="side-chats-label">{t("Side chats:")}</span>
+                                {childSideChats.map((sc) => (
+                                    <button
+                                        key={sc.id}
+                                        type="button"
+                                        className="side-chat-chip"
+                                        onClick={() => onSelectThread(sc.id)}
+                                    >
+                                        <Ic.MessageSquareIcon size={11} />
+                                        <span>{sc.title}</span>
+                                    </button>
+                                ))}
+                            </>
+                        )}
+                    </div>
+                )}
+                {activeThread.usageLimitResetAt && resetSec !== undefined && (
+                    <div
+                        className="usage-limit-banner"
+                        data-testid="usage-limit-banner"
+                        role="status"
+                    >
+                        <div className="usage-limit-banner-copy">
+                            <Ic.ClockIcon size={13} />
+                            <span>
+                                {t("Usage limit reached")} ·{" "}
+                                <strong className="tabular-nums">
+                                    {resetSec > 0
+                                        ? t("resets in {min}m {sec}s", {
+                                              min: Math.floor(resetSec / 60),
+                                              sec: resetSec % 60,
+                                          })
+                                        : t("reset window reached")}
+                                </strong>
+                            </span>
+                        </div>
+                        {onToggleAutoResume && (
+                            <label className="usage-limit-toggle">
+                                <input
+                                    type="checkbox"
+                                    checked={Boolean(activeThread.usageLimitAutoResume)}
+                                    onChange={(e) =>
+                                        onToggleAutoResume(activeThread.id, e.target.checked)
+                                    }
+                                />
+                                <span>{t("Auto-resume")}</span>
+                            </label>
+                        )}
+                    </div>
+                )}
+                {selToolbar && (
+                    <div
+                        className="selection-toolbar"
+                        data-testid="selection-toolbar"
+                        style={{ top: selToolbar.top, left: selToolbar.left }}
+                        onMouseDown={(e) => e.preventDefault()}
+                    >
+                        <button
+                            type="button"
+                            className="selection-toolbar-btn"
+                            onClick={() => useSelQuote(false)}
+                        >
+                            {t("Cite")}
+                        </button>
+                        <button
+                            type="button"
+                            className="selection-toolbar-btn"
+                            onClick={() => useSelQuote(true)}
+                        >
+                            {t("Ask in side chat")}
+                        </button>
+                    </div>
+                )}
                 <FindBar
                     open={findOpen}
                     query={findQuery}
@@ -773,39 +1094,54 @@ export function ChatView(p: ChatViewProps) {
                     }
                     onClose={onCloseFind}
                 />
-                <ThreadDetailsCard
-                    open={detailsOpen}
-                    activeThread={activeThread}
-                    activeProject={activeProject}
-                    allThreads={allThreads}
-                    drivers={drivers}
-                    turns={turns}
-                    diffFiles={diffFiles}
-                    vcsStatus={vcsStatus}
-                    vcsLoading={vcsLoading}
-                    instances={instances}
-                    onOpenProjectSettings={onOpenProjectSettings}
-                    onOpenDiffSheet={onOpenDiffSheet}
-                    onOpenSubagentsSheet={onOpenSubagentsSheet}
-                    onRunScript={onRunScript}
-                    onCompactContext={() => onCompactThread(activeThread.id)}
-                    onSwitchBranch={onSwitchBranch}
-                    onRefreshVcs={onRefreshVcs}
-                    onSwitchInstance={onSwitchInstance}
-                    onToggleWorktree={onToggleWorktree}
-                    onCopyPath={onCopyPath}
-                    onRefreshDriverUsage={onRefreshDriverUsage}
-                    autoCompactThresholdPct={gs.autoCompactThresholdPct}
-                    toolSurfaceStats={toolSurfaceStats ?? threadDetail?.toolSurfaceStats}
-                    executionMode={effExecMode}
-                    enableProgrammaticToolCalling={gs.enableProgrammaticToolCalling === true}
-                    onChangeExecutionMode={(m) => onChangeExecutionMode(activeThread.id, m)}
-                />
+                {detailsOpen && (
+                    <Suspense fallback={null}>
+                        <LazyThreadDetailsCard
+                            open={detailsOpen}
+                            activeThread={activeThread}
+                            activeProject={activeProject}
+                            allThreads={allThreads}
+                            drivers={drivers}
+                            turns={turns}
+                            diffFiles={diffFiles}
+                            vcsStatus={vcsStatus}
+                            vcsLoading={vcsLoading}
+                            instances={instances}
+                            onOpenProjectSettings={onOpenProjectSettings}
+                            onOpenDiffSheet={onOpenDiffSheet}
+                            onOpenSubagentsSheet={onOpenSubagentsSheet}
+                            onRunScript={onRunScript}
+                            onCompactContext={() => onCompactThread(activeThread.id)}
+                            onSwitchBranch={onSwitchBranch}
+                            onRefreshVcs={onRefreshVcs}
+                            onSwitchInstance={onSwitchInstance}
+                            onToggleWorktree={onToggleWorktree}
+                            onCopyPath={onCopyPath}
+                            onRefreshDriverUsage={onRefreshDriverUsage}
+                            autoCompactThresholdPct={gs.autoCompactThresholdPct}
+                            toolSurfaceStats={toolSurfaceStats ?? threadDetail?.toolSurfaceStats}
+                            preparedCompactionReady={threadDetail?.preparedCompactionReady}
+                            executionMode={effExecMode}
+                            enableProgrammaticToolCalling={
+                                gs.enableProgrammaticToolCalling === true
+                            }
+                            onChangeExecutionMode={(m) => onChangeExecutionMode(activeThread.id, m)}
+                            onSelectThread={onSelectThread}
+                            onRegenerateTitle={
+                                onRegenerateTitle
+                                    ? () => onRegenerateTitle(activeThread.id)
+                                    : undefined
+                            }
+                            onLoadThreadPorts={onLoadThreadPorts}
+                        />
+                    </Suspense>
+                )}
 
                 <section
                     ref={transcriptRef}
+                    tabIndex={-1}
                     className="chat-transcript"
-                    aria-label="Conversation transcript"
+                    aria-label={t("Conversation transcript")}
                     onScroll={() => {
                         const el = transcriptRef.current;
                         if (!el) return;
@@ -815,6 +1151,35 @@ export function ChatView(p: ChatViewProps) {
                     }}
                 >
                     <div ref={innerRef} className="chat-transcript-inner">
+                        {threadDetail?.hasMoreItems && onLoadOlderItems && (
+                            <div className="load-older-bar">
+                                <Btn
+                                    size="xs"
+                                    variant="secondary"
+                                    testId="load-older-items-btn"
+                                    disabled={loadingOlder}
+                                    onClick={() => {
+                                        const beforeSeq =
+                                            threadDetail.oldestItemSeq ?? items[0]?.seq ?? 0;
+                                        if (!beforeSeq || loadingOlder) return;
+                                        if (transcriptRef.current) {
+                                            stickyRef.current = false;
+                                            prependScrollRef.current = {
+                                                threadId: activeThread.id,
+                                                scrollHeight: transcriptRef.current.scrollHeight,
+                                                scrollTop: transcriptRef.current.scrollTop,
+                                            };
+                                        }
+                                        setLoadingOlder(true);
+                                        void Promise.resolve(
+                                            onLoadOlderItems(activeThread.id, beforeSeq),
+                                        ).finally(() => setLoadingOlder(false));
+                                    }}
+                                >
+                                    {loadingOlder ? t("Loading...") : t("Load earlier messages")}
+                                </Btn>
+                            </div>
+                        )}
                         {items.length === 0 ? (
                             <div className="transcript-empty">
                                 <h2 className="transcript-empty-title" dir="auto">
@@ -843,9 +1208,9 @@ export function ChatView(p: ChatViewProps) {
                                         )}
                                         highlightedItemId={activeMatchId}
                                         onJumpToPath={jumpPath}
-                                        onOpenDiffTab={onOpenDiffSheet}
-                                        onOpenFile={onOpenFile}
-                                        onRunCommand={onRunCommand}
+                                        onOpenDiffTab={stableOpenDiffSheet}
+                                        onOpenFile={stableOpenFile}
+                                        onRunCommand={stableRunCommand}
                                     />
                                 ) : (
                                     <StepItemView
@@ -854,15 +1219,19 @@ export function ChatView(p: ChatViewProps) {
                                         turn={b.turn}
                                         showTurnFooter={b.showTurnFooter}
                                         canRollback={canRollback}
+                                        hasWorktree={hasWorktree}
                                         highlighted={activeMatchId === b.item.id}
                                         timestampFormat={gs.timestampFormat}
                                         onJumpToPath={jumpPath}
-                                        onOpenDiffTab={onOpenDiffSheet}
-                                        onRollbackTurn={(turnId) =>
-                                            onRollbackTurn(activeThread.id, turnId)
+                                        onOpenDiffTab={stableOpenDiffSheet}
+                                        onRollbackTurn={handleRollbackTurn}
+                                        onForkFromTurn={handleForkFromTurn}
+                                        onEditFromTurn={
+                                            onEditAndResend ? handleEditFromTurn : undefined
                                         }
-                                        onOpenFile={onOpenFile}
-                                        onRunCommand={onRunCommand}
+                                        onSendPrompt={handleSendPrompt}
+                                        onOpenFile={stableOpenFile}
+                                        onRunCommand={stableRunCommand}
                                     />
                                 ),
                             )
@@ -879,13 +1248,15 @@ export function ChatView(p: ChatViewProps) {
                                             e.turnId === t.id,
                                     ),
                             )
-                            .map((t) => (
+                            .map((turn) => (
                                 <div
-                                    key={`turn-error-${t.id}`}
+                                    key={`turn-error-${turn.id}`}
                                     className="step-notice step-notice--error"
                                     role="alert"
                                 >
-                                    <span>Turn failed: {t.error}</span>
+                                    <span>
+                                        {t("Turn failed: {error}", { error: turn.error ?? "" })}
+                                    </span>
                                 </div>
                             ))}
                     </div>
@@ -904,7 +1275,7 @@ export function ChatView(p: ChatViewProps) {
                         }}
                     >
                         <Ic.ArrowDownIcon size={13} />
-                        <span>Scroll to bottom</span>
+                        <span>{t("Scroll to bottom")}</span>
                     </button>
                 )}
             </div>
@@ -930,7 +1301,22 @@ export function ChatView(p: ChatViewProps) {
                         <QuestionBanner
                             pendingQuestions={threadQuestions}
                             onAnswerQuestion={onAnswerQuestion}
+                            onUploadAttachment={onUploadAttachment}
                         />
+                    )}
+                    {editTarget && (
+                        <div className="composer-edit-banner" data-testid="composer-edit-banner">
+                            <span>
+                                {t(
+                                    editTarget.restoreFiles
+                                        ? "Editing earlier message (will restore worktree files)"
+                                        : "Editing earlier message (conversation only)",
+                                )}
+                            </span>
+                            <Btn size="xs" variant="ghost" onClick={() => setEditTarget(undefined)}>
+                                {t("Cancel")}
+                            </Btn>
+                        </div>
                     )}
                     <ChatComposer
                         draftKey={activeThread.id}
@@ -954,9 +1340,13 @@ export function ChatView(p: ChatViewProps) {
                         isRemoteWorkspace={isRemote(activeThread.target.instance, instances)}
                         instanceName={activeThread.target.instance}
                         worktreeBranch={activeThread.target.worktree?.branch}
-                        leftActionLabel="Spawn subagent"
+                        leftActionLabel={t("Spawn subagent")}
                         availableCommands={threadDetail?.availableCommands ?? []}
                         skills={skills}
+                        queuedTurns={queuedTurns}
+                        suggestedPrompt={activeThread.suggestedPrompt}
+                        externalDraft={mergedExternalDraft}
+                        externalFiles={externalFiles}
                         branchSlot={
                             <BranchToolbar
                                 instanceName={activeThread.target.instance}
@@ -989,11 +1379,27 @@ export function ChatView(p: ChatViewProps) {
                         onChangeExecutionMode={(m) => onChangeExecutionMode(activeThread.id, m)}
                         onOpenProvidersSettings={() => onOpenSettings("providers")}
                         onSlashAction={onSlashAction}
+                        onCancelQueuedTurn={(tid) => onCancelQueuedTurn(activeThread.id, tid)}
+                        onSteerQueuedTurn={(tid, msg) =>
+                            onSteerQueuedTurn(activeThread.id, tid, msg)
+                        }
                         onSearchWorkspaceFiles={(q) => onSearchWorkspaceFiles(activeThread.id, q)}
                         onUploadAttachment={onUploadAttachment}
                         onSend={(msg, mode, atts) => {
                             stickyRef.current = true;
                             setIsAtBottom(true);
+                            if (editTarget && onEditAndResend) {
+                                const { turnId, restoreFiles } = editTarget;
+                                setEditTarget(undefined);
+                                onEditAndResend({
+                                    threadId: activeThread.id,
+                                    turnId,
+                                    message: msg,
+                                    restoreFiles,
+                                    ...(atts?.length ? { attachments: atts } : {}),
+                                });
+                                return;
+                            }
                             onSendMessage(activeThread.id, msg, mode, effExecMode, atts);
                         }}
                         onAbort={() => onAbortThread(activeThread.id)}

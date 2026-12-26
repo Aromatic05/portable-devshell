@@ -1,26 +1,23 @@
 import type * as C from "@portable-devshell/harness-contracts";
-import { createContext, useContext, useEffect, useMemo, useState } from "react";
+import { useContext, useEffect, useMemo, useState } from "react";
 import * as Fmt from "../../lib/format.js";
+import { t, useI18n } from "../../lib/i18n.js";
 import "../../styles/bots.css";
 import "../../styles/panels.css";
 import { BranchToolbar } from "../chat/BranchToolbar.js";
 import * as Ic from "../ui/Icons.js";
-import { formatCheckedAgo, formatCooldown, useQuotaCooldown } from "../ui/Primitives.js";
+import {
+    formatCheckedAgo,
+    formatCooldown,
+    useDebouncedQuery,
+    useQuotaCooldown,
+} from "../ui/Primitives.js";
+import {
+    ThreadAutomationContext,
+    type ThreadAutomationContextValue,
+} from "./ThreadAutomationContext.js";
 
-export interface ThreadAutomationContextValue {
-    readonly triggers: readonly C.TriggerRecord[];
-    readonly channelBindings: readonly C.SessionChannelBinding[];
-    readonly bots: readonly C.BotStatusEntry[];
-    readonly onSetTriggerEnabled?: (triggerId: string, enabled: boolean) => void | Promise<void>;
-    readonly onFireTrigger?: (triggerId: string) => void | Promise<void>;
-    readonly onDeleteTrigger?: (triggerId: string) => void | Promise<void>;
-    readonly onPromoteToBot?: (thread: C.ThreadRecord) => void | Promise<void>;
-    readonly onManageInBots?: (threadId: string) => void;
-}
-
-export const ThreadAutomationContext = createContext<ThreadAutomationContextValue | undefined>(
-    undefined,
-);
+export { ThreadAutomationContext, type ThreadAutomationContextValue };
 
 export interface ThreadDetailsCardProps {
     open: boolean;
@@ -46,9 +43,13 @@ export interface ThreadDetailsCardProps {
     onRefreshDriverUsage?: (driverInstanceId: string) => Promise<void>;
     autoCompactThresholdPct?: number;
     toolSurfaceStats?: C.ThreadToolSurfaceStats;
+    preparedCompactionReady?: boolean;
     executionMode?: C.ExecutionMode;
     enableProgrammaticToolCalling?: boolean;
     onChangeExecutionMode?: (mode: C.ExecutionMode) => void;
+    onSelectThread?: (threadId: string) => void;
+    onRegenerateTitle?: () => void;
+    onLoadThreadPorts?: (threadId: string) => Promise<C.ListeningPortEntry[]>;
 }
 
 const EXEC_MODES: readonly [C.ExecutionMode, string][] = [
@@ -75,18 +76,19 @@ const resetLabel = (iso: string | undefined, nowMs: number) => {
     const ms = Date.parse(iso);
     if (Number.isNaN(ms)) return undefined;
     const sec = Math.floor((ms - nowMs) / 1000);
-    if (sec <= 0) return "Resets soon";
-    if (sec < 3600) return `Resets in ${Math.max(1, Math.ceil(sec / 60))}m`;
+    if (sec <= 0) return t("Resets soon");
+    if (sec < 3600) return t("Resets in {m}m", { m: Math.max(1, Math.ceil(sec / 60)) });
     if (sec < 86_400) {
         const h = Math.floor(sec / 3600),
             m = Math.floor((sec % 3600) / 60);
-        return m > 0 ? `Resets in ${h}h ${m}m` : `Resets in ${h}h`;
+        return m > 0 ? t("Resets in {h}h {m}m", { h, m }) : t("Resets in {h}h", { h });
     }
     const s = Fmt.formatTimeShort(iso);
-    return s ? `Resets ${s}` : undefined;
+    return s ? t("Resets {time}", { time: s }) : undefined;
 };
 
 export function ThreadDetailsCard(p: ThreadDetailsCardProps) {
+    const { t } = useI18n();
     const {
         open,
         activeThread,
@@ -111,9 +113,13 @@ export function ThreadDetailsCard(p: ThreadDetailsCardProps) {
         onRefreshDriverUsage,
         autoCompactThresholdPct = 75,
         toolSurfaceStats,
+        preparedCompactionReady = false,
         executionMode,
         enableProgrammaticToolCalling = false,
         onChangeExecutionMode,
+        onSelectThread,
+        onRegenerateTitle,
+        onLoadThreadPorts,
     } = p;
 
     const ctx = useContext(ThreadAutomationContext);
@@ -129,10 +135,22 @@ export function ThreadDetailsCard(p: ThreadDetailsCardProps) {
         () =>
             activeThread
                 ? allThreads.filter(
-                      (t) => t.sid === activeThread.sid && t.parentThreadId !== undefined,
+                      (t) => t.sid === activeThread.sid && t.parentThreadId && !t.isSideChat,
                   ).length
                 : 0,
         [activeThread, allThreads],
+    );
+    const sideChats = useMemo(
+        () =>
+            activeThread
+                ? allThreads.filter((t) => t.parentThreadId === activeThread.id && t.isSideChat)
+                : [],
+        [activeThread, allThreads],
+    );
+    const { data: ports = [] } = useDebouncedQuery(
+        open && Boolean(activeThread && onLoadThreadPorts),
+        [activeThread?.id, onLoadThreadPorts],
+        () => onLoadThreadPorts!(activeThread!.id),
     );
     const drv = useMemo(
         () =>
@@ -202,6 +220,14 @@ export function ThreadDetailsCard(p: ThreadDetailsCardProps) {
     const cachePct = Fmt.computeCacheHitPct(inTok, caTok);
     const effMode: C.ExecutionMode = executionMode ?? activeThread.executionMode;
     const strictOk = drv?.capabilities.disableBuiltinTools !== false;
+    const cacheExpMs = activeThread.promptCacheExpiresAt
+        ? Date.parse(activeThread.promptCacheExpiresAt)
+        : Number.NaN;
+    const cacheTtlLabel = Number.isNaN(cacheExpMs)
+        ? undefined
+        : cacheExpMs > nowMs
+          ? t("Cache TTL {m}m", { m: Math.max(1, Math.ceil((cacheExpMs - nowMs) / 60_000)) })
+          : t("Cache expired");
     const fillW =
         pct !== undefined ? (used > 0 ? `${Math.max(4, pct)}%` : "0%") : used > 0 ? "18%" : "0%";
 
@@ -223,18 +249,21 @@ export function ThreadDetailsCard(p: ThreadDetailsCardProps) {
     const refQuota = drv !== undefined && refIds.has(drv.config.id);
     const bdRows: readonly [string, string, boolean?][] = [
         [
-            "Window",
+            t("Window"),
             hasWin && pct !== undefined
                 ? `${Fmt.formatCompactNumber(used)} / ${Fmt.formatCompactNumber(ctxWin)} · ${pct}%`
                 : `${Fmt.formatCompactNumber(used)} tok`,
             true,
         ],
-        ["Auto-Compact", `${Math.round(autoCompactThresholdPct)}%`, true],
+        [t("Auto-Compact"), `${Math.round(autoCompactThresholdPct)}%`, true],
         [
-            "Prompt Cache",
+            t("Prompt Cache"),
             cachePct !== undefined
-                ? `${cachePct}% · ${Fmt.formatCompactNumber(caTok)} cached`
-                : "0% · no cache",
+                ? t("{pct}% · {cached} cached", {
+                      pct: cachePct,
+                      cached: Fmt.formatCompactNumber(caTok),
+                  })
+                : t("0% · no cache"),
             true,
         ],
     ];
@@ -242,7 +271,7 @@ export function ThreadDetailsCard(p: ThreadDetailsCardProps) {
     return (
         <aside
             className="thread-details-card"
-            aria-label="Thread details"
+            aria-label={t("Thread details")}
             data-testid="thread-details-card"
         >
             <div className="details-block">
@@ -266,13 +295,24 @@ export function ThreadDetailsCard(p: ThreadDetailsCardProps) {
                 </div>
                 <button type="button" className="details-action-row" onClick={onOpenDiffSheet}>
                     <Ic.FileDiffIcon size={13} className="details-row-icon" />
-                    <span className="details-row-text">Changes</span>
+                    <span className="details-row-text">{t("Changes")}</span>
                     <span className="diff-stats tabular-nums">
                         <span className="diff-add-stat">+{totalAdd}</span>
                         <span className="diff-del-stat">-{totalDel}</span>
                     </span>
                     <Ic.ChevronRightIcon size={12} className="details-row-chevron" />
                 </button>
+                {onRegenerateTitle && (
+                    <button
+                        type="button"
+                        className="details-action-row"
+                        data-testid="details-regen-title-btn"
+                        onClick={onRegenerateTitle}
+                    >
+                        <Ic.SparklesIcon size={13} className="details-row-icon" />
+                        <span className="details-row-text">{t("Regenerate Title")}</span>
+                    </button>
+                )}
             </div>
             <div className="details-divider" />
 
@@ -285,7 +325,7 @@ export function ThreadDetailsCard(p: ThreadDetailsCardProps) {
                             onClick={() => onOpenProjectSettings(activeProject.id, "general")}
                         >
                             <Ic.SettingsIcon size={13} className="details-row-icon" />
-                            <span className="details-row-text">Project Settings</span>
+                            <span className="details-row-text">{t("Project Settings")}</span>
                             <Ic.ChevronRightIcon size={12} className="details-row-chevron" />
                         </button>
                         {scripts.length > 0 && (
@@ -314,7 +354,7 @@ export function ThreadDetailsCard(p: ThreadDetailsCardProps) {
                         >
                             <Ic.PlusIcon size={13} className="details-row-icon" />
                             <span className="details-row-text">
-                                {scripts.length > 0 ? "Manage Scripts" : "Project Scripts"}
+                                {scripts.length > 0 ? t("Manage Scripts") : t("Project Scripts")}
                             </span>
                         </button>
                     </div>
@@ -339,7 +379,7 @@ export function ThreadDetailsCard(p: ThreadDetailsCardProps) {
                     <div className="details-quota-block" data-testid="details-quota-block">
                         <div className="details-quota-header">
                             <div className="details-quota-title-group">
-                                <span className="details-quota-label">Quota</span>
+                                <span className="details-quota-label">{t("Quota")}</span>
                                 {ul && (
                                     <span className="details-quota-checked">
                                         {formatCheckedAgo(ul.checkedAt, nowMs) ?? ""}
@@ -350,12 +390,14 @@ export function ThreadDetailsCard(p: ThreadDetailsCardProps) {
                                 <button
                                     type="button"
                                     className="details-quota-refresh-btn"
-                                    aria-label="Refresh Quota"
+                                    aria-label={t("Refresh Quota")}
                                     disabled={refQuota || cdSec > 0}
                                     title={
                                         cdSec > 0
-                                            ? `Quota refresh available in ${formatCooldown(cdSec)}`
-                                            : "Refresh provider usage quota"
+                                            ? t("Quota refresh available in {cooldown}", {
+                                                  cooldown: formatCooldown(cdSec),
+                                              })
+                                            : t("Refresh provider usage quota")
                                     }
                                     onClick={() => {
                                         if (refQuota || cdSec > 0) return;
@@ -376,10 +418,10 @@ export function ThreadDetailsCard(p: ThreadDetailsCardProps) {
                                     <Ic.RefreshIcon size={10} />
                                     <span className="tabular-nums">
                                         {refQuota
-                                            ? "Checking..."
+                                            ? t("Checking...")
                                             : cdSec > 0
                                               ? formatCooldown(cdSec)
-                                              : "Refresh Quota"}
+                                              : t("Refresh Quota")}
                                     </span>
                                 </button>
                             )}
@@ -402,7 +444,7 @@ export function ThreadDetailsCard(p: ThreadDetailsCardProps) {
                                                 <span
                                                     className={`details-quota-window-pct mono tabular-nums${qt ? ` details-quota-window-pct${qt}` : ""}`}
                                                 >
-                                                    {rem}% left
+                                                    {t("{rem}% left", { rem })}
                                                 </span>
                                             </div>
                                             <div className="details-quota-bar" aria-hidden="true">
@@ -420,7 +462,7 @@ export function ThreadDetailsCard(p: ThreadDetailsCardProps) {
                             </div>
                         ) : ul?.unsupported || ul?.message ? (
                             <div className="details-quota-note">
-                                {ul.message ?? "Quota reporting unavailable for this provider."}
+                                {ul.message ?? t("Quota reporting unavailable for this provider.")}
                             </div>
                         ) : null}
                     </div>
@@ -433,10 +475,54 @@ export function ThreadDetailsCard(p: ThreadDetailsCardProps) {
                     >
                         <Ic.BotIcon size={13} className="details-row-icon" />
                         <span className="details-row-text tabular-nums">
-                            {subCount} {subCount === 1 ? "subagent" : "subagents"}
+                            {t(subCount === 1 ? "{count} subagent" : "{count} subagents", {
+                                count: subCount,
+                            })}
                         </span>
                         <Ic.ChevronRightIcon size={12} className="details-row-chevron" />
                     </button>
+                )}
+                {sideChats.length > 0 && (
+                    <div className="details-sublist" data-testid="details-side-chats">
+                        <div className="details-quota-label">
+                            {t("Side Chats ({count})", { count: sideChats.length })}
+                        </div>
+                        {sideChats.map((sc) => (
+                            <button
+                                key={sc.id}
+                                type="button"
+                                className="details-action-row"
+                                onClick={() => onSelectThread?.(sc.id)}
+                            >
+                                <Ic.MessageSquareIcon size={12} className="details-row-icon" />
+                                <span className="details-row-text">{sc.title}</span>
+                                <Ic.ChevronRightIcon size={12} className="details-row-chevron" />
+                            </button>
+                        ))}
+                    </div>
+                )}
+                {ports.length > 0 && (
+                    <div className="details-sublist" data-testid="details-ports-list">
+                        <div className="details-quota-label">{t("Listening Ports")}</div>
+                        {ports.map((pt) => (
+                            <a
+                                key={pt.port}
+                                href={pt.url}
+                                target="_blank"
+                                rel="noreferrer noopener"
+                                className="details-action-row details-port-link"
+                            >
+                                <Ic.GlobeIcon size={12} className="details-row-icon" />
+                                <span className="details-row-text mono tabular-nums">
+                                    :{pt.port}
+                                </span>
+                                {pt.command && (
+                                    <span className="details-script-cmd mono">{pt.command}</span>
+                                )}
+                                <Ic.ArrowUpRightIcon size={11} className="details-row-chevron" />
+                            </a>
+                        ))}
+                    </div>
                 )}
             </div>
             <div className="details-divider" />
@@ -451,10 +537,10 @@ export function ThreadDetailsCard(p: ThreadDetailsCardProps) {
                         type="button"
                         className={`details-context-trigger${bdOpen ? " details-context-trigger--open" : ""}`}
                         aria-expanded={bdOpen}
-                        aria-label="Toggle context breakdown"
+                        aria-label={t("Toggle context breakdown")}
                         onClick={() => setBdOpen((x) => !x)}
                     >
-                        <span className="details-context-label">Context</span>
+                        <span className="details-context-label">{t("Context")}</span>
                         <div className="details-context-bar" aria-hidden="true">
                             <div
                                 className={`details-context-fill${tone ? ` details-context-fill${tone}` : ""}`}
@@ -481,20 +567,34 @@ export function ThreadDetailsCard(p: ThreadDetailsCardProps) {
                                 className="details-cache-badge mono tabular-nums"
                                 title={`Prompt cache hit rate: ${cachePct}% (${caTok.toLocaleString()} cached tokens)`}
                             >
-                                Cache {cachePct}%
+                                {t("Cache {pct}%", { pct: cachePct })}
                             </span>
                         )}
                     </button>
                     <button
                         type="button"
                         className={`details-context-compact-icon-btn${tone ? ` details-context-compact-icon-btn${tone}` : ""}`}
-                        aria-label="Compact context"
-                        title="Compact context (/compact)"
+                        aria-label={t("Compact context")}
+                        title={t("Compact context (/compact)")}
                         onClick={onCompactContext}
                     >
                         <Ic.SparklesIcon size={12} />
                     </button>
                 </div>
+                {(cacheTtlLabel || preparedCompactionReady) && (
+                    <div className="details-cache-meta-row" data-testid="details-cache-badges">
+                        {cacheTtlLabel && (
+                            <span className="details-cache-badge mono tabular-nums">
+                                {cacheTtlLabel}
+                            </span>
+                        )}
+                        {preparedCompactionReady && (
+                            <span className="details-cache-badge details-cache-badge--ready">
+                                {t("Prepared compaction ready")}
+                            </span>
+                        )}
+                    </div>
+                )}
 
                 {bdOpen && (
                     <div
@@ -513,32 +613,40 @@ export function ThreadDetailsCard(p: ThreadDetailsCardProps) {
                         ))}
                         <div className="details-breakdown-divider" />
                         <div className="details-breakdown-row">
-                            <span className="details-breakdown-key">Execution Mode</span>
+                            <span className="details-breakdown-key">{t("Execution Mode")}</span>
                             <span className="details-breakdown-val">
-                                {EXEC_MODES.find(([v]) => v === effMode)?.[1]}
+                                {t(EXEC_MODES.find(([v]) => v === effMode)?.[1] ?? "")}
                             </span>
                         </div>
                         {toolSurfaceStats && (
                             <>
                                 <div className="details-breakdown-row">
-                                    <span className="details-breakdown-key">Tool Exposure</span>
+                                    <span className="details-breakdown-key">
+                                        {t("Tool Exposure")}
+                                    </span>
                                     <span className="details-breakdown-val">
-                                        {EXPOSURE_LABELS[toolSurfaceStats.exposureMode]}
+                                        {t(EXPOSURE_LABELS[toolSurfaceStats.exposureMode])}
                                     </span>
                                 </div>
                                 <div className="details-breakdown-row">
-                                    <span className="details-breakdown-key">Tool Surface</span>
+                                    <span className="details-breakdown-key">
+                                        {t("Tool Surface")}
+                                    </span>
                                     <span className="details-breakdown-val mono tabular-nums">
-                                        {toolSurfaceStats.directCount} core ·{" "}
-                                        {toolSurfaceStats.searchableCount} deferred
+                                        {t("{direct} core · {searchable} deferred", {
+                                            direct: toolSurfaceStats.directCount,
+                                            searchable: toolSurfaceStats.searchableCount,
+                                        })}
                                     </span>
                                 </div>
                             </>
                         )}
                         {enableProgrammaticToolCalling && (
                             <div className="details-breakdown-row">
-                                <span className="details-breakdown-key">Batching</span>
-                                <span className="details-breakdown-ptc-badge">PTC Batch Mode</span>
+                                <span className="details-breakdown-key">{t("Batching")}</span>
+                                <span className="details-breakdown-ptc-badge">
+                                    {t("PTC Batch Mode")}
+                                </span>
                             </div>
                         )}
                         <div className="details-breakdown-divider" />
@@ -546,7 +654,7 @@ export function ThreadDetailsCard(p: ThreadDetailsCardProps) {
                             <div
                                 className="details-breakdown-modes"
                                 role="group"
-                                aria-label="Switch execution mode"
+                                aria-label={t("Switch execution mode")}
                             >
                                 {EXEC_MODES.map(([val, lbl]) => (
                                     <button
@@ -557,7 +665,7 @@ export function ThreadDetailsCard(p: ThreadDetailsCardProps) {
                                         aria-pressed={effMode === val}
                                         onClick={() => onChangeExecutionMode(val)}
                                     >
-                                        {lbl}
+                                        {t(lbl)}
                                     </button>
                                 ))}
                             </div>
@@ -571,7 +679,7 @@ export function ThreadDetailsCard(p: ThreadDetailsCardProps) {
                             }}
                         >
                             <Ic.SparklesIcon size={12} />
-                            <span>Compact Context</span>
+                            <span>{t("Compact Context")}</span>
                         </button>
                     </div>
                 )}
@@ -584,9 +692,11 @@ export function ThreadDetailsCard(p: ThreadDetailsCardProps) {
                         <div className="details-automation-head">
                             <span className="details-automation-title">
                                 <Ic.ZapIcon size={12} />
-                                <span>Automation &amp; Channels</span>
+                                <span>{t("Automation & Channels")}</span>
                             </span>
-                            {isBot && <span className="details-automation-bot-pill">Bot</span>}
+                            {isBot && (
+                                <span className="details-automation-bot-pill">{t("Bot")}</span>
+                            )}
                         </div>
                         {effBinds.length > 0 && (
                             <div
@@ -655,7 +765,7 @@ export function ThreadDetailsCard(p: ThreadDetailsCardProps) {
                                                     type="button"
                                                     className="details-mini-icon-btn"
                                                     aria-label={`Fire trigger ${tr.label}`}
-                                                    title="Fire trigger now"
+                                                    title={t("Fire trigger now")}
                                                     onClick={() => void onFireTrig(tr.id)}
                                                 >
                                                     <Ic.PlayIcon size={10} />
@@ -666,7 +776,7 @@ export function ThreadDetailsCard(p: ThreadDetailsCardProps) {
                                                     type="button"
                                                     className="details-mini-icon-btn details-mini-icon-btn--danger"
                                                     aria-label={`Delete trigger ${tr.label}`}
-                                                    title="Delete trigger"
+                                                    title={t("Delete trigger")}
                                                     onClick={() => void onDelTrig(tr.id)}
                                                 >
                                                     <Ic.TrashIcon size={10} />
@@ -678,7 +788,7 @@ export function ThreadDetailsCard(p: ThreadDetailsCardProps) {
                             </div>
                         ) : effBinds.length === 0 ? (
                             <div className="details-automation-empty">
-                                No triggers or channels bound.
+                                {t("No triggers or channels bound.")}
                             </div>
                         ) : null}
                         {!isBot && onPromote && (
@@ -689,7 +799,9 @@ export function ThreadDetailsCard(p: ThreadDetailsCardProps) {
                                 onClick={() => void onPromote(activeThread)}
                             >
                                 <Ic.BotIcon size={13} className="details-row-icon" />
-                                <span className="details-row-text">Promote to Bot Session</span>
+                                <span className="details-row-text">
+                                    {t("Promote to Bot Session")}
+                                </span>
                                 <Ic.ChevronRightIcon size={12} className="details-row-chevron" />
                             </button>
                         )}
@@ -701,7 +813,7 @@ export function ThreadDetailsCard(p: ThreadDetailsCardProps) {
                                 onClick={() => onManage(activeThread.id)}
                             >
                                 <Ic.BotIcon size={13} className="details-row-icon" />
-                                <span className="details-row-text">Manage in Bots</span>
+                                <span className="details-row-text">{t("Manage in Bots")}</span>
                                 <Ic.ChevronRightIcon size={12} className="details-row-chevron" />
                             </button>
                         )}

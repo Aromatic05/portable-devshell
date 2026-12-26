@@ -177,6 +177,7 @@ type TurnState = {
     opts: NativeDriverOptions;
     ctx: Core.DriverTurnContext;
     channel: ModelChannel;
+    isAnthropic: boolean;
     steerQueue: string[];
     signal: AbortSignal;
     model: string;
@@ -187,7 +188,14 @@ type TurnState = {
     tools: readonly Core.DriverToolDescriptor[];
     toolMap: Map<string, Core.DriverToolDescriptor>;
     meta: Map<string, AssistantStepReplayMetadata>;
-    usage: { has: boolean; inTok: number; cached?: number; outTok: number };
+    usage: {
+        has: boolean;
+        inTok: number;
+        cached?: number;
+        cacheCreate?: number;
+        cacheExp?: string;
+        outTok: number;
+    };
     doom: { callSig: string; calls: number; errSig: string; errs: number };
 };
 
@@ -205,7 +213,11 @@ const snapUsage = (u: TurnState["usage"]): C.TokenUsage | undefined =>
         ? {
               inputTokens: u.inTok,
               outputTokens: u.outTok,
-              ...Core.compactObj({ cachedTokens: u.cached }),
+              ...Core.compactObj({
+                  cachedTokens: u.cached,
+                  cacheCreationTokens: u.cacheCreate,
+                  promptCacheExpiresAt: u.cacheExp,
+              }),
           }
         : undefined;
 const addStep = (t: TurnState, item: Record<string, unknown>) =>
@@ -527,17 +539,27 @@ async function streamStep(
                     const { type: _t, ...call } = c;
                     out.calls.push(call);
                 } else if (c.type === "usage") {
+                    const promptCacheExpiresAt =
+                        t.isAnthropic && (c.cacheCreationTokens ?? 0) > 0
+                            ? new Date(Date.now() + 300_000).toISOString()
+                            : undefined;
                     Object.assign(t.usage, {
                         has: true,
                         inTok: c.inputTokens,
                         cached: c.cachedTokens,
+                        cacheCreate: c.cacheCreationTokens,
                         outTok: t.usage.outTok + c.outputTokens,
+                        ...(promptCacheExpiresAt ? { cacheExp: promptCacheExpiresAt } : {}),
                     });
                     emit({
                         type: "token_usage",
                         inputTokens: c.inputTokens,
                         outputTokens: c.outputTokens,
-                        ...Core.compactObj({ cachedTokens: c.cachedTokens }),
+                        ...Core.compactObj({
+                            cachedTokens: c.cachedTokens,
+                            cacheCreationTokens: c.cacheCreationTokens,
+                            promptCacheExpiresAt,
+                        }),
                     });
                 } else if (c.type === "incomplete") out.incomplete = c.reason;
             }
@@ -975,6 +997,43 @@ export class NativeDriver implements Core.EngineDriver {
         };
     }
 
+    async generateText(
+        instance: C.DriverInstanceConfig,
+        prompt: string,
+        systemPrompt?: string,
+        signal?: AbortSignal,
+    ) {
+        const proto = instance.apiProtocol ?? "openai-responses";
+        if (
+            signal?.aborted ||
+            proto === "mock" ||
+            (!this.options.channelFactory &&
+                !resolveApiKey(instance, this.env) &&
+                !instance.apiBaseUrl)
+        )
+            return undefined;
+        const sys = systemPrompt?.trim();
+        const messages: CompiledMessage[] = [
+            ...(sys ? [{ role: "system" as const, content: sys }] : []),
+            { role: "user", content: prompt },
+        ];
+        try {
+            let text = "";
+            for await (const c of this.resolveChannel(instance).stream({
+                model: defaultModelForInstance(instance),
+                messages,
+                tools: [],
+                reasoningEffort: "none",
+                maxTokens: 256,
+                signal: signal ?? new AbortController().signal,
+            }))
+                if (c.type === "text_delta") text += c.delta;
+            return text.trim() || undefined;
+        } catch {
+            return undefined;
+        }
+    }
+
     async steer(threadId: string, message: string): Promise<boolean> {
         const active = this.activeRuns.get(threadId);
         const trimmed = message.trim();
@@ -1030,6 +1089,7 @@ export class NativeDriver implements Core.EngineDriver {
             opts: this.options,
             ctx,
             channel: this.resolveChannel(instance),
+            isAnthropic: instance.apiProtocol === "anthropic-messages",
             steerQueue: activeRun.steerQueue,
             signal: runCtrl.signal,
             model,

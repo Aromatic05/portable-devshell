@@ -1,6 +1,8 @@
 import { DEFAULT_GLOBAL_SETTINGS } from "@portable-devshell/harness-contracts";
 import type * as C from "@portable-devshell/harness-contracts";
 import {
+    lazy,
+    Suspense,
     useEffect,
     useId,
     useMemo,
@@ -21,6 +23,7 @@ import {
 } from "../../lib/composerTrigger.js";
 import { loadThreadDraft, saveThreadDraft } from "../../lib/drafts.js";
 import * as Fmt from "../../lib/format.js";
+import { useI18n } from "../../lib/i18n.js";
 import "../../styles/composer.css";
 import * as Ic from "../ui/Icons.js";
 import { parseTable, useDebouncedQuery } from "../ui/Primitives.js";
@@ -31,7 +34,10 @@ import {
     type TriggerSourceBadge,
     type TriggerSuggestion,
 } from "./ComposerTriggerPopover.js";
-import { ModelPickerPopover } from "./ModelPickerPopover.js";
+
+const LazyModelPickerPopover = lazy(() =>
+    import("./ModelPickerPopover.js").then((m) => ({ default: m.ModelPickerPopover })),
+);
 
 export interface ChatComposerProps {
     draftKey: string;
@@ -53,6 +59,10 @@ export interface ChatComposerProps {
     leftActionLabel: string;
     availableCommands?: readonly C.SlashCommandDescriptor[];
     skills?: readonly C.SlashCommandDescriptor[];
+    queuedTurns?: readonly C.TurnRecord[];
+    suggestedPrompt?: string;
+    externalDraft?: { text: string; mode?: "replace" | "append"; nonce: number };
+    externalFiles?: { files: File[]; nonce: number };
     branchSlot?: ReactNode;
     historyScopeKey?: string;
     onModelPickerOpenChange?: (open: boolean) => void;
@@ -67,7 +77,9 @@ export interface ChatComposerProps {
     onOpenUsage?: () => void;
     onClearThread?: () => void;
     onForkThread?: () => void;
-    onSlashAction?: (action: NonNullable<TriggerSuggestion["action"]>) => void;
+    onSlashAction?: (action: NonNullable<TriggerSuggestion["action"]>, arg?: string) => void;
+    onCancelQueuedTurn?: (turnId: string) => void;
+    onSteerQueuedTurn?: (turnId: string, message: string) => void;
     onSearchWorkspaceFiles?: (query: string) => Promise<string[]>;
     onUploadAttachment?: (input: {
         name: string;
@@ -82,12 +94,21 @@ export interface ChatComposerProps {
     onAbort: () => void;
 }
 
+const STASH_KEY = "devshell.harness.promptStash";
+const LARGE_PASTE_BYTES = 32_768;
+const QUEUE_ONLY_SLASH_RE = /^\/(?:compact|clear|fork|settle|snooze|title|rollback)(?:\s|$)/iu;
+
 const SLASH_SPECS = parseTable(`
 /model|Switch model, provider, and thinking level|model|
 /plan|Switch to Plan approval mode for read-only planning|plan|
 /clear|Start a fresh session in this project|clear|t
 /fork|Fork this conversation into a new branch thread|fork|t
 /compact|Compact conversation history to free context window|compact|t
+/side|Ask a quick question in a side chat|side|ta|<question>
+/btw|Ask an aside question in a side chat|btw|ta|<question>
+/settle|Mark this thread settled or reopen it|settle|t
+/snooze|Snooze this thread for N minutes (default 60)|snooze|ta|<mins>
+/title|Regenerate thread title automatically|title|t
 /spawn|Spawn a child subagent for delegated work|spawn|t
 /diff|Open the Diff panel to inspect workspace changes|diff|t
 /memory|Browse and manage persistent Harness memories|memory|
@@ -142,6 +163,7 @@ const toBase64 = (file: File): Promise<string> =>
     });
 
 export function ChatComposer(p: ChatComposerProps) {
+    const { t } = useI18n();
     const {
         draftKey,
         disabled,
@@ -162,6 +184,10 @@ export function ChatComposer(p: ChatComposerProps) {
         leftActionLabel,
         availableCommands = [],
         skills = [],
+        queuedTurns = [],
+        suggestedPrompt,
+        externalDraft,
+        externalFiles,
         branchSlot,
         historyScopeKey,
         onModelPickerOpenChange,
@@ -177,6 +203,8 @@ export function ChatComposer(p: ChatComposerProps) {
         onClearThread,
         onForkThread,
         onSlashAction,
+        onCancelQueuedTurn,
+        onSteerQueuedTurn,
         onSearchWorkspaceFiles,
         onUploadAttachment,
         onSend,
@@ -195,6 +223,13 @@ export function ChatComposer(p: ChatComposerProps) {
     const [uploadErr, setUploadErr] = useState<string | undefined>();
     const [composing, setComposing] = useState(false);
     const [dragOver, setDragOver] = useState(false);
+    const [hasStash, setHasStash] = useState(() => {
+        try {
+            return Boolean(globalThis.localStorage?.getItem(STASH_KEY));
+        } catch {
+            return false;
+        }
+    });
     const [narrow, setNarrow] = useState(() =>
         typeof window !== "undefined" ? window.innerWidth <= 520 : false,
     );
@@ -202,6 +237,13 @@ export function ChatComposer(p: ChatComposerProps) {
     const wrapRef = useRef<HTMLDivElement | null>(null);
     const taRef = useRef<HTMLTextAreaElement | null>(null);
     const fileRef = useRef<HTMLInputElement | null>(null);
+    const [dismissedSug, setDismissedSug] = useState<string | undefined>();
+    const activeSuggestion =
+        !draft && !disabled && suggestedPrompt && suggestedPrompt !== dismissedSug
+            ? suggestedPrompt
+            : undefined;
+    const shiftHeldRef = useRef(false);
+    const extRef = useRef({ draft: 0, files: 0 });
     const dragDepth = useRef(0);
     const uploadsByKey = useRef<Map<string, number>>(new Map());
     const saveTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
@@ -215,8 +257,24 @@ export function ChatComposer(p: ChatComposerProps) {
     useEffect(() => {
         if (typeof window === "undefined") return undefined;
         const onResize = () => setNarrow(window.innerWidth <= 520);
+        const onKey = (down: boolean) => (e: globalThis.KeyboardEvent) => {
+            if (e.key === "Shift") shiftHeldRef.current = down;
+        };
+        const onDown = onKey(true),
+            onUp = onKey(false),
+            onBlur = () => {
+                shiftHeldRef.current = false;
+            };
         window.addEventListener("resize", onResize);
-        return () => window.removeEventListener("resize", onResize);
+        window.addEventListener("keydown", onDown);
+        window.addEventListener("keyup", onUp);
+        window.addEventListener("blur", onBlur);
+        return () => {
+            window.removeEventListener("resize", onResize);
+            window.removeEventListener("keydown", onDown);
+            window.removeEventListener("keyup", onUp);
+            window.removeEventListener("blur", onBlur);
+        };
     }, []);
 
     const flushDraft = useStableCallback((k: string, v: string) => {
@@ -337,17 +395,18 @@ export function ChatComposer(p: ChatComposerProps) {
                       ([, , , fl]) =>
                           !(fl?.includes("t") && isLaunchpad) &&
                           !(fl?.includes("r") && !canRollback),
-                  ).map(([name, description, action]) => ({
+                  ).map(([name, description, action, fl, argHint]) => ({
                       id: `cmd-${action}`,
                       kind: "/",
                       name: name!,
-                      description: description!,
-                      insertText: name!,
-                      action: action as TriggerAction,
+                      description: t(description!),
+                      insertText: fl?.includes("a") ? `${name!} ` : name!,
+                      action: fl?.includes("a") ? undefined : (action as TriggerAction),
+                      argumentHint: argHint || undefined,
                       sourceBadge: "Harness",
                       sourceGroup: "built-in",
                   })),
-        [disabled, isLaunchpad, canRollback],
+        [disabled, isLaunchpad, canRollback, t],
     );
 
     const triggerItems = useMemo<TriggerSuggestion[]>(() => {
@@ -422,7 +481,7 @@ export function ChatComposer(p: ChatComposerProps) {
                 id: `file-${fp}`,
                 kind: "@",
                 name: `@${fp}`,
-                description: "Attach workspace file reference",
+                description: t("Attach workspace file reference"),
                 insertText: `@${fp} `,
                 sourceGroup: "file",
             })),
@@ -435,6 +494,7 @@ export function ChatComposer(p: ChatComposerProps) {
         activeDriver?.commands,
         mergedSkills,
         fileHits,
+        t,
     ]);
 
     useEffect(() => {
@@ -442,7 +502,7 @@ export function ChatComposer(p: ChatComposerProps) {
     }, [activeTrigger?.kind, activeTrigger?.triggerChar, activeTrigger?.query]);
     const clampedIdx = triggerItems.length ? Math.min(trigIdx, triggerItems.length - 1) : 0;
 
-    const runAction = useStableCallback((action: TriggerAction) => {
+    const runAction = useStableCallback((action: TriggerAction, arg?: string) => {
         if (action === "model") {
             if (activeTrigger) setDismissedAt(activeTrigger.start);
             setPermOpen(false);
@@ -452,7 +512,7 @@ export function ChatComposer(p: ChatComposerProps) {
         else if (action === "clear") (onClearThread ?? (() => onSlashAction?.("clear")))();
         else if (action === "fork") (onForkThread ?? (() => onSlashAction?.("fork")))();
         else if (action === "usage") (onOpenUsage ?? (() => onSlashAction?.("usage")))();
-        else onSlashAction?.(action);
+        else onSlashAction?.(action, arg);
     });
 
     const selectTrigger = useStableCallback((item: TriggerSuggestion) => {
@@ -507,7 +567,7 @@ export function ChatComposer(p: ChatComposerProps) {
                 setUploadErr(
                     err instanceof Error && err.message.trim()
                         ? err.message
-                        : "Failed to upload attachment.",
+                        : t("Failed to upload attachment."),
                 );
         } finally {
             const rem = (uploadsByKey.current.get(key) ?? 1) - 1;
@@ -517,20 +577,76 @@ export function ChatComposer(p: ChatComposerProps) {
         }
     });
 
+    const setDraftAt = (next: string, pos = next.length, flush = false) => {
+        setDraft(next);
+        setCaretPos(pos);
+        if (flush) flushDraft(draftKey, next);
+        requestAnimationFrame(() => taRef.current?.setSelectionRange(pos, pos));
+    };
+
+    useEffect(() => {
+        if (!externalDraft || externalDraft.nonce === extRef.current.draft) return;
+        extRef.current.draft = externalDraft.nonce;
+        setDraft((prev) => {
+            const next =
+                externalDraft.mode === "append" && prev.trim()
+                    ? `${prev.trimEnd()}\n\n${externalDraft.text}`
+                    : externalDraft.text;
+            setCaretPos(next.length);
+            flushDraft(draftKey, next);
+            return next;
+        });
+        requestAnimationFrame(() => taRef.current?.focus());
+    }, [externalDraft, draftKey, flushDraft]);
+
+    useEffect(() => {
+        if (!externalFiles || externalFiles.nonce === extRef.current.files) return;
+        extRef.current.files = externalFiles.nonce;
+        if (externalFiles.files.length) void uploadFiles(externalFiles.files);
+    }, [externalFiles, uploadFiles]);
+
+    const toggleStash = useStableCallback(() => {
+        try {
+            const stored = globalThis.localStorage?.getItem(STASH_KEY) ?? "";
+            if (draft.trim()) {
+                globalThis.localStorage?.setItem(STASH_KEY, draft);
+                setHasStash(true);
+                setDraftAt(stored, stored.length, true);
+            } else if (stored) {
+                globalThis.localStorage?.removeItem(STASH_KEY);
+                setHasStash(false);
+                setDraftAt(stored, stored.length, true);
+            }
+            taRef.current?.focus();
+        } catch {
+            /* ignore */
+        }
+    });
+
     const submit = useStableCallback((mode: C.InteractMode) => {
         const trimmed = draft.trim();
         if ((!trimmed && !atts.length) || disabled) return;
         if (!atts.length) {
-            const hit = builtIns.find((c) => c.name.toLowerCase() === trimmed.toLowerCase());
-            if (hit?.action) {
+            const mArg = !isLaunchpad
+                ? /^\/(side|btw|snooze)(?:\s+([\s\S]+))?$/iu.exec(trimmed)
+                : null;
+            const act = mArg?.[1]?.toLowerCase() as TriggerAction | undefined;
+            const arg = mArg?.[2]?.trim();
+            const hitAct =
+                act && (act === "snooze" || arg)
+                    ? act
+                    : builtIns.find((c) => c.name.toLowerCase() === trimmed.toLowerCase())?.action;
+            if (hitAct) {
                 setDraft("");
                 setCaretPos(0);
                 histIdx.current = null;
                 flushDraft(draftKey, "");
-                runAction(hit.action);
+                runAction(hitAct, act ? arg : undefined);
                 return;
             }
         }
+        const effectiveMode: C.InteractMode =
+            isRunning && QUEUE_ONLY_SLASH_RE.test(trimmed) ? "followUp" : mode;
         if (trimmed) pushPromptHistory(trimmed, historyScopeKey);
         const curAtts = atts.length ? [...atts] : undefined;
         setDraft("");
@@ -540,19 +656,13 @@ export function ChatComposer(p: ChatComposerProps) {
         setUploadErr(undefined);
         histIdx.current = null;
         flushDraft(draftKey, "");
-        onSend(trimmed, mode, curAtts);
+        onSend(trimmed, effectiveMode, curAtts);
     });
 
     const gs = globalSettings ?? DEFAULT_GLOBAL_SETTINGS;
     const primaryRunMode: C.InteractMode =
         gs.followUpBehavior === "steer" && canSteer ? "steer" : "followUp";
-    const recallHistory = (nextText: string) => {
-        setDraft(nextText);
-        setCaretPos(nextText.length);
-        requestAnimationFrame(() =>
-            taRef.current?.setSelectionRange(nextText.length, nextText.length),
-        );
-    };
+    const recallHistory = (nextText: string) => setDraftAt(nextText);
 
     const onKeyDown = useStableCallback((e: KeyboardEvent<HTMLTextAreaElement>) => {
         if (e.nativeEvent.isComposing || e.keyCode === 229) return;
@@ -580,6 +690,51 @@ export function ChatComposer(p: ChatComposerProps) {
         }
         const plain = !e.shiftKey && !e.altKey && !e.ctrlKey && !e.metaKey;
         const { selectionStart: s = 0, selectionEnd: end = 0 } = e.currentTarget;
+        if (activeSuggestion && !draft && (e.key === "Tab" || (e.key === "ArrowRight" && plain))) {
+            e.preventDefault();
+            return recallHistory(activeSuggestion);
+        }
+        if (activeSuggestion && e.key === "Escape") {
+            e.preventDefault();
+            return setDismissedSug(activeSuggestion);
+        }
+        if (e.key === "Tab" && !e.ctrlKey && !e.metaKey && !e.altKey && draft) {
+            const ls = draft.lastIndexOf("\n", Math.max(0, s - 1)) + 1;
+            if (
+                /^\s*(?:[-*]\s|\d+\.\s|>\s|```)/u.test(draft.slice(ls, end)) ||
+                draft.slice(0, s).split("```").length % 2 === 0
+            ) {
+                e.preventDefault();
+                const rm = e.shiftKey
+                    ? draft.slice(ls).startsWith("  ")
+                        ? 2
+                        : draft.slice(ls).startsWith("\t")
+                          ? 1
+                          : 0
+                    : 0;
+                if (e.shiftKey && rm)
+                    setDraftAt(draft.slice(0, ls) + draft.slice(ls + rm), Math.max(ls, s - rm));
+                else if (!e.shiftKey)
+                    setDraftAt(`${draft.slice(0, ls)}  ${draft.slice(ls)}`, s + 2);
+                return;
+            }
+        }
+        if (
+            e.key === "ArrowUp" &&
+            e.altKey &&
+            !e.shiftKey &&
+            !e.ctrlKey &&
+            !e.metaKey &&
+            s === 0 &&
+            end === 0 &&
+            queuedTurns.length > 0 &&
+            onCancelQueuedTurn
+        ) {
+            e.preventDefault();
+            const latest = queuedTurns[queuedTurns.length - 1]!;
+            onCancelQueuedTurn(latest.id);
+            return recallHistory(latest.inputText);
+        }
         if (e.key === "ArrowUp" && plain && s === end && !draft.slice(0, s).includes("\n")) {
             if (histIdx.current === null) {
                 const h = loadPromptHistory(historyScopeKey);
@@ -615,16 +770,41 @@ export function ChatComposer(p: ChatComposerProps) {
         }
         if (e.key !== "Enter") return;
         const mod = e.metaKey || e.ctrlKey;
-        if (
+        if (mod && !draft.trim() && !atts.length && queuedTurns.length > 0 && onSteerQueuedTurn) {
+            e.preventDefault();
+            if (!e.repeat) onSteerQueuedTurn(queuedTurns[0]!.id, queuedTurns[0]!.inputText);
+            return;
+        }
+        const willInsertNewline =
             gs.sendShortcut === "mod-enter"
                 ? !mod
                 : gs.sendShortcut === "mod-enter-multiline"
                   ? draft.includes("\n")
                       ? !mod
                       : e.shiftKey
-                  : e.shiftKey
-        )
+                  : e.shiftKey;
+        if (willInsertNewline) {
+            if (s === end) {
+                const ls = draft.lastIndexOf("\n", Math.max(0, s - 1)) + 1,
+                    line = draft.slice(ls, s);
+                const lm = /^(\s*)([-*]\s(?:\[[ xX]\]\s)?|(\d+)\.\s|>\s)(.*)$/u.exec(line);
+                if (lm) {
+                    e.preventDefault();
+                    const [, indent, marker, numStr, body] = lm;
+                    if (!body!.trim()) setDraftAt(draft.slice(0, ls) + draft.slice(s), ls);
+                    else {
+                        const ins = `\n${indent}${numStr ? `${Number(numStr) + 1}. ` : marker!.replace(/\[[xX]\]/u, "[ ]")}`;
+                        setDraftAt(draft.slice(0, s) + ins + draft.slice(s), s + ins.length);
+                    }
+                    return;
+                }
+                if (/^\s*```[A-Za-z0-9_-]*$/u.test(line) && !draft.slice(s).includes("```")) {
+                    e.preventDefault();
+                    setDraftAt(`${draft.slice(0, s)}\n\n\`\`\`${draft.slice(s)}`, s + 1);
+                }
+            }
             return;
+        }
         e.preventDefault();
         if (e.repeat) return;
         const altMode: C.InteractMode =
@@ -696,23 +876,27 @@ export function ChatComposer(p: ChatComposerProps) {
                 onChangeApprovalProfile={onChangeApprovalProfile}
                 onChangeExecutionMode={onChangeExecutionMode}
             />
-            <ModelPickerPopover
-                open={modelOpen}
-                drivers={drivers}
-                favoriteModels={favoriteModels}
-                selectedDriverId={selectedDriverId}
-                selectedModel={selectedModel}
-                reasoningEffort={reasoningEffort}
-                onClose={() => {
-                    setModelOpen(false);
-                    onModelPickerOpenChange?.(false);
-                }}
-                onSelectModel={onSelectModel}
-                onToggleFavorite={onToggleFavoriteModel}
-                onChangeReasoningEffort={onChangeReasoningEffort}
-                onOpenProvidersSettings={onOpenProvidersSettings}
-                onRefreshModels={onRefreshModels}
-            />
+            {modelOpen && (
+                <Suspense fallback={null}>
+                    <LazyModelPickerPopover
+                        open
+                        drivers={drivers}
+                        favoriteModels={favoriteModels}
+                        selectedDriverId={selectedDriverId}
+                        selectedModel={selectedModel}
+                        reasoningEffort={reasoningEffort}
+                        onClose={() => {
+                            setModelOpen(false);
+                            onModelPickerOpenChange?.(false);
+                        }}
+                        onSelectModel={onSelectModel}
+                        onToggleFavorite={onToggleFavoriteModel}
+                        onChangeReasoningEffort={onChangeReasoningEffort}
+                        onOpenProvidersSettings={onOpenProvidersSettings}
+                        onRefreshModels={onRefreshModels}
+                    />
+                </Suspense>
+            )}
 
             <div
                 className={`composer-card${dragOver ? " composer-card--drag-over" : ""}`}
@@ -724,7 +908,7 @@ export function ChatComposer(p: ChatComposerProps) {
                 {dragOver && (
                     <div className="composer-drop-overlay" data-testid="composer-drop-overlay">
                         <Ic.PaperclipIcon size={16} />
-                        <span>Drop files to attach</span>
+                        <span>{t("Drop files to attach")}</span>
                     </div>
                 )}
                 {uploadErr && (
@@ -737,7 +921,7 @@ export function ChatComposer(p: ChatComposerProps) {
                         <button
                             type="button"
                             className="composer-upload-error-dismiss"
-                            aria-label="Dismiss upload error"
+                            aria-label={t("Dismiss upload error")}
                             onClick={() => setUploadErr(undefined)}
                         >
                             <Ic.XIcon size={12} />
@@ -798,7 +982,7 @@ export function ChatComposer(p: ChatComposerProps) {
                 <textarea
                     ref={taRef}
                     className="composer-textarea"
-                    aria-label="Message prompt"
+                    aria-label={t("Message prompt")}
                     aria-controls={activeTrigger ? listboxId : undefined}
                     aria-activedescendant={
                         activeTrigger && triggerItems.length
@@ -807,10 +991,12 @@ export function ChatComposer(p: ChatComposerProps) {
                     }
                     placeholder={
                         disabled
-                            ? "This session has ended"
-                            : narrow
-                              ? "Ask anything... (/, $, @)"
-                              : "Ask anything... Type / commands, $ skills, or @ files"
+                            ? t("This session has ended")
+                            : activeSuggestion
+                              ? t("{suggestion}  (Tab to accept)", { suggestion: activeSuggestion })
+                              : narrow
+                                ? t("Ask anything... (/, $, @)")
+                                : t("Ask anything... Type / commands, $ skills, or @ files")
                     }
                     value={draft}
                     disabled={disabled}
@@ -826,13 +1012,23 @@ export function ChatComposer(p: ChatComposerProps) {
                     onKeyDown={onKeyDown}
                     onPaste={(e: ClipboardEvent<HTMLTextAreaElement>) => {
                         if (!onUploadAttachment || disabled) return;
-                        const files = Array.from(e.clipboardData.items)
+                        const files = Array.from(e.clipboardData.items ?? [])
                             .filter((i) => i.kind === "file")
                             .map((i) => i.getAsFile())
                             .filter((f): f is File => f !== null);
                         if (files.length) {
                             e.preventDefault();
                             void uploadFiles(files);
+                            return;
+                        }
+                        if (!shiftHeldRef.current) {
+                            const text = e.clipboardData.getData?.("text/plain") ?? "";
+                            if (text && new Blob([text]).size >= LARGE_PASTE_BYTES) {
+                                e.preventDefault();
+                                void uploadFiles([
+                                    new File([text], "pasted-text.txt", { type: "text/plain" }),
+                                ]);
+                            }
                         }
                     }}
                     onCompositionStart={() => setComposing(true)}
@@ -869,8 +1065,8 @@ export function ChatComposer(p: ChatComposerProps) {
                                 <button
                                     type="button"
                                     className="composer-icon-btn"
-                                    aria-label="Attach file"
-                                    title={uploading ? "Uploading..." : "Attach file"}
+                                    aria-label={t("Attach file")}
+                                    title={uploading ? t("Uploading...") : t("Attach file")}
                                     disabled={disabled || uploading}
                                     onClick={() => fileRef.current?.click()}
                                 >
@@ -878,11 +1074,32 @@ export function ChatComposer(p: ChatComposerProps) {
                                 </button>
                             </>
                         )}
+                        {(draft.trim() || hasStash) &&
+                            (() => {
+                                const lbl = draft.trim()
+                                    ? hasStash
+                                        ? t("Swap with stashed draft")
+                                        : t("Stash draft")
+                                    : t("Restore stashed draft");
+                                return (
+                                    <button
+                                        type="button"
+                                        className={`composer-icon-btn${hasStash ? " composer-icon-btn--accent" : ""}`}
+                                        data-testid="composer-stash-btn"
+                                        aria-label={lbl}
+                                        title={lbl}
+                                        disabled={disabled}
+                                        onClick={toggleStash}
+                                    >
+                                        <Ic.ArchiveIcon size={13} />
+                                    </button>
+                                );
+                            })()}
                         <button
                             type="button"
                             className={`composer-model-pill${modelOpen ? " composer-model-pill--open" : ""}`}
                             data-model-picker-trigger="true"
-                            aria-label="Select model and thinking level"
+                            aria-label={t("Select model and thinking level")}
                             aria-expanded={modelOpen}
                             disabled={disabled}
                             onClick={() =>
@@ -923,18 +1140,24 @@ export function ChatComposer(p: ChatComposerProps) {
                         {isRunning && draft.trim() && (
                             <span className="composer-steer-hint">
                                 {primaryRunMode === "steer"
-                                    ? `${sendKeyHint} to steer · ${altKeyHint} to queue`
+                                    ? t("{send} to steer · {alt} to queue", {
+                                          send: sendKeyHint,
+                                          alt: altKeyHint,
+                                      })
                                     : canSteer
-                                      ? `${sendKeyHint} to queue · ${altKeyHint} to steer`
-                                      : `${sendKeyHint} to queue`}
+                                      ? t("{send} to queue · {alt} to steer", {
+                                            send: sendKeyHint,
+                                            alt: altKeyHint,
+                                        })
+                                      : t("{send} to queue", { send: sendKeyHint })}
                             </span>
                         )}
                         {isRunning && (
                             <button
                                 type="button"
                                 className="composer-circle-btn composer-circle-btn--stop"
-                                aria-label="Stop active run"
-                                title="Stop active run"
+                                aria-label={t("Stop active run")}
+                                title={t("Stop active run")}
                                 onClick={onAbort}
                             >
                                 <Ic.StopIcon size={12} />
@@ -945,15 +1168,15 @@ export function ChatComposer(p: ChatComposerProps) {
                             className="composer-circle-btn composer-circle-btn--send"
                             aria-label={
                                 isRunning && primaryRunMode === "steer"
-                                    ? "Steer run"
-                                    : "Send message"
+                                    ? t("Steer run")
+                                    : t("Send message")
                             }
                             title={
                                 isRunning && primaryRunMode === "steer"
-                                    ? `Steer active run (${sendKeyHint})`
+                                    ? t("Steer active run ({key})", { key: sendKeyHint })
                                     : isRunning
-                                      ? `Queue follow-up (${sendKeyHint})`
-                                      : `Send message (${sendKeyHint})`
+                                      ? t("Queue follow-up ({key})", { key: sendKeyHint })
+                                      : t("Send message ({key})", { key: sendKeyHint })
                             }
                             disabled={!canSubmit}
                             onClick={() => submit(isRunning ? primaryRunMode : "followUp")}
@@ -975,7 +1198,7 @@ export function ChatComposer(p: ChatComposerProps) {
                             )}
                             <span>{instanceName}</span>
                             <span className="meta-dot">·</span>
-                            <span>{worktreeBranch ?? "Local copy"}</span>
+                            <span>{worktreeBranch ?? t("Local copy")}</span>
                         </div>
                     )}
                 </div>
@@ -984,12 +1207,12 @@ export function ChatComposer(p: ChatComposerProps) {
                     className={`composer-perm-summary${isCustomPerms ? " composer-perm-summary--custom" : ""}${permOpen ? " composer-perm-summary--open" : ""}`}
                     data-perm-popover-trigger="true"
                     data-testid="composer-perm-summary"
-                    aria-label="Permission and sandbox settings"
+                    aria-label={t("Permission and sandbox settings")}
                     aria-expanded={permOpen}
                     title={
                         isCustomPerms
-                            ? "Custom permissions & DevShell mode (differs from global defaults)"
-                            : "Change approval profile & DevShell tools mode"
+                            ? t("Custom permissions & DevShell mode (differs from global defaults)")
+                            : t("Change approval profile & DevShell tools mode")
                     }
                     disabled={disabled}
                     onClick={() =>
@@ -1012,7 +1235,7 @@ export function ChatComposer(p: ChatComposerProps) {
                     <Ic.LockIcon size={11} />
                     <span>
                         {executionMode === "devshell-disabled"
-                            ? "DevShell Off"
+                            ? t("DevShell Off")
                             : Fmt.formatExecutionModeLabel(executionMode, "long")}
                     </span>
                 </button>

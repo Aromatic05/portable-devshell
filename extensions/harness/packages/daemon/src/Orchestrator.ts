@@ -43,6 +43,7 @@ import {
     type DriverTurnEvent,
     type DriverUserInputRequest,
     type DriverUserInputResponse,
+    type EngineDriver,
 } from "@portable-devshell/harness-driver-core";
 import { NativeDriver } from "@portable-devshell/harness-driver-native";
 
@@ -53,6 +54,11 @@ import {
     type InboundChannelMessageRouteResult,
 } from "./ChannelManager.js";
 import { normalizeApprovalDecision, validateHarnessCommand } from "./CommandValidation.js";
+import {
+    BackgroundCompactionCache,
+    buildPortableHandoff,
+    computeIdleCompactionDelayMs,
+} from "./ContextLifecycle.js";
 import { EffectWorker } from "./EffectWorker.js";
 import {
     EventKernel,
@@ -62,6 +68,13 @@ import {
     type TaskInspector,
 } from "./EventKernel.js";
 import { EventStore, orderDriverConfigs, type EventScope } from "./EventStore.js";
+import {
+    KeepAwake,
+    generateLightweightText,
+    loadRepoConfig,
+    type LightweightTextKind,
+    type RepoHarnessConfig,
+} from "./HarnessOps.js";
 import { ProviderStatusStore } from "./ProviderStatusStore.js";
 import {
     ScopedMcpBridge,
@@ -86,11 +99,30 @@ export const DEFAULT_MAX_AGENT_DEPTH = 2;
 export const DEFAULT_MAX_AUTO_WAKEUPS = 16;
 const MAX_WAKEUP_SUMMARY_CHARS = 4_000;
 const INSTANCE_CACHE_TTL_MS = 15_000;
+const DIFF_CACHE_TTL_MS = 15_000;
+const COLD_SKILLS_WAIT_MS = 150;
 const MAX_WORKSPACE_FILE_READ_BYTES = 256 * 1024;
 const MAX_WORKSPACE_BFS_ENTRIES = 20_000;
 const TERMINAL_EXEC_TIMEOUT_MS = 30_000;
 const TERMINAL_EXEC_MAX_BUFFER = 2 * 1024 * 1024;
 const TOOL_PROGRESS_THROTTLE_MS = 100;
+const MAX_LIMIT_AUTO_RESUME_MS = 24 * 3_600_000;
+const ACTIVE_CHECKOUT_STATES = new Set<C.RunState>(
+    "starting running waiting_approval settling".split(" ") as C.RunState[],
+);
+const CONTEXT_OVERFLOW_RE =
+    /context[_\s-]*(?:length|window|limit)|prompt is too long|too many tokens|maximum context/iu;
+const DEFAULT_THREAD_TITLE_RE =
+    /^(?:main|New thread|New session|Scratch Session|Untitled thread|新会话|未命名会话|branch-)/iu;
+export function isDefaultThreadTitle(thread: Pick<C.ThreadRecord, "title" | "path">): boolean {
+    const title = thread.title.trim();
+    if (!title || DEFAULT_THREAD_TITLE_RE.test(title)) return true;
+    try {
+        return title === parseAgentPath(thread.path).name;
+    } catch {
+        return false;
+    }
+}
 const IGNORED_WS_DIRS = new Set([
     ".git",
     "node_modules",
@@ -520,6 +552,7 @@ export interface QuestionAnswerInput {
     readonly questionId: string;
     readonly selectedOptionIds?: readonly string[];
     readonly answer?: string;
+    readonly attachments?: readonly C.AttachmentRecord[];
     readonly cancelled?: boolean;
 }
 
@@ -547,6 +580,36 @@ export class QuestionQueue {
         }) as C.UserQuestionRecord;
         const scope = maybeScope(this.#store.getThread(input.threadId), input.threadId);
         this.#store.appendEvent({ type: "question.requested", question }, scope);
+        const child = this.#store.getThread(input.threadId);
+        const parent =
+            child?.parentThreadId && !child.isSideChat
+                ? this.#store.getThread(child.parentThreadId)
+                : undefined;
+        if (child && parent?.lifecycle === "alive") {
+            const now = new Date().toISOString();
+            this.#store.appendEvent(
+                {
+                    type: "item.appended",
+                    item: {
+                        kind: "agent_event",
+                        id: `agent-q:${question.id}`,
+                        threadId: parent.id,
+                        seq: this.#store.nextItemSeq(parent.id),
+                        turnId: parent.lastTurnId ?? input.turnId,
+                        targetPath: child.path,
+                        eventKind: "message",
+                        summary: `[Question from ${child.path}] ${question.prompt}`,
+                        createdAt: now,
+                    },
+                },
+                threadScope(parent),
+            );
+            if (!parent.unread)
+                this.#store.appendEvent(
+                    { type: "thread.updated", thread: { ...parent, unread: true, updatedAt: now } },
+                    threadScope(parent),
+                );
+        }
         return await this.#pending.wait(id, question, input.signal, (rec) => {
             this.#store.appendEvent(
                 {
@@ -577,6 +640,9 @@ export class QuestionQueue {
             status: cancelled ? "cancelled" : "answered",
             resolvedAt: new Date().toISOString(),
             ...fields,
+            ...(!cancelled && input.attachments?.length
+                ? { answerAttachments: [...input.attachments] }
+                : {}),
         };
         this.#store.appendEvent(
             { type: "question.resolved", question: updated },
@@ -645,8 +711,10 @@ interface TurnStreamState {
         inputTokens: number;
         outputTokens: number;
         cachedTokens?: number;
+        promptCacheExpiresAt?: string;
         contextWindow?: number;
     };
+    nativeTitleUpdated?: boolean;
     readonly flushToolProg: (callId: string) => void;
 }
 
@@ -679,15 +747,23 @@ export class HarnessOrchestrator {
     readonly #abortEpochs = new Map<string, number>();
     readonly #queuedTurnsByThread = new Map<string, QueuedTurnEntry[]>();
     readonly #autoWakeupCounts = new Map<string, number>();
+    readonly #autoTitledThreads = new Set<string>();
     readonly #threadAvailableCommands = new Map<string, readonly C.SlashCommandDescriptor[]>();
     readonly #threadToolSurfaceStats = new Map<string, C.ThreadToolSurfaceStats>();
+    readonly #diffCache = new Map<string, { diff: C.DiffFileRecord[]; fetchedAt: number }>();
+    readonly #diffInFlight = new Map<string, Promise<C.DiffFileRecord[]>>();
+    readonly #bgCompaction = new BackgroundCompactionCache();
+    readonly #timers = new Map<string, ReturnType<typeof setTimeout>>();
+    readonly #keepAwake: KeepAwake;
     #instanceCache?: {
         expiresAt: number;
         entries: ControlInstanceInfo[];
         controlConnected: boolean;
     };
+    #instancesInFlight?: Promise<C.InstanceStatusEntry[]>;
     #lastBroadcastInstancesKey?: string;
     #bridgeEndpointUrl?: string;
+    #closed = false;
     constructor(opts: HarnessOrchestratorOptions) {
         this.store = opts.store;
         this.effects = opts.effects ?? new EffectWorker();
@@ -699,6 +775,9 @@ export class HarnessOrchestrator {
         this.#maxAutoWakeups = opts.maxAutoWakeups ?? DEFAULT_MAX_AUTO_WAKEUPS;
         this.#autoBackgroundRefresh = opts.autoBackgroundRefresh ?? true;
         this.#bridgeEndpointUrl = opts.bridgeEndpointUrl;
+        this.#keepAwake = new KeepAwake({
+            enabled: this.store.getGlobalSettings().keepAwakeWhileRunning,
+        });
         for (const drv of [
             new NativeDriver(),
             new ClaudeCodeDriver(),
@@ -781,6 +860,22 @@ export class HarnessOrchestrator {
                 const th = this.store.getThread(s.threadId);
                 return th ? this.getEffectivePermissionPolicy(th) : undefined;
             },
+            emitUiRender: (s, spec, plainText) => {
+                const th = this.store.getThread(s.threadId);
+                const itemId = `ui:${randomUUID()}`;
+                if (th)
+                    this.#emitItem(
+                        th,
+                        compactObj({
+                            kind: "ui_render",
+                            id: itemId,
+                            turnId: this.#activeTurnIds.get(s.threadId) ?? th.lastTurnId ?? "ui",
+                            spec,
+                            plainText: plainText || undefined,
+                        }),
+                    );
+                return { itemId };
+            },
             requestBridgeApproval: async (s, req) => {
                 const ac = this.#activeTurnControllers.get(s.threadId);
                 const th = this.store.getThread(s.threadId);
@@ -835,8 +930,13 @@ export class HarnessOrchestrator {
         thread: C.ThreadRecord,
         type: "thread.created" | "thread.updated" = "thread.updated",
     ) => this.#emit({ type, thread }, threadScope(thread));
-    #emitDiff = (t: Pick<C.ThreadRecord, "projectId" | "sid" | "id">, files: C.DiffFileRecord[]) =>
-        this.#emit({ type: "diff.updated", threadId: t.id, files }, threadScope(t));
+    #emitDiff = (
+        t: Pick<C.ThreadRecord, "projectId" | "sid" | "id">,
+        files: C.DiffFileRecord[],
+    ) => {
+        this.#diffCache.set(t.id, { diff: files, fetchedAt: Date.now() });
+        return this.#emit({ type: "diff.updated", threadId: t.id, files }, threadScope(t));
+    };
     #emitItem = (
         t: Pick<C.ThreadRecord, "projectId" | "sid" | "id">,
         item: Record<string, unknown>,
@@ -909,14 +1009,158 @@ export class HarnessOrchestrator {
             scope,
         );
     };
+    #patchThread(
+        threadOrId: string | C.ThreadRecord,
+        patch: Partial<C.ThreadRecord>,
+    ): C.ThreadRecord | undefined {
+        const cur = typeof threadOrId === "string" ? this.store.getThread(threadOrId) : threadOrId;
+        if (!cur) return undefined;
+        const next = compactObj({
+            ...cur,
+            ...patch,
+            updatedAt: patch.updatedAt ?? new Date().toISOString(),
+        }) as C.ThreadRecord;
+        this.#emitThread(next);
+        return next;
+    }
+    #buildHandoff(
+        thread: C.ThreadRecord,
+        items: readonly C.StepItem[],
+        opts?: { sourceThreadId?: string; sourceLabel?: string; priorSummary?: string },
+    ): string {
+        return buildPortableHandoff(items, {
+            tokenCap: this.store.getGlobalSettings().handoffTokenCap,
+            priorSummary: opts?.priorSummary,
+            diffComments: this.store.listDiffComments(opts?.sourceThreadId ?? thread.id),
+            sourceLabel: opts?.sourceLabel ?? thread.title,
+        });
+    }
+    #applyPortableHandoff(
+        thread: C.ThreadRecord,
+        items: readonly C.StepItem[],
+        opts: {
+            resetExternal?: boolean;
+            clearIdle?: boolean;
+            sourceThreadId?: string;
+            sourceLabel?: string;
+            priorSummary?: string;
+            fallbackSummary?: string;
+            extra?: Partial<C.ThreadRecord>;
+        } = {},
+    ): C.ThreadRecord {
+        const handoff = this.#buildHandoff(thread, items, opts) || opts.fallbackSummary;
+        const maxSeq =
+            items.at(-1)?.seq ?? (opts.fallbackSummary ? thread.compactedUpToSeq : undefined);
+        if (opts.clearIdle !== false) {
+            this.#bgCompaction.invalidate(thread.id);
+            this.#clearTimer(`idle-compact:${thread.id}`);
+        }
+        return this.#patchThread(thread, {
+            ...opts.extra,
+            ...(opts.resetExternal ? { externalSessionId: undefined } : {}),
+            compactionSummary: handoff || undefined,
+            compactedUpToSeq: handoff ? maxSeq : undefined,
+        })!;
+    }
+    #setTimer(key: string, delayMs: number, fn: () => void): void {
+        this.#clearTimer(key);
+        const t = setTimeout(
+            () => {
+                this.#timers.delete(key);
+                fn();
+            },
+            Math.min(Math.max(0, Math.floor(delayMs)), 2_147_483_647),
+        );
+        t.unref?.();
+        this.#timers.set(key, t);
+    }
+    #clearTimer(key: string): void {
+        const t = this.#timers.get(key);
+        if (t) {
+            clearTimeout(t);
+            this.#timers.delete(key);
+        }
+    }
+    #clearThreadTimers(threadId: string): void {
+        for (const p of ["idle-compact", "limit-resume", "snooze"])
+            this.#clearTimer(`${p}:${threadId}`);
+    }
     async start(): Promise<void> {
+        this.#closed = false;
         this.store.recoverInterruptedRuns();
         await this.providerStatus.hydrate();
-        if (this.#autoBackgroundRefresh) this.providerStatus.scheduleBackgroundRefresh();
+        if (this.#autoBackgroundRefresh) {
+            this.providerStatus.scheduleBackgroundRefresh();
+            this.#refreshInstancesInBackground();
+            void this.getDiscoveredSkills().catch(() => undefined);
+        }
         await this.channels.start();
         this.eventKernel.start();
+        this.#setTimer("step-retention", 500, () => {
+            try {
+                this.store.runStepRetention();
+            } catch {
+                /* ignore */
+            }
+        });
+        for (const t of this.store.listThreads())
+            if (t.lifecycle === "alive" && t.snoozedUntil) this.#scheduleSnoozeWake(t);
+        if (this.#autoBackgroundRefresh && process.env.NODE_ENV !== "test")
+            this.#schedulePeriodicVcsPoll();
+    }
+    #schedulePeriodicVcsPoll(): void {
+        this.#setTimer("vcs-pr-poll", 5 * 60_000, () => {
+            void this.pollVcsAndPullRequests()
+                .catch(() => undefined)
+                .finally(() => {
+                    if (this.#autoBackgroundRefresh && process.env.NODE_ENV !== "test")
+                        this.#schedulePeriodicVcsPoll();
+                });
+        });
+    }
+    async pollVcsAndPullRequests(): Promise<{ fetched: number; settledPrs: string[] }> {
+        let fetched = 0;
+        const settledPrs: string[] = [];
+        const seenRoots = new Set<string>();
+        for (const t of this.store.listThreads()) {
+            const wp =
+                t.lifecycle === "alive" ? (t.target.worktree?.path ?? t.target.path) : undefined;
+            if (
+                !wp ||
+                !(
+                    await this.resolveInstanceLocality(t.target.instance).catch(() => ({
+                        isLocalHost: false,
+                    }))
+                ).isLocalHost
+            )
+                continue;
+            if (!seenRoots.has(wp)) {
+                seenRoots.add(wp);
+                if (await this.vcs.fetchQuiet(wp)) fetched += 1;
+            }
+            if (
+                t.linkedPrUrl &&
+                (await this.vcs.checkPullRequestMerged(wp, t.linkedPrUrl)).merged
+            ) {
+                await this.#handleThreadSettle(t.id, false).catch(() => undefined);
+                this.#emitItem(t, {
+                    kind: "system_notice",
+                    id: `notice:pr-merged:${randomUUID()}`,
+                    level: "info",
+                    text: `Linked PR merged (${t.linkedPrUrl}); thread automatically settled.`,
+                });
+                settledPrs.push(t.id);
+            }
+        }
+        return { fetched, settledPrs };
     }
     async close(): Promise<void> {
+        this.#closed = true;
+        this.#instancesInFlight = undefined;
+        for (const t of this.#timers.values()) clearTimeout(t);
+        this.#timers.clear();
+        this.#keepAwake.dispose();
+        this.#bgCompaction.clear();
         this.eventKernel.close();
         this.providerStatus.close();
         await this.channels.stop();
@@ -936,6 +1180,8 @@ export class HarnessOrchestrator {
             this.#pendingDriverTurns,
             this.#queuedTurnsByThread,
             this.#threadToolSurfaceStats,
+            this.#diffCache,
+            this.#diffInFlight,
         ])
             m.clear();
         await this.effects.close();
@@ -1058,11 +1304,9 @@ export class HarnessOrchestrator {
         }) as BridgeScopeGrant;
     }
     async getShellSnapshot(): Promise<C.ShellSnapshot> {
-        const [drivers, instances, skills] = await Promise.all([
-            this.getDriverStatuses(),
-            this.getInstanceStatuses(),
-            this.getDiscoveredSkills(),
-        ]);
+        const drivers = this.providerStatus.getStatuses();
+        const instances = this.#getInstancesForSnapshot();
+        const skills = await this.#getSkillsForSnapshot();
         return this.store.getShellSnapshot({
             drivers,
             instances,
@@ -1076,11 +1320,16 @@ export class HarnessOrchestrator {
     async getThreadDetail(threadId: string): Promise<C.ThreadDetailSnapshot | undefined> {
         const thread = this.store.getThread(threadId);
         if (!thread) return undefined;
-        const diff = await this.getThreadDiff(threadId).catch(() => []);
+        const cached = this.#diffCache.get(threadId);
+        const diff = cached?.diff ?? [];
+        if (!cached || Date.now() - cached.fetchedAt >= DIFF_CACHE_TTL_MS) {
+            this.#refreshDiffInBackground(thread);
+        }
         const base = this.store.getThreadDetail(threadId, diff, {
             availableCommands:
                 this.#threadAvailableCommands.get(threadId) ??
                 this.store.getThreadAvailableCommands(threadId),
+            preparedCompactionReady: this.#bgCompaction.hasValid(thread),
         });
         if (!base) return undefined;
         const policy = this.getEffectivePermissionPolicy(thread);
@@ -1093,6 +1342,47 @@ export class HarnessOrchestrator {
                     this.isControlConnected(),
             },
         };
+    }
+    #refreshDiffInBackground(thread: C.ThreadRecord): void {
+        if (this.#closed || this.#diffInFlight.has(thread.id)) return;
+        const prevJson = JSON.stringify(this.#diffCache.get(thread.id)?.diff ?? []);
+        const task = this.getThreadDiff(thread.id)
+            .then((files) => {
+                if (this.#closed) return files;
+                this.#diffCache.set(thread.id, { diff: files, fetchedAt: Date.now() });
+                if (JSON.stringify(files) !== prevJson) {
+                    const latest = this.store.getThread(thread.id);
+                    if (latest) this.#emitDiff(latest, files);
+                }
+                return files;
+            })
+            .catch(() => [] as C.DiffFileRecord[])
+            .finally(() => {
+                if (this.#diffInFlight.get(thread.id) === task)
+                    this.#diffInFlight.delete(thread.id);
+            });
+        this.#diffInFlight.set(thread.id, task);
+    }
+    async #getSkillsForSnapshot(): Promise<C.SlashCommandDescriptor[]> {
+        const roots = this.#listLocalProjectRoots();
+        const cached = this.skillScanner.getCached(roots);
+        if (cached) {
+            if (!cached.fresh && !this.#closed)
+                void this.skillScanner.scan(roots, true).catch(() => undefined);
+            return cached.skills;
+        }
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        try {
+            return await Promise.race([
+                this.skillScanner.scan(roots).catch(() => [] as C.SlashCommandDescriptor[]),
+                new Promise<C.SlashCommandDescriptor[]>((resolve) => {
+                    timer = setTimeout(() => resolve([]), COLD_SKILLS_WAIT_MS);
+                    timer.unref?.();
+                }),
+            ]);
+        } finally {
+            if (timer !== undefined) clearTimeout(timer);
+        }
     }
     invalidateDriverStatusCache = (): void => this.providerStatus.invalidateMemoryCache();
     getDriverStatuses = (force = false): Promise<C.DriverStatusEntry[]> =>
@@ -1174,23 +1464,57 @@ export class HarnessOrchestrator {
             ? { isLocalHost: true, resolvedName: "local", kind: "local", homeDirectory: homedir() }
             : { isLocalHost: false, resolvedName: trimmed };
     }
+    #toInstanceStatuses(
+        entries: readonly ControlInstanceInfo[],
+        controlConnected: boolean,
+    ): C.InstanceStatusEntry[] {
+        return controlConnected && entries.length
+            ? entries.map(
+                  (e) =>
+                      compactObj({
+                          name: e.name,
+                          ready: e.ready,
+                          kind: e.kind,
+                          homeDirectory: e.homeDirectory,
+                          remoteAllowed: e.remoteAllowed,
+                      }) as C.InstanceStatusEntry,
+              )
+            : [{ name: "local", ready: true, kind: "local", homeDirectory: homedir() }];
+    }
+    #refreshInstancesInBackground(): void {
+        if (this.#closed || !this.#controlClient || this.#instancesInFlight) return;
+        const task = this.getInstanceStatuses()
+            .catch(() => this.#toInstanceStatuses([], false))
+            .finally(() => {
+                if (this.#instancesInFlight === task) this.#instancesInFlight = undefined;
+            });
+        this.#instancesInFlight = task;
+    }
+    #getInstancesForSnapshot(): C.InstanceStatusEntry[] {
+        if (!this.#controlClient) return this.#toInstanceStatuses([], false);
+        if (this.#instanceCache) {
+            if (Date.now() >= this.#instanceCache.expiresAt) this.#refreshInstancesInBackground();
+            return this.#toInstanceStatuses(
+                this.#instanceCache.entries,
+                this.#instanceCache.controlConnected,
+            );
+        }
+        const fallback = this.#toInstanceStatuses([], false);
+        if (this.#lastBroadcastInstancesKey === undefined) {
+            this.#lastBroadcastInstancesKey = JSON.stringify({
+                controlConnected: false,
+                statuses: fallback,
+            });
+        }
+        this.#refreshInstancesInBackground();
+        return fallback;
+    }
     async getInstanceStatuses(): Promise<C.InstanceStatusEntry[]> {
         const { entries, controlConnected } = await this.#fetchControlInstances(true);
-        const statuses: C.InstanceStatusEntry[] =
-            controlConnected && entries.length
-                ? entries.map(
-                      (e) =>
-                          compactObj({
-                              name: e.name,
-                              ready: e.ready,
-                              kind: e.kind,
-                              homeDirectory: e.homeDirectory,
-                              remoteAllowed: e.remoteAllowed,
-                          }) as C.InstanceStatusEntry,
-                  )
-                : [{ name: "local", ready: true, kind: "local", homeDirectory: homedir() }];
+        const statuses = this.#toInstanceStatuses(entries, controlConnected);
         const key = JSON.stringify({ controlConnected, statuses });
         if (
+            !this.#closed &&
             this.#lastBroadcastInstancesKey !== undefined &&
             this.#lastBroadcastInstancesKey !== key
         ) {
@@ -1574,9 +1898,13 @@ export class HarnessOrchestrator {
                 fail("invalid_request", formatErrorMessage(e));
             }
         }
-        return await this.#withThreadVcs(threadId, (vcs, wp) =>
+        const files = await this.#withThreadVcs(threadId, (vcs, wp) =>
             vcs.getWorkingDiff(wp, safeBase, { ignoreWhitespace }),
         ).catch(() => []);
+        if (!safeBase && !ignoreWhitespace && !this.#closed) {
+            this.#diffCache.set(threadId, { diff: files, fetchedAt: Date.now() });
+        }
+        return files;
     }
     async #runVcsMutation(
         threadId: string,
@@ -1641,6 +1969,31 @@ export class HarnessOrchestrator {
             vcs.commitChanges(wp, trimmed, stageAll),
         );
     };
+    pushThreadChanges = (threadId: string): Promise<C.VcsMutationResult> =>
+        this.#runVcsMutation(threadId, "vcs.push_failed", (vcs, wp) => vcs.pushChanges(wp));
+    async createThreadPullRequest(
+        threadId: string,
+        opts: {
+            readonly title: string;
+            readonly body?: string;
+            readonly base?: string;
+            readonly draft?: boolean;
+        },
+    ): Promise<C.VcsMutationResult> {
+        const res = await this.#runVcsMutation(threadId, "vcs.pr_failed", (vcs, wp) =>
+            vcs.createPullRequest(wp, opts),
+        );
+        if (res.ok && res.prUrl) this.#patchThread(threadId, { linkedPrUrl: res.prUrl });
+        return res;
+    }
+    async generateThreadCommitMessage(threadId: string): Promise<{ message: string }> {
+        const thread = this.#requireThread(threadId);
+        const text =
+            (await this.getThreadDiff(threadId))
+                .map((f) => f.patch || `${f.status} ${f.path}`)
+                .join("\n\n") || thread.title;
+        return { message: await this.#generateTextForThread(thread, "commit_message", text) };
+    }
     getThreadVcsStatus = (threadId: string): Promise<C.VcsStatusResponse> =>
         this.#withThreadVcs(threadId, (vcs, wp) => vcs.getStatus(wp)).catch(() => ({
             isGitRepo: false,
@@ -1846,22 +2199,34 @@ export class HarnessOrchestrator {
             case "thread.terminate":
                 return await this.#handleThreadTerminate(cmd.threadId, cmd.reason);
             case "thread.rollback":
-                return await this.#handleThreadRollback(cmd.threadId, cmd.turnId);
+                return await this.#handleThreadRollback(cmd.threadId, cmd.turnId, cmd.restoreFiles);
+            case "thread.edit_and_resend":
+                return await this.#handleThreadEditAndResend(cmd);
             case "thread.switch_driver": {
                 const th = this.#requireThread(cmd.threadId);
                 const cfg = this.#resolveDriverConfig(cmd.driverInstanceId);
                 const kindChanged = cfg.driver !== th.driverKind;
-                const updated: C.ThreadRecord = {
-                    ...th,
+                const items = this.store.listItems(th.id);
+                const basePatch: Partial<C.ThreadRecord> = {
                     driverInstanceId: cfg.id,
                     driverKind: cfg.driver,
                     model: cmd.model ?? cfg.model ?? (kindChanged ? undefined : th.model),
-                    ...(kindChanged ? { externalSessionId: undefined } : {}),
-                    updatedAt: new Date().toISOString(),
                 };
+                const updated =
+                    (kindChanged || cfg.id !== th.driverInstanceId) && items.length
+                        ? this.#applyPortableHandoff(th, items, {
+                              resetExternal: true,
+                              priorSummary: th.compactionSummary,
+                              extra: basePatch,
+                          })
+                        : (this.#bgCompaction.invalidate(th.id),
+                          this.#clearTimer(`idle-compact:${th.id}`),
+                          this.#patchThread(th, {
+                              ...basePatch,
+                              ...(kindChanged ? { externalSessionId: undefined } : {}),
+                          })!);
                 this.#threadAvailableCommands.delete(updated.id);
                 this.#threadToolSurfaceStats.delete(updated.id);
-                this.#emitThread(updated);
                 this.#emit(
                     { type: "thread.commands_updated", threadId: updated.id, commands: [] },
                     threadScope(updated),
@@ -1885,7 +2250,11 @@ export class HarnessOrchestrator {
                 return { threadId: th.id, projectId: proj.id };
             }
             case "thread.fork":
-                return await this.#handleThreadFork(cmd.threadId, cmd.title);
+                return await this.#handleThreadFork(cmd);
+            case "thread.settle":
+                return await this.#handleThreadSettle(cmd.threadId, cmd.unsettle === true);
+            case "thread.regenerate_title":
+                return await this.#handleRegenerateTitle(cmd.threadId);
             case "thread.clear":
                 return await this.#handleThreadClear(cmd.threadId);
             case "vcs.switch_branch":
@@ -1905,6 +2274,7 @@ export class HarnessOrchestrator {
                         questionId: cmd.questionId,
                         selectedOptionIds: cmd.selectedOptionIds,
                         answer: cmd.answer,
+                        attachments: normalizeAttachments(cmd.attachments),
                         cancelled: cmd.cancelled,
                     }),
                 );
@@ -2053,6 +2423,7 @@ export class HarnessOrchestrator {
                     cmd.type === "settings.update"
                         ? this.store.updateGlobalSettings(cmd.patch)
                         : this.store.resetGlobalSettings();
+                this.#keepAwake.setEnabled(settings.keepAwakeWhileRunning);
                 this.#threadToolSurfaceStats.clear();
                 this.#emit({ type: "settings.updated", settings });
                 return { settings } as unknown as C.JsonValue;
@@ -2213,6 +2584,20 @@ export class HarnessOrchestrator {
             allowedInstances: allowedInstances ? [...allowedInstances] : undefined,
             attachedEnvironments: attachedEnvironments?.map((e) => ({ ...e })),
             worktreeBaseRef: pickNullable(cmd.worktreeBaseRef, ex?.worktreeBaseRef),
+            worktreeSubmodules: pickNullable(cmd.worktreeSubmodules, ex?.worktreeSubmodules),
+            worktreeSparsePatternsPath: pickNullable(
+                cmd.worktreeSparsePatternsPath,
+                ex?.worktreeSparsePatternsPath,
+            ),
+            worktreeRetentionLimit: pickNullable(
+                cmd.worktreeRetentionLimit,
+                ex?.worktreeRetentionLimit,
+            ),
+            textGenDriverInstanceId: pickNullable(
+                cmd.textGenDriverInstanceId,
+                ex?.textGenDriverInstanceId,
+            ),
+            textGenModel: pickNullable(cmd.textGenModel, ex?.textGenModel),
             approvalRules: approvalRules ? [...approvalRules] : undefined,
             scripts: scripts ? [...scripts] : undefined,
         });
@@ -2222,6 +2607,8 @@ export class HarnessOrchestrator {
     }
     async #cleanupThreadResources(thread: C.ThreadRecord): Promise<void> {
         await this.#handleThreadAbort(thread.id).catch(() => undefined);
+        this.#clearThreadTimers(thread.id);
+        this.#bgCompaction.invalidate(thread.id);
         this.bridge.revokeThreadScopes(thread.id);
         this.approvals.clearThreadSessionApprovals(thread.id);
         this.questions.cancelThreadQuestions(thread.id);
@@ -2229,6 +2616,7 @@ export class HarnessOrchestrator {
         this.#abortEpochs.delete(thread.id);
         this.#threadAvailableCommands.delete(thread.id);
         this.#threadToolSurfaceStats.delete(thread.id);
+        this.#diffCache.delete(thread.id);
         if (
             thread.target.worktree &&
             (await this.resolveInstanceLocality(thread.target.instance)).isLocalHost
@@ -2401,12 +2789,15 @@ export class HarnessOrchestrator {
             );
         }
         const gs = this.store.getGlobalSettings();
+        let createdWorktree = false;
+        let repoCfg: RepoHarnessConfig | undefined;
         if (
             (cmd.worktree ?? project.gitWorktreeDefault ?? gs.defaultWorktree) === true &&
             !target.worktree &&
             loc.isLocalHost &&
             (await this.vcs.isGitRepo(target.path))
         ) {
+            repoCfg = await loadRepoConfig(target.path);
             const safe = sanitizeWtName(parseAgentPath(path).name);
             const suf = randomUUID().slice(0, 8);
             target = {
@@ -2416,13 +2807,21 @@ export class HarnessOrchestrator {
                     `harness/${sid}/${safe}-${suf}`,
                     join(this.#dataDir, "worktrees", project.id, `${sid}-${safe}-${suf}`),
                     project.worktreeBaseRef,
+                    compactObj({
+                        submodules: project.worktreeSubmodules ?? repoCfg?.worktreeSubmodules,
+                        sparsePatternsPath:
+                            project.worktreeSparsePatternsPath ??
+                            repoCfg?.worktreeSparsePatternsPath,
+                    }),
                 ),
             };
+            createdWorktree = true;
         }
         const drv = this.registry.get(drvCfg.driver);
         const executionMode: C.ExecutionMode =
             cmd.executionMode ??
             project.defaultExecutionMode ??
+            repoCfg?.defaultThreadEnvMode ??
             (!loc.isLocalHost && drv?.capabilities.disableBuiltinTools
                 ? "devshell-strict"
                 : (drvCfg.defaultExecutionMode ?? gs.defaultExecutionMode));
@@ -2477,13 +2876,55 @@ export class HarnessOrchestrator {
             target,
             title: cmd.title?.trim() || parseAgentPath(path).name,
             pendingApprovalCount: 0,
+            isSideChat: cmd.isSideChat === true ? (true as const) : undefined,
+            groupId: cmd.groupId,
+            groupName: cmd.groupName,
             isBot: cmd.isBot === true ? (true as const) : undefined,
             botPersona: cmd.botPersona,
             createdAt: now,
             updatedAt: now,
         }) as C.ThreadRecord;
         this.#emitThread(thread, "thread.created");
+        if (createdWorktree && target.worktree)
+            this.#enqueueLifecycleScripts(
+                thread,
+                target.worktree.path,
+                "runOnWorktreeCreate",
+                project,
+                repoCfg,
+            );
         return { threadId: thread.id, sid: thread.sid, path: thread.path };
+    }
+    #enqueueLifecycleScripts(
+        thread: C.ThreadRecord,
+        workPath: string,
+        flag: "runOnWorktreeCreate" | "runOnSettle",
+        project?: C.ProjectRecord,
+        repoCfg?: RepoHarnessConfig,
+    ): void {
+        const seen = new Set<string>();
+        const scripts = [...(project?.scripts ?? []), ...(repoCfg?.scripts ?? [])].filter(
+            (s) =>
+                s[flag] && s.command.trim() && !seen.has(s.command) && (seen.add(s.command), true),
+        );
+        if (!scripts.length) return;
+        void this.effects
+            .enqueue("vcs", thread.id, async () => {
+                for (const s of scripts)
+                    await this.#execLocalCommand(workPath, s.command).catch(() => undefined);
+            })
+            .catch(() => undefined);
+    }
+    #scheduleSnoozeWake(thread: C.ThreadRecord): void {
+        const key = `snooze:${thread.id}`;
+        this.#clearTimer(key);
+        const wakeMs = thread.snoozedUntil ? Date.parse(thread.snoozedUntil) : NaN;
+        if (!Number.isFinite(wakeMs)) return;
+        this.#setTimer(key, Math.max(0, wakeMs - Date.now()), () => {
+            const cur = this.store.getThread(thread.id);
+            if (cur?.snoozedUntil)
+                this.#patchThread(cur, { snoozedUntil: undefined, unread: true });
+        });
     }
     #handleThreadUpdate(cmd: Extract<C.HarnessCommand, { type: "thread.update" }>): C.JsonValue {
         const ex = this.#requireThread(cmd.threadId);
@@ -2500,30 +2941,45 @@ export class HarnessOrchestrator {
                           curPolicy.boundary.executionMode,
                   }
                 : ex.capabilityBoundary;
-        const nextLifecycle =
-            cmd.archived === undefined
-                ? ex.lifecycle
-                : cmd.archived
-                  ? "archived"
-                  : ex.lifecycle === "archived"
-                    ? "alive"
-                    : ex.lifecycle;
-        const { botPersona: _bp, isBot: _ib, ...rest } = ex;
-        const updated = compactObj({
-            ...rest,
+        const nextLifecycle: C.ThreadLifecycle =
+            cmd.archived !== undefined
+                ? cmd.archived
+                    ? "archived"
+                    : ex.lifecycle === "archived"
+                      ? "alive"
+                      : ex.lifecycle
+                : cmd.settled !== undefined
+                  ? cmd.settled
+                      ? "settled"
+                      : ex.lifecycle === "settled"
+                        ? "alive"
+                        : ex.lifecycle
+                  : ex.lifecycle;
+        const updated = this.#patchThread(ex, {
             lifecycle: nextLifecycle,
             executionMode: cmd.executionMode ?? ex.executionMode,
             updatedAt: now,
             title: cmd.title !== undefined ? cmd.title.trim() || ex.title : ex.title,
             pinned: cmd.pinned ?? ex.pinned,
             unread: cmd.unread ?? ex.unread,
+            snoozedUntil: pickNullable(cmd.snoozedUntil, ex.snoozedUntil),
+            groupId: pickNullable(cmd.groupId, ex.groupId),
+            groupName: pickNullable(cmd.groupName, ex.groupName),
+            usageLimitAutoResume: cmd.usageLimitAutoResume ?? ex.usageLimitAutoResume,
             approvalProfile: cmd.approvalProfile ?? ex.approvalProfile,
             reasoningEffort: cmd.reasoningEffort ?? ex.reasoningEffort,
             capabilityBoundary: nextBoundary,
             isBot: (cmd.isBot ?? ex.isBot) === true ? (true as const) : undefined,
             botPersona: cmd.botPersona === null ? undefined : (cmd.botPersona ?? ex.botPersona),
-        }) as C.ThreadRecord;
-        this.#emitThread(updated);
+        })!;
+        if (cmd.title !== undefined && cmd.title.trim() && cmd.title.trim() !== ex.title)
+            this.#autoTitledThreads.delete(ex.id);
+        if (cmd.snoozedUntil !== undefined) this.#scheduleSnoozeWake(updated);
+        if (cmd.usageLimitAutoResume === false) this.#clearTimer(`limit-resume:${updated.id}`);
+        if (cmd.archived === true)
+            for (const c of this.store.listChildThreads(updated.id))
+                if (c.isSideChat && c.lifecycle !== "archived")
+                    this.#patchThread(c, { lifecycle: "archived", updatedAt: now });
         const permsChanged =
             cmd.approvalProfile !== undefined ||
             cmd.executionMode !== undefined ||
@@ -2599,60 +3055,225 @@ export class HarnessOrchestrator {
             ...(descendants.length ? { deletedDescendantIds: descendants.map((d) => d.id) } : {}),
         };
     }
-    async #handleThreadFork(threadId: string, title?: string): Promise<C.JsonValue> {
-        const src = this.#requireThread(threadId);
+    async #handleThreadFork(
+        cmd: Extract<C.HarnessCommand, { type: "thread.fork" }>,
+    ): Promise<C.JsonValue> {
+        const src = this.#requireThread(cmd.threadId);
+        const now = new Date().toISOString();
+        let srcItems = this.store.listItems(src.id);
+        if (cmd.fromTurnId) {
+            const turns = this.store.listTurns(src.id);
+            const idx = turns.findIndex((t) => t.id === cmd.fromTurnId);
+            if (idx === -1)
+                fail("turn.not_found", `Turn "${cmd.fromTurnId}" not found on thread "${src.id}".`);
+            const removed = new Set(turns.slice(idx + 1).map((t) => t.id));
+            const kept = new Set(turns.slice(0, idx + 1).map((t) => t.id));
+            const cutoff = srcItems.reduce(
+                (m, i) => (i.turnId && kept.has(i.turnId) ? Math.max(m, i.seq) : m),
+                0,
+            );
+            srcItems = srcItems.filter(
+                (i) => (!i.turnId || !removed.has(i.turnId)) && (cutoff === 0 || i.seq <= cutoff),
+            );
+        }
+        const isSideChat = cmd.sideChat === true;
+        const targetDrvCfg = this.#resolveDriverConfig(
+            cmd.driverInstanceId ?? src.driverInstanceId,
+        );
+        const sameDriverInst = targetDrvCfg.id === src.driverInstanceId;
+        let groupId = cmd.groupId ?? src.groupId;
+        let groupName = cmd.groupName ?? src.groupName;
+        if (!isSideChat && !groupId) {
+            groupId = randomUUID();
+            groupName ??= src.title;
+            this.#patchThread(src, { groupId, groupName, updatedAt: now });
+        }
         const created = (await this.#handleThreadCreate(
             compactObj({
                 type: "thread.create" as const,
                 projectId: src.projectId,
-                title: title?.trim() || `${src.title} (fork)`,
+                parentThreadId: isSideChat ? src.id : undefined,
+                name: isSideChat ? `side-${randomUUID().slice(0, 6)}` : undefined,
+                title: cmd.title?.trim() || `${src.title} (${isSideChat ? "side chat" : "fork"})`,
                 origin: src.origin,
-                driverInstanceId: src.driverInstanceId,
+                driverInstanceId: targetDrvCfg.id,
                 executionMode: src.executionMode,
-                target: { instance: src.target.instance, path: src.target.path },
-                model: src.model,
+                target:
+                    isSideChat && !cmd.worktree && src.target.worktree
+                        ? { ...src.target, worktree: { ...src.target.worktree } }
+                        : { instance: src.target.instance, path: src.target.path },
+                worktree: cmd.worktree === true,
+                model: cmd.model ?? (sameDriverInst ? src.model : targetDrvCfg.model),
                 reasoningEffort: src.reasoningEffort,
                 approvalProfile: src.approvalProfile,
                 capabilityBoundary: src.capabilityBoundary,
+                isSideChat: isSideChat ? true : undefined,
+                groupId: isSideChat ? undefined : groupId,
+                groupName: isSideChat ? undefined : groupName,
             }),
         )) as { threadId: string; sid: string; path: string };
-        const forked = this.#requireThread(created.threadId);
-        const now = new Date().toISOString();
+        const forked = this.#patchThread(this.#requireThread(created.threadId), {
+            forkedFromThreadId: src.id,
+            forkedFromTurnId: cmd.fromTurnId,
+            updatedAt: now,
+        })!;
         const cloned: C.StepItem[] = [];
-        let lastSeq = 0;
-        for (const item of this.store.listItems(src.id)) {
+        for (const item of srcItems) {
             if (item.kind === "approval") continue;
-            lastSeq = this.store.nextItemSeq(forked.id);
             const next: C.StepItem = {
                 ...item,
                 id: `fork:${randomUUID()}`,
                 threadId: forked.id,
-                seq: lastSeq,
+                seq: this.store.nextItemSeq(forked.id),
                 createdAt: now,
             };
             cloned.push(next);
             this.#emit({ type: "item.appended", item: next }, threadScope(forked));
         }
-        const drv = this.registry.get(this.#resolveDriverConfig(src.driverInstanceId).driver);
-        if (drv && !drv.capabilities.fork && (cloned.length || src.compactionSummary?.trim())) {
-            const handoff = summarizeItems(cloned, src.compactionSummary, {
-                userLabel: `Recent user messages from forked thread "${src.title}"`,
-                userCount: 5,
-                userChars: 300,
-                asstCount: 2,
-                asstChars: 800,
-                priorChars: 1_200,
-                joiner: "\n\n",
+        const drv = this.registry.get(targetDrvCfg.driver);
+        const nativeRes =
+            sameDriverInst && !cmd.fromTurnId && drv?.capabilities.fork && drv.forkSession
+                ? await drv.forkSession(targetDrvCfg, src, forked).catch(() => undefined)
+                : undefined;
+        if (nativeRes?.forked && nativeRes.externalSessionId) {
+            this.#patchThread(forked.id, {
+                externalSessionId: nativeRes.externalSessionId,
+                updatedAt: now,
             });
-            if (handoff)
-                this.#emitThread({
-                    ...(this.store.getThread(forked.id) ?? forked),
-                    compactionSummary: handoff,
-                    ...(lastSeq > 0 ? { compactedUpToSeq: lastSeq } : {}),
-                    updatedAt: now,
-                });
+        } else if (cloned.length || src.compactionSummary?.trim()) {
+            this.#applyPortableHandoff(this.store.getThread(forked.id) ?? forked, cloned, {
+                clearIdle: false,
+                sourceThreadId: src.id,
+                sourceLabel: src.title,
+                priorSummary: src.compactionSummary,
+                extra: { updatedAt: now },
+            });
         }
-        return { threadId: forked.id, sid: forked.sid, path: forked.path, sourceThreadId: src.id };
+        return compactObj({
+            threadId: forked.id,
+            sid: forked.sid,
+            path: forked.path,
+            sourceThreadId: src.id,
+            forkedFromTurnId: cmd.fromTurnId,
+            isSideChat: isSideChat ? true : undefined,
+            groupId: isSideChat ? undefined : groupId,
+        });
+    }
+    async #handleThreadSettle(threadId: string, unsettle: boolean): Promise<C.JsonValue> {
+        const th = this.#requireThread(threadId);
+        if (unsettle) {
+            const next = this.#patchThread(th, {
+                lifecycle: th.lifecycle === "settled" ? "alive" : th.lifecycle,
+            })!;
+            return { threadId: th.id, lifecycle: next.lifecycle };
+        }
+        await this.#drainActiveForMutation(threadId);
+        this.#clearThreadTimers(threadId);
+        this.#bgCompaction.invalidate(threadId);
+        const updated = this.#patchThread(th, { lifecycle: "settled" })!;
+        const project = this.store.getProject(th.projectId);
+        if ((await this.resolveInstanceLocality(th.target.instance)).isLocalHost) {
+            const repoCfg = await loadRepoConfig(th.target.path);
+            const workPath = th.target.worktree?.path ?? th.target.path;
+            if (workPath)
+                this.#enqueueLifecycleScripts(updated, workPath, "runOnSettle", project, repoCfg);
+            const limit = project?.worktreeRetentionLimit ?? repoCfg?.worktreeRetentionLimit;
+            if (project && limit && limit > 0) {
+                const settledWithWt = this.store
+                    .listThreads({ projectId: project.id })
+                    .filter((t) => t.lifecycle === "settled" && Boolean(t.target.worktree))
+                    .sort((a, b) => a.updatedAt.localeCompare(b.updatedAt));
+                for (const old of settledWithWt.slice(0, Math.max(0, settledWithWt.length - limit)))
+                    await this.vcs
+                        .removeWorktree(
+                            old.target.path,
+                            old.target.worktree!.path,
+                            old.target.worktree!.branch,
+                            join(this.#dataDir, "worktrees"),
+                        )
+                        .catch(() => undefined);
+            }
+        }
+        return { threadId: th.id, lifecycle: "settled" };
+    }
+    async #generateTextForThread(
+        thread: C.ThreadRecord,
+        kind: LightweightTextKind,
+        text: string,
+        instructions?: string,
+    ): Promise<string> {
+        const gs = this.store.getGlobalSettings();
+        const project = this.store.getProject(thread.projectId);
+        const explicitId = project?.textGenDriverInstanceId ?? gs.textGenDriverInstanceId;
+        const explicitModel = project?.textGenModel ?? gs.textGenModel;
+        const rank: Record<C.DriverKind, number> = { native: 0, claude: 1, codex: 2, acp: 3 };
+        const seen = new Set<string>();
+        const candidates: Array<{
+            cfg: C.DriverInstanceConfig;
+            gen: NonNullable<EngineDriver["generateText"]>;
+            model?: string;
+        }> = [];
+        const add = (cfg: C.DriverInstanceConfig | undefined, modelOverride?: string) => {
+            if (!cfg?.enabled || seen.has(cfg.id)) return;
+            const drv = this.registry.get(cfg.driver);
+            if (!drv?.generateText) return;
+            seen.add(cfg.id);
+            candidates.push({
+                cfg,
+                gen: drv.generateText.bind(drv),
+                model: modelOverride ?? cfg.model,
+            });
+        };
+        if (explicitId) add(this.store.getDriverConfig(explicitId), explicitModel);
+        add(this.store.getDriverConfig(thread.driverInstanceId));
+        const others = this.store
+            .listDriverConfigs()
+            .filter((c) => c.enabled && !seen.has(c.id))
+            .sort(
+                (a, b) =>
+                    (isMockDriver(a) ? 1 : 0) - (isMockDriver(b) ? 1 : 0) ||
+                    (rank[a.driver] ?? 9) - (rank[b.driver] ?? 9),
+            );
+        for (const c of others) add(c);
+
+        return await generateLightweightText(
+            kind,
+            compactObj({ text, instructions }) as { text: string; instructions?: string },
+            candidates.length
+                ? async (p, s) => {
+                      for (const { cfg, gen, model } of candidates) {
+                          try {
+                              const out = await gen(model ? { ...cfg, model } : cfg, p, s);
+                              if (out?.trim()) return out;
+                          } catch {
+                              /* try next candidate */
+                          }
+                      }
+                      return undefined;
+                  }
+                : undefined,
+        );
+    }
+    async #handleRegenerateTitle(threadId: string): Promise<C.JsonValue> {
+        const th = this.#requireThread(threadId);
+        const items = this.store.listItems(threadId);
+        const firstUser = items.find(
+            (i): i is C.UserMessageStepItem => i.kind === "user_message" && Boolean(i.text.trim()),
+        );
+        const firstAsst = items.find(
+            (i): i is C.AssistantMessageStepItem =>
+                i.kind === "assistant_message" && Boolean(i.text.trim()),
+        );
+        const src = [firstUser?.text, firstAsst?.text?.slice(0, 400)].filter(Boolean).join("\n\n");
+        const title = await this.#generateTextForThread(
+            th,
+            "thread_title",
+            src || th.title,
+            this.store.getGlobalSettings().titleInstructions,
+        );
+        this.#patchThread(threadId, { title });
+        this.#autoTitledThreads.add(threadId);
+        return { threadId, title };
     }
     async #drainActiveForMutation(threadId: string): Promise<void> {
         if (
@@ -2683,17 +3304,60 @@ export class HarnessOrchestrator {
             threadScope(thread),
         );
         this.approvals.clearThreadSessionApprovals(threadId);
-        const {
-            externalSessionId: _e,
-            totalTokens: _t,
-            latestInputTokens: _i,
-            latestCachedTokens: _c,
-            latestOutputTokens: _o,
-            lastTurnId: _l,
-            ...rest
-        } = this.store.getThread(threadId) ?? thread;
-        this.#emitThread({ ...rest, runState: "idle", updatedAt: new Date().toISOString() });
+        this.#bgCompaction.invalidate(threadId);
+        this.#clearTimer(`idle-compact:${threadId}`);
+        this.#clearTimer(`limit-resume:${threadId}`);
+        this.#patchThread(this.store.getThread(threadId) ?? thread, {
+            externalSessionId: undefined,
+            totalTokens: undefined,
+            latestInputTokens: undefined,
+            latestCachedTokens: undefined,
+            latestOutputTokens: undefined,
+            lastTurnId: undefined,
+            compactionSummary: undefined,
+            compactedUpToSeq: undefined,
+            promptCacheExpiresAt: undefined,
+            usageLimitResetAt: undefined,
+            restartNote: undefined,
+            runState: "idle",
+        });
         return { threadId, cleared: true, removedTurnIds, removedItemIds };
+    }
+    async #findThreadsSharingPath(
+        workPath: string,
+        excludeId?: string,
+        activeOnly = false,
+    ): Promise<C.ThreadRecord[]> {
+        const targetReal = await realpath(workPath).catch(() => resolve(workPath));
+        const matches: C.ThreadRecord[] = [];
+        for (const t of this.store.listThreads()) {
+            if (t.id === excludeId || t.lifecycle !== "alive") continue;
+            if (
+                activeOnly &&
+                !ACTIVE_CHECKOUT_STATES.has(t.runState) &&
+                !this.#activeTurnControllers.has(t.id) &&
+                !this.#busyThreads.has(t.id)
+            )
+                continue;
+            const p = t.target.worktree?.path ?? t.target.path;
+            if (p && (await realpath(p).catch(() => resolve(p))) === targetReal) matches.push(t);
+        }
+        return matches;
+    }
+    async assertCheckoutIdle(workPath: string, excludeThreadId?: string): Promise<void> {
+        const conflicts = await this.#findThreadsSharingPath(workPath, excludeThreadId, true);
+        if (conflicts.length)
+            fail(
+                "vcs.checkout_busy",
+                `Cannot switch branch while active threads share this checkout: ${conflicts.map((t) => t.title || t.path).join(", ")}`,
+            );
+    }
+    async isCheckpointRestoreIsolated(thread: C.ThreadRecord): Promise<boolean> {
+        const wtPath = thread.target.worktree?.path;
+        return (
+            Boolean(wtPath) &&
+            (await this.#findThreadsSharingPath(wtPath!, thread.id, false)).length === 0
+        );
     }
     async #handleVcsSwitchBranch(
         cmd: Extract<C.HarnessCommand, { type: "vcs.switch_branch" }>,
@@ -2709,6 +3373,9 @@ export class HarnessOrchestrator {
         let threadRef!: C.ThreadRecord;
         const result = await this.#withThreadVcs(cmd.threadId, async (vcs, workPath, thread) => {
             threadRef = thread;
+            if ((await this.resolveInstanceLocality(thread.target.instance)).isLocalHost) {
+                await this.assertCheckoutIdle(workPath, thread.id);
+            }
             try {
                 return await vcs.switchBranch(
                     workPath,
@@ -2722,7 +3389,7 @@ export class HarnessOrchestrator {
         this.#emitDiff(threadRef, await this.getThreadDiff(threadRef.id).catch(() => []));
         return { threadId: threadRef.id, branch: result.branch, created: result.created };
     }
-    async #handleThreadCompact(threadId: string): Promise<C.JsonValue> {
+    async #handleThreadCompact(threadId: string, isIdle = false): Promise<C.JsonValue> {
         const thread = this.#requireThread(threadId);
         const drvCfg = this.#resolveDriverConfig(thread.driverInstanceId);
         const drv = this.registry.get(drvCfg.driver);
@@ -2733,9 +3400,13 @@ export class HarnessOrchestrator {
                 i.seq > (thread.compactedUpToSeq ?? 0) &&
                 !(i.kind === "system_notice" && i.id.startsWith("notice:compact:")),
         );
+        const prepared = this.#bgCompaction.takeIfValid(thread);
         let driverCompacted = false;
         let driverSummary: string | undefined;
-        if (drv?.compactConversation) {
+        if (prepared) {
+            driverCompacted = true;
+            driverSummary = prepared.summary;
+        } else if (drv?.compactConversation) {
             const raw = await drv
                 .compactConversation(drvCfg, thread, undefined, recent)
                 .catch(() => false as const);
@@ -2760,21 +3431,39 @@ export class HarnessOrchestrator {
         const seq = this.store.nextItemSeq(thread.id);
         const now = new Date().toISOString();
         const noticeId = `notice:compact:${randomUUID()}`;
-        this.#emitThread({
-            ...thread,
-            compactionSummary: summaryText,
-            compactedUpToSeq: seq,
-            updatedAt: now,
-        });
+        this.#bgCompaction.invalidate(thread.id);
+        this.#clearTimer(`idle-compact:${thread.id}`);
+        let compactTurnId = thread.lastTurnId;
+        if (isIdle) {
+            compactTurnId = randomUUID();
+            const cTurn: C.TurnRecord = {
+                id: compactTurnId,
+                threadId: thread.id,
+                state: "completed",
+                inputText: "[idle compaction]",
+                mode: "followUp",
+                isCompaction: true,
+                startedAt: now,
+                finishedAt: now,
+            };
+            this.#emit({ type: "turn.started", turn: cTurn }, threadScope(thread));
+            this.#emit({ type: "turn.completed", turn: cTurn }, threadScope(thread));
+        }
+        const curThread =
+            this.#patchThread(thread.id, {
+                compactionSummary: summaryText,
+                compactedUpToSeq: seq,
+                updatedAt: now,
+            }) ?? thread;
         this.#emitItem(
-            thread,
+            curThread,
             compactObj({
                 kind: "system_notice",
                 id: noticeId,
                 seq,
                 level: "info",
                 text: summaryText,
-                turnId: thread.lastTurnId,
+                turnId: compactTurnId,
             }),
             now,
         );
@@ -2784,6 +3473,7 @@ export class HarnessOrchestrator {
             summary: summaryText,
             compactedUpToSeq: seq,
             driverCompacted,
+            ...(prepared ? { usedPreparedCompaction: true } : {}),
         };
     }
 
@@ -2991,23 +3681,48 @@ export class HarnessOrchestrator {
             ...(desc.length ? { terminatedDescendantIds: desc.map((d) => d.id) } : {}),
         };
     }
-    async #handleThreadRollback(threadId: string, turnId: string): Promise<C.JsonValue> {
+    async #handleThreadRollback(
+        threadId: string,
+        turnId: string,
+        restoreFiles?: boolean,
+    ): Promise<C.JsonValue> {
         const th = this.#requireThread(threadId);
         const drvCfg = this.#resolveDriverConfig(th.driverInstanceId);
         const drv = this.registry.require(drvCfg.driver);
-        assertCapabilities(drv, ["rollbackConversation"]);
+        if (restoreFiles === undefined) assertCapabilities(drv, ["rollbackConversation"]);
+        const isolated = await this.isCheckpointRestoreIsolated(th);
+        if (restoreFiles === true && !isolated)
+            fail(
+                "vcs.rollback_not_isolated",
+                "File restore requires an isolated worktree. Use conversation-only rewind instead.",
+            );
         await this.#drainActiveForMutation(threadId);
         await this.effects.drain("vcs", threadId);
         const targetTurn = this.store.getTurn(turnId);
         if (!targetTurn || targetTurn.threadId !== threadId)
             fail("turn.not_found", `Turn "${turnId}" not found on thread "${threadId}".`);
-        if (drv.rollbackConversation && !(await drv.rollbackConversation(drvCfg, th, turnId)))
+        const isSoftRewind = restoreFiles === false || !drv.capabilities.rollbackConversation;
+        if (
+            !isSoftRewind &&
+            drv.rollbackConversation &&
+            !(await drv.rollbackConversation(drvCfg, th, turnId)) &&
+            restoreFiles === undefined
+        )
             throw new DriverCapabilityError(drv.kind, ["rollbackConversation"]);
         const loc = await this.resolveInstanceLocality(th.target.instance);
         const workPath = th.target.worktree?.path ?? th.target.path;
-        const vcsRestored =
-            Boolean(targetTurn.checkpointRef && workPath && loc.isLocalHost) &&
-            (await this.vcs.restoreCheckpoint(workPath, targetTurn.checkpointRef!));
+        let vcsRestored = false;
+        if (
+            restoreFiles !== false &&
+            isolated &&
+            targetTurn.checkpointRef &&
+            workPath &&
+            loc.isLocalHost
+        ) {
+            if (th.target.worktree)
+                await this.vcs.restoreMissingWorktree(th.target.path, th.target.worktree);
+            vcsRestored = await this.vcs.restoreCheckpoint(workPath, targetTurn.checkpointRef);
+        }
         const { removedTurnIds, removedItemIds } = this.store.computeRollbackDelta(
             threadId,
             turnId,
@@ -3019,21 +3734,63 @@ export class HarnessOrchestrator {
                 targetTurnId: turnId,
                 removedTurnIds,
                 removedItemIds,
+                restoredFiles: vcsRestored,
             },
             threadScope(th),
         );
         this.approvals.clearThreadSessionApprovals(threadId);
+        this.#bgCompaction.invalidate(threadId);
+        this.#clearTimer(`idle-compact:${threadId}`);
         const refreshed = this.store.getThread(threadId);
-        if (refreshed) this.#emitThread(refreshed);
+        if (refreshed) {
+            if (isSoftRewind)
+                this.#applyPortableHandoff(refreshed, this.store.listItems(threadId), {
+                    resetExternal: true,
+                });
+            else this.#emitThread(refreshed);
+        }
         if (workPath) this.#emitDiff(th, await this.getThreadDiff(threadId).catch(() => []));
         this.#emitItem(th, {
             kind: "system_notice",
             id: `notice:rollback:${randomUUID()}`,
             turnId,
             level: "info",
-            text: `Rolled back thread to turn ${turnId}${vcsRestored ? " (VCS checkpoint restored)" : ""}.`,
+            text: `Rolled back thread to turn ${turnId}${vcsRestored ? " (VCS checkpoint restored)" : isSoftRewind ? " (conversation-only rewind)" : ""}.`,
         });
         return { threadId, turnId, vcsRestored, removedTurnIds, removedItemIds };
+    }
+    async #handleThreadEditAndResend(
+        cmd: Extract<C.HarnessCommand, { type: "thread.edit_and_resend" }>,
+    ): Promise<C.JsonValue> {
+        const th = this.#requireThread(cmd.threadId);
+        const turns = this.store.listTurns(cmd.threadId);
+        const idx = turns.findIndex((t) => t.id === cmd.turnId);
+        if (idx === -1)
+            fail("turn.not_found", `Turn "${cmd.turnId}" not found on thread "${cmd.threadId}".`);
+        if (idx === 0) {
+            if (cmd.restoreFiles === true && !(await this.isCheckpointRestoreIsolated(th)))
+                fail(
+                    "vcs.rollback_not_isolated",
+                    "File restore requires an isolated worktree. Use conversation-only rewind instead.",
+                );
+            await this.#handleThreadClear(cmd.threadId);
+        } else {
+            await this.#handleThreadRollback(
+                cmd.threadId,
+                turns[idx - 1]!.id,
+                cmd.restoreFiles ?? false,
+            );
+        }
+        return await this.#handleThreadSend(
+            compactObj({
+                type: "thread.send" as const,
+                threadId: cmd.threadId,
+                message: cmd.message,
+                attachments: cmd.attachments,
+                mode: "followUp" as const,
+            }),
+            false,
+        );
     }
 
     // ---- Turn Execution Pipeline ----
@@ -3119,7 +3876,12 @@ export class HarnessOrchestrator {
     #emitUsageUpdated(
         threadId: string,
         scope: EventScope,
-        usage?: { inputTokens?: number; outputTokens?: number; cachedTokens?: number },
+        usage?: {
+            inputTokens?: number;
+            outputTokens?: number;
+            cachedTokens?: number;
+            promptCacheExpiresAt?: string;
+        },
         contextWindow?: number,
     ): void {
         this.#emit(
@@ -3129,6 +3891,7 @@ export class HarnessOrchestrator {
                 latestInputTokens: usage?.inputTokens,
                 latestOutputTokens: usage?.outputTokens,
                 latestCachedTokens: usage?.cachedTokens,
+                promptCacheExpiresAt: usage?.promptCacheExpiresAt,
                 contextWindow,
             }),
             scope,
@@ -3270,6 +4033,7 @@ export class HarnessOrchestrator {
                     inputTokens: ev.inputTokens,
                     outputTokens: ev.outputTokens,
                     cachedTokens: ev.cachedTokens,
+                    promptCacheExpiresAt: ev.promptCacheExpiresAt,
                     contextWindow,
                 });
                 this.#emitUsageUpdated(threadId, scope, ev, contextWindow);
@@ -3348,6 +4112,28 @@ export class HarnessOrchestrator {
                     scope,
                 );
                 return;
+            case "thread_title_updated": {
+                if (!this.store.getGlobalSettings().autoTitleEnabled) return;
+                const title =
+                    ev.title
+                        .split(/\r?\n/u)
+                        .map((l) => l.trim())
+                        .find(Boolean)
+                        ?.replace(/\s+/gu, " ")
+                        .slice(0, 80)
+                        .trim() ?? "";
+                if (!title) return;
+                const latest = this.store.getThread(threadId);
+                if (
+                    !latest ||
+                    (!isDefaultThreadTitle(latest) && !this.#autoTitledThreads.has(threadId))
+                )
+                    return;
+                if (latest.title !== title) this.#patchThread(latest, { title });
+                this.#autoTitledThreads.add(threadId);
+                st.nativeTitleUpdated = true;
+                return;
+            }
         }
     }
     async #maybeSendChannelFallback(
@@ -3404,11 +4190,10 @@ export class HarnessOrchestrator {
                             kind: "diff_summary",
                             id: `diff:${turnId}`,
                             turnId,
-                            files: diff.map(({ path, additions, deletions, patch }) => ({
+                            files: diff.map(({ path, additions, deletions }) => ({
                                 path,
                                 additions,
                                 deletions,
-                                patch,
                             })),
                             checkpointRef,
                         }),
@@ -3459,6 +4244,9 @@ export class HarnessOrchestrator {
         const ac = new AbortController();
         this.#activeTurnControllers.set(threadId, ac);
         this.#activeTurnIds.set(threadId, turnId);
+        this.#clearTimer(`idle-compact:${threadId}`);
+        this.#clearTimer(`limit-resume:${threadId}`);
+        this.#keepAwake.acquire(turnId);
         let controlSession: ControlBridgeSession | undefined;
         let issuedToken: string | undefined;
         let flushAllProgress: (() => void) | undefined;
@@ -3613,17 +4401,17 @@ export class HarnessOrchestrator {
             };
             const latestThread = this.store.getThread(threadId) ?? thread;
             let effectiveInput = inputText;
+            if (latestThread.restartNote?.trim()) {
+                effectiveInput = `${latestThread.restartNote.trim()}\n\n${effectiveInput}`;
+            }
             if (driver.kind === "native") {
                 const roots = loc.isLocalHost
                     ? [...new Set([workPath, latestThread.target.path].filter(Boolean))]
                     : [];
-                effectiveInput = (await this.skillScanner.expandSkillsForPrompt(inputText, roots))
-                    .expandedPrompt;
-            } else if (
-                !latestThread.externalSessionId &&
-                latestThread.compactionSummary?.trim() &&
-                this.store.listTurns(threadId).length <= 1
-            ) {
+                effectiveInput = (
+                    await this.skillScanner.expandSkillsForPrompt(effectiveInput, roots)
+                ).expandedPrompt;
+            } else if (!latestThread.externalSessionId && latestThread.compactionSummary?.trim()) {
                 effectiveInput = `[Prior Conversation Context]\n${latestThread.compactionSummary.trim()}\n\n---\n\n${effectiveInput}`;
             }
             const botSystemPrompt =
@@ -3736,8 +4524,20 @@ export class HarnessOrchestrator {
                 finalState,
                 compactObj({ error: result.error, tokenUsage: result.tokenUsage }),
             );
-            if (finalState === "completed")
+            if (finalState === "completed") {
+                if (this.store.getThread(threadId)?.restartNote)
+                    this.#patchThread(threadId, { restartNote: undefined });
                 await this.#maybeSendChannelFallback(threadId, turnId, result.assistantText);
+            } else if (
+                finalState === "failed" &&
+                driver.kind !== "native" &&
+                result.error &&
+                CONTEXT_OVERFLOW_RE.test(result.error)
+            ) {
+                this.#recoverExternalContextOverflow(threadId, turnId);
+            }
+            if (result.rateLimitResetAt)
+                this.#recordUsageLimitReset(threadId, result.rateLimitResetAt);
             const curUsage = this.store.getThread(threadId) ?? latestThread;
             const finalUsage = st.lastStepUsage ?? result.tokenUsage;
             const cw = st.lastStepUsage?.contextWindow ?? this.#resolveModelContextWindow(curUsage);
@@ -3747,8 +4547,11 @@ export class HarnessOrchestrator {
             ) {
                 this.#emitUsageUpdated(threadId, scope, finalUsage, cw);
             }
-            if (finalState === "completed" && workPath)
-                this.#schedulePostTurnVcs(latestThread, turnId, workPath, loc.isLocalHost);
+            if (finalState === "completed") {
+                if (workPath)
+                    this.#schedulePostTurnVcs(latestThread, turnId, workPath, loc.isLocalHost);
+                this.#schedulePostTurnLifecycle(threadId, cw, st.nativeTitleUpdated);
+            }
             if (finalState === "completed" || finalState === "failed") {
                 this.#maybeWakeParent(
                     threadId,
@@ -3774,6 +4577,9 @@ export class HarnessOrchestrator {
                 wasAborted ? "aborted" : "failed",
                 wasAborted ? {} : { error: message },
             );
+            if (!wasAborted && driver.kind !== "native" && CONTEXT_OVERFLOW_RE.test(message)) {
+                this.#recoverExternalContextOverflow(threadId, turnId);
+            }
             if (!wasAborted) {
                 const latest = this.store.getThread(threadId);
                 this.#maybeWakeParent(
@@ -3786,6 +4592,7 @@ export class HarnessOrchestrator {
                 );
             }
         } finally {
+            this.#keepAwake.release(turnId);
             flushAllProgress?.();
             if (!ac.signal.aborted) ac.abort();
             if (this.#activeTurnControllers.get(threadId) === ac)
@@ -3802,6 +4609,143 @@ export class HarnessOrchestrator {
                 this.#markDriverTurnFinished(threadId),
             );
         }
+    }
+    #recoverExternalContextOverflow(threadId: string, turnId: string): void {
+        const cur = this.store.getThread(threadId);
+        if (!cur) return;
+        this.#applyPortableHandoff(cur, this.store.listItems(threadId), {
+            resetExternal: true,
+            priorSummary: cur.compactionSummary,
+            fallbackSummary: cur.compactionSummary,
+        });
+        this.#emitItem(cur, {
+            kind: "system_notice",
+            id: `notice:overflow:${randomUUID()}`,
+            turnId,
+            level: "warning",
+            text: "Context window overflow detected; external session reset with Portable Handoff. Send or retry your prompt to continue.",
+        });
+    }
+    #recordUsageLimitReset(threadId: string, resetAt: string): void {
+        const updated = this.#patchThread(threadId, { usageLimitResetAt: resetAt });
+        const delayMs =
+            updated?.usageLimitAutoResume && updated.lifecycle === "alive"
+                ? Date.parse(resetAt) - Date.now()
+                : NaN;
+        if (!Number.isFinite(delayMs) || delayMs <= 0 || delayMs > MAX_LIMIT_AUTO_RESUME_MS) return;
+        this.#setTimer(`limit-resume:${threadId}`, delayMs + 1_000, () => {
+            const latest = this.store.getThread(threadId);
+            if (latest?.lifecycle === "alive" && latest.usageLimitAutoResume)
+                void this.#handleThreadSend(
+                    {
+                        type: "thread.send",
+                        threadId,
+                        message: "[Auto-Resume] Rate limit window has reset. Please continue.",
+                        mode: "followUp",
+                    },
+                    true,
+                    true,
+                ).catch(() => undefined);
+        });
+    }
+    #hasPendingThreadWork = (threadId: string): boolean =>
+        this.#activeTurnControllers.has(threadId) ||
+        (this.#queuedTurnsByThread.get(threadId)?.length ?? 0) > 0 ||
+        this.store.listPendingApprovals(threadId).length > 0 ||
+        this.store.listPendingQuestions(threadId).length > 0 ||
+        this.store
+            .listChildThreads(threadId)
+            .some((c) => c.lifecycle === "alive" && ACTIVE_CHECKOUT_STATES.has(c.runState));
+    #schedulePostTurnLifecycle(
+        threadId: string,
+        contextWindow?: number,
+        nativeTitleUpdated?: boolean,
+    ): void {
+        const cur = this.store.getThread(threadId);
+        if (cur?.lifecycle !== "alive") return;
+        const gs = this.store.getGlobalSettings();
+        const turns = this.store.listTurns(threadId);
+        const enqueueWakeup = (key: string, fn: () => Promise<void>) =>
+            void this.effects.enqueue("wakeup", `${key}:${threadId}`, fn).catch(() => undefined);
+        const idleDelay = computeIdleCompactionDelayMs(
+            cur,
+            turns,
+            gs,
+            this.#hasPendingThreadWork(threadId),
+            Date.now(),
+        );
+        if (idleDelay !== undefined) {
+            this.#setTimer(`idle-compact:${threadId}`, idleDelay, () => {
+                const latest = this.store.getThread(threadId);
+                if (
+                    latest &&
+                    computeIdleCompactionDelayMs(
+                        latest,
+                        this.store.listTurns(threadId),
+                        this.store.getGlobalSettings(),
+                        this.#hasPendingThreadWork(threadId) || this.#busyThreads.has(threadId),
+                        Date.now(),
+                    ) !== undefined
+                )
+                    void this.#handleThreadCompact(threadId, true).catch(() => undefined);
+            });
+        }
+        if (
+            this.#bgCompaction.shouldPrepare(cur, gs, contextWindow) &&
+            !this.#bgCompaction.hasValid(cur)
+        ) {
+            const items = this.store.listItems(threadId);
+            const sourceSeq = items.at(-1)?.seq ?? 0;
+            if (sourceSeq > (cur.compactedUpToSeq ?? 0))
+                enqueueWakeup("bg-compact", async () => {
+                    const latest = this.store.getThread(threadId);
+                    const summary =
+                        latest?.lifecycle === "alive"
+                            ? this.#buildHandoff(latest, items, {
+                                  priorSummary: latest.compactionSummary,
+                              })
+                            : "";
+                    if (latest && summary)
+                        this.#bgCompaction.set(threadId, {
+                            sourceSeq,
+                            driverInstanceId: latest.driverInstanceId,
+                            ...compactObj({ model: latest.model }),
+                            summary,
+                            compactedUpToSeq: sourceSeq,
+                            createdAt: new Date().toISOString(),
+                        });
+                });
+        }
+        if (
+            gs.autoTitleEnabled &&
+            !nativeTitleUpdated &&
+            turns.length === 1 &&
+            isDefaultThreadTitle(cur)
+        )
+            enqueueWakeup("title", async () => {
+                const latest = this.store.getThread(threadId);
+                if (latest && isDefaultThreadTitle(latest))
+                    await this.#handleRegenerateTitle(threadId);
+            });
+        if (gs.suggestedNextPromptEnabled !== false && !cur.isSideChat)
+            enqueueWakeup("suggest", async () => {
+                const latest = this.store.getThread(threadId);
+                if (latest?.lifecycle !== "alive" || this.#busyThreads.has(threadId)) return;
+                const recent = this.store
+                    .listItems(threadId)
+                    .filter(
+                        (i): i is C.UserMessageStepItem | C.AssistantMessageStepItem =>
+                            i.kind === "assistant_message" || i.kind === "user_message",
+                    )
+                    .slice(-4)
+                    .map((i) => i.text)
+                    .join("\n");
+                if (!recent.trim()) return;
+                const suggestion = await this.#generateTextForThread(latest, "next_prompt", recent);
+                const fresh = this.store.getThread(threadId);
+                if (fresh && suggestion && fresh.suggestedPrompt !== suggestion)
+                    this.#patchThread(fresh, { suggestedPrompt: suggestion });
+            });
     }
     #drainNextQueuedTurnOrIdle(
         threadId: string,

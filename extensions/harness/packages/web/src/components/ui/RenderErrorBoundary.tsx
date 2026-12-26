@@ -1,4 +1,5 @@
 import { Component, type ErrorInfo, type ReactNode } from "react";
+import { t } from "../../lib/i18n.js";
 import { Button } from "./Button.js";
 
 export interface RenderErrorBoundaryProps {
@@ -38,16 +39,16 @@ export class RenderErrorBoundary extends Component<
             return (
                 <div className="error-boundary-shell" role="alert">
                     <div className="error-boundary-card">
-                        <h1 className="error-boundary-title">Something went wrong</h1>
+                        <h1 className="error-boundary-title">{t("Something went wrong")}</h1>
                         <p className="error-boundary-message">
-                            {this.state.error.message || "Unexpected rendering error."}
+                            {this.state.error.message || t("Unexpected rendering error.")}
                         </p>
                         <div className="error-boundary-actions">
                             <Button variant="secondary" size="sm" onClick={this.handleReset}>
-                                Try again
+                                {t("Try again")}
                             </Button>
                             <Button variant="primary" size="sm" onClick={this.handleReload}>
-                                Reload workspace
+                                {t("Reload workspace")}
                             </Button>
                         </div>
                     </div>

@@ -112,6 +112,32 @@ export class TerminalSessionManager {
         const s = this.#sessions.get(threadId);
         return s !== undefined && !s.exited;
     };
+    getThreadPids(threadId: string): number[] {
+        const s = this.#sessions.get(threadId);
+        const rootPid = s && !s.exited ? s.child.pid : undefined;
+        if (!rootPid || rootPid <= 0) return [];
+        const pids = new Set<number>([rootPid]);
+        if (process.platform === "win32") return [...pids];
+        try {
+            const out =
+                spawnSync("ps", ["-eo", "pid=,ppid=,pgid="], { encoding: "utf8", timeout: 1_500 })
+                    .stdout ?? "";
+            const rows = [...out.matchAll(/^\s*(\d+)\s+(\d+)\s+(\d+)/gmu)].map(
+                (m) => [Number(m[1]), Number(m[2]), Number(m[3])] as const,
+            );
+            for (let grew = true; grew;) {
+                grew = false;
+                for (const [pid, ppid, pgid] of rows)
+                    if (!pids.has(pid) && (pids.has(ppid) || pgid === rootPid)) {
+                        pids.add(pid);
+                        grew = true;
+                    }
+            }
+        } catch {
+            /* ignore */
+        }
+        return [...pids];
+    }
     attachClient(threadId: string, projectId: string, cwd: string, socket: WebSocket): void {
         let session = this.#sessions.get(threadId);
         if (!session || session.exited || session.cwd !== cwd) {
