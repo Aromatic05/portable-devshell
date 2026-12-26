@@ -678,6 +678,7 @@ export class ControlFactory {
                     : { homeDirectory: options.homeDirectory }),
                 mcp,
                 oauthDirectory: join(controlPaths.oauthDir, "web"),
+                objectRegistry: objectCore.registry,
             });
             webOwner = web;
             const reverseConfig = getConfig();

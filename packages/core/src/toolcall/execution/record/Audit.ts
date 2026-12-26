@@ -78,7 +78,9 @@ export class WorkerInstanceToolAudit {
                 startedAt: scope.startedAt,
                 status: "denied",
             }),
-        );
+        ).catch((error: unknown) => {
+            console.warn("ToolCall denied event could not be recorded:", error);
+        });
     }
 
     async queued(scope: ToolCallScope): Promise<void> {
@@ -130,7 +132,9 @@ export class WorkerInstanceToolAudit {
                       termination: bashResult.termination,
                   }),
         });
-        await appendLogs();
+        await appendLogs().catch((error: unknown) => {
+            console.warn("ToolCall completion logs could not be recorded:", error);
+        });
         await this.#appendEvent(
             "toolCall.completed",
             toEventData({
@@ -144,7 +148,9 @@ export class WorkerInstanceToolAudit {
                 termSignal: bashResult?.termSignal,
                 termination: bashResult?.termination,
             }),
-        );
+        ).catch((error: unknown) => {
+            console.warn("ToolCall completion event could not be recorded:", error);
+        });
     }
 
     async nonRunning(
@@ -168,7 +174,9 @@ export class WorkerInstanceToolAudit {
                 startedAt: scope.startedAt,
                 status,
             }),
-        );
+        ).catch((error: unknown) => {
+            console.warn("ToolCall status event could not be recorded:", error);
+        });
     }
 
     async failed(
@@ -183,7 +191,6 @@ export class WorkerInstanceToolAudit {
         },
     ): Promise<void> {
         const completedAt = new Date().toISOString();
-        await appendLogs();
         const completion =
             result === undefined && failure === undefined
                 ? undefined
@@ -199,6 +206,9 @@ export class WorkerInstanceToolAudit {
                             }),
                   };
         await this.#toolCallHistory.failed(scope.callId, errorCode, completedAt, completion);
+        await appendLogs().catch((error: unknown) => {
+            console.warn("ToolCall failure logs could not be recorded:", error);
+        });
         await this.#appendEvent(
             "toolCall.failed",
             toEventData({
@@ -213,7 +223,9 @@ export class WorkerInstanceToolAudit {
                 stderrBytes: result === undefined ? undefined : readByteLength(result.stderr),
                 stdoutBytes: result === undefined ? undefined : readByteLength(result.stdout),
             }),
-        );
+        ).catch((error: unknown) => {
+            console.warn("ToolCall failure event could not be recorded:", error);
+        });
     }
 
     async failActive(scope: ToolCallScope, error: unknown): Promise<void> {

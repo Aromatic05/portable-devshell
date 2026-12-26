@@ -20,6 +20,8 @@ import {
     ObjectRegistry,
     RevocationLeaseManager,
 } from "../../../src/object/Public.ts";
+import { ControlHttpServer } from "../../../src/server/http/index.ts";
+import { ControlWebRuntime } from "../../../src/server/web/Runtime.ts";
 import { UUID_A, UUID_B, deferred, upsertBox } from "./ObjectTestHarness.js";
 import { createTestObjectRegistry } from "../../support/ObjectRegistry.ts";
 
@@ -942,4 +944,56 @@ test("periodic lease renewal, restart interruption, persist-failure preservation
         termClose = await run(svc6);
     await svc6.stop();
     assert.ok(termClose.status === "completed" && Date.now() - t0 < 500);
+});
+
+test("ControlWebRuntime session revocation bumps ObjectRegistry policyEpoch and revokes active leases", async (t) => {
+    const dir = await createTestTempDirectory("web-revocation-lease");
+    const core = createObjectCore();
+    const http = new ControlHttpServer();
+    const httpLease = http.acquire({ listenHost: "127.0.0.1", listenPort: 0 });
+    const web = new ControlWebRuntime({
+        config: {
+            mcp: { enabled: false, listenHost: "127.0.0.1", listenPort: 0, oauth2: {} },
+            web: { auth: { mode: "none" }, enabled: true, listenHost: "127.0.0.1", listenPort: 0 },
+        } as never,
+        extensions: {
+            acquireRegistration: async () => {
+                throw new Error("unused");
+            },
+            generationDirectory: () => dir,
+            listDeclarations: () => [],
+        } as never,
+        http,
+        mcp: {
+            oauthApproval: {} as never,
+            oauthResource: () => {
+                throw new Error("unused");
+            },
+        },
+        oauthDirectory: dir,
+        objectRegistry: core.registry,
+    });
+    t.after(async () => {
+        await web.listener?.close();
+        web.stop();
+        await http.close();
+        core.dispose();
+        await rm(dir, { force: true, recursive: true });
+    });
+
+    await web.listener!.start(() => undefined);
+    await web.startHost();
+    const addr = httpLease.address;
+    assert.ok(addr && typeof addr === "object");
+    const res = await fetch(`http://127.0.0.1:${addr.port}/web/session`, { method: "POST" });
+    assert.equal(res.status, 200);
+    const [session] = web.listSessions();
+    assert.ok(session);
+    const lease = core.leases.create({
+        dependencies: { policyScope: true },
+        revalidate: () => web.listSessions().some((s) => s.id === session.id),
+    });
+    assert.equal(lease.state, "active");
+    assert.equal(web.revokeSession(session.id), true);
+    assert.equal(lease.state, "committed");
 });

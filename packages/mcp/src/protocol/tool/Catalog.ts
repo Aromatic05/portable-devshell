@@ -225,9 +225,11 @@ export class McpEndpointCatalog {
         });
         if (lightweight) {
             return {
+                annotations: mcpToolAnnotations(exposed._meta),
                 description: adapted.description,
                 inputSchema: adapted.inputSchema,
                 name: adapted.name,
+                title: mcpToolTitle(exposed.name, exposed._meta),
             };
         }
         const securitySchemes = mcpToolSecuritySchemes(this.#auth);

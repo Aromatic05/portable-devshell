@@ -236,7 +236,7 @@ export function previewText(
     const tailCharacters = retainedCharacters - headCharacters;
     return {
         clipped: true,
-        text: `${value.slice(0, headCharacters)}${marker}${tailCharacters === 0 ? "" : value.slice(-tailCharacters)}`,
+        text: `${sliceHeadSafe(value, headCharacters)}${marker}${tailCharacters === 0 ? "" : sliceTailSafe(value, tailCharacters)}`,
     };
 }
 
@@ -252,7 +252,25 @@ export function limitModelToolResult(
     const retainedCharacters = Math.max(0, maxCharacters - marker.length);
     const headCharacters = Math.ceil(retainedCharacters / 2);
     const tailCharacters = retainedCharacters - headCharacters;
-    return `${value.slice(0, headCharacters)}${marker}${tailCharacters === 0 ? "" : value.slice(-tailCharacters)}`;
+    return `${sliceHeadSafe(value, headCharacters)}${marker}${tailCharacters === 0 ? "" : sliceTailSafe(value, tailCharacters)}`;
+}
+
+function sliceHeadSafe(text: string, maxChars: number): string {
+    if (maxChars <= 0) return "";
+    if (text.length <= maxChars) return text;
+    let end = maxChars;
+    const code = text.charCodeAt(end - 1);
+    if (code >= 0xd800 && code <= 0xdbff) end -= 1;
+    return text.slice(0, end);
+}
+
+function sliceTailSafe(text: string, maxChars: number): string {
+    if (maxChars <= 0) return "";
+    if (text.length <= maxChars) return text;
+    let start = text.length - maxChars;
+    const code = text.charCodeAt(start);
+    if (code >= 0xdc00 && code <= 0xdfff) start += 1;
+    return text.slice(start);
 }
 
 export function renderStringWarnings(value: JsonValue | undefined): string[] {
