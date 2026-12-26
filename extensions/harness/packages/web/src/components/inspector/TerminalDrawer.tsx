@@ -12,9 +12,8 @@ import {
     type KeyboardEvent,
 } from "react";
 import "../../styles/panels.css";
-import { Badge } from "../ui/Badge.js";
-import { Button } from "../ui/Button.js";
-import { PlayIcon, RefreshIcon, StopIcon, TerminalIcon, TrashIcon, XIcon } from "../ui/Icons.js";
+import * as Ic from "../ui/Icons.js";
+import { Btn, IconBtn, Tag } from "../ui/Primitives.js";
 
 export interface TerminalEntry {
     id: string;
@@ -38,395 +37,257 @@ export interface TerminalDrawerProps {
     terminalToken?: string;
 }
 
-type PtyConnectionState = "idle" | "connecting" | "connected" | "exited" | "fallback";
-
-interface ThreadTerminalState {
+type PtyState = "idle" | "connecting" | "connected" | "exited" | "fallback";
+interface ThreadTermState {
     entries: TerminalEntry[];
     ptyOutput: string;
     history: string[];
     exitCode?: number | null;
 }
 
-const EMPTY_THREAD_STATE: ThreadTerminalState = {
-    entries: [],
-    ptyOutput: "",
-    history: [],
+const EMPTY: ThreadTermState = { entries: [], ptyOutput: "", history: [] };
+const FG = ["black", "red", "green", "yellow", "blue", "magenta", "cyan", "white"] as const;
+const PAL16 = [
+    "#1e293b",
+    "#ef4444",
+    "#10b981",
+    "#f59e0b",
+    "#3b82f6",
+    "#a855f7",
+    "#06b6d4",
+    "#e2e8f0",
+    "#64748b",
+    "#f87171",
+    "#34d399",
+    "#fbbf24",
+    "#60a5fa",
+    "#c084fc",
+    "#22d3ee",
+    "#f8fafc",
+];
+const CUBE = [0, 95, 135, 175, 215, 255];
+
+const fgCls = (c: number) =>
+    c >= 30 && c <= 37
+        ? `ansi-fg-${FG[c - 30]}`
+        : c >= 90 && c <= 97
+          ? `ansi-fg-bright-${FG[c - 90]}`
+          : undefined;
+const bgCls = (c: number) =>
+    c >= 40 && c <= 47
+        ? `ansi-bg-${FG[c - 40]}`
+        : c >= 100 && c <= 107
+          ? `ansi-bg-${FG[c - 100]}`
+          : undefined;
+const ansi256 = (c: number): string | undefined => {
+    if (c < 0 || c > 255) return undefined;
+    if (c < 16) return PAL16[c];
+    if (c >= 232) {
+        const g = 8 + (c - 232) * 10;
+        return `rgb(${g}, ${g}, ${g})`;
+    }
+    const o = c - 16;
+    return `rgb(${CUBE[Math.floor(o / 36)]}, ${CUBE[Math.floor((o % 36) / 6)]}, ${CUBE[o % 6]})`;
 };
 
-const MAX_PTY_BUFFER_CHARS = 64 * 1024;
-const MAX_CACHED_THREADS = 20;
-
-interface AnsiStyleState {
-    fgClass?: string;
-    bgClass?: string;
-    fgColor?: string;
-    bgColor?: string;
-    bold: boolean;
-    dim: boolean;
-    italic: boolean;
-    underline: boolean;
-    inverse: boolean;
-}
-
-interface AnsiSegment {
-    text: string;
-    className?: string;
-    style?: CSSProperties;
-}
-
-const STANDARD_FG: Readonly<Record<number, string>> = {
-    30: "ansi-fg-black",
-    31: "ansi-fg-red",
-    32: "ansi-fg-green",
-    33: "ansi-fg-yellow",
-    34: "ansi-fg-blue",
-    35: "ansi-fg-magenta",
-    36: "ansi-fg-cyan",
-    37: "ansi-fg-white",
-    90: "ansi-fg-bright-black",
-    91: "ansi-fg-bright-red",
-    92: "ansi-fg-bright-green",
-    93: "ansi-fg-bright-yellow",
-    94: "ansi-fg-bright-blue",
-    95: "ansi-fg-bright-magenta",
-    96: "ansi-fg-bright-cyan",
-    97: "ansi-fg-bright-white",
-};
-
-const STANDARD_BG: Readonly<Record<number, string>> = {
-    40: "ansi-bg-black",
-    41: "ansi-bg-red",
-    42: "ansi-bg-green",
-    43: "ansi-bg-yellow",
-    44: "ansi-bg-blue",
-    45: "ansi-bg-magenta",
-    46: "ansi-bg-cyan",
-    47: "ansi-bg-white",
-    100: "ansi-bg-black",
-    101: "ansi-bg-red",
-    102: "ansi-bg-green",
-    103: "ansi-bg-yellow",
-    104: "ansi-bg-blue",
-    105: "ansi-bg-magenta",
-    106: "ansi-bg-cyan",
-    107: "ansi-bg-white",
-};
-
-function ansi256ToCss(code: number): string | undefined {
-    if (code < 0 || code > 255) {
-        return undefined;
-    }
-    if (code < 16) {
-        const palette = [
-            "#1e293b",
-            "#ef4444",
-            "#10b981",
-            "#f59e0b",
-            "#3b82f6",
-            "#a855f7",
-            "#06b6d4",
-            "#e2e8f0",
-            "#64748b",
-            "#f87171",
-            "#34d399",
-            "#fbbf24",
-            "#60a5fa",
-            "#c084fc",
-            "#22d3ee",
-            "#f8fafc",
-        ];
-        return palette[code];
-    }
-    if (code >= 232) {
-        const gray = 8 + (code - 232) * 10;
-        return `rgb(${gray}, ${gray}, ${gray})`;
-    }
-    const offset = code - 16;
-    const r = Math.floor(offset / 36);
-    const g = Math.floor((offset % 36) / 6);
-    const b = offset % 6;
-    const steps = [0, 95, 135, 175, 215, 255];
-    return `rgb(${steps[r] ?? 0}, ${steps[g] ?? 0}, ${steps[b] ?? 0})`;
-}
-
-// Control sequence patterns constructed dynamically to avoid ESLint no-control-regex warnings
 const ESC = String.fromCharCode(27);
 const BEL = String.fromCharCode(7);
-const OSC_REGEX = new RegExp(`${ESC}\\][^${BEL}${ESC}]*(?:${BEL}|${ESC}\\\\)`, "gu");
-const DCS_REGEX = new RegExp(`${ESC}[PX^_][\\s\\S]*?${ESC}\\\\`, "gu");
-const NON_SGR_CSI_REGEX = new RegExp(`${ESC}\\[[0-9;?]*[A-Za-ln-z@\`~]`, "gu");
-const TWO_BYTE_ESC_REGEX = new RegExp(`${ESC}(?:[()#][0-9A-Za-z]|[=>78DEHMNc])`, "gu");
-const SGR_TOKEN_REGEX = new RegExp(`${ESC}\\[([0-9;]*)m`, "gu");
-const STRAY_ESC_REGEX = new RegExp(ESC, "gu");
+const STRIP_RE = new RegExp(
+    `${ESC}\\][^${BEL}${ESC}]*(?:${BEL}|${ESC}\\\\)|${ESC}[PX^_][\\s\\S]*?${ESC}\\\\|${ESC}\\[[0-9;?]*[A-Za-ln-z@\`~]|${ESC}(?:[()#][0-9A-Za-z]|[=>78DEHMNc])`,
+    "gu",
+);
+const SGR_RE = new RegExp(`${ESC}\\[([0-9;]*)m`, "gu");
+const ESC_RE = new RegExp(ESC, "gu");
+const KEYS: Record<string, string> = {
+    Enter: "\r",
+    Backspace: "\x7f",
+    Tab: "\t",
+    Escape: ESC,
+    ArrowUp: `${ESC}[A`,
+    ArrowDown: `${ESC}[B`,
+    ArrowRight: `${ESC}[C`,
+    ArrowLeft: `${ESC}[D`,
+    Home: `${ESC}[H`,
+    End: `${ESC}[F`,
+};
 
-function resolveCarriageReturnsInLine(line: string, preserveTrailingCr: boolean): string {
-    if (!line.includes("\r")) {
-        return line;
-    }
-    const endsWithCr = line.endsWith("\r");
-    const parts = line.split("\r");
-    let resolved = "";
-    for (let i = 0; i < parts.length; i += 1) {
-        const part = parts[i] ?? "";
-        if (part.length > 0) {
-            resolved = part;
-        }
-    }
-    return preserveTrailingCr && endsWithCr ? `${resolved}\r` : resolved;
-}
-
-function appendPtyOutputChunk(prev: string, chunk: string): string {
-    let base = prev;
-    let incoming = chunk;
-    if (base.endsWith("\r") && incoming.startsWith("\n")) {
-        base = base.slice(0, -1);
-    }
-    incoming = incoming.replace(/\r\n/gu, "\n");
-    if (!incoming.includes("\r") && !base.endsWith("\r")) {
-        return base + incoming;
-    }
-    const lastNewline = base.lastIndexOf("\n");
-    const prefix = lastNewline === -1 ? "" : base.slice(0, lastNewline + 1);
-    const tail = (lastNewline === -1 ? base : base.slice(lastNewline + 1)) + incoming;
-    const lines = tail
+const resolveCr = (line: string, keep: boolean): string => {
+    if (!line.includes("\r")) return line;
+    let out = "";
+    for (const p of line.split("\r")) if (p) out = p;
+    return keep && line.endsWith("\r") ? `${out}\r` : out;
+};
+const appendPty = (prev: string, chunk: string): string => {
+    const base = prev.endsWith("\r") && chunk.startsWith("\n") ? prev.slice(0, -1) : prev;
+    const inc = chunk.replace(/\r\n/gu, "\n");
+    if (!inc.includes("\r") && !base.endsWith("\r")) return base + inc;
+    const nl = base.lastIndexOf("\n");
+    const lines = ((nl === -1 ? base : base.slice(nl + 1)) + inc)
         .split("\n")
-        .map((line, idx, all) => resolveCarriageReturnsInLine(line, idx === all.length - 1));
-    return prefix + lines.join("\n");
-}
+        .map((l, i, a) => resolveCr(l, i === a.length - 1));
+    return (nl === -1 ? "" : base.slice(0, nl + 1)) + lines.join("\n");
+};
 
-function sanitizeControlChars(raw: string): string {
-    const normalized = raw
+export function parseAnsiSegments(
+    raw: string,
+): Array<{ text: string; className?: string; style?: CSSProperties }> {
+    if (!raw) return [];
+    const cleaned = raw
         .replace(/\r\n/gu, "\n")
         .split("\n")
-        .map((line) => resolveCarriageReturnsInLine(line, false))
-        .join("\n");
-    return normalized
-        .replace(OSC_REGEX, "")
-        .replace(DCS_REGEX, "")
-        .replace(NON_SGR_CSI_REGEX, "")
-        .replace(TWO_BYTE_ESC_REGEX, "");
-}
-
-function buildSegmentMeta(state: AnsiStyleState): {
-    className?: string;
-    style?: CSSProperties;
-} {
-    const classes: string[] = [];
-    if (state.bold) classes.push("ansi-bold");
-    if (state.dim) classes.push("ansi-dim");
-    if (state.italic) classes.push("ansi-italic");
-    if (state.underline) classes.push("ansi-underline");
-    if (state.inverse) classes.push("ansi-inverse");
-    if (state.fgClass !== undefined) classes.push(state.fgClass);
-    if (state.bgClass !== undefined) classes.push(state.bgClass);
-
-    const style: CSSProperties = {};
-    let hasStyle = false;
-    if (state.fgColor !== undefined) {
-        style.color = state.fgColor;
-        hasStyle = true;
-    }
-    if (state.bgColor !== undefined) {
-        style.backgroundColor = state.bgColor;
-        hasStyle = true;
-    }
-
-    return {
-        ...(classes.length > 0 ? { className: classes.join(" ") } : {}),
-        ...(hasStyle ? { style } : {}),
-    };
-}
-
-export function parseAnsiSegments(raw: string): AnsiSegment[] {
-    if (raw.length === 0) {
-        return [];
-    }
-    const cleaned = sanitizeControlChars(raw);
-    const segments: AnsiSegment[] = [];
-    const state: AnsiStyleState = {
+        .map((l) => resolveCr(l, false))
+        .join("\n")
+        .replace(STRIP_RE, "");
+    const out: Array<{ text: string; className?: string; style?: CSSProperties }> = [];
+    const st = {
+        fgCls: "",
+        bgCls: "",
+        fgCol: "",
+        bgCol: "",
         bold: false,
         dim: false,
         italic: false,
         underline: false,
         inverse: false,
     };
-
-    let lastIndex = 0;
-    SGR_TOKEN_REGEX.lastIndex = 0;
-    let match: RegExpExecArray | null = SGR_TOKEN_REGEX.exec(cleaned);
-
-    while (match !== null) {
-        if (match.index > lastIndex) {
-            const chunk = cleaned.slice(lastIndex, match.index).replace(STRAY_ESC_REGEX, "");
-            if (chunk.length > 0) {
-                segments.push({ text: chunk, ...buildSegmentMeta(state) });
-            }
-        }
-
-        const rawParams = match[1] ?? "";
-        const codes =
-            rawParams.length === 0
-                ? [0]
-                : rawParams.split(";").map((part) => (part.length === 0 ? 0 : Number(part)));
-
+    const push = (txt: string) => {
+        const t = txt.replace(ESC_RE, "");
+        if (!t) return;
+        const cls = [
+            st.bold && "ansi-bold",
+            st.dim && "ansi-dim",
+            st.italic && "ansi-italic",
+            st.underline && "ansi-underline",
+            st.inverse && "ansi-inverse",
+            st.fgCls,
+            st.bgCls,
+        ]
+            .filter(Boolean)
+            .join(" ");
+        const style: CSSProperties = {
+            ...(st.fgCol ? { color: st.fgCol } : {}),
+            ...(st.bgCol ? { backgroundColor: st.bgCol } : {}),
+        };
+        out.push({
+            text: t,
+            ...(cls ? { className: cls } : {}),
+            ...(st.fgCol || st.bgCol ? { style } : {}),
+        });
+    };
+    let last = 0;
+    SGR_RE.lastIndex = 0;
+    for (let m = SGR_RE.exec(cleaned); m !== null; m = SGR_RE.exec(cleaned)) {
+        if (m.index > last) push(cleaned.slice(last, m.index));
+        const codes = m[1] ? m[1].split(";").map((p) => (p ? Number(p) : 0)) : [0];
         for (let i = 0; i < codes.length; i += 1) {
-            const code = codes[i];
-            if (code === undefined || Number.isNaN(code) || code === 0) {
-                state.fgClass = undefined;
-                state.bgClass = undefined;
-                state.fgColor = undefined;
-                state.bgColor = undefined;
-                state.bold = false;
-                state.dim = false;
-                state.italic = false;
-                state.underline = false;
-                state.inverse = false;
-            } else if (code === 1) {
-                state.bold = true;
-            } else if (code === 2) {
-                state.dim = true;
-            } else if (code === 3) {
-                state.italic = true;
-            } else if (code === 4) {
-                state.underline = true;
-            } else if (code === 7) {
-                state.inverse = true;
-            } else if (code === 22) {
-                state.bold = false;
-                state.dim = false;
-            } else if (code === 23) {
-                state.italic = false;
-            } else if (code === 24) {
-                state.underline = false;
-            } else if (code === 27) {
-                state.inverse = false;
-            } else if (code === 39) {
-                state.fgClass = undefined;
-                state.fgColor = undefined;
-            } else if (code === 49) {
-                state.bgClass = undefined;
-                state.bgColor = undefined;
-            } else if (STANDARD_FG[code] !== undefined) {
-                state.fgClass = STANDARD_FG[code];
-                state.fgColor = undefined;
-            } else if (STANDARD_BG[code] !== undefined) {
-                state.bgClass = STANDARD_BG[code];
-                state.bgColor = undefined;
-            } else if (code === 38 || code === 48) {
-                const isFg = code === 38;
-                const mode = codes[i + 1];
-                if (mode === 5 && codes[i + 2] !== undefined) {
-                    const paletteCode = codes[i + 2] ?? 0;
-                    if (paletteCode >= 0 && paletteCode < 16) {
-                        const mappedClass = isFg
-                            ? STANDARD_FG[paletteCode < 8 ? 30 + paletteCode : 82 + paletteCode]
-                            : STANDARD_BG[paletteCode < 8 ? 40 + paletteCode : 92 + paletteCode];
-                        if (isFg) {
-                            state.fgClass = mappedClass;
-                            state.fgColor = undefined;
-                        } else {
-                            state.bgClass = mappedClass;
-                            state.bgColor = undefined;
-                        }
-                    } else {
-                        const color = ansi256ToCss(paletteCode);
-                        if (isFg) {
-                            state.fgClass = undefined;
-                            state.fgColor = color;
-                        } else {
-                            state.bgClass = undefined;
-                            state.bgColor = color;
-                        }
-                    }
-                    i += 2;
-                } else if (
-                    mode === 2 &&
-                    codes[i + 2] !== undefined &&
-                    codes[i + 3] !== undefined &&
-                    codes[i + 4] !== undefined
-                ) {
-                    const r = Math.max(0, Math.min(255, codes[i + 2] ?? 0));
-                    const g = Math.max(0, Math.min(255, codes[i + 3] ?? 0));
-                    const b = Math.max(0, Math.min(255, codes[i + 4] ?? 0));
-                    const rgb = `rgb(${r}, ${g}, ${b})`;
+            const c = codes[i];
+            if (!c || Number.isNaN(c))
+                Object.assign(st, {
+                    fgCls: "",
+                    bgCls: "",
+                    fgCol: "",
+                    bgCol: "",
+                    bold: false,
+                    dim: false,
+                    italic: false,
+                    underline: false,
+                    inverse: false,
+                });
+            else if (c === 1) st.bold = true;
+            else if (c === 2) st.dim = true;
+            else if (c === 3) st.italic = true;
+            else if (c === 4) st.underline = true;
+            else if (c === 7) st.inverse = true;
+            else if (c === 22) {
+                st.bold = false;
+                st.dim = false;
+            } else if (c === 23) st.italic = false;
+            else if (c === 24) st.underline = false;
+            else if (c === 27) st.inverse = false;
+            else if (c === 39) {
+                st.fgCls = "";
+                st.fgCol = "";
+            } else if (c === 49) {
+                st.bgCls = "";
+                st.bgCol = "";
+            } else if (fgCls(c)) {
+                st.fgCls = fgCls(c)!;
+                st.fgCol = "";
+            } else if (bgCls(c)) {
+                st.bgCls = bgCls(c)!;
+                st.bgCol = "";
+            } else if (c === 38 || c === 48) {
+                const isFg = c === 38,
+                    mode = codes[i + 1];
+                const setColor = (cls: string, col: string) => {
                     if (isFg) {
-                        state.fgClass = undefined;
-                        state.fgColor = rgb;
+                        st.fgCls = cls;
+                        st.fgCol = col;
                     } else {
-                        state.bgClass = undefined;
-                        state.bgColor = rgb;
+                        st.bgCls = cls;
+                        st.bgCol = col;
                     }
+                };
+                if (mode === 5 && codes[i + 2] !== undefined) {
+                    const p = codes[i + 2];
+                    if (p >= 0 && p < 16)
+                        setColor(
+                            (isFg
+                                ? fgCls(p < 8 ? 30 + p : 82 + p)
+                                : bgCls(p < 8 ? 40 + p : 92 + p)) ?? "",
+                            "",
+                        );
+                    else setColor("", ansi256(p) ?? "");
+                    i += 2;
+                } else if (mode === 2 && codes[i + 4] !== undefined) {
+                    const cl = (n: number) => Math.max(0, Math.min(255, n || 0));
+                    setColor(
+                        "",
+                        `rgb(${cl(codes[i + 2])}, ${cl(codes[i + 3])}, ${cl(codes[i + 4])})`,
+                    );
                     i += 4;
                 }
             }
         }
-
-        lastIndex = SGR_TOKEN_REGEX.lastIndex;
-        match = SGR_TOKEN_REGEX.exec(cleaned);
+        last = SGR_RE.lastIndex;
     }
-
-    if (lastIndex < cleaned.length) {
-        const tail = cleaned.slice(lastIndex).replace(STRAY_ESC_REGEX, "");
-        if (tail.length > 0) {
-            segments.push({ text: tail, ...buildSegmentMeta(state) });
-        }
-    }
-
-    return segments;
+    if (last < cleaned.length) push(cleaned.slice(last));
+    return out;
 }
 
 function AnsiText({ text }: { text: string }) {
-    const segments = useMemo(() => parseAnsiSegments(text), [text]);
-    if (segments.length === 0) {
-        return null;
-    }
-    if (
-        segments.length === 1 &&
-        segments[0]?.className === undefined &&
-        segments[0]?.style === undefined
-    ) {
-        return <>{segments[0].text}</>;
-    }
+    const segs = useMemo(() => parseAnsiSegments(text), [text]);
     return (
         <>
-            {segments.map((seg, idx) =>
-                seg.className === undefined && seg.style === undefined ? (
-                    <Fragment key={idx}>{seg.text}</Fragment>
-                ) : (
-                    <span key={idx} className={seg.className} style={seg.style}>
-                        {seg.text}
+            {segs.map((s, i) =>
+                s.className || s.style ? (
+                    <span key={i} className={s.className} style={s.style}>
+                        {s.text}
                     </span>
+                ) : (
+                    <Fragment key={i}>{s.text}</Fragment>
                 ),
             )}
         </>
     );
 }
 
-function buildTerminalWsUrl(baseUrl: string, threadId: string, token?: string): string | undefined {
+const buildWsUrl = (base: string, threadId: string, token?: string): string | undefined => {
     try {
-        const origin =
-            typeof window !== "undefined" && window.location !== undefined
-                ? window.location.href
-                : "http://127.0.0.1:17920/";
-        const parsed = new URL(baseUrl, origin);
-        if (parsed.protocol === "http:") {
-            parsed.protocol = "ws:";
-        } else if (parsed.protocol === "https:") {
-            parsed.protocol = "wss:";
-        }
-        parsed.searchParams.set("threadId", threadId);
-        if (token !== undefined && token.trim().length > 0 && !parsed.searchParams.has("token")) {
-            parsed.searchParams.set("token", token.trim());
-        }
-        return parsed.toString();
+        const u = new URL(
+            base,
+            typeof window !== "undefined" ? window.location.href : "http://127.0.0.1:17920/",
+        );
+        if (u.protocol === "http:") u.protocol = "ws:";
+        else if (u.protocol === "https:") u.protocol = "wss:";
+        u.searchParams.set("threadId", threadId);
+        if (token?.trim() && !u.searchParams.has("token"))
+            u.searchParams.set("token", token.trim());
+        return u.toString();
     } catch {
         return undefined;
     }
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-    return typeof value === "object" && value !== null && !Array.isArray(value);
-}
+};
 
 export function TerminalDrawer({
     open,
@@ -441,54 +302,37 @@ export function TerminalDrawer({
     terminalToken,
 }: TerminalDrawerProps) {
     const threadId = activeThread?.id;
-
     const [command, setCommand] = useState("");
-    const [historyIdx, setHistoryIdx] = useState(-1);
+    const [histIdx, setHistIdx] = useState(-1);
     const [height, setHeight] = useState(220);
-    const [stateByThread, setStateByThread] = useState<
-        Readonly<Record<string, ThreadTerminalState>>
-    >({});
-    const [ptyState, setPtyState] = useState<PtyConnectionState>("idle");
-    const [isTruePty, setIsTruePty] = useState(false);
-    const [reconnectNonce, setReconnectNonce] = useState(0);
+    const [byThread, setByThread] = useState<Record<string, ThreadTermState>>({});
+    const [ptyState, setPtyState] = useState<PtyState>("idle");
+    const [truePty, setTruePty] = useState(false);
+    const [nonce, setNonce] = useState(0);
 
-    const outputRef = useRef<HTMLDivElement | null>(null);
-    const inputRef = useRef<HTMLInputElement | null>(null);
+    const outRef = useRef<HTMLDivElement | null>(null);
+    const inRef = useRef<HTMLInputElement | null>(null);
     const wsRef = useRef<WebSocket | null>(null);
-    const resizingRef = useRef<{ startY: number; startHeight: number } | undefined>(undefined);
+    const resizeRef = useRef<{ startY: number; startH: number } | undefined>();
+    const curState = threadId ? (byThread[threadId] ?? EMPTY) : EMPTY;
 
-    const currentThreadState =
-        threadId !== undefined
-            ? (stateByThread[threadId] ?? EMPTY_THREAD_STATE)
-            : EMPTY_THREAD_STATE;
+    const patchThread = useCallback((tid: string, fn: (p: ThreadTermState) => ThreadTermState) => {
+        setByThread((prev) => {
+            const entries = Object.entries(prev).filter(([id]) => id !== tid);
+            entries.push([tid, fn(prev[tid] ?? EMPTY)]);
+            if (entries.length > 20) entries.splice(0, entries.length - 20);
+            return Object.fromEntries(entries);
+        });
+    }, []);
 
-    const updateThreadState = useCallback(
-        (targetThreadId: string, updater: (prev: ThreadTerminalState) => ThreadTerminalState) => {
-            setStateByThread((prev) => {
-                const current = prev[targetThreadId] ?? EMPTY_THREAD_STATE;
-                const updated = updater(current);
-                const nextEntries = Object.entries(prev).filter(([id]) => id !== targetThreadId);
-                nextEntries.push([targetThreadId, updated]);
-                if (nextEntries.length > MAX_CACHED_THREADS) {
-                    nextEntries.splice(0, nextEntries.length - MAX_CACHED_THREADS);
-                }
-                return Object.fromEntries(nextEntries);
-            });
-        },
-        [],
-    );
-
-    // Reset input & history navigation cleanly when switching threads
     useEffect(() => {
         setCommand("");
-        setHistoryIdx(-1);
+        setHistIdx(-1);
     }, [threadId]);
 
-    const sendWsPayload = useCallback((payload: Record<string, unknown>): boolean => {
+    const sendWs = useCallback((payload: Record<string, unknown>): boolean => {
         const ws = wsRef.current;
-        if (ws === null || ws.readyState !== 1) {
-            return false;
-        }
+        if (!ws || ws.readyState !== 1) return false;
         try {
             ws.send(JSON.stringify(payload));
             return true;
@@ -497,483 +341,245 @@ export function TerminalDrawer({
         }
     }, []);
 
-    const computeTerminalGridSize = useCallback((): { cols: number; rows: number } => {
-        const el = outputRef.current;
-        if (el === null) {
-            return { cols: 100, rows: 30 };
-        }
-        const width = el.clientWidth;
-        const clientHeight = el.clientHeight;
-        if (width <= 0 || clientHeight <= 0) {
-            return { cols: 100, rows: 30 };
-        }
-        const cols = Math.max(20, Math.min(300, Math.floor((width - 24) / 7.4)));
-        const rows = Math.max(6, Math.min(120, Math.floor((clientHeight - 16) / 18)));
-        return { cols, rows };
+    const gridSize = useCallback(() => {
+        const el = outRef.current;
+        if (!el || el.clientWidth <= 0 || el.clientHeight <= 0) return { cols: 100, rows: 30 };
+        return {
+            cols: Math.max(20, Math.min(300, Math.floor((el.clientWidth - 24) / 7.4))),
+            rows: Math.max(6, Math.min(120, Math.floor((el.clientHeight - 16) / 18))),
+        };
     }, []);
 
-    // Interactive PTY WebSocket lifecycle (strictly isolated per threadId; graceful fallback)
     useEffect(() => {
-        if (!open || threadId === undefined) {
+        if (!open || !threadId) {
             wsRef.current?.close();
             wsRef.current = null;
             setPtyState("idle");
-            setIsTruePty(false);
+            setTruePty(false);
             return undefined;
         }
-
-        if (
-            terminalWsUrl === undefined ||
-            terminalWsUrl.trim().length === 0 ||
-            typeof WebSocket === "undefined"
-        ) {
+        const url =
+            terminalWsUrl?.trim() && typeof WebSocket !== "undefined"
+                ? buildWsUrl(terminalWsUrl, threadId, terminalToken)
+                : undefined;
+        if (!url) {
             setPtyState("fallback");
-            setIsTruePty(false);
+            setTruePty(false);
             return undefined;
         }
-
-        const resolvedUrl = buildTerminalWsUrl(terminalWsUrl, threadId, terminalToken);
-        if (resolvedUrl === undefined) {
-            setPtyState("fallback");
-            setIsTruePty(false);
-            return undefined;
-        }
-
-        let disposed = false;
-        let receivedReady = false;
+        let dead = false,
+            ready = false;
         setPtyState("connecting");
-        setIsTruePty(false);
-
-        let socket: WebSocket;
+        setTruePty(false);
+        let ws: WebSocket;
         try {
-            socket = new WebSocket(resolvedUrl);
+            ws = new WebSocket(url);
         } catch {
             setPtyState("fallback");
             return undefined;
         }
+        wsRef.current = ws;
 
-        wsRef.current = socket;
-
-        socket.addEventListener("message", (event) => {
-            if (disposed || wsRef.current !== socket) {
-                return;
-            }
-            const raw = typeof event.data === "string" ? event.data : "";
-            if (raw.length === 0) {
-                return;
-            }
-            let parsed: unknown;
+        ws.addEventListener("message", (ev) => {
+            if (dead || wsRef.current !== ws || typeof ev.data !== "string") return;
+            let msg: Record<string, unknown>;
             try {
-                parsed = JSON.parse(raw);
+                msg = JSON.parse(ev.data) as Record<string, unknown>;
             } catch {
                 return;
             }
-            if (!isRecord(parsed) || typeof parsed.type !== "string") {
-                return;
-            }
-
-            if (parsed.type === "ready") {
-                receivedReady = true;
+            if (msg.type === "ready") {
+                ready = true;
                 setPtyState("connected");
-                setIsTruePty(parsed.pty === true);
-                updateThreadState(threadId, (prev) => ({
-                    ...prev,
-                    ptyOutput: "",
-                    exitCode: undefined,
-                }));
-                const { cols, rows } = computeTerminalGridSize();
-                sendWsPayload({ type: "resize", cols, rows });
-                return;
-            }
-
-            if (parsed.type === "output" && typeof parsed.data === "string") {
-                const chunk = parsed.data;
-                updateThreadState(threadId, (prev) => {
-                    const combined = appendPtyOutputChunk(prev.ptyOutput, chunk);
-                    const trimmed =
-                        combined.length > MAX_PTY_BUFFER_CHARS
-                            ? combined.slice(combined.length - MAX_PTY_BUFFER_CHARS)
-                            : combined;
-                    return { ...prev, ptyOutput: trimmed };
+                setTruePty(msg.pty === true);
+                patchThread(threadId, (p) => ({ ...p, ptyOutput: "", exitCode: undefined }));
+                sendWs({ type: "resize", ...gridSize() });
+            } else if (msg.type === "output" && typeof msg.data === "string") {
+                const chunk = msg.data;
+                patchThread(threadId, (p) => {
+                    const next = appendPty(p.ptyOutput, chunk);
+                    return {
+                        ...p,
+                        ptyOutput: next.length > 65536 ? next.slice(next.length - 65536) : next,
+                    };
                 });
-                return;
-            }
-
-            if (parsed.type === "exit") {
-                const code =
-                    typeof parsed.code === "number"
-                        ? parsed.code
-                        : typeof parsed.exitCode === "number"
-                          ? parsed.exitCode
-                          : null;
+            } else if (msg.type === "exit") {
                 setPtyState("exited");
-                updateThreadState(threadId, (prev) => ({ ...prev, exitCode: code }));
+                patchThread(threadId, (p) => ({
+                    ...p,
+                    exitCode:
+                        typeof msg.code === "number"
+                            ? msg.code
+                            : typeof msg.exitCode === "number"
+                              ? msg.exitCode
+                              : null,
+                }));
             }
         });
-
-        socket.addEventListener("error", () => {
-            if (disposed || wsRef.current !== socket) {
-                return;
-            }
-            if (!receivedReady) {
+        ws.addEventListener("error", () => {
+            if (!dead && wsRef.current === ws && !ready) {
                 setPtyState("fallback");
-                setIsTruePty(false);
+                setTruePty(false);
             }
         });
-
-        socket.addEventListener("close", (event) => {
-            if (disposed || wsRef.current !== socket) {
-                return;
-            }
+        ws.addEventListener("close", (ev) => {
+            if (dead || wsRef.current !== ws) return;
             wsRef.current = null;
-            if (!receivedReady || event.code === 4400 || event.code === 4401) {
+            if (!ready || ev.code === 4400 || ev.code === 4401) {
                 setPtyState("fallback");
-                setIsTruePty(false);
-            } else {
-                setPtyState((prev) => (prev === "exited" ? "exited" : "fallback"));
-            }
+                setTruePty(false);
+            } else setPtyState((p) => (p === "exited" ? "exited" : "fallback"));
         });
-
         return () => {
-            disposed = true;
-            if (wsRef.current === socket) {
-                wsRef.current = null;
-            }
+            dead = true;
+            if (wsRef.current === ws) wsRef.current = null;
             try {
-                socket.close();
+                ws.close();
             } catch {
-                // ignore close errors during teardown
+                /* ignore */
             }
         };
-    }, [
-        open,
-        threadId,
-        terminalWsUrl,
-        terminalToken,
-        reconnectNonce,
-        updateThreadState,
-        computeTerminalGridSize,
-        sendWsPayload,
-    ]);
+    }, [open, threadId, terminalWsUrl, terminalToken, nonce, patchThread, gridSize, sendWs]);
 
-    // Observe container resize while PTY is connected and send `{ type: "resize", cols, rows }`
     useEffect(() => {
-        if (!open || ptyState !== "connected" || outputRef.current === null) {
+        if (
+            !open ||
+            ptyState !== "connected" ||
+            !outRef.current ||
+            typeof ResizeObserver === "undefined"
+        )
             return undefined;
-        }
-        if (typeof ResizeObserver === "undefined") {
-            return undefined;
-        }
-        const el = outputRef.current;
-        const observer = new ResizeObserver(() => {
-            const { cols, rows } = computeTerminalGridSize();
-            sendWsPayload({ type: "resize", cols, rows });
-        });
-        observer.observe(el);
-        return () => observer.disconnect();
-    }, [open, ptyState, computeTerminalGridSize, sendWsPayload]);
+        const obs = new ResizeObserver(() => sendWs({ type: "resize", ...gridSize() }));
+        obs.observe(outRef.current);
+        return () => obs.disconnect();
+    }, [open, ptyState, gridSize, sendWs]);
 
-    const executeCommand = useCallback(
-        async (cmdText: string): Promise<void> => {
+    const exec = useCallback(
+        async (cmdText: string) => {
             const trimmed = cmdText.trim();
-            if (trimmed.length === 0 || threadId === undefined) {
-                return;
-            }
-
-            const targetThreadId = threadId;
-            updateThreadState(targetThreadId, (prev) => ({
-                ...prev,
-                history: [trimmed, ...prev.history.filter((c) => c !== trimmed)].slice(0, 50),
+            if (!trimmed || !threadId) return;
+            patchThread(threadId, (p) => ({
+                ...p,
+                history: [trimmed, ...p.history.filter((c) => c !== trimmed)].slice(0, 50),
             }));
-            setHistoryIdx(-1);
-
-            // Live PTY path: send raw line directly over WebSocket
-            if (
-                ptyState === "connected" &&
-                sendWsPayload({ type: "input", data: `${trimmed}\n` })
-            ) {
-                return;
-            }
-
-            // Graceful HTTP /exec fallback path
-            const entryId = `term-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
-            updateThreadState(targetThreadId, (prev) => ({
-                ...prev,
+            setHistIdx(-1);
+            if (ptyState === "connected" && sendWs({ type: "input", data: `${trimmed}\n` })) return;
+            const eid = `term-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+            patchThread(threadId, (p) => ({
+                ...p,
                 entries: [
-                    ...prev.entries,
-                    { id: entryId, command: trimmed, stdout: "", stderr: "", running: true },
+                    ...p.entries,
+                    { id: eid, command: trimmed, stdout: "", stderr: "", running: true },
                 ],
             }));
-
             try {
-                const res = await onRunCommand(targetThreadId, trimmed);
-                updateThreadState(targetThreadId, (prev) => ({
-                    ...prev,
-                    entries: prev.entries.map((item) =>
-                        item.id === entryId
+                const res = await onRunCommand(threadId, trimmed);
+                patchThread(threadId, (p) => ({
+                    ...p,
+                    entries: p.entries.map((e) =>
+                        e.id === eid
                             ? {
-                                  ...item,
+                                  ...e,
                                   stdout: res.stdout,
                                   stderr: res.stderr,
                                   exitCode: res.exitCode,
                                   running: false,
                               }
-                            : item,
+                            : e,
                     ),
                 }));
             } catch (err: unknown) {
-                const message = err instanceof Error ? err.message : String(err);
-                updateThreadState(targetThreadId, (prev) => ({
-                    ...prev,
-                    entries: prev.entries.map((item) =>
-                        item.id === entryId
+                patchThread(threadId, (p) => ({
+                    ...p,
+                    entries: p.entries.map((e) =>
+                        e.id === eid
                             ? {
-                                  ...item,
-                                  stderr: message,
+                                  ...e,
+                                  stderr: err instanceof Error ? err.message : String(err),
                                   exitCode: 1,
                                   running: false,
                               }
-                            : item,
+                            : e,
                     ),
                 }));
             }
         },
-        [threadId, ptyState, sendWsPayload, onRunCommand, updateThreadState],
+        [threadId, ptyState, sendWs, onRunCommand, patchThread],
     );
 
     useEffect(() => {
         if (
             !open ||
-            threadId === undefined ||
-            pendingScriptCommand === undefined ||
-            pendingScriptCommand.length === 0
-        ) {
+            !threadId ||
+            !pendingScriptCommand ||
+            ptyState === "idle" ||
+            ptyState === "connecting"
+        )
             return;
-        }
-        if (ptyState === "idle" || ptyState === "connecting") {
-            return;
-        }
-        const cmd = pendingScriptCommand;
         onConsumePendingScript?.();
-        void executeCommand(cmd);
-    }, [open, threadId, ptyState, pendingScriptCommand, onConsumePendingScript, executeCommand]);
+        void exec(pendingScriptCommand);
+    }, [open, threadId, ptyState, pendingScriptCommand, onConsumePendingScript, exec]);
 
     useEffect(() => {
-        if (outputRef.current !== null) {
-            outputRef.current.scrollTop = outputRef.current.scrollHeight;
-        }
-    }, [currentThreadState.entries, currentThreadState.ptyOutput]);
-
+        if (outRef.current) outRef.current.scrollTop = outRef.current.scrollHeight;
+    }, [curState.entries, curState.ptyOutput]);
     useEffect(() => {
-        if (open) {
-            inputRef.current?.focus();
-        }
+        if (open) inRef.current?.focus();
     }, [open]);
-
     useEffect(() => {
-        const handleMove = (event: MouseEvent): void => {
-            if (resizingRef.current === undefined) {
-                return;
-            }
-            const delta = resizingRef.current.startY - event.clientY;
-            setHeight(Math.max(140, Math.min(480, resizingRef.current.startHeight + delta)));
+        const onMove = (e: MouseEvent) => {
+            if (resizeRef.current)
+                setHeight(
+                    Math.max(
+                        140,
+                        Math.min(
+                            480,
+                            resizeRef.current.startH + (resizeRef.current.startY - e.clientY),
+                        ),
+                    ),
+                );
         };
-        const handleUp = (): void => {
-            resizingRef.current = undefined;
+        const onUp = () => {
+            resizeRef.current = undefined;
         };
-        window.addEventListener("mousemove", handleMove);
-        window.addEventListener("mouseup", handleUp);
+        window.addEventListener("mousemove", onMove);
+        window.addEventListener("mouseup", onUp);
         return () => {
-            window.removeEventListener("mousemove", handleMove);
-            window.removeEventListener("mouseup", handleUp);
+            window.removeEventListener("mousemove", onMove);
+            window.removeEventListener("mouseup", onUp);
         };
     }, []);
 
-    if (!open) {
-        return null;
-    }
-
-    const isPtyActive = ptyState === "connected";
-    const history = currentThreadState.history;
-
-    const handleSendSigint = (): void => {
-        if (isPtyActive) {
-            sendWsPayload({ type: "signal", signal: "SIGINT" });
-        }
+    if (!open) return null;
+    const ptyActive = ptyState === "connected";
+    const clearOut = () => {
+        if (threadId)
+            patchThread(threadId, (p) => ({
+                ...p,
+                entries: [],
+                ptyOutput: "",
+                exitCode: undefined,
+            }));
     };
-
-    const handleClear = (): void => {
-        if (threadId === undefined) {
-            return;
-        }
-        updateThreadState(threadId, (prev) => ({
-            ...prev,
-            entries: [],
-            ptyOutput: "",
-            exitCode: undefined,
-        }));
-    };
-
-    const handleReconnect = (): void => {
-        if (threadId === undefined || terminalWsUrl === undefined) {
-            return;
-        }
-        setReconnectNonce((prev) => prev + 1);
-    };
-
-    const handleSubmit = (event: FormEvent): void => {
-        event.preventDefault();
-        const cmd = command;
-        setCommand("");
-        if (cmd.trim().length === 0 && isPtyActive) {
-            sendWsPayload({ type: "input", data: "\n" });
-            return;
-        }
-        void executeCommand(cmd);
-    };
-
-    const handleKeyDown = (event: KeyboardEvent<HTMLInputElement>): void => {
-        if (event.nativeEvent.isComposing || event.keyCode === 229) {
-            return;
-        }
-        if (event.ctrlKey && !event.metaKey && !event.altKey) {
-            const lower = event.key.toLowerCase();
-            if (lower === "c" && command.length === 0 && isPtyActive) {
-                event.preventDefault();
-                handleSendSigint();
-                return;
-            }
-            if (lower === "d" && command.length === 0 && isPtyActive) {
-                event.preventDefault();
-                sendWsPayload({ type: "signal", signal: "EOF" });
-                return;
-            }
-            if (lower === "l") {
-                event.preventDefault();
-                handleClear();
-                return;
-            }
-        }
-        if (event.key === "Escape" && !embedded) {
-            event.preventDefault();
-            onClose();
-            return;
-        }
-        if (event.key === "ArrowUp" && history.length > 0) {
-            event.preventDefault();
-            const nextIdx = Math.min(history.length - 1, historyIdx + 1);
-            setHistoryIdx(nextIdx);
-            setCommand(history[nextIdx] ?? "");
-            return;
-        }
-        if (event.key === "ArrowDown") {
-            event.preventDefault();
-            if (historyIdx <= 0) {
-                setHistoryIdx(-1);
-                setCommand("");
-            } else {
-                const nextIdx = historyIdx - 1;
-                setHistoryIdx(nextIdx);
-                setCommand(history[nextIdx] ?? "");
-            }
-        }
-    };
-
-    const handleOutputKeyDown = (event: KeyboardEvent<HTMLDivElement>): void => {
-        if (!isPtyActive || event.nativeEvent.isComposing || event.keyCode === 229) {
-            return;
-        }
-        if (event.ctrlKey && !event.metaKey && !event.altKey) {
-            const lower = event.key.toLowerCase();
-            if (lower === "c") {
-                const selectedText = window.getSelection?.()?.toString() ?? "";
-                if (selectedText.length > 0) {
-                    return;
-                }
-                event.preventDefault();
-                handleSendSigint();
-                return;
-            }
-            if (lower === "d") {
-                event.preventDefault();
-                sendWsPayload({ type: "signal", signal: "EOF" });
-                return;
-            }
-            if (lower === "l") {
-                event.preventDefault();
-                handleClear();
-                return;
-            }
-            return;
-        }
-        if (event.metaKey || event.altKey) {
-            return;
-        }
-        let seq: string | undefined;
-        switch (event.key) {
-            case "Enter":
-                seq = "\r";
-                break;
-            case "Backspace":
-                seq = "\x7f";
-                break;
-            case "Tab":
-                seq = "\t";
-                break;
-            case "Escape":
-                seq = ESC;
-                break;
-            case "ArrowUp":
-                seq = `${ESC}[A`;
-                break;
-            case "ArrowDown":
-                seq = `${ESC}[B`;
-                break;
-            case "ArrowRight":
-                seq = `${ESC}[C`;
-                break;
-            case "ArrowLeft":
-                seq = `${ESC}[D`;
-                break;
-            case "Home":
-                seq = `${ESC}[H`;
-                break;
-            case "End":
-                seq = `${ESC}[F`;
-                break;
-            default:
-                if (event.key.length === 1) {
-                    seq = event.key;
-                }
-                break;
-        }
-        if (seq !== undefined) {
-            event.preventDefault();
-            sendWsPayload({ type: "input", data: seq });
-        }
-    };
-
-    const statusBadge =
-        ptyState === "connected" ? (
-            <Badge variant="emerald" size="xs" data-testid="terminal-status-badge">
-                {isTruePty ? "PTY" : "Live"}
-            </Badge>
-        ) : ptyState === "connecting" ? (
-            <Badge variant="blue" size="xs" data-testid="terminal-status-badge">
-                Connecting
-            </Badge>
-        ) : ptyState === "exited" ? (
-            <Badge variant="amber" size="xs" data-testid="terminal-status-badge">
-                Exited
-            </Badge>
-        ) : (
-            <Badge variant="neutral" size="xs" data-testid="terminal-status-badge">
-                Exec
-            </Badge>
-        );
-
-    const hasOutput =
-        currentThreadState.ptyOutput.length > 0 || currentThreadState.entries.length > 0;
+    const badgeVariant =
+        ptyState === "connected"
+            ? "emerald"
+            : ptyState === "connecting"
+              ? "blue"
+              : ptyState === "exited"
+                ? "amber"
+                : "neutral";
+    const badgeLabel =
+        ptyState === "connected"
+            ? truePty
+                ? "PTY"
+                : "Live"
+            : ptyState === "connecting"
+              ? "Connecting"
+              : ptyState === "exited"
+                ? "Exited"
+                : "Exec";
+    const hasOut = Boolean(curState.ptyOutput || curState.entries.length);
 
     return (
         <section
@@ -982,198 +588,220 @@ export function TerminalDrawer({
             aria-label="Workspace terminal"
             data-testid={embedded ? "terminal-tab-view" : "terminal-drawer"}
         >
-            {!embedded ? (
+            {!embedded && (
                 <div
                     className="terminal-resize-handle"
                     role="separator"
                     aria-orientation="horizontal"
                     aria-label="Resize terminal drawer"
-                    onMouseDown={(event) => {
-                        resizingRef.current = { startY: event.clientY, startHeight: height };
+                    onMouseDown={(e) => {
+                        resizeRef.current = { startY: e.clientY, startH: height };
                     }}
                 />
-            ) : null}
-
+            )}
             <div className="terminal-header">
                 <div className="terminal-header-left">
-                    <TerminalIcon size={13} />
+                    <Ic.TerminalIcon size={13} />
                     <span className="terminal-title">Terminal</span>
-                    {statusBadge}
-                    {activeThread !== undefined ? (
+                    <span
+                        className={`ui-badge ui-badge--${badgeVariant} ui-badge--xs`}
+                        data-testid="terminal-status-badge"
+                    >
+                        {badgeLabel}
+                    </span>
+                    {activeThread && (
                         <span className="terminal-cwd mono" dir="ltr">
                             {activeThread.target.instance}:{activeThread.target.path}
                         </span>
-                    ) : null}
+                    )}
                 </div>
-
                 <div className="terminal-header-right">
-                    {scripts.slice(0, 3).map((script) => (
-                        <Button
-                            key={script.id}
-                            variant="secondary"
-                            size="xs"
-                            disabled={activeThread === undefined}
-                            title={script.command}
-                            onClick={() => void executeCommand(script.command)}
+                    {scripts.slice(0, 3).map((s) => (
+                        <Btn
+                            key={s.id}
+                            icon={<Ic.PlayIcon size={10} />}
+                            disabled={!activeThread}
+                            title={s.command}
+                            onClick={() => void exec(s.command)}
                         >
-                            <PlayIcon size={10} />
-                            <span>{script.name}</span>
-                        </Button>
+                            {s.name}
+                        </Btn>
                     ))}
-                    <Button
+                    <Btn
                         variant="ghost"
-                        size="xs"
+                        icon={<Ic.StopIcon size={10} />}
                         className="terminal-ctrl-btn"
                         aria-label="Send Ctrl+C interrupt"
-                        title="Send SIGINT (Ctrl+C)"
-                        disabled={!isPtyActive}
-                        onClick={handleSendSigint}
+                        disabled={!ptyActive}
+                        onClick={() => sendWs({ type: "signal", signal: "SIGINT" })}
                     >
-                        <StopIcon size={10} />
-                        <span>Ctrl+C</span>
-                    </Button>
-                    {terminalWsUrl !== undefined ? (
-                        <Button
-                            variant="ghost"
-                            size="icon"
-                            aria-label="Reconnect terminal"
-                            title="Reconnect PTY session"
-                            disabled={activeThread === undefined}
-                            onClick={handleReconnect}
+                        Ctrl+C
+                    </Btn>
+                    {terminalWsUrl && (
+                        <IconBtn
+                            label="Reconnect terminal"
+                            disabled={!activeThread}
+                            onClick={() => setNonce((n) => n + 1)}
                         >
-                            <RefreshIcon size={12} />
-                        </Button>
-                    ) : null}
-                    <Button
-                        variant="ghost"
-                        size="icon"
-                        aria-label="Clear terminal"
-                        title="Clear output"
-                        onClick={handleClear}
-                    >
-                        <TrashIcon size={13} />
-                    </Button>
-                    {!embedded ? (
-                        <Button
-                            variant="ghost"
-                            size="icon"
-                            aria-label="Close terminal drawer"
-                            title="Close terminal"
-                            onClick={onClose}
-                        >
-                            <XIcon size={14} />
-                        </Button>
-                    ) : null}
+                            <Ic.RefreshIcon size={12} />
+                        </IconBtn>
+                    )}
+                    <IconBtn label="Clear terminal" onClick={clearOut}>
+                        <Ic.TrashIcon size={13} />
+                    </IconBtn>
+                    {!embedded && (
+                        <IconBtn label="Close terminal drawer" onClick={onClose}>
+                            <Ic.XIcon size={14} />
+                        </IconBtn>
+                    )}
                 </div>
             </div>
 
             <div
-                ref={outputRef}
+                ref={outRef}
                 className="terminal-output mono"
                 dir="ltr"
                 tabIndex={0}
                 role="region"
                 aria-label="Terminal output"
-                onKeyDown={handleOutputKeyDown}
+                onKeyDown={(e: KeyboardEvent<HTMLDivElement>) => {
+                    if (!ptyActive || e.nativeEvent.isComposing || e.keyCode === 229) return;
+                    if (e.ctrlKey && !e.metaKey && !e.altKey) {
+                        const k = e.key.toLowerCase();
+                        if (k === "c" && !window.getSelection?.()?.toString()) {
+                            e.preventDefault();
+                            sendWs({ type: "signal", signal: "SIGINT" });
+                        } else if (k === "d") {
+                            e.preventDefault();
+                            sendWs({ type: "signal", signal: "EOF" });
+                        } else if (k === "l") {
+                            e.preventDefault();
+                            clearOut();
+                        }
+                        return;
+                    }
+                    if (e.metaKey || e.altKey) return;
+                    const seq = KEYS[e.key] ?? (e.key.length === 1 ? e.key : undefined);
+                    if (seq) {
+                        e.preventDefault();
+                        sendWs({ type: "input", data: seq });
+                    }
+                }}
             >
-                {!hasOutput ? (
+                {!hasOut ? (
                     <div className="terminal-placeholder">
-                        {activeThread === undefined
+                        {!activeThread
                             ? "Select a session to run workspace commands."
-                            : isPtyActive
+                            : ptyActive
                               ? "Interactive shell connected. Type a command below..."
                               : "Run a shell command in this workspace..."}
                     </div>
                 ) : (
                     <>
-                        {currentThreadState.ptyOutput.length > 0 ? (
+                        {curState.ptyOutput && (
                             <pre className="terminal-pty-stream">
-                                <AnsiText text={currentThreadState.ptyOutput} />
+                                <AnsiText text={curState.ptyOutput} />
                             </pre>
-                        ) : null}
-
-                        {currentThreadState.entries.map((entry) => (
+                        )}
+                        {curState.entries.map((entry) => (
                             <div key={entry.id} className="terminal-entry">
                                 <div className="terminal-entry-cmd">
                                     <span className="terminal-prompt">$</span>
                                     <span>{entry.command}</span>
                                     {entry.running ? (
-                                        <Badge variant="blue" size="xs">
-                                            running
-                                        </Badge>
+                                        <Tag variant="blue">running</Tag>
                                     ) : entry.exitCode !== undefined ? (
-                                        <Badge
+                                        <Tag
                                             variant={entry.exitCode === 0 ? "emerald" : "rose"}
-                                            size="xs"
                                             mono
                                         >
                                             exit {entry.exitCode}
-                                        </Badge>
+                                        </Tag>
                                     ) : null}
                                 </div>
-                                {entry.stdout.length > 0 ? (
+                                {entry.stdout && (
                                     <pre className="terminal-stdout">
                                         <AnsiText text={entry.stdout} />
                                     </pre>
-                                ) : null}
-                                {entry.stderr.length > 0 ? (
+                                )}
+                                {entry.stderr && (
                                     <pre className="terminal-stderr">
                                         <AnsiText text={entry.stderr} />
                                     </pre>
-                                ) : null}
+                                )}
                             </div>
                         ))}
                     </>
                 )}
-
-                {ptyState === "exited" ? (
+                {ptyState === "exited" && (
                     <div className="terminal-exit-banner">
                         <span>
                             Shell exited
-                            {currentThreadState.exitCode !== undefined &&
-                            currentThreadState.exitCode !== null
-                                ? ` with code ${currentThreadState.exitCode}`
-                                : ""}
-                            .
+                            {curState.exitCode != null ? ` with code ${curState.exitCode}` : ""}.
                         </span>
-                        <Button variant="secondary" size="xs" onClick={handleReconnect}>
-                            <RefreshIcon size={11} />
-                            <span>Reconnect</span>
-                        </Button>
+                        <Btn
+                            icon={<Ic.RefreshIcon size={11} />}
+                            onClick={() => setNonce((n) => n + 1)}
+                        >
+                            Reconnect
+                        </Btn>
                     </div>
-                ) : null}
+                )}
             </div>
 
-            <form className="terminal-input-row" onSubmit={handleSubmit}>
+            <form
+                className="terminal-input-row"
+                onSubmit={(e: FormEvent) => {
+                    e.preventDefault();
+                    const cmd = command;
+                    setCommand("");
+                    if (!cmd.trim() && ptyActive) sendWs({ type: "input", data: "\n" });
+                    else void exec(cmd);
+                }}
+            >
                 <span className="terminal-prompt mono">$</span>
                 <input
-                    ref={inputRef}
+                    ref={inRef}
                     type="text"
                     className="terminal-input mono"
                     dir="ltr"
                     aria-label="Terminal command"
                     placeholder={
-                        activeThread === undefined
+                        !activeThread
                             ? "No active workspace"
-                            : isPtyActive
+                            : ptyActive
                               ? "Send input to shell (↑/↓ history, Ctrl+C interrupt)..."
-                              : "Enter command (↑/↓ history)..."
+                              : "Type a command and press Enter..."
                     }
-                    disabled={activeThread === undefined}
+                    disabled={!activeThread}
                     value={command}
-                    onChange={(event) => setCommand(event.target.value)}
-                    onKeyDown={handleKeyDown}
+                    onChange={(e) => setCommand(e.target.value)}
+                    onKeyDown={(e: KeyboardEvent<HTMLInputElement>) => {
+                        if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+                        if (
+                            e.ctrlKey &&
+                            !e.metaKey &&
+                            !e.altKey &&
+                            e.key.toLowerCase() === "c" &&
+                            ptyActive
+                        ) {
+                            e.preventDefault();
+                            sendWs({ type: "signal", signal: "SIGINT" });
+                            return;
+                        }
+                        if (e.key === "ArrowUp" && curState.history.length) {
+                            e.preventDefault();
+                            const n = Math.min(curState.history.length - 1, histIdx + 1);
+                            setHistIdx(n);
+                            setCommand(curState.history[n] ?? "");
+                        } else if (e.key === "ArrowDown" && histIdx >= 0) {
+                            e.preventDefault();
+                            const n = histIdx - 1;
+                            setHistIdx(n);
+                            setCommand(n < 0 ? "" : (curState.history[n] ?? ""));
+                        }
+                    }}
                 />
-                <Button
-                    variant="secondary"
-                    size="xs"
-                    type="submit"
-                    disabled={
-                        activeThread === undefined || (!isPtyActive && command.trim().length === 0)
-                    }
-                >
-                    {isPtyActive ? "Send" : "Run"}
-                </Button>
             </form>
         </section>
     );

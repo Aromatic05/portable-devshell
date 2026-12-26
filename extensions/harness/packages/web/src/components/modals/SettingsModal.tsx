@@ -1,36 +1,6 @@
-import type { ConnectionState } from "@portable-devshell/harness-client-runtime";
-import {
-    DEFAULT_GLOBAL_SETTINGS,
-    type ApiProtocol,
-    type ApprovalProfile,
-    type ChannelAdapterStatus,
-    type ChatWidthMode,
-    type DiffLayoutMode,
-    type DirectoryBrowseResponse,
-    type DriverCapabilities,
-    type DriverInstanceConfig,
-    type DriverKind,
-    type DriverStatusEntry,
-    type ExecutionMode,
-    type FollowUpBehavior,
-    type GlobalSettings,
-    type GlobalSettingsPatch,
-    type InstanceStatusEntry,
-    type MemoryRecord,
-    type MemoryScope,
-    type NotificationMode,
-    type ProjectAttachedEnvironment,
-    type ProjectRecord,
-    type ProjectScriptRecord,
-    type ReasoningEffort,
-    type ScheduleRecord,
-    type SendShortcutMode,
-    type ThreadRecord,
-    type TimestampFormatMode,
-    type ToolCallVisibility,
-    type ToolDiscoveryMode,
-    type UsageQuotaWindow,
-} from "@portable-devshell/harness-contracts";
+import type { HarnessClient, HarnessClientState } from "@portable-devshell/harness-client-runtime";
+import { DEFAULT_GLOBAL_SETTINGS } from "@portable-devshell/harness-contracts";
+import type * as C from "@portable-devshell/harness-contracts";
 import {
     useCallback,
     useEffect,
@@ -42,52 +12,40 @@ import {
     type KeyboardEvent as ReactKeyboardEvent,
     type ReactNode,
 } from "react";
-import {
-    formatCompactNumber,
-    formatDriverLabel,
-    formatRelativeTime,
-    formatTimeShort,
-    getMonogramTone,
-    getProjectMonogram,
-} from "../../lib/format.js";
+import * as Fmt from "../../lib/format.js";
 import type { ThemeMode } from "../../lib/theme.js";
 import "../../styles/settings.css";
-import { Badge, type BadgeVariant } from "../ui/Badge.js";
-import { Button } from "../ui/Button.js";
 import { Dialog } from "../ui/Dialog.js";
-import {
-    ArrowUpRightIcon,
-    BotIcon,
-    BrainIcon,
-    CheckIcon,
-    ClockIcon,
-    CpuIcon,
-    FileIcon,
-    FolderIcon,
-    GlobeIcon,
-    PencilIcon,
-    PlayIcon,
-    PlusIcon,
-    ProviderGlyph,
-    RefreshIcon,
-    RotateCcwIcon,
-    SearchIcon,
-    SettingsIcon,
-    ShieldAlertIcon,
-    ShieldIcon,
-    TerminalIcon,
-    TrashIcon,
-    XIcon,
-} from "../ui/Icons.js";
-import { Input, Textarea } from "../ui/Input.js";
+import * as Ic from "../ui/Icons.js";
+import { Input } from "../ui/Input.js";
 import { PopoverMenu, type PopoverMenuOption } from "../ui/PopoverMenu.js";
-import { Switch } from "../ui/Switch.js";
 import {
-    ProjectSettingsEditor,
-    type ProjectSettingsSectionId,
-    type ProjectUpdatePayload,
-    type ScheduleUpsertPayload,
-} from "./ProjectSettingsEditor.js";
+    APPROVAL_OPTS,
+    Btn,
+    ConfirmButton,
+    Dot,
+    EXEC_OPTS,
+    FieldGrid,
+    FieldRow,
+    fld,
+    formatCheckedAgo,
+    formatCooldown,
+    IconBtn,
+    MemoryManager,
+    menuFld,
+    mkOpts,
+    Monogram,
+    parseCommaList,
+    REASONING_OPTS,
+    swFld,
+    Tag,
+    useAsyncAction,
+    useDraftState,
+    useQuotaCooldown,
+    type FieldSpec,
+} from "../ui/Primitives.js";
+import { Switch } from "../ui/Switch.js";
+import { ProjectSettingsEditor, type ProjectSettingsSectionId } from "./ProjectSettingsEditor.js";
 
 export type SettingsTabId =
     "general" | "projects" | "providers" | "memory" | "automation" | "environments";
@@ -98,53 +56,20 @@ export interface SettingsModalProps {
     initialProjectId?: string;
     initialProjectSection?: ProjectSettingsSectionId;
     theme: ThemeMode;
-    connectionState: ConnectionState;
-    connectionError?: string;
-    eventLogId?: string;
-    shellSeq: number;
-    controlConnected: boolean;
-    projects: readonly ProjectRecord[];
-    drivers: readonly DriverStatusEntry[];
-    instances: readonly InstanceStatusEntry[];
-    channels: readonly ChannelAdapterStatus[];
-    memories: readonly MemoryRecord[];
-    schedules: readonly ScheduleRecord[];
-    activeThread?: ThreadRecord;
-    globalSettings?: GlobalSettings;
+    client: HarnessClient;
+    state: HarnessClientState;
+    projects: readonly C.ProjectRecord[];
+    memories: readonly C.MemoryRecord[];
+    activeThread?: C.ThreadRecord;
     onClose: () => void;
     onChangeTheme: (theme: ThemeMode) => void;
-    onUpdateGlobalSettings?: (patch: GlobalSettingsPatch) => Promise<void>;
-    onResetGlobalSettings?: () => Promise<void>;
-    onOpenBots?: () => void;
     onOpenBotsView?: () => void;
-    onBrowseDirectories?: (instance: string, path?: string) => Promise<DirectoryBrowseResponse>;
-    onUpsertDriver: (config: DriverInstanceConfig) => Promise<void>;
-    onDeleteDriver: (driverInstanceId: string) => Promise<void>;
-    onProbeDrivers: (driverInstanceId?: string) => Promise<void>;
-    onRefreshDriverModels?: (driverInstanceId: string) => Promise<void>;
-    onRefreshDriverUsage?: (driverInstanceId: string) => Promise<void>;
-    onUpdateProject: (payload: ProjectUpdatePayload) => Promise<void>;
-    onDeleteProject: (projectId: string) => Promise<void>;
-    onUpsertMemory: (input: {
-        scope: MemoryScope;
-        projectId?: string;
-        threadId?: string;
-        key: string;
-        title: string;
-        content: string;
-        tags: string[];
-        sourceThreadPath?: string;
-    }) => Promise<void>;
-    onDeleteMemory: (memoryId: string) => Promise<void>;
-    onUpsertSchedule: (input: ScheduleUpsertPayload) => Promise<void>;
-    onDeleteSchedule: (scheduleId: string) => Promise<void>;
-    onTriggerSchedule: (scheduleId: string) => Promise<void>;
-    onRunScript: (script: ProjectScriptRecord) => void;
-    onProbeConnection: () => void;
+    onRunScript: (script: C.ProjectScriptRecord) => void;
+    onSafe: (p: Promise<unknown>) => Promise<void>;
     onResync: () => void;
 }
 
-export interface SettingsSearchEntry {
+interface SearchEntry {
     id: string;
     title: string;
     sectionLabel: string;
@@ -157,220 +82,503 @@ export interface SettingsSearchEntry {
     projectId?: string;
 }
 
-export interface SettingsNavItemDef {
+type NavItemTuple = readonly [string, string, ReactNode, number?, boolean?];
+type NavGroupDef = readonly [string, readonly NavItemTuple[]];
+
+const ALL_SCOPE = "__all__";
+const CAPABILITIES: ReadonlyArray<readonly [keyof C.DriverCapabilities, string]> = [
+    ["streaming", "Streaming"],
+    ["thinking", "Thinking"],
+    ["resume", "Resume"],
+    ["steer", "Steer"],
+    ["fork", "Fork"],
+    ["rollbackConversation", "Rollback"],
+    ["approvalInterception", "Approvals"],
+    ["mcpInjection", "MCP Injection"],
+    ["disableBuiltinTools", "Strict Sandbox"],
+];
+const SHORTCUTS: ReadonlyArray<readonly [string, string]> = [
+    ["⌘K / Ctrl+K", "Open command palette"],
+    ["⌘, / Ctrl+,", "Open settings"],
+    ["⌘F / Ctrl+F", "Find in active thread or settings"],
+    ["/", "Focus settings search"],
+    ["Enter", "Send prompt (or steer active run)"],
+    ["Alt+Enter", "Queue follow-up message"],
+    ["Shift+Enter", "Insert newline in composer"],
+    ["/ $ @", "Inline commands, skills, and workspace files"],
+    ["Esc", "Dismiss active modal, popover, or search query"],
+];
+const API_PROTOCOL_OPTS = mkOpts([
+    ["openai-responses", "OpenAI Responses", "openai-responses (default)"],
+    ["anthropic-messages", "Anthropic Messages", "anthropic-messages"],
+    ["openai-chat", "OpenAI Chat Completions", "openai-chat"],
+    ["mock", "Mock Driver", "Local test protocol"],
+]);
+const withInherit = (
+    opts: readonly PopoverMenuOption[],
+    desc: string,
+): readonly PopoverMenuOption[] => [{ value: "", label: "Inherit", description: desc }, ...opts];
+const PROV_APPROVAL_OPTS = withInherit(APPROVAL_OPTS, "Use project or workspace default");
+const PROV_EXEC_OPTS = withInherit(EXEC_OPTS, "Use global or project default");
+const PROV_REASONING_OPTS = withInherit(REASONING_OPTS, "Use model default");
+const EXTRA_ENV_PRESETS: ReadonlyArray<readonly [string, string]> = [
+    ["CLAUDE_CONFIG_DIR", "~/.claude-work"],
+    ["CODEX_HOME", "~/.codex-alt"],
+    ["AGY_ACCOUNT", "work"],
+];
+
+type GlobalSettingKey = Exclude<keyof C.GlobalSettings, "updatedAt">;
+type SegItem<V = string | number> = readonly [V, string, ("danger" | "hint")?, string?];
+interface GeneralRowDef {
+    key: GlobalSettingKey;
+    label: string;
+    desc: string;
+    id?: string;
+    kw?: string;
+    kind: "segmented" | "menu" | "switch";
+    segs?: readonly SegItem[];
+    menu?: readonly PopoverMenuOption[];
+    tabular?: boolean;
+}
+
+const seg = <K extends GlobalSettingKey>(
+    key: K,
+    label: string,
+    desc: string,
+    segs: readonly SegItem<C.GlobalSettings[K]>[],
+    id?: string,
+    kw?: string,
+    tabular?: boolean,
+): GeneralRowDef => ({
+    key,
+    label,
+    desc,
+    kind: "segmented",
+    segs: segs as readonly SegItem[],
+    id,
+    kw,
+    tabular,
+});
+
+const menu = <K extends GlobalSettingKey>(
+    key: K,
+    label: string,
+    desc: string,
+    items: ReadonlyArray<readonly [C.GlobalSettings[K] & string, string, string?]>,
+    id?: string,
+    kw?: string,
+): GeneralRowDef => ({ key, label, desc, kind: "menu", menu: mkOpts(items), id, kw });
+
+const sw = <K extends GlobalSettingKey>(
+    key: K,
+    label: string,
+    desc: string,
+    id?: string,
+    kw?: string,
+): GeneralRowDef => ({ key, label, desc, kind: "switch", id, kw });
+
+const PERM_SEGS: readonly SegItem<C.GlobalSettings["defaultApprovalProfile"]>[] = [
+    ["plan", "Plan"],
+    ["supervised", "Supervised"],
+    ["workspace-auto", "Workspace Auto"],
+    ["full-auto", "Full Access", "danger"],
+];
+const EXEC_SEGS: readonly SegItem<C.GlobalSettings["defaultExecutionMode"]>[] = [
+    ["local-hybrid", "Hybrid", "hint", "Recommended"],
+    ["devshell-strict", "Full DevShell"],
+    ["devshell-disabled", "Off"],
+];
+const COMPACT_SEGS: readonly SegItem<number>[] = [
+    [65, "65%"],
+    [75, "75%"],
+    [85, "85%"],
+    [90, "90%"],
+];
+const SEND_MENU: ReadonlyArray<readonly [C.GlobalSettings["sendShortcut"], string, string]> = [
+    ["enter", "Enter", "Send on Enter; Shift+Enter inserts newline"],
+    [
+        "mod-enter-multiline",
+        "Ctrl/⌘+Enter for multiline",
+        "Enter sends single line; Ctrl/⌘+Enter sends multiline",
+    ],
+    ["mod-enter", "Ctrl/⌘+Enter always", "Always require Ctrl/⌘+Enter to send"],
+];
+const TOOL_VIS_MENU: ReadonlyArray<
+    readonly [C.GlobalSettings["toolCallVisibility"], string, string]
+> = [
+    ["showAll", "Show all", "Display every tool call in transcript"],
+    ["hideSuccessful", "Hide successful", "Keep running & failed calls visible"],
+    ["hideAll", "Hide all", "Hide tool cards from transcript"],
+    ["zen", "Zen mode", "Minimal prose-only transcript"],
+];
+const NOTIF_MENU: ReadonlyArray<readonly [C.GlobalSettings["notificationMode"], string, string]> = [
+    ["off", "Off", "No desktop or audio notifications"],
+    ["notifications", "Desktop", "System notification banners"],
+    ["sound", "Sound", "Subtle completion & alert chimes"],
+    ["notifications-and-sound", "Desktop + Sound", "Both desktop notifications and chimes"],
+];
+
+const GENERAL_SECTIONS: ReadonlyArray<{
     id: string;
-    label: string;
-    icon: ReactNode;
-    count?: number;
-    danger?: boolean;
-}
-
-export interface SettingsNavGroupDef {
-    label: string;
-    items: readonly SettingsNavItemDef[];
-}
-
-const ALL_PROJECTS_SCOPE = "__all__";
-
-const CAPABILITY_ITEMS: ReadonlyArray<{ key: keyof DriverCapabilities; label: string }> = [
-    { key: "streaming", label: "Streaming" },
-    { key: "thinking", label: "Thinking" },
-    { key: "resume", label: "Resume" },
-    { key: "steer", label: "Steer" },
-    { key: "fork", label: "Fork" },
-    { key: "rollbackConversation", label: "Rollback" },
-    { key: "approvalInterception", label: "Approvals" },
-    { key: "mcpInjection", label: "MCP Injection" },
-    { key: "disableBuiltinTools", label: "Strict Sandbox" },
-];
-
-const SHORTCUTS: ReadonlyArray<{ keys: string; description: string }> = [
-    { keys: "⌘K / Ctrl+K", description: "Open command palette" },
-    { keys: "⌘, / Ctrl+,", description: "Open settings" },
-    { keys: "⌘F / Ctrl+F", description: "Find in active thread or settings" },
-    { keys: "/", description: "Focus settings search" },
-    { keys: "Enter", description: "Send prompt (or steer active run)" },
-    { keys: "Alt+Enter", description: "Queue follow-up message" },
-    { keys: "Shift+Enter", description: "Insert newline in composer" },
-    { keys: "/ $ @", description: "Inline commands, skills, and workspace files" },
-    { keys: "Esc", description: "Dismiss active modal, popover, or search query" },
-];
-
-const API_PROTOCOL_OPTIONS: readonly PopoverMenuOption[] = [
-    {
-        value: "openai-responses",
-        label: "OpenAI Responses",
-        description: "openai-responses (default)",
-    },
-    {
-        value: "anthropic-messages",
-        label: "Anthropic Messages",
-        description: "anthropic-messages",
-    },
-    { value: "openai-chat", label: "OpenAI Chat Completions", description: "openai-chat" },
-    { value: "mock", label: "Mock Driver", description: "Local test protocol" },
-];
-
-const PROVIDER_APPROVAL_OPTIONS: readonly PopoverMenuOption[] = [
-    { value: "", label: "Inherit", description: "Use project or workspace default" },
-    { value: "plan", label: "Plan", description: "Read-only planning" },
-    { value: "supervised", label: "Supervised", description: "Approve writes & commands" },
-    {
-        value: "workspace-auto",
-        label: "Workspace Auto",
-        description: "Auto-allow workspace edits",
-    },
-    { value: "full-auto", label: "Full Access", description: "Unattended full access" },
-];
-
-const PROVIDER_REASONING_OPTIONS: readonly PopoverMenuOption[] = [
-    { value: "", label: "Inherit", description: "Use model default" },
-    { value: "none", label: "None" },
-    { value: "low", label: "Low" },
-    { value: "medium", label: "Medium" },
-    { value: "high", label: "High" },
-    { value: "xhigh", label: "Extra High" },
-    { value: "max", label: "Max" },
-];
-
-const PROVIDER_EXEC_MODE_OPTIONS: readonly PopoverMenuOption[] = [
-    { value: "", label: "Inherit", description: "Use global or project default" },
-    { value: "local-hybrid", label: "Hybrid", description: "Native CLI + DevShell tools" },
-    {
-        value: "devshell-strict",
-        label: "Full DevShell",
-        description: "Disable CLI FS/shell builtins",
-    },
-    { value: "devshell-disabled", label: "Off", description: "Disable DevShell tools" },
-];
-
-const GLOBAL_PERMISSION_PROFILE_OPTIONS: ReadonlyArray<{
-    value: ApprovalProfile;
-    label: string;
-    danger?: boolean;
+    title: string;
+    rows: readonly GeneralRowDef[];
 }> = [
-    { value: "plan", label: "Plan" },
-    { value: "supervised", label: "Supervised" },
-    { value: "workspace-auto", label: "Workspace Auto" },
-    { value: "full-auto", label: "Full Access", danger: true },
-];
-
-const GLOBAL_EXEC_MODE_OPTIONS: ReadonlyArray<{
-    value: ExecutionMode;
-    label: string;
-    hint?: string;
-}> = [
-    { value: "local-hybrid", label: "Hybrid", hint: "Recommended" },
-    { value: "devshell-strict", label: "Full DevShell" },
-    { value: "devshell-disabled", label: "Off" },
-];
-
-const GLOBAL_TOOL_DISCOVERY_OPTIONS: ReadonlyArray<{
-    value: ToolDiscoveryMode;
-    label: string;
-}> = [
-    { value: "progressive", label: "Progressive + tool_search" },
-    { value: "eager", label: "Load all upfront" },
-];
-
-const AUTO_COMPACT_THRESHOLDS: readonly number[] = [65, 75, 85, 90];
-
-const SEND_SHORTCUT_OPTIONS: readonly PopoverMenuOption[] = [
-    { value: "enter", label: "Enter", description: "Send on Enter; Shift+Enter inserts newline" },
     {
-        value: "mod-enter-multiline",
-        label: "Ctrl/⌘+Enter for multiline",
-        description: "Enter sends single line; Ctrl/⌘+Enter sends multiline",
+        id: "global-defaults",
+        title: "Defaults & Permissions",
+        rows: [
+            seg(
+                "defaultApprovalProfile",
+                "Default Permission Profile",
+                "Baseline approval policy for new threads unless overridden by a project.",
+                PERM_SEGS,
+                "global-default-permission",
+                "approval",
+            ),
+            seg(
+                "defaultExecutionMode",
+                "Default DevShell Mode",
+                "Choose between Hybrid (recommended), Full DevShell strict isolation, or disabling DevShell tools.",
+                EXEC_SEGS,
+                "global-default-exec-mode",
+                "execution mode",
+            ),
+            seg(
+                "toolDiscoveryMode",
+                "Tool Discovery",
+                "Progressive loads core tools and discovers additional tools via tool_search.",
+                [
+                    ["progressive", "Progressive + tool_search"],
+                    ["eager", "Load all upfront"],
+                ],
+                "global-tool-discovery",
+            ),
+            sw(
+                "strictKeepWebSearch",
+                "Keep Native Web Search in Strict Mode",
+                "Retain the provider's native web search and fetch tools when running in Full DevShell mode.",
+                "global-strict-web-search",
+                "devshell-strict",
+            ),
+            sw(
+                "enableProgrammaticToolCalling",
+                "Programmatic Tool Calling (PTC Batch Mode)",
+                "Allow agents to batch multiple tool invocations in a single programmatic step.",
+                "global-ptc-batch-mode",
+            ),
+            sw(
+                "defaultWorktree",
+                "Default Git Worktree",
+                "Start new sessions in an isolated Git worktree branch by default.",
+                "global-default-worktree",
+            ),
+            seg(
+                "autoCompactThresholdPct",
+                "Auto-Compact Context Threshold",
+                "Trigger automatic context compaction when window usage crosses this percentage.",
+                COMPACT_SEGS,
+                "global-auto-compact",
+                "context window",
+                true,
+            ),
+        ],
     },
     {
-        value: "mod-enter",
-        label: "Ctrl/⌘+Enter always",
-        description: "Always require Ctrl/⌘+Enter to send",
+        id: "global-chat-behavior",
+        title: "Chat, Composer & Diff",
+        rows: [
+            menu(
+                "sendShortcut",
+                "Send Shortcut",
+                "Keybinding used to submit messages from the composer.",
+                SEND_MENU,
+                "global-send-shortcut",
+                "ctrl cmd",
+            ),
+            seg(
+                "followUpBehavior",
+                "Follow-up while Running",
+                "Decide whether sending a message during an active run steers immediately or queues.",
+                [
+                    ["steer", "Steer active run"],
+                    ["queue", "Queue follow-up"],
+                ],
+                "global-follow-up",
+            ),
+            menu(
+                "toolCallVisibility",
+                "Tool Call Visibility",
+                "Control how verbose tool executions appear in the chat transcript.",
+                TOOL_VIS_MENU,
+                "global-tool-visibility",
+            ),
+            seg(
+                "chatWidth",
+                "Chat Column Width",
+                "Maximum reading width of messages and transcript blocks.",
+                [
+                    ["comfortable", "Comfortable"],
+                    ["wide", "Wide"],
+                    ["full", "Full width"],
+                ],
+                "global-chat-width",
+            ),
+            seg(
+                "diffLayout",
+                "Diff Layout",
+                "Default presentation of code diffs in the workspace inspector.",
+                [
+                    ["stacked", "Unified"],
+                    ["split", "Split"],
+                ],
+                "global-diff-layout",
+                "whitespace word wrap",
+            ),
+            sw(
+                "diffIgnoreWhitespace",
+                "Ignore Whitespace in Diffs",
+                "Hide whitespace-only line changes in diff panes.",
+            ),
+            sw("wordWrap", "Code Word Wrap", "Wrap long lines inside code blocks and diff views."),
+        ],
     },
-];
-
-const FOLLOW_UP_BEHAVIOR_OPTIONS: ReadonlyArray<{
-    value: FollowUpBehavior;
-    label: string;
-}> = [
-    { value: "steer", label: "Steer active run" },
-    { value: "queue", label: "Queue follow-up" },
-];
-
-const TOOL_VISIBILITY_OPTIONS: readonly PopoverMenuOption[] = [
-    { value: "showAll", label: "Show all", description: "Display every tool call in transcript" },
     {
-        value: "hideSuccessful",
-        label: "Hide successful",
-        description: "Keep running & failed calls visible",
+        id: "global-notifications",
+        title: "Notifications & Safety",
+        rows: [
+            menu(
+                "notificationMode",
+                "Notifications",
+                "Alert when a background run finishes or needs your approval.",
+                NOTIF_MENU,
+                "global-notifications-mode",
+                "audio alert",
+            ),
+            sw(
+                "notificationsOnlyWhenNeeded",
+                "Only when input/approval needed",
+                "Skip completion alerts and notify only when a run blocks on user input.",
+            ),
+            sw(
+                "confirmThreadDelete",
+                "Confirm before deleting thread",
+                "Ask for confirmation before permanently deleting a conversation thread.",
+                "global-confirmations",
+                "safety close terminal",
+            ),
+            sw(
+                "confirmTerminalClose",
+                "Confirm before closing terminal",
+                "Prompt before terminating an active workspace terminal drawer.",
+            ),
+            seg(
+                "timestampFormat",
+                "Timestamp Format",
+                "Clock display format for message and run timestamps.",
+                [
+                    ["locale", "Locale"],
+                    ["12-hour", "12-hour"],
+                    ["24-hour", "24-hour"],
+                ],
+                "global-timestamp-format",
+                "time format",
+            ),
+        ],
     },
-    { value: "hideAll", label: "Hide all", description: "Hide tool cards from transcript" },
-    { value: "zen", label: "Zen mode", description: "Minimal prose-only transcript" },
 ];
 
-const CHAT_WIDTH_OPTIONS: ReadonlyArray<{
-    value: ChatWidthMode;
-    label: string;
-}> = [
-    { value: "comfortable", label: "Comfortable" },
-    { value: "wide", label: "Wide" },
-    { value: "full", label: "Full width" },
+const GLOBAL_KEYS = GENERAL_SECTIONS.flatMap((s) => s.rows.map((r) => r.key));
+
+type SearchSpecTuple = readonly [string, string, string];
+const PROJ_SEARCH_BY_SEC: ReadonlyArray<
+    readonly [ProjectSettingsSectionId, string, readonly SearchSpecTuple[]]
+> = [
+    [
+        "general",
+        "General & Runtime",
+        [
+            ["project-identity", "Project Name & Workspace Path", "instance directory target"],
+            [
+                "project-default-model",
+                "Default Driver & Default Model",
+                "provider claude codex native acp",
+            ],
+            [
+                "project-approval-profile",
+                "Default Approval Profile",
+                "plan supervised workspace-auto full-auto permissions",
+            ],
+            [
+                "project-execution-mode",
+                "Default Execution Mode",
+                "devshell local-hybrid hybrid devshell-strict sandbox",
+            ],
+            [
+                "project-reasoning-effort",
+                "Default Reasoning Effort",
+                "thinking none low medium high xhigh max",
+            ],
+            ["project-worktree", "Git Worktree Default & Base Ref", "branch isolated sessions"],
+        ],
+    ],
+    [
+        "instructions",
+        "Instructions",
+        [
+            [
+                "project-instructions",
+                "Project System Instructions",
+                "markdown system prompt rules conventions",
+            ],
+        ],
+    ],
+    [
+        "memory",
+        "Project Memory",
+        [["project-memory-section", "Project Memory Entries", "notes context tags edit sqlite"]],
+    ],
+    [
+        "permissions",
+        "Permissions & ACL",
+        [
+            [
+                "project-approval-rules",
+                "Permission Rules (Allow / Deny)",
+                "approval tool pattern glob revoke",
+            ],
+            [
+                "project-attached-envs",
+                "Attached Environments",
+                "acl allowed instances remote workspace worker",
+            ],
+        ],
+    ],
+    [
+        "automation",
+        "Project Scripts",
+        [["project-scripts", "Project Scripts", "commands terminal run test build"]],
+    ],
+    [
+        "danger",
+        "Danger Zone",
+        [["project-danger-zone", "Delete Project (Danger Zone)", "remove destructive"]],
+    ],
 ];
 
-const DIFF_LAYOUT_OPTIONS: ReadonlyArray<{
-    value: DiffLayoutMode;
-    label: string;
-}> = [
-    { value: "stacked", label: "Unified" },
-    { value: "split", label: "Split" },
+const EXTRA_GLOBAL_BY_TAB: ReadonlyArray<
+    readonly [SettingsTabId, string, readonly SearchSpecTuple[]]
+> = [
+    [
+        "general",
+        "General",
+        [
+            ["global-appearance", "Theme & Appearance", "dark light colors"],
+            ["global-shortcuts", "Keyboard Shortcuts", "hotkeys keybindings"],
+        ],
+    ],
+    [
+        "providers",
+        "Providers",
+        [
+            [
+                "provider-identity",
+                "Provider Name, Kind & Account Tag",
+                "driver native claude codex acp",
+            ],
+            ["provider-transport", "CLI Command, Args & API Protocol", "base url endpoint"],
+            [
+                "provider-approval-profile",
+                "Provider Default Approval Profile",
+                "plan supervised workspace-auto full-auto",
+            ],
+            [
+                "provider-reasoning-effort",
+                "Provider Default Reasoning Effort",
+                "thinking none low medium high xhigh max",
+            ],
+            [
+                "provider-extra-env",
+                "Auth Env Keys & Custom Environment (extraEnv)",
+                "envKeys CLAUDE_CONFIG_DIR CODEX_HOME AGY_ACCOUNT",
+            ],
+            ["provider-models", "Discovered & Custom Models", "refresh default vision"],
+            ["provider-quota-usage", "Quota & Usage Limits", "remaining cooldown refresh"],
+            [
+                "provider-capabilities",
+                "Driver Capabilities",
+                "streaming thinking resume steer fork rollback mcp sandbox",
+            ],
+        ],
+    ],
+    [
+        "memory",
+        "Memory",
+        [
+            [
+                "global-memory-panel",
+                "Saved Memories (Global / Project / Thread)",
+                "sqlite notes context tags",
+            ],
+        ],
+    ],
+    [
+        "automation",
+        "Automation",
+        [
+            [
+                "global-bot-channels",
+                "Bot Channels (Telegram, Feishu, Discord)",
+                "bots manager webhook adapters",
+            ],
+        ],
+    ],
+    [
+        "environments",
+        "Environments",
+        [
+            [
+                "global-connection",
+                "Connection Supervisor & /rpc Transport",
+                "probe resync reconnect",
+            ],
+            ["global-ipc", "Control Local IPC Bridge", "daemon local"],
+            ["global-instances", "DevShell Worker Instances", "hosts ready offline"],
+        ],
+    ],
 ];
 
-const NOTIFICATION_MODE_OPTIONS: readonly PopoverMenuOption[] = [
-    { value: "off", label: "Off", description: "No desktop or audio notifications" },
-    { value: "notifications", label: "Desktop", description: "System notification banners" },
-    { value: "sound", label: "Sound", description: "Subtle completion & alert chimes" },
-    {
-        value: "notifications-and-sound",
-        label: "Desktop + Sound",
-        description: "Both desktop notifications and chimes",
-    },
-];
-
-const TIMESTAMP_FORMAT_OPTIONS: ReadonlyArray<{
-    value: TimestampFormatMode;
-    label: string;
-}> = [
-    { value: "locale", label: "Locale" },
-    { value: "12-hour", label: "12-hour" },
-    { value: "24-hour", label: "24-hour" },
-];
-
-const GLOBAL_SETTING_KEYS: ReadonlyArray<Exclude<keyof GlobalSettings, "updatedAt">> = [
-    "defaultApprovalProfile",
-    "defaultExecutionMode",
-    "toolDiscoveryMode",
-    "strictKeepWebSearch",
-    "enableProgrammaticToolCalling",
-    "defaultWorktree",
-    "autoCompactThresholdPct",
-    "sendShortcut",
-    "followUpBehavior",
-    "toolCallVisibility",
-    "notificationMode",
-    "notificationsOnlyWhenNeeded",
-    "confirmThreadDelete",
-    "confirmTerminalClose",
-    "chatWidth",
-    "diffLayout",
-    "diffIgnoreWhitespace",
-    "wordWrap",
-    "timestampFormat",
-];
-
-const EXTRA_ENV_PRESETS: ReadonlyArray<{ key: string; hint: string }> = [
-    { key: "CLAUDE_CONFIG_DIR", hint: "~/.claude-work" },
-    { key: "CODEX_HOME", hint: "~/.codex-alt" },
-    { key: "AGY_ACCOUNT", hint: "work" },
+const STATIC_GLOBAL_SEARCH: readonly SearchEntry[] = [
+    ...GENERAL_SECTIONS.flatMap((sec) =>
+        sec.rows
+            .filter((r) => r.id)
+            .map((r) => ({
+                id: r.id!,
+                title: r.label,
+                sectionLabel: `General · ${sec.title}`,
+                keywords: [
+                    r.label,
+                    r.desc,
+                    r.key,
+                    r.kw ?? "",
+                    ...(r.segs?.flatMap(([v, l]) => [String(v), l]) ?? []),
+                    ...(r.menu?.flatMap((o) => [o.value, o.label]) ?? []),
+                ].join(" "),
+                scope: "global" as const,
+                globalTab: "general" as const,
+                targetId: r.id!,
+            })),
+    ),
+    ...EXTRA_GLOBAL_BY_TAB.flatMap(([globalTab, sectionLabel, items]) =>
+        items.map(([targetId, title, kw]) => ({
+            id: targetId,
+            title,
+            sectionLabel,
+            keywords: `${title} ${kw}`,
+            scope: "global" as const,
+            globalTab,
+            targetId,
+        })),
+    ),
 ];
 
 interface EnvKvRow {
@@ -378,813 +586,174 @@ interface EnvKvRow {
     key: string;
     value: string;
 }
+const envToRec = (rows: readonly EnvKvRow[]) => {
+    const o: Record<string, string> = {};
+    for (const r of rows) if (r.key.trim()) o[r.key.trim()] = r.value;
+    return Object.keys(o).length ? o : undefined;
+};
+const recToEnv = (env?: Readonly<Record<string, string>>): EnvKvRow[] =>
+    Object.entries(env ?? {}).map(([key, value], i) => ({ id: `env-${i}-${key}`, key, value }));
 
-function scopeVariant(scope: MemoryScope): BadgeVariant {
-    switch (scope) {
-        case "global":
-            return "violet";
-        case "project":
-            return "blue";
-        case "thread":
-            return "emerald";
-    }
-}
-
-function formatCheckedAgo(iso?: string, nowMs: number = Date.now()): string | undefined {
-    if (iso === undefined || iso.length === 0) {
-        return undefined;
-    }
-    const rel = formatRelativeTime(iso, nowMs);
-    if (rel.length === 0) {
-        return undefined;
-    }
-    return rel === "now" ? "Checked just now" : `Checked ${rel} ago`;
-}
-
-function formatCountdownSeconds(remainingSec: number): string {
-    if (remainingSec < 60) {
-        return `${remainingSec}s`;
-    }
-    const mins = Math.floor(remainingSec / 60);
-    const secs = remainingSec % 60;
-    return secs > 0 ? `${mins}m ${secs}s` : `${mins}m`;
-}
-
-function parseListInput(raw: string): string[] {
-    return raw
-        .split(/[\n,]+/u)
-        .map((part) => part.trim())
-        .filter((part) => part.length > 0);
-}
-
-function serializeExtraEnv(rows: readonly EnvKvRow[]): Record<string, string> | undefined {
-    const out: Record<string, string> = {};
-    let count = 0;
-    for (const row of rows) {
-        const k = row.key.trim();
-        if (k.length > 0) {
-            out[k] = row.value;
-            count += 1;
-        }
-    }
-    return count > 0 ? out : undefined;
-}
-
-function recordToEnvRows(extraEnv?: Readonly<Record<string, string>>): EnvKvRow[] {
-    if (extraEnv === undefined) {
-        return [];
-    }
-    return Object.entries(extraEnv).map(([key, value], index) => ({
-        id: `env-${index}-${key}`,
-        key,
-        value,
-    }));
-}
-
-function quotaFillTone(window: UsageQuotaWindow): "ok" | "warn" | "crit" {
-    if (window.remainingPercent <= 15) {
-        return "crit";
-    }
-    if (window.remainingPercent <= 35) {
-        return "warn";
-    }
-    return "ok";
-}
-
-export function scrollAndHighlightSettingTarget(targetId: string): void {
-    if (typeof document === "undefined") {
-        return;
-    }
+function scrollAndHighlightTarget(targetId: string): void {
+    if (typeof document === "undefined") return;
     const run = () => {
         const el = document.getElementById(targetId);
-        if (el === null || !el.isConnected) {
-            return;
-        }
-        const prefersReducedMotion =
+        if (!el?.isConnected) return;
+        const red =
             typeof window !== "undefined" &&
-            typeof window.matchMedia === "function" &&
-            window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-        if (typeof el.scrollIntoView === "function") {
-            el.scrollIntoView({
-                behavior: prefersReducedMotion ? "auto" : "smooth",
-                block: "center",
-            });
-        }
+            window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+        el.scrollIntoView?.({ behavior: red ? "auto" : "smooth", block: "center" });
         el.classList.remove("settings-search-target-pulse");
         void el.offsetWidth;
         el.classList.add("settings-search-target-pulse");
-        window.setTimeout(() => {
-            if (el.isConnected) {
-                el.classList.remove("settings-search-target-pulse");
-            }
-        }, 1500);
+        window.setTimeout(
+            () => el.isConnected && el.classList.remove("settings-search-target-pulse"),
+            1500,
+        );
     };
-    if (typeof window !== "undefined" && typeof window.requestAnimationFrame === "function") {
-        window.requestAnimationFrame(() => {
-            window.requestAnimationFrame(run);
-        });
-    } else {
-        run();
-    }
+    if (typeof window !== "undefined" && typeof window.requestAnimationFrame === "function")
+        window.requestAnimationFrame(() => window.requestAnimationFrame(run));
+    else run();
 }
 
-export function buildProjectNavGroups(
-    projectMemoriesCount: number,
-    rulesCount: number,
-    schedulesAndScriptsCount: number,
-): SettingsNavGroupDef[] {
-    return [
-        {
-            label: "Project",
-            items: [
-                {
-                    id: "general",
-                    label: "General & Runtime",
-                    icon: <SettingsIcon size={15} />,
-                },
-                {
-                    id: "instructions",
-                    label: "Instructions",
-                    icon: <FileIcon size={15} />,
-                },
-                {
-                    id: "memory",
-                    label: "Project Memory",
-                    icon: <BrainIcon size={15} />,
-                    count: projectMemoriesCount > 0 ? projectMemoriesCount : undefined,
-                },
-                {
-                    id: "permissions",
-                    label: "Permissions & ACL",
-                    icon: <ShieldIcon size={15} />,
-                    count: rulesCount > 0 ? rulesCount : undefined,
-                },
-                {
-                    id: "automation",
-                    label: "Scripts & Schedules",
-                    icon: <TerminalIcon size={15} />,
-                    count: schedulesAndScriptsCount > 0 ? schedulesAndScriptsCount : undefined,
-                },
-            ],
-        },
-        {
-            label: "Danger",
-            items: [
-                {
-                    id: "danger",
-                    label: "Danger Zone",
-                    icon: <ShieldAlertIcon size={15} />,
-                    danger: true,
-                },
-            ],
-        },
-    ];
-}
+const SecGroup = (p: { id?: string; title: string; children: ReactNode }) => (
+    <section id={p.id} className="settings-group">
+        <h3 className="settings-section-title">{p.title}</h3>
+        {p.children}
+    </section>
+);
 
-export function buildProjectSettingsSearchEntries(
-    projectName?: string,
-    projectId?: string,
-): SettingsSearchEntry[] {
-    const prefix = projectName !== undefined ? `${projectName} · ` : "";
-    const idPrefix = projectId !== undefined ? `${projectId}::` : "";
-    const nameKeyword = projectName !== undefined ? ` ${projectName}` : "";
-    return [
-        {
-            id: `${idPrefix}proj-identity`,
-            title: "Project Name & Workspace Path",
-            sectionLabel: `${prefix}General & Runtime`,
-            keywords: `project name path instance directory target workspace${nameKeyword}`,
-            scope: "project",
-            projectSection: "general",
-            targetId: "project-identity",
-            projectId,
-        },
-        {
-            id: `${idPrefix}proj-model`,
-            title: "Default Driver & Default Model",
-            sectionLabel: `${prefix}General & Runtime`,
-            keywords: `driver model provider default claude codex native acp${nameKeyword}`,
-            scope: "project",
-            projectSection: "general",
-            targetId: "project-default-model",
-            projectId,
-        },
-        {
-            id: `${idPrefix}proj-approval`,
-            title: "Default Approval Profile",
-            sectionLabel: `${prefix}General & Runtime`,
-            keywords: `approval profile plan supervised workspace-auto full-auto permissions${nameKeyword}`,
-            scope: "project",
-            projectSection: "general",
-            targetId: "project-approval-profile",
-            projectId,
-        },
-        {
-            id: `${idPrefix}proj-exec`,
-            title: "Default Execution Mode",
-            sectionLabel: `${prefix}General & Runtime`,
-            keywords: `execution mode devshell local-hybrid hybrid devshell-strict full devshell devshell-disabled off sandbox${nameKeyword}`,
-            scope: "project",
-            projectSection: "general",
-            targetId: "project-execution-mode",
-            projectId,
-        },
-        {
-            id: `${idPrefix}proj-reasoning`,
-            title: "Default Reasoning Effort",
-            sectionLabel: `${prefix}General & Runtime`,
-            keywords: `reasoning effort thinking none low medium high xhigh max${nameKeyword}`,
-            scope: "project",
-            projectSection: "general",
-            targetId: "project-reasoning-effort",
-            projectId,
-        },
-        {
-            id: `${idPrefix}proj-worktree`,
-            title: "Git Worktree Default & Base Ref",
-            sectionLabel: `${prefix}General & Runtime`,
-            keywords: `git worktree branch base ref isolated sessions${nameKeyword}`,
-            scope: "project",
-            projectSection: "general",
-            targetId: "project-worktree",
-            projectId,
-        },
-        {
-            id: `${idPrefix}proj-instructions`,
-            title: "Project System Instructions",
-            sectionLabel: `${prefix}Instructions`,
-            keywords: `instructions markdown system prompt rules coding conventions${nameKeyword}`,
-            scope: "project",
-            projectSection: "instructions",
-            targetId: "project-instructions",
-            projectId,
-        },
-        {
-            id: `${idPrefix}proj-memory`,
-            title: "Project Memory Entries",
-            sectionLabel: `${prefix}Project Memory`,
-            keywords: `memory notes context tags edit sqlite${nameKeyword}`,
-            scope: "project",
-            projectSection: "memory",
-            targetId: "project-memory-section",
-            projectId,
-        },
-        {
-            id: `${idPrefix}proj-approval-rules`,
-            title: "Permission Rules (Allow / Deny)",
-            sectionLabel: `${prefix}Permissions & ACL`,
-            keywords: `approval rules permission allow deny tool pattern glob revoke${nameKeyword}`,
-            scope: "project",
-            projectSection: "permissions",
-            targetId: "project-approval-rules",
-            projectId,
-        },
-        {
-            id: `${idPrefix}proj-acl`,
-            title: "Attached Environments",
-            sectionLabel: `${prefix}Permissions & ACL`,
-            keywords: `attached environments acl allowed instances remote workspace worker isolation security${nameKeyword}`,
-            scope: "project",
-            projectSection: "permissions",
-            targetId: "project-attached-envs",
-            projectId,
-        },
-        {
-            id: `${idPrefix}proj-schedules`,
-            title: "Scheduled Runs (Cron)",
-            sectionLabel: `${prefix}Scripts & Schedules`,
-            keywords: `schedule cron automation recurring trigger run prompt${nameKeyword}`,
-            scope: "project",
-            projectSection: "automation",
-            targetId: "project-schedules",
-            projectId,
-        },
-        {
-            id: `${idPrefix}proj-scripts`,
-            title: "Project Scripts",
-            sectionLabel: `${prefix}Scripts & Schedules`,
-            keywords: `scripts commands terminal run test build${nameKeyword}`,
-            scope: "project",
-            projectSection: "automation",
-            targetId: "project-scripts",
-            projectId,
-        },
-        {
-            id: `${idPrefix}proj-danger`,
-            title: "Delete Project (Danger Zone)",
-            sectionLabel: `${prefix}Danger Zone`,
-            keywords: `danger delete remove project destructive${nameKeyword}`,
-            scope: "project",
-            projectSection: "danger",
-            targetId: "project-danger-zone",
-            projectId,
-        },
-    ];
-}
-
-export function buildGlobalSettingsSearchEntries(
-    drivers: readonly DriverStatusEntry[],
-    projects: readonly ProjectRecord[],
-): SettingsSearchEntry[] {
-    return [
-        {
-            id: "global-default-permission",
-            title: "Default Permission Profile",
-            sectionLabel: "General · Defaults & Permissions",
-            keywords:
-                "default permission approval profile plan supervised workspace-auto full-auto full access unattended",
-            scope: "global",
-            globalTab: "general",
-            targetId: "global-default-permission",
-        },
-        {
-            id: "global-default-exec-mode",
-            title: "Default DevShell Mode",
-            sectionLabel: "General · Defaults & Permissions",
-            keywords:
-                "default devshell execution mode hybrid local-hybrid full devshell devshell-strict off devshell-disabled",
-            scope: "global",
-            globalTab: "general",
-            targetId: "global-default-exec-mode",
-        },
-        {
-            id: "global-tool-discovery",
-            title: "Tool Discovery",
-            sectionLabel: "General · Defaults & Permissions",
-            keywords: "tool discovery progressive tool_search tool search eager load all upfront",
-            scope: "global",
-            globalTab: "general",
-            targetId: "global-tool-discovery",
-        },
-        {
-            id: "global-strict-web-search",
-            title: "Keep Native Web Search in Strict Mode",
-            sectionLabel: "General · Defaults & Permissions",
-            keywords: "strict web search native keep devshell-strict",
-            scope: "global",
-            globalTab: "general",
-            targetId: "global-strict-web-search",
-        },
-        {
-            id: "global-ptc-batch-mode",
-            title: "Programmatic Tool Calling (PTC Batch Mode)",
-            sectionLabel: "General · Defaults & Permissions",
-            keywords: "programmatic tool calling ptc batch mode code execution devshell",
-            scope: "global",
-            globalTab: "general",
-            targetId: "global-ptc-batch-mode",
-        },
-        {
-            id: "global-default-worktree",
-            title: "Default Git Worktree",
-            sectionLabel: "General · Defaults & Permissions",
-            keywords: "default git worktree branch isolated sessions",
-            scope: "global",
-            globalTab: "general",
-            targetId: "global-default-worktree",
-        },
-        {
-            id: "global-auto-compact",
-            title: "Auto-Compact Context Threshold",
-            sectionLabel: "General · Defaults & Permissions",
-            keywords: "auto compact context window threshold percentage 65 75 85 90",
-            scope: "global",
-            globalTab: "general",
-            targetId: "global-auto-compact",
-        },
-        {
-            id: "global-send-shortcut",
-            title: "Send Shortcut",
-            sectionLabel: "General · Chat, Composer & Diff",
-            keywords: "send shortcut enter ctrl cmd mod-enter multiline composer submit",
-            scope: "global",
-            globalTab: "general",
-            targetId: "global-send-shortcut",
-        },
-        {
-            id: "global-follow-up",
-            title: "Follow-up while Running",
-            sectionLabel: "General · Chat, Composer & Diff",
-            keywords: "follow up follow-up running steer active run queue",
-            scope: "global",
-            globalTab: "general",
-            targetId: "global-follow-up",
-        },
-        {
-            id: "global-tool-visibility",
-            title: "Tool Call Visibility",
-            sectionLabel: "General · Chat, Composer & Diff",
-            keywords:
-                "tool call visibility tool visibility show all hide successful hide all zen mode",
-            scope: "global",
-            globalTab: "general",
-            targetId: "global-tool-visibility",
-        },
-        {
-            id: "global-chat-width",
-            title: "Chat Column Width",
-            sectionLabel: "General · Chat, Composer & Diff",
-            keywords: "chat column width comfortable wide full layout",
-            scope: "global",
-            globalTab: "general",
-            targetId: "global-chat-width",
-        },
-        {
-            id: "global-diff-layout",
-            title: "Diff Layout, Whitespace & Code Word Wrap",
-            sectionLabel: "General · Chat, Composer & Diff",
-            keywords: "diff layout unified stacked split ignore whitespace code word wrap",
-            scope: "global",
-            globalTab: "general",
-            targetId: "global-diff-layout",
-        },
-        {
-            id: "global-notifications-mode",
-            title: "Notifications & Sound",
-            sectionLabel: "General · Notifications & Safety",
-            keywords: "notifications desktop sound audio alert approval input needed",
-            scope: "global",
-            globalTab: "general",
-            targetId: "global-notifications-mode",
-        },
-        {
-            id: "global-confirmations",
-            title: "Safety Confirmations (Thread Delete & Terminal Close)",
-            sectionLabel: "General · Notifications & Safety",
-            keywords: "confirm delete thread close terminal safety",
-            scope: "global",
-            globalTab: "general",
-            targetId: "global-confirmations",
-        },
-        {
-            id: "global-timestamp-format",
-            title: "Timestamp Format",
-            sectionLabel: "General · Notifications & Safety",
-            keywords: "timestamp time format locale 12-hour 24-hour clock",
-            scope: "global",
-            globalTab: "general",
-            targetId: "global-timestamp-format",
-        },
-        {
-            id: "global-appearance",
-            title: "Theme & Appearance",
-            sectionLabel: "General",
-            keywords: "theme dark light appearance colors studio obsidian",
-            scope: "global",
-            globalTab: "general",
-            targetId: "global-appearance",
-        },
-        {
-            id: "global-shortcuts",
-            title: "Keyboard Shortcuts",
-            sectionLabel: "General",
-            keywords: "keyboard shortcuts hotkeys command palette keybindings",
-            scope: "global",
-            globalTab: "general",
-            targetId: "global-shortcuts",
-        },
-        {
-            id: "provider-identity",
-            title: "Provider Name, Kind & Account Tag",
-            sectionLabel: "Providers",
-            keywords: "provider driver native claude codex acp account tag enabled",
-            scope: "global",
-            globalTab: "providers",
-            targetId: "provider-identity",
-        },
-        {
-            id: "provider-transport",
-            title: "CLI Command, Args & API Protocol",
-            sectionLabel: "Providers",
-            keywords: "cli command args api protocol base url endpoint responses messages chat",
-            scope: "global",
-            globalTab: "providers",
-            targetId: "provider-transport",
-        },
-        {
-            id: "provider-approval",
-            title: "Provider Default Approval Profile",
-            sectionLabel: "Providers",
-            keywords: "approval profile plan supervised workspace-auto full-auto full access",
-            scope: "global",
-            globalTab: "providers",
-            targetId: "provider-approval-profile",
-        },
-        {
-            id: "provider-reasoning",
-            title: "Provider Default Reasoning Effort",
-            sectionLabel: "Providers",
-            keywords: "reasoning effort thinking none low medium high xhigh max",
-            scope: "global",
-            globalTab: "providers",
-            targetId: "provider-reasoning-effort",
-        },
-        {
-            id: "provider-extra-env",
-            title: "Auth Env Keys & Custom Environment (extraEnv)",
-            sectionLabel: "Providers",
-            keywords: "extraEnv envKeys environment CLAUDE_CONFIG_DIR CODEX_HOME AGY_ACCOUNT",
-            scope: "global",
-            globalTab: "providers",
-            targetId: "provider-extra-env",
-        },
-        {
-            id: "provider-models",
-            title: "Discovered & Custom Models",
-            sectionLabel: "Providers",
-            keywords: "models custom model refresh default vision contextWindow",
-            scope: "global",
-            globalTab: "providers",
-            targetId: "provider-models",
-        },
-        {
-            id: "provider-quota",
-            title: "Quota & Usage Limits",
-            sectionLabel: "Providers",
-            keywords: "quota usage limits remaining cooldown refresh passive manual",
-            scope: "global",
-            globalTab: "providers",
-            targetId: "provider-quota-usage",
-        },
-        {
-            id: "provider-capabilities",
-            title: "Driver Capabilities",
-            sectionLabel: "Providers",
-            keywords: "capabilities streaming thinking resume steer fork rollback mcp sandbox",
-            scope: "global",
-            globalTab: "providers",
-            targetId: "provider-capabilities",
-        },
-        ...drivers.map((entry) => ({
-            id: `drv-entry-${entry.config.id}`,
-            title: entry.config.name,
-            sectionLabel: `Providers · ${formatDriverLabel(entry.config.driver)}`,
-            keywords: `${entry.config.id} ${entry.config.driver} ${entry.config.model ?? ""} ${entry.config.command ?? ""}`,
-            scope: "global" as const,
-            globalTab: "providers" as const,
-            targetId: "provider-identity",
-            driverId: entry.config.id,
-        })),
-        {
-            id: "global-memory",
-            title: "Saved Memories (Global / Project / Thread)",
-            sectionLabel: "Memory",
-            keywords: "memory sqlite notes context global project thread tags",
-            scope: "global",
-            globalTab: "memory",
-            targetId: "global-memory-panel",
-        },
-        {
-            id: "global-bot-channels",
-            title: "Bot Channels (Telegram, Feishu, Discord)",
-            sectionLabel: "Automation",
-            keywords: "bots manager telegram feishu discord webhook channels adapters",
-            scope: "global",
-            globalTab: "automation",
-            targetId: "global-bot-channels",
-        },
-        {
-            id: "global-schedules",
-            title: "Scheduled Runs (Cron)",
-            sectionLabel: "Automation",
-            keywords: "cron schedules recurring automation trigger run",
-            scope: "global",
-            globalTab: "automation",
-            targetId: "global-schedules",
-        },
-        {
-            id: "global-connection",
-            title: "Connection Supervisor & /rpc Transport",
-            sectionLabel: "Environments",
-            keywords: "connection rpc supervisor probe resync reconnect",
-            scope: "global",
-            globalTab: "environments",
-            targetId: "global-connection",
-        },
-        {
-            id: "global-ipc",
-            title: "Control Local IPC Bridge",
-            sectionLabel: "Environments",
-            keywords: "ipc control daemon local bridge",
-            scope: "global",
-            globalTab: "environments",
-            targetId: "global-ipc",
-        },
-        {
-            id: "global-instances",
-            title: "DevShell Worker Instances",
-            sectionLabel: "Environments",
-            keywords: "instances worker hosts ready offline environments",
-            scope: "global",
-            globalTab: "environments",
-            targetId: "global-instances",
-        },
-        ...projects.map((proj) => ({
-            id: `proj-jump-${proj.id}`,
-            title: proj.name,
-            sectionLabel: `Projects · ${proj.target.instance}`,
-            keywords: `project ${proj.name} ${proj.target.path} ${proj.target.instance}`,
-            scope: "project" as const,
-            projectSection: "general" as const,
-            targetId: "project-identity",
-            projectId: proj.id,
-        })),
-    ];
-}
-
-export interface SettingsLeftRailProps {
+function SettingsLeftRail(p: {
     open: boolean;
-    navGroups: readonly SettingsNavGroupDef[];
+    navGroups: readonly NavGroupDef[];
     activeItemId: string;
-    searchEntries: readonly SettingsSearchEntry[];
+    searchEntries: readonly SearchEntry[];
     backAction?: { label: string; onClick: () => void };
     onSelectNavItem: (id: string) => void;
-    onSelectSearchEntry: (entry: SettingsSearchEntry) => void;
-}
-
-export function SettingsLeftRail({
-    open,
-    navGroups,
-    activeItemId,
-    searchEntries,
-    backAction,
-    onSelectNavItem,
-    onSelectSearchEntry,
-}: SettingsLeftRailProps) {
+    onSelectSearchEntry: (entry: SearchEntry) => void;
+}) {
     const [query, setQuery] = useState("");
-    const [activeResultIdx, setActiveResultIdx] = useState(0);
-    const [compactSearchOpen, setCompactSearchOpen] = useState(false);
-    const searchInputRef = useRef<HTMLInputElement | null>(null);
-    const resultRefs = useRef<Map<number, HTMLButtonElement | null>>(new Map());
-    const pointerHoveredResultRef = useRef<number | null>(null);
-    const focusRafRef = useRef<number | null>(null);
+    const [activeIdx, setActiveIdx] = useState(0);
+    const [compactOpen, setCompactOpen] = useState(false);
+    const inputRef = useRef<HTMLInputElement | null>(null);
+    const resRefs = useRef(new Map<number, HTMLButtonElement | null>());
+    const hovRef = useRef<number | null>(null);
+    const rafRef = useRef<number | null>(null);
 
-    const scheduleSearchFocus = useCallback((selectAll: boolean): void => {
-        if (focusRafRef.current !== null) {
-            window.cancelAnimationFrame(focusRafRef.current);
-        }
-        focusRafRef.current = window.requestAnimationFrame(() => {
-            focusRafRef.current = null;
-            searchInputRef.current?.focus();
-            if (selectAll) {
-                searchInputRef.current?.select();
-            }
+    const focusSearch = useCallback((sel: boolean) => {
+        if (rafRef.current !== null) window.cancelAnimationFrame(rafRef.current);
+        rafRef.current = window.requestAnimationFrame(() => {
+            rafRef.current = null;
+            inputRef.current?.focus();
+            if (sel) inputRef.current?.select();
         });
     }, []);
-
     useEffect(
         () => () => {
-            if (focusRafRef.current !== null) {
-                window.cancelAnimationFrame(focusRafRef.current);
-                focusRafRef.current = null;
-            }
+            if (rafRef.current !== null) window.cancelAnimationFrame(rafRef.current);
         },
         [],
     );
+    useEffect(() => {
+        if (!p.open) {
+            setQuery("");
+            setCompactOpen(false);
+            setActiveIdx(0);
+        }
+    }, [p.open]);
 
     const isSearching = query.trim().length > 0;
-
-    const searchResults = useMemo(() => {
-        const needle = query.trim().toLowerCase();
-        if (needle.length === 0) {
-            return [];
-        }
-        const tokens = needle.split(/\s+/u).filter((t) => t.length > 0);
-        return searchEntries.filter((entry) => {
-            const haystack = `${entry.title} ${entry.sectionLabel} ${entry.keywords}`.toLowerCase();
-            return tokens.every((tok) => haystack.includes(tok));
-        });
-    }, [query, searchEntries]);
+    const results = useMemo(() => {
+        const toks = query.trim().toLowerCase().split(/\s+/u).filter(Boolean);
+        return toks.length
+            ? p.searchEntries.filter((e) => {
+                  const h = `${e.title} ${e.sectionLabel} ${e.keywords}`.toLowerCase();
+                  return toks.every((t) => h.includes(t));
+              })
+            : [];
+    }, [query, p.searchEntries]);
 
     useEffect(() => {
-        if (!open) {
-            setQuery("");
-            setCompactSearchOpen(false);
-            setActiveResultIdx(0);
-        }
-    }, [open]);
-
-    useEffect(() => {
-        if (activeResultIdx >= searchResults.length) {
-            setActiveResultIdx(Math.max(0, searchResults.length - 1));
-        }
-    }, [activeResultIdx, searchResults.length]);
-
+        if (activeIdx >= results.length) setActiveIdx(Math.max(0, results.length - 1));
+    }, [activeIdx, results.length]);
     useLayoutEffect(() => {
-        if (!open || !isSearching) {
-            return;
-        }
-        const hovered = pointerHoveredResultRef.current;
-        pointerHoveredResultRef.current = null;
-        if (hovered === activeResultIdx) {
-            return;
-        }
-        const el = resultRefs.current.get(activeResultIdx);
-        if (el !== null && el !== undefined && typeof el.scrollIntoView === "function") {
-            el.scrollIntoView({ block: "nearest" });
-        }
-    }, [open, isSearching, activeResultIdx]);
+        if (!p.open || !isSearching) return;
+        const h = hovRef.current;
+        hovRef.current = null;
+        if (h !== activeIdx) resRefs.current.get(activeIdx)?.scrollIntoView?.({ block: "nearest" });
+    }, [p.open, isSearching, activeIdx]);
 
-    // Global `/` and `Cmd/Ctrl+F` shortcuts focus settings search while modal is open
     useEffect(() => {
-        if (!open) {
-            return undefined;
-        }
-        const handleGlobalKeyDown = (event: globalThis.KeyboardEvent): void => {
-            if (event.defaultPrevented || event.isComposing || event.keyCode === 229) {
-                return;
-            }
+        if (!p.open) return undefined;
+        const onKey = (e: globalThis.KeyboardEvent) => {
+            if (e.defaultPrevented || e.isComposing || e.keyCode === 229) return;
             const isFind =
-                (event.metaKey || event.ctrlKey) &&
-                !event.altKey &&
-                !event.shiftKey &&
-                event.key.toLowerCase() === "f";
-            const isSlash = event.key === "/" && !event.metaKey && !event.ctrlKey && !event.altKey;
-
-            if (!isFind && !isSlash) {
-                return;
-            }
-            const target = event.target;
+                (e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "f";
+            const isSlash = e.key === "/" && !e.metaKey && !e.ctrlKey && !e.altKey;
+            if (!isFind && !isSlash) return;
+            const t = e.target;
             if (
                 isSlash &&
-                target instanceof HTMLElement &&
-                (target.tagName === "INPUT" ||
-                    target.tagName === "TEXTAREA" ||
-                    target.isContentEditable)
-            ) {
+                t instanceof HTMLElement &&
+                (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.isContentEditable)
+            )
                 return;
-            }
-            event.preventDefault();
-            event.stopPropagation();
-            setCompactSearchOpen(true);
-            scheduleSearchFocus(true);
+            e.preventDefault();
+            e.stopPropagation();
+            setCompactOpen(true);
+            focusSearch(true);
         };
-        window.addEventListener("keydown", handleGlobalKeyDown, true);
-        return () => window.removeEventListener("keydown", handleGlobalKeyDown, true);
-    }, [open, scheduleSearchFocus]);
+        window.addEventListener("keydown", onKey, true);
+        return () => window.removeEventListener("keydown", onKey, true);
+    }, [p.open, focusSearch]);
 
-    const clearSearch = (): void => {
+    const clear = () => {
         setQuery("");
-        setActiveResultIdx(0);
+        setActiveIdx(0);
     };
-
-    const handleChooseResult = (entry: SettingsSearchEntry): void => {
-        clearSearch();
-        setCompactSearchOpen(false);
-        onSelectSearchEntry(entry);
+    const choose = (entry: SearchEntry) => {
+        clear();
+        setCompactOpen(false);
+        p.onSelectSearchEntry(entry);
     };
-
-    const handleSearchKeyDown = (event: ReactKeyboardEvent<HTMLInputElement>): void => {
-        if (event.nativeEvent.isComposing || event.keyCode === 229) {
-            return;
-        }
-        if (event.key === "Escape") {
-            if (query.length > 0) {
-                event.preventDefault();
-                event.stopPropagation();
-                clearSearch();
-                return;
-            }
-            if (compactSearchOpen) {
-                event.preventDefault();
-                event.stopPropagation();
-                setCompactSearchOpen(false);
+    const onSearchKey = (e: ReactKeyboardEvent<HTMLInputElement>) => {
+        if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+        if (e.key === "Escape") {
+            if (query || compactOpen) {
+                e.preventDefault();
+                e.stopPropagation();
+                if (query) clear();
+                else setCompactOpen(false);
             }
             return;
         }
-        if (searchResults.length === 0) {
-            return;
-        }
-        if (event.key === "ArrowDown") {
-            event.preventDefault();
-            setActiveResultIdx((prev) => (prev + 1) % searchResults.length);
-        } else if (event.key === "ArrowUp") {
-            event.preventDefault();
-            setActiveResultIdx((prev) => (prev - 1 + searchResults.length) % searchResults.length);
-        } else if (event.key === "Enter") {
-            event.preventDefault();
-            const chosen = searchResults[activeResultIdx];
-            if (chosen !== undefined) {
-                handleChooseResult(chosen);
-            }
+        if (!results.length) return;
+        if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+            e.preventDefault();
+            setActiveIdx(
+                (i) => (i + (e.key === "ArrowDown" ? 1 : -1) + results.length) % results.length,
+            );
+        } else if (e.key === "Enter" && results[activeIdx]) {
+            e.preventDefault();
+            choose(results[activeIdx]);
         }
     };
 
     return (
         <nav
-            className={`settings-nav${compactSearchOpen ? " settings-nav--compact-open" : ""}`}
+            className={`settings-nav${compactOpen ? " settings-nav--compact-open" : ""}`}
             aria-label="Settings navigation"
-            onKeyDown={(event) => {
+            onKeyDown={(e) => {
                 if (
-                    event.key === "Escape" &&
-                    !event.nativeEvent.isComposing &&
-                    event.keyCode !== 229 &&
+                    e.key === "Escape" &&
+                    !e.nativeEvent.isComposing &&
+                    e.keyCode !== 229 &&
                     isSearching
                 ) {
-                    event.preventDefault();
-                    event.stopPropagation();
-                    clearSearch();
-                    searchInputRef.current?.focus();
+                    e.preventDefault();
+                    e.stopPropagation();
+                    clear();
+                    inputRef.current?.focus();
                 }
             }}
         >
@@ -1194,17 +763,16 @@ export function SettingsLeftRail({
                 aria-label="Search settings"
                 title="Search settings (/)"
                 onClick={() => {
-                    setCompactSearchOpen(true);
-                    scheduleSearchFocus(false);
+                    setCompactOpen(true);
+                    focusSearch(false);
                 }}
             >
-                <SearchIcon size={14} />
+                <Ic.SearchIcon size={14} />
             </button>
-
             <div className="settings-nav-search-box">
-                <SearchIcon size={13} className="settings-nav-search-icon-inline" />
+                <Ic.SearchIcon size={13} className="settings-nav-search-icon-inline" />
                 <input
-                    ref={searchInputRef}
+                    ref={inputRef}
                     type="text"
                     className="settings-nav-search-field"
                     aria-label="Search settings"
@@ -1212,9 +780,9 @@ export function SettingsLeftRail({
                     value={query}
                     onChange={(e) => {
                         setQuery(e.target.value);
-                        setActiveResultIdx(0);
+                        setActiveIdx(0);
                     }}
-                    onKeyDown={handleSearchKeyDown}
+                    onKeyDown={onSearchKey}
                 />
                 {isSearching ? (
                     <button
@@ -1222,11 +790,11 @@ export function SettingsLeftRail({
                         className="settings-search-clear-btn"
                         aria-label="Clear search"
                         onClick={() => {
-                            clearSearch();
-                            searchInputRef.current?.focus();
+                            clear();
+                            inputRef.current?.focus();
                         }}
                     >
-                        <XIcon size={12} />
+                        <Ic.XIcon size={12} />
                     </button>
                 ) : (
                     <kbd className="settings-search-kbd" aria-hidden="true">
@@ -1234,9 +802,8 @@ export function SettingsLeftRail({
                     </kbd>
                 )}
             </div>
-
             {isSearching ? (
-                searchResults.length === 0 ? (
+                !results.length ? (
                     <p role="status" className="settings-search-empty">
                         No settings found
                     </p>
@@ -1246,25 +813,25 @@ export function SettingsLeftRail({
                         role="listbox"
                         aria-label="Settings search results"
                     >
-                        {searchResults.map((entry, idx) => (
+                        {results.map((e, i) => (
                             <button
-                                key={entry.id}
+                                key={e.id}
                                 ref={(el) => {
-                                    resultRefs.current.set(idx, el);
+                                    resRefs.current.set(i, el);
                                 }}
                                 type="button"
                                 role="option"
-                                aria-selected={idx === activeResultIdx}
-                                className={`settings-search-result${idx === activeResultIdx ? " settings-search-result--active" : ""}`}
+                                aria-selected={i === activeIdx}
+                                className={`settings-search-result${i === activeIdx ? " settings-search-result--active" : ""}`}
                                 onMouseEnter={() => {
-                                    pointerHoveredResultRef.current = idx;
-                                    setActiveResultIdx(idx);
+                                    hovRef.current = i;
+                                    setActiveIdx(i);
                                 }}
-                                onClick={() => handleChooseResult(entry)}
+                                onClick={() => choose(e)}
                             >
-                                <span className="settings-search-result-title">{entry.title}</span>
+                                <span className="settings-search-result-title">{e.title}</span>
                                 <span className="settings-search-result-meta">
-                                    {entry.sectionLabel}
+                                    {e.sectionLabel}
                                 </span>
                             </button>
                         ))}
@@ -1272,53 +839,48 @@ export function SettingsLeftRail({
                 )
             ) : (
                 <div className="settings-nav-groups" role="tablist" aria-orientation="vertical">
-                    {backAction !== undefined ? (
+                    {p.backAction && (
                         <button
                             type="button"
                             className="settings-nav-back-btn"
-                            title={backAction.label}
+                            title={p.backAction.label}
                             onClick={() => {
-                                setCompactSearchOpen(false);
-                                backAction.onClick();
+                                setCompactOpen(false);
+                                p.backAction!.onClick();
                             }}
                         >
-                            <GlobeIcon size={14} />
-                            <span className="settings-nav-item-label">{backAction.label}</span>
+                            <Ic.GlobeIcon size={14} />
+                            <span className="settings-nav-item-label">{p.backAction.label}</span>
                         </button>
-                    ) : null}
-                    {navGroups.map((group) => (
-                        <div key={group.label} className="settings-nav-group">
-                            <h3 className="settings-nav-group-label">{group.label}</h3>
-                            {group.items.map((item) => {
-                                const isActive = activeItemId === item.id;
-                                return (
-                                    <button
-                                        key={item.id}
-                                        type="button"
-                                        role="tab"
-                                        aria-selected={isActive}
-                                        title={item.label}
-                                        className={`settings-nav-item${isActive ? " settings-nav-item--active" : ""}${item.danger === true ? " settings-nav-item--danger" : ""}`}
-                                        onClick={() => {
-                                            setCompactSearchOpen(false);
-                                            onSelectNavItem(item.id);
-                                        }}
-                                    >
-                                        {item.icon}
-                                        <span className="settings-nav-item-label">
-                                            {item.label}
+                    )}
+                    {p.navGroups.map(([gLabel, items]) => (
+                        <div key={gLabel} className="settings-nav-group">
+                            <h3 className="settings-nav-group-label">{gLabel}</h3>
+                            {items.map(([id, label, icon, count, danger]) => (
+                                <button
+                                    key={id}
+                                    type="button"
+                                    role="tab"
+                                    aria-selected={p.activeItemId === id}
+                                    title={label}
+                                    className={`settings-nav-item${p.activeItemId === id ? " settings-nav-item--active" : ""}${danger ? " settings-nav-item--danger" : ""}`}
+                                    onClick={() => {
+                                        setCompactOpen(false);
+                                        p.onSelectNavItem(id);
+                                    }}
+                                >
+                                    {icon}
+                                    <span className="settings-nav-item-label">{label}</span>
+                                    {count !== undefined && (
+                                        <span
+                                            className="settings-nav-item-count"
+                                            aria-hidden="true"
+                                        >
+                                            {count}
                                         </span>
-                                        {item.count !== undefined ? (
-                                            <span
-                                                className="settings-nav-item-count"
-                                                aria-hidden="true"
-                                            >
-                                                {item.count}
-                                            </span>
-                                        ) : null}
-                                    </button>
-                                );
-                            })}
+                                    )}
+                                </button>
+                            ))}
                         </div>
                     ))}
                 </div>
@@ -1327,3657 +889,1711 @@ export function SettingsLeftRail({
     );
 }
 
-export interface SettingsScopeSentenceBarProps {
-    scopeValue: string;
-    scopeLabel: string;
-    scopeOptions: readonly PopoverMenuOption[];
-    instanceLabel: string;
-    instanceReady?: boolean;
-    onChangeScope?: (nextScope: string) => void;
-    onClickInstance?: () => void;
-    onClose: () => void;
-}
+const makeProvDraft = (e?: C.DriverStatusEntry) => ({
+    id: e?.config.id ?? "",
+    name: e?.config.name ?? "",
+    driver: (e?.config.driver ?? "native") as C.DriverKind,
+    enabled: e?.config.enabled ?? true,
+    model: e?.config.model ?? "",
+    customModels: [...(e?.config.models ?? [])],
+    newCustomModel: "",
+    accountTag: e?.config.accountTag ?? "",
+    command: e?.config.command ?? "",
+    argsText: (e?.config.args ?? []).join(", "),
+    apiProtocol: (e?.config.apiProtocol ?? "openai-responses") as C.ApiProtocol,
+    apiBaseUrl: e?.config.apiBaseUrl ?? "",
+    envKeysText: (e?.config.envKeys ?? []).join(", "),
+    extraEnvRows: recToEnv(e?.config.extraEnv),
+    defaultApprovalProfile: (e?.config.defaultApprovalProfile ?? "") as C.ApprovalProfile | "",
+    defaultExecutionMode: (e?.config.defaultExecutionMode ?? "") as C.ExecutionMode | "",
+    defaultReasoningEffort: (e?.config.defaultReasoningEffort ?? "") as C.ReasoningEffort | "",
+});
+type ProvDraft = ReturnType<typeof makeProvDraft>;
 
-export function SettingsScopeSentenceBar({
-    scopeValue,
-    scopeLabel,
-    scopeOptions,
-    instanceLabel,
-    instanceReady,
-    onChangeScope,
-    onClickInstance,
-    onClose,
-}: SettingsScopeSentenceBarProps) {
-    const canSwitchScope = onChangeScope !== undefined && scopeOptions.length > 1;
-    const instancePillContent = (
-        <>
-            {instanceReady !== undefined ? (
-                <span
-                    className={`status-dot ${instanceReady ? "status-dot--completed" : "status-dot--failed"}`}
-                />
-            ) : (
-                <GlobeIcon size={12} />
-            )}
-            <span className="settings-scope-pill-text mono" dir="ltr">
-                {instanceLabel}
-            </span>
-        </>
-    );
+const provSignature = (d: ProvDraft) =>
+    JSON.stringify({ ...d, newCustomModel: "", extraEnvRows: envToRec(d.extraEnvRows) ?? {} });
 
+function ProviderEnvCard(p: { d: ProvDraft; patch: (u: Partial<ProvDraft>) => void }) {
+    const { d, patch } = p;
+    const addEnv = (preset?: string) => {
+        if (preset && d.extraEnvRows.some((r) => r.key.trim() === preset)) return;
+        const id = `env-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+        patch({ extraEnvRows: [...d.extraEnvRows, { id, key: preset ?? "", value: "" }] });
+    };
+    const setRow = (id: string, u: Partial<EnvKvRow>) =>
+        patch({ extraEnvRows: d.extraEnvRows.map((r) => (r.id === id ? { ...r, ...u } : r)) });
     return (
-        <div className="settings-scope-bar">
-            <div className="settings-scope-sentence">
-                <span>Applying settings for</span>
-                {canSwitchScope ? (
-                    <PopoverMenu
-                        ariaLabel="Settings project scope"
-                        value={scopeValue}
-                        options={scopeOptions}
-                        size="sm"
-                        className="settings-scope-picker"
-                        searchPlaceholder="Filter projects..."
-                        onChange={onChangeScope}
-                    />
-                ) : (
-                    <span className="settings-scope-pill">
-                        <FolderIcon size={12} />
-                        <span className="settings-scope-pill-text">{scopeLabel}</span>
-                    </span>
-                )}
-                <span>on</span>
-                {onClickInstance !== undefined ? (
+        <div id="provider-extra-env" className="settings-card env-kv-section">
+            <h4 className="settings-subhead">Auth Env Keys &amp; Custom Environment</h4>
+            <FieldGrid
+                draft={d}
+                patch={patch}
+                rows={[
+                    fld(
+                        "envKeysText",
+                        "Auth Env Keys (comma separated)",
+                        "provider-env-keys",
+                        "OPENAI_API_KEY, ANTHROPIC_API_KEY",
+                        { dir: "ltr" },
+                    ),
+                ]}
+            />
+            <div className="env-kv-presets">
+                <span className="settings-muted">extraEnv presets:</span>
+                {EXTRA_ENV_PRESETS.map(([k, hint]) => (
                     <button
+                        key={k}
                         type="button"
-                        className="settings-scope-pill settings-scope-pill--interactive"
-                        title={`View Environments (${instanceLabel})`}
-                        onClick={onClickInstance}
+                        className="starter-rule-chip mono"
+                        title={`Add ${k} (e.g. ${hint})`}
+                        onClick={() => addEnv(k)}
                     >
-                        {instancePillContent}
+                        <Ic.PlusIcon size={10} />
+                        <span>{k}</span>
                     </button>
-                ) : (
-                    <span className="settings-scope-pill">{instancePillContent}</span>
-                )}
+                ))}
+                <Btn variant="ghost" icon={<Ic.PlusIcon size={11} />} onClick={() => addEnv()}>
+                    Add Variable
+                </Btn>
             </div>
-            <Button
-                variant="ghost"
-                size="icon"
-                aria-label="Close settings"
-                title="Close (Esc)"
-                onClick={onClose}
-            >
-                <XIcon size={15} />
-            </Button>
+            {d.extraEnvRows.length > 0 && (
+                <div className="settings-list">
+                    {d.extraEnvRows.map((row) => (
+                        <div key={row.id} className="env-kv-row">
+                            <Input
+                                size="sm"
+                                dir="ltr"
+                                aria-label="Environment variable name"
+                                placeholder="ENV_KEY"
+                                value={row.key}
+                                onChange={(e) => setRow(row.id, { key: e.target.value })}
+                            />
+                            <Input
+                                size="sm"
+                                dir="ltr"
+                                aria-label={`Value for ${row.key || "environment variable"}`}
+                                placeholder={
+                                    EXTRA_ENV_PRESETS.find(([k]) => k === row.key)?.[1] ?? "value"
+                                }
+                                value={row.value}
+                                onChange={(e) => setRow(row.id, { value: e.target.value })}
+                            />
+                            <IconBtn
+                                label={`Remove ${row.key || "environment variable"}`}
+                                onClick={() =>
+                                    patch({
+                                        extraEnvRows: d.extraEnvRows.filter((r) => r.id !== row.id),
+                                    })
+                                }
+                            >
+                                <Ic.TrashIcon size={12} />
+                            </IconBtn>
+                        </div>
+                    ))}
+                </div>
+            )}
         </div>
     );
 }
 
-interface ProviderEditorProps {
-    entry?: DriverStatusEntry;
+function ProviderModelsCard(p: {
+    d: ProvDraft;
+    patch: (u: Partial<ProvDraft>) => void;
+    entry?: C.DriverStatusEntry;
     creating: boolean;
-    canDelete: boolean;
-    onSave: (config: DriverInstanceConfig) => Promise<void>;
-    onDelete: (id: string) => Promise<void>;
-    onProbe: (id: string) => Promise<void>;
-    onRefreshModels?: (id: string) => Promise<void>;
-    onRefreshUsage?: (id: string) => Promise<void>;
-    onCancelCreate: () => void;
-    onDirtyChange?: (dirty: boolean) => void;
+    busy: boolean;
+    onRefreshModels: () => void;
+}) {
+    const { d, patch, entry } = p;
+    const addModel = () => {
+        const m = d.newCustomModel.trim();
+        if (m)
+            patch({
+                customModels: d.customModels.includes(m) ? d.customModels : [...d.customModels, m],
+                newCustomModel: "",
+            });
+    };
+    return (
+        <div id="provider-models" className="settings-card">
+            <div className="settings-card-row">
+                <div>
+                    <h4 className="settings-subhead">
+                        Models &amp; Custom Models
+                        {entry?.models ? ` (${entry.models.length} discovered)` : ""}
+                    </h4>
+                    <div className="settings-muted">
+                        Click any model to set it as this provider&apos;s Default Model.
+                    </div>
+                </div>
+                {!p.creating && entry && (
+                    <Btn
+                        disabled={p.busy}
+                        icon={
+                            <Ic.RefreshIcon
+                                size={11}
+                                className={p.busy ? "settings-spin" : undefined}
+                            />
+                        }
+                        onClick={p.onRefreshModels}
+                    >
+                        {p.busy ? "Refreshing..." : "Refresh Models"}
+                    </Btn>
+                )}
+            </div>
+            {!p.creating && entry?.models && entry.models.length > 0 && (
+                <div className="provider-models-grid">
+                    {entry.models.map((m) => (
+                        <button
+                            key={m.id}
+                            type="button"
+                            className={`provider-model-card${d.model === m.id ? " provider-model-card--selected" : ""}`}
+                            onClick={() => patch({ model: m.id })}
+                        >
+                            <div className="provider-model-card-head">
+                                <span className="provider-model-card-name">{m.label ?? m.id}</span>
+                                {d.model === m.id && <Ic.CheckIcon size={12} />}
+                            </div>
+                            {m.label && m.label !== m.id && (
+                                <span className="provider-model-card-id mono" dir="ltr">
+                                    {m.id}
+                                </span>
+                            )}
+                            <div className="provider-model-card-meta">
+                                {m.contextWindow !== undefined && (
+                                    <Tag mono>{Fmt.formatCompactNumber(m.contextWindow)}</Tag>
+                                )}
+                                {m.reasoningLevels?.length ? (
+                                    <Tag variant="violet">{m.reasoningLevels.length} reasoning</Tag>
+                                ) : null}
+                                {m.supportsVision && <Tag variant="blue">Vision</Tag>}
+                            </div>
+                        </button>
+                    ))}
+                </div>
+            )}
+            <FieldRow label="Custom Model IDs" htmlFor="provider-custom-model-input">
+                <div className="custom-models-add-row">
+                    <Input
+                        id="provider-custom-model-input"
+                        size="sm"
+                        dir="ltr"
+                        placeholder="Add custom model ID..."
+                        value={d.newCustomModel}
+                        onChange={(e) => patch({ newCustomModel: e.target.value })}
+                        onKeyDown={(e) => {
+                            if (
+                                e.key === "Enter" &&
+                                !e.nativeEvent.isComposing &&
+                                e.keyCode !== 229
+                            ) {
+                                e.preventDefault();
+                                addModel();
+                            }
+                        }}
+                    />
+                    <Btn
+                        size="sm"
+                        disabled={!d.newCustomModel.trim()}
+                        icon={<Ic.PlusIcon size={12} />}
+                        onClick={addModel}
+                    >
+                        Add
+                    </Btn>
+                </div>
+            </FieldRow>
+            {d.customModels.length > 0 && (
+                <div className="custom-model-chips">
+                    {d.customModels.map((mid) => (
+                        <span
+                            key={mid}
+                            className={`custom-model-chip mono${d.model === mid ? " custom-model-chip--active" : ""}`}
+                        >
+                            <button
+                                type="button"
+                                className="custom-model-chip-select"
+                                title="Set as Default Model"
+                                onClick={() => patch({ model: mid })}
+                            >
+                                {mid}
+                            </button>
+                            <button
+                                type="button"
+                                className="custom-model-chip-remove"
+                                aria-label={`Remove custom model ${mid}`}
+                                onClick={() =>
+                                    patch({ customModels: d.customModels.filter((x) => x !== mid) })
+                                }
+                            >
+                                <Ic.XIcon size={10} />
+                            </button>
+                        </span>
+                    ))}
+                </div>
+            )}
+        </div>
+    );
 }
 
-function ProviderEditor({
-    entry,
-    creating,
-    canDelete,
-    onSave,
-    onDelete,
-    onProbe,
-    onRefreshModels,
-    onRefreshUsage,
-    onCancelCreate,
-    onDirtyChange,
-}: ProviderEditorProps) {
-    const [id, setId] = useState(entry?.config.id ?? "");
-    const [name, setName] = useState(entry?.config.name ?? "");
-    const [driver, setDriver] = useState<DriverKind>(entry?.config.driver ?? "native");
-    const [enabled, setEnabled] = useState(entry?.config.enabled ?? true);
-    const [model, setModel] = useState(entry?.config.model ?? "");
-    const [customModels, setCustomModels] = useState<string[]>(() => [
-        ...(entry?.config.models ?? []),
-    ]);
-    const [newCustomModel, setNewCustomModel] = useState("");
-    const [accountTag, setAccountTag] = useState(entry?.config.accountTag ?? "");
-    const [command, setCommand] = useState(entry?.config.command ?? "");
-    const [argsText, setArgsText] = useState((entry?.config.args ?? []).join(", "));
-    const [apiProtocol, setApiProtocol] = useState<ApiProtocol>(
-        entry?.config.apiProtocol ?? "openai-responses",
+function ProviderQuotaAndCaps(p: {
+    entry: C.DriverStatusEntry;
+    busy: boolean;
+    onRefreshUsage: () => void;
+}) {
+    const ul = p.entry.usageLimits;
+    const { cooldownSec, nowMs, refreshNow } = useQuotaCooldown(ul);
+    const ulChecked = formatCheckedAgo(ul?.checkedAt, nowMs);
+    return (
+        <>
+            <div id="provider-quota-usage" className="settings-card">
+                <div className="settings-card-row">
+                    <div className="settings-card-left">
+                        <h4 className="settings-subhead">Quota &amp; Usage Limits</h4>
+                        {ul && <Tag>{ul.source === "passive_stream" ? "Passive" : "Manual"}</Tag>}
+                        {ulChecked && (
+                            <span className="settings-muted tabular-nums">{ulChecked}</span>
+                        )}
+                    </div>
+                    <Btn
+                        disabled={p.busy || cooldownSec > 0}
+                        icon={
+                            <Ic.RefreshIcon
+                                size={11}
+                                className={p.busy ? "settings-spin" : undefined}
+                            />
+                        }
+                        onClick={() => {
+                            p.onRefreshUsage();
+                            refreshNow();
+                        }}
+                    >
+                        {p.busy
+                            ? "Checking..."
+                            : cooldownSec > 0
+                              ? `Cooldown ${formatCooldown(cooldownSec)}`
+                              : "Refresh Quota"}
+                    </Btn>
+                </div>
+                {ul?.unsupported ? (
+                    <div className="settings-muted">
+                        {ul.message ?? "Unsupported on custom endpoint"}
+                    </div>
+                ) : ul?.windows.length ? (
+                    <div className="quota-windows-list">
+                        {ul.windows.map((w) => {
+                            const used = Math.max(0, Math.min(100, w.usedPercent));
+                            const rem = Math.max(0, Math.min(100, w.remainingPercent));
+                            const tone =
+                                w.remainingPercent <= 15
+                                    ? "crit"
+                                    : w.remainingPercent <= 35
+                                      ? "warn"
+                                      : "ok";
+                            return (
+                                <div key={w.id} className="quota-window-item">
+                                    <div className="quota-window-header">
+                                        <span className="quota-window-label">
+                                            <span>{w.label}</span>
+                                            <Tag>{w.kind}</Tag>
+                                        </span>
+                                        <span className="quota-window-stats">
+                                            <span>{Math.round(rem)}% remaining</span>
+                                            <span>({Math.round(used)}% used)</span>
+                                            {w.resetsAt && (
+                                                <span>
+                                                    · Resets {Fmt.formatTimeShort(w.resetsAt)}
+                                                </span>
+                                            )}
+                                        </span>
+                                    </div>
+                                    <div className="quota-bar-track">
+                                        <div
+                                            className={`quota-bar-fill quota-bar-fill--${tone}`}
+                                            style={{ width: `${used}%` }}
+                                        />
+                                    </div>
+                                </div>
+                            );
+                        })}
+                    </div>
+                ) : (
+                    <div className="settings-muted">
+                        {ul?.message ??
+                            p.entry.quotaSummary ??
+                            "No cached quota snapshot yet. Use Refresh Quota to check manually."}
+                    </div>
+                )}
+            </div>
+            <div id="provider-capabilities" className="provider-caps-section">
+                <h4 className="settings-subhead">Capabilities</h4>
+                <div className="cap-grid">
+                    {CAPABILITIES.map(([k, label]) => (
+                        <span
+                            key={k}
+                            className={`cap-pill${p.entry.capabilities[k] ? " cap-pill--yes" : " cap-pill--no"}`}
+                        >
+                            <span>{p.entry.capabilities[k] ? "✓" : "–"}</span>
+                            <span>{label}</span>
+                        </span>
+                    ))}
+                </div>
+            </div>
+        </>
     );
-    const [apiBaseUrl, setApiBaseUrl] = useState(entry?.config.apiBaseUrl ?? "");
-    const [envKeysText, setEnvKeysText] = useState((entry?.config.envKeys ?? []).join(", "));
-    const [extraEnvRows, setExtraEnvRows] = useState<EnvKvRow[]>(() =>
-        recordToEnvRows(entry?.config.extraEnv),
-    );
-    const [defaultApprovalProfile, setDefaultApprovalProfile] = useState<ApprovalProfile | "">(
-        entry?.config.defaultApprovalProfile ?? "",
-    );
-    const [defaultExecutionMode, setDefaultExecutionMode] = useState<ExecutionMode | "">(
-        entry?.config.defaultExecutionMode ?? "",
-    );
-    const [defaultReasoningEffort, setDefaultReasoningEffort] = useState<ReasoningEffort | "">(
-        entry?.config.defaultReasoningEffort ?? "",
-    );
+}
 
-    const [saving, setSaving] = useState(false);
-    const [probing, setProbing] = useState(false);
-    const [refreshingModels, setRefreshingModels] = useState(false);
-    const [refreshingUsage, setRefreshingUsage] = useState(false);
-    const [confirmRemove, setConfirmRemove] = useState(false);
-    const [savedHint, setSavedHint] = useState<string | undefined>(undefined);
-    const [error, setError] = useState<string | undefined>(undefined);
-    const [nowMs, setNowMs] = useState(() => Date.now());
-
-    // Live 1s countdown while quota cooldown is active
-    const cooldownTargetMs = useMemo(() => {
-        const nextAllowed = entry?.usageLimits?.nextAllowedAt
-            ? Date.parse(entry.usageLimits.nextAllowedAt)
-            : Number.NaN;
-        const backoff = entry?.usageLimits?.backoffUntil
-            ? Date.parse(entry.usageLimits.backoffUntil)
-            : Number.NaN;
-        const candidates = [nextAllowed, backoff].filter((val) => !Number.isNaN(val));
-        return candidates.length > 0 ? Math.max(...candidates) : undefined;
-    }, [entry?.usageLimits?.nextAllowedAt, entry?.usageLimits?.backoffUntil]);
-
-    const cooldownRemainingSec =
-        cooldownTargetMs !== undefined && cooldownTargetMs > nowMs
-            ? Math.ceil((cooldownTargetMs - nowMs) / 1000)
-            : 0;
-    const isCoolingDown = cooldownRemainingSec > 0;
+function ProviderEditor(p: {
+    client: HarnessClient;
+    onSafe: (pr: Promise<unknown>) => Promise<void>;
+    entry?: C.DriverStatusEntry;
+    creating: boolean;
+    canDelete: boolean;
+    onCancelCreate: () => void;
+    onDirtyChange?: (dirty: boolean) => void;
+}) {
+    const { entry, creating } = p;
+    const [d, patch, reset] = useDraftState(() => makeProvDraft(entry));
+    const [busyKind, setBusyKind] = useState<"" | "save" | "probe" | "models" | "usage">("");
+    const action = useAsyncAction();
 
     useEffect(() => {
-        if (!isCoolingDown) {
-            return undefined;
-        }
-        const timer = window.setInterval(() => {
-            setNowMs(Date.now());
-        }, 1000);
-        return () => window.clearInterval(timer);
-    }, [isCoolingDown]);
-
-    useEffect(() => {
-        if (!creating && entry !== undefined) {
-            setEnabled(entry.config.enabled);
-        }
+        if (!creating && entry) patch({ enabled: entry.config.enabled });
     }, [creating, entry?.config.enabled]);
-
-    const isDirty = useMemo(() => {
-        if (creating) {
-            return (
-                name.trim().length > 0 ||
-                model.trim().length > 0 ||
-                command.trim().length > 0 ||
-                apiBaseUrl.trim().length > 0 ||
-                customModels.length > 0 ||
-                extraEnvRows.some((r) => r.key.trim().length > 0 || r.value.length > 0)
-            );
-        }
-        if (entry === undefined) {
-            return false;
-        }
-        const cfg = entry.config;
-        const origArgs = (cfg.args ?? []).join(", ");
-        const origEnvKeys = (cfg.envKeys ?? []).join(", ");
-        const origCustomModels = (cfg.models ?? []).join("\0");
-        const origExtraEnv = JSON.stringify(cfg.extraEnv ?? {});
-        const curExtraEnv = JSON.stringify(serializeExtraEnv(extraEnvRows) ?? {});
-        return (
-            name !== cfg.name ||
-            enabled !== cfg.enabled ||
-            model !== (cfg.model ?? "") ||
-            accountTag !== (cfg.accountTag ?? "") ||
-            command !== (cfg.command ?? "") ||
-            argsText !== origArgs ||
-            apiProtocol !== (cfg.apiProtocol ?? "openai-responses") ||
-            apiBaseUrl !== (cfg.apiBaseUrl ?? "") ||
-            envKeysText !== origEnvKeys ||
-            customModels.join("\0") !== origCustomModels ||
-            curExtraEnv !== origExtraEnv ||
-            defaultApprovalProfile !== (cfg.defaultApprovalProfile ?? "") ||
-            defaultExecutionMode !== (cfg.defaultExecutionMode ?? "") ||
-            defaultReasoningEffort !== (cfg.defaultReasoningEffort ?? "")
-        );
-    }, [
-        creating,
-        entry,
-        name,
-        enabled,
-        model,
-        accountTag,
-        command,
-        argsText,
-        apiProtocol,
-        apiBaseUrl,
-        envKeysText,
-        customModels,
-        extraEnvRows,
-        defaultApprovalProfile,
-        defaultExecutionMode,
-        defaultReasoningEffort,
-    ]);
-
+    const isDirty = useMemo(
+        () =>
+            creating
+                ? Boolean(
+                      d.name.trim() ||
+                      d.model.trim() ||
+                      d.command.trim() ||
+                      d.apiBaseUrl.trim() ||
+                      d.customModels.length ||
+                      d.extraEnvRows.some((r) => r.key.trim() || r.value),
+                  )
+                : Boolean(entry && provSignature(d) !== provSignature(makeProvDraft(entry))),
+        [creating, entry, d],
+    );
     useEffect(() => {
-        onDirtyChange?.(isDirty);
-    }, [isDirty, onDirtyChange]);
+        p.onDirtyChange?.(isDirty);
+    }, [isDirty, p.onDirtyChange]);
 
-    const resetFormToEntry = (): void => {
-        if (entry === undefined) {
-            return;
-        }
-        setName(entry.config.name);
-        setEnabled(entry.config.enabled);
-        setModel(entry.config.model ?? "");
-        setCustomModels([...(entry.config.models ?? [])]);
-        setAccountTag(entry.config.accountTag ?? "");
-        setCommand(entry.config.command ?? "");
-        setArgsText((entry.config.args ?? []).join(", "));
-        setApiProtocol(entry.config.apiProtocol ?? "openai-responses");
-        setApiBaseUrl(entry.config.apiBaseUrl ?? "");
-        setEnvKeysText((entry.config.envKeys ?? []).join(", "));
-        setExtraEnvRows(recordToEnvRows(entry.config.extraEnv));
-        setDefaultApprovalProfile(entry.config.defaultApprovalProfile ?? "");
-        setDefaultExecutionMode(entry.config.defaultExecutionMode ?? "");
-        setDefaultReasoningEffort(entry.config.defaultReasoningEffort ?? "");
-        setError(undefined);
-        setSavedHint(undefined);
+    const runKind = (k: typeof busyKind, fn: () => Promise<unknown>, successHint?: string) => {
+        setBusyKind(k);
+        return action
+            .run(
+                async () => {
+                    await fn();
+                    return true;
+                },
+                { successHint },
+            )
+            .finally(() => setBusyKind(""));
     };
-
-    const driverKindOptions = useMemo<PopoverMenuOption[]>(
-        () => [
-            { value: "native", label: "Native", icon: <ProviderGlyph driver="native" size={13} /> },
-            { value: "claude", label: "Claude", icon: <ProviderGlyph driver="claude" size={13} /> },
-            { value: "codex", label: "Codex", icon: <ProviderGlyph driver="codex" size={13} /> },
-            { value: "acp", label: "ACP", icon: <ProviderGlyph driver="acp" size={13} /> },
-        ],
+    const drvOpts = useMemo<PopoverMenuOption[]>(
+        () =>
+            (["native", "claude", "codex", "acp"] as const).map((k) => ({
+                value: k,
+                label: Fmt.formatDriverLabel(k),
+                icon: <Ic.ProviderGlyph driver={k} size={13} />,
+            })),
         [],
     );
 
-    const dynamicModelPlaceholder = entry?.models?.[0]?.id ?? customModels[0] ?? "Enter model ID";
-
-    const handleSubmit = async (event: FormEvent): Promise<void> => {
-        event.preventDefault();
-        const trimmedName = name.trim();
-        if (trimmedName.length === 0) {
-            setError("Display name is required.");
-            return;
-        }
-        const resolvedId =
-            id.trim().length > 0
-                ? id.trim()
-                : `drv-${driver}-${trimmedName.toLowerCase().replace(/[^a-z0-9]+/gu, "-")}`;
-        const parsedArgs = parseListInput(argsText);
-        const parsedEnvKeys = parseListInput(envKeysText);
-        const cleanedCustomModels = customModels
-            .map((m) => m.trim())
-            .filter((m, idx, arr) => m.length > 0 && arr.indexOf(m) === idx);
-        const serializedEnv = serializeExtraEnv(extraEnvRows);
-
-        setSaving(true);
-        setError(undefined);
-        setSavedHint(undefined);
-        try {
-            await onSave({
-                ...(entry?.config ?? {}),
-                id: resolvedId,
-                name: trimmedName,
-                driver,
-                enabled,
-                model: model.trim().length > 0 ? model.trim() : undefined,
-                models: cleanedCustomModels.length > 0 ? cleanedCustomModels : undefined,
-                accountTag:
-                    accountTag.trim().length > 0 ? accountTag.trim().slice(0, 2) : undefined,
-                command: command.trim().length > 0 ? command.trim() : undefined,
-                args: parsedArgs.length > 0 ? parsedArgs : undefined,
-                apiProtocol: driver === "native" ? apiProtocol : undefined,
-                apiBaseUrl:
-                    driver === "native" && apiBaseUrl.trim().length > 0
-                        ? apiBaseUrl.trim()
-                        : undefined,
-                envKeys: parsedEnvKeys.length > 0 ? parsedEnvKeys : undefined,
-                extraEnv: serializedEnv,
-                defaultApprovalProfile:
-                    defaultApprovalProfile !== "" ? defaultApprovalProfile : undefined,
-                defaultExecutionMode:
-                    defaultExecutionMode !== "" ? defaultExecutionMode : undefined,
-                defaultReasoningEffort:
-                    defaultReasoningEffort !== "" ? defaultReasoningEffort : undefined,
-            });
-            setSavedHint("Provider saved");
-            if (creating) {
-                onCancelCreate();
-            }
-        } catch (err: unknown) {
-            setError(err instanceof Error ? err.message : String(err));
-        } finally {
-            setSaving(false);
-        }
+    const submit = async (e: FormEvent) => {
+        e.preventDefault();
+        if (!d.name.trim()) return action.setError("Display name is required.");
+        const id =
+            d.id.trim() ||
+            `drv-${d.driver}-${d.name
+                .trim()
+                .toLowerCase()
+                .replace(/[^a-z0-9]+/gu, "-")}`;
+        const args = parseCommaList(d.argsText);
+        const envKeys = parseCommaList(d.envKeysText);
+        const models = [...new Set(d.customModels.map((m) => m.trim()).filter(Boolean))];
+        const ok = await runKind(
+            "save",
+            () =>
+                p.client.upsertDriver({
+                    ...(entry?.config ?? {}),
+                    id,
+                    name: d.name.trim(),
+                    driver: d.driver,
+                    enabled: d.enabled,
+                    model: d.model.trim() || undefined,
+                    models: models.length ? models : undefined,
+                    accountTag: d.accountTag.trim().slice(0, 2) || undefined,
+                    command: d.command.trim() || undefined,
+                    args: args.length ? args : undefined,
+                    apiProtocol: d.driver === "native" ? d.apiProtocol : undefined,
+                    apiBaseUrl:
+                        d.driver === "native" && d.apiBaseUrl.trim()
+                            ? d.apiBaseUrl.trim()
+                            : undefined,
+                    envKeys: envKeys.length ? envKeys : undefined,
+                    extraEnv: envToRec(d.extraEnvRows),
+                    defaultApprovalProfile: d.defaultApprovalProfile || undefined,
+                    defaultExecutionMode: d.defaultExecutionMode || undefined,
+                    defaultReasoningEffort: d.defaultReasoningEffort || undefined,
+                }),
+            "Provider saved",
+        );
+        if (ok && creating) p.onCancelCreate();
     };
 
-    const handleProbe = async (): Promise<void> => {
-        if (entry === undefined) return;
-        setProbing(true);
-        setError(undefined);
-        try {
-            await onProbe(entry.config.id);
-        } catch (err: unknown) {
-            setError(err instanceof Error ? err.message : String(err));
-        } finally {
-            setProbing(false);
-        }
-    };
-
-    const handleRefreshModelsClick = async (): Promise<void> => {
-        if (entry === undefined) return;
-        setRefreshingModels(true);
-        setError(undefined);
-        try {
-            if (onRefreshModels !== undefined) {
-                await onRefreshModels(entry.config.id);
-            } else {
-                await onProbe(entry.config.id);
-            }
-        } catch (err: unknown) {
-            setError(err instanceof Error ? err.message : String(err));
-        } finally {
-            setRefreshingModels(false);
-        }
-    };
-
-    const handleRefreshUsageClick = async (): Promise<void> => {
-        if (entry === undefined || onRefreshUsage === undefined || cooldownRemainingSec > 0) {
-            return;
-        }
-        setRefreshingUsage(true);
-        setError(undefined);
-        try {
-            await onRefreshUsage(entry.config.id);
-            setNowMs(Date.now());
-        } catch (err: unknown) {
-            setError(err instanceof Error ? err.message : String(err));
-        } finally {
-            setRefreshingUsage(false);
-        }
-    };
-
-    const handleAddCustomModel = (): void => {
-        const trimmed = newCustomModel.trim();
-        if (trimmed.length === 0) {
-            return;
-        }
-        if (!customModels.includes(trimmed)) {
-            setCustomModels((prev) => [...prev, trimmed]);
-        }
-        setNewCustomModel("");
-    };
-
-    const handleRemoveCustomModel = (modelId: string): void => {
-        setCustomModels((prev) => prev.filter((item) => item !== modelId));
-    };
-
-    const handleAddEnvRow = (presetKey?: string): void => {
-        if (presetKey !== undefined && extraEnvRows.some((row) => row.key.trim() === presetKey)) {
-            return;
-        }
-        setExtraEnvRows((prev) => [
-            ...prev,
-            {
-                id: `env-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
-                key: presetKey ?? "",
-                value: "",
-            },
-        ]);
-    };
-
-    const handleDeleteConfirmed = async (): Promise<void> => {
-        if (entry === undefined) return;
-        setSaving(true);
-        setError(undefined);
-        try {
-            await onDelete(entry.config.id);
-            setConfirmRemove(false);
-        } catch (err: unknown) {
-            setError(err instanceof Error ? err.message : String(err));
-        } finally {
-            setSaving(false);
-        }
-    };
-
-    const usageLimits = entry?.usageLimits;
-    const usageCheckedLabel = formatCheckedAgo(usageLimits?.checkedAt, nowMs);
+    const cliPh = d.driver === "claude" ? "claude" : d.driver === "codex" ? "codex" : "agy";
+    const idRows: (FieldSpec<ProvDraft> | readonly FieldSpec<ProvDraft>[])[] = [
+        [
+            fld("name", "Display Name", "provider-name", "Claude Code CLI", { required: true }),
+            menuFld("driver", "Driver Kind", "provider-kind", drvOpts, { disabled: !creating }),
+        ],
+        [
+            fld("accountTag", "Account Tag (2 chars)", "provider-tag", "AN", {
+                dir: "ltr",
+                maxLength: 2,
+            }),
+            creating
+                ? fld("id", "Instance ID (optional)", "provider-id", "drv-custom-1", { dir: "ltr" })
+                : {
+                      key: "inst-id",
+                      render: (
+                          <div className="form-field">
+                              <span className="form-label">Instance ID</span>
+                              <span className="settings-muted mono" dir="ltr">
+                                  {entry?.config.id}
+                              </span>
+                          </div>
+                      ),
+                  },
+        ],
+        swFld("enabled", "Enable this provider for sessions"),
+    ];
+    const transportRows: (FieldSpec<ProvDraft> | readonly FieldSpec<ProvDraft>[])[] = [
+        d.driver === "native"
+            ? [
+                  menuFld(
+                      "apiProtocol",
+                      "API Protocol",
+                      "provider-api-protocol",
+                      API_PROTOCOL_OPTS,
+                  ),
+                  fld(
+                      "apiBaseUrl",
+                      "API Base URL (optional)",
+                      "provider-endpoint",
+                      "https://api.openai.com/v1",
+                      { dir: "ltr" },
+                  ),
+              ]
+            : [
+                  fld("command", "CLI Command (optional)", "provider-command", cliPh, {
+                      dir: "ltr",
+                  }),
+                  fld(
+                      "argsText",
+                      "CLI Args (comma or newline separated)",
+                      "provider-args",
+                      "--flag, value",
+                      { dir: "ltr" },
+                  ),
+              ],
+    ];
+    const defaultRows: (FieldSpec<ProvDraft> | readonly FieldSpec<ProvDraft>[])[] = [
+        [
+            fld(
+                "model",
+                "Default Model",
+                "provider-model",
+                entry?.models?.[0]?.id ?? d.customModels[0] ?? "Enter model ID",
+                { dir: "ltr", wrapperId: "provider-default-model" },
+            ),
+            menuFld(
+                "defaultExecutionMode",
+                "Default Execution Mode",
+                "provider-exec-mode",
+                PROV_EXEC_OPTS,
+                { wrapperId: "provider-execution-mode" },
+            ),
+        ],
+        [
+            menuFld(
+                "defaultApprovalProfile",
+                "Default Approval Profile",
+                "provider-approval",
+                PROV_APPROVAL_OPTS,
+                { wrapperId: "provider-approval-profile" },
+            ),
+            menuFld(
+                "defaultReasoningEffort",
+                "Default Reasoning Effort",
+                "provider-reasoning",
+                PROV_REASONING_OPTS,
+                { wrapperId: "provider-reasoning-effort" },
+            ),
+        ],
+    ];
 
     return (
         <div className="provider-detail">
             <div className="provider-detail-header">
                 <div className="provider-detail-title-wrap">
-                    <ProviderGlyph
-                        driver={driver}
-                        hint={`${name} ${command}`}
-                        accountTag={accountTag}
+                    <Ic.ProviderGlyph
+                        driver={d.driver}
+                        hint={`${d.name} ${d.command}`}
+                        accountTag={d.accountTag}
                         size={18}
                     />
                     <div>
                         <h3 className="settings-section-title">
                             {creating ? "Add Agent Provider" : (entry?.config.name ?? "Provider")}
                         </h3>
-                        {!creating && entry !== undefined ? (
+                        {!creating && entry && (
                             <div className="settings-section-sub" dir="ltr">
-                                {formatDriverLabel(entry.config.driver)}
-                                {entry.version !== undefined ? ` v${entry.version}` : ""}
-                                {entry.accountLabel !== undefined ? ` · ${entry.accountLabel}` : ""}
-                                {entry.detail !== undefined ? ` · ${entry.detail}` : ""}
-                            </div>
-                        ) : null}
-                    </div>
-                </div>
-                {!creating && entry !== undefined ? (
-                    <div className="provider-detail-header-right">
-                        {isDirty ? (
-                            <Badge variant="amber" size="xs">
-                                Unsaved changes
-                            </Badge>
-                        ) : savedHint !== undefined ? (
-                            <Badge variant="emerald" size="xs">
-                                {savedHint}
-                            </Badge>
-                        ) : null}
-                        <Button
-                            variant="secondary"
-                            size="xs"
-                            disabled={probing}
-                            onClick={() => void handleProbe()}
-                        >
-                            <RefreshIcon
-                                size={12}
-                                className={probing ? "settings-spin" : undefined}
-                            />
-                            <span>{probing ? "Probing..." : "Refresh Probe"}</span>
-                        </Button>
-                        <Badge variant={entry.available ? "emerald" : "rose"} size="xs">
-                            {entry.available ? "Available" : "Unavailable"}
-                        </Badge>
-                    </div>
-                ) : null}
-            </div>
-
-            {error !== undefined ? (
-                <div className="form-error" role="alert">
-                    {error}
-                </div>
-            ) : null}
-
-            <form className="settings-form" onSubmit={(e) => void handleSubmit(e)}>
-                <div id="provider-identity" className="settings-card">
-                    <div className="form-row">
-                        <div className="form-field">
-                            <label className="form-label" htmlFor="provider-name">
-                                Display Name
-                            </label>
-                            <Input
-                                id="provider-name"
-                                size="sm"
-                                placeholder="Claude Code CLI"
-                                value={name}
-                                onChange={(e) => setName(e.target.value)}
-                                required
-                            />
-                        </div>
-                        <div className="form-field">
-                            <label className="form-label" htmlFor="provider-kind">
-                                Driver Kind
-                            </label>
-                            <PopoverMenu
-                                id="provider-kind"
-                                ariaLabel="Driver Kind"
-                                value={driver}
-                                options={driverKindOptions}
-                                disabled={!creating}
-                                onChange={(val) => setDriver(val as DriverKind)}
-                            />
-                        </div>
-                    </div>
-
-                    <div className="form-row">
-                        <div className="form-field">
-                            <label className="form-label" htmlFor="provider-tag">
-                                Account Tag (2 chars)
-                            </label>
-                            <Input
-                                id="provider-tag"
-                                size="sm"
-                                dir="ltr"
-                                maxLength={2}
-                                placeholder="AN"
-                                value={accountTag}
-                                onChange={(e) => setAccountTag(e.target.value)}
-                            />
-                        </div>
-                        {creating ? (
-                            <div className="form-field">
-                                <label className="form-label" htmlFor="provider-id">
-                                    Instance ID (optional)
-                                </label>
-                                <Input
-                                    id="provider-id"
-                                    size="sm"
-                                    dir="ltr"
-                                    placeholder="drv-custom-1"
-                                    value={id}
-                                    onChange={(e) => setId(e.target.value)}
-                                />
-                            </div>
-                        ) : (
-                            <div className="form-field">
-                                <span className="form-label">Instance ID</span>
-                                <span className="settings-muted mono" dir="ltr">
-                                    {entry?.config.id}
-                                </span>
+                                {Fmt.formatDriverLabel(entry.config.driver)}
+                                {entry.version ? ` v${entry.version}` : ""}
+                                {entry.accountLabel ? ` · ${entry.accountLabel}` : ""}
+                                {entry.detail ? ` · ${entry.detail}` : ""}
                             </div>
                         )}
                     </div>
-
-                    <Switch
-                        checked={enabled}
-                        onChange={setEnabled}
-                        label="Enable this provider for sessions"
-                    />
                 </div>
-
+                {!creating && entry && (
+                    <div className="provider-detail-header-right">
+                        {isDirty ? (
+                            <Tag variant="amber">Unsaved changes</Tag>
+                        ) : action.hint ? (
+                            <Tag variant="emerald">{action.hint}</Tag>
+                        ) : null}
+                        <Btn
+                            disabled={busyKind === "probe"}
+                            icon={
+                                <Ic.RefreshIcon
+                                    size={12}
+                                    className={busyKind === "probe" ? "settings-spin" : undefined}
+                                />
+                            }
+                            onClick={() =>
+                                void runKind("probe", () =>
+                                    p.onSafe(p.client.probeDrivers(entry.config.id)),
+                                )
+                            }
+                        >
+                            {busyKind === "probe" ? "Probing..." : "Refresh Probe"}
+                        </Btn>
+                        <Tag variant={entry.available ? "emerald" : "rose"}>
+                            {entry.available ? "Available" : "Unavailable"}
+                        </Tag>
+                    </div>
+                )}
+            </div>
+            {action.error && (
+                <div className="form-error" role="alert">
+                    {action.error}
+                </div>
+            )}
+            <form className="settings-form" onSubmit={(e) => void submit(e)}>
+                <div id="provider-identity" className="settings-card">
+                    <FieldGrid draft={d} patch={patch} rows={idRows} />
+                </div>
                 <div id="provider-transport" className="settings-card">
                     <h4 className="settings-subhead">
-                        {driver === "native"
+                        {d.driver === "native"
                             ? "API Protocol & Endpoint"
                             : "CLI Command & Arguments"}
                     </h4>
-                    {driver === "native" ? (
-                        <div className="form-row">
-                            <div className="form-field">
-                                <label className="form-label" htmlFor="provider-api-protocol">
-                                    API Protocol
-                                </label>
-                                <PopoverMenu
-                                    id="provider-api-protocol"
-                                    ariaLabel="API Protocol"
-                                    value={apiProtocol}
-                                    options={API_PROTOCOL_OPTIONS}
-                                    onChange={(val) => setApiProtocol(val as ApiProtocol)}
-                                />
-                            </div>
-                            <div className="form-field">
-                                <label className="form-label" htmlFor="provider-endpoint">
-                                    API Base URL (optional)
-                                </label>
-                                <Input
-                                    id="provider-endpoint"
-                                    size="sm"
-                                    dir="ltr"
-                                    placeholder="https://api.openai.com/v1"
-                                    value={apiBaseUrl}
-                                    onChange={(e) => setApiBaseUrl(e.target.value)}
-                                />
-                            </div>
-                        </div>
-                    ) : (
-                        <div className="form-row">
-                            <div className="form-field">
-                                <label className="form-label" htmlFor="provider-command">
-                                    CLI Command (optional)
-                                </label>
-                                <Input
-                                    id="provider-command"
-                                    size="sm"
-                                    dir="ltr"
-                                    placeholder={
-                                        driver === "claude"
-                                            ? "claude"
-                                            : driver === "codex"
-                                              ? "codex"
-                                              : "agy"
-                                    }
-                                    value={command}
-                                    onChange={(e) => setCommand(e.target.value)}
-                                />
-                            </div>
-                            <div className="form-field">
-                                <label className="form-label" htmlFor="provider-args">
-                                    CLI Args (comma or newline separated)
-                                </label>
-                                <Input
-                                    id="provider-args"
-                                    size="sm"
-                                    dir="ltr"
-                                    placeholder="--flag, value"
-                                    value={argsText}
-                                    onChange={(e) => setArgsText(e.target.value)}
-                                />
-                            </div>
-                        </div>
-                    )}
+                    <FieldGrid draft={d} patch={patch} rows={transportRows} />
                 </div>
-
                 <div id="provider-defaults" className="settings-card">
                     <h4 className="settings-subhead">Session Defaults</h4>
-                    <div className="form-row">
-                        <div id="provider-default-model" className="form-field">
-                            <label className="form-label" htmlFor="provider-model">
-                                Default Model
-                            </label>
-                            <Input
-                                id="provider-model"
-                                size="sm"
-                                dir="ltr"
-                                placeholder={dynamicModelPlaceholder}
-                                value={model}
-                                onChange={(e) => setModel(e.target.value)}
-                            />
-                        </div>
-                        <div id="provider-execution-mode" className="form-field">
-                            <label className="form-label" htmlFor="provider-exec-mode">
-                                Default Execution Mode
-                            </label>
-                            <PopoverMenu
-                                id="provider-exec-mode"
-                                ariaLabel="Default Execution Mode"
-                                value={defaultExecutionMode}
-                                options={PROVIDER_EXEC_MODE_OPTIONS}
-                                onChange={(val) =>
-                                    setDefaultExecutionMode(val as ExecutionMode | "")
-                                }
-                            />
-                        </div>
-                    </div>
-
-                    <div className="form-row">
-                        <div id="provider-approval-profile" className="form-field">
-                            <label className="form-label" htmlFor="provider-approval">
-                                Default Approval Profile
-                            </label>
-                            <PopoverMenu
-                                id="provider-approval"
-                                ariaLabel="Default Approval Profile"
-                                value={defaultApprovalProfile}
-                                options={PROVIDER_APPROVAL_OPTIONS}
-                                onChange={(val) =>
-                                    setDefaultApprovalProfile(val as ApprovalProfile | "")
-                                }
-                            />
-                        </div>
-                        <div id="provider-reasoning-effort" className="form-field">
-                            <label className="form-label" htmlFor="provider-reasoning">
-                                Default Reasoning Effort
-                            </label>
-                            <PopoverMenu
-                                id="provider-reasoning"
-                                ariaLabel="Default Reasoning Effort"
-                                value={defaultReasoningEffort}
-                                options={PROVIDER_REASONING_OPTIONS}
-                                onChange={(val) =>
-                                    setDefaultReasoningEffort(val as ReasoningEffort | "")
-                                }
-                            />
-                        </div>
-                    </div>
+                    <FieldGrid draft={d} patch={patch} rows={defaultRows} />
                 </div>
-
-                <div id="provider-extra-env" className="settings-card env-kv-section">
-                    <h4 className="settings-subhead">Auth Env Keys &amp; Custom Environment</h4>
-                    <div className="form-field">
-                        <label className="form-label" htmlFor="provider-env-keys">
-                            Auth Env Keys (comma separated)
-                        </label>
-                        <Input
-                            id="provider-env-keys"
-                            size="sm"
-                            dir="ltr"
-                            placeholder="OPENAI_API_KEY, ANTHROPIC_API_KEY"
-                            value={envKeysText}
-                            onChange={(e) => setEnvKeysText(e.target.value)}
-                        />
-                    </div>
-
-                    <div className="env-kv-presets">
-                        <span className="settings-muted">extraEnv presets:</span>
-                        {EXTRA_ENV_PRESETS.map((preset) => (
-                            <button
-                                key={preset.key}
-                                type="button"
-                                className="starter-rule-chip mono"
-                                title={`Add ${preset.key} (e.g. ${preset.hint})`}
-                                onClick={() => handleAddEnvRow(preset.key)}
-                            >
-                                <PlusIcon size={10} />
-                                <span>{preset.key}</span>
-                            </button>
-                        ))}
-                        <Button
-                            variant="ghost"
-                            size="xs"
-                            type="button"
-                            onClick={() => handleAddEnvRow()}
-                        >
-                            <PlusIcon size={11} />
-                            <span>Add Variable</span>
-                        </Button>
-                    </div>
-
-                    {extraEnvRows.length > 0 ? (
-                        <div className="settings-list">
-                            {extraEnvRows.map((row) => (
-                                <div key={row.id} className="env-kv-row">
-                                    <Input
-                                        size="sm"
-                                        dir="ltr"
-                                        aria-label="Environment variable name"
-                                        placeholder="ENV_KEY"
-                                        value={row.key}
-                                        onChange={(e) =>
-                                            setExtraEnvRows((prev) =>
-                                                prev.map((item) =>
-                                                    item.id === row.id
-                                                        ? { ...item, key: e.target.value }
-                                                        : item,
-                                                ),
-                                            )
-                                        }
-                                    />
-                                    <Input
-                                        size="sm"
-                                        dir="ltr"
-                                        aria-label={`Value for ${row.key || "environment variable"}`}
-                                        placeholder={
-                                            EXTRA_ENV_PRESETS.find((p) => p.key === row.key)
-                                                ?.hint ?? "value"
-                                        }
-                                        value={row.value}
-                                        onChange={(e) =>
-                                            setExtraEnvRows((prev) =>
-                                                prev.map((item) =>
-                                                    item.id === row.id
-                                                        ? { ...item, value: e.target.value }
-                                                        : item,
-                                                ),
-                                            )
-                                        }
-                                    />
-                                    <Button
-                                        variant="ghost"
-                                        size="icon"
-                                        type="button"
-                                        aria-label={`Remove ${row.key || "environment variable"}`}
-                                        onClick={() =>
-                                            setExtraEnvRows((prev) =>
-                                                prev.filter((item) => item.id !== row.id),
-                                            )
-                                        }
-                                    >
-                                        <TrashIcon size={12} />
-                                    </Button>
-                                </div>
-                            ))}
-                        </div>
-                    ) : null}
-                </div>
-
-                <div id="provider-models" className="settings-card">
-                    <div className="settings-card-row">
-                        <div>
-                            <h4 className="settings-subhead">
-                                Models &amp; Custom Models
-                                {entry?.models !== undefined
-                                    ? ` (${entry.models.length} discovered)`
-                                    : ""}
-                            </h4>
-                            <div className="settings-muted">
-                                Click any model to set it as this provider&apos;s Default Model.
-                            </div>
-                        </div>
-                        {!creating && entry !== undefined ? (
-                            <Button
-                                variant="secondary"
-                                size="xs"
-                                type="button"
-                                disabled={refreshingModels}
-                                onClick={() => void handleRefreshModelsClick()}
-                            >
-                                <RefreshIcon
-                                    size={11}
-                                    className={refreshingModels ? "settings-spin" : undefined}
-                                />
-                                <span>{refreshingModels ? "Refreshing..." : "Refresh Models"}</span>
-                            </Button>
-                        ) : null}
-                    </div>
-
-                    {!creating && entry?.models !== undefined && entry.models.length > 0 ? (
-                        <div className="provider-models-grid">
-                            {entry.models.map((m) => {
-                                const isDefaultSelected = model === m.id;
-                                return (
-                                    <button
-                                        key={m.id}
-                                        type="button"
-                                        className={`provider-model-card${isDefaultSelected ? " provider-model-card--selected" : ""}`}
-                                        onClick={() => setModel(m.id)}
-                                    >
-                                        <div className="provider-model-card-head">
-                                            <span className="provider-model-card-name">
-                                                {m.label ?? m.id}
-                                            </span>
-                                            {isDefaultSelected ? <CheckIcon size={12} /> : null}
-                                        </div>
-                                        {m.label !== undefined && m.label !== m.id ? (
-                                            <span className="provider-model-card-id mono" dir="ltr">
-                                                {m.id}
-                                            </span>
-                                        ) : null}
-                                        <div className="provider-model-card-meta">
-                                            {m.contextWindow !== undefined ? (
-                                                <Badge variant="neutral" size="xs" mono>
-                                                    {formatCompactNumber(m.contextWindow)}
-                                                </Badge>
-                                            ) : null}
-                                            {m.reasoningLevels !== undefined &&
-                                            m.reasoningLevels.length > 0 ? (
-                                                <Badge variant="violet" size="xs">
-                                                    {m.reasoningLevels.length} reasoning
-                                                </Badge>
-                                            ) : null}
-                                            {m.supportsVision === true ? (
-                                                <Badge variant="blue" size="xs">
-                                                    Vision
-                                                </Badge>
-                                            ) : null}
-                                        </div>
-                                    </button>
-                                );
-                            })}
-                        </div>
-                    ) : null}
-
-                    <div className="form-field">
-                        <label className="form-label" htmlFor="provider-custom-model-input">
-                            Custom Model IDs
-                        </label>
-                        <div className="custom-models-add-row">
-                            <Input
-                                id="provider-custom-model-input"
-                                size="sm"
-                                dir="ltr"
-                                placeholder="Add custom model ID..."
-                                value={newCustomModel}
-                                onChange={(e) => setNewCustomModel(e.target.value)}
-                                onKeyDown={(e) => {
-                                    if (
-                                        e.key === "Enter" &&
-                                        !e.nativeEvent.isComposing &&
-                                        e.keyCode !== 229
-                                    ) {
-                                        e.preventDefault();
-                                        handleAddCustomModel();
-                                    }
-                                }}
-                            />
-                            <Button
-                                variant="secondary"
-                                size="sm"
-                                type="button"
-                                disabled={newCustomModel.trim().length === 0}
-                                onClick={handleAddCustomModel}
-                            >
-                                <PlusIcon size={12} />
-                                <span>Add</span>
-                            </Button>
-                        </div>
-                    </div>
-
-                    {customModels.length > 0 ? (
-                        <div className="custom-model-chips">
-                            {customModels.map((modelId) => {
-                                const active = model === modelId;
-                                return (
-                                    <span
-                                        key={modelId}
-                                        className={`custom-model-chip mono${active ? " custom-model-chip--active" : ""}`}
-                                    >
-                                        <button
-                                            type="button"
-                                            className="custom-model-chip-select"
-                                            title="Set as Default Model"
-                                            onClick={() => setModel(modelId)}
-                                        >
-                                            {modelId}
-                                        </button>
-                                        <button
-                                            type="button"
-                                            className="custom-model-chip-remove"
-                                            aria-label={`Remove custom model ${modelId}`}
-                                            onClick={() => handleRemoveCustomModel(modelId)}
-                                        >
-                                            <XIcon size={10} />
-                                        </button>
-                                    </span>
-                                );
-                            })}
-                        </div>
-                    ) : null}
-                </div>
-
+                <ProviderEnvCard d={d} patch={patch} />
+                <ProviderModelsCard
+                    d={d}
+                    patch={patch}
+                    entry={entry}
+                    creating={creating}
+                    busy={busyKind === "models"}
+                    onRefreshModels={() =>
+                        entry &&
+                        void runKind("models", () =>
+                            p.onSafe(p.client.refreshDriverModels(entry.config.id)),
+                        )
+                    }
+                />
                 <div className="settings-form-actions">
                     {creating ? (
-                        <Button variant="ghost" size="sm" type="button" onClick={onCancelCreate}>
+                        <Btn variant="ghost" size="sm" onClick={p.onCancelCreate}>
                             Cancel
-                        </Button>
-                    ) : canDelete && entry !== undefined ? (
-                        confirmRemove ? (
-                            <div className="danger-confirm-row">
-                                <Button
-                                    variant="ghost"
-                                    size="xs"
-                                    type="button"
-                                    disabled={saving}
-                                    onClick={() => setConfirmRemove(false)}
-                                >
-                                    Cancel
-                                </Button>
-                                <Button
-                                    variant="danger"
-                                    size="xs"
-                                    type="button"
-                                    disabled={saving}
-                                    onClick={() => void handleDeleteConfirmed()}
-                                >
-                                    <TrashIcon size={12} />
-                                    <span>Confirm Remove</span>
-                                </Button>
-                            </div>
-                        ) : (
-                            <Button
-                                variant="danger"
-                                size="sm"
-                                type="button"
-                                disabled={saving}
-                                onClick={() => setConfirmRemove(true)}
-                            >
-                                <TrashIcon size={12} />
-                                <span>Remove</span>
-                            </Button>
-                        )
+                        </Btn>
+                    ) : p.canDelete && entry ? (
+                        <ConfirmButton
+                            label="Remove"
+                            confirmLabel="Confirm Remove"
+                            variant="danger"
+                            size="sm"
+                            disabled={busyKind === "save"}
+                            icon={<Ic.TrashIcon size={12} />}
+                            onConfirm={() =>
+                                runKind("save", () =>
+                                    p.onSafe(p.client.deleteDriver(entry.config.id)),
+                                )
+                            }
+                        />
                     ) : (
                         <span />
                     )}
-
                     <div className="settings-card-actions">
-                        {!creating && isDirty ? (
-                            <Button
+                        {!creating && isDirty && (
+                            <Btn
                                 variant="ghost"
                                 size="sm"
-                                type="button"
-                                onClick={resetFormToEntry}
+                                onClick={() => {
+                                    reset(makeProvDraft(entry));
+                                    action.clear();
+                                }}
                             >
                                 Reset
-                            </Button>
-                        ) : null}
-                        <Button variant="primary" size="sm" type="submit" disabled={saving}>
-                            {saving ? "Saving..." : creating ? "Add Provider" : "Save Changes"}
-                        </Button>
+                            </Btn>
+                        )}
+                        <Btn
+                            variant="primary"
+                            size="sm"
+                            type="submit"
+                            disabled={busyKind === "save"}
+                        >
+                            {busyKind === "save"
+                                ? "Saving..."
+                                : creating
+                                  ? "Add Provider"
+                                  : "Save Changes"}
+                        </Btn>
                     </div>
                 </div>
             </form>
-
-            {!creating && entry !== undefined ? (
-                <div id="provider-quota-usage" className="settings-card">
-                    <div className="settings-card-row">
-                        <div className="settings-card-left">
-                            <h4 className="settings-subhead">Quota &amp; Usage Limits</h4>
-                            {usageLimits !== undefined ? (
-                                <Badge variant="neutral" size="xs">
-                                    {usageLimits.source === "passive_stream" ? "Passive" : "Manual"}
-                                </Badge>
-                            ) : null}
-                            {usageCheckedLabel !== undefined ? (
-                                <span className="settings-muted tabular-nums">
-                                    {usageCheckedLabel}
-                                </span>
-                            ) : null}
-                        </div>
-                        <Button
-                            variant="secondary"
-                            size="xs"
-                            type="button"
-                            disabled={
-                                onRefreshUsage === undefined ||
-                                refreshingUsage ||
-                                cooldownRemainingSec > 0
-                            }
-                            onClick={() => void handleRefreshUsageClick()}
-                        >
-                            <RefreshIcon
-                                size={11}
-                                className={refreshingUsage ? "settings-spin" : undefined}
-                            />
-                            <span>
-                                {refreshingUsage
-                                    ? "Checking..."
-                                    : cooldownRemainingSec > 0
-                                      ? `Cooldown ${formatCountdownSeconds(cooldownRemainingSec)}`
-                                      : "Refresh Quota"}
-                            </span>
-                        </Button>
-                    </div>
-
-                    {usageLimits?.unsupported === true ? (
-                        <div className="settings-muted">
-                            {usageLimits.message ?? "Unsupported on custom endpoint"}
-                        </div>
-                    ) : usageLimits !== undefined && usageLimits.windows.length > 0 ? (
-                        <div className="quota-windows-list">
-                            {usageLimits.windows.map((win) => {
-                                const clampedUsed = Math.max(0, Math.min(100, win.usedPercent));
-                                const clampedRem = Math.max(0, Math.min(100, win.remainingPercent));
-                                return (
-                                    <div key={win.id} className="quota-window-item">
-                                        <div className="quota-window-header">
-                                            <span className="quota-window-label">
-                                                <span>{win.label}</span>
-                                                <Badge variant="neutral" size="xs">
-                                                    {win.kind}
-                                                </Badge>
-                                            </span>
-                                            <span className="quota-window-stats">
-                                                <span>{Math.round(clampedRem)}% remaining</span>
-                                                <span>({Math.round(clampedUsed)}% used)</span>
-                                                {win.resetsAt !== undefined ? (
-                                                    <span>
-                                                        · Resets {formatTimeShort(win.resetsAt)}
-                                                    </span>
-                                                ) : null}
-                                            </span>
-                                        </div>
-                                        <div className="quota-bar-track">
-                                            <div
-                                                className={`quota-bar-fill quota-bar-fill--${quotaFillTone(win)}`}
-                                                style={{ width: `${clampedUsed}%` }}
-                                            />
-                                        </div>
-                                    </div>
-                                );
-                            })}
-                        </div>
-                    ) : usageLimits?.message !== undefined ? (
-                        <div className="settings-muted">{usageLimits.message}</div>
-                    ) : entry.quotaSummary !== undefined ? (
-                        <div className="settings-muted">{entry.quotaSummary}</div>
-                    ) : (
-                        <div className="settings-muted">
-                            No cached quota snapshot yet. Use Refresh Quota to check manually.
-                        </div>
-                    )}
-                </div>
-            ) : null}
-
-            {!creating && entry !== undefined ? (
-                <div id="provider-capabilities" className="provider-caps-section">
-                    <h4 className="settings-subhead">Capabilities</h4>
-                    <div className="cap-grid">
-                        {CAPABILITY_ITEMS.map((cap) => {
-                            const supported = entry.capabilities[cap.key];
-                            return (
-                                <span
-                                    key={cap.key}
-                                    className={`cap-pill${supported ? " cap-pill--yes" : " cap-pill--no"}`}
-                                >
-                                    <span>{supported ? "✓" : "–"}</span>
-                                    <span>{cap.label}</span>
-                                </span>
-                            );
-                        })}
-                    </div>
-                </div>
-            ) : null}
+            {!creating && entry && (
+                <ProviderQuotaAndCaps
+                    entry={entry}
+                    busy={busyKind === "usage"}
+                    onRefreshUsage={() =>
+                        void runKind("usage", () =>
+                            p.onSafe(p.client.refreshDriverUsage(entry.config.id)),
+                        )
+                    }
+                />
+            )}
         </div>
     );
 }
 
-export function SettingsModal({
-    open,
-    initialTab,
-    initialProjectId,
-    initialProjectSection = "general",
-    theme,
-    connectionState,
-    connectionError,
-    eventLogId,
-    shellSeq,
-    controlConnected,
-    projects,
-    drivers,
-    instances,
-    channels,
-    memories,
-    schedules,
-    activeThread,
-    globalSettings,
-    onClose,
-    onChangeTheme,
-    onUpdateGlobalSettings,
-    onResetGlobalSettings,
-    onOpenBots,
-    onOpenBotsView,
-    onBrowseDirectories,
-    onUpsertDriver,
-    onDeleteDriver,
-    onProbeDrivers,
-    onRefreshDriverModels,
-    onRefreshDriverUsage,
-    onUpdateProject,
-    onDeleteProject,
-    onUpsertMemory,
-    onDeleteMemory,
-    onUpsertSchedule,
-    onDeleteSchedule,
-    onTriggerSchedule,
-    onRunScript,
-    onProbeConnection,
-    onResync,
-}: SettingsModalProps) {
-    const [activeTab, setActiveTab] = useState<SettingsTabId>(initialTab);
-    const [scopedProjectId, setScopedProjectId] = useState<string | undefined>(initialProjectId);
-    const [activeProjectSection, setActiveProjectSection] =
-        useState<ProjectSettingsSectionId>(initialProjectSection);
-    const [globalSettingsSaving, setGlobalSettingsSaving] = useState(false);
-    const [globalSettingsError, setGlobalSettingsError] = useState<string | undefined>(undefined);
-
-    const effectiveGlobalSettings = globalSettings ?? DEFAULT_GLOBAL_SETTINGS;
-    const hasModifiedGlobalDefaults = useMemo(
-        () =>
-            GLOBAL_SETTING_KEYS.some(
-                (key) => effectiveGlobalSettings[key] !== DEFAULT_GLOBAL_SETTINGS[key],
-            ),
-        [effectiveGlobalSettings],
-    );
-
-    const handlePatchGlobalSettings = useCallback(
-        async (patch: GlobalSettingsPatch): Promise<void> => {
-            if (onUpdateGlobalSettings === undefined) {
-                return;
-            }
-            setGlobalSettingsSaving(true);
-            setGlobalSettingsError(undefined);
-            try {
-                await onUpdateGlobalSettings(patch);
-            } catch (err: unknown) {
-                setGlobalSettingsError(err instanceof Error ? err.message : String(err));
-            } finally {
-                setGlobalSettingsSaving(false);
-            }
-        },
-        [onUpdateGlobalSettings],
-    );
-
-    const handleResetGlobalSettingsClick = useCallback(async (): Promise<void> => {
-        if (onResetGlobalSettings === undefined) {
-            return;
-        }
-        setGlobalSettingsSaving(true);
-        setGlobalSettingsError(undefined);
-        try {
-            await onResetGlobalSettings();
-        } catch (err: unknown) {
-            setGlobalSettingsError(err instanceof Error ? err.message : String(err));
-        } finally {
-            setGlobalSettingsSaving(false);
-        }
-    }, [onResetGlobalSettings]);
-
-    // Providers master-detail state
-    const [selectedDriverId, setSelectedDriverId] = useState<string | undefined>(
-        drivers[0]?.config.id,
-    );
-    const [creatingProvider, setCreatingProvider] = useState(false);
-    const [probingAll, setProbingAll] = useState(false);
-    const [providerDirty, setProviderDirty] = useState(false);
-    const [providerListError, setProviderListError] = useState<string | undefined>(undefined);
-    const [pendingProviderSwitch, setPendingProviderSwitch] = useState<
-        | { kind: "select"; id: string }
-        | { kind: "create" }
-        | { kind: "tab"; tab: SettingsTabId }
-        | { kind: "scope"; scope: string }
-        | { kind: "search"; entry: SettingsSearchEntry }
-        | undefined
-    >(undefined);
-    const [nowMs, setNowMs] = useState(() => Date.now());
-
-    // Memory state
-    const [memoryScopeFilter, setMemoryScopeFilter] = useState<"all" | MemoryScope>("all");
-    const [memoryQuery, setMemoryQuery] = useState("");
-    const [showAddMemory, setShowAddMemory] = useState(false);
-    const [memScope, setMemScope] = useState<MemoryScope>("project");
-    const [memProjectId, setMemProjectId] = useState<string>(
-        activeThread?.projectId ?? projects[0]?.id ?? "",
-    );
-    const [memKey, setMemKey] = useState("");
-    const [memTitle, setMemTitle] = useState("");
-    const [memContent, setMemContent] = useState("");
-    const [memTags, setMemTags] = useState("");
-    const [memError, setMemError] = useState<string | undefined>(undefined);
-    const [memSaving, setMemSaving] = useState(false);
-    const [editingMemId, setEditingMemId] = useState<string | undefined>(undefined);
-    const [editMemTitle, setEditMemTitle] = useState("");
-    const [editMemContent, setEditMemContent] = useState("");
-    const [editMemTags, setEditMemTags] = useState("");
-
-    const wasOpenRef = useRef(false);
-    const defaultMemProjectIdRef = useRef(activeThread?.projectId ?? projects[0]?.id ?? "");
-    defaultMemProjectIdRef.current = activeThread?.projectId ?? projects[0]?.id ?? "";
-
-    useEffect(() => {
-        if (!open) {
-            wasOpenRef.current = false;
-            return;
-        }
-        const justOpened = !wasOpenRef.current;
-        wasOpenRef.current = true;
-        setActiveTab(initialTab);
-        setScopedProjectId(initialProjectId);
-        setActiveProjectSection(initialProjectSection);
-        if (justOpened) {
-            setCreatingProvider(false);
-            setProviderDirty(false);
-            setProviderListError(undefined);
-            setPendingProviderSwitch(undefined);
-            setEditingMemId(undefined);
-            setMemProjectId(defaultMemProjectIdRef.current);
-            setNowMs(Date.now());
-        }
-    }, [open, initialTab, initialProjectId, initialProjectSection]);
-
-    useEffect(() => {
-        if (
-            memProjectId.length === 0 ||
-            (projects.length > 0 && !projects.some((p) => p.id === memProjectId))
-        ) {
-            const fallbackId = activeThread?.projectId ?? projects[0]?.id ?? "";
-            if (fallbackId !== memProjectId) {
-                setMemProjectId(fallbackId);
-            }
-        }
-    }, [activeThread?.projectId, projects, memProjectId]);
-
-    useEffect(() => {
-        if (!open) {
-            return undefined;
-        }
-        const timer = window.setInterval(() => setNowMs(Date.now()), 30_000);
-        return () => window.clearInterval(timer);
-    }, [open]);
-
-    useEffect(() => {
-        if (scopedProjectId !== undefined && !projects.some((p) => p.id === scopedProjectId)) {
-            setScopedProjectId(undefined);
-        }
-    }, [projects, scopedProjectId]);
-
-    useEffect(() => {
-        if (
-            selectedDriverId === undefined ||
-            !drivers.some((d) => d.config.id === selectedDriverId)
-        ) {
-            setSelectedDriverId(drivers[0]?.config.id);
-        }
-    }, [drivers, selectedDriverId]);
-
-    useEffect(() => {
-        if (memScope === "thread" && activeThread === undefined) {
-            setMemScope(projects.length > 0 ? "project" : "global");
-        }
-    }, [memScope, activeThread, projects.length]);
-
-    const memScopeOptions = useMemo<PopoverMenuOption[]>(
-        () => [
-            { value: "global", label: "Global", description: "Shared across all projects" },
-            {
-                value: "project",
-                label: "Project",
-                disabled: projects.length === 0,
-                description:
-                    projects.length === 0 ? "Add a project first" : "Scoped to selected project",
-            },
-            {
-                value: "thread",
-                label: "Thread",
-                disabled: activeThread === undefined,
-                description:
-                    activeThread === undefined ? "Requires an active session" : activeThread.title,
-            },
-        ],
-        [projects.length, activeThread],
-    );
-    const scopedProject =
-        scopedProjectId !== undefined ? projects.find((p) => p.id === scopedProjectId) : undefined;
-    const isProjectScoped = scopedProject !== undefined;
-
-    const latestProviderCheckedAt = useMemo(() => {
-        let latest: string | undefined;
-        for (const entry of drivers) {
-            if (
-                entry.checkedAt !== undefined &&
-                (latest === undefined || entry.checkedAt > latest)
-            ) {
-                latest = entry.checkedAt;
-            }
-        }
-        return latest;
-    }, [drivers]);
-
-    const providerCheckedLabel = formatCheckedAgo(latestProviderCheckedAt, nowMs);
-
-    const globalNavGroups = useMemo<SettingsNavGroupDef[]>(
-        () => [
-            {
-                label: "Workspace",
-                items: [
-                    { id: "general", label: "General", icon: <SettingsIcon size={15} /> },
-                    {
-                        id: "providers",
-                        label: "Providers",
-                        icon: <CpuIcon size={15} />,
-                        count: drivers.length > 0 ? drivers.length : undefined,
-                    },
-                    {
-                        id: "memory",
-                        label: "Memory",
-                        icon: <BrainIcon size={15} />,
-                        count: memories.length > 0 ? memories.length : undefined,
-                    },
-                    {
-                        id: "automation",
-                        label: "Automation",
-                        icon: <BotIcon size={15} />,
-                        count: schedules.length > 0 ? schedules.length : undefined,
-                    },
-                    {
-                        id: "environments",
-                        label: "Environments",
-                        icon: <GlobeIcon size={15} />,
-                        count: instances.length > 0 ? instances.length : undefined,
-                    },
-                ],
-            },
-            {
-                label: "Projects",
-                items: [
-                    {
-                        id: "projects",
-                        label: "Projects",
-                        icon: <FolderIcon size={15} />,
-                        count: projects.length > 0 ? projects.length : undefined,
-                    },
-                ],
-            },
-        ],
-        [drivers.length, memories.length, schedules.length, instances.length, projects.length],
-    );
-
-    const projectNavGroups = useMemo<SettingsNavGroupDef[]>(() => {
-        if (scopedProject === undefined) {
-            return [];
-        }
-        const memCount = memories.filter((m) => m.projectId === scopedProject.id).length;
-        const ruleCount = scopedProject.approvalRules?.length ?? 0;
-        const autoCount =
-            schedules.filter((s) => s.projectId === scopedProject.id).length +
-            (scopedProject.scripts?.length ?? 0);
-        return buildProjectNavGroups(memCount, ruleCount, autoCount);
-    }, [scopedProject, memories, schedules]);
-
-    const searchEntries = useMemo<SettingsSearchEntry[]>(() => {
-        const globalEntries = buildGlobalSettingsSearchEntries(drivers, projects);
-
-        const allProjectEntries: SettingsSearchEntry[] = [];
-        if (scopedProject !== undefined) {
-            allProjectEntries.push(
-                ...buildProjectSettingsSearchEntries(scopedProject.name, scopedProject.id),
-            );
-        }
-        for (const proj of projects) {
-            if (proj.id === scopedProject?.id) {
-                continue;
-            }
-            allProjectEntries.push(...buildProjectSettingsSearchEntries(proj.name, proj.id));
-        }
-
-        return isProjectScoped
-            ? [
-                  ...allProjectEntries.filter((e) => e.projectId === scopedProject.id),
-                  ...globalEntries,
-                  ...allProjectEntries.filter((e) => e.projectId !== scopedProject.id),
-              ]
-            : [...globalEntries, ...allProjectEntries];
-    }, [drivers, projects, scopedProject, isProjectScoped]);
-
-    const scopeOptions = useMemo<PopoverMenuOption[]>(() => {
-        const opts: PopoverMenuOption[] = [
-            {
-                value: ALL_PROJECTS_SCOPE,
-                label: "All Projects",
-                description: "Global workspace settings",
-                icon: <GlobeIcon size={13} />,
-            },
-            ...projects.map((proj) => {
-                const tone = getMonogramTone(proj.name);
-                return {
-                    value: proj.id,
-                    label: proj.name,
-                    description: `${proj.target.instance}:${proj.target.path}`,
-                    icon: (
-                        <span className={`project-monogram project-monogram--${tone}`}>
-                            {getProjectMonogram(proj.name)}
-                        </span>
-                    ),
-                };
-            }),
-        ];
-        return opts;
-    }, [projects]);
-
-    const activeInstanceInfo = useMemo(() => {
-        if (scopedProject !== undefined) {
-            const matched = instances.find((i) => i.name === scopedProject.target.instance);
-            return {
-                label: scopedProject.target.instance,
-                ready: matched?.ready,
-            };
-        }
-        if (instances.length === 1) {
-            return { label: instances[0].name, ready: instances[0].ready };
-        }
-        if (instances.length > 1) {
-            return {
-                label: `${instances.length} instances`,
-                ready: instances.some((i) => i.ready),
-            };
-        }
-        return { label: "local", ready: connectionState === "connected" };
-    }, [scopedProject, instances, connectionState]);
-
-    const hasUnsavedProviderEdits = providerDirty && !isProjectScoped && activeTab === "providers";
-
-    const applyScopeChange = (nextScope: string): void => {
-        if (nextScope === ALL_PROJECTS_SCOPE) {
-            setScopedProjectId(undefined);
-            return;
-        }
-        setScopedProjectId(nextScope);
-        setActiveProjectSection("general");
-    };
-
-    const handleChangeScope = (nextScope: string): void => {
-        const currentScope = scopedProject?.id ?? ALL_PROJECTS_SCOPE;
-        if (nextScope === currentScope) {
-            return;
-        }
-        if (hasUnsavedProviderEdits) {
-            setPendingProviderSwitch({ kind: "scope", scope: nextScope });
-            return;
-        }
-        applyScopeChange(nextScope);
-    };
-
-    const applySearchEntry = (entry: SettingsSearchEntry): void => {
-        if (entry.scope === "project") {
-            const targetProjectId =
-                entry.projectId ?? scopedProject?.id ?? activeThread?.projectId ?? projects[0]?.id;
-            if (targetProjectId !== undefined) {
-                setScopedProjectId(targetProjectId);
-                setActiveProjectSection(entry.projectSection ?? "general");
-            }
-        } else {
-            setScopedProjectId(undefined);
-            if (entry.globalTab !== undefined) {
-                setActiveTab(entry.globalTab);
-            }
-            if (entry.driverId !== undefined) {
-                setCreatingProvider(false);
-                setSelectedDriverId(entry.driverId);
-                setPendingProviderSwitch(undefined);
-            }
-        }
-        scrollAndHighlightSettingTarget(entry.targetId);
-    };
-
-    const handleSelectSearchEntry = (entry: SettingsSearchEntry): void => {
-        const leavesCurrentProviderEditor =
-            entry.scope === "project" ||
-            entry.globalTab !== "providers" ||
-            (entry.driverId !== undefined &&
-                (creatingProvider || entry.driverId !== selectedDriver?.config.id));
-        if (hasUnsavedProviderEdits && leavesCurrentProviderEditor) {
-            setPendingProviderSwitch({ kind: "search", entry });
-            return;
-        }
-        applySearchEntry(entry);
-    };
-
-    const handleSelectGlobalTab = (tab: SettingsTabId): void => {
-        if (!isProjectScoped && tab === activeTab) {
-            return;
-        }
-        if (hasUnsavedProviderEdits && tab !== "providers") {
-            setPendingProviderSwitch({ kind: "tab", tab });
-            return;
-        }
-        setScopedProjectId(undefined);
-        setActiveTab(tab);
-    };
-
-    const filteredMemories = useMemo(() => {
-        const needle = memoryQuery.trim().toLowerCase();
-        return memories
-            .filter((mem) => {
-                if (memoryScopeFilter !== "all" && mem.scope !== memoryScopeFilter) {
-                    return false;
-                }
-                if (needle.length === 0) {
-                    return true;
-                }
-                const haystack = [
-                    mem.key,
-                    mem.title,
-                    mem.content,
-                    mem.tags.join(" "),
-                    mem.sourceThreadPath ?? "",
-                ]
-                    .join(" ")
-                    .toLowerCase();
-                return haystack.includes(needle);
-            })
-            .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
-    }, [memories, memoryScopeFilter, memoryQuery]);
-
-    const selectedDriver = drivers.find((d) => d.config.id === selectedDriverId) ?? drivers[0];
-
-    const projectSelectOptions = useMemo<PopoverMenuOption[]>(
-        () =>
-            projects.map((p) => ({
-                value: p.id,
-                label: p.name,
-                description: p.target.instance,
-            })),
-        [projects],
-    );
-
-    const handleMemorySubmit = async (event: FormEvent): Promise<void> => {
-        event.preventDefault();
-        if (
-            memKey.trim().length === 0 ||
-            memTitle.trim().length === 0 ||
-            memContent.trim().length === 0
-        ) {
-            return;
-        }
-        if (memScope === "thread" && activeThread === undefined) {
-            setMemError("Thread-scoped memories require an active session.");
-            return;
-        }
-        setMemSaving(true);
-        setMemError(undefined);
-        try {
-            const tags = memTags
-                .split(",")
-                .map((part) => part.trim())
-                .filter((part) => part.length > 0);
-            const targetProjectId =
-                memScope === "global"
-                    ? undefined
-                    : memProjectId.length > 0
-                      ? memProjectId
-                      : activeThread?.projectId;
-            await onUpsertMemory({
-                scope: memScope,
-                projectId: targetProjectId,
-                threadId: memScope === "thread" ? activeThread?.id : undefined,
-                key: memKey.trim(),
-                title: memTitle.trim(),
-                content: memContent.trim(),
-                tags,
-                sourceThreadPath: activeThread?.path,
-            });
-            setMemKey("");
-            setMemTitle("");
-            setMemContent("");
-            setMemTags("");
-            setShowAddMemory(false);
-        } catch (err: unknown) {
-            setMemError(err instanceof Error ? err.message : String(err));
-        } finally {
-            setMemSaving(false);
-        }
-    };
-
-    const handleStartEditGlobalMemory = (mem: MemoryRecord): void => {
-        setEditingMemId(mem.id);
-        setEditMemTitle(mem.title);
-        setEditMemContent(mem.content);
-        setEditMemTags(mem.tags.join(", "));
-        setMemError(undefined);
-    };
-
-    const handleSaveEditGlobalMemory = async (
-        mem: MemoryRecord,
-        event: FormEvent,
-    ): Promise<void> => {
-        event.preventDefault();
-        if (editMemTitle.trim().length === 0 || editMemContent.trim().length === 0) {
-            setMemError("Memory title and content are required.");
-            return;
-        }
-        setMemSaving(true);
-        setMemError(undefined);
-        try {
-            await onUpsertMemory({
-                scope: mem.scope,
-                projectId: mem.projectId,
-                threadId: mem.threadId,
-                key: mem.key,
-                title: editMemTitle.trim(),
-                content: editMemContent.trim(),
-                tags: editMemTags
-                    .split(",")
-                    .map((part) => part.trim())
-                    .filter((part) => part.length > 0),
-                sourceThreadPath: mem.sourceThreadPath,
-            });
-            setEditingMemId(undefined);
-        } catch (err: unknown) {
-            setMemError(err instanceof Error ? err.message : String(err));
-        } finally {
-            setMemSaving(false);
-        }
-    };
-
-    const handleToggleDriverEnabled = async (entry: DriverStatusEntry): Promise<void> => {
-        setProviderListError(undefined);
-        try {
-            await onUpsertDriver({
-                ...entry.config,
-                enabled: !entry.config.enabled,
-            });
-        } catch (err: unknown) {
-            setProviderListError(err instanceof Error ? err.message : String(err));
-        }
-    };
-
-    const handleProbeAllProviders = async (): Promise<void> => {
-        setProbingAll(true);
-        try {
-            await onProbeDrivers();
-            setNowMs(Date.now());
-        } finally {
-            setProbingAll(false);
-        }
-    };
-
-    const requestSelectDriver = (nextId: string): void => {
-        if (!creatingProvider && nextId === selectedDriver?.config.id) {
-            return;
-        }
-        if (providerDirty) {
-            setPendingProviderSwitch({ kind: "select", id: nextId });
-            return;
-        }
-        setCreatingProvider(false);
-        setSelectedDriverId(nextId);
-        setPendingProviderSwitch(undefined);
-    };
-
-    const requestCreateDriver = (): void => {
-        if (creatingProvider) {
-            return;
-        }
-        if (providerDirty) {
-            setPendingProviderSwitch({ kind: "create" });
-            return;
-        }
-        setCreatingProvider(true);
-        setPendingProviderSwitch(undefined);
-    };
-
-    const confirmPendingProviderSwitch = (): void => {
-        const target = pendingProviderSwitch;
-        setPendingProviderSwitch(undefined);
-        setProviderDirty(false);
-        if (target === undefined) {
-            return;
-        }
-        if (target.kind === "create") {
-            setCreatingProvider(true);
-        } else if (target.kind === "select") {
-            setCreatingProvider(false);
-            setSelectedDriverId(target.id);
-        } else if (target.kind === "tab") {
-            setCreatingProvider(false);
-            setScopedProjectId(undefined);
-            setActiveTab(target.tab);
-        } else if (target.kind === "scope") {
-            setCreatingProvider(false);
-            applyScopeChange(target.scope);
-        } else if (target.kind === "search") {
-            setCreatingProvider(false);
-            applySearchEntry(target.entry);
-        }
-    };
-
-    const handleProviderDirtyChange = useCallback((dirty: boolean): void => {
-        setProviderDirty(dirty);
-    }, []);
-
+function ProvidersPanel(p: {
+    client: HarnessClient;
+    onSafe: (pr: Promise<unknown>) => Promise<void>;
+    drivers: readonly C.DriverStatusEntry[];
+    selDrv?: C.DriverStatusEntry;
+    creatingProv: boolean;
+    probingAll: boolean;
+    checkedAgo?: string;
+    provListErr?: string;
+    pendingAction?: () => void;
+    onRefreshAll: () => void;
+    onAdd: () => void;
+    onSelectDriver: (id: string) => void;
+    onToggleDriver: (entry: C.DriverStatusEntry) => void;
+    onCancelCreate: () => void;
+    onDirtyChange: (dirty: boolean) => void;
+    onDismissPending: () => void;
+    onConfirmPending: () => void;
+}) {
+    const { drivers, selDrv, creatingProv } = p;
     return (
-        <Dialog
-            open={open}
-            title="Settings"
-            size="xl"
-            bare
-            className="settings-dialog"
-            onClose={onClose}
-        >
-            {open ? (
-                <div className="settings-layout" data-testid="settings-modal">
-                    <SettingsLeftRail
-                        open={open}
-                        navGroups={isProjectScoped ? projectNavGroups : globalNavGroups}
-                        activeItemId={isProjectScoped ? activeProjectSection : activeTab}
-                        searchEntries={searchEntries}
-                        backAction={
-                            isProjectScoped
-                                ? {
-                                      label: "All Workspace Settings",
-                                      onClick: () => handleChangeScope(ALL_PROJECTS_SCOPE),
-                                  }
-                                : undefined
+        <div className="settings-stack">
+            <div className="providers-top-bar">
+                <div className="providers-top-meta">
+                    <span className="settings-subhead">Agent Providers ({drivers.length})</span>
+                    {p.probingAll ? (
+                        <span aria-live="polite">Checking...</span>
+                    ) : p.checkedAgo ? (
+                        <span className="tabular-nums">{p.checkedAgo}</span>
+                    ) : null}
+                </div>
+                <div className="providers-top-actions">
+                    <Btn
+                        disabled={p.probingAll}
+                        icon={
+                            <Ic.RefreshIcon
+                                size={12}
+                                className={p.probingAll ? "settings-spin" : undefined}
+                            />
                         }
-                        onSelectNavItem={(id) => {
-                            if (isProjectScoped) {
-                                setActiveProjectSection(id as ProjectSettingsSectionId);
-                            } else {
-                                handleSelectGlobalTab(id as SettingsTabId);
-                            }
-                        }}
-                        onSelectSearchEntry={handleSelectSearchEntry}
-                    />
-
-                    <div className="settings-content">
-                        <SettingsScopeSentenceBar
-                            scopeValue={scopedProject?.id ?? ALL_PROJECTS_SCOPE}
-                            scopeLabel={scopedProject?.name ?? "All Projects"}
-                            scopeOptions={scopeOptions}
-                            instanceLabel={activeInstanceInfo.label}
-                            instanceReady={activeInstanceInfo.ready}
-                            onChangeScope={handleChangeScope}
-                            onClickInstance={() => handleSelectGlobalTab("environments")}
-                            onClose={onClose}
-                        />
-
-                        <div className="settings-content-body">
-                            {isProjectScoped ? (
-                                <ProjectSettingsEditor
-                                    key={scopedProject.id}
-                                    project={scopedProject}
-                                    activeSection={activeProjectSection}
-                                    drivers={drivers}
-                                    instances={instances}
-                                    memories={memories}
-                                    schedules={schedules}
-                                    onUpdateProject={onUpdateProject}
-                                    onDeleteProject={onDeleteProject}
-                                    onUpsertMemory={onUpsertMemory}
-                                    onDeleteMemory={onDeleteMemory}
-                                    onUpsertSchedule={onUpsertSchedule}
-                                    onDeleteSchedule={onDeleteSchedule}
-                                    onTriggerSchedule={onTriggerSchedule}
-                                    onRunScript={(script) => {
-                                        onClose();
-                                        onRunScript(script);
-                                    }}
-                                    onBrowseDirectories={onBrowseDirectories}
-                                    onDeleted={() => setScopedProjectId(undefined)}
-                                />
-                            ) : null}
-
-                            {!isProjectScoped && activeTab === "general" ? (
-                                <div className="settings-stack" data-testid="global-general-panel">
-                                    <div className="settings-general-header">
-                                        <div>
-                                            <h3 className="settings-section-title">
-                                                General &amp; Defaults
-                                            </h3>
-                                            <div className="settings-section-sub">
-                                                Workspace-wide defaults for permissions, DevShell
-                                                tool exposure, composer behavior, and alerts.
-                                            </div>
-                                        </div>
-                                        <Button
-                                            variant="ghost"
-                                            size="xs"
-                                            type="button"
-                                            disabled={
-                                                !hasModifiedGlobalDefaults ||
-                                                onResetGlobalSettings === undefined ||
-                                                globalSettingsSaving
-                                            }
-                                            onClick={() => void handleResetGlobalSettingsClick()}
-                                        >
-                                            <RotateCcwIcon size={12} />
-                                            <span>Restore defaults</span>
-                                        </Button>
-                                    </div>
-
-                                    {globalSettingsError !== undefined ? (
-                                        <div className="form-error" role="alert">
-                                            {globalSettingsError}
-                                        </div>
-                                    ) : null}
-
-                                    <section id="global-defaults" className="settings-group">
-                                        <h3 className="settings-section-title">
-                                            Defaults &amp; Permissions
-                                        </h3>
-                                        <div className="settings-card settings-rows-card">
-                                            <div
-                                                id="global-default-permission"
-                                                className="settings-row"
-                                            >
-                                                <div className="settings-row-copy">
-                                                    <div className="settings-row-label">
-                                                        Default Permission Profile
-                                                    </div>
-                                                    <div className="settings-row-desc">
-                                                        {effectiveGlobalSettings.defaultApprovalProfile ===
-                                                        "full-auto" ? (
-                                                            <span className="settings-row-warning">
-                                                                Full Access grants unattended file
-                                                                and command execution without
-                                                                approval prompts.
-                                                            </span>
-                                                        ) : (
-                                                            "Baseline approval policy for new threads unless overridden by a project."
-                                                        )}
-                                                    </div>
-                                                </div>
-                                                <div className="settings-row-control">
-                                                    <div
-                                                        className="settings-segmented"
-                                                        role="group"
-                                                        aria-label="Default Permission Profile"
-                                                    >
-                                                        {GLOBAL_PERMISSION_PROFILE_OPTIONS.map(
-                                                            (opt) => {
-                                                                const active =
-                                                                    effectiveGlobalSettings.defaultApprovalProfile ===
-                                                                    opt.value;
-                                                                return (
-                                                                    <button
-                                                                        key={opt.value}
-                                                                        type="button"
-                                                                        aria-pressed={active}
-                                                                        disabled={
-                                                                            globalSettingsSaving
-                                                                        }
-                                                                        title={
-                                                                            opt.danger === true
-                                                                                ? "Unattended full access without approval prompts"
-                                                                                : undefined
-                                                                        }
-                                                                        className={`settings-segmented-btn${active ? " settings-segmented-btn--active" : ""}${opt.danger === true ? " settings-segmented-btn--danger" : ""}`}
-                                                                        onClick={() =>
-                                                                            void handlePatchGlobalSettings(
-                                                                                {
-                                                                                    defaultApprovalProfile:
-                                                                                        opt.value,
-                                                                                },
-                                                                            )
-                                                                        }
-                                                                    >
-                                                                        {opt.danger === true ? (
-                                                                            <ShieldAlertIcon
-                                                                                size={12}
-                                                                            />
-                                                                        ) : null}
-                                                                        <span>{opt.label}</span>
-                                                                    </button>
-                                                                );
-                                                            },
-                                                        )}
-                                                    </div>
-                                                </div>
-                                            </div>
-
-                                            <div
-                                                id="global-default-exec-mode"
-                                                className="settings-row"
-                                            >
-                                                <div className="settings-row-copy">
-                                                    <div className="settings-row-label">
-                                                        Default DevShell Mode
-                                                    </div>
-                                                    <div className="settings-row-desc">
-                                                        Choose between Hybrid (recommended), Full
-                                                        DevShell strict isolation, or disabling
-                                                        DevShell tools.
-                                                    </div>
-                                                </div>
-                                                <div className="settings-row-control">
-                                                    <div
-                                                        className="settings-segmented"
-                                                        role="group"
-                                                        aria-label="Default DevShell Mode"
-                                                    >
-                                                        {GLOBAL_EXEC_MODE_OPTIONS.map((opt) => {
-                                                            const active =
-                                                                effectiveGlobalSettings.defaultExecutionMode ===
-                                                                opt.value;
-                                                            return (
-                                                                <button
-                                                                    key={opt.value}
-                                                                    type="button"
-                                                                    aria-pressed={active}
-                                                                    disabled={globalSettingsSaving}
-                                                                    className={`settings-segmented-btn${active ? " settings-segmented-btn--active" : ""}`}
-                                                                    onClick={() =>
-                                                                        void handlePatchGlobalSettings(
-                                                                            {
-                                                                                defaultExecutionMode:
-                                                                                    opt.value,
-                                                                            },
-                                                                        )
-                                                                    }
-                                                                >
-                                                                    <span>{opt.label}</span>
-                                                                    {opt.hint !== undefined ? (
-                                                                        <span className="settings-segmented-hint">
-                                                                            {opt.hint}
-                                                                        </span>
-                                                                    ) : null}
-                                                                </button>
-                                                            );
-                                                        })}
-                                                    </div>
-                                                </div>
-                                            </div>
-
-                                            <div
-                                                id="global-tool-discovery"
-                                                className="settings-row"
-                                            >
-                                                <div className="settings-row-copy">
-                                                    <div className="settings-row-label">
-                                                        Tool Discovery
-                                                    </div>
-                                                    <div className="settings-row-desc">
-                                                        Progressive loads core tools and discovers
-                                                        additional tools via{" "}
-                                                        <code className="mono">tool_search</code>.
-                                                    </div>
-                                                </div>
-                                                <div className="settings-row-control">
-                                                    <div
-                                                        className="settings-segmented"
-                                                        role="group"
-                                                        aria-label="Tool Discovery"
-                                                    >
-                                                        {GLOBAL_TOOL_DISCOVERY_OPTIONS.map(
-                                                            (opt) => {
-                                                                const active =
-                                                                    effectiveGlobalSettings.toolDiscoveryMode ===
-                                                                    opt.value;
-                                                                return (
-                                                                    <button
-                                                                        key={opt.value}
-                                                                        type="button"
-                                                                        aria-pressed={active}
-                                                                        disabled={
-                                                                            globalSettingsSaving
-                                                                        }
-                                                                        className={`settings-segmented-btn${active ? " settings-segmented-btn--active" : ""}`}
-                                                                        onClick={() =>
-                                                                            void handlePatchGlobalSettings(
-                                                                                {
-                                                                                    toolDiscoveryMode:
-                                                                                        opt.value,
-                                                                                },
-                                                                            )
-                                                                        }
-                                                                    >
-                                                                        {opt.label}
-                                                                    </button>
-                                                                );
-                                                            },
-                                                        )}
-                                                    </div>
-                                                </div>
-                                            </div>
-
-                                            <div
-                                                id="global-strict-web-search"
-                                                className="settings-row"
-                                            >
-                                                <div className="settings-row-copy">
-                                                    <div className="settings-row-label">
-                                                        Keep Native Web Search in Strict Mode
-                                                    </div>
-                                                    <div className="settings-row-desc">
-                                                        Retain the provider&apos;s native web search
-                                                        and fetch tools when running in Full
-                                                        DevShell mode.
-                                                    </div>
-                                                </div>
-                                                <div className="settings-row-control">
-                                                    <Switch
-                                                        checked={
-                                                            effectiveGlobalSettings.strictKeepWebSearch
-                                                        }
-                                                        disabled={globalSettingsSaving}
-                                                        ariaLabel="Keep Native Web Search in Strict Mode"
-                                                        onChange={(checked) =>
-                                                            void handlePatchGlobalSettings({
-                                                                strictKeepWebSearch: checked,
-                                                            })
-                                                        }
-                                                    />
-                                                </div>
-                                            </div>
-
-                                            <div
-                                                id="global-ptc-batch-mode"
-                                                className="settings-row"
-                                            >
-                                                <div className="settings-row-copy">
-                                                    <div className="settings-row-label">
-                                                        Programmatic Tool Calling (PTC Batch Mode)
-                                                    </div>
-                                                    <div className="settings-row-desc">
-                                                        Allow agents to batch multiple tool
-                                                        invocations in a single programmatic step to
-                                                        reduce round-trip latency and context
-                                                        growth.
-                                                    </div>
-                                                </div>
-                                                <div className="settings-row-control">
-                                                    <Switch
-                                                        checked={
-                                                            effectiveGlobalSettings.enableProgrammaticToolCalling ===
-                                                            true
-                                                        }
-                                                        disabled={globalSettingsSaving}
-                                                        ariaLabel="Programmatic Tool Calling (PTC Batch Mode)"
-                                                        onChange={(checked) =>
-                                                            void handlePatchGlobalSettings({
-                                                                enableProgrammaticToolCalling:
-                                                                    checked,
-                                                            })
-                                                        }
-                                                    />
-                                                </div>
-                                            </div>
-
-                                            <div
-                                                id="global-default-worktree"
-                                                className="settings-row"
-                                            >
-                                                <div className="settings-row-copy">
-                                                    <div className="settings-row-label">
-                                                        Default Git Worktree
-                                                    </div>
-                                                    <div className="settings-row-desc">
-                                                        Start new sessions in an isolated Git
-                                                        worktree branch by default.
-                                                    </div>
-                                                </div>
-                                                <div className="settings-row-control">
-                                                    <Switch
-                                                        checked={
-                                                            effectiveGlobalSettings.defaultWorktree
-                                                        }
-                                                        disabled={globalSettingsSaving}
-                                                        ariaLabel="Default Git Worktree"
-                                                        onChange={(checked) =>
-                                                            void handlePatchGlobalSettings({
-                                                                defaultWorktree: checked,
-                                                            })
-                                                        }
-                                                    />
-                                                </div>
-                                            </div>
-
-                                            <div id="global-auto-compact" className="settings-row">
-                                                <div className="settings-row-copy">
-                                                    <div className="settings-row-label">
-                                                        Auto-Compact Context Threshold
-                                                    </div>
-                                                    <div className="settings-row-desc">
-                                                        Trigger automatic context compaction when
-                                                        window usage crosses this percentage.
-                                                    </div>
-                                                </div>
-                                                <div className="settings-row-control">
-                                                    <div
-                                                        className="settings-segmented"
-                                                        role="group"
-                                                        aria-label="Auto-Compact Context Threshold"
-                                                    >
-                                                        {AUTO_COMPACT_THRESHOLDS.map((pct) => {
-                                                            const active =
-                                                                effectiveGlobalSettings.autoCompactThresholdPct ===
-                                                                pct;
-                                                            return (
-                                                                <button
-                                                                    key={pct}
-                                                                    type="button"
-                                                                    aria-pressed={active}
-                                                                    disabled={globalSettingsSaving}
-                                                                    className={`settings-segmented-btn tabular-nums${active ? " settings-segmented-btn--active" : ""}`}
-                                                                    onClick={() =>
-                                                                        void handlePatchGlobalSettings(
-                                                                            {
-                                                                                autoCompactThresholdPct:
-                                                                                    pct,
-                                                                            },
-                                                                        )
-                                                                    }
-                                                                >
-                                                                    {pct}%
-                                                                </button>
-                                                            );
-                                                        })}
-                                                    </div>
-                                                </div>
-                                            </div>
-                                        </div>
-                                    </section>
-
-                                    <section id="global-chat-behavior" className="settings-group">
-                                        <h3 className="settings-section-title">
-                                            Chat, Composer &amp; Diff
-                                        </h3>
-                                        <div className="settings-card settings-rows-card">
-                                            <div id="global-send-shortcut" className="settings-row">
-                                                <div className="settings-row-copy">
-                                                    <div className="settings-row-label">
-                                                        Send Shortcut
-                                                    </div>
-                                                    <div className="settings-row-desc">
-                                                        Keybinding used to submit messages from the
-                                                        composer.
-                                                    </div>
-                                                </div>
-                                                <div className="settings-row-control settings-row-control--menu">
-                                                    <PopoverMenu
-                                                        ariaLabel="Send Shortcut"
-                                                        size="sm"
-                                                        disabled={globalSettingsSaving}
-                                                        value={effectiveGlobalSettings.sendShortcut}
-                                                        options={SEND_SHORTCUT_OPTIONS}
-                                                        onChange={(val) =>
-                                                            void handlePatchGlobalSettings({
-                                                                sendShortcut:
-                                                                    val as SendShortcutMode,
-                                                            })
-                                                        }
-                                                    />
-                                                </div>
-                                            </div>
-
-                                            <div id="global-follow-up" className="settings-row">
-                                                <div className="settings-row-copy">
-                                                    <div className="settings-row-label">
-                                                        Follow-up while Running
-                                                    </div>
-                                                    <div className="settings-row-desc">
-                                                        Decide whether sending a message during an
-                                                        active run steers immediately or queues.
-                                                    </div>
-                                                </div>
-                                                <div className="settings-row-control">
-                                                    <div
-                                                        className="settings-segmented"
-                                                        role="group"
-                                                        aria-label="Follow-up while Running"
-                                                    >
-                                                        {FOLLOW_UP_BEHAVIOR_OPTIONS.map((opt) => {
-                                                            const active =
-                                                                effectiveGlobalSettings.followUpBehavior ===
-                                                                opt.value;
-                                                            return (
-                                                                <button
-                                                                    key={opt.value}
-                                                                    type="button"
-                                                                    aria-pressed={active}
-                                                                    disabled={globalSettingsSaving}
-                                                                    className={`settings-segmented-btn${active ? " settings-segmented-btn--active" : ""}`}
-                                                                    onClick={() =>
-                                                                        void handlePatchGlobalSettings(
-                                                                            {
-                                                                                followUpBehavior:
-                                                                                    opt.value,
-                                                                            },
-                                                                        )
-                                                                    }
-                                                                >
-                                                                    {opt.label}
-                                                                </button>
-                                                            );
-                                                        })}
-                                                    </div>
-                                                </div>
-                                            </div>
-
-                                            <div
-                                                id="global-tool-visibility"
-                                                className="settings-row"
-                                            >
-                                                <div className="settings-row-copy">
-                                                    <div className="settings-row-label">
-                                                        Tool Call Visibility
-                                                    </div>
-                                                    <div className="settings-row-desc">
-                                                        Control how verbose tool executions appear
-                                                        in the chat transcript.
-                                                    </div>
-                                                </div>
-                                                <div className="settings-row-control settings-row-control--menu">
-                                                    <PopoverMenu
-                                                        ariaLabel="Tool Call Visibility"
-                                                        size="sm"
-                                                        disabled={globalSettingsSaving}
-                                                        value={
-                                                            effectiveGlobalSettings.toolCallVisibility
-                                                        }
-                                                        options={TOOL_VISIBILITY_OPTIONS}
-                                                        onChange={(val) =>
-                                                            void handlePatchGlobalSettings({
-                                                                toolCallVisibility:
-                                                                    val as ToolCallVisibility,
-                                                            })
-                                                        }
-                                                    />
-                                                </div>
-                                            </div>
-
-                                            <div id="global-chat-width" className="settings-row">
-                                                <div className="settings-row-copy">
-                                                    <div className="settings-row-label">
-                                                        Chat Column Width
-                                                    </div>
-                                                    <div className="settings-row-desc">
-                                                        Maximum reading width of messages and
-                                                        transcript blocks.
-                                                    </div>
-                                                </div>
-                                                <div className="settings-row-control">
-                                                    <div
-                                                        className="settings-segmented"
-                                                        role="group"
-                                                        aria-label="Chat Column Width"
-                                                    >
-                                                        {CHAT_WIDTH_OPTIONS.map((opt) => {
-                                                            const active =
-                                                                effectiveGlobalSettings.chatWidth ===
-                                                                opt.value;
-                                                            return (
-                                                                <button
-                                                                    key={opt.value}
-                                                                    type="button"
-                                                                    aria-pressed={active}
-                                                                    disabled={globalSettingsSaving}
-                                                                    className={`settings-segmented-btn${active ? " settings-segmented-btn--active" : ""}`}
-                                                                    onClick={() =>
-                                                                        void handlePatchGlobalSettings(
-                                                                            {
-                                                                                chatWidth:
-                                                                                    opt.value,
-                                                                            },
-                                                                        )
-                                                                    }
-                                                                >
-                                                                    {opt.label}
-                                                                </button>
-                                                            );
-                                                        })}
-                                                    </div>
-                                                </div>
-                                            </div>
-
-                                            <div id="global-diff-layout" className="settings-row">
-                                                <div className="settings-row-copy">
-                                                    <div className="settings-row-label">
-                                                        Diff Layout
-                                                    </div>
-                                                    <div className="settings-row-desc">
-                                                        Display file changes in unified or
-                                                        side-by-side split view.
-                                                    </div>
-                                                </div>
-                                                <div className="settings-row-control">
-                                                    <div
-                                                        className="settings-segmented"
-                                                        role="group"
-                                                        aria-label="Diff Layout"
-                                                    >
-                                                        {DIFF_LAYOUT_OPTIONS.map((opt) => {
-                                                            const active =
-                                                                effectiveGlobalSettings.diffLayout ===
-                                                                opt.value;
-                                                            return (
-                                                                <button
-                                                                    key={opt.value}
-                                                                    type="button"
-                                                                    aria-pressed={active}
-                                                                    disabled={globalSettingsSaving}
-                                                                    className={`settings-segmented-btn${active ? " settings-segmented-btn--active" : ""}`}
-                                                                    onClick={() =>
-                                                                        void handlePatchGlobalSettings(
-                                                                            {
-                                                                                diffLayout:
-                                                                                    opt.value,
-                                                                            },
-                                                                        )
-                                                                    }
-                                                                >
-                                                                    {opt.label}
-                                                                </button>
-                                                            );
-                                                        })}
-                                                    </div>
-                                                </div>
-                                            </div>
-
-                                            <div className="settings-row">
-                                                <div className="settings-row-copy">
-                                                    <div className="settings-row-label">
-                                                        Ignore Whitespace in Diffs
-                                                    </div>
-                                                    <div className="settings-row-desc">
-                                                        Hide whitespace-only line changes in diff
-                                                        panes.
-                                                    </div>
-                                                </div>
-                                                <div className="settings-row-control">
-                                                    <Switch
-                                                        checked={
-                                                            effectiveGlobalSettings.diffIgnoreWhitespace
-                                                        }
-                                                        disabled={globalSettingsSaving}
-                                                        ariaLabel="Ignore Whitespace in Diffs"
-                                                        onChange={(checked) =>
-                                                            void handlePatchGlobalSettings({
-                                                                diffIgnoreWhitespace: checked,
-                                                            })
-                                                        }
-                                                    />
-                                                </div>
-                                            </div>
-
-                                            <div className="settings-row">
-                                                <div className="settings-row-copy">
-                                                    <div className="settings-row-label">
-                                                        Code Word Wrap
-                                                    </div>
-                                                    <div className="settings-row-desc">
-                                                        Wrap long lines inside code blocks and diff
-                                                        views.
-                                                    </div>
-                                                </div>
-                                                <div className="settings-row-control">
-                                                    <Switch
-                                                        checked={effectiveGlobalSettings.wordWrap}
-                                                        disabled={globalSettingsSaving}
-                                                        ariaLabel="Code Word Wrap"
-                                                        onChange={(checked) =>
-                                                            void handlePatchGlobalSettings({
-                                                                wordWrap: checked,
-                                                            })
-                                                        }
-                                                    />
-                                                </div>
-                                            </div>
-                                        </div>
-                                    </section>
-
-                                    <section id="global-notifications" className="settings-group">
-                                        <h3 className="settings-section-title">
-                                            Notifications &amp; Safety
-                                        </h3>
-                                        <div className="settings-card settings-rows-card">
-                                            <div
-                                                id="global-notifications-mode"
-                                                className="settings-row"
-                                            >
-                                                <div className="settings-row-copy">
-                                                    <div className="settings-row-label">
-                                                        Notifications
-                                                    </div>
-                                                    <div className="settings-row-desc">
-                                                        Alert when a background run finishes or
-                                                        needs your approval.
-                                                    </div>
-                                                </div>
-                                                <div className="settings-row-control settings-row-control--menu">
-                                                    <PopoverMenu
-                                                        ariaLabel="Notifications"
-                                                        size="sm"
-                                                        disabled={globalSettingsSaving}
-                                                        value={
-                                                            effectiveGlobalSettings.notificationMode
-                                                        }
-                                                        options={NOTIFICATION_MODE_OPTIONS}
-                                                        onChange={(val) =>
-                                                            void handlePatchGlobalSettings({
-                                                                notificationMode:
-                                                                    val as NotificationMode,
-                                                            })
-                                                        }
-                                                    />
-                                                </div>
-                                            </div>
-
-                                            <div className="settings-row">
-                                                <div className="settings-row-copy">
-                                                    <div className="settings-row-label">
-                                                        Only when input/approval needed
-                                                    </div>
-                                                    <div className="settings-row-desc">
-                                                        Skip completion alerts and notify only when
-                                                        a run blocks on user input.
-                                                    </div>
-                                                </div>
-                                                <div className="settings-row-control">
-                                                    <Switch
-                                                        checked={
-                                                            effectiveGlobalSettings.notificationsOnlyWhenNeeded
-                                                        }
-                                                        disabled={globalSettingsSaving}
-                                                        ariaLabel="Only when input/approval needed"
-                                                        onChange={(checked) =>
-                                                            void handlePatchGlobalSettings({
-                                                                notificationsOnlyWhenNeeded:
-                                                                    checked,
-                                                            })
-                                                        }
-                                                    />
-                                                </div>
-                                            </div>
-
-                                            <div id="global-confirmations" className="settings-row">
-                                                <div className="settings-row-copy">
-                                                    <div className="settings-row-label">
-                                                        Confirm before deleting thread
-                                                    </div>
-                                                    <div className="settings-row-desc">
-                                                        Ask for confirmation before permanently
-                                                        deleting a conversation thread.
-                                                    </div>
-                                                </div>
-                                                <div className="settings-row-control">
-                                                    <Switch
-                                                        checked={
-                                                            effectiveGlobalSettings.confirmThreadDelete
-                                                        }
-                                                        disabled={globalSettingsSaving}
-                                                        ariaLabel="Confirm before deleting thread"
-                                                        onChange={(checked) =>
-                                                            void handlePatchGlobalSettings({
-                                                                confirmThreadDelete: checked,
-                                                            })
-                                                        }
-                                                    />
-                                                </div>
-                                            </div>
-
-                                            <div className="settings-row">
-                                                <div className="settings-row-copy">
-                                                    <div className="settings-row-label">
-                                                        Confirm before closing terminal
-                                                    </div>
-                                                    <div className="settings-row-desc">
-                                                        Prompt before terminating an active
-                                                        workspace terminal drawer.
-                                                    </div>
-                                                </div>
-                                                <div className="settings-row-control">
-                                                    <Switch
-                                                        checked={
-                                                            effectiveGlobalSettings.confirmTerminalClose
-                                                        }
-                                                        disabled={globalSettingsSaving}
-                                                        ariaLabel="Confirm before closing terminal"
-                                                        onChange={(checked) =>
-                                                            void handlePatchGlobalSettings({
-                                                                confirmTerminalClose: checked,
-                                                            })
-                                                        }
-                                                    />
-                                                </div>
-                                            </div>
-
-                                            <div
-                                                id="global-timestamp-format"
-                                                className="settings-row"
-                                            >
-                                                <div className="settings-row-copy">
-                                                    <div className="settings-row-label">
-                                                        Timestamp Format
-                                                    </div>
-                                                    <div className="settings-row-desc">
-                                                        Clock display format for message and run
-                                                        timestamps.
-                                                    </div>
-                                                </div>
-                                                <div className="settings-row-control">
-                                                    <div
-                                                        className="settings-segmented"
-                                                        role="group"
-                                                        aria-label="Timestamp Format"
-                                                    >
-                                                        {TIMESTAMP_FORMAT_OPTIONS.map((opt) => {
-                                                            const active =
-                                                                effectiveGlobalSettings.timestampFormat ===
-                                                                opt.value;
-                                                            return (
-                                                                <button
-                                                                    key={opt.value}
-                                                                    type="button"
-                                                                    aria-pressed={active}
-                                                                    disabled={globalSettingsSaving}
-                                                                    className={`settings-segmented-btn${active ? " settings-segmented-btn--active" : ""}`}
-                                                                    onClick={() =>
-                                                                        void handlePatchGlobalSettings(
-                                                                            {
-                                                                                timestampFormat:
-                                                                                    opt.value,
-                                                                            },
-                                                                        )
-                                                                    }
-                                                                >
-                                                                    {opt.label}
-                                                                </button>
-                                                            );
-                                                        })}
-                                                    </div>
-                                                </div>
-                                            </div>
-                                        </div>
-                                    </section>
-
-                                    <section id="global-appearance" className="settings-group">
-                                        <h3 className="settings-section-title">Appearance</h3>
-                                        <div className="theme-choice-grid">
-                                            <button
-                                                type="button"
-                                                className={`theme-choice-card${theme === "dark" ? " theme-choice-card--active" : ""}`}
-                                                onClick={() => onChangeTheme("dark")}
-                                            >
-                                                <div
-                                                    className="theme-preview theme-preview--dark"
-                                                    aria-hidden="true"
-                                                >
-                                                    <div className="theme-preview-rail" />
-                                                    <div className="theme-preview-main">
-                                                        <span className="theme-preview-bar" />
-                                                        <span className="theme-preview-card" />
-                                                    </div>
-                                                </div>
-                                                <div className="theme-choice-copy">
-                                                    <div className="theme-choice-name">Dark</div>
-                                                    <div className="theme-choice-desc">
-                                                        Machined obsidian surfaces
-                                                    </div>
-                                                </div>
-                                            </button>
-                                            <button
-                                                type="button"
-                                                className={`theme-choice-card${theme === "light" ? " theme-choice-card--active" : ""}`}
-                                                onClick={() => onChangeTheme("light")}
-                                            >
-                                                <div
-                                                    className="theme-preview theme-preview--light"
-                                                    aria-hidden="true"
-                                                >
-                                                    <div className="theme-preview-rail" />
-                                                    <div className="theme-preview-main">
-                                                        <span className="theme-preview-bar" />
-                                                        <span className="theme-preview-card" />
-                                                    </div>
-                                                </div>
-                                                <div className="theme-choice-copy">
-                                                    <div className="theme-choice-name">Light</div>
-                                                    <div className="theme-choice-desc">
-                                                        Studio paper elevation
-                                                    </div>
-                                                </div>
-                                            </button>
-                                        </div>
-                                    </section>
-
-                                    <section id="global-shortcuts" className="settings-group">
-                                        <h3 className="settings-section-title">
-                                            Keyboard Shortcuts
-                                        </h3>
-                                        <div className="shortcuts-table">
-                                            {SHORTCUTS.map((row) => (
-                                                <div key={row.keys} className="shortcut-row">
-                                                    <span className="shortcut-desc">
-                                                        {row.description}
-                                                    </span>
-                                                    <kbd className="kbd">{row.keys}</kbd>
-                                                </div>
-                                            ))}
-                                        </div>
-                                    </section>
-                                </div>
-                            ) : null}
-
-                            {!isProjectScoped && activeTab === "projects" ? (
-                                projects.length === 0 ? (
-                                    <div className="empty-panel-state">
-                                        <FolderIcon size={18} />
-                                        <span>No projects registered yet.</span>
-                                    </div>
-                                ) : (
-                                    <div className="settings-stack">
-                                        <div>
-                                            <h3 className="settings-section-title">
-                                                Registered Projects ({projects.length})
-                                            </h3>
-                                            <div className="settings-section-sub">
-                                                Select a project to configure its runtime defaults,
-                                                instructions, permissions, scripts, and schedules.
-                                            </div>
-                                        </div>
-                                        <div className="projects-overview-grid">
-                                            {projects.map((proj) => {
-                                                const tone = getMonogramTone(proj.name);
-                                                const projSchedCount = schedules.filter(
-                                                    (s) => s.projectId === proj.id,
-                                                ).length;
-                                                const projRuleCount =
-                                                    proj.approvalRules?.length ?? 0;
-                                                const attachedEnvs: readonly ProjectAttachedEnvironment[] =
-                                                    proj.attachedEnvironments ?? [];
-                                                return (
-                                                    <button
-                                                        key={proj.id}
-                                                        type="button"
-                                                        className="project-overview-card"
-                                                        onClick={() => {
-                                                            setScopedProjectId(proj.id);
-                                                            setActiveProjectSection("general");
-                                                        }}
-                                                    >
-                                                        <div className="project-overview-card-head">
-                                                            <span
-                                                                className={`project-monogram project-monogram--${tone}`}
-                                                            >
-                                                                {getProjectMonogram(proj.name)}
-                                                            </span>
-                                                            <div className="provider-list-text">
-                                                                <span className="provider-list-name">
-                                                                    {proj.name}
-                                                                </span>
-                                                                <span
-                                                                    className="provider-list-meta mono"
-                                                                    dir="ltr"
-                                                                >
-                                                                    {proj.target.instance}:
-                                                                    {proj.target.path}
-                                                                </span>
-                                                            </div>
-                                                        </div>
-                                                        <div className="project-overview-card-meta">
-                                                            {proj.defaultModel !== undefined ? (
-                                                                <Badge
-                                                                    variant="neutral"
-                                                                    size="xs"
-                                                                    mono
-                                                                >
-                                                                    {proj.defaultModel}
-                                                                </Badge>
-                                                            ) : null}
-                                                            {proj.gitWorktreeDefault === true ? (
-                                                                <Badge variant="blue" size="xs">
-                                                                    Worktree
-                                                                </Badge>
-                                                            ) : null}
-                                                            {projRuleCount > 0 ? (
-                                                                <Badge variant="violet" size="xs">
-                                                                    {projRuleCount} rules
-                                                                </Badge>
-                                                            ) : null}
-                                                            {projSchedCount > 0 ? (
-                                                                <Badge variant="emerald" size="xs">
-                                                                    {projSchedCount} schedules
-                                                                </Badge>
-                                                            ) : null}
-                                                            {attachedEnvs.length > 0 ? (
-                                                                <Badge variant="amber" size="xs">
-                                                                    +{attachedEnvs.length} env
-                                                                    {attachedEnvs.length > 1
-                                                                        ? "s"
-                                                                        : ""}
-                                                                </Badge>
-                                                            ) : null}
-                                                        </div>
-                                                    </button>
-                                                );
-                                            })}
-                                        </div>
-                                    </div>
-                                )
-                            ) : null}
-
-                            {!isProjectScoped && activeTab === "providers" ? (
-                                <div className="settings-stack">
-                                    <div className="providers-top-bar">
-                                        <div className="providers-top-meta">
-                                            <span className="settings-subhead">
-                                                Agent Providers ({drivers.length})
-                                            </span>
-                                            {probingAll ? (
-                                                <span aria-live="polite">Checking...</span>
-                                            ) : providerCheckedLabel !== undefined ? (
-                                                <span className="tabular-nums">
-                                                    {providerCheckedLabel}
-                                                </span>
-                                            ) : null}
-                                        </div>
-                                        <div className="providers-top-actions">
-                                            <Button
-                                                variant="secondary"
-                                                size="xs"
-                                                disabled={probingAll}
-                                                onClick={() => void handleProbeAllProviders()}
-                                            >
-                                                <RefreshIcon
-                                                    size={12}
-                                                    className={
-                                                        probingAll ? "settings-spin" : undefined
-                                                    }
-                                                />
-                                                <span>
-                                                    {probingAll ? "Refreshing..." : "Refresh all"}
-                                                </span>
-                                            </Button>
-                                            <Button
-                                                variant="secondary"
-                                                size="xs"
-                                                onClick={requestCreateDriver}
-                                            >
-                                                <PlusIcon size={12} />
-                                                <span>Add</span>
-                                            </Button>
-                                        </div>
-                                    </div>
-
-                                    {providerListError !== undefined ? (
-                                        <div className="form-error" role="alert">
-                                            {providerListError}
-                                        </div>
-                                    ) : null}
-
-                                    {pendingProviderSwitch !== undefined ? (
-                                        <div className="provider-dirty-banner" role="alert">
-                                            <span>
-                                                You have unsaved provider changes. Discard them and
-                                                switch?
-                                            </span>
-                                            <div className="provider-dirty-banner-actions">
-                                                <Button
-                                                    variant="ghost"
-                                                    size="xs"
-                                                    onClick={() =>
-                                                        setPendingProviderSwitch(undefined)
-                                                    }
-                                                >
-                                                    Stay
-                                                </Button>
-                                                <Button
-                                                    variant="danger"
-                                                    size="xs"
-                                                    onClick={confirmPendingProviderSwitch}
-                                                >
-                                                    Discard &amp; Switch
-                                                </Button>
-                                            </div>
-                                        </div>
-                                    ) : null}
-
-                                    <div className="providers-master-detail">
-                                        <div className="providers-list-pane">
-                                            <div className="providers-list">
-                                                {drivers.map((entry) => {
-                                                    const active =
-                                                        !creatingProvider &&
-                                                        entry.config.id ===
-                                                            selectedDriver?.config.id;
-                                                    const statusDotClass = !entry.config.enabled
-                                                        ? "status-dot--idle"
-                                                        : !entry.available ||
-                                                            entry.status === "error"
-                                                          ? "status-dot--failed"
-                                                          : entry.status === "warning"
-                                                            ? "status-dot--waiting"
-                                                            : "status-dot--completed";
-                                                    return (
-                                                        <div
-                                                            key={entry.config.id}
-                                                            className={`provider-list-item${active ? " provider-list-item--active" : ""}`}
-                                                        >
-                                                            <button
-                                                                type="button"
-                                                                className="provider-list-select"
-                                                                onClick={() =>
-                                                                    requestSelectDriver(
-                                                                        entry.config.id,
-                                                                    )
-                                                                }
-                                                            >
-                                                                <ProviderGlyph
-                                                                    driver={entry.config.driver}
-                                                                    hint={`${entry.config.name} ${entry.config.command ?? ""}`}
-                                                                    accountTag={
-                                                                        entry.config.accountTag
-                                                                    }
-                                                                    size={15}
-                                                                />
-                                                                <div className="provider-list-text">
-                                                                    <span className="provider-list-name-row">
-                                                                        <span
-                                                                            className={`status-dot ${statusDotClass}`}
-                                                                            aria-hidden="true"
-                                                                        />
-                                                                        <span className="provider-list-name">
-                                                                            {entry.config.name}
-                                                                        </span>
-                                                                    </span>
-                                                                    <span className="provider-list-meta">
-                                                                        {formatDriverLabel(
-                                                                            entry.config.driver,
-                                                                        )}
-                                                                        {entry.version !== undefined
-                                                                            ? ` v${entry.version}`
-                                                                            : ""}
-                                                                        {entry.config.model !==
-                                                                        undefined
-                                                                            ? ` · ${entry.config.model}`
-                                                                            : ""}
-                                                                    </span>
-                                                                </div>
-                                                            </button>
-
-                                                            <Switch
-                                                                checked={entry.config.enabled}
-                                                                ariaLabel={`Toggle ${entry.config.name}`}
-                                                                onChange={() =>
-                                                                    void handleToggleDriverEnabled(
-                                                                        entry,
-                                                                    )
-                                                                }
-                                                            />
-                                                        </div>
-                                                    );
-                                                })}
-                                            </div>
-                                        </div>
-
-                                        <div className="providers-detail-pane">
-                                            {creatingProvider ? (
-                                                <ProviderEditor
-                                                    key="__create__"
-                                                    creating
-                                                    canDelete={false}
-                                                    onSave={onUpsertDriver}
-                                                    onDelete={onDeleteDriver}
-                                                    onProbe={onProbeDrivers}
-                                                    onCancelCreate={() => {
-                                                        setCreatingProvider(false);
-                                                        setProviderDirty(false);
-                                                    }}
-                                                    onDirtyChange={handleProviderDirtyChange}
-                                                />
-                                            ) : selectedDriver !== undefined ? (
-                                                <ProviderEditor
-                                                    key={selectedDriver.config.id}
-                                                    entry={selectedDriver}
-                                                    creating={false}
-                                                    canDelete={drivers.length > 1}
-                                                    onSave={onUpsertDriver}
-                                                    onDelete={onDeleteDriver}
-                                                    onProbe={onProbeDrivers}
-                                                    onRefreshModels={onRefreshDriverModels}
-                                                    onRefreshUsage={onRefreshDriverUsage}
-                                                    onCancelCreate={() =>
-                                                        setCreatingProvider(false)
-                                                    }
-                                                    onDirtyChange={handleProviderDirtyChange}
-                                                />
-                                            ) : (
-                                                <div className="empty-panel-state">
-                                                    <span>No providers configured yet.</span>
-                                                </div>
-                                            )}
-                                        </div>
-                                    </div>
-                                </div>
-                            ) : null}
-
-                            {!isProjectScoped && activeTab === "memory" ? (
+                        onClick={p.onRefreshAll}
+                    >
+                        {p.probingAll ? "Refreshing..." : "Refresh all"}
+                    </Btn>
+                    <Btn icon={<Ic.PlusIcon size={12} />} onClick={p.onAdd}>
+                        Add
+                    </Btn>
+                </div>
+            </div>
+            {p.provListErr && (
+                <div className="form-error" role="alert">
+                    {p.provListErr}
+                </div>
+            )}
+            {p.pendingAction && (
+                <div className="provider-dirty-banner" role="alert">
+                    <span>You have unsaved provider changes. Discard them and switch?</span>
+                    <div className="provider-dirty-banner-actions">
+                        <Btn variant="ghost" onClick={p.onDismissPending}>
+                            Stay
+                        </Btn>
+                        <Btn variant="danger" onClick={p.onConfirmPending}>
+                            Discard &amp; Switch
+                        </Btn>
+                    </div>
+                </div>
+            )}
+            <div className="providers-master-detail">
+                <div className="providers-list-pane">
+                    <div className="providers-list">
+                        {drivers.map((entry) => {
+                            const active = !creatingProv && entry.config.id === selDrv?.config.id;
+                            const dot = !entry.config.enabled
+                                ? "idle"
+                                : !entry.available || entry.status === "error"
+                                  ? "failed"
+                                  : entry.status === "warning"
+                                    ? "waiting"
+                                    : "completed";
+                            return (
                                 <div
-                                    id="global-memory-panel"
-                                    className="settings-stack"
-                                    data-testid="memory-panel"
+                                    key={entry.config.id}
+                                    className={`provider-list-item${active ? " provider-list-item--active" : ""}`}
                                 >
-                                    <div className="memory-toolbar">
-                                        <div
-                                            className="segmented-control"
-                                            role="group"
-                                            aria-label="Memory scope filter"
-                                        >
-                                            {(["all", "global", "project", "thread"] as const).map(
-                                                (item) => (
-                                                    <button
-                                                        key={item}
-                                                        type="button"
-                                                        className={`segmented-btn${memoryScopeFilter === item ? " segmented-btn--active" : ""}`}
-                                                        onClick={() => setMemoryScopeFilter(item)}
-                                                    >
-                                                        {item === "all"
-                                                            ? "All"
-                                                            : item[0].toUpperCase() + item.slice(1)}
-                                                    </button>
-                                                ),
-                                            )}
+                                    <button
+                                        type="button"
+                                        className="provider-list-select"
+                                        onClick={() => p.onSelectDriver(entry.config.id)}
+                                    >
+                                        <Ic.ProviderGlyph
+                                            driver={entry.config.driver}
+                                            hint={`${entry.config.name} ${entry.config.command ?? ""}`}
+                                            accountTag={entry.config.accountTag}
+                                            size={15}
+                                        />
+                                        <div className="provider-list-text">
+                                            <span className="provider-list-name-row">
+                                                <Dot status={dot} />
+                                                <span className="provider-list-name">
+                                                    {entry.config.name}
+                                                </span>
+                                            </span>
+                                            <span className="provider-list-meta">
+                                                {Fmt.formatDriverLabel(entry.config.driver)}
+                                                {entry.version ? ` v${entry.version}` : ""}
+                                                {entry.config.model
+                                                    ? ` · ${entry.config.model}`
+                                                    : ""}
+                                            </span>
                                         </div>
-
-                                        <Button
-                                            variant="secondary"
-                                            size="xs"
-                                            onClick={() => setShowAddMemory((prev) => !prev)}
-                                        >
-                                            <PlusIcon size={12} />
-                                            <span>{showAddMemory ? "Close" : "Add Memory"}</span>
-                                        </Button>
-                                    </div>
-
-                                    <Input
-                                        type="search"
-                                        size="sm"
-                                        aria-label="Search memories"
-                                        placeholder="Search memory keys, content, tags..."
-                                        value={memoryQuery}
-                                        onChange={(e) => setMemoryQuery(e.target.value)}
+                                    </button>
+                                    <Switch
+                                        checked={entry.config.enabled}
+                                        ariaLabel={`Toggle ${entry.config.name}`}
+                                        onChange={() => p.onToggleDriver(entry)}
                                     />
+                                </div>
+                            );
+                        })}
+                    </div>
+                </div>
+                <div className="providers-detail-pane">
+                    {creatingProv ? (
+                        <ProviderEditor
+                            key="__create__"
+                            client={p.client}
+                            onSafe={p.onSafe}
+                            creating
+                            canDelete={false}
+                            onCancelCreate={p.onCancelCreate}
+                            onDirtyChange={p.onDirtyChange}
+                        />
+                    ) : selDrv ? (
+                        <ProviderEditor
+                            key={selDrv.config.id}
+                            client={p.client}
+                            onSafe={p.onSafe}
+                            entry={selDrv}
+                            creating={false}
+                            canDelete={drivers.length > 1}
+                            onCancelCreate={p.onCancelCreate}
+                            onDirtyChange={p.onDirtyChange}
+                        />
+                    ) : (
+                        <div className="empty-panel-state">
+                            <span>No providers configured yet.</span>
+                        </div>
+                    )}
+                </div>
+            </div>
+        </div>
+    );
+}
 
-                                    {showAddMemory ? (
-                                        <form
-                                            className="settings-card settings-form"
-                                            onSubmit={(e) => void handleMemorySubmit(e)}
-                                        >
-                                            {memError !== undefined ? (
-                                                <div className="form-error">{memError}</div>
-                                            ) : null}
-                                            <div className="form-row">
-                                                <div className="form-field">
-                                                    <label
-                                                        className="form-label"
-                                                        htmlFor="mem-scope"
-                                                    >
-                                                        Scope
-                                                    </label>
-                                                    <PopoverMenu
-                                                        id="mem-scope"
-                                                        ariaLabel="Memory scope"
-                                                        value={memScope}
-                                                        options={memScopeOptions}
-                                                        onChange={(val) =>
-                                                            setMemScope(val as MemoryScope)
-                                                        }
-                                                    />
-                                                </div>
-                                                {memScope !== "global" && projects.length > 0 ? (
-                                                    <div className="form-field">
-                                                        <label
-                                                            className="form-label"
-                                                            htmlFor="mem-project"
-                                                        >
-                                                            Project
-                                                        </label>
-                                                        <PopoverMenu
-                                                            id="mem-project"
-                                                            ariaLabel="Memory project"
-                                                            value={memProjectId}
-                                                            options={projectSelectOptions}
-                                                            onChange={setMemProjectId}
-                                                        />
-                                                    </div>
-                                                ) : (
-                                                    <div className="form-field">
-                                                        <label
-                                                            className="form-label"
-                                                            htmlFor="mem-key"
-                                                        >
-                                                            Key
-                                                        </label>
-                                                        <Input
-                                                            id="mem-key"
-                                                            size="sm"
-                                                            placeholder="repo.conventions"
-                                                            value={memKey}
-                                                            onChange={(e) =>
-                                                                setMemKey(e.target.value)
-                                                            }
-                                                            required
-                                                        />
-                                                    </div>
-                                                )}
-                                            </div>
-                                            {memScope !== "global" && projects.length > 0 ? (
-                                                <div className="form-field">
-                                                    <label className="form-label" htmlFor="mem-key">
-                                                        Key
-                                                    </label>
-                                                    <Input
-                                                        id="mem-key"
-                                                        size="sm"
-                                                        placeholder="repo.conventions"
-                                                        value={memKey}
-                                                        onChange={(e) => setMemKey(e.target.value)}
-                                                        required
-                                                    />
-                                                </div>
-                                            ) : null}
-                                            <div className="form-field">
-                                                <label className="form-label" htmlFor="mem-title">
-                                                    Title
-                                                </label>
-                                                <Input
-                                                    id="mem-title"
-                                                    size="sm"
-                                                    placeholder="Formatting & lint conventions"
-                                                    value={memTitle}
-                                                    onChange={(e) => setMemTitle(e.target.value)}
-                                                    required
-                                                />
-                                            </div>
-                                            <div className="form-field">
-                                                <label className="form-label" htmlFor="mem-content">
-                                                    Content
-                                                </label>
-                                                <Textarea
-                                                    id="mem-content"
-                                                    rows={3}
-                                                    placeholder="Always use 4-space indentation and strict TypeScript..."
-                                                    value={memContent}
-                                                    onChange={(e) => setMemContent(e.target.value)}
-                                                    required
-                                                />
-                                            </div>
-                                            <div className="form-field">
-                                                <label className="form-label" htmlFor="mem-tags">
-                                                    Tags (comma separated)
-                                                </label>
-                                                <Input
-                                                    id="mem-tags"
-                                                    size="sm"
-                                                    placeholder="style, typescript"
-                                                    value={memTags}
-                                                    onChange={(e) => setMemTags(e.target.value)}
-                                                />
-                                            </div>
-                                            <div className="settings-form-actions">
-                                                <span />
-                                                <Button
-                                                    variant="primary"
-                                                    size="xs"
-                                                    type="submit"
-                                                    disabled={memSaving}
-                                                >
-                                                    {memSaving ? "Saving..." : "Save Memory"}
-                                                </Button>
-                                            </div>
-                                        </form>
-                                    ) : null}
-
-                                    {filteredMemories.length === 0 ? (
-                                        <div className="empty-panel-state">
-                                            <BrainIcon size={18} />
-                                            <span>No saved memories match this filter.</span>
-                                        </div>
+function GeneralSettingsPanel(p: {
+    gs: C.GlobalSettings;
+    hasMod: boolean;
+    busy: boolean;
+    error?: string;
+    theme: ThemeMode;
+    onPatch: (patch: C.GlobalSettingsPatch) => void;
+    onReset: () => void;
+    onChangeTheme: (t: ThemeMode) => void;
+}) {
+    const { gs, busy } = p;
+    return (
+        <div className="settings-stack" data-testid="global-general-panel">
+            <div className="settings-general-header">
+                <div>
+                    <h3 className="settings-section-title">General &amp; Defaults</h3>
+                    <div className="settings-section-sub">
+                        Workspace-wide defaults for permissions, DevShell tool exposure, composer
+                        behavior, and alerts.
+                    </div>
+                </div>
+                <Btn
+                    variant="ghost"
+                    disabled={!p.hasMod || busy}
+                    icon={<Ic.RotateCcwIcon size={12} />}
+                    onClick={p.onReset}
+                >
+                    Restore defaults
+                </Btn>
+            </div>
+            {p.error && (
+                <div className="form-error" role="alert">
+                    {p.error}
+                </div>
+            )}
+            {GENERAL_SECTIONS.map((sec) => (
+                <SecGroup key={sec.id} id={sec.id} title={sec.title}>
+                    <div className="settings-card settings-rows-card">
+                        {sec.rows.map((row) => (
+                            <div key={row.key} id={row.id} className="settings-row">
+                                <div className="settings-row-copy">
+                                    <div className="settings-row-label">{row.label}</div>
+                                    <div className="settings-row-desc">
+                                        {row.key === "defaultApprovalProfile" &&
+                                        gs.defaultApprovalProfile === "full-auto" ? (
+                                            <span className="settings-row-warning">
+                                                Full Access grants unattended file and command
+                                                execution without approval prompts.
+                                            </span>
+                                        ) : (
+                                            row.desc
+                                        )}
+                                    </div>
+                                </div>
+                                <div
+                                    className={`settings-row-control${row.kind === "menu" ? " settings-row-control--menu" : ""}`}
+                                >
+                                    {row.kind === "switch" ? (
+                                        <Switch
+                                            checked={Boolean(gs[row.key])}
+                                            disabled={busy}
+                                            ariaLabel={row.label}
+                                            onChange={(v) =>
+                                                p.onPatch({ [row.key]: v } as C.GlobalSettingsPatch)
+                                            }
+                                        />
+                                    ) : row.kind === "menu" ? (
+                                        <PopoverMenu
+                                            ariaLabel={row.label}
+                                            size="sm"
+                                            disabled={busy}
+                                            value={String(gs[row.key])}
+                                            options={row.menu ?? []}
+                                            onChange={(v) =>
+                                                p.onPatch({ [row.key]: v } as C.GlobalSettingsPatch)
+                                            }
+                                        />
                                     ) : (
-                                        <div className="memory-card-list">
-                                            {filteredMemories.map((mem) => {
-                                                const isEditing = editingMemId === mem.id;
+                                        <div
+                                            className="settings-segmented"
+                                            role="group"
+                                            aria-label={row.label}
+                                        >
+                                            {(row.segs ?? []).map(([val, label, tag, hint]) => {
+                                                const active = gs[row.key] === val;
+                                                const danger = tag === "danger";
                                                 return (
-                                                    <div
-                                                        key={mem.id}
-                                                        className="settings-card memory-card"
+                                                    <button
+                                                        key={String(val)}
+                                                        type="button"
+                                                        aria-pressed={active}
+                                                        disabled={busy}
+                                                        title={
+                                                            danger
+                                                                ? "Unattended full access without approval prompts"
+                                                                : undefined
+                                                        }
+                                                        className={`settings-segmented-btn${row.tabular ? " tabular-nums" : ""}${active ? " settings-segmented-btn--active" : ""}${danger ? " settings-segmented-btn--danger" : ""}`}
+                                                        onClick={() =>
+                                                            p.onPatch({
+                                                                [row.key]: val,
+                                                            } as C.GlobalSettingsPatch)
+                                                        }
                                                     >
-                                                        {isEditing ? (
-                                                            <form
-                                                                className="settings-form"
-                                                                onSubmit={(e) =>
-                                                                    void handleSaveEditGlobalMemory(
-                                                                        mem,
-                                                                        e,
-                                                                    )
-                                                                }
-                                                            >
-                                                                {memError !== undefined ? (
-                                                                    <div
-                                                                        className="form-error"
-                                                                        role="alert"
-                                                                    >
-                                                                        {memError}
-                                                                    </div>
-                                                                ) : null}
-                                                                <div
-                                                                    className="memory-card-key mono"
-                                                                    dir="ltr"
-                                                                >
-                                                                    {mem.key}
-                                                                </div>
-                                                                <div className="form-field">
-                                                                    <label
-                                                                        className="form-label"
-                                                                        htmlFor={`gm-edit-title-${mem.id}`}
-                                                                    >
-                                                                        Title
-                                                                    </label>
-                                                                    <Input
-                                                                        id={`gm-edit-title-${mem.id}`}
-                                                                        size="sm"
-                                                                        value={editMemTitle}
-                                                                        onChange={(e) =>
-                                                                            setEditMemTitle(
-                                                                                e.target.value,
-                                                                            )
-                                                                        }
-                                                                        required
-                                                                    />
-                                                                </div>
-                                                                <div className="form-field">
-                                                                    <label
-                                                                        className="form-label"
-                                                                        htmlFor={`gm-edit-content-${mem.id}`}
-                                                                    >
-                                                                        Content
-                                                                    </label>
-                                                                    <Textarea
-                                                                        id={`gm-edit-content-${mem.id}`}
-                                                                        rows={3}
-                                                                        value={editMemContent}
-                                                                        onChange={(e) =>
-                                                                            setEditMemContent(
-                                                                                e.target.value,
-                                                                            )
-                                                                        }
-                                                                        required
-                                                                    />
-                                                                </div>
-                                                                <div className="form-field">
-                                                                    <label
-                                                                        className="form-label"
-                                                                        htmlFor={`gm-edit-tags-${mem.id}`}
-                                                                    >
-                                                                        Tags (comma separated)
-                                                                    </label>
-                                                                    <Input
-                                                                        id={`gm-edit-tags-${mem.id}`}
-                                                                        size="sm"
-                                                                        value={editMemTags}
-                                                                        onChange={(e) =>
-                                                                            setEditMemTags(
-                                                                                e.target.value,
-                                                                            )
-                                                                        }
-                                                                    />
-                                                                </div>
-                                                                <div className="settings-form-actions">
-                                                                    <Button
-                                                                        variant="ghost"
-                                                                        size="xs"
-                                                                        type="button"
-                                                                        onClick={() =>
-                                                                            setEditingMemId(
-                                                                                undefined,
-                                                                            )
-                                                                        }
-                                                                    >
-                                                                        Cancel
-                                                                    </Button>
-                                                                    <Button
-                                                                        variant="primary"
-                                                                        size="xs"
-                                                                        type="submit"
-                                                                        disabled={memSaving}
-                                                                    >
-                                                                        {memSaving
-                                                                            ? "Saving..."
-                                                                            : "Save Changes"}
-                                                                    </Button>
-                                                                </div>
-                                                            </form>
-                                                        ) : (
-                                                            <>
-                                                                <div className="memory-card-top">
-                                                                    <div className="memory-card-title-row">
-                                                                        <span className="memory-card-title">
-                                                                            {mem.title}
-                                                                        </span>
-                                                                        <Badge
-                                                                            variant={scopeVariant(
-                                                                                mem.scope,
-                                                                            )}
-                                                                            size="xs"
-                                                                        >
-                                                                            {mem.scope}
-                                                                        </Badge>
-                                                                    </div>
-                                                                    <div className="settings-card-actions">
-                                                                        <Button
-                                                                            variant="ghost"
-                                                                            size="icon"
-                                                                            aria-label={`Edit memory ${mem.key}`}
-                                                                            title="Edit memory"
-                                                                            onClick={() =>
-                                                                                handleStartEditGlobalMemory(
-                                                                                    mem,
-                                                                                )
-                                                                            }
-                                                                        >
-                                                                            <PencilIcon size={12} />
-                                                                        </Button>
-                                                                        <Button
-                                                                            variant="ghost"
-                                                                            size="icon"
-                                                                            aria-label={`Delete memory ${mem.key}`}
-                                                                            title="Delete memory"
-                                                                            onClick={() =>
-                                                                                void onDeleteMemory(
-                                                                                    mem.id,
-                                                                                )
-                                                                            }
-                                                                        >
-                                                                            <TrashIcon size={13} />
-                                                                        </Button>
-                                                                    </div>
-                                                                </div>
-                                                                <div
-                                                                    className="memory-card-key mono"
-                                                                    dir="ltr"
-                                                                >
-                                                                    {mem.key}
-                                                                </div>
-                                                                <div className="memory-card-body">
-                                                                    {mem.content}
-                                                                </div>
-                                                                <div className="memory-card-footer">
-                                                                    <div className="memory-tag-row">
-                                                                        {mem.tags.map((tag) => (
-                                                                            <Badge
-                                                                                key={tag}
-                                                                                variant="neutral"
-                                                                                size="xs"
-                                                                            >
-                                                                                #{tag}
-                                                                            </Badge>
-                                                                        ))}
-                                                                    </div>
-                                                                    {mem.sourceThreadPath !==
-                                                                    undefined ? (
-                                                                        <span
-                                                                            className="mono memory-source-path"
-                                                                            dir="ltr"
-                                                                        >
-                                                                            {mem.sourceThreadPath}
-                                                                        </span>
-                                                                    ) : null}
-                                                                </div>
-                                                            </>
+                                                        {danger && <Ic.ShieldAlertIcon size={12} />}
+                                                        <span>{label}</span>
+                                                        {tag === "hint" && hint && (
+                                                            <span className="settings-segmented-hint">
+                                                                {hint}
+                                                            </span>
                                                         )}
-                                                    </div>
+                                                    </button>
                                                 );
                                             })}
                                         </div>
                                     )}
                                 </div>
-                            ) : null}
-
-                            {!isProjectScoped && activeTab === "automation" ? (
-                                <div className="settings-stack">
-                                    {(onOpenBotsView ?? onOpenBots) !== undefined ? (
-                                        <div
-                                            className="settings-bots-banner"
-                                            data-testid="settings-bots-banner"
-                                        >
-                                            <div className="settings-bots-banner-copy">
-                                                <div className="settings-bots-banner-title">
-                                                    <BotIcon size={14} />
-                                                    <span>Messaging Bots &amp; Webhooks</span>
-                                                </div>
-                                                <div className="settings-bots-banner-desc">
-                                                    Configure Telegram, Feishu, Discord, and webhook
-                                                    bots, inspect delivery history, and jump to bot
-                                                    threads in the dedicated Bots view.
-                                                </div>
-                                            </div>
-                                            <Button
-                                                variant="primary"
-                                                size="xs"
-                                                type="button"
-                                                onClick={() => {
-                                                    const handler = onOpenBotsView ?? onOpenBots;
-                                                    handler?.();
-                                                }}
-                                            >
-                                                <span>Manage Bots →</span>
-                                            </Button>
-                                        </div>
-                                    ) : null}
-
-                                    <section id="global-bot-channels" className="settings-group">
-                                        <div className="settings-card-row">
-                                            <div>
-                                                <h3 className="settings-section-title">
-                                                    Bot Channels
-                                                </h3>
-                                                <div className="settings-section-sub">
-                                                    Connected IM adapters and outbound webhook
-                                                    channels ({channels.length}).
-                                                </div>
-                                            </div>
-                                            {(onOpenBotsView ?? onOpenBots) !== undefined ? (
-                                                <Button
-                                                    variant="secondary"
-                                                    size="xs"
-                                                    type="button"
-                                                    onClick={() => {
-                                                        const handler =
-                                                            onOpenBotsView ?? onOpenBots;
-                                                        handler?.();
-                                                    }}
-                                                >
-                                                    <BotIcon size={12} />
-                                                    <span>Open Bots Manager</span>
-                                                    <ArrowUpRightIcon size={12} />
-                                                </Button>
-                                            ) : null}
-                                        </div>
-                                        {channels.length === 0 ? (
-                                            <div className="settings-card settings-muted">
-                                                No IM or webhook channels configured.
-                                            </div>
-                                        ) : (
-                                            <div className="settings-list">
-                                                {channels.map((ch) => (
-                                                    <div key={ch.id} className="settings-card">
-                                                        <div className="settings-card-row">
-                                                            <div className="settings-card-left">
-                                                                <span
-                                                                    className={`status-dot ${ch.connected ? "status-dot--completed" : "status-dot--idle"}`}
-                                                                />
-                                                                <span className="settings-card-name">
-                                                                    {ch.name}
-                                                                </span>
-                                                                <Badge
-                                                                    variant="neutral"
-                                                                    size="xs"
-                                                                    mono
-                                                                >
-                                                                    {ch.kind}
-                                                                </Badge>
-                                                            </div>
-                                                            <Badge
-                                                                variant={
-                                                                    ch.connected
-                                                                        ? "emerald"
-                                                                        : "neutral"
-                                                                }
-                                                                size="xs"
-                                                            >
-                                                                {ch.connected
-                                                                    ? "Connected"
-                                                                    : "Idle"}
-                                                            </Badge>
-                                                        </div>
-                                                        {ch.detail !== undefined ? (
-                                                            <div className="settings-muted">
-                                                                {ch.detail}
-                                                            </div>
-                                                        ) : null}
-                                                    </div>
-                                                ))}
-                                            </div>
-                                        )}
-                                    </section>
-
-                                    <section id="global-schedules" className="settings-group">
-                                        <h3 className="settings-section-title">
-                                            Scheduled Runs ({schedules.length})
-                                        </h3>
-                                        {schedules.length === 0 ? (
-                                            <div className="settings-card settings-muted">
-                                                Select a project from the scope bar above to
-                                                configure recurring cron schedules under Scripts
-                                                &amp; Schedules.
-                                            </div>
-                                        ) : (
-                                            <div className="settings-list">
-                                                {schedules.map((sched) => (
-                                                    <div key={sched.id} className="settings-card">
-                                                        <div className="settings-card-row">
-                                                            <div className="settings-card-left">
-                                                                <ClockIcon size={13} />
-                                                                <span className="settings-card-name">
-                                                                    {sched.name}
-                                                                </span>
-                                                                <Badge
-                                                                    variant="neutral"
-                                                                    size="xs"
-                                                                    mono
-                                                                >
-                                                                    {sched.cronExpr}
-                                                                </Badge>
-                                                            </div>
-                                                            <div className="settings-card-actions">
-                                                                <Switch
-                                                                    checked={sched.enabled}
-                                                                    ariaLabel={`Toggle schedule ${sched.name}`}
-                                                                    onChange={(enabled) =>
-                                                                        void onUpsertSchedule({
-                                                                            id: sched.id,
-                                                                            projectId:
-                                                                                sched.projectId,
-                                                                            name: sched.name,
-                                                                            cronExpr:
-                                                                                sched.cronExpr,
-                                                                            prompt: sched.prompt,
-                                                                            driverInstanceId:
-                                                                                sched.driverInstanceId,
-                                                                            enabled,
-                                                                        })
-                                                                    }
-                                                                />
-                                                                <Button
-                                                                    variant="secondary"
-                                                                    size="xs"
-                                                                    onClick={() =>
-                                                                        void onTriggerSchedule(
-                                                                            sched.id,
-                                                                        )
-                                                                    }
-                                                                >
-                                                                    <PlayIcon size={10} />
-                                                                    <span>Run now</span>
-                                                                </Button>
-                                                            </div>
-                                                        </div>
-                                                        <div className="settings-muted">
-                                                            {sched.prompt}
-                                                        </div>
-                                                    </div>
-                                                ))}
-                                            </div>
-                                        )}
-                                    </section>
+                            </div>
+                        ))}
+                    </div>
+                </SecGroup>
+            ))}
+            <SecGroup id="global-appearance" title="Appearance">
+                <div className="theme-choice-grid">
+                    {(
+                        [
+                            ["dark", "Dark", "Machined obsidian surfaces"],
+                            ["light", "Light", "Studio paper elevation"],
+                        ] as const
+                    ).map(([mode, title, desc]) => (
+                        <button
+                            key={mode}
+                            type="button"
+                            className={`theme-choice-card${p.theme === mode ? " theme-choice-card--active" : ""}`}
+                            onClick={() => p.onChangeTheme(mode)}
+                        >
+                            <div
+                                className={`theme-preview theme-preview--${mode}`}
+                                aria-hidden="true"
+                            >
+                                <div className="theme-preview-rail" />
+                                <div className="theme-preview-main">
+                                    <span className="theme-preview-bar" />
+                                    <span className="theme-preview-card" />
                                 </div>
-                            ) : null}
+                            </div>
+                            <div className="theme-choice-copy">
+                                <div className="theme-choice-name">{title}</div>
+                                <div className="theme-choice-desc">{desc}</div>
+                            </div>
+                        </button>
+                    ))}
+                </div>
+            </SecGroup>
+            <SecGroup id="global-shortcuts" title="Keyboard Shortcuts">
+                <div className="shortcuts-table">
+                    {SHORTCUTS.map(([keys, desc]) => (
+                        <div key={keys} className="shortcut-row">
+                            <span className="shortcut-desc">{desc}</span>
+                            <kbd className="kbd">{keys}</kbd>
+                        </div>
+                    ))}
+                </div>
+            </SecGroup>
+        </div>
+    );
+}
 
-                            {!isProjectScoped && activeTab === "environments" ? (
-                                <div className="settings-stack">
-                                    <section id="global-connection" className="settings-group">
-                                        <h3 className="settings-section-title">
-                                            Connection Supervisor
-                                        </h3>
-                                        <div className="settings-card">
-                                            <div className="settings-card-row">
-                                                <div className="settings-card-left">
-                                                    <span
-                                                        className={`status-dot ${
-                                                            connectionState === "connected"
-                                                                ? "status-dot--completed"
-                                                                : connectionState ===
-                                                                        "reconnecting" ||
-                                                                    connectionState === "connecting"
-                                                                  ? "status-dot--waiting"
-                                                                  : "status-dot--failed"
-                                                        }`}
-                                                    />
-                                                    <span className="settings-card-name">
-                                                        DevShell /rpc Transport
-                                                    </span>
-                                                    <Badge
-                                                        variant={
-                                                            connectionState === "connected"
-                                                                ? "emerald"
-                                                                : "amber"
-                                                        }
-                                                        size="xs"
-                                                    >
-                                                        {connectionState}
-                                                    </Badge>
-                                                </div>
+function ProjectsOverviewPanel(p: {
+    projects: readonly C.ProjectRecord[];
+    onSelect: (id: string) => void;
+}) {
+    if (!p.projects.length)
+        return (
+            <div className="empty-panel-state">
+                <Ic.FolderIcon size={18} />
+                <span>No projects registered yet.</span>
+            </div>
+        );
+    return (
+        <div className="settings-stack">
+            <div>
+                <h3 className="settings-section-title">
+                    Registered Projects ({p.projects.length})
+                </h3>
+                <div className="settings-section-sub">
+                    Select a project to configure its runtime defaults, instructions, permissions,
+                    and scripts.
+                </div>
+            </div>
+            <div className="projects-overview-grid">
+                {p.projects.map((pr) => (
+                    <button
+                        key={pr.id}
+                        type="button"
+                        className="project-overview-card"
+                        onClick={() => p.onSelect(pr.id)}
+                    >
+                        <div className="project-overview-card-head">
+                            <Monogram name={pr.name} />
+                            <div className="provider-list-text">
+                                <span className="provider-list-name">{pr.name}</span>
+                                <span className="provider-list-meta mono" dir="ltr">
+                                    {pr.target.instance}:{pr.target.path}
+                                </span>
+                            </div>
+                        </div>
+                        <div className="project-overview-card-meta">
+                            {pr.defaultModel && <Tag mono>{pr.defaultModel}</Tag>}
+                            {pr.gitWorktreeDefault && <Tag variant="blue">Worktree</Tag>}
+                            {(pr.approvalRules?.length ?? 0) > 0 && (
+                                <Tag variant="violet">{pr.approvalRules!.length} rules</Tag>
+                            )}
+                            {(pr.attachedEnvironments?.length ?? 0) > 0 && (
+                                <Tag variant="amber">
+                                    +{pr.attachedEnvironments!.length} env
+                                    {pr.attachedEnvironments!.length > 1 ? "s" : ""}
+                                </Tag>
+                            )}
+                        </div>
+                    </button>
+                ))}
+            </div>
+        </div>
+    );
+}
 
-                                                <div className="settings-card-actions">
-                                                    <Button
-                                                        variant="secondary"
-                                                        size="xs"
-                                                        onClick={onProbeConnection}
-                                                    >
-                                                        Probe
-                                                    </Button>
-                                                    <Button
-                                                        variant="secondary"
-                                                        size="xs"
-                                                        onClick={onResync}
-                                                    >
-                                                        <RefreshIcon size={12} />
-                                                        <span>
-                                                            {connectionState === "connected"
-                                                                ? "Resync"
-                                                                : "Reconnect"}
-                                                        </span>
-                                                    </Button>
-                                                </div>
-                                            </div>
-                                            <div
-                                                className="settings-muted mono tabular-nums"
-                                                dir="ltr"
-                                            >
-                                                log: {eventLogId ?? "—"} · seq: {shellSeq}
-                                                {connectionError !== undefined
-                                                    ? ` · ${connectionError}`
-                                                    : ""}
-                                            </div>
-                                        </div>
-                                    </section>
-
-                                    <section id="global-ipc" className="settings-group">
-                                        <h3 className="settings-section-title">
-                                            Control Local IPC Bridge
-                                        </h3>
-                                        <div className="settings-card">
-                                            <div className="settings-card-row">
-                                                <span className="settings-card-name">
-                                                    DevShell Control Daemon
-                                                </span>
-                                                <Badge
-                                                    variant={controlConnected ? "emerald" : "amber"}
-                                                    size="xs"
-                                                >
-                                                    {controlConnected ? "Connected" : "Standalone"}
-                                                </Badge>
-                                            </div>
-                                        </div>
-                                    </section>
-
-                                    <section id="global-instances" className="settings-group">
-                                        <h3 className="settings-section-title">
-                                            DevShell Instances
-                                        </h3>
-                                        {instances.length === 0 ? (
-                                            <div className="settings-card settings-muted">
-                                                No worker instances reported.
-                                            </div>
-                                        ) : (
-                                            <div className="settings-list">
-                                                {instances.map((inst) => (
-                                                    <div key={inst.name} className="settings-card">
-                                                        <div className="settings-card-row">
-                                                            <div className="settings-card-left">
-                                                                <span
-                                                                    className={`status-dot ${inst.ready ? "status-dot--completed" : "status-dot--failed"}`}
-                                                                />
-                                                                <span
-                                                                    className="settings-card-name mono"
-                                                                    dir="ltr"
-                                                                >
-                                                                    {inst.name}
-                                                                </span>
-                                                                {inst.kind !== undefined ? (
-                                                                    <Badge
-                                                                        variant="neutral"
-                                                                        size="xs"
-                                                                        mono
-                                                                    >
-                                                                        {inst.kind}
-                                                                    </Badge>
-                                                                ) : null}
-                                                            </div>
-                                                            <Badge
-                                                                variant={
-                                                                    inst.ready ? "emerald" : "rose"
-                                                                }
-                                                                size="xs"
-                                                            >
-                                                                {inst.ready ? "Ready" : "Offline"}
-                                                            </Badge>
-                                                        </div>
-                                                    </div>
-                                                ))}
-                                            </div>
-                                        )}
-                                    </section>
-                                </div>
-                            ) : null}
+function AutomationPanel(p: {
+    channels: HarnessClientState["channels"];
+    onOpenBotsView?: () => void;
+}) {
+    return (
+        <div className="settings-stack">
+            {p.onOpenBotsView && (
+                <div className="settings-bots-banner" data-testid="settings-bots-banner">
+                    <div className="settings-bots-banner-copy">
+                        <div className="settings-bots-banner-title">
+                            <Ic.BotIcon size={14} />
+                            <span>Messaging Bots &amp; Webhooks</span>
+                        </div>
+                        <div className="settings-bots-banner-desc">
+                            Configure Bot Sessions, triggers, Telegram, Feishu, Discord, and webhook
+                            channels in the dedicated Bots view.
                         </div>
                     </div>
+                    <Btn variant="primary" onClick={p.onOpenBotsView}>
+                        Manage Bots →
+                    </Btn>
                 </div>
-            ) : null}
+            )}
+            <section id="global-bot-channels" className="settings-group">
+                <div className="settings-card-row">
+                    <div>
+                        <h3 className="settings-section-title">Bot Channels</h3>
+                        <div className="settings-section-sub">
+                            Connected IM adapters and outbound webhook channels ({p.channels.length}
+                            ).
+                        </div>
+                    </div>
+                    {p.onOpenBotsView && (
+                        <Btn icon={<Ic.BotIcon size={12} />} onClick={p.onOpenBotsView}>
+                            Open Bots Manager <Ic.ArrowUpRightIcon size={12} />
+                        </Btn>
+                    )}
+                </div>
+                {!p.channels.length ? (
+                    <div className="settings-card settings-muted">
+                        No IM or webhook channels configured.
+                    </div>
+                ) : (
+                    <div className="settings-list">
+                        {p.channels.map((ch) => (
+                            <div key={ch.id} className="settings-card">
+                                <div className="settings-card-row">
+                                    <div className="settings-card-left">
+                                        <Dot status={ch.connected ? "completed" : "idle"} />
+                                        <span className="settings-card-name">{ch.name}</span>
+                                        <Tag mono>{ch.kind}</Tag>
+                                    </div>
+                                    <Tag variant={ch.connected ? "emerald" : "neutral"}>
+                                        {ch.connected ? "Connected" : "Idle"}
+                                    </Tag>
+                                </div>
+                                {ch.detail && <div className="settings-muted">{ch.detail}</div>}
+                            </div>
+                        ))}
+                    </div>
+                )}
+            </section>
+        </div>
+    );
+}
+
+function EnvironmentsPanel(p: {
+    state: HarnessClientState;
+    onProbe: () => void;
+    onResync: () => void;
+}) {
+    const { connectionState, connectionError, eventLogId, shellSeq, controlConnected, instances } =
+        p.state;
+    const connDot =
+        connectionState === "connected"
+            ? "completed"
+            : connectionState === "reconnecting" || connectionState === "connecting"
+              ? "waiting"
+              : "failed";
+    return (
+        <div className="settings-stack">
+            <SecGroup id="global-connection" title="Connection Supervisor">
+                <div className="settings-card">
+                    <div className="settings-card-row">
+                        <div className="settings-card-left">
+                            <Dot status={connDot} />
+                            <span className="settings-card-name">DevShell /rpc Transport</span>
+                            <Tag variant={connectionState === "connected" ? "emerald" : "amber"}>
+                                {connectionState}
+                            </Tag>
+                        </div>
+                        <div className="settings-card-actions">
+                            <Btn onClick={p.onProbe}>Probe</Btn>
+                            <Btn icon={<Ic.RefreshIcon size={12} />} onClick={p.onResync}>
+                                {connectionState === "connected" ? "Resync" : "Reconnect"}
+                            </Btn>
+                        </div>
+                    </div>
+                    <div className="settings-muted mono tabular-nums" dir="ltr">
+                        log: {eventLogId ?? "—"} · seq: {shellSeq}
+                        {connectionError ? ` · ${connectionError}` : ""}
+                    </div>
+                </div>
+            </SecGroup>
+            <SecGroup id="global-ipc" title="Control Local IPC Bridge">
+                <div className="settings-card">
+                    <div className="settings-card-row">
+                        <span className="settings-card-name">DevShell Control Daemon</span>
+                        <Tag variant={controlConnected ? "emerald" : "amber"}>
+                            {controlConnected ? "Connected" : "Standalone"}
+                        </Tag>
+                    </div>
+                </div>
+            </SecGroup>
+            <SecGroup id="global-instances" title="DevShell Instances">
+                {!instances.length ? (
+                    <div className="settings-card settings-muted">
+                        No worker instances reported.
+                    </div>
+                ) : (
+                    <div className="settings-list">
+                        {instances.map((inst) => (
+                            <div key={inst.name} className="settings-card">
+                                <div className="settings-card-row">
+                                    <div className="settings-card-left">
+                                        <Dot status={inst.ready ? "completed" : "failed"} />
+                                        <span className="settings-card-name mono" dir="ltr">
+                                            {inst.name}
+                                        </span>
+                                        {inst.kind && <Tag mono>{inst.kind}</Tag>}
+                                    </div>
+                                    <Tag variant={inst.ready ? "emerald" : "rose"}>
+                                        {inst.ready ? "Ready" : "Offline"}
+                                    </Tag>
+                                </div>
+                            </div>
+                        ))}
+                    </div>
+                )}
+            </SecGroup>
+        </div>
+    );
+}
+
+export function SettingsModal(p: SettingsModalProps) {
+    const {
+        open,
+        initialTab,
+        initialProjectId,
+        initialProjectSection = "general",
+        client,
+        state,
+        projects,
+        memories,
+    } = p;
+    const { connectionState, drivers, instances, channels, globalSettings } = state;
+    const [activeTab, setActiveTab] = useState<SettingsTabId>(initialTab);
+    const [scopedProjectId, setScopedProjectId] = useState<string | undefined>(initialProjectId);
+    const [activeProjSec, setActiveProjSec] =
+        useState<ProjectSettingsSectionId>(initialProjectSection);
+    const gsAction = useAsyncAction();
+    const [selDriverId, setSelDriverId] = useState<string | undefined>(drivers[0]?.config.id);
+    const [creatingProv, setCreatingProv] = useState(false);
+    const [probingAll, setProbingAll] = useState(false);
+    const [provDirty, setProvDirty] = useState(false);
+    const [provListErr, setProvListErr] = useState<string | undefined>();
+    const [pendingAction, setPendingAction] = useState<(() => void) | undefined>();
+    const [nowMs, setNowMs] = useState(() => Date.now());
+    const wasOpen = useRef(false);
+
+    const gs = globalSettings ?? DEFAULT_GLOBAL_SETTINGS;
+    const hasMod = useMemo(
+        () => GLOBAL_KEYS.some((k) => gs[k] !== DEFAULT_GLOBAL_SETTINGS[k]),
+        [gs],
+    );
+
+    useEffect(() => {
+        if (!open) {
+            wasOpen.current = false;
+            return;
+        }
+        const just = !wasOpen.current;
+        wasOpen.current = true;
+        setActiveTab(initialTab);
+        setScopedProjectId(initialProjectId);
+        setActiveProjSec(initialProjectSection);
+        if (just) {
+            setCreatingProv(false);
+            setProvDirty(false);
+            setProvListErr(undefined);
+            setPendingAction(undefined);
+            setNowMs(Date.now());
+        }
+    }, [open, initialTab, initialProjectId, initialProjectSection]);
+
+    useEffect(() => {
+        if (!open) return undefined;
+        const id = window.setInterval(() => setNowMs(Date.now()), 30_000);
+        return () => window.clearInterval(id);
+    }, [open]);
+    useEffect(() => {
+        if (scopedProjectId && !projects.some((x) => x.id === scopedProjectId))
+            setScopedProjectId(undefined);
+    }, [projects, scopedProjectId]);
+    useEffect(() => {
+        if (!selDriverId || !drivers.some((d) => d.config.id === selDriverId))
+            setSelDriverId(drivers[0]?.config.id);
+    }, [drivers, selDriverId]);
+
+    const scopedProj = scopedProjectId ? projects.find((x) => x.id === scopedProjectId) : undefined;
+    const isProjScoped = scopedProj !== undefined;
+    const selDrv = drivers.find((d) => d.config.id === selDriverId) ?? drivers[0];
+    const hasUnsaved = provDirty && !isProjScoped && activeTab === "providers";
+    const latestChecked = useMemo(
+        () =>
+            drivers.reduce<string | undefined>(
+                (a, d) => (d.checkedAt && (!a || d.checkedAt > a) ? d.checkedAt : a),
+                undefined,
+            ),
+        [drivers],
+    );
+
+    const globalNavGroups = useMemo<NavGroupDef[]>(
+        () => [
+            [
+                "Workspace",
+                [
+                    ["general", "General", <Ic.SettingsIcon size={15} />],
+                    [
+                        "providers",
+                        "Providers",
+                        <Ic.CpuIcon size={15} />,
+                        drivers.length || undefined,
+                    ],
+                    ["memory", "Memory", <Ic.BrainIcon size={15} />, memories.length || undefined],
+                    [
+                        "automation",
+                        "Automation",
+                        <Ic.BotIcon size={15} />,
+                        channels.length || undefined,
+                    ],
+                    [
+                        "environments",
+                        "Environments",
+                        <Ic.GlobeIcon size={15} />,
+                        instances.length || undefined,
+                    ],
+                ],
+            ],
+            [
+                "Projects",
+                [
+                    [
+                        "projects",
+                        "Projects",
+                        <Ic.FolderIcon size={15} />,
+                        projects.length || undefined,
+                    ],
+                ],
+            ],
+        ],
+        [drivers.length, memories.length, channels.length, instances.length, projects.length],
+    );
+
+    const projectNavGroups = useMemo<NavGroupDef[]>(() => {
+        if (!scopedProj) return [];
+        const memCount = memories.filter((m) => m.projectId === scopedProj.id).length;
+        return [
+            [
+                "Project",
+                [
+                    ["general", "General & Runtime", <Ic.SettingsIcon size={15} />],
+                    ["instructions", "Instructions", <Ic.FileIcon size={15} />],
+                    ["memory", "Project Memory", <Ic.BrainIcon size={15} />, memCount || undefined],
+                    [
+                        "permissions",
+                        "Permissions & ACL",
+                        <Ic.ShieldIcon size={15} />,
+                        scopedProj.approvalRules?.length || undefined,
+                    ],
+                    [
+                        "automation",
+                        "Project Scripts",
+                        <Ic.TerminalIcon size={15} />,
+                        scopedProj.scripts?.length || undefined,
+                    ],
+                ],
+            ],
+            [
+                "Danger",
+                [["danger", "Danger Zone", <Ic.ShieldAlertIcon size={15} />, undefined, true]],
+            ],
+        ];
+    }, [scopedProj, memories]);
+
+    const searchEntries = useMemo<SearchEntry[]>(() => {
+        const g: SearchEntry[] = [
+            ...STATIC_GLOBAL_SEARCH,
+            ...drivers.map((d) => ({
+                id: `drv-entry-${d.config.id}`,
+                title: d.config.name,
+                sectionLabel: `Providers · ${Fmt.formatDriverLabel(d.config.driver)}`,
+                keywords: `${d.config.id} ${d.config.driver} ${d.config.model ?? ""} ${d.config.command ?? ""}`,
+                scope: "global" as const,
+                globalTab: "providers" as const,
+                targetId: "provider-identity",
+                driverId: d.config.id,
+            })),
+            ...projects.map((pr) => ({
+                id: `proj-jump-${pr.id}`,
+                title: pr.name,
+                sectionLabel: `Projects · ${pr.target.instance}`,
+                keywords: `project ${pr.name} ${pr.target.path} ${pr.target.instance}`,
+                scope: "project" as const,
+                projectSection: "general" as const,
+                targetId: "project-identity",
+                projectId: pr.id,
+            })),
+        ];
+        const pe: SearchEntry[] = projects.flatMap((pr) =>
+            PROJ_SEARCH_BY_SEC.flatMap(([projectSection, sec, specs]) =>
+                specs.map(([targetId, title, kw]) => ({
+                    id: `${pr.id}::${targetId}`,
+                    title,
+                    sectionLabel: `${pr.name} · ${sec}`,
+                    keywords: `${title} ${kw} ${pr.name}`,
+                    scope: "project" as const,
+                    projectSection,
+                    targetId,
+                    projectId: pr.id,
+                })),
+            ),
+        );
+        return isProjScoped
+            ? [
+                  ...pe.filter((e) => e.projectId === scopedProj.id),
+                  ...g,
+                  ...pe.filter((e) => e.projectId !== scopedProj.id),
+              ]
+            : [...g, ...pe];
+    }, [drivers, projects, scopedProj, isProjScoped]);
+
+    const scopeOpts = useMemo<PopoverMenuOption[]>(
+        () => [
+            {
+                value: ALL_SCOPE,
+                label: "All Projects",
+                description: "Global workspace settings",
+                icon: <Ic.GlobeIcon size={13} />,
+            },
+            ...projects.map((pr) => ({
+                value: pr.id,
+                label: pr.name,
+                description: `${pr.target.instance}:${pr.target.path}`,
+                icon: <Monogram name={pr.name} />,
+            })),
+        ],
+        [projects],
+    );
+
+    if (!open) return null;
+
+    const instInfo = scopedProj
+        ? {
+              label: scopedProj.target.instance,
+              ready: instances.find((i) => i.name === scopedProj.target.instance)?.ready,
+          }
+        : instances.length === 1
+          ? { label: instances[0]!.name, ready: instances[0]!.ready }
+          : instances.length > 1
+            ? { label: `${instances.length} instances`, ready: instances.some((i) => i.ready) }
+            : { label: "local", ready: connectionState === "connected" };
+
+    const applyScope = (next: string) => {
+        setCreatingProv(false);
+        if (next === ALL_SCOPE) setScopedProjectId(undefined);
+        else {
+            setScopedProjectId(next);
+            setActiveProjSec("general");
+        }
+    };
+    const applySearch = (entry: SearchEntry) => {
+        setCreatingProv(false);
+        if (entry.scope === "project") {
+            const pid =
+                entry.projectId ?? scopedProj?.id ?? p.activeThread?.projectId ?? projects[0]?.id;
+            if (pid) {
+                setScopedProjectId(pid);
+                setActiveProjSec(entry.projectSection ?? "general");
+            }
+        } else {
+            setScopedProjectId(undefined);
+            if (entry.globalTab) setActiveTab(entry.globalTab);
+            if (entry.driverId) {
+                setSelDriverId(entry.driverId);
+                setPendingAction(undefined);
+            }
+        }
+        scrollAndHighlightTarget(entry.targetId);
+    };
+    const guard = (fn: () => void) => {
+        if (hasUnsaved) setPendingAction(() => fn);
+        else {
+            setPendingAction(undefined);
+            fn();
+        }
+    };
+    const confirmPending = () => {
+        const fn = pendingAction;
+        setPendingAction(undefined);
+        setProvDirty(false);
+        fn?.();
+    };
+
+    const renderBody = () => {
+        if (isProjScoped) {
+            return (
+                <ProjectSettingsEditor
+                    key={scopedProj.id}
+                    client={client}
+                    onSafe={p.onSafe}
+                    project={scopedProj}
+                    activeSection={activeProjSec}
+                    drivers={drivers}
+                    instances={instances}
+                    memories={memories}
+                    onRunScript={(s) => {
+                        p.onClose();
+                        p.onRunScript(s);
+                    }}
+                    onDeleted={() => setScopedProjectId(undefined)}
+                />
+            );
+        }
+        if (activeTab === "general") {
+            return (
+                <GeneralSettingsPanel
+                    gs={gs}
+                    hasMod={hasMod}
+                    busy={gsAction.busy}
+                    error={gsAction.error}
+                    theme={p.theme}
+                    onPatch={(patch) => void gsAction.run(() => client.updateGlobalSettings(patch))}
+                    onReset={() => void gsAction.run(() => client.resetGlobalSettings())}
+                    onChangeTheme={p.onChangeTheme}
+                />
+            );
+        }
+        if (activeTab === "projects")
+            return (
+                <ProjectsOverviewPanel
+                    projects={projects}
+                    onSelect={(id) => {
+                        setScopedProjectId(id);
+                        setActiveProjSec("general");
+                    }}
+                />
+            );
+        if (activeTab === "memory") {
+            return (
+                <MemoryManager
+                    id="global-memory-panel"
+                    testId="memory-panel"
+                    memories={memories}
+                    projects={projects}
+                    activeThread={p.activeThread}
+                    onUpsertMemory={async (i) => {
+                        await client.upsertMemory(i);
+                    }}
+                    onDeleteMemory={(id) => p.onSafe(client.deleteMemory(id))}
+                />
+            );
+        }
+        if (activeTab === "automation")
+            return <AutomationPanel channels={channels} onOpenBotsView={p.onOpenBotsView} />;
+        if (activeTab === "environments")
+            return (
+                <EnvironmentsPanel
+                    state={state}
+                    onProbe={() => void client.probeConnection()}
+                    onResync={p.onResync}
+                />
+            );
+        return (
+            <ProvidersPanel
+                client={client}
+                onSafe={p.onSafe}
+                drivers={drivers}
+                selDrv={selDrv}
+                creatingProv={creatingProv}
+                probingAll={probingAll}
+                checkedAgo={formatCheckedAgo(latestChecked, nowMs)}
+                provListErr={provListErr}
+                pendingAction={pendingAction}
+                onRefreshAll={() => {
+                    setProbingAll(true);
+                    void p
+                        .onSafe(client.probeDrivers())
+                        .then(() => setNowMs(Date.now()))
+                        .finally(() => setProbingAll(false));
+                }}
+                onAdd={() => guard(() => setCreatingProv(true))}
+                onSelectDriver={(id) => {
+                    if (creatingProv || id !== selDrv?.config.id)
+                        guard(() => {
+                            setCreatingProv(false);
+                            setSelDriverId(id);
+                        });
+                }}
+                onToggleDriver={(entry) => {
+                    setProvListErr(undefined);
+                    void client
+                        .upsertDriver({ ...entry.config, enabled: !entry.config.enabled })
+                        .catch((e: unknown) =>
+                            setProvListErr(e instanceof Error ? e.message : String(e)),
+                        );
+                }}
+                onCancelCreate={() => {
+                    setCreatingProv(false);
+                    setProvDirty(false);
+                }}
+                onDirtyChange={setProvDirty}
+                onDismissPending={() => setPendingAction(undefined)}
+                onConfirmPending={confirmPending}
+            />
+        );
+    };
+
+    return (
+        <Dialog
+            open={open}
+            title={isProjScoped ? `Project Settings — ${scopedProj.name}` : "Settings"}
+            size="xl"
+            bare
+            className="settings-dialog"
+            onClose={p.onClose}
+        >
+            <div
+                className="settings-layout"
+                data-testid={isProjScoped ? "project-settings-editor" : "settings-modal"}
+            >
+                <SettingsLeftRail
+                    open={open}
+                    navGroups={isProjScoped ? projectNavGroups : globalNavGroups}
+                    activeItemId={isProjScoped ? activeProjSec : activeTab}
+                    searchEntries={searchEntries}
+                    backAction={
+                        isProjScoped
+                            ? {
+                                  label: "All Workspace Settings",
+                                  onClick: () => guard(() => applyScope(ALL_SCOPE)),
+                              }
+                            : undefined
+                    }
+                    onSelectNavItem={(id) => {
+                        if (isProjScoped) setActiveProjSec(id as ProjectSettingsSectionId);
+                        else if (id !== activeTab)
+                            guard(() => {
+                                setCreatingProv(false);
+                                setScopedProjectId(undefined);
+                                setActiveTab(id as SettingsTabId);
+                            });
+                    }}
+                    onSelectSearchEntry={(entry) => {
+                        const leaves =
+                            entry.scope === "project" ||
+                            entry.globalTab !== "providers" ||
+                            (entry.driverId !== undefined &&
+                                (creatingProv || entry.driverId !== selDrv?.config.id));
+                        if (leaves) guard(() => applySearch(entry));
+                        else applySearch(entry);
+                    }}
+                />
+                <div className="settings-content">
+                    <div className="settings-scope-bar">
+                        <div className="settings-scope-sentence">
+                            <span>Applying settings for</span>
+                            {scopeOpts.length > 1 ? (
+                                <PopoverMenu
+                                    ariaLabel="Settings project scope"
+                                    value={scopedProj?.id ?? ALL_SCOPE}
+                                    options={scopeOpts}
+                                    size="sm"
+                                    className="settings-scope-picker"
+                                    searchPlaceholder="Filter projects..."
+                                    onChange={(s) =>
+                                        s !== (scopedProj?.id ?? ALL_SCOPE) &&
+                                        guard(() => applyScope(s))
+                                    }
+                                />
+                            ) : (
+                                <span className="settings-scope-pill">
+                                    <Ic.FolderIcon size={12} />
+                                    <span className="settings-scope-pill-text">
+                                        {scopedProj?.name ?? "All Projects"}
+                                    </span>
+                                </span>
+                            )}
+                            <span>on</span>
+                            <button
+                                type="button"
+                                className="settings-scope-pill settings-scope-pill--interactive"
+                                title={`View Environments (${instInfo.label})`}
+                                onClick={() =>
+                                    guard(() => {
+                                        setCreatingProv(false);
+                                        setScopedProjectId(undefined);
+                                        setActiveTab("environments");
+                                    })
+                                }
+                            >
+                                {instInfo.ready !== undefined ? (
+                                    <Dot status={instInfo.ready ? "completed" : "failed"} />
+                                ) : (
+                                    <Ic.GlobeIcon size={12} />
+                                )}
+                                <span className="settings-scope-pill-text mono" dir="ltr">
+                                    {instInfo.label}
+                                </span>
+                            </button>
+                        </div>
+                        <IconBtn label="Close settings" title="Close (Esc)" onClick={p.onClose}>
+                            <Ic.XIcon size={15} />
+                        </IconBtn>
+                    </div>
+                    <div className="settings-content-body">{renderBody()}</div>
+                </div>
+            </div>
         </Dialog>
     );
 }

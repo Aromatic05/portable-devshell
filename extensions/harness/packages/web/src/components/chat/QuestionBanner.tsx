@@ -1,10 +1,9 @@
 import type { UserQuestionRecord } from "@portable-devshell/harness-contracts";
 import { useState, type FormEvent } from "react";
 import "../../styles/composer.css";
-import { Badge } from "../ui/Badge.js";
-import { Button } from "../ui/Button.js";
-import { CheckIcon, MessageSquareIcon, SendIcon, XIcon } from "../ui/Icons.js";
+import * as Ic from "../ui/Icons.js";
 import { Input } from "../ui/Input.js";
+import { Btn, Tag, useAsyncAction } from "../ui/Primitives.js";
 
 export interface AnswerQuestionPayload {
     readonly questionId: string;
@@ -12,218 +11,163 @@ export interface AnswerQuestionPayload {
     readonly answer?: string;
     readonly cancelled?: boolean;
 }
-
 export interface QuestionBannerProps {
     pendingQuestions: readonly UserQuestionRecord[];
     onAnswerQuestion: (payload: AnswerQuestionPayload) => Promise<void>;
 }
 
 function QuestionCard({
-    question,
+    question: q,
     onAnswer,
 }: {
     question: UserQuestionRecord;
-    onAnswer: (payload: AnswerQuestionPayload) => Promise<void>;
+    onAnswer: (p: AnswerQuestionPayload) => Promise<void>;
 }) {
-    const [selectedIds, setSelectedIds] = useState<readonly string[]>([]);
-    const [replyText, setReplyText] = useState("");
-    const [busy, setBusy] = useState(false);
+    const [selIds, setSelIds] = useState<readonly string[]>([]);
+    const [reply, setReply] = useState("");
+    const { busy, run } = useAsyncAction();
 
-    const options = question.options ?? [];
-    const hasOptions = options.length > 0;
-    const isMultiSelect = question.multiSelect === true;
-    const showFreeText = question.allowFreeText !== false || !hasOptions;
+    const opts = q.options ?? [];
+    const multi = q.multiSelect === true;
+    const freeText = q.allowFreeText !== false || !opts.length;
 
-    const submitPayload = async (payload: AnswerQuestionPayload): Promise<void> => {
-        if (busy) {
-            return;
-        }
-        setBusy(true);
-        try {
-            await onAnswer(payload);
-        } finally {
-            setBusy(false);
-        }
+    const send = (payload: AnswerQuestionPayload) => {
+        if (!busy) void run(() => onAnswer(payload));
     };
-
-    const handleOptionClick = (optionId: string): void => {
-        if (busy) {
-            return;
-        }
-        if (isMultiSelect) {
-            setSelectedIds((prev) =>
-                prev.includes(optionId)
-                    ? prev.filter((id) => id !== optionId)
-                    : [...prev, optionId],
-            );
-            return;
-        }
-        void submitPayload({
-            questionId: question.id,
-            selectedOptionIds: [optionId],
-        });
+    const clickOpt = (id: string) => {
+        if (busy) return;
+        if (multi) setSelIds((p) => (p.includes(id) ? p.filter((x) => x !== id) : [...p, id]));
+        else void send({ questionId: q.id, selectedOptionIds: [id] });
     };
-
-    const handleSubmit = (event: FormEvent): void => {
-        event.preventDefault();
-        const trimmed = replyText.trim();
-        if (isMultiSelect) {
-            if (selectedIds.length === 0 && trimmed.length === 0) {
-                return;
-            }
-            void submitPayload({
-                questionId: question.id,
-                ...(selectedIds.length > 0 ? { selectedOptionIds: selectedIds } : {}),
-                ...(trimmed.length > 0 ? { answer: trimmed } : {}),
-            });
-            return;
-        }
-        if (trimmed.length === 0) {
-            return;
-        }
-        void submitPayload({
-            questionId: question.id,
-            answer: trimmed,
-        });
+    const submit = (e: FormEvent) => {
+        e.preventDefault();
+        const t = reply.trim();
+        if (multi) {
+            if (selIds.length || t)
+                void send({
+                    questionId: q.id,
+                    ...(selIds.length ? { selectedOptionIds: selIds } : {}),
+                    ...(t ? { answer: t } : {}),
+                });
+        } else if (t) void send({ questionId: q.id, answer: t });
     };
-
-    const handleCancel = (): void => {
-        void submitPayload({
-            questionId: question.id,
-            cancelled: true,
-        });
-    };
-
-    const canSubmit = isMultiSelect
-        ? selectedIds.length > 0 || replyText.trim().length > 0
-        : replyText.trim().length > 0;
+    const canSubmit = multi
+        ? selIds.length > 0 || reply.trim().length > 0
+        : reply.trim().length > 0;
 
     return (
         <div
             className="banner-card banner-card--question"
             data-testid="question-banner"
-            data-question-id={question.id}
+            data-question-id={q.id}
             role="region"
-            aria-label={question.header ?? "Question from agent"}
+            aria-label={q.header ?? "Question from agent"}
         >
             <div className="banner-card-top">
                 <div className="banner-card-meta">
-                    <MessageSquareIcon
+                    <Ic.MessageSquareIcon
                         size={15}
                         style={{ color: "var(--accent-blue-text)", flexShrink: 0 }}
                     />
                     <span className="question-banner-header" dir="auto">
-                        {question.header ?? "Question"}
+                        {q.header ?? "Question"}
                     </span>
-                    {isMultiSelect ? (
-                        <Badge variant="blue" size="xs">
-                            Multi-select
-                        </Badge>
-                    ) : null}
+                    {multi && <Tag variant="blue">Multi-select</Tag>}
                 </div>
-
                 <div className="banner-card-actions">
-                    <Button
+                    <Btn
                         variant="ghost"
-                        size="xs"
                         disabled={busy}
                         aria-label="Cancel question"
-                        onClick={handleCancel}
+                        icon={<Ic.XIcon size={12} />}
+                        onClick={() => send({ questionId: q.id, cancelled: true })}
                     >
-                        <XIcon size={12} />
-                        <span>Dismiss</span>
-                    </Button>
+                        Dismiss
+                    </Btn>
                 </div>
             </div>
-
             <div className="question-banner-prompt" dir="auto">
-                {question.prompt}
+                {q.prompt}
             </div>
-
-            {hasOptions ? (
+            {opts.length > 0 && (
                 <div
                     className="question-options-list"
-                    role={isMultiSelect ? "group" : undefined}
+                    role={multi ? "group" : undefined}
                     aria-label="Answer options"
                 >
-                    {options.map((option) => {
-                        const checked = selectedIds.includes(option.id);
+                    {opts.map((o) => {
+                        const checked = selIds.includes(o.id);
                         return (
                             <button
-                                key={option.id}
+                                key={o.id}
                                 type="button"
                                 className={`question-option-pill${checked ? " question-option-pill--selected" : ""}`}
                                 disabled={busy}
-                                aria-pressed={isMultiSelect ? checked : undefined}
-                                onClick={() => handleOptionClick(option.id)}
+                                aria-pressed={multi ? checked : undefined}
+                                onClick={() => clickOpt(o.id)}
                             >
-                                {isMultiSelect ? (
+                                {multi && (
                                     <span
                                         className={`question-option-check${checked ? " question-option-check--checked" : ""}`}
                                         aria-hidden="true"
                                     >
-                                        {checked ? <CheckIcon size={10} /> : null}
+                                        {checked && <Ic.CheckIcon size={10} />}
                                     </span>
-                                ) : null}
+                                )}
                                 <span className="question-option-body">
                                     <span className="question-option-label" dir="auto">
-                                        {option.label}
+                                        {o.label}
                                     </span>
-                                    {option.description !== undefined &&
-                                    option.description.length > 0 ? (
+                                    {o.description && (
                                         <span className="question-option-desc" dir="auto">
-                                            {option.description}
+                                            {o.description}
                                         </span>
-                                    ) : null}
+                                    )}
                                 </span>
                             </button>
                         );
                     })}
                 </div>
-            ) : null}
-
-            {showFreeText || isMultiSelect ? (
-                <form className="question-reply-row" onSubmit={handleSubmit}>
-                    {showFreeText ? (
+            )}
+            {(freeText || multi) && (
+                <form className="question-reply-row" onSubmit={submit}>
+                    {freeText && (
                         <Input
                             type="text"
                             className="question-reply-input"
                             aria-label="Reply to agent question"
                             placeholder={
-                                hasOptions
+                                opts.length
                                     ? "Or type a custom reply…"
                                     : "Type your reply and press Enter…"
                             }
-                            value={replyText}
+                            value={reply}
                             disabled={busy}
-                            onChange={(e) => setReplyText(e.target.value)}
+                            onChange={(e) => setReply(e.target.value)}
                         />
-                    ) : null}
+                    )}
                     <div className="question-reply-actions">
-                        <Button
-                            type="submit"
+                        <Btn
                             variant="primary"
-                            size="xs"
+                            type="submit"
                             disabled={busy || !canSubmit}
+                            icon={<Ic.SendIcon size={11} />}
                         >
-                            <SendIcon size={11} />
-                            <span>Submit</span>
-                        </Button>
+                            Submit
+                        </Btn>
                     </div>
                 </form>
-            ) : null}
+            )}
         </div>
     );
 }
 
 export function QuestionBanner({ pendingQuestions, onAnswerQuestion }: QuestionBannerProps) {
-    if (pendingQuestions.length === 0) {
-        return null;
-    }
+    if (!pendingQuestions.length) return null;
     return (
         <div className="banner-stack question-banner-stack">
-            {pendingQuestions.map((question) => (
-                <QuestionCard key={question.id} question={question} onAnswer={onAnswerQuestion} />
+            {pendingQuestions.map((q) => (
+                <QuestionCard key={q.id} question={q} onAnswer={onAnswerQuestion} />
             ))}
         </div>
     );

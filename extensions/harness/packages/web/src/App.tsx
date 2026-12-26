@@ -1,48 +1,20 @@
-import type { HarnessClient } from "@portable-devshell/harness-client-runtime";
-import type {
-    ApprovalProfile,
-    AttachmentRecord,
-    BotConfigRecord,
-    BotPersona,
-    DiffFileRecord,
-    DirectoryBrowseResponse,
-    DriverInstanceConfig,
-    ExecutionMode,
-    GlobalSettingsPatch,
-    InteractMode,
-    JsonValue,
-    MemoryScope,
-    NotificationMode,
-    ProjectScriptRecord,
-    ReasoningEffort,
-    RunState,
-    ThreadRecord,
-    VcsMutationResult,
-    VcsStatusResponse,
-} from "@portable-devshell/harness-contracts";
+import {
+    pickPreferredInstanceName,
+    type HarnessClient,
+} from "@portable-devshell/harness-client-runtime";
+import type * as C from "@portable-devshell/harness-contracts";
 import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
-import type {
-    CreateBotSessionInput,
-    UpsertChannelBindingInput,
-    UpsertTriggerInput,
-} from "./components/bots/BotsView.js";
+import type { CreateBotSessionInput } from "./components/bots/BotsView.js";
 import { ChatView } from "./components/chat/ChatView.js";
-import type { ResolveApprovalPayload } from "./components/chat/ComposerBanner.js";
-import type { AnswerQuestionPayload } from "./components/chat/QuestionBanner.js";
 import { ThreadAutomationContext } from "./components/inspector/ThreadDetailsCard.js";
 import type { WorkspacePanelKind, WorkspaceTab } from "./components/inspector/WorkspaceSheet.js";
 import type { CommandPaletteInitialView } from "./components/modals/CommandPalette.js";
-import { NewProjectModal, pickPreferredInstanceName } from "./components/modals/NewProjectModal.js";
-import type {
-    ProjectSettingsSubTab,
-    ProjectUpdatePayload,
-    ScheduleUpsertPayload,
-} from "./components/modals/ProjectSettingsEditor.js";
+import type { ProjectSettingsSectionId } from "./components/modals/ProjectSettingsEditor.js";
 import type { SettingsTabId } from "./components/modals/SettingsModal.js";
 import { SpawnChildModal } from "./components/modals/SpawnChildModal.js";
 import { Sidebar } from "./components/sidebar/Sidebar.js";
-import { Button } from "./components/ui/Button.js";
 import { XIcon } from "./components/ui/Icons.js";
+import { IconBtn } from "./components/ui/Primitives.js";
 import { RenderErrorBoundary } from "./components/ui/RenderErrorBoundary.js";
 import { useHarnessClient } from "./hooks/useHarnessClient.js";
 import { useStableCallback } from "./hooks/useStableCallback.js";
@@ -63,11 +35,6 @@ const LazyCommandPalette = lazy(() =>
 const LazyNewThreadModal = lazy(() =>
     import("./components/modals/NewThreadModal.js").then((m) => ({ default: m.NewThreadModal })),
 );
-const LazyProjectSettingsModal = lazy(() =>
-    import("./components/modals/ProjectSettingsModal.js").then((m) => ({
-        default: m.ProjectSettingsModal,
-    })),
-);
 const LazySettingsModal = lazy(() =>
     import("./components/modals/SettingsModal.js").then((m) => ({ default: m.SettingsModal })),
 );
@@ -78,142 +45,99 @@ const LazyShortcutsModal = lazy(() =>
 export interface AppProps {
     client?: HarnessClient;
 }
+type ModalState =
+    | { kind: "none" | "shortcuts" }
+    | { kind: "settings"; tab: SettingsTabId }
+    | { kind: "project-settings"; projectId: string; subTab: ProjectSettingsSectionId }
+    | { kind: "palette"; view: CommandPaletteInitialView }
+    | { kind: "new-thread"; projectId?: string }
+    | { kind: "spawn"; parentThread: C.ThreadRecord };
 
-function extractCreatedThreadId(result: JsonValue): string | undefined {
-    if (typeof result !== "object" || result === null || Array.isArray(result)) {
-        return undefined;
-    }
-    if (typeof result.threadId === "string" && result.threadId.length > 0) {
-        return result.threadId;
-    }
-    if (typeof result.id === "string" && result.id.length > 0) {
-        return result.id;
-    }
-    const nested = result.thread;
-    if (typeof nested === "object" && nested !== null && !Array.isArray(nested)) {
-        if (typeof nested.id === "string" && nested.id.length > 0) {
-            return nested.id;
-        }
-    }
-    return undefined;
+function extractId(
+    res: C.JsonValue,
+    key: "threadId" | "projectId",
+    nested: "thread" | "project",
+): string | undefined {
+    if (!res || typeof res !== "object" || Array.isArray(res)) return undefined;
+    if (typeof res[key] === "string" && res[key]) return res[key];
+    if (typeof res.id === "string" && res.id) return res.id;
+    const n = res[nested];
+    return n && typeof n === "object" && !Array.isArray(n) && typeof n.id === "string" && n.id
+        ? n.id
+        : undefined;
 }
 
-function extractCreatedProjectId(result: JsonValue): string | undefined {
-    if (typeof result !== "object" || result === null || Array.isArray(result)) {
-        return undefined;
-    }
-    if (typeof result.projectId === "string" && result.projectId.length > 0) {
-        return result.projectId;
-    }
-    if (typeof result.id === "string" && result.id.length > 0) {
-        return result.id;
-    }
-    const nested = result.project;
-    if (typeof nested === "object" && nested !== null && !Array.isArray(nested)) {
-        if (typeof nested.id === "string" && nested.id.length > 0) {
-            return nested.id;
-        }
-    }
-    return undefined;
-}
-
-function isValidVcsStatusResponse(value: unknown): value is VcsStatusResponse {
-    if (typeof value !== "object" || value === null || Array.isArray(value)) {
-        return false;
-    }
-    const record = value as Record<string, unknown>;
-    return typeof record.isGitRepo === "boolean" && Array.isArray(record.branches);
-}
-
-function parseThreadIdFromHash(hash: string): string | undefined {
-    const cleaned = hash.startsWith("#") ? hash.slice(1) : hash;
-    if (!cleaned.startsWith("thread=")) {
-        return undefined;
-    }
-    const raw = cleaned.slice("thread=".length);
-    if (raw.length === 0) {
-        return undefined;
-    }
+const parseHashThreadId = (hash: string): string | undefined => {
+    const clean = hash.replace(/^#/u, "");
+    if (!clean.startsWith("thread=")) return undefined;
+    const raw = clean.slice(7);
+    if (!raw) return undefined;
     try {
-        const decoded = decodeURIComponent(raw);
-        return decoded.length > 0 ? decoded : undefined;
+        return decodeURIComponent(raw) || undefined;
     } catch {
         return raw;
     }
-}
+};
 
-function copyTextToClipboard(text: string): void {
-    if (typeof navigator !== "undefined" && navigator.clipboard !== undefined) {
-        void navigator.clipboard.writeText(text).catch(() => undefined);
-    }
-}
+const copyClip = (text: string) => {
+    if (typeof navigator !== "undefined" && navigator.clipboard)
+        void navigator.clipboard.writeText(text).catch(() => {});
+};
 
-function playNotificationChime(): void {
-    try {
-        if (typeof window === "undefined") {
-            return;
-        }
-        const AudioCtx =
-            window.AudioContext ??
-            (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
-        if (AudioCtx === undefined) {
-            return;
-        }
-        const ctx = new AudioCtx();
-        const osc = ctx.createOscillator();
-        const gain = ctx.createGain();
-        osc.type = "sine";
-        osc.frequency.setValueAtTime(660, ctx.currentTime);
-        osc.frequency.exponentialRampToValueAtTime(880, ctx.currentTime + 0.08);
-        gain.gain.setValueAtTime(0.06, ctx.currentTime);
-        gain.gain.exponentialRampToValueAtTime(0.0001, ctx.currentTime + 0.22);
-        osc.connect(gain);
-        gain.connect(ctx.destination);
-        osc.start();
-        osc.stop(ctx.currentTime + 0.24);
-        window.setTimeout(() => {
-            void ctx.close().catch(() => undefined);
-        }, 350);
-    } catch {
-        // Ignore audio playback errors in headless/restricted environments
-    }
-}
-
-function triggerThreadNotification(
-    thread: ThreadRecord,
+function notifyThread(
+    thread: C.ThreadRecord,
     kind: "approval" | "completed",
-    mode: NotificationMode,
+    mode: C.NotificationMode,
 ): void {
-    if (mode === "off") {
-        return;
-    }
-    if (mode === "notifications" || mode === "notifications-and-sound") {
+    if (mode === "off") return;
+    if (mode !== "sound") {
         try {
-            if (typeof Notification !== "undefined" && Notification.permission === "granted") {
-                const title =
+            if (typeof Notification !== "undefined" && Notification.permission === "granted")
+                new Notification(
                     kind === "approval"
                         ? `Approval needed: ${thread.title}`
-                        : `Completed: ${thread.title}`;
-                const body =
-                    kind === "approval"
-                        ? "A tool action is waiting for your confirmation."
-                        : "Agent turn finished.";
-                new Notification(title, { body });
-            }
+                        : `Completed: ${thread.title}`,
+                    {
+                        body:
+                            kind === "approval"
+                                ? "A tool action is waiting for your confirmation."
+                                : "Agent turn finished.",
+                    },
+                );
         } catch {
-            // Ignore Web Notification errors
+            /* ignore */
         }
     }
-    if (mode === "sound" || mode === "notifications-and-sound") {
-        playNotificationChime();
+    if (mode !== "notifications") {
+        try {
+            const Ctx =
+                typeof window !== "undefined"
+                    ? (window.AudioContext ??
+                      (window as unknown as { webkitAudioContext?: typeof AudioContext })
+                          .webkitAudioContext)
+                    : undefined;
+            if (!Ctx) return;
+            const ctx = new Ctx(),
+                osc = ctx.createOscillator(),
+                gain = ctx.createGain();
+            osc.type = "sine";
+            osc.frequency.setValueAtTime(660, ctx.currentTime);
+            osc.frequency.exponentialRampToValueAtTime(880, ctx.currentTime + 0.08);
+            gain.gain.setValueAtTime(0.06, ctx.currentTime);
+            gain.gain.exponentialRampToValueAtTime(0.0001, ctx.currentTime + 0.22);
+            osc.connect(gain);
+            gain.connect(ctx.destination);
+            osc.start();
+            osc.stop(ctx.currentTime + 0.24);
+            window.setTimeout(() => void ctx.close().catch(() => {}), 350);
+        } catch {
+            /* ignore */
+        }
     }
 }
 
 let tabSeq = 1;
-function createWorkspaceTab(kind: WorkspacePanelKind): WorkspaceTab {
-    tabSeq += 1;
-    return { id: `tab-${tabSeq}`, kind };
-}
+const makeTab = (kind: WorkspacePanelKind): WorkspaceTab => ({ id: `tab-${++tabSeq}`, kind });
 
 function HarnessWorkspace({ client: injectedClient }: AppProps) {
     const {
@@ -229,131 +153,107 @@ function HarnessWorkspace({ client: injectedClient }: AppProps) {
         deleteChannelBinding,
     } = useHarnessClient(injectedClient);
 
-    const [theme, setTheme] = useState<ThemeMode>(() => getStoredTheme());
+    const [theme, setTheme] = useState<ThemeMode>(getStoredTheme);
     const [activeView, setActiveView] = useState<"chat" | "bots">("chat");
-    const [selectedBotSessionId, setSelectedBotSessionId] = useState<string | undefined>(undefined);
+    const [selectedBotSessionId, setSelectedBotSessionId] = useState<string | undefined>();
     const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
     const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
     const [showLaunchpad, setShowLaunchpad] = useState(false);
-
-    // 3 Independent Spatial Surfaces: ≡ Details / ▭ Terminal / ◫ Workspace Sheet
-    const [detailsOpen, setDetailsOpen] = useState<boolean>(() =>
+    const [modal, setModal] = useState<ModalState>({ kind: "none" });
+    const [findOpen, setFindOpen] = useState(false);
+    const [detailsOpen, setDetailsOpen] = useState(() =>
         typeof window !== "undefined" ? window.innerWidth > 1180 : true,
     );
     const [terminalOpen, setTerminalOpen] = useState(false);
-    const [pendingScriptCommand, setPendingScriptCommand] = useState<string | undefined>(undefined);
-
+    const [pendingScript, setPendingScript] = useState<string | undefined>();
     const [sheetOpen, setSheetOpen] = useState(false);
     const [sheetWide, setSheetWide] = useState(false);
-    const [sheetTabs, setSheetTabs] = useState<WorkspaceTab[]>(() => [
-        createWorkspaceTab("launcher"),
-    ]);
-    const [activeSheetTabId, setActiveSheetTabId] = useState<string>(() => sheetTabs[0].id);
-    const [requestedFilePath, setRequestedFilePath] = useState<string | undefined>(undefined);
-    const [pendingHashThreadId, setPendingHashThreadId] = useState<string | undefined>(() =>
-        typeof window !== "undefined" ? parseThreadIdFromHash(window.location.hash) : undefined,
+    const [sheetTabs, setSheetTabs] = useState<WorkspaceTab[]>(() => [makeTab("launcher")]);
+    const [activeSheetTabId, setActiveSheetTabId] = useState(() => sheetTabs[0]!.id);
+    const [requestedFilePath, setRequestedFilePath] = useState<string | undefined>();
+    const [pendingHashId, setPendingHashId] = useState(() =>
+        typeof window !== "undefined" ? parseHashThreadId(window.location.hash) : undefined,
     );
-
-    const [pinnedIds, setPinnedIds] = useState<string[]>(() => loadPinnedThreadIds());
-    const pinnedSet = useMemo(() => new Set(pinnedIds), [pinnedIds]);
-
-    const [settingsOpen, setSettingsOpen] = useState(false);
-    const [settingsTab, setSettingsTab] = useState<SettingsTabId>("general");
-    const [projectSettingsTarget, setProjectSettingsTarget] = useState<
-        { projectId: string; subTab: ProjectSettingsSubTab } | undefined
-    >(undefined);
-    const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
-    const [commandPaletteInitialView, setCommandPaletteInitialView] =
-        useState<CommandPaletteInitialView>("root");
-    const [shortcutsOpen, setShortcutsOpen] = useState(false);
-    const [findOpen, setFindOpen] = useState(false);
-
-    const shellRef = useRef<HTMLDivElement | null>(null);
-    const mobileSidebarOpenRef = useRef(mobileSidebarOpen);
-    mobileSidebarOpenRef.current = mobileSidebarOpen;
-
-    const [vcsStatus, setVcsStatus] = useState<VcsStatusResponse | undefined>(undefined);
+    const [pinnedIds, setPinnedIds] = useState<string[]>(loadPinnedThreadIds);
+    const [vcsStatus, setVcsStatus] = useState<C.VcsStatusResponse | undefined>();
     const [vcsLoading, setVcsLoading] = useState(false);
-    const vcsReqIdRef = useRef(0);
-
-    const [compareBaseRef, setCompareBaseRef] = useState<string | undefined>(undefined);
-    const [diffIgnoreWhitespace, setDiffIgnoreWhitespace] = useState<boolean>(
+    const [compareBaseRef, setCompareBaseRef] = useState<string | undefined>();
+    const [diffIgnoreWs, setDiffIgnoreWs] = useState(
         () => state.globalSettings.diffIgnoreWhitespace,
     );
     const [diffQueryActive, setDiffQueryActive] = useState(false);
-    const [comparedDiffFiles, setComparedDiffFiles] = useState<DiffFileRecord[] | undefined>(
-        undefined,
-    );
-    const diffCompareReqIdRef = useRef(0);
+    const [comparedDiff, setComparedDiff] = useState<C.DiffFileRecord[] | undefined>();
+    const [errorToast, setErrorToast] = useState<string | undefined>();
 
-    const [newProjectOpen, setNewProjectOpen] = useState(false);
-    const [newThreadOpen, setNewThreadOpen] = useState(false);
-    const [newThreadProjectId, setNewThreadProjectId] = useState<string | undefined>(undefined);
-    const [spawnParentThread, setSpawnParentThread] = useState<ThreadRecord | undefined>(undefined);
+    const shellRef = useRef<HTMLDivElement | null>(null);
+    const mobileOpenRef = useRef(mobileSidebarOpen);
+    mobileOpenRef.current = mobileSidebarOpen;
+    const reqRef = useRef({ vcs: 0, diff: 0 });
+    const prevRunStatesRef = useRef<Map<string, C.RunState> | null>(null);
 
-    const [errorToast, setErrorToast] = useState<string | undefined>(undefined);
-
+    const pinnedSet = useMemo(() => new Set(pinnedIds), [pinnedIds]);
     const projects = useMemo(() => Object.values(state.projects), [state.projects]);
     const threads = useMemo(() => Object.values(state.threads), [state.threads]);
     const memories = useMemo(() => Object.values(state.memories), [state.memories]);
-    const schedules = useMemo(() => Object.values(state.schedules), [state.schedules]);
     const pendingApprovals = useMemo(
-        () => Object.values(state.pendingApprovals).filter((item) => item.status === "pending"),
+        () => Object.values(state.pendingApprovals).filter((a) => a.status === "pending"),
         [state.pendingApprovals],
     );
     const pendingQuestions = useMemo(
-        () => state.pendingQuestions.filter((item) => item.status === "pending"),
+        () => state.pendingQuestions.filter((q) => q.status === "pending"),
         [state.pendingQuestions],
     );
     const botThreads = useMemo(() => {
-        const triggerThreadIds = new Set(state.triggers.map((t) => t.threadId));
-        const bindingThreadIds = new Set(state.channelBindings.map((b) => b.threadId));
-        return threads.filter(
-            (thread) =>
-                thread.isBot === true ||
-                thread.origin === "bot" ||
-                triggerThreadIds.has(thread.id) ||
-                bindingThreadIds.has(thread.id),
-        );
+        const ids = new Set([
+            ...state.triggers.map((t) => t.threadId),
+            ...state.channelBindings.map((b) => b.threadId),
+        ]);
+        return threads.filter((t) => t.isBot || t.origin === "bot" || ids.has(t.id));
     }, [threads, state.triggers, state.channelBindings]);
     const runningBotsCount = useMemo(
-        () => state.bots.filter((bot) => bot.status === "running").length,
+        () => state.bots.filter((b) => b.status === "running").length,
         [state.bots],
     );
 
-    // Lightweight safe notification coordinator for approval & completion transitions
-    const prevThreadRunStatesRef = useRef<Map<string, RunState> | null>(null);
-    useEffect(() => {
-        const nextMap = new Map<string, RunState>();
-        for (const thread of threads) {
-            nextMap.set(thread.id, thread.runState);
-        }
-        const prevMap = prevThreadRunStatesRef.current;
-        if (prevMap === null) {
-            if (threads.length > 0) {
-                prevThreadRunStatesRef.current = nextMap;
-            }
-            return;
-        }
-        prevThreadRunStatesRef.current = nextMap;
+    const activeThread =
+        !showLaunchpad && state.activeThreadId ? state.threads[state.activeThreadId] : undefined;
+    const activeProject = activeThread ? state.projects[activeThread.projectId] : undefined;
+    const activeDetail = activeThread ? state.threadDetails[activeThread.id] : undefined;
+    const activeThreadId = activeThread?.id;
 
-        const mode = state.globalSettings.notificationMode;
-        if (mode === "off") {
+    const reportError = useStableCallback((err: unknown) =>
+        setErrorToast(err instanceof Error ? err.message : String(err)),
+    );
+    const safe = useStableCallback((p: Promise<unknown>): Promise<void> =>
+        p.then(() => undefined, reportError),
+    );
+    const closeModal = useStableCallback(() => setModal({ kind: "none" }));
+    const selectThread = useStableCallback((id: string) => {
+        setActiveView("chat");
+        setShowLaunchpad(false);
+        setFindOpen(false);
+        client.selectThread(id);
+    });
+
+    useEffect(() => {
+        const next = new Map(threads.map((t) => [t.id, t.runState]));
+        const prev = prevRunStatesRef.current;
+        if (!prev) {
+            if (threads.length) prevRunStatesRef.current = next;
             return;
         }
-        for (const thread of threads) {
-            const prevState = prevMap.get(thread.id);
-            if (prevState === undefined || prevState === thread.runState) {
-                continue;
-            }
-            if (thread.runState === "waiting_approval") {
-                triggerThreadNotification(thread, "approval", mode);
-            } else if (
-                thread.runState === "completed" &&
+        prevRunStatesRef.current = next;
+        const mode = state.globalSettings.notificationMode;
+        if (mode === "off") return;
+        for (const t of threads) {
+            const old = prev.get(t.id);
+            if (!old || old === t.runState) continue;
+            if (t.runState === "waiting_approval") notifyThread(t, "approval", mode);
+            else if (
+                t.runState === "completed" &&
                 !state.globalSettings.notificationsOnlyWhenNeeded
-            ) {
-                triggerThreadNotification(thread, "completed", mode);
-            }
+            )
+                notifyThread(t, "completed", mode);
         }
     }, [
         threads,
@@ -361,1529 +261,549 @@ function HarnessWorkspace({ client: injectedClient }: AppProps) {
         state.globalSettings.notificationsOnlyWhenNeeded,
     ]);
 
-    const activeThread =
-        !showLaunchpad && state.activeThreadId !== undefined
-            ? state.threads[state.activeThreadId]
-            : undefined;
-    const activeProject =
-        activeThread !== undefined ? state.projects[activeThread.projectId] : undefined;
-    const activeDetail =
-        activeThread !== undefined ? state.threadDetails[activeThread.id] : undefined;
-
-    const projectSettingsProject =
-        projectSettingsTarget !== undefined
-            ? state.projects[projectSettingsTarget.projectId]
-            : undefined;
-
-    const activeThreadId = activeThread?.id;
-
-    const fetchVcsStatus = useStableCallback((threadId: string | undefined): void => {
-        const reqId = ++vcsReqIdRef.current;
-        if (threadId === undefined) {
+    const fetchVcs = useStableCallback((tid?: string) => {
+        const id = ++reqRef.current.vcs;
+        if (!tid) {
             setVcsStatus(undefined);
             setVcsLoading(false);
             return;
         }
         setVcsLoading(true);
         void client
-            .getVcsStatus(threadId)
-            .then((res) => {
-                if (reqId !== vcsReqIdRef.current) {
-                    return;
-                }
-                if (isValidVcsStatusResponse(res)) {
-                    setVcsStatus(res);
-                } else {
-                    setVcsStatus(undefined);
-                }
+            .getVcsStatus(tid)
+            .then((r) => {
+                if (id === reqRef.current.vcs)
+                    setVcsStatus(
+                        r &&
+                            typeof r === "object" &&
+                            typeof (r as C.VcsStatusResponse).isGitRepo === "boolean" &&
+                            Array.isArray((r as C.VcsStatusResponse).branches)
+                            ? r
+                            : undefined,
+                    );
             })
             .catch(() => {
-                if (reqId === vcsReqIdRef.current) {
-                    setVcsStatus(undefined);
-                }
+                if (id === reqRef.current.vcs) setVcsStatus(undefined);
             })
             .finally(() => {
-                if (reqId === vcsReqIdRef.current) {
-                    setVcsLoading(false);
-                }
+                if (id === reqRef.current.vcs) setVcsLoading(false);
             });
     });
 
-    // Fetch VCS status whenever active thread changes
-    useEffect(() => {
-        setVcsStatus(undefined);
-        if (activeThreadId === undefined || state.connectionState !== "connected") {
-            setVcsLoading(false);
-            return;
-        }
-        fetchVcsStatus(activeThreadId);
-    }, [activeThreadId, state.connectionState, fetchVcsStatus]);
-
-    // Reset Diff branch compare selection when switching threads
-    useEffect(() => {
-        setCompareBaseRef(undefined);
-        setComparedDiffFiles(undefined);
-        setDiffQueryActive(false);
-    }, [activeThreadId]);
-
-    // Sync local diffIgnoreWhitespace state when global setting changes
-    const prevGlobalDiffWhitespaceRef = useRef(state.globalSettings.diffIgnoreWhitespace);
-    useEffect(() => {
-        if (prevGlobalDiffWhitespaceRef.current !== state.globalSettings.diffIgnoreWhitespace) {
-            prevGlobalDiffWhitespaceRef.current = state.globalSettings.diffIgnoreWhitespace;
-            setDiffIgnoreWhitespace(state.globalSettings.diffIgnoreWhitespace);
-            setDiffQueryActive(true);
-        }
-    }, [state.globalSettings.diffIgnoreWhitespace]);
-
-    // Auto-collapse floating ThreadDetailsCard whenever WorkspaceSheet opens
-    useEffect(() => {
-        if (sheetOpen) {
-            setDetailsOpen(false);
-        }
-    }, [sheetOpen]);
-
-    const fetchComparedDiff = useStableCallback(
+    const fetchDiff = useStableCallback(
         (
-            threadId: string | undefined,
+            tid: string | undefined,
             baseRef: string | undefined,
-            ignoreWhitespace: boolean,
-            forceQuery = false,
-        ): void => {
-            const reqId = ++diffCompareReqIdRef.current;
-            const hasBaseRef = baseRef !== undefined && baseRef.length > 0;
-            if (threadId === undefined || (!hasBaseRef && !forceQuery)) {
-                setComparedDiffFiles(undefined);
+            ignoreWs: boolean,
+            force = false,
+        ) => {
+            const id = ++reqRef.current.diff;
+            if (!tid || (!baseRef && !force)) {
+                setComparedDiff(undefined);
                 return;
             }
             void client
-                .getThreadDiff(threadId, {
-                    ...(hasBaseRef ? { baseRef } : {}),
-                    ignoreWhitespace,
-                })
-                .then((res) => {
-                    if (reqId === diffCompareReqIdRef.current) {
-                        setComparedDiffFiles(res.files);
-                    }
+                .getThreadDiff(tid, { ...(baseRef ? { baseRef } : {}), ignoreWhitespace: ignoreWs })
+                .then((r) => {
+                    if (id === reqRef.current.diff) setComparedDiff(r.files);
                 })
                 .catch(() => {
-                    if (reqId === diffCompareReqIdRef.current) {
-                        setComparedDiffFiles(undefined);
-                    }
+                    if (id === reqRef.current.diff) setComparedDiff(undefined);
                 });
         },
     );
 
     useEffect(() => {
-        fetchComparedDiff(activeThreadId, compareBaseRef, diffIgnoreWhitespace, diffQueryActive);
-    }, [activeThreadId, compareBaseRef, diffIgnoreWhitespace, diffQueryActive, fetchComparedDiff]);
-
-    // Real PTY WebSocket URL for live browser runtime; omitted under injected mock clients in tests
-    const terminalConnection = useMemo(() => {
-        if (injectedClient !== undefined) {
-            return { wsUrl: undefined, token: undefined };
+        setVcsStatus(undefined);
+        if (!activeThreadId || state.connectionState !== "connected") {
+            setVcsLoading(false);
+            return;
         }
+        fetchVcs(activeThreadId);
+    }, [activeThreadId, state.connectionState, fetchVcs]);
+
+    useEffect(() => {
+        setCompareBaseRef(undefined);
+        setComparedDiff(undefined);
+        setDiffQueryActive(false);
+    }, [activeThreadId]);
+
+    const prevWsRef = useRef(state.globalSettings.diffIgnoreWhitespace);
+    useEffect(() => {
+        if (prevWsRef.current !== state.globalSettings.diffIgnoreWhitespace) {
+            prevWsRef.current = state.globalSettings.diffIgnoreWhitespace;
+            setDiffIgnoreWs(state.globalSettings.diffIgnoreWhitespace);
+            setDiffQueryActive(true);
+        }
+    }, [state.globalSettings.diffIgnoreWhitespace]);
+
+    useEffect(() => {
+        if (sheetOpen) setDetailsOpen(false);
+    }, [sheetOpen]);
+    useEffect(() => {
+        fetchDiff(activeThreadId, compareBaseRef, diffIgnoreWs, diffQueryActive);
+    }, [activeThreadId, compareBaseRef, diffIgnoreWs, diffQueryActive, fetchDiff]);
+
+    const termConn = useMemo(() => {
+        if (injectedClient) return { wsUrl: undefined, token: undefined };
         try {
-            const endpoints = resolveHarnessEndpoints();
-            return {
-                wsUrl: endpoints.terminalUrl,
-                token: getStoredToken() ?? endpoints.token,
-            };
+            const ep = resolveHarnessEndpoints();
+            return { wsUrl: ep.terminalUrl, token: getStoredToken() ?? ep.token };
         } catch {
             return { wsUrl: undefined, token: undefined };
         }
     }, [injectedClient, state.connectionState]);
 
-    // Listen for #thread=<id> hash navigation (copied thread links)
     useEffect(() => {
-        if (typeof window === "undefined") {
-            return undefined;
-        }
-        const handleHashChange = (): void => {
-            const targetId = parseThreadIdFromHash(window.location.hash);
-            if (targetId !== undefined) {
-                setPendingHashThreadId(targetId);
-            }
+        if (typeof window === "undefined") return undefined;
+        const onHash = () => {
+            const id = parseHashThreadId(window.location.hash);
+            if (id) setPendingHashId(id);
         };
-        window.addEventListener("hashchange", handleHashChange);
-        return () => window.removeEventListener("hashchange", handleHashChange);
+        window.addEventListener("hashchange", onHash);
+        return () => window.removeEventListener("hashchange", onHash);
     }, []);
-
     useEffect(() => {
-        if (pendingHashThreadId === undefined) {
-            return;
+        if (pendingHashId && state.threads[pendingHashId]) {
+            selectThread(pendingHashId);
+            setPendingHashId(undefined);
         }
-        if (state.threads[pendingHashThreadId] !== undefined) {
-            setActiveView("chat");
-            setShowLaunchpad(false);
-            setFindOpen(false);
-            client.selectThread(pendingHashThreadId);
-            setPendingHashThreadId(undefined);
-        }
-    }, [pendingHashThreadId, state.threads, client]);
-
-    // Auto-select first available alive thread once shell snapshot arrives unless user opened Launchpad
+    }, [pendingHashId, state.threads, selectThread]);
     useEffect(() => {
-        if (
-            showLaunchpad ||
-            pendingHashThreadId !== undefined ||
-            state.activeThreadId !== undefined ||
-            threads.length === 0
-        ) {
-            return;
-        }
-        const preferred =
-            threads.find(
-                (thread) => thread.parentThreadId === undefined && thread.lifecycle === "alive",
-            ) ??
-            threads.find((thread) => thread.parentThreadId === undefined) ??
+        if (showLaunchpad || pendingHashId || state.activeThreadId || !threads.length) return;
+        const pick =
+            threads.find((t) => !t.parentThreadId && t.lifecycle === "alive") ??
+            threads.find((t) => !t.parentThreadId) ??
             threads[0];
-        if (preferred !== undefined) {
-            client.selectThread(preferred.id);
-        }
-    }, [client, showLaunchpad, pendingHashThreadId, state.activeThreadId, threads]);
+        if (pick) client.selectThread(pick.id);
+    }, [client, showLaunchpad, pendingHashId, state.activeThreadId, threads]);
 
-    const handleOpenCommandPalette = useStableCallback(
-        (view: CommandPaletteInitialView = "root"): void => {
-            setCommandPaletteInitialView(view);
-            setCommandPaletteOpen(true);
-        },
-    );
-
-    const handleCloseCommandPalette = useStableCallback((): void => {
-        setCommandPaletteOpen(false);
-        setCommandPaletteInitialView("root");
-    });
-
-    const handleOpenSettings = useStableCallback((tab: SettingsTabId): void => {
-        setProjectSettingsTarget(undefined);
-        setSettingsTab(tab);
-        setSettingsOpen(true);
-    });
-
-    const handleOpenProjectSettings = useStableCallback(
-        (projectId: string, subTab: ProjectSettingsSubTab = "general"): void => {
-            setSettingsOpen(false);
-            setProjectSettingsTarget({ projectId, subTab });
-        },
-    );
-
-    const reportCommandError = useStableCallback((err: unknown): void => {
-        const message = err instanceof Error ? err.message : String(err);
-        setErrorToast(message);
-    });
-
-    const handleOpenScratchSession = useStableCallback(async (instance?: string): Promise<void> => {
+    const openScratch = useStableCallback(async (instance?: string) => {
         try {
-            const targetInstance =
+            const inst =
                 instance ??
-                (state.instances.length > 0
-                    ? pickPreferredInstanceName(state.instances)
-                    : undefined);
-            const scratchResult = await client.openScratchProject(targetInstance);
-            const scratchProjectId =
-                extractCreatedProjectId(scratchResult) ??
-                projects.find((p) => p.isScratch === true)?.id;
-            if (scratchProjectId !== undefined) {
-                const defaultDriverId = pickBestDefaultDriver(state.drivers)?.config.id;
-                const created = await client.createThread({
-                    projectId: scratchProjectId,
+                (state.instances.length ? pickPreferredInstanceName(state.instances) : undefined);
+            const pid =
+                extractId(await client.openScratchProject(inst), "projectId", "project") ??
+                projects.find((p) => p.isScratch)?.id;
+            if (!pid) return;
+            const drv = pickBestDefaultDriver(state.drivers)?.config.id;
+            const tid = extractId(
+                await client.createThread({
+                    projectId: pid,
                     title: "Scratch Session",
-                    ...(defaultDriverId !== undefined ? { driverInstanceId: defaultDriverId } : {}),
+                    ...(drv ? { driverInstanceId: drv } : {}),
                     approvalProfile: state.globalSettings.defaultApprovalProfile,
                     executionMode: state.globalSettings.defaultExecutionMode,
                     worktree: false,
                     origin: "user",
-                });
-                const createdId = extractCreatedThreadId(created);
-                if (createdId !== undefined) {
-                    setActiveView("chat");
-                    setShowLaunchpad(false);
-                    client.selectThread(createdId);
-                }
-            }
-        } catch (err: unknown) {
-            reportCommandError(err);
+                }),
+                "threadId",
+                "thread",
+            );
+            if (tid) selectThread(tid);
+        } catch (e: unknown) {
+            reportError(e);
         }
     });
 
-    // Mobile swipe gesture for sidebar drawer (<= 768px)
     useEffect(() => {
         const el = shellRef.current;
-        if (el === null || typeof window === "undefined") {
-            return undefined;
-        }
-        let touchStart: { x: number; y: number } | null = null;
-
-        const handleTouchStart = (event: TouchEvent): void => {
-            if (window.innerWidth > 768 || event.touches.length !== 1) {
-                touchStart = null;
-                return;
-            }
-            const target = event.target;
+        if (!el || typeof window === "undefined") return undefined;
+        let start: { x: number; y: number } | null = null;
+        const onStart = (e: TouchEvent) => {
             if (
-                target instanceof Element &&
-                target.closest("pre, code, .diff-lines, .terminal-body, input, textarea") !== null
+                window.innerWidth > 768 ||
+                e.touches.length !== 1 ||
+                (e.target instanceof Element &&
+                    e.target.closest("pre, code, .diff-lines, .terminal-body, input, textarea"))
             ) {
-                touchStart = null;
+                start = null;
                 return;
             }
-            const touch = event.touches[0];
-            if (touch !== undefined) {
-                touchStart = { x: touch.clientX, y: touch.clientY };
-            }
+            start = { x: e.touches[0]!.clientX, y: e.touches[0]!.clientY };
         };
-
-        const handleTouchEnd = (event: TouchEvent): void => {
-            if (touchStart === null || event.changedTouches.length === 0) {
-                touchStart = null;
+        const onEnd = (e: TouchEvent) => {
+            if (!start || !e.changedTouches.length || window.innerWidth > 768) {
+                start = null;
                 return;
             }
-            const start = touchStart;
-            touchStart = null;
-            if (window.innerWidth > 768) {
-                return;
-            }
-            const touch = event.changedTouches[0];
-            if (touch === undefined) {
-                return;
-            }
-            const dx = touch.clientX - start.x;
-            const dy = touch.clientY - start.y;
-            if (Math.abs(dy) >= 48) {
-                return;
-            }
-            if (!mobileSidebarOpenRef.current && start.x <= 28 && dx > 56) {
-                setMobileSidebarOpen(true);
-            } else if (mobileSidebarOpenRef.current && dx < -56) {
-                setMobileSidebarOpen(false);
-            }
+            const dx = e.changedTouches[0]!.clientX - start.x,
+                dy = e.changedTouches[0]!.clientY - start.y,
+                sx = start.x;
+            start = null;
+            if (Math.abs(dy) >= 48) return;
+            if (!mobileOpenRef.current && sx <= 28 && dx > 56) setMobileSidebarOpen(true);
+            else if (mobileOpenRef.current && dx < -56) setMobileSidebarOpen(false);
         };
-
-        const handleTouchCancel = (): void => {
-            touchStart = null;
+        const onCancel = () => {
+            start = null;
         };
-
-        el.addEventListener("touchstart", handleTouchStart, { passive: true });
-        el.addEventListener("touchend", handleTouchEnd, { passive: true });
-        el.addEventListener("touchcancel", handleTouchCancel, { passive: true });
+        el.addEventListener("touchstart", onStart, { passive: true });
+        el.addEventListener("touchend", onEnd, { passive: true });
+        el.addEventListener("touchcancel", onCancel, { passive: true });
         return () => {
-            el.removeEventListener("touchstart", handleTouchStart);
-            el.removeEventListener("touchend", handleTouchEnd);
-            el.removeEventListener("touchcancel", handleTouchCancel);
+            el.removeEventListener("touchstart", onStart);
+            el.removeEventListener("touchend", onEnd);
+            el.removeEventListener("touchcancel", onCancel);
         };
     }, []);
 
-    // Global keyboard shortcuts: Cmd/Ctrl+K, Cmd/Ctrl+,, Cmd/Ctrl+/, Ctrl+Alt+N, Cmd/Ctrl+F
     useEffect(() => {
-        const handleKeyDown = (event: KeyboardEvent): void => {
-            if (event.isComposing || event.keyCode === 229) {
-                return;
-            }
-            const mod = event.metaKey || event.ctrlKey;
-            if (!mod) {
-                return;
-            }
-            const key = event.key.toLowerCase();
-            if (event.altKey && (key === "n" || event.code === "KeyN")) {
-                event.preventDefault();
-                void handleOpenScratchSession();
-                return;
-            }
-            if (key === "k") {
-                event.preventDefault();
-                if (commandPaletteOpen) {
-                    handleCloseCommandPalette();
-                } else {
-                    handleOpenCommandPalette("root");
-                }
-                return;
-            }
-            if (key === ",") {
-                event.preventDefault();
-                handleOpenSettings("general");
-                return;
-            }
-            if (!event.altKey && (key === "/" || event.code === "Slash")) {
-                event.preventDefault();
-                setShortcutsOpen((prev) => !prev);
-                return;
-            }
-            if (
-                key === "f" &&
-                activeThread !== undefined &&
-                !settingsOpen &&
-                !commandPaletteOpen &&
-                !shortcutsOpen &&
-                projectSettingsTarget === undefined
-            ) {
-                event.preventDefault();
+        const onKey = (e: KeyboardEvent) => {
+            if (e.isComposing || e.keyCode === 229 || !(e.metaKey || e.ctrlKey)) return;
+            const k = e.key.toLowerCase();
+            if (e.altKey && (k === "n" || e.code === "KeyN")) {
+                e.preventDefault();
+                void openScratch();
+            } else if (k === "k") {
+                e.preventDefault();
+                setModal((m) =>
+                    m.kind === "palette" ? { kind: "none" } : { kind: "palette", view: "root" },
+                );
+            } else if (k === ",") {
+                e.preventDefault();
+                setModal({ kind: "settings", tab: "general" });
+            } else if (!e.altKey && (k === "/" || e.code === "Slash")) {
+                e.preventDefault();
+                setModal((m) =>
+                    m.kind === "shortcuts" ? { kind: "none" } : { kind: "shortcuts" },
+                );
+            } else if (k === "f" && activeThread && modal.kind === "none") {
+                e.preventDefault();
                 setFindOpen(true);
             }
         };
-        window.addEventListener("keydown", handleKeyDown);
-        return () => window.removeEventListener("keydown", handleKeyDown);
-    }, [
-        activeThread,
-        settingsOpen,
-        commandPaletteOpen,
-        shortcutsOpen,
-        projectSettingsTarget,
-        handleOpenCommandPalette,
-        handleCloseCommandPalette,
-        handleOpenSettings,
-        handleOpenScratchSession,
-    ]);
+        window.addEventListener("keydown", onKey);
+        return () => window.removeEventListener("keydown", onKey);
+    }, [activeThread, modal.kind, openScratch]);
 
-    const handleChangeTheme = useStableCallback((next: ThemeMode): void => {
-        setTheme(next);
-        applyTheme(next);
-    });
-
-    const handleToggleTheme = useStableCallback((): void => {
-        handleChangeTheme(theme === "dark" ? "light" : "dark");
-    });
-
-    const handleSelectThread = useStableCallback((threadId: string): void => {
-        setActiveView("chat");
-        setShowLaunchpad(false);
-        setFindOpen(false);
-        client.selectThread(threadId);
-    });
-
-    const handleOpenLaunchpad = useStableCallback((): void => {
-        setActiveView("chat");
-        setShowLaunchpad(true);
-        setFindOpen(false);
-    });
-
-    const handleOpenBots = useStableCallback((): void => {
-        setActiveView("bots");
-        setSheetOpen(false);
-        setMobileSidebarOpen(false);
-    });
-
-    const handleToggleTerminal = useStableCallback((): void => {
-        setTerminalOpen((prev) => {
-            if (
-                prev &&
-                state.globalSettings.confirmTerminalClose === true &&
-                typeof window !== "undefined" &&
-                typeof window.confirm === "function" &&
-                !window.confirm("Close terminal drawer?")
-            ) {
+    const openSheetKind = useStableCallback((kind: Exclude<WorkspacePanelKind, "launcher">) => {
+        setDetailsOpen(false);
+        setSheetOpen(true);
+        setSheetTabs((prev) => {
+            const ex = prev.find((t) => t.kind === kind);
+            if (ex) {
+                setActiveSheetTabId(ex.id);
                 return prev;
             }
-            return !prev;
-        });
-    });
-
-    const handleOpenSheetToKind = useStableCallback(
-        (kind: Exclude<WorkspacePanelKind, "launcher">): void => {
-            setDetailsOpen(false);
-            setSheetOpen(true);
-            setSheetTabs((prev) => {
-                const existing = prev.find((tab) => tab.kind === kind);
-                if (existing !== undefined) {
-                    setActiveSheetTabId(existing.id);
-                    return prev;
-                }
-                const launcher = prev.find((tab) => tab.kind === "launcher");
-                if (launcher !== undefined) {
-                    setActiveSheetTabId(launcher.id);
-                    return prev.map((tab) => (tab.id === launcher.id ? { ...tab, kind } : tab));
-                }
-                const created = createWorkspaceTab(kind);
-                setActiveSheetTabId(created.id);
-                return [...prev, created];
-            });
-        },
-    );
-
-    const handleToggleSheet = useStableCallback((): void => {
-        setSheetOpen((prev) => {
-            const next = !prev;
-            if (next) {
-                setDetailsOpen(false);
-                if (sheetTabs.length === 0) {
-                    const tab = createWorkspaceTab("launcher");
-                    setSheetTabs([tab]);
-                    setActiveSheetTabId(tab.id);
-                }
+            const l = prev.find((t) => t.kind === "launcher");
+            if (l) {
+                setActiveSheetTabId(l.id);
+                return prev.map((t) => (t.id === l.id ? { ...t, kind } : t));
             }
-            return next;
+            const created = makeTab(kind);
+            setActiveSheetTabId(created.id);
+            return [...prev, created];
         });
     });
 
-    const handleAddLauncherTab = useStableCallback((): void => {
-        const tab = createWorkspaceTab("launcher");
-        setSheetTabs((prev) => [...prev, tab]);
-        setActiveSheetTabId(tab.id);
+    const toggleTerminal = useStableCallback(() => {
+        setTerminalOpen((p) =>
+            p &&
+            state.globalSettings.confirmTerminalClose &&
+            typeof window !== "undefined" &&
+            !window.confirm?.("Close terminal drawer?")
+                ? p
+                : !p,
+        );
     });
-
-    const handleOpenPanelInActiveTab = useStableCallback(
-        (kind: Exclude<WorkspacePanelKind, "launcher">): void => {
-            setSheetTabs((prev) =>
-                prev.map((tab) => (tab.id === activeSheetTabId ? { ...tab, kind } : tab)),
-            );
-        },
-    );
-
-    const handleCloseSheetTab = useStableCallback((tabId: string): void => {
-        setSheetTabs((prev) => {
-            const next = prev.filter((t) => t.id !== tabId);
-            if (next.length === 0) {
-                const fresh = createWorkspaceTab("launcher");
-                setActiveSheetTabId(fresh.id);
-                setSheetOpen(false);
-                return [fresh];
-            }
-            if (activeSheetTabId === tabId) {
-                setActiveSheetTabId(next[next.length - 1].id);
-            }
-            return next;
-        });
+    const refreshDiffAndVcs = useStableCallback((tid: string) => {
+        fetchVcs(tid);
+        void client.refreshDiff(tid).catch(() => {});
+        if (tid === activeThreadId && (compareBaseRef || diffQueryActive))
+            fetchDiff(tid, compareBaseRef, diffIgnoreWs, true);
     });
-
-    const handleTogglePinThread = useStableCallback((thread: ThreadRecord): void => {
-        const nextPinned = !(thread.pinned === true || pinnedSet.has(thread.id));
-        setPinnedIds((prev) => {
-            const next = nextPinned
-                ? prev.includes(thread.id)
-                    ? prev
-                    : [...prev, thread.id]
-                : prev.filter((id) => id !== thread.id);
-            savePinnedThreadIds(next);
-            return next;
-        });
-        void client
-            .updateThread({ threadId: thread.id, pinned: nextPinned })
-            .catch(reportCommandError);
-    });
-
-    const handleRenameThread = useStableCallback((threadId: string, title: string): void => {
-        void client.updateThread({ threadId, title }).catch(reportCommandError);
-    });
-
-    const handleArchiveThread = useStableCallback(
-        (threadId: string, archived: boolean = true): void => {
-            void client.updateThread({ threadId, archived }).catch(reportCommandError);
-        },
-    );
-
-    const handleToggleUnread = useStableCallback((threadId: string, unread: boolean): void => {
-        void client.updateThread({ threadId, unread }).catch(reportCommandError);
-    });
-
-    const handleMoveThreadProject = useStableCallback(
-        (threadId: string, projectId: string): void => {
-            void client.moveThreadProject(threadId, projectId).catch(reportCommandError);
-        },
-    );
-
-    const handleDeleteThread = useStableCallback((threadId: string): void => {
-        void client.deleteThread(threadId).catch(reportCommandError);
-    });
-
-    const handleCopyPath = useStableCallback((path: string): void => {
-        copyTextToClipboard(path);
-    });
-
-    const handleCopyThreadLink = useStableCallback((thread: ThreadRecord): void => {
-        if (typeof window !== "undefined") {
-            const url = new URL(window.location.href);
-            url.hash = `thread=${encodeURIComponent(thread.id)}`;
-            copyTextToClipboard(url.toString());
-            return;
-        }
-        copyTextToClipboard(thread.path);
-    });
-
-    const handleRunScript = useStableCallback((script: ProjectScriptRecord): void => {
-        setTerminalOpen(true);
-        setPendingScriptCommand(script.command);
-    });
-
-    const handleRunCommand = useStableCallback((command: string): void => {
-        const trimmed = command.trim();
-        if (trimmed.length === 0) {
-            return;
-        }
-        setTerminalOpen(true);
-        setPendingScriptCommand(trimmed);
-    });
-
-    const handleOpenFile = useStableCallback((path: string, _line?: number): void => {
-        setRequestedFilePath(path);
-        handleOpenSheetToKind("files");
-    });
-
-    const handleSendMessage = useStableCallback(
-        (
-            threadId: string,
-            message: string,
-            mode: InteractMode,
-            executionMode: ExecutionMode,
-            attachments?: readonly AttachmentRecord[],
-        ): void => {
-            void client
-                .sendMessage({
-                    threadId,
-                    message,
-                    mode,
-                    executionMode,
-                    ...(attachments !== undefined && attachments.length > 0 ? { attachments } : {}),
+    const cloneThread = (ov: {
+        worktree?: boolean;
+        target?: { instance: string; path: string };
+    }) => {
+        if (!activeThread) return;
+        void safe(
+            client
+                .createThread({
+                    projectId: activeThread.projectId,
+                    driverInstanceId: activeThread.driverInstanceId,
+                    model: activeThread.model,
+                    reasoningEffort: activeThread.reasoningEffort,
+                    approvalProfile: activeThread.approvalProfile,
+                    executionMode: activeThread.executionMode,
+                    worktree: ov.worktree ?? activeThread.target.worktree !== undefined,
+                    ...(ov.target ? { target: ov.target } : {}),
+                    origin: "user",
                 })
-                .catch(reportCommandError);
-        },
-    );
+                .then((r) => {
+                    const tid = extractId(r, "threadId", "thread");
+                    if (tid) selectThread(tid);
+                }),
+        );
+    };
 
-    const handleLaunchpadSend = useStableCallback(
+    const launchpadSend = useStableCallback(
         (input: {
             projectId?: string;
             driverInstanceId?: string;
             model?: string;
-            reasoningEffort?: ReasoningEffort;
-            approvalProfile?: ApprovalProfile;
-            executionMode: ExecutionMode;
+            reasoningEffort?: C.ReasoningEffort;
+            approvalProfile?: C.ApprovalProfile;
+            executionMode: C.ExecutionMode;
             message: string;
-            attachments?: readonly AttachmentRecord[];
-        }): void => {
-            const firstLine = input.message.split("\n")[0]?.trim() ?? "";
-            const title = firstLine.length > 48 ? `${firstLine.slice(0, 48)}…` : firstLine;
-
-            const resolveTargetProjectId = async (): Promise<{
-                projectId?: string;
-                worktree: boolean;
-            }> => {
-                if (input.projectId !== undefined && input.projectId.length > 0) {
-                    const project = state.projects[input.projectId];
-                    return {
-                        projectId: input.projectId,
-                        worktree:
-                            project?.gitWorktreeDefault ?? state.globalSettings.defaultWorktree,
-                    };
-                }
-                const targetInstance =
-                    state.instances.length > 0
-                        ? pickPreferredInstanceName(state.instances)
-                        : undefined;
-                const scratchRes = await client.openScratchProject(targetInstance);
-                const scratchId =
-                    extractCreatedProjectId(scratchRes) ??
-                    projects.find((p) => p.isScratch === true)?.id;
-                return { projectId: scratchId, worktree: false };
-            };
-
-            void resolveTargetProjectId()
-                .then(async ({ projectId, worktree }) => {
-                    if (projectId === undefined) {
-                        return;
+            attachments?: readonly C.AttachmentRecord[];
+        }) => {
+            const line = input.message.split("\n")[0]?.trim() ?? "";
+            const title = line.length > 48 ? `${line.slice(0, 48)}…` : line || undefined;
+            void safe(
+                (async () => {
+                    let pid = input.projectId;
+                    const worktree = pid
+                        ? (state.projects[pid]?.gitWorktreeDefault ??
+                          state.globalSettings.defaultWorktree)
+                        : false;
+                    if (!pid) {
+                        const inst = state.instances.length
+                            ? pickPreferredInstanceName(state.instances)
+                            : undefined;
+                        pid =
+                            extractId(
+                                await client.openScratchProject(inst),
+                                "projectId",
+                                "project",
+                            ) ?? projects.find((p) => p.isScratch)?.id;
                     }
-                    const resolvedDriverId =
-                        input.driverInstanceId ?? pickBestDefaultDriver(state.drivers)?.config.id;
-                    const result = await client.createThread({
-                        projectId,
-                        title: title.length > 0 ? title : undefined,
-                        driverInstanceId: resolvedDriverId,
-                        model: input.model,
-                        reasoningEffort: input.reasoningEffort,
-                        approvalProfile:
-                            input.approvalProfile ?? state.globalSettings.defaultApprovalProfile,
-                        executionMode: input.executionMode,
-                        worktree,
-                        origin: "user",
-                    });
-                    const createdId = extractCreatedThreadId(result);
-                    if (createdId !== undefined) {
-                        setActiveView("chat");
-                        setShowLaunchpad(false);
-                        client.selectThread(createdId);
+                    if (!pid) return;
+                    const tid = extractId(
+                        await client.createThread({
+                            projectId: pid,
+                            title,
+                            driverInstanceId:
+                                input.driverInstanceId ??
+                                pickBestDefaultDriver(state.drivers)?.config.id,
+                            model: input.model,
+                            reasoningEffort: input.reasoningEffort,
+                            approvalProfile:
+                                input.approvalProfile ??
+                                state.globalSettings.defaultApprovalProfile,
+                            executionMode: input.executionMode,
+                            worktree,
+                            origin: "user",
+                        }),
+                        "threadId",
+                        "thread",
+                    );
+                    if (tid) {
+                        selectThread(tid);
                         await client.sendMessage({
-                            threadId: createdId,
+                            threadId: tid,
                             message: input.message,
                             mode: "followUp",
                             executionMode: input.executionMode,
-                            ...(input.attachments !== undefined && input.attachments.length > 0
+                            ...(input.attachments?.length
                                 ? { attachments: input.attachments }
                                 : {}),
                         });
                     }
-                })
-                .catch(reportCommandError);
+                })(),
+            );
         },
     );
 
-    const handleAbortThread = useStableCallback((threadId: string): void => {
-        void client.abortThread(threadId).catch(reportCommandError);
-    });
-
-    const handleRollbackTurn = useStableCallback((threadId: string, turnId: string): void => {
-        void client.rollbackThread(threadId, turnId).catch(reportCommandError);
-    });
-
-    const handleCompactThread = useStableCallback((threadId: string): void => {
-        void client.compactThread(threadId).catch(reportCommandError);
-    });
-
-    const handleClearThread = useStableCallback((threadId: string): void => {
-        void client.clearThread(threadId).catch(reportCommandError);
-    });
-
-    const handleForkThread = useStableCallback((threadId: string): void => {
-        void client
-            .forkThread(threadId)
-            .then((result) => {
-                const forkedId = extractCreatedThreadId(result);
-                if (forkedId !== undefined) {
-                    setActiveView("chat");
-                    setShowLaunchpad(false);
-                    client.selectThread(forkedId);
-                }
-            })
-            .catch(reportCommandError);
-    });
-
-    const handleSwitchBranch = useStableCallback(
-        async (branch: string, options?: { create?: boolean }): Promise<void> => {
-            if (activeThread === undefined) {
-                return;
-            }
-            await client.switchBranch(activeThread.id, branch, {
-                ...(options?.create !== undefined ? { create: options.create } : {}),
-            });
-            fetchVcsStatus(activeThread.id);
-            void client.refreshDiff(activeThread.id).catch(() => undefined);
-            if (compareBaseRef !== undefined || diffQueryActive) {
-                fetchComparedDiff(
-                    activeThread.id,
-                    compareBaseRef,
-                    diffIgnoreWhitespace,
-                    diffQueryActive,
-                );
-            }
-        },
-    );
-
-    const handleRefreshVcs = useStableCallback((): void => {
-        fetchVcsStatus(activeThread?.id);
-    });
-
-    const handleSwitchInstance = useStableCallback((instanceName: string): void => {
-        if (activeThread === undefined || activeThread.target.instance === instanceName) {
-            return;
-        }
-        void client
-            .createThread({
-                projectId: activeThread.projectId,
-                driverInstanceId: activeThread.driverInstanceId,
-                model: activeThread.model,
-                reasoningEffort: activeThread.reasoningEffort,
-                approvalProfile: activeThread.approvalProfile,
-                executionMode: activeThread.executionMode,
-                worktree: activeThread.target.worktree !== undefined,
-                target: {
-                    instance: instanceName,
-                    path: activeThread.target.path,
-                },
-                origin: "user",
-            })
-            .then((result) => {
-                const createdId = extractCreatedThreadId(result);
-                if (createdId !== undefined) {
-                    setActiveView("chat");
-                    setShowLaunchpad(false);
-                    client.selectThread(createdId);
-                }
-            })
-            .catch(reportCommandError);
-    });
-
-    const handleToggleWorktree = useStableCallback((useWorktree: boolean): void => {
-        if (activeThread === undefined) {
-            return;
-        }
-        const currentlyWorktree = activeThread.target.worktree !== undefined;
-        if (currentlyWorktree === useWorktree) {
-            return;
-        }
-        void client
-            .createThread({
-                projectId: activeThread.projectId,
-                driverInstanceId: activeThread.driverInstanceId,
-                model: activeThread.model,
-                reasoningEffort: activeThread.reasoningEffort,
-                approvalProfile: activeThread.approvalProfile,
-                executionMode: activeThread.executionMode,
-                worktree: useWorktree,
-                origin: "user",
-            })
-            .then((result) => {
-                const createdId = extractCreatedThreadId(result);
-                if (createdId !== undefined) {
-                    setActiveView("chat");
-                    setShowLaunchpad(false);
-                    client.selectThread(createdId);
-                }
-            })
-            .catch(reportCommandError);
-    });
-
-    const handleTerminateThread = useStableCallback((threadId: string): void => {
-        void client.terminateThread(threadId, "Terminated from WebUI").catch(reportCommandError);
-    });
-
-    const handleSelectModel = useStableCallback(
-        (threadId: string, driverInstanceId: string, model?: string): void => {
-            void client.switchDriver(threadId, driverInstanceId, model).catch(reportCommandError);
-        },
-    );
-
-    const handleToggleFavoriteModel = useStableCallback(
-        (driverInstanceId: string, model: string): void => {
-            void client.toggleFavoriteModel(driverInstanceId, model).catch(reportCommandError);
-        },
-    );
-
-    const handleChangeReasoningEffort = useStableCallback(
-        (threadId: string, reasoningEffort: ReasoningEffort): void => {
-            void client.updateThread({ threadId, reasoningEffort }).catch(reportCommandError);
-        },
-    );
-
-    const handleChangeApprovalProfile = useStableCallback(
-        (threadId: string, approvalProfile: ApprovalProfile): void => {
-            void client.updateThread({ threadId, approvalProfile }).catch(reportCommandError);
-        },
-    );
-
-    const handleChangeExecutionMode = useStableCallback(
-        (threadId: string, executionMode: ExecutionMode): void => {
-            void client.updateThread({ threadId, executionMode }).catch(reportCommandError);
-        },
-    );
-
-    const handleSteerQueuedTurn = useStableCallback(
-        (threadId: string, turnId: string, message: string): void => {
-            const thread = state.threads[threadId];
-            void client
-                .cancelQueuedTurn(threadId, turnId)
-                .then(() =>
-                    client.sendMessage({
-                        threadId,
-                        message,
-                        mode: "steer",
-                        executionMode:
-                            thread?.executionMode ?? state.globalSettings.defaultExecutionMode,
-                    }),
-                )
-                .catch(reportCommandError);
-        },
-    );
-
-    const handleEditQueuedTurn = useStableCallback(
-        (threadId: string, turnId: string, message: string): void => {
-            void client.editQueuedTurn(threadId, turnId, message).catch(reportCommandError);
-        },
-    );
-
-    const handleCancelQueuedTurn = useStableCallback((threadId: string, turnId: string): void => {
-        void client.cancelQueuedTurn(threadId, turnId).catch(reportCommandError);
-    });
-
-    const handleResolveApproval = useStableCallback(
-        async (payload: ResolveApprovalPayload): Promise<void> => {
-            try {
-                await client.resolveApproval(payload.approvalId, payload.decision, undefined, {
-                    rulePattern: payload.rulePattern,
-                    ruleLabel: payload.ruleLabel,
-                });
-            } catch (err: unknown) {
-                reportCommandError(err);
-            }
-        },
-    );
-
-    const handleAnswerQuestion = useStableCallback(
-        async (payload: AnswerQuestionPayload): Promise<void> => {
-            try {
-                await client.answerQuestion(payload.questionId, {
-                    selectedOptionIds: payload.selectedOptionIds,
-                    answer: payload.answer,
-                    cancelled: payload.cancelled,
-                });
-            } catch (err: unknown) {
-                reportCommandError(err);
-            }
-        },
-    );
-
-    const handleResync = useStableCallback((): void => {
-        if (state.connectionState === "connected") {
-            client.resync();
-        } else {
-            client.connect();
-        }
-    });
-
-    const handleProbeConnection = useStableCallback((): void => {
-        void client.probeConnection();
-    });
-
-    const handleApplyToken = useStableCallback((token: string): void => {
-        setStoredToken(token);
-        client.disconnect();
-        client.connect();
-    });
-
-    const handleClearToken = useStableCallback((): void => {
-        setStoredToken(undefined);
-        client.disconnect();
-        client.connect();
-    });
-
-    const handleAddDiffComment = useStableCallback(
-        (
-            threadId: string,
-            filePath: string,
-            line: number,
-            body: string,
-            sendToAgent: boolean,
-        ): void => {
-            void client
-                .addDiffComment({
-                    threadId,
-                    filePath,
-                    line,
-                    body,
-                    sendToAgent,
-                })
-                .catch(reportCommandError);
-        },
-    );
-
-    const handleResolveDiffComment = useStableCallback(
-        (threadId: string, commentId: string, resolved: boolean): void => {
-            void client.resolveDiffComment(threadId, commentId, resolved).catch(reportCommandError);
-        },
-    );
-
-    const handleEditDiffComment = useStableCallback(
-        (threadId: string, commentId: string, body: string): void => {
-            void client.editDiffComment(threadId, commentId, body).catch(reportCommandError);
-        },
-    );
-
-    const handleDeleteDiffComment = useStableCallback(
-        (threadId: string, commentId: string): void => {
-            void client.deleteDiffComment(threadId, commentId).catch(reportCommandError);
-        },
-    );
-
-    const handleRefreshDiff = useStableCallback((threadId: string): void => {
-        void client.refreshDiff(threadId).catch(reportCommandError);
-        if ((compareBaseRef !== undefined || diffQueryActive) && threadId === activeThread?.id) {
-            fetchComparedDiff(threadId, compareBaseRef, diffIgnoreWhitespace, diffQueryActive);
-        }
-    });
-
-    const handleToggleDiffIgnoreWhitespace = useStableCallback((ignore: boolean): void => {
-        setDiffIgnoreWhitespace(ignore);
-        setDiffQueryActive(true);
-        if (activeThreadId !== undefined) {
-            fetchComparedDiff(activeThreadId, compareBaseRef, ignore, true);
-        }
-    });
-
-    const handleSendReviewToAgent = useStableCallback(
-        (threadId: string, reviewPrompt: string): void => {
-            const targetThread = state.threads[threadId];
-            void client
-                .sendMessage({
-                    threadId,
-                    message: reviewPrompt,
-                    mode: "followUp",
-                    executionMode:
-                        targetThread?.executionMode ?? state.globalSettings.defaultExecutionMode,
-                })
-                .catch(reportCommandError);
-        },
-    );
-
-    const refreshDiffAndVcs = useStableCallback((threadId: string): void => {
-        fetchVcsStatus(threadId);
-        void client.refreshDiff(threadId).catch(() => undefined);
-        if (threadId === activeThreadId && (compareBaseRef !== undefined || diffQueryActive)) {
-            fetchComparedDiff(threadId, compareBaseRef, diffIgnoreWhitespace, true);
-        }
-    });
-
-    const handleStageChanges = useStableCallback(
-        async (threadId: string, paths?: readonly string[]): Promise<VcsMutationResult> => {
-            const result = await client.stageThreadChanges(threadId, paths);
-            refreshDiffAndVcs(threadId);
-            return result;
-        },
-    );
-
-    const handleUnstageChanges = useStableCallback(
-        async (threadId: string, paths?: readonly string[]): Promise<VcsMutationResult> => {
-            const result = await client.unstageThreadChanges(threadId, paths);
-            refreshDiffAndVcs(threadId);
-            return result;
-        },
-    );
-
-    const handleDiscardChanges = useStableCallback(
-        async (threadId: string, paths: readonly string[]): Promise<VcsMutationResult> => {
-            const result = await client.discardThreadChanges(threadId, paths);
-            refreshDiffAndVcs(threadId);
-            return result;
-        },
-    );
-
-    const handleCommitChanges = useStableCallback(
-        async (
-            threadId: string,
-            message: string,
-            stageAll?: boolean,
-        ): Promise<VcsMutationResult> => {
-            const result = await client.commitThreadChanges(threadId, message, stageAll);
-            refreshDiffAndVcs(threadId);
-            return result;
-        },
-    );
-
-    const handleUpsertDriver = useStableCallback(
-        async (config: DriverInstanceConfig): Promise<void> => {
-            await client.upsertDriver(config);
-        },
-    );
-
-    const handleDeleteDriver = useStableCallback(
-        async (driverInstanceId: string): Promise<void> => {
-            try {
-                await client.deleteDriver(driverInstanceId);
-            } catch (err: unknown) {
-                reportCommandError(err);
-            }
-        },
-    );
-
-    const handleProbeDrivers = useStableCallback(
-        async (driverInstanceId?: string): Promise<void> => {
-            try {
-                await client.probeDrivers(driverInstanceId);
-            } catch (err: unknown) {
-                reportCommandError(err);
-            }
-        },
-    );
-
-    const handleRefreshDriverModels = useStableCallback(
-        async (driverInstanceId: string): Promise<void> => {
-            try {
-                await client.refreshDriverModels(driverInstanceId);
-            } catch (err: unknown) {
-                reportCommandError(err);
-            }
-        },
-    );
-
-    const handleRefreshDriverUsage = useStableCallback(
-        async (driverInstanceId: string): Promise<void> => {
-            try {
-                await client.refreshDriverUsage(driverInstanceId);
-            } catch (err: unknown) {
-                reportCommandError(err);
-            }
-        },
-    );
-
-    const handleUpdateProject = useStableCallback(
-        async (payload: ProjectUpdatePayload): Promise<void> => {
-            await client.updateProject(payload);
-        },
-    );
-
-    const handleDeleteProject = useStableCallback(async (projectId: string): Promise<void> => {
-        try {
-            await client.deleteProject(projectId);
-        } catch (err: unknown) {
-            reportCommandError(err);
-        }
-    });
-
-    const handleUpsertMemory = useStableCallback(
-        async (input: {
-            scope: MemoryScope;
-            projectId?: string;
-            threadId?: string;
-            key: string;
-            title: string;
-            content: string;
-            tags: string[];
-            sourceThreadPath?: string;
-        }): Promise<void> => {
-            await client.upsertMemory(input);
-        },
-    );
-
-    const handleDeleteMemory = useStableCallback(async (memoryId: string): Promise<void> => {
-        try {
-            await client.deleteMemory(memoryId);
-        } catch (err: unknown) {
-            reportCommandError(err);
-        }
-    });
-
-    const handleUpsertSchedule = useStableCallback(
-        async (input: ScheduleUpsertPayload): Promise<void> => {
-            await client.upsertSchedule(input);
-        },
-    );
-
-    const handleDeleteSchedule = useStableCallback(async (scheduleId: string): Promise<void> => {
-        try {
-            await client.deleteSchedule(scheduleId);
-        } catch (err: unknown) {
-            reportCommandError(err);
-        }
-    });
-
-    const handleTriggerSchedule = useStableCallback(async (scheduleId: string): Promise<void> => {
-        try {
-            await client.triggerSchedule(scheduleId);
-        } catch (err: unknown) {
-            reportCommandError(err);
-        }
-    });
-
-    const handleBrowseDirectory = useStableCallback(
-        (input: {
-            instance?: string;
-            path?: string;
-            includeHidden?: boolean;
-        }): Promise<DirectoryBrowseResponse> => client.browseDirectory(input),
-    );
-
-    const handleBrowseDirectoriesForSettings = useStableCallback(
-        (instance: string, path?: string): Promise<DirectoryBrowseResponse> =>
-            client.browseDirectory({ instance, path }),
-    );
-
-    const handleUpdateGlobalSettings = useStableCallback(
-        async (patch: GlobalSettingsPatch): Promise<void> => {
-            await client.updateGlobalSettings(patch);
-        },
-    );
-
-    const handleResetGlobalSettings = useStableCallback(async (): Promise<void> => {
-        await client.resetGlobalSettings();
-    });
-
-    const handleUpsertBot = useStableCallback(
-        async (
-            bot: Omit<BotConfigRecord, "id" | "createdAt" | "updatedAt"> & { readonly id?: string },
-        ): Promise<void> => {
-            await client.upsertBot(bot);
-        },
-    );
-
-    const handleDeleteBot = useStableCallback(async (botId: string): Promise<void> => {
-        await client.deleteBot(botId);
-    });
-
-    const handleSetBotEnabled = useStableCallback(
-        async (botId: string, enabled: boolean): Promise<void> => {
-            await client.setBotEnabled(botId, enabled);
-        },
-    );
-
-    const handleTestBot = useStableCallback((botId: string): Promise<JsonValue> =>
-        client.testBot(botId),
-    );
-
-    const handleCreateBotSession = useStableCallback(
-        async (input: CreateBotSessionInput): Promise<string | undefined> => {
-            const resolvedDriverId =
-                input.driverInstanceId ?? pickBestDefaultDriver(state.drivers)?.config.id;
-            const result = await createThread({
+    const createBotSession = useStableCallback(async (input: CreateBotSessionInput) => {
+        const drv = input.driverInstanceId ?? pickBestDefaultDriver(state.drivers)?.config.id;
+        return extractId(
+            await createThread({
                 projectId: input.projectId,
                 title: input.name,
                 origin: "bot",
                 isBot: true,
                 botPersona: {
                     name: input.name,
-                    ...(input.description !== undefined ? { description: input.description } : {}),
-                    ...(input.systemPrompt !== undefined
-                        ? { systemPrompt: input.systemPrompt }
-                        : {}),
+                    ...(input.description ? { description: input.description } : {}),
+                    ...(input.systemPrompt ? { systemPrompt: input.systemPrompt } : {}),
                     enabled: true,
                 },
-                ...(resolvedDriverId !== undefined ? { driverInstanceId: resolvedDriverId } : {}),
-                ...(input.model !== undefined ? { model: input.model } : {}),
+                ...(drv ? { driverInstanceId: drv } : {}),
+                ...(input.model ? { model: input.model } : {}),
                 approvalProfile:
                     input.approvalProfile ?? state.globalSettings.defaultApprovalProfile,
                 executionMode: input.executionMode ?? state.globalSettings.defaultExecutionMode,
                 worktree: false,
-            });
-            return extractCreatedThreadId(result);
-        },
-    );
-
-    const handleUpdateThreadBot = useStableCallback(
-        async (
-            threadId: string,
-            patch: { title?: string; isBot?: boolean; botPersona?: BotPersona | null },
-        ): Promise<void> => {
-            await updateThread({ threadId, ...patch });
-        },
-    );
-
-    const handleUpsertTrigger = useStableCallback(
-        async (input: UpsertTriggerInput): Promise<void> => {
-            await upsertTrigger(input);
-        },
-    );
-
-    const handleDeleteTrigger = useStableCallback(async (triggerId: string): Promise<void> => {
-        try {
-            await deleteTrigger(triggerId);
-        } catch (err: unknown) {
-            reportCommandError(err);
-        }
+            }),
+            "threadId",
+            "thread",
+        );
     });
-
-    const handleSetTriggerEnabled = useStableCallback(
-        async (triggerId: string, enabled: boolean): Promise<void> => {
-            try {
-                await setTriggerEnabled(triggerId, enabled);
-            } catch (err: unknown) {
-                reportCommandError(err);
-            }
-        },
-    );
-
-    const handleFireTrigger = useStableCallback(async (triggerId: string): Promise<void> => {
-        try {
-            await fireTrigger(triggerId);
-        } catch (err: unknown) {
-            reportCommandError(err);
-        }
-    });
-
-    const handleUpsertChannelBinding = useStableCallback(
-        async (input: UpsertChannelBindingInput): Promise<void> => {
-            await upsertChannelBinding(input);
-        },
-    );
-
-    const handleDeleteChannelBinding = useStableCallback(
-        async (bindingId: string): Promise<void> => {
-            try {
-                await deleteChannelBinding(bindingId);
-            } catch (err: unknown) {
-                reportCommandError(err);
-            }
-        },
-    );
-
-    const handlePromoteToBot = useStableCallback(async (thread: ThreadRecord): Promise<void> => {
-        try {
-            await updateThread({
-                threadId: thread.id,
-                isBot: true,
-                botPersona: thread.botPersona ?? {
-                    name: thread.title,
-                    enabled: true,
-                },
-            });
-        } catch (err: unknown) {
-            reportCommandError(err);
-        }
-    });
-
-    const handleManageInBots = useStableCallback((threadId: string): void => {
-        setSelectedBotSessionId(threadId);
-        setActiveView("bots");
-        setSheetOpen(false);
-        setMobileSidebarOpen(false);
-    });
-
-    const handleInitGitProject = useStableCallback(
-        async (input: { name: string; instance?: string; parentDir?: string }): Promise<void> => {
-            await client.initGitProject(input);
-        },
-    );
-
-    const handleCloneGitProject = useStableCallback(
-        async (input: {
-            url: string;
-            instance?: string;
-            parentDir?: string;
-            name?: string;
-        }): Promise<void> => {
-            await client.cloneGitProject(input);
-        },
-    );
-
-    const handleSearchMessages = useStableCallback((query: string): Promise<ThreadRecord[]> =>
-        client.searchThreads({ query, limit: 20 }),
-    );
-
-    const handleCreateProjectFromPalette = useStableCallback(
-        async (input: {
-            name: string;
-            instance: string;
-            path: string;
-            gitWorktreeDefault?: boolean;
-        }): Promise<void> => {
-            await client.createProject({
-                name: input.name,
-                target: {
-                    instance: input.instance,
-                    path: input.path,
-                },
-                gitWorktreeDefault: input.gitWorktreeDefault ?? false,
-            });
-        },
-    );
-
-    const handleCreateProject = useStableCallback(
-        async (input: {
-            name: string;
-            instance: string;
-            path: string;
-            defaultDriverInstanceId?: string;
-            gitWorktreeDefault: boolean;
-            instructions?: string;
-        }): Promise<void> => {
-            await client.createProject({
-                name: input.name,
-                target: {
-                    instance: input.instance,
-                    path: input.path,
-                },
-                defaultDriverInstanceId: input.defaultDriverInstanceId,
-                gitWorktreeDefault: input.gitWorktreeDefault,
-                instructions: input.instructions,
-            });
-        },
-    );
-
-    const handleCreateThread = useStableCallback(
-        async (input: {
-            projectId: string;
-            title?: string;
-            driverInstanceId?: string;
-            model?: string;
-            approvalProfile?: ApprovalProfile;
-            executionMode: ExecutionMode;
-            worktree: boolean;
-        }): Promise<void> => {
-            const resolvedDriverId =
-                input.driverInstanceId ?? pickBestDefaultDriver(state.drivers)?.config.id;
-            const result = await client.createThread({
-                projectId: input.projectId,
-                title: input.title,
-                driverInstanceId: resolvedDriverId,
-                model: input.model,
-                approvalProfile: input.approvalProfile,
-                executionMode: input.executionMode,
-                worktree: input.worktree,
-                origin: "user",
-            });
-            const createdId = extractCreatedThreadId(result);
-            if (createdId !== undefined) {
-                setActiveView("chat");
-                setShowLaunchpad(false);
-                client.selectThread(createdId);
-            }
-        },
-    );
-
-    const handleSendSideChat = useStableCallback(
-        async (message: string, sideThreadId?: string): Promise<void> => {
-            if (sideThreadId !== undefined) {
-                const target = state.threads[sideThreadId];
-                await client.sendMessage({
-                    threadId: sideThreadId,
-                    message,
-                    mode: "followUp",
-                    executionMode:
-                        target?.executionMode ??
-                        activeThread?.executionMode ??
-                        state.globalSettings.defaultExecutionMode,
-                });
-                return;
-            }
-            if (activeThread === undefined) {
-                throw new Error("Select a session to start a side chat.");
-            }
-            const result = await client.createThread({
-                projectId: activeThread.projectId,
-                sid: activeThread.sid,
-                parentThreadId: activeThread.id,
-                name: "side-chat",
-                title: "Side Chat",
-                origin: "user",
-                driverInstanceId: activeThread.driverInstanceId,
-                model: activeThread.model,
-                executionMode: activeThread.executionMode,
-                worktree: false,
-            });
-            const createdId = extractCreatedThreadId(result);
-            if (createdId !== undefined) {
-                await client.sendMessage({
-                    threadId: createdId,
-                    message,
-                    mode: "followUp",
-                    executionMode: activeThread.executionMode,
-                });
-            }
-        },
-    );
-
-    const handleSpawnChild = useStableCallback(
-        async (input: {
-            parentThread: ThreadRecord;
-            name: string;
-            driverInstanceId?: string;
-            task: string;
-            worktree: boolean;
-            executionMode: ExecutionMode;
-        }): Promise<void> => {
-            const result = await client.createThread({
-                projectId: input.parentThread.projectId,
-                sid: input.parentThread.sid,
-                parentThreadId: input.parentThread.id,
-                name: input.name,
-                title: input.name,
-                origin: "user",
-                driverInstanceId: input.driverInstanceId,
-                executionMode: input.executionMode,
-                worktree: input.worktree,
-            });
-            const createdId = extractCreatedThreadId(result);
-            if (createdId !== undefined) {
-                setActiveView("chat");
-                setShowLaunchpad(false);
-                client.selectThread(createdId);
-                if (input.task.length > 0) {
-                    await client.sendMessage({
-                        threadId: createdId,
-                        message: input.task,
-                        mode: "followUp",
-                        executionMode: input.executionMode,
-                    });
-                }
-            }
-        },
-    );
-
-    const handleListWorkspaceFiles = useStableCallback(
-        async (threadId: string, query?: string): Promise<string[]> => {
-            const res = await client.listWorkspaceFiles(threadId, query, 60);
-            return res.files;
-        },
-    );
-
-    const handleReadWorkspaceFile = useStableCallback((threadId: string, path: string) =>
-        client.readWorkspaceFile(threadId, path),
-    );
-
-    const handleUploadAttachment = useStableCallback(
-        (input: { name: string; mimeType: string; dataBase64: string }) =>
-            client.uploadAttachment(input),
-    );
-
-    const handleRunTerminalCommand = useStableCallback((threadId: string, command: string) =>
-        client.runTerminalCommand(threadId, command),
-    );
 
     const effectiveDiffFiles = useMemo(() => {
-        if ((compareBaseRef !== undefined || diffQueryActive) && comparedDiffFiles !== undefined) {
-            return comparedDiffFiles;
-        }
-        if (activeDetail === undefined) {
-            return [];
-        }
-        if (activeDetail.diff.length > 0) {
-            return activeDetail.diff;
-        }
-        return extractDiffFilesFromItems(activeDetail.items);
-    }, [compareBaseRef, diffQueryActive, comparedDiffFiles, activeDetail]);
-
+        if ((compareBaseRef || diffQueryActive) && comparedDiff) return comparedDiff;
+        if (!activeDetail) return [];
+        return activeDetail.diff.length
+            ? activeDetail.diff
+            : extractDiffFilesFromItems(activeDetail.items);
+    }, [compareBaseRef, diffQueryActive, comparedDiff, activeDetail]);
     const sideThreads = useMemo(
         () =>
-            activeThread !== undefined
+            activeThread
                 ? threads.filter(
-                      (thread) =>
-                          thread.parentThreadId === activeThread.id && thread.lifecycle === "alive",
+                      (t) => t.parentThreadId === activeThread.id && t.lifecycle === "alive",
                   )
                 : [],
         [activeThread, threads],
     );
-
-    const diffComments = activeDetail?.diffComments ?? [];
-
     const mergedTriggers = useMemo(() => {
-        const byId = new Map(state.triggers.map((t) => [t.id, t]));
-        if (activeDetail !== undefined) {
-            for (const trig of activeDetail.triggers) {
-                byId.set(trig.id, trig);
-            }
-        }
-        return Array.from(byId.values());
+        const m = new Map(state.triggers.map((t) => [t.id, t]));
+        activeDetail?.triggers.forEach((t) => m.set(t.id, t));
+        return [...m.values()];
     }, [state.triggers, activeDetail]);
-
-    const mergedChannelBindings = useMemo(() => {
-        const byId = new Map(state.channelBindings.map((b) => [b.id, b]));
-        if (activeDetail !== undefined) {
-            for (const binding of activeDetail.channelBindings) {
-                byId.set(binding.id, binding);
-            }
-        }
-        return Array.from(byId.values());
+    const mergedBindings = useMemo(() => {
+        const m = new Map(state.channelBindings.map((b) => [b.id, b]));
+        activeDetail?.channelBindings.forEach((b) => m.set(b.id, b));
+        return [...m.values()];
     }, [state.channelBindings, activeDetail]);
 
-    const threadAutomationContextValue = useMemo(
+    const automationCtx = useMemo(
         () => ({
             triggers: mergedTriggers,
-            channelBindings: mergedChannelBindings,
+            channelBindings: mergedBindings,
             bots: state.bots,
-            onSetTriggerEnabled: handleSetTriggerEnabled,
-            onFireTrigger: handleFireTrigger,
-            onDeleteTrigger: handleDeleteTrigger,
-            onPromoteToBot: handlePromoteToBot,
-            onManageInBots: handleManageInBots,
+            onSetTriggerEnabled: (id: string, en: boolean) => {
+                void safe(setTriggerEnabled(id, en));
+            },
+            onFireTrigger: (id: string) => {
+                void safe(fireTrigger(id));
+            },
+            onDeleteTrigger: (id: string) => {
+                void safe(deleteTrigger(id));
+            },
+            onPromoteToBot: (t: C.ThreadRecord) => {
+                void safe(
+                    updateThread({
+                        threadId: t.id,
+                        isBot: true,
+                        botPersona: t.botPersona ?? { name: t.title, enabled: true },
+                    }),
+                );
+            },
+            onManageInBots: (tid: string) => {
+                setSelectedBotSessionId(tid);
+                setActiveView("bots");
+                setSheetOpen(false);
+                setMobileSidebarOpen(false);
+            },
         }),
         [
             mergedTriggers,
-            mergedChannelBindings,
+            mergedBindings,
             state.bots,
-            handleSetTriggerEnabled,
-            handleFireTrigger,
-            handleDeleteTrigger,
-            handlePromoteToBot,
-            handleManageInBots,
+            safe,
+            setTriggerEnabled,
+            fireTrigger,
+            deleteTrigger,
+            updateThread,
         ],
     );
 
     const effectiveSheetOpen = sheetOpen && activeView !== "bots";
-
     const shellClasses = [
         "workspace-shell",
-        sidebarCollapsed ? "workspace-shell--sidebar-collapsed" : undefined,
+        sidebarCollapsed ? "workspace-shell--sidebar-collapsed" : "",
         effectiveSheetOpen
             ? sheetWide
                 ? "workspace-shell--sheet-wide"
                 : "workspace-shell--sheet-open"
             : "workspace-shell--sheet-closed",
     ]
-        .filter((part): part is string => Boolean(part))
+        .filter(Boolean)
         .join(" ");
+
+    const changeTheme = (next: ThemeMode) => {
+        setTheme(next);
+        applyTheme(next);
+    };
+    const toggleTheme = () => changeTheme(theme === "dark" ? "light" : "dark");
+    const toggleSidebar = () => setSidebarCollapsed((p) => !p);
+    const openNewThread = (projectId?: string) => setModal({ kind: "new-thread", projectId });
+    const openProjectSettings = (projectId: string, subTab: ProjectSettingsSectionId = "general") =>
+        setModal({ kind: "project-settings", projectId, subTab });
+    const openAddProject = () => setModal({ kind: "palette", view: "add-project" });
+    const runSafe =
+        <A extends unknown[]>(fn: (...args: A) => Promise<unknown>) =>
+        (...args: A) => {
+            void safe(fn(...args));
+        };
+    const runVoid =
+        <A extends unknown[]>(fn: (...args: A) => Promise<unknown>) =>
+        async (...args: A) => {
+            await fn(...args);
+        };
+    const openSettings = (tab: SettingsTabId) => setModal({ kind: "settings", tab });
+    const openSpawnActive = () => {
+        if (activeThread) setModal({ kind: "spawn", parentThread: activeThread });
+    };
+    const togglePin = (t: C.ThreadRecord) => {
+        const nextPinned = !(t.pinned || pinnedSet.has(t.id));
+        setPinnedIds((prev) => {
+            const next = nextPinned
+                ? prev.includes(t.id)
+                    ? prev
+                    : [...prev, t.id]
+                : prev.filter((id) => id !== t.id);
+            savePinnedThreadIds(next);
+            return next;
+        });
+        void safe(client.updateThread({ threadId: t.id, pinned: nextPinned }));
+    };
+    const copyThreadLink = (t: C.ThreadRecord) => {
+        if (typeof window !== "undefined") {
+            const u = new URL(window.location.href);
+            u.hash = `thread=${encodeURIComponent(t.id)}`;
+            copyClip(u.toString());
+        } else copyClip(t.path);
+    };
+    const runScript = (s: C.ProjectScriptRecord) => {
+        setTerminalOpen(true);
+        setPendingScript(s.command);
+    };
+    const openFile = (p: string) => {
+        setRequestedFilePath(p);
+        openSheetKind("files");
+    };
+    const openBotsView = () => {
+        closeModal();
+        setSheetOpen(false);
+        setActiveView("bots");
+    };
+    const resync = () =>
+        state.connectionState === "connected" ? client.resync() : client.connect();
+    const forkThread = (id: string) => {
+        void safe(
+            client.forkThread(id).then((r) => {
+                const fid = extractId(r, "threadId", "thread");
+                if (fid) selectThread(fid);
+            }),
+        );
+    };
+    const toggleSheet = () =>
+        setSheetOpen((prev) => {
+            if (!prev) {
+                setDetailsOpen(false);
+                if (!sheetTabs.length) {
+                    const t = makeTab("launcher");
+                    setSheetTabs([t]);
+                    setActiveSheetTabId(t.id);
+                }
+            }
+            return !prev;
+        });
+    const settingsModalProps =
+        modal.kind === "settings"
+            ? { initialTab: modal.tab }
+            : modal.kind === "project-settings" && state.projects[modal.projectId]
+              ? {
+                    initialTab: "projects" as const,
+                    initialProjectId: modal.projectId,
+                    initialProjectSection: modal.subTab,
+                }
+              : undefined;
 
     return (
         <div
@@ -1907,31 +827,42 @@ function HarnessWorkspace({ client: injectedClient }: AppProps) {
                 theme={theme}
                 collapsed={sidebarCollapsed}
                 mobileOpen={mobileSidebarOpen}
-                onSelectThread={handleSelectThread}
-                onOpenLaunchpad={handleOpenLaunchpad}
-                onOpenBots={handleOpenBots}
-                onToggleTheme={handleToggleTheme}
-                onToggleCollapse={() => setSidebarCollapsed((prev) => !prev)}
-                onOpenNewThread={(projectId) => {
-                    setNewThreadProjectId(projectId);
-                    setNewThreadOpen(true);
+                onSelectThread={selectThread}
+                onOpenLaunchpad={() => {
+                    setActiveView("chat");
+                    setShowLaunchpad(true);
+                    setFindOpen(false);
                 }}
-                onOpenNewProject={() => handleOpenCommandPalette("add-project")}
-                onOpenProjectSettings={(projectId) =>
-                    handleOpenProjectSettings(projectId, "general")
+                onOpenBots={() => {
+                    setActiveView("bots");
+                    setSheetOpen(false);
+                    setMobileSidebarOpen(false);
+                }}
+                onToggleTheme={toggleTheme}
+                onToggleCollapse={toggleSidebar}
+                onOpenNewThread={openNewThread}
+                onOpenNewProject={openAddProject}
+                onOpenProjectSettings={openProjectSettings}
+                onDeleteProject={runSafe(client.deleteProject)}
+                onOpenSettings={openSettings}
+                onTogglePinThread={togglePin}
+                onRenameThread={(threadId, title) =>
+                    void safe(client.updateThread({ threadId, title }))
                 }
-                onDeleteProject={(projectId) => void handleDeleteProject(projectId)}
-                onOpenSettings={handleOpenSettings}
-                onTogglePinThread={handleTogglePinThread}
-                onRenameThread={handleRenameThread}
-                onSpawnSubagent={(thread) => setSpawnParentThread(thread)}
-                onArchiveThread={handleArchiveThread}
-                onUnarchiveThread={(threadId) => handleArchiveThread(threadId, false)}
-                onToggleUnread={handleToggleUnread}
-                onMoveThreadProject={handleMoveThreadProject}
-                onCopyThreadLink={handleCopyThreadLink}
-                onDeleteThread={handleDeleteThread}
-                onCopyPath={handleCopyPath}
+                onSpawnSubagent={(parentThread) => setModal({ kind: "spawn", parentThread })}
+                onArchiveThread={(threadId, archived = true) =>
+                    void safe(client.updateThread({ threadId, archived }))
+                }
+                onUnarchiveThread={(threadId) =>
+                    void safe(client.updateThread({ threadId, archived: false }))
+                }
+                onToggleUnread={(threadId, unread) =>
+                    void safe(client.updateThread({ threadId, unread }))
+                }
+                onMoveThreadProject={runSafe(client.moveThreadProject)}
+                onCopyThreadLink={copyThreadLink}
+                onDeleteThread={runSafe(client.deleteThread)}
+                onCopyPath={copyClip}
                 onCloseMobile={() => setMobileSidebarOpen(false)}
             />
 
@@ -1945,27 +876,29 @@ function HarnessWorkspace({ client: injectedClient }: AppProps) {
                         botThreads={botThreads}
                         allThreads={threads}
                         triggers={mergedTriggers}
-                        channelBindings={mergedChannelBindings}
+                        channelBindings={mergedBindings}
                         initialSelectedSessionId={selectedBotSessionId}
-                        onCreateBotSession={handleCreateBotSession}
-                        onUpdateThreadBot={handleUpdateThreadBot}
-                        onUpsertTrigger={handleUpsertTrigger}
-                        onDeleteTrigger={handleDeleteTrigger}
-                        onSetTriggerEnabled={handleSetTriggerEnabled}
-                        onFireTrigger={handleFireTrigger}
-                        onUpsertChannelBinding={handleUpsertChannelBinding}
-                        onDeleteChannelBinding={handleDeleteChannelBinding}
-                        onUpsertBot={handleUpsertBot}
-                        onDeleteBot={handleDeleteBot}
-                        onSetBotEnabled={handleSetBotEnabled}
-                        onTestBot={handleTestBot}
-                        onSelectThread={handleSelectThread}
+                        onCreateBotSession={createBotSession}
+                        onUpdateThreadBot={(threadId, patch) =>
+                            updateThread({ threadId, ...patch }).then(() => undefined)
+                        }
+                        onUpsertTrigger={runVoid(upsertTrigger)}
+                        onDeleteTrigger={(id) => safe(deleteTrigger(id))}
+                        onSetTriggerEnabled={(id, en) => safe(setTriggerEnabled(id, en))}
+                        onFireTrigger={(id) => safe(fireTrigger(id))}
+                        onUpsertChannelBinding={runVoid(upsertChannelBinding)}
+                        onDeleteChannelBinding={(id) => safe(deleteChannelBinding(id))}
+                        onUpsertBot={runVoid(client.upsertBot)}
+                        onDeleteBot={runVoid(client.deleteBot)}
+                        onSetBotEnabled={runVoid(client.setBotEnabled)}
+                        onTestBot={client.testBot}
+                        onSelectThread={selectThread}
                         onOpenMobileSidebar={() => setMobileSidebarOpen(true)}
                         onBackToThreads={() => setActiveView("chat")}
                     />
                 </Suspense>
             ) : (
-                <ThreadAutomationContext.Provider value={threadAutomationContextValue}>
+                <ThreadAutomationContext.Provider value={automationCtx}>
                     <ChatView
                         connectionState={state.connectionState}
                         connectionError={state.connectionError}
@@ -1985,75 +918,154 @@ function HarnessWorkspace({ client: injectedClient }: AppProps) {
                         diffFiles={effectiveDiffFiles}
                         vcsStatus={vcsStatus}
                         vcsLoading={vcsLoading}
-                        terminalWsUrl={terminalConnection.wsUrl}
-                        terminalToken={terminalConnection.token}
+                        terminalWsUrl={termConn.wsUrl}
+                        terminalToken={termConn.token}
                         sidebarCollapsed={sidebarCollapsed}
                         detailsOpen={detailsOpen}
                         terminalOpen={terminalOpen}
                         sheetOpen={sheetOpen}
-                        pendingScriptCommand={pendingScriptCommand}
+                        pendingScriptCommand={pendingScript}
                         findOpen={findOpen}
                         onCloseFind={() => setFindOpen(false)}
-                        onSelectThread={handleSelectThread}
-                        onSendMessage={handleSendMessage}
-                        onLaunchpadSend={handleLaunchpadSend}
-                        onOpenScratchSession={handleOpenScratchSession}
-                        onAbortThread={handleAbortThread}
-                        onRollbackTurn={handleRollbackTurn}
-                        onCompactThread={handleCompactThread}
-                        onClearThread={handleClearThread}
-                        onForkThread={handleForkThread}
-                        onSelectModel={handleSelectModel}
-                        onToggleFavoriteModel={handleToggleFavoriteModel}
-                        onRefreshDriverModels={handleRefreshDriverModels}
-                        onRefreshDriverUsage={handleRefreshDriverUsage}
-                        onChangeReasoningEffort={handleChangeReasoningEffort}
-                        onChangeApprovalProfile={handleChangeApprovalProfile}
-                        onChangeExecutionMode={handleChangeExecutionMode}
-                        onSteerQueuedTurn={handleSteerQueuedTurn}
-                        onEditQueuedTurn={handleEditQueuedTurn}
-                        onCancelQueuedTurn={handleCancelQueuedTurn}
-                        onResolveApproval={handleResolveApproval}
-                        onAnswerQuestion={handleAnswerQuestion}
-                        onSearchWorkspaceFiles={handleListWorkspaceFiles}
-                        onUploadAttachment={handleUploadAttachment}
-                        onRunTerminalCommand={handleRunTerminalCommand}
-                        onRunScript={handleRunScript}
-                        onConsumePendingScript={() => setPendingScriptCommand(undefined)}
-                        onSwitchBranch={handleSwitchBranch}
-                        onRefreshVcs={handleRefreshVcs}
-                        onSwitchInstance={handleSwitchInstance}
-                        onToggleWorktree={handleToggleWorktree}
-                        onOpenFile={handleOpenFile}
-                        onRunCommand={handleRunCommand}
-                        onResync={handleResync}
-                        onApplyToken={handleApplyToken}
-                        onClearToken={handleClearToken}
-                        onOpenSpawnModal={() => setSpawnParentThread(activeThread)}
-                        onOpenNewProject={() => setNewProjectOpen(true)}
-                        onOpenProjectSettings={handleOpenProjectSettings}
-                        onOpenSettings={handleOpenSettings}
-                        onOpenCommandPalette={() => handleOpenCommandPalette("root")}
-                        onToggleSidebarCollapse={() => setSidebarCollapsed((prev) => !prev)}
-                        onToggleDetails={() => setDetailsOpen((prev) => !prev)}
+                        onSelectThread={selectThread}
+                        onSendMessage={(threadId, message, mode, executionMode, attachments) => {
+                            void safe(
+                                client.sendMessage({
+                                    threadId,
+                                    message,
+                                    mode,
+                                    executionMode,
+                                    ...(attachments?.length ? { attachments } : {}),
+                                }),
+                            );
+                        }}
+                        onLaunchpadSend={launchpadSend}
+                        onOpenScratchSession={openScratch}
+                        onAbortThread={runSafe(client.abortThread)}
+                        onRollbackTurn={runSafe(client.rollbackThread)}
+                        onCompactThread={runSafe(client.compactThread)}
+                        onClearThread={runSafe(client.clearThread)}
+                        onForkThread={forkThread}
+                        onSelectModel={runSafe(client.switchDriver)}
+                        onToggleFavoriteModel={runSafe(client.toggleFavoriteModel)}
+                        onRefreshDriverModels={(id) => safe(client.refreshDriverModels(id))}
+                        onRefreshDriverUsage={(id) => safe(client.refreshDriverUsage(id))}
+                        onChangeReasoningEffort={(threadId, reasoningEffort) =>
+                            void safe(client.updateThread({ threadId, reasoningEffort }))
+                        }
+                        onChangeApprovalProfile={(threadId, approvalProfile) =>
+                            void safe(client.updateThread({ threadId, approvalProfile }))
+                        }
+                        onChangeExecutionMode={(threadId, executionMode) =>
+                            void safe(client.updateThread({ threadId, executionMode }))
+                        }
+                        onSteerQueuedTurn={(threadId, turnId, message) => {
+                            void safe(
+                                client.cancelQueuedTurn(threadId, turnId).then(() =>
+                                    client.sendMessage({
+                                        threadId,
+                                        message,
+                                        mode: "steer",
+                                        executionMode:
+                                            state.threads[threadId]?.executionMode ??
+                                            state.globalSettings.defaultExecutionMode,
+                                    }),
+                                ),
+                            );
+                        }}
+                        onEditQueuedTurn={runSafe(client.editQueuedTurn)}
+                        onCancelQueuedTurn={runSafe(client.cancelQueuedTurn)}
+                        onResolveApproval={(p) =>
+                            safe(
+                                client.resolveApproval(p.approvalId, p.decision, undefined, {
+                                    rulePattern: p.rulePattern,
+                                    ruleLabel: p.ruleLabel,
+                                }),
+                            )
+                        }
+                        onAnswerQuestion={(p) =>
+                            safe(
+                                client.answerQuestion(p.questionId, {
+                                    selectedOptionIds: p.selectedOptionIds,
+                                    answer: p.answer,
+                                    cancelled: p.cancelled,
+                                }),
+                            )
+                        }
+                        onSearchWorkspaceFiles={async (tid, q) =>
+                            (await client.listWorkspaceFiles(tid, q, 60)).files
+                        }
+                        onUploadAttachment={(i) => client.uploadAttachment(i)}
+                        onRunTerminalCommand={(tid, cmd) => client.runTerminalCommand(tid, cmd)}
+                        onRunScript={runScript}
+                        onConsumePendingScript={() => setPendingScript(undefined)}
+                        onSwitchBranch={async (branch, opts) => {
+                            if (!activeThread) return;
+                            await client.switchBranch(
+                                activeThread.id,
+                                branch,
+                                opts?.create !== undefined ? { create: opts.create } : {},
+                            );
+                            refreshDiffAndVcs(activeThread.id);
+                        }}
+                        onRefreshVcs={() => fetchVcs(activeThread?.id)}
+                        onSwitchInstance={(inst) => {
+                            if (activeThread && activeThread.target.instance !== inst)
+                                cloneThread({
+                                    target: { instance: inst, path: activeThread.target.path },
+                                });
+                        }}
+                        onToggleWorktree={(useWorktree) => {
+                            if (
+                                activeThread &&
+                                (activeThread.target.worktree !== undefined) !== useWorktree
+                            )
+                                cloneThread({ worktree: useWorktree });
+                        }}
+                        onOpenFile={openFile}
+                        onRunCommand={(cmd) => {
+                            if (cmd.trim()) {
+                                setTerminalOpen(true);
+                                setPendingScript(cmd.trim());
+                            }
+                        }}
+                        onResync={resync}
+                        onApplyToken={(tok) => {
+                            setStoredToken(tok);
+                            client.disconnect();
+                            client.connect();
+                        }}
+                        onClearToken={() => {
+                            setStoredToken(undefined);
+                            client.disconnect();
+                            client.connect();
+                        }}
+                        onOpenSpawnModal={openSpawnActive}
+                        onOpenNewProject={openAddProject}
+                        onOpenProjectSettings={openProjectSettings}
+                        onOpenSettings={openSettings}
+                        onOpenCommandPalette={() => setModal({ kind: "palette", view: "root" })}
+                        onToggleSidebarCollapse={toggleSidebar}
+                        onToggleDetails={() => setDetailsOpen((p) => !p)}
                         onCloseDetails={() => setDetailsOpen(false)}
-                        onToggleTerminal={handleToggleTerminal}
-                        onToggleSheet={handleToggleSheet}
-                        onOpenDiffSheet={() => handleOpenSheetToKind("diff")}
-                        onOpenSubagentsSheet={() => handleOpenSheetToKind("subagents")}
-                        onToggleMobileSidebar={() => setMobileSidebarOpen((prev) => !prev)}
-                        onCopyPath={handleCopyPath}
+                        onToggleTerminal={toggleTerminal}
+                        onToggleSheet={toggleSheet}
+                        onOpenDiffSheet={() => openSheetKind("diff")}
+                        onOpenSubagentsSheet={() => openSheetKind("subagents")}
+                        onToggleMobileSidebar={() => setMobileSidebarOpen((p) => !p)}
+                        onCopyPath={copyClip}
                     />
                 </ThreadAutomationContext.Provider>
             )}
 
-            {effectiveSheetOpen ? (
+            {effectiveSheetOpen && (
                 <Suspense fallback={null}>
                     <LazyWorkspaceSheet
                         open={effectiveSheetOpen}
                         tabs={sheetTabs}
                         activeTabId={activeSheetTabId}
                         wide={sheetWide}
+                        client={client}
                         activeThread={activeThread}
                         activeProject={activeProject}
                         allThreads={threads}
@@ -2061,252 +1073,250 @@ function HarnessWorkspace({ client: injectedClient }: AppProps) {
                         instances={state.instances}
                         controlConnected={state.controlConnected}
                         diffFiles={effectiveDiffFiles}
-                        diffComments={diffComments}
+                        diffComments={activeDetail?.diffComments ?? []}
                         globalSettings={state.globalSettings}
-                        diffIgnoreWhitespace={diffIgnoreWhitespace}
-                        onToggleDiffIgnoreWhitespace={handleToggleDiffIgnoreWhitespace}
-                        onSendReviewToAgent={handleSendReviewToAgent}
-                        onStageChanges={handleStageChanges}
-                        onUnstageChanges={handleUnstageChanges}
-                        onDiscardChanges={handleDiscardChanges}
-                        onCommitChanges={handleCommitChanges}
-                        terminalWsUrl={terminalConnection.wsUrl}
-                        terminalToken={terminalConnection.token}
+                        diffIgnoreWhitespace={diffIgnoreWs}
+                        onToggleDiffIgnoreWhitespace={(ig) => {
+                            setDiffIgnoreWs(ig);
+                            setDiffQueryActive(true);
+                            if (activeThreadId) fetchDiff(activeThreadId, compareBaseRef, ig, true);
+                        }}
+                        terminalWsUrl={termConn.wsUrl}
+                        terminalToken={termConn.token}
                         vcsBranches={vcsStatus?.branches}
                         compareBaseRef={compareBaseRef}
                         onChangeCompareBaseRef={setCompareBaseRef}
                         sideThreads={sideThreads}
-                        onSendSideChat={handleSendSideChat}
-                        onSelectTab={setActiveSheetTabId}
-                        onAddLauncherTab={handleAddLauncherTab}
-                        onOpenPanelInActiveTab={handleOpenPanelInActiveTab}
-                        onCloseTab={handleCloseSheetTab}
-                        onToggleWide={() => setSheetWide((prev) => !prev)}
-                        onCloseSheet={() => setSheetOpen(false)}
-                        onSelectThread={handleSelectThread}
-                        onOpenSpawnModal={() => setSpawnParentThread(activeThread)}
-                        onOpenNewThread={(projectId) => {
-                            setNewThreadProjectId(projectId);
-                            setNewThreadOpen(true);
+                        onSendSideChat={async (message, sideId) => {
+                            if (sideId) {
+                                await client.sendMessage({
+                                    threadId: sideId,
+                                    message,
+                                    mode: "followUp",
+                                    executionMode:
+                                        state.threads[sideId]?.executionMode ??
+                                        activeThread?.executionMode ??
+                                        state.globalSettings.defaultExecutionMode,
+                                });
+                                return;
+                            }
+                            if (!activeThread)
+                                throw new Error("Select a session to start a side chat.");
+                            const cid = extractId(
+                                await client.createThread({
+                                    projectId: activeThread.projectId,
+                                    sid: activeThread.sid,
+                                    parentThreadId: activeThread.id,
+                                    name: "side-chat",
+                                    title: "Side Chat",
+                                    origin: "user",
+                                    driverInstanceId: activeThread.driverInstanceId,
+                                    model: activeThread.model,
+                                    executionMode: activeThread.executionMode,
+                                    worktree: false,
+                                }),
+                                "threadId",
+                                "thread",
+                            );
+                            if (cid)
+                                await client.sendMessage({
+                                    threadId: cid,
+                                    message,
+                                    mode: "followUp",
+                                    executionMode: activeThread.executionMode,
+                                });
                         }}
-                        onAbortThread={handleAbortThread}
-                        onTerminateThread={handleTerminateThread}
-                        onAddDiffComment={handleAddDiffComment}
-                        onResolveDiffComment={handleResolveDiffComment}
-                        onEditDiffComment={handleEditDiffComment}
-                        onDeleteDiffComment={handleDeleteDiffComment}
-                        onRefreshDiff={handleRefreshDiff}
-                        onListWorkspaceFiles={handleListWorkspaceFiles}
-                        onReadWorkspaceFile={handleReadWorkspaceFile}
+                        onSelectTab={setActiveSheetTabId}
+                        onAddLauncherTab={() => {
+                            const t = makeTab("launcher");
+                            setSheetTabs((p) => [...p, t]);
+                            setActiveSheetTabId(t.id);
+                        }}
+                        onOpenPanelInActiveTab={(kind) =>
+                            setSheetTabs((p) =>
+                                p.map((t) => (t.id === activeSheetTabId ? { ...t, kind } : t)),
+                            )
+                        }
+                        onCloseTab={(tabId) =>
+                            setSheetTabs((prev) => {
+                                const next = prev.filter((t) => t.id !== tabId);
+                                if (!next.length) {
+                                    const f = makeTab("launcher");
+                                    setActiveSheetTabId(f.id);
+                                    setSheetOpen(false);
+                                    return [f];
+                                }
+                                if (activeSheetTabId === tabId)
+                                    setActiveSheetTabId(next[next.length - 1]!.id);
+                                return next;
+                            })
+                        }
+                        onToggleWide={() => setSheetWide((p) => !p)}
+                        onCloseSheet={() => setSheetOpen(false)}
+                        onSelectThread={selectThread}
+                        onOpenSpawnModal={openSpawnActive}
+                        onOpenNewThread={openNewThread}
+                        onRefreshDiffAndVcs={refreshDiffAndVcs}
+                        onRefreshDiff={(tid) => {
+                            void safe(client.refreshDiff(tid));
+                            if ((compareBaseRef || diffQueryActive) && tid === activeThreadId)
+                                fetchDiff(tid, compareBaseRef, diffIgnoreWs, diffQueryActive);
+                        }}
+                        onSafe={safe}
                         requestedFilePath={requestedFilePath}
                         onConsumeRequestedFile={() => setRequestedFilePath(undefined)}
-                        onRunTerminalCommand={handleRunTerminalCommand}
                     />
                 </Suspense>
-            ) : null}
+            )}
 
-            {projectSettingsProject !== undefined ? (
-                <Suspense fallback={null}>
-                    <LazyProjectSettingsModal
-                        open
-                        project={projectSettingsProject}
-                        projects={projects}
-                        initialSubTab={projectSettingsTarget?.subTab}
-                        drivers={state.drivers}
-                        instances={state.instances}
-                        memories={memories}
-                        schedules={schedules}
-                        onClose={() => setProjectSettingsTarget(undefined)}
-                        onSelectProject={(projectId) =>
-                            setProjectSettingsTarget((prev) => ({
-                                projectId,
-                                subTab: prev?.subTab ?? "general",
-                            }))
-                        }
-                        onUpdateProject={handleUpdateProject}
-                        onDeleteProject={handleDeleteProject}
-                        onUpsertMemory={handleUpsertMemory}
-                        onDeleteMemory={handleDeleteMemory}
-                        onUpsertSchedule={handleUpsertSchedule}
-                        onDeleteSchedule={handleDeleteSchedule}
-                        onTriggerSchedule={handleTriggerSchedule}
-                        onRunScript={handleRunScript}
-                    />
-                </Suspense>
-            ) : null}
-
-            {settingsOpen ? (
+            {settingsModalProps && (
                 <Suspense fallback={null}>
                     <LazySettingsModal
                         open
-                        initialTab={settingsTab}
+                        {...settingsModalProps}
                         theme={theme}
-                        connectionState={state.connectionState}
-                        connectionError={state.connectionError}
-                        eventLogId={state.eventLogId}
-                        shellSeq={state.shellSeq}
-                        controlConnected={state.controlConnected}
+                        client={client}
+                        state={state}
                         projects={projects}
-                        drivers={state.drivers}
-                        instances={state.instances}
-                        channels={state.channels}
                         memories={memories}
-                        schedules={schedules}
                         activeThread={activeThread}
-                        globalSettings={state.globalSettings}
-                        onClose={() => setSettingsOpen(false)}
-                        onChangeTheme={handleChangeTheme}
-                        onUpdateGlobalSettings={handleUpdateGlobalSettings}
-                        onResetGlobalSettings={handleResetGlobalSettings}
-                        onOpenBots={() => {
-                            setSettingsOpen(false);
-                            setSheetOpen(false);
-                            setActiveView("bots");
-                        }}
-                        onOpenBotsView={() => {
-                            setSettingsOpen(false);
-                            setSheetOpen(false);
-                            setActiveView("bots");
-                        }}
-                        onBrowseDirectories={handleBrowseDirectoriesForSettings}
-                        onUpsertDriver={handleUpsertDriver}
-                        onDeleteDriver={handleDeleteDriver}
-                        onProbeDrivers={handleProbeDrivers}
-                        onRefreshDriverModels={handleRefreshDriverModels}
-                        onRefreshDriverUsage={handleRefreshDriverUsage}
-                        onUpdateProject={handleUpdateProject}
-                        onDeleteProject={handleDeleteProject}
-                        onUpsertMemory={handleUpsertMemory}
-                        onDeleteMemory={handleDeleteMemory}
-                        onUpsertSchedule={handleUpsertSchedule}
-                        onDeleteSchedule={handleDeleteSchedule}
-                        onTriggerSchedule={handleTriggerSchedule}
-                        onRunScript={handleRunScript}
-                        onProbeConnection={handleProbeConnection}
-                        onResync={handleResync}
+                        onClose={closeModal}
+                        onChangeTheme={changeTheme}
+                        onOpenBotsView={openBotsView}
+                        onRunScript={runScript}
+                        onSafe={safe}
+                        onResync={resync}
                     />
                 </Suspense>
-            ) : null}
+            )}
 
-            {commandPaletteOpen ? (
+            {modal.kind === "palette" && (
                 <Suspense fallback={null}>
                     <LazyCommandPalette
                         open
+                        client={client}
+                        onSafe={safe}
                         projects={projects}
                         threads={threads}
-                        hasActiveThread={activeThread !== undefined}
-                        initialView={commandPaletteInitialView}
                         instances={state.instances}
                         activeThread={activeThread}
                         pinnedThreadIds={pinnedSet}
-                        onClose={handleCloseCommandPalette}
-                        onSelectThread={handleSelectThread}
-                        onOpenNewThread={(projectId) => {
-                            setNewThreadProjectId(projectId);
-                            setNewThreadOpen(true);
-                        }}
-                        onOpenNewProject={() => setNewProjectOpen(true)}
-                        onOpenProjectSettings={(projectId) =>
-                            handleOpenProjectSettings(projectId, "general")
-                        }
-                        onOpenSpawnModal={() => setSpawnParentThread(activeThread)}
-                        onOpenSettings={handleOpenSettings}
-                        onToggleTheme={handleToggleTheme}
-                        onToggleThreadDetails={() => setDetailsOpen((prev) => !prev)}
-                        onToggleTerminalDrawer={handleToggleTerminal}
-                        onToggleWorkspaceSheet={handleToggleSheet}
-                        onCompactContext={() => {
-                            if (activeThread !== undefined) {
-                                handleCompactThread(activeThread.id);
-                            }
-                        }}
-                        onToggleSidebar={() => setSidebarCollapsed((prev) => !prev)}
-                        onOpenScratchSession={handleOpenScratchSession}
+                        initialView={modal.view}
+                        onClose={closeModal}
+                        onSelectThread={selectThread}
+                        onOpenNewThread={openNewThread}
+                        onOpenProjectSettings={openProjectSettings}
+                        onOpenSpawnModal={openSpawnActive}
+                        onOpenSettings={openSettings}
+                        onToggleTheme={toggleTheme}
+                        onToggleThreadDetails={() => setDetailsOpen((p) => !p)}
+                        onToggleTerminalDrawer={toggleTerminal}
+                        onToggleWorkspaceSheet={toggleSheet}
+                        onToggleSidebar={toggleSidebar}
+                        onOpenScratchSession={openScratch}
                         onOpenFindInThread={() => {
-                            if (activeThread !== undefined) {
-                                setFindOpen(true);
-                            }
+                            if (activeThread) setFindOpen(true);
                         }}
-                        onOpenShortcuts={() => setShortcutsOpen(true)}
-                        onBrowseDirectory={handleBrowseDirectory}
-                        onCreateProject={handleCreateProjectFromPalette}
-                        onInitGitProject={handleInitGitProject}
-                        onCloneGitProject={handleCloneGitProject}
-                        onSearchMessages={handleSearchMessages}
-                        onSearchWorkspaceFiles={
-                            activeThread !== undefined
-                                ? (query) => handleListWorkspaceFiles(activeThread.id, query)
-                                : undefined
-                        }
-                        onOpenWorkspaceFile={handleOpenFile}
-                        onTogglePinThread={handleTogglePinThread}
-                        onRenameThread={handleRenameThread}
-                        onForkThread={handleForkThread}
-                        onClearThread={handleClearThread}
-                        onArchiveThread={handleArchiveThread}
-                        onCopyPath={handleCopyPath}
-                        onCopyThreadLink={handleCopyThreadLink}
+                        onOpenShortcuts={() => setModal({ kind: "shortcuts" })}
+                        onOpenWorkspaceFile={openFile}
+                        onTogglePinThread={togglePin}
+                        onForkThread={forkThread}
+                        onCopyPath={copyClip}
+                        onCopyThreadLink={copyThreadLink}
                     />
                 </Suspense>
-            ) : null}
+            )}
 
-            {shortcutsOpen ? (
+            {modal.kind === "shortcuts" && (
                 <Suspense fallback={null}>
-                    <LazyShortcutsModal open onClose={() => setShortcutsOpen(false)} />
+                    <LazyShortcutsModal open onClose={closeModal} />
                 </Suspense>
-            ) : null}
+            )}
 
-            <NewProjectModal
-                open={newProjectOpen}
-                drivers={state.drivers}
-                instances={state.instances}
-                onBrowseDirectory={handleBrowseDirectory}
-                onClose={() => setNewProjectOpen(false)}
-                onSubmit={handleCreateProject}
-            />
-
-            {newThreadOpen ? (
+            {modal.kind === "new-thread" && (
                 <Suspense fallback={null}>
                     <LazyNewThreadModal
                         open
                         projects={projects}
                         drivers={state.drivers}
                         globalSettings={state.globalSettings}
-                        initialProjectId={newThreadProjectId}
-                        onOpenScratchSession={handleOpenScratchSession}
-                        onClose={() => setNewThreadOpen(false)}
-                        onSubmit={handleCreateThread}
+                        initialProjectId={modal.projectId}
+                        onOpenScratchSession={openScratch}
+                        onClose={closeModal}
+                        onSubmit={async (i) => {
+                            const tid = extractId(
+                                await client.createThread({
+                                    projectId: i.projectId,
+                                    title: i.title,
+                                    driverInstanceId:
+                                        i.driverInstanceId ??
+                                        pickBestDefaultDriver(state.drivers)?.config.id,
+                                    model: i.model,
+                                    approvalProfile: i.approvalProfile,
+                                    executionMode: i.executionMode,
+                                    worktree: i.worktree,
+                                    origin: "user",
+                                }),
+                                "threadId",
+                                "thread",
+                            );
+                            if (tid) selectThread(tid);
+                        }}
                     />
                 </Suspense>
-            ) : null}
+            )}
 
             <SpawnChildModal
-                open={spawnParentThread !== undefined}
-                parentThread={spawnParentThread}
+                open={modal.kind === "spawn"}
+                parentThread={modal.kind === "spawn" ? modal.parentThread : undefined}
                 drivers={state.drivers}
-                onClose={() => setSpawnParentThread(undefined)}
-                onSubmit={handleSpawnChild}
+                onClose={closeModal}
+                onSubmit={async (i) => {
+                    const tid = extractId(
+                        await client.createThread({
+                            projectId: i.parentThread.projectId,
+                            sid: i.parentThread.sid,
+                            parentThreadId: i.parentThread.id,
+                            name: i.name,
+                            title: i.name,
+                            origin: "user",
+                            driverInstanceId: i.driverInstanceId,
+                            executionMode: i.executionMode,
+                            worktree: i.worktree,
+                        }),
+                        "threadId",
+                        "thread",
+                    );
+                    if (tid) {
+                        selectThread(tid);
+                        if (i.task)
+                            await client.sendMessage({
+                                threadId: tid,
+                                message: i.task,
+                                mode: "followUp",
+                                executionMode: i.executionMode,
+                            });
+                    }
+                }}
             />
 
-            {errorToast !== undefined ? (
+            {errorToast && (
                 <div className="toast-error" role="alert">
                     <span style={{ flex: 1 }}>{errorToast}</span>
-                    <Button
-                        variant="ghost"
-                        size="icon"
-                        aria-label="Dismiss error"
+                    <IconBtn
+                        label="Dismiss error"
                         title="Dismiss"
                         onClick={() => setErrorToast(undefined)}
                     >
                         <XIcon size={13} />
-                    </Button>
+                    </IconBtn>
                 </div>
-            ) : null}
+            )}
         </div>
     );
 }
 
-export function App(props: AppProps = {}) {
+export function App(props: AppProps) {
     return (
         <RenderErrorBoundary>
             <HarnessWorkspace {...props} />

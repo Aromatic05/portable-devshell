@@ -1,10 +1,6 @@
 import type { ConnectionState } from "@portable-devshell/harness-client-runtime";
-import {
-    suggestPermissionRule,
-    type ApprovalDecision,
-    type ApprovalRecord,
-    type TurnRecord,
-} from "@portable-devshell/harness-contracts";
+import { suggestPermissionRule } from "@portable-devshell/harness-contracts";
+import type * as C from "@portable-devshell/harness-contracts";
 import {
     useCallback,
     useEffect,
@@ -17,26 +13,13 @@ import {
 } from "react";
 import { formatJsonPayload } from "../../lib/format.js";
 import "../../styles/composer.css";
-import { Badge } from "../ui/Badge.js";
-import { Button } from "../ui/Button.js";
-import {
-    ArrowUpIcon,
-    CheckIcon,
-    ChevronDownIcon,
-    ChevronRightIcon,
-    KeyIcon,
-    MoreHorizontalIcon,
-    PaperclipIcon,
-    PencilIcon,
-    RefreshIcon,
-    ShieldAlertIcon,
-    XIcon,
-} from "../ui/Icons.js";
+import * as Ic from "../ui/Icons.js";
 import { Input } from "../ui/Input.js";
+import { Btn, Tag, useAsyncAction } from "../ui/Primitives.js";
 
 export interface ResolveApprovalPayload {
     approvalId: string;
-    decision: ApprovalDecision;
+    decision: C.ApprovalDecision;
     rulePattern?: string;
     ruleLabel?: string;
 }
@@ -44,8 +27,8 @@ export interface ResolveApprovalPayload {
 export interface ComposerBannerProps {
     connectionState: ConnectionState;
     connectionError?: string;
-    pendingApprovals: readonly ApprovalRecord[];
-    queuedTurns: readonly TurnRecord[];
+    pendingApprovals: readonly C.ApprovalRecord[];
+    queuedTurns: readonly C.TurnRecord[];
     onResolveApproval: (payload: ResolveApprovalPayload) => Promise<void>;
     onSteerQueuedTurn?: (turnId: string, message: string) => void;
     onEditQueuedTurn?: (turnId: string, message: string) => void;
@@ -55,59 +38,63 @@ export interface ComposerBannerProps {
     onClearToken: () => void;
 }
 
-function getQueuedTurnAttachmentCount(turn: TurnRecord): number {
-    const withAttachments = turn as TurnRecord & {
-        readonly attachments?: readonly unknown[];
-    };
-    return Array.isArray(withAttachments.attachments) ? withAttachments.attachments.length : 0;
-}
+const RULE_ITEMS: readonly [C.ApprovalDecision, string, string, boolean][] = [
+    [
+        "approve_rule",
+        "Allow Similar (Session)",
+        "Auto-approve matching calls for the rest of this session",
+        false,
+    ],
+    [
+        "approve_project_rule",
+        "Allow in Project",
+        "Project-wide rule persisted across future sessions in this project",
+        true,
+    ],
+];
 
 function ApprovalBannerCard({
     approval,
     onResolve,
 }: {
-    approval: ApprovalRecord;
-    onResolve: (payload: ResolveApprovalPayload) => Promise<void>;
+    approval: C.ApprovalRecord;
+    onResolve: (p: ResolveApprovalPayload) => Promise<void>;
 }) {
     const [expanded, setExpanded] = useState(false);
     const [menuOpen, setMenuOpen] = useState(false);
-    const [busy, setBusy] = useState(false);
-    const [menuStyle, setMenuStyle] = useState<CSSProperties | undefined>(undefined);
-    const menuWrapRef = useRef<HTMLDivElement | null>(null);
-    const triggerBtnRef = useRef<HTMLButtonElement | null>(null);
-    const menuElRef = useRef<HTMLDivElement | null>(null);
+    const { busy, run } = useAsyncAction();
+    const [menuStyle, setMenuStyle] = useState<CSSProperties | undefined>();
+    const wrapRef = useRef<HTMLDivElement | null>(null);
+    const trigRef = useRef<HTMLButtonElement | null>(null);
+    const menuRef = useRef<HTMLDivElement | null>(null);
 
-    const updateMenuPosition = useCallback((): void => {
-        const trigger = triggerBtnRef.current;
-        if (trigger === null || typeof window === "undefined") {
-            return;
-        }
-        const rect = trigger.getBoundingClientRect();
-        const vw = window.innerWidth || 1024;
-        const vh = window.innerHeight || 768;
-        const margin = 8;
-        const gap = 6;
-        const menuWidth = menuElRef.current?.offsetWidth ?? 264;
-        const menuHeight = menuElRef.current?.offsetHeight ?? 168;
-        const left = Math.max(margin, Math.min(rect.right - menuWidth, vw - menuWidth - margin));
-        const spaceAbove = rect.top - margin - gap;
-        if (spaceAbove >= menuHeight || spaceAbove >= vh - rect.bottom) {
-            setMenuStyle({
-                position: "fixed",
-                left,
-                bottom: Math.max(margin, vh - rect.top + gap),
-                right: "auto",
-                top: "auto",
-            });
-        } else {
-            setMenuStyle({
-                position: "fixed",
-                left,
-                top: Math.min(vh - margin - menuHeight, rect.bottom + gap),
-                right: "auto",
-                bottom: "auto",
-            });
-        }
+    const updatePos = useCallback(() => {
+        const trigger = trigRef.current;
+        if (!trigger || typeof window === "undefined") return;
+        const r = trigger.getBoundingClientRect(),
+            vw = window.innerWidth || 1024,
+            vh = window.innerHeight || 768;
+        const mw = menuRef.current?.offsetWidth ?? 264,
+            mh = menuRef.current?.offsetHeight ?? 168;
+        const left = Math.max(8, Math.min(r.right - mw, vw - mw - 8));
+        const above = r.top - 14;
+        setMenuStyle(
+            above >= mh || above >= vh - r.bottom
+                ? {
+                      position: "fixed",
+                      left,
+                      bottom: Math.max(8, vh - r.top + 6),
+                      right: "auto",
+                      top: "auto",
+                  }
+                : {
+                      position: "fixed",
+                      left,
+                      top: Math.min(vh - 8 - mh, r.bottom + 6),
+                      right: "auto",
+                      bottom: "auto",
+                  },
+        );
     }, []);
 
     useLayoutEffect(() => {
@@ -115,71 +102,58 @@ function ApprovalBannerCard({
             setMenuStyle(undefined);
             return undefined;
         }
-        updateMenuPosition();
-        const rafId = window.requestAnimationFrame(updateMenuPosition);
-        window.addEventListener("resize", updateMenuPosition);
-        window.addEventListener("scroll", updateMenuPosition, true);
+        updatePos();
+        const raf = window.requestAnimationFrame(updatePos);
+        window.addEventListener("resize", updatePos);
+        window.addEventListener("scroll", updatePos, true);
         return () => {
-            window.cancelAnimationFrame(rafId);
-            window.removeEventListener("resize", updateMenuPosition);
-            window.removeEventListener("scroll", updateMenuPosition, true);
+            window.cancelAnimationFrame(raf);
+            window.removeEventListener("resize", updatePos);
+            window.removeEventListener("scroll", updatePos, true);
         };
-    }, [menuOpen, updateMenuPosition]);
+    }, [menuOpen, updatePos]);
 
     useEffect(() => {
-        if (!menuOpen) {
-            return undefined;
-        }
-        const handleOutside = (event: PointerEvent): void => {
-            const path = event.composedPath();
-            if (menuWrapRef.current !== null && path.includes(menuWrapRef.current)) {
-                return;
-            }
-            setMenuOpen(false);
+        if (!menuOpen) return undefined;
+        const onOut = (e: PointerEvent) => {
+            if (!wrapRef.current || !e.composedPath().includes(wrapRef.current)) setMenuOpen(false);
         };
-        const handleKey = (event: globalThis.KeyboardEvent): void => {
-            if (event.key === "Escape") {
-                event.stopPropagation();
+        const onKey = (e: globalThis.KeyboardEvent) => {
+            if (e.key === "Escape") {
+                e.stopPropagation();
                 setMenuOpen(false);
             }
         };
-        document.addEventListener("pointerdown", handleOutside, { capture: true });
-        window.addEventListener("keydown", handleKey);
+        document.addEventListener("pointerdown", onOut, { capture: true });
+        window.addEventListener("keydown", onKey);
         return () => {
-            document.removeEventListener("pointerdown", handleOutside, { capture: true });
-            window.removeEventListener("keydown", handleKey);
+            document.removeEventListener("pointerdown", onOut, { capture: true });
+            window.removeEventListener("keydown", onKey);
         };
     }, [menuOpen]);
 
     const suggested =
         approval.suggestedRule ?? suggestPermissionRule(approval.toolName, approval.input);
+    const payload = formatJsonPayload(approval.input);
 
-    const handleDecision = async (decision: ApprovalDecision): Promise<void> => {
+    const decide = (decision: C.ApprovalDecision) => {
         setMenuOpen(false);
-        setBusy(true);
-        try {
-            await onResolve({
+        void run(() =>
+            onResolve({
                 approvalId: approval.id,
                 decision,
                 ...(decision === "approve_rule" || decision === "approve_project_rule"
-                    ? {
-                          rulePattern: suggested.pattern,
-                          ruleLabel: suggested.label,
-                      }
+                    ? { rulePattern: suggested.pattern, ruleLabel: suggested.label }
                     : {}),
-            });
-        } finally {
-            setBusy(false);
-        }
+            }),
+        );
     };
-
-    const payload = formatJsonPayload(approval.input);
 
     return (
         <div className="banner-card banner-card--approval" data-testid="approval-banner">
             <div className="banner-card-top">
                 <div className="banner-card-meta">
-                    <ShieldAlertIcon
+                    <Ic.ShieldAlertIcon
                         size={15}
                         style={{ color: "var(--accent-amber)", flexShrink: 0 }}
                     />
@@ -188,46 +162,40 @@ function ApprovalBannerCard({
                     </span>
                     <span className="banner-summary-text">{approval.summary}</span>
                 </div>
-
                 <div className="banner-card-actions">
-                    {payload.length > 0 ? (
+                    {payload && (
                         <button
                             type="button"
                             className="banner-details-toggle"
                             aria-expanded={expanded}
-                            onClick={() => setExpanded((prev) => !prev)}
+                            onClick={() => setExpanded((p) => !p)}
                         >
-                            <ChevronRightIcon
+                            <Ic.ChevronRightIcon
                                 size={12}
                                 className={`chevron-rot${expanded ? " chevron-rot--open" : ""}`}
                             />
                             <span>Details</span>
                         </button>
-                    ) : null}
-
-                    <Button
+                    )}
+                    <Btn
                         variant="success"
-                        size="xs"
                         disabled={busy}
-                        onClick={() => void handleDecision("approve")}
+                        icon={<Ic.CheckIcon size={12} />}
+                        onClick={() => decide("approve")}
                     >
-                        <CheckIcon size={12} />
-                        <span>Approve</span>
-                    </Button>
-
-                    <Button
+                        Approve
+                    </Btn>
+                    <Btn
                         variant="danger"
-                        size="xs"
                         disabled={busy}
-                        onClick={() => void handleDecision("deny")}
+                        icon={<Ic.XIcon size={12} />}
+                        onClick={() => decide("deny")}
                     >
-                        <XIcon size={12} />
-                        <span>Deny</span>
-                    </Button>
-
-                    <div ref={menuWrapRef} className="approval-more-wrap">
+                        Deny
+                    </Btn>
+                    <div ref={wrapRef} className="approval-more-wrap">
                         <button
-                            ref={triggerBtnRef}
+                            ref={trigRef}
                             type="button"
                             className="approval-more-btn"
                             aria-label="More approval rules"
@@ -235,69 +203,48 @@ function ApprovalBannerCard({
                             aria-expanded={menuOpen}
                             title="Persistent approval rules"
                             disabled={busy}
-                            onClick={() => setMenuOpen((prev) => !prev)}
+                            onClick={() => setMenuOpen((p) => !p)}
                         >
-                            <MoreHorizontalIcon size={13} />
+                            <Ic.MoreHorizontalIcon size={13} />
                         </button>
-
-                        {menuOpen ? (
+                        {menuOpen && (
                             <div
-                                ref={menuElRef}
+                                ref={menuRef}
                                 className="approval-more-menu"
                                 style={menuStyle}
                                 role="menu"
                                 aria-label="Persistent approval rules"
                                 data-testid="approval-rules-menu"
                             >
-                                {suggested.label.length > 0 ? (
+                                {suggested.label && (
                                     <div className="approval-more-rule-caption">
                                         Rule: {suggested.label}
                                     </div>
-                                ) : null}
-                                <button
-                                    type="button"
-                                    role="menuitem"
-                                    className="approval-more-item"
-                                    disabled={busy}
-                                    onClick={() => void handleDecision("approve_rule")}
-                                >
-                                    <span className="approval-more-item-title">
-                                        Allow Similar (Session)
-                                    </span>
-                                    <span className="approval-more-item-hint">
-                                        Auto-approve matching calls for the rest of this session
-                                    </span>
-                                </button>
-                                <button
-                                    type="button"
-                                    role="menuitem"
-                                    className="approval-more-item approval-more-item--warning"
-                                    disabled={busy}
-                                    onClick={() => void handleDecision("approve_project_rule")}
-                                >
-                                    <span className="approval-more-item-title">
-                                        Allow in Project
-                                    </span>
-                                    <span className="approval-more-item-hint">
-                                        Project-wide rule persisted across future sessions in this
-                                        project
-                                    </span>
-                                </button>
+                                )}
+                                {RULE_ITEMS.map(([dec, title, hint, warn]) => (
+                                    <button
+                                        key={dec}
+                                        type="button"
+                                        role="menuitem"
+                                        className={`approval-more-item${warn ? " approval-more-item--warning" : ""}`}
+                                        disabled={busy}
+                                        onClick={() => decide(dec)}
+                                    >
+                                        <span className="approval-more-item-title">{title}</span>
+                                        <span className="approval-more-item-hint">{hint}</span>
+                                    </button>
+                                ))}
                             </div>
-                        ) : null}
+                        )}
                     </div>
                 </div>
             </div>
-
-            {suggested.label.length > 0 ? (
-                <div className="banner-rule-hint">Rule: {suggested.label}</div>
-            ) : null}
-
-            {expanded && payload.length > 0 ? (
+            {suggested.label && <div className="banner-rule-hint">Rule: {suggested.label}</div>}
+            {expanded && payload && (
                 <pre className="payload-pre" dir="ltr" data-testid="approval-input-payload">
                     {payload}
                 </pre>
-            ) : null}
+            )}
         </div>
     );
 }
@@ -308,163 +255,136 @@ function QueuedTurnRow({
     onEdit,
     onCancel,
 }: {
-    turn: TurnRecord;
-    onSteer?: (turnId: string, message: string) => void;
-    onEdit?: (turnId: string, message: string) => void;
-    onCancel?: (turnId: string) => void;
+    turn: C.TurnRecord;
+    onSteer?: (id: string, m: string) => void;
+    onEdit?: (id: string, m: string) => void;
+    onCancel?: (id: string) => void;
 }) {
     const [editing, setEditing] = useState(false);
     const [draft, setDraft] = useState(turn.inputText);
-    const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+    const taRef = useRef<HTMLTextAreaElement | null>(null);
 
-    // Sync draft when turn.inputText updates externally while not editing
     useEffect(() => {
-        if (!editing) {
-            setDraft(turn.inputText);
-        }
+        if (!editing) setDraft(turn.inputText);
     }, [turn.inputText, editing]);
-
-    // Auto-size multiline textarea while editing
     useEffect(() => {
-        if (!editing) {
-            return;
-        }
-        const el = textareaRef.current;
-        if (el === null) {
-            return;
-        }
-        el.style.height = "auto";
-        el.style.height = `${Math.min(150, Math.max(36, el.scrollHeight))}px`;
+        if (!editing || !taRef.current) return;
+        taRef.current.style.height = "auto";
+        taRef.current.style.height = `${Math.min(150, Math.max(36, taRef.current.scrollHeight))}px`;
     }, [editing, draft]);
 
-    const commitEdit = (): void => {
-        const trimmed = draft.trim();
-        if (trimmed.length === 0) {
-            return;
-        }
-        onEdit?.(turn.id, trimmed);
+    const commit = () => {
+        const t = draft.trim();
+        if (!t) return;
+        onEdit?.(turn.id, t);
         setEditing(false);
     };
-
-    const handleSave = (event: FormEvent): void => {
-        event.preventDefault();
-        commitEdit();
-    };
-
-    const handleTextareaKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>): void => {
-        if (event.nativeEvent.isComposing || event.keyCode === 229) {
-            return;
-        }
-        if (event.key === "Escape") {
-            event.preventDefault();
-            event.stopPropagation();
+    const onKey = (e: KeyboardEvent<HTMLTextAreaElement>) => {
+        if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+        if (e.key === "Escape") {
+            e.preventDefault();
+            e.stopPropagation();
             setDraft(turn.inputText);
             setEditing(false);
-            return;
-        }
-        if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
-            event.preventDefault();
-            commitEdit();
+        } else if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
+            e.preventDefault();
+            commit();
         }
     };
 
-    const attachmentCount = getQueuedTurnAttachmentCount(turn);
+    const attList = (turn as C.TurnRecord & { readonly attachments?: readonly unknown[] })
+        .attachments;
+    const attCount = Array.isArray(attList) ? attList.length : 0;
 
-    if (editing) {
+    if (editing)
         return (
-            <form className="queued-turn-edit queued-turn-edit--multiline" onSubmit={handleSave}>
+            <form
+                className="queued-turn-edit queued-turn-edit--multiline"
+                onSubmit={(e: FormEvent) => {
+                    e.preventDefault();
+                    commit();
+                }}
+            >
                 <textarea
-                    ref={textareaRef}
+                    ref={taRef}
                     className="queued-turn-textarea"
                     aria-label="Edit queued message"
                     value={draft}
                     autoFocus
                     rows={1}
-                    onChange={(event) => setDraft(event.target.value)}
-                    onKeyDown={handleTextareaKeyDown}
+                    onChange={(e) => setDraft(e.target.value)}
+                    onKeyDown={onKey}
                 />
                 <div className="queued-turn-edit-bar">
                     <span className="queued-turn-edit-hint">
                         Shift+Enter newline · ⌘/Ctrl+Enter save · Esc cancel
                     </span>
                     <div className="queued-turn-edit-actions">
-                        <Button
-                            variant="primary"
-                            size="xs"
-                            type="submit"
-                            disabled={draft.trim().length === 0}
-                        >
+                        <Btn variant="primary" type="submit" disabled={!draft.trim()}>
                             Save
-                        </Button>
-                        <Button
+                        </Btn>
+                        <Btn
                             variant="ghost"
-                            size="xs"
-                            type="button"
                             onClick={() => {
                                 setDraft(turn.inputText);
                                 setEditing(false);
                             }}
                         >
                             Cancel
-                        </Button>
+                        </Btn>
                     </div>
                 </div>
             </form>
         );
-    }
 
     return (
         <div className="queued-turn-row" data-testid="queued-turn-row">
             <div className="queued-turn-content">
                 <span className="banner-summary-text">{turn.inputText}</span>
-                {attachmentCount > 0 ? (
+                {attCount > 0 && (
                     <span
                         className="queued-turn-att-pill"
-                        title={`${attachmentCount} attached file${attachmentCount === 1 ? "" : "s"}`}
+                        title={`${attCount} attached file${attCount === 1 ? "" : "s"}`}
                     >
-                        <PaperclipIcon size={10} />
-                        <span className="tabular-nums">{attachmentCount}</span>
+                        <Ic.PaperclipIcon size={10} />
+                        <span className="tabular-nums">{attCount}</span>
                     </span>
-                ) : null}
+                )}
             </div>
             <div className="queued-turn-actions">
-                {onSteer !== undefined ? (
-                    <Button
-                        variant="secondary"
-                        size="xs"
+                {onSteer && (
+                    <Btn
                         aria-label={`Send queued turn ${turn.id} now`}
                         title="Interrupt/steer active run with this message now"
+                        icon={<Ic.ArrowUpIcon size={11} />}
                         onClick={() => onSteer(turn.id, turn.inputText)}
                     >
-                        <ArrowUpIcon size={11} />
-                        <span>Send now</span>
-                    </Button>
-                ) : null}
-                {onEdit !== undefined ? (
-                    <Button
+                        Send now
+                    </Btn>
+                )}
+                {onEdit && (
+                    <Btn
                         variant="ghost"
-                        size="xs"
                         aria-label={`Edit queued turn ${turn.id}`}
+                        icon={<Ic.PencilIcon size={11} />}
                         onClick={() => {
                             setDraft(turn.inputText);
                             setEditing(true);
                         }}
                     >
-                        <PencilIcon size={11} />
-                        <span>Edit</span>
-                    </Button>
-                ) : null}
-                {onCancel !== undefined ? (
-                    <Button
+                        Edit
+                    </Btn>
+                )}
+                {onCancel && (
+                    <Btn
                         variant="ghost"
-                        size="xs"
                         aria-label={`Cancel queued turn ${turn.id}`}
+                        icon={<Ic.XIcon size={12} />}
                         onClick={() => onCancel(turn.id)}
                     >
-                        <XIcon size={12} />
-                        <span>Cancel</span>
-                    </Button>
-                ) : null}
+                        Cancel
+                    </Btn>
+                )}
             </div>
         </div>
     );
@@ -486,34 +406,18 @@ export function ComposerBanner({
     const [tokenInput, setTokenInput] = useState("");
     const [approvalsExpanded, setApprovalsExpanded] = useState(false);
 
-    const showConnectionWarning =
+    const showConn =
         connectionState === "reconnecting" ||
         connectionState === "disconnected" ||
         connectionState === "auth_failed";
+    if (!showConn && !pendingApprovals.length && !queuedTurns.length) return null;
 
-    if (!showConnectionWarning && pendingApprovals.length === 0 && queuedTurns.length === 0) {
-        return null;
-    }
-
-    const handleTokenSubmit = (event: FormEvent): void => {
-        event.preventDefault();
-        const trimmed = tokenInput.trim();
-        if (trimmed.length === 0) {
-            return;
-        }
-        onApplyToken(trimmed);
-        setTokenInput("");
-    };
-
-    const hasMultipleApprovals = pendingApprovals.length > 1;
-    const visibleApprovals =
-        hasMultipleApprovals && !approvalsExpanded
-            ? pendingApprovals.slice(0, 1)
-            : pendingApprovals;
+    const multi = pendingApprovals.length > 1;
+    const vis = multi && !approvalsExpanded ? pendingApprovals.slice(0, 1) : pendingApprovals;
 
     return (
         <div className="banner-stack">
-            {showConnectionWarning ? (
+            {showConn && (
                 <div
                     className="banner-card banner-card--warning"
                     role="status"
@@ -522,11 +426,7 @@ export function ComposerBanner({
                     <div className="banner-card-top">
                         <div className="banner-card-meta">
                             <span
-                                className={`status-dot ${
-                                    connectionState === "reconnecting"
-                                        ? "status-dot--waiting"
-                                        : "status-dot--failed"
-                                }`}
+                                className={`status-dot ${connectionState === "reconnecting" ? "status-dot--waiting" : "status-dot--failed"}`}
                             />
                             <strong style={{ fontSize: 12.5 }}>
                                 {connectionState === "auth_failed"
@@ -535,70 +435,68 @@ export function ComposerBanner({
                                       ? "Reconnecting to daemon..."
                                       : "Disconnected from daemon"}
                             </strong>
-                            {connectionError !== undefined ? (
+                            {connectionError && (
                                 <span style={{ fontSize: 11.5, color: "var(--text-secondary)" }}>
                                     {connectionError}
                                 </span>
-                            ) : null}
+                            )}
                         </div>
-
-                        {connectionState !== "auth_failed" ? (
-                            <Button variant="secondary" size="xs" onClick={onResync}>
-                                <RefreshIcon size={12} />
-                                <span>Reconnect</span>
-                            </Button>
-                        ) : null}
+                        {connectionState !== "auth_failed" && (
+                            <Btn icon={<Ic.RefreshIcon size={12} />} onClick={onResync}>
+                                Reconnect
+                            </Btn>
+                        )}
                     </div>
-
-                    {connectionState === "auth_failed" ? (
-                        <form className="auth-token-form" onSubmit={handleTokenSubmit}>
-                            <KeyIcon size={14} style={{ color: "var(--text-muted)" }} />
+                    {connectionState === "auth_failed" && (
+                        <form
+                            className="auth-token-form"
+                            onSubmit={(e: FormEvent) => {
+                                e.preventDefault();
+                                const t = tokenInput.trim();
+                                if (t) {
+                                    onApplyToken(t);
+                                    setTokenInput("");
+                                }
+                            }}
+                        >
+                            <Ic.KeyIcon size={14} style={{ color: "var(--text-muted)" }} />
                             <Input
                                 type="password"
                                 size="sm"
                                 aria-label="Daemon access token"
                                 placeholder="Paste access token..."
                                 value={tokenInput}
-                                onChange={(event) => setTokenInput(event.target.value)}
+                                onChange={(e) => setTokenInput(e.target.value)}
                             />
-                            <Button
-                                variant="primary"
-                                size="xs"
-                                type="submit"
-                                disabled={tokenInput.trim().length === 0}
-                            >
+                            <Btn variant="primary" type="submit" disabled={!tokenInput.trim()}>
                                 Apply &amp; Reconnect
-                            </Button>
-                            <Button
+                            </Btn>
+                            <Btn
                                 variant="ghost"
-                                size="xs"
-                                type="button"
                                 onClick={() => {
                                     setTokenInput("");
                                     onClearToken();
                                 }}
                             >
                                 Clear Token
-                            </Button>
+                            </Btn>
                         </form>
-                    ) : null}
+                    )}
                 </div>
-            ) : null}
+            )}
 
-            {queuedTurns.length > 0 ? (
+            {queuedTurns.length > 0 && (
                 <div className="banner-card" data-testid="queued-turns-banner">
                     <div className="banner-card-top">
                         <div className="banner-card-meta">
-                            <Badge variant="blue" size="xs">
-                                Queued ({queuedTurns.length})
-                            </Badge>
+                            <Tag variant="blue">Queued ({queuedTurns.length})</Tag>
                         </div>
                     </div>
                     <div className="queued-turn-list">
-                        {queuedTurns.map((turn) => (
+                        {queuedTurns.map((t) => (
                             <QueuedTurnRow
-                                key={turn.id}
-                                turn={turn}
+                                key={t.id}
+                                turn={t}
                                 onSteer={onSteerQueuedTurn}
                                 onEdit={onEditQueuedTurn}
                                 onCancel={onCancelQueuedTurn}
@@ -606,14 +504,14 @@ export function ComposerBanner({
                         ))}
                     </div>
                 </div>
-            ) : null}
+            )}
 
-            {pendingApprovals.length > 0 ? (
+            {pendingApprovals.length > 0 && (
                 <div className="approval-stack-card">
-                    {hasMultipleApprovals ? (
+                    {multi && (
                         <div className="approval-stack-header" data-testid="approval-stack-header">
                             <div className="approval-stack-header-meta">
-                                <ShieldAlertIcon
+                                <Ic.ShieldAlertIcon
                                     size={14}
                                     style={{ color: "var(--accent-amber)", flexShrink: 0 }}
                                 />
@@ -623,34 +521,33 @@ export function ComposerBanner({
                                 type="button"
                                 className="approval-stack-toggle"
                                 aria-expanded={approvalsExpanded}
-                                onClick={() => setApprovalsExpanded((prev) => !prev)}
+                                onClick={() => setApprovalsExpanded((p) => !p)}
                             >
                                 {approvalsExpanded ? (
                                     <>
-                                        <ChevronDownIcon size={12} />
+                                        <Ic.ChevronDownIcon size={12} />
                                         <span>Collapse</span>
                                     </>
                                 ) : (
                                     <>
-                                        <ChevronRightIcon size={12} />
+                                        <Ic.ChevronRightIcon size={12} />
                                         <span>Show all ({pendingApprovals.length})</span>
                                     </>
                                 )}
                             </button>
                         </div>
-                    ) : null}
-
+                    )}
                     <div className={approvalsExpanded ? "approval-stack-list" : undefined}>
-                        {visibleApprovals.map((approval) => (
+                        {vis.map((a) => (
                             <ApprovalBannerCard
-                                key={approval.id}
-                                approval={approval}
+                                key={a.id}
+                                approval={a}
                                 onResolve={onResolveApproval}
                             />
                         ))}
                     </div>
                 </div>
-            ) : null}
+            )}
         </div>
     );
 }

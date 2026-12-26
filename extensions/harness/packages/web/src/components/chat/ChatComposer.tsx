@@ -1,15 +1,5 @@
-import {
-    DEFAULT_GLOBAL_SETTINGS,
-    type ApprovalProfile,
-    type AttachmentRecord,
-    type DriverStatusEntry,
-    type ExecutionMode,
-    type FavoriteModelRef,
-    type GlobalSettings,
-    type InteractMode,
-    type ReasoningEffort,
-    type SlashCommandDescriptor,
-} from "@portable-devshell/harness-contracts";
+import { DEFAULT_GLOBAL_SETTINGS } from "@portable-devshell/harness-contracts";
+import type * as C from "@portable-devshell/harness-contracts";
 import {
     useEffect,
     useId,
@@ -30,45 +20,18 @@ import {
     rankTriggerItems,
 } from "../../lib/composerTrigger.js";
 import { loadThreadDraft, saveThreadDraft } from "../../lib/drafts.js";
-import {
-    formatApprovalProfileLabel,
-    formatReasoningEffortLabel,
-    resolveFriendlyModelLabel,
-} from "../../lib/format.js";
+import * as Fmt from "../../lib/format.js";
 import "../../styles/composer.css";
-import {
-    ArrowUpIcon,
-    ChevronDownIcon,
-    FolderIcon,
-    GitBranchIcon,
-    LockIcon,
-    PaperclipIcon,
-    PlusIcon,
-    ProviderGlyph,
-    ShieldIcon,
-    StopIcon,
-    XIcon,
-} from "../ui/Icons.js";
+import * as Ic from "../ui/Icons.js";
+import { parseTable, useDebouncedQuery } from "../ui/Primitives.js";
+import { ComposerPermissionsPopover } from "./ComposerPermissionsPopover.js";
 import {
     ComposerTriggerPopover,
     type TriggerAction,
     type TriggerSourceBadge,
     type TriggerSuggestion,
 } from "./ComposerTriggerPopover.js";
-import { ComposerPermissionsPopover } from "./ComposerPermissionsPopover.js";
 import { ModelPickerPopover } from "./ModelPickerPopover.js";
-
-function formatExecutionModeSummaryLabel(mode: ExecutionMode): string {
-    switch (mode) {
-        case "devshell-strict":
-            return "Full DevShell";
-        case "devshell-disabled":
-            return "DevShell Off";
-        case "local-hybrid":
-        default:
-            return "Hybrid";
-    }
-}
 
 export interface ChatComposerProps {
     draftKey: string;
@@ -76,29 +39,29 @@ export interface ChatComposerProps {
     isRunning: boolean;
     canSteer: boolean;
     canRollback?: boolean;
-    drivers: readonly DriverStatusEntry[];
-    favoriteModels: readonly FavoriteModelRef[];
+    drivers: readonly C.DriverStatusEntry[];
+    favoriteModels: readonly C.FavoriteModelRef[];
     selectedDriverId: string;
     selectedModel?: string;
-    reasoningEffort?: ReasoningEffort;
-    approvalProfile: ApprovalProfile;
-    executionMode: ExecutionMode;
-    globalSettings?: GlobalSettings;
+    reasoningEffort?: C.ReasoningEffort;
+    approvalProfile: C.ApprovalProfile;
+    executionMode: C.ExecutionMode;
+    globalSettings?: C.GlobalSettings;
     isRemoteWorkspace?: boolean;
     instanceName: string;
     worktreeBranch?: string;
     leftActionLabel: string;
-    availableCommands?: readonly SlashCommandDescriptor[];
-    skills?: readonly SlashCommandDescriptor[];
+    availableCommands?: readonly C.SlashCommandDescriptor[];
+    skills?: readonly C.SlashCommandDescriptor[];
     branchSlot?: ReactNode;
     historyScopeKey?: string;
     onModelPickerOpenChange?: (open: boolean) => void;
     onLeftAction: () => void;
     onSelectModel: (driverInstanceId: string, model?: string) => void;
     onToggleFavoriteModel: (driverInstanceId: string, model: string) => void;
-    onChangeReasoningEffort: (effort: ReasoningEffort) => void;
-    onChangeApprovalProfile: (profile: ApprovalProfile) => void;
-    onChangeExecutionMode: (mode: ExecutionMode) => void;
+    onChangeReasoningEffort: (effort: C.ReasoningEffort) => void;
+    onChangeApprovalProfile: (profile: C.ApprovalProfile) => void;
+    onChangeExecutionMode: (mode: C.ExecutionMode) => void;
     onOpenProvidersSettings: () => void;
     onRefreshModels?: (driverInstanceId: string) => void | Promise<void>;
     onOpenUsage?: () => void;
@@ -110,364 +73,213 @@ export interface ChatComposerProps {
         name: string;
         mimeType: string;
         dataBase64: string;
-    }) => Promise<AttachmentRecord>;
+    }) => Promise<C.AttachmentRecord>;
     onSend: (
         message: string,
-        mode: InteractMode,
-        attachments?: readonly AttachmentRecord[],
+        mode: C.InteractMode,
+        attachments?: readonly C.AttachmentRecord[],
     ) => void;
     onAbort: () => void;
 }
 
-interface BuiltInCommandSpec {
-    readonly id: string;
-    readonly name: string;
-    readonly description: string;
-    readonly action: TriggerAction;
-    readonly threadOnly?: boolean;
-    readonly requiresRollback?: boolean;
-    readonly allowMidPrompt?: boolean;
-    readonly argumentHint?: string;
-}
+const SLASH_SPECS = parseTable(`
+/model|Switch model, provider, and thinking level|model|
+/plan|Switch to Plan approval mode for read-only planning|plan|
+/clear|Start a fresh session in this project|clear|t
+/fork|Fork this conversation into a new branch thread|fork|t
+/compact|Compact conversation history to free context window|compact|t
+/spawn|Spawn a child subagent for delegated work|spawn|t
+/diff|Open the Diff panel to inspect workspace changes|diff|t
+/memory|Browse and manage persistent Harness memories|memory|
+/rollback|Restore conversation to the previous turn checkpoint|rollback|tr
+/usage|Inspect provider quota and token usage limits|usage|
+/settings|Open Harness settings|settings|
+`);
 
-const HARNESS_SLASH_SPECS: readonly BuiltInCommandSpec[] = [
-    {
-        id: "cmd-model",
-        name: "/model",
-        description: "Switch model, provider, and thinking level",
-        action: "model",
-        allowMidPrompt: true,
-    },
-    {
-        id: "cmd-plan",
-        name: "/plan",
-        description: "Switch to Plan approval mode for read-only planning",
-        action: "plan",
-    },
-    {
-        id: "cmd-clear",
-        name: "/clear",
-        description: "Start a fresh session in this project",
-        action: "clear",
-        threadOnly: true,
-    },
-    {
-        id: "cmd-fork",
-        name: "/fork",
-        description: "Fork this conversation into a new branch thread",
-        action: "fork",
-        threadOnly: true,
-    },
-    {
-        id: "cmd-compact",
-        name: "/compact",
-        description: "Compact conversation history to free context window",
-        action: "compact",
-        threadOnly: true,
-    },
-    {
-        id: "cmd-spawn",
-        name: "/spawn",
-        description: "Spawn a child subagent for delegated work",
-        action: "spawn",
-        threadOnly: true,
-    },
-    {
-        id: "cmd-diff",
-        name: "/diff",
-        description: "Open the Diff panel to inspect workspace changes",
-        action: "diff",
-        threadOnly: true,
-    },
-    {
-        id: "cmd-memory",
-        name: "/memory",
-        description: "Browse and manage persistent Harness memories",
-        action: "memory",
-    },
-    {
-        id: "cmd-rollback",
-        name: "/rollback",
-        description: "Restore conversation to the previous turn checkpoint",
-        action: "rollback",
-        threadOnly: true,
-        requiresRollback: true,
-    },
-    {
-        id: "cmd-usage",
-        name: "/usage",
-        description: "Inspect provider quota and token usage limits",
-        action: "usage",
-    },
-    {
-        id: "cmd-settings",
-        name: "/settings",
-        description: "Open Harness settings",
-        action: "settings",
-    },
-];
+const SCOPE_BADGE: Record<string, TriggerSourceBadge> = {
+    repo: "Repo",
+    project: "Project",
+    personal: "Personal",
+    system: "System",
+    plugin: "Plugin",
+    provider: "Provider",
+    harness: "Harness",
+};
 
-const DRAFT_SAVE_DEBOUNCE_MS = 180;
+const EMPTY_FILES: readonly string[] = [];
+const stagedAtts = new Map<string, C.AttachmentRecord[]>();
+const loadAtts = (k: string): C.AttachmentRecord[] => [...(stagedAtts.get(k) ?? [])];
+const saveAtts = (k: string, next: readonly C.AttachmentRecord[]) => {
+    if (next.length) stagedAtts.set(k, [...next]);
+    else stagedAtts.delete(k);
+};
 
-// In-memory staged attachment cache keyed by draftKey (cleared on send)
-const stagedAttachmentsByDraftKey = new Map<string, AttachmentRecord[]>();
-
-function loadStagedAttachments(key: string): AttachmentRecord[] {
-    const existing = stagedAttachmentsByDraftKey.get(key);
-    return existing !== undefined ? [...existing] : [];
-}
-
-function saveStagedAttachments(key: string, next: readonly AttachmentRecord[]): void {
-    if (next.length === 0) {
-        stagedAttachmentsByDraftKey.delete(key);
-    } else {
-        stagedAttachmentsByDraftKey.set(key, [...next]);
-    }
-}
-
-function formatFileSize(bytes: number): string {
-    if (!Number.isFinite(bytes) || bytes < 0) {
-        return "";
-    }
-    if (bytes < 1024) {
-        return `${Math.round(bytes)} B`;
-    }
-    if (bytes < 1024 * 1024) {
-        return `${(bytes / 1024).toFixed(bytes >= 10 * 1024 ? 0 : 1)} KB`;
-    }
-    return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
-}
-
-function resolveSkillSourceBadge(skill: SlashCommandDescriptor): TriggerSourceBadge {
-    switch (skill.scope) {
-        case "repo":
-            return "Repo";
-        case "project":
-            return "Project";
-        case "personal":
-            return "Personal";
-        case "system":
-            return "System";
-        case "plugin":
-            return "Plugin";
-        case "provider":
-            return "Provider";
-        case "harness":
-            return "Harness";
-        default: {
-            const path = skill.skillPath ?? "";
-            if (path.startsWith("~") || path.includes("/.agents/") || path.includes("/.claude/")) {
-                return "Personal";
-            }
-            return "Repo";
-        }
-    }
-}
-
-function normalizeSkillBareName(rawName: string): string {
-    if (rawName.startsWith("/skill:")) {
-        return rawName.slice("/skill:".length);
-    }
-    if (rawName.startsWith("$") || rawName.startsWith(":") || rawName.startsWith("/")) {
-        return rawName.slice(1);
-    }
-    return rawName;
-}
-
-function fileToBase64(file: File): Promise<string> {
-    return new Promise((resolve, reject) => {
-        const reader = new FileReader();
-        reader.onload = () => {
-            const result = typeof reader.result === "string" ? reader.result : "";
-            const comma = result.indexOf(",");
-            resolve(comma >= 0 ? result.slice(comma + 1) : result);
+const fmtSize = (b: number): string =>
+    !Number.isFinite(b) || b < 0
+        ? ""
+        : b < 1024
+          ? `${Math.round(b)} B`
+          : b < 1048576
+            ? `${(b / 1024).toFixed(b >= 10240 ? 0 : 1)} KB`
+            : `${(b / 1048576).toFixed(1)} MB`;
+const skillBadge = (s: C.SlashCommandDescriptor): TriggerSourceBadge =>
+    (s.scope && SCOPE_BADGE[s.scope]) ||
+    ((s.skillPath ?? "").startsWith("~") || /\/(\.agents|\.claude)\//u.test(s.skillPath ?? "")
+        ? "Personal"
+        : "Repo");
+const bareSkill = (raw: string): string =>
+    raw.startsWith("/skill:") ? raw.slice(7) : /^[$/:]/u.test(raw) ? raw.slice(1) : raw;
+const toBase64 = (file: File): Promise<string> =>
+    new Promise((res, rej) => {
+        const r = new FileReader();
+        r.onload = () => {
+            const s = typeof r.result === "string" ? r.result : "";
+            const i = s.indexOf(",");
+            res(i >= 0 ? s.slice(i + 1) : s);
         };
-        reader.onerror = () => reject(new Error(`Failed to read file "${file.name}"`));
-        reader.readAsDataURL(file);
+        r.onerror = () => rej(new Error(`Failed to read file "${file.name}"`));
+        r.readAsDataURL(file);
     });
-}
 
-function isImageAttachment(att: AttachmentRecord): boolean {
-    return att.mimeType.toLowerCase().startsWith("image/");
-}
+export function ChatComposer(p: ChatComposerProps) {
+    const {
+        draftKey,
+        disabled,
+        isRunning,
+        canSteer,
+        canRollback = false,
+        drivers,
+        favoriteModels,
+        selectedDriverId,
+        selectedModel,
+        reasoningEffort,
+        approvalProfile,
+        executionMode,
+        globalSettings,
+        isRemoteWorkspace = false,
+        instanceName,
+        worktreeBranch,
+        leftActionLabel,
+        availableCommands = [],
+        skills = [],
+        branchSlot,
+        historyScopeKey,
+        onModelPickerOpenChange,
+        onLeftAction,
+        onSelectModel,
+        onToggleFavoriteModel,
+        onChangeReasoningEffort,
+        onChangeApprovalProfile,
+        onChangeExecutionMode,
+        onOpenProvidersSettings,
+        onRefreshModels,
+        onOpenUsage,
+        onClearThread,
+        onForkThread,
+        onSlashAction,
+        onSearchWorkspaceFiles,
+        onUploadAttachment,
+        onSend,
+        onAbort,
+    } = p;
 
-export function ChatComposer({
-    draftKey,
-    disabled,
-    isRunning,
-    canSteer,
-    canRollback = false,
-    drivers,
-    favoriteModels,
-    selectedDriverId,
-    selectedModel,
-    reasoningEffort,
-    approvalProfile,
-    executionMode,
-    globalSettings,
-    isRemoteWorkspace = false,
-    instanceName,
-    worktreeBranch,
-    leftActionLabel,
-    availableCommands = [],
-    skills = [],
-    branchSlot,
-    historyScopeKey,
-    onModelPickerOpenChange,
-    onLeftAction,
-    onSelectModel,
-    onToggleFavoriteModel,
-    onChangeReasoningEffort,
-    onChangeApprovalProfile,
-    onChangeExecutionMode,
-    onOpenProvidersSettings,
-    onRefreshModels,
-    onOpenUsage,
-    onClearThread,
-    onForkThread,
-    onSlashAction,
-    onSearchWorkspaceFiles,
-    onUploadAttachment,
-    onSend,
-    onAbort,
-}: ChatComposerProps) {
-    const triggerListboxId = `composer-trigger-${useId()}`;
+    const listboxId = `composer-trigger-${useId()}`;
     const [draft, setDraft] = useState(() => loadThreadDraft(draftKey));
     const [caretPos, setCaretPos] = useState(() => loadThreadDraft(draftKey).length);
-    const [modelPickerOpen, setModelPickerOpen] = useState(false);
-    const [permPopoverOpen, setPermPopoverOpen] = useState(false);
-    const [triggerDismissedAt, setTriggerDismissedAt] = useState<number | undefined>(undefined);
-    const [triggerIndex, setTriggerIndex] = useState(0);
-    const [fileSuggestions, setFileSuggestions] = useState<string[]>([]);
-    const [filesLoading, setFilesLoading] = useState(false);
-    const [attachments, setAttachments] = useState<AttachmentRecord[]>(() =>
-        loadStagedAttachments(draftKey),
-    );
+    const [modelOpen, setModelOpen] = useState(false);
+    const [permOpen, setPermOpen] = useState(false);
+    const [dismissedAt, setDismissedAt] = useState<number | undefined>();
+    const [trigIdx, setTrigIdx] = useState(0);
+    const [atts, setAtts] = useState<C.AttachmentRecord[]>(() => loadAtts(draftKey));
     const [uploading, setUploading] = useState(false);
-    const [uploadError, setUploadError] = useState<string | undefined>(undefined);
-    const [isComposing, setIsComposing] = useState(false);
-    const [isDragOver, setIsDragOver] = useState(false);
-    const [isNarrowViewport, setIsNarrowViewport] = useState<boolean>(() =>
+    const [uploadErr, setUploadErr] = useState<string | undefined>();
+    const [composing, setComposing] = useState(false);
+    const [dragOver, setDragOver] = useState(false);
+    const [narrow, setNarrow] = useState(() =>
         typeof window !== "undefined" ? window.innerWidth <= 520 : false,
     );
 
+    const wrapRef = useRef<HTMLDivElement | null>(null);
+    const taRef = useRef<HTMLTextAreaElement | null>(null);
+    const fileRef = useRef<HTMLInputElement | null>(null);
+    const dragDepth = useRef(0);
+    const uploadsByKey = useRef<Map<string, number>>(new Map());
+    const saveTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+    const prevKey = useRef(draftKey);
+    const latestDraft = useRef({ key: draftKey, value: draft });
+    if (prevKey.current === draftKey) latestDraft.current = { key: draftKey, value: draft };
+    const histIdx = useRef<number | null>(null);
+    const histSnap = useRef<string[]>([]);
+    const unsentRef = useRef("");
+
     useEffect(() => {
-        if (typeof window === "undefined") {
-            return undefined;
-        }
-        const handleResize = (): void => {
-            setIsNarrowViewport(window.innerWidth <= 520);
-        };
-        window.addEventListener("resize", handleResize);
-        return () => window.removeEventListener("resize", handleResize);
+        if (typeof window === "undefined") return undefined;
+        const onResize = () => setNarrow(window.innerWidth <= 520);
+        window.addEventListener("resize", onResize);
+        return () => window.removeEventListener("resize", onResize);
     }, []);
 
-    const wrapperRef = useRef<HTMLDivElement | null>(null);
-    const textareaRef = useRef<HTMLTextAreaElement | null>(null);
-    const fileInputRef = useRef<HTMLInputElement | null>(null);
-    const dragDepthRef = useRef(0);
-    const activeUploadsByKeyRef = useRef<Map<string, number>>(new Map());
-
-    // Debounced draft persistence refs
-    const draftSaveTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
-    const prevDraftKeyRef = useRef(draftKey);
-    const latestDraftRef = useRef<{ key: string; value: string }>({ key: draftKey, value: draft });
-    if (prevDraftKeyRef.current === draftKey) {
-        latestDraftRef.current = { key: draftKey, value: draft };
-    }
-
-    // Prompt history browsing state
-    const historyIndexRef = useRef<number | null>(null);
-    const historySnapshotRef = useRef<string[]>([]);
-    const unsentDraftRef = useRef<string>("");
-
-    const flushDraftNow = useStableCallback((key: string, value: string): void => {
-        if (draftSaveTimerRef.current !== undefined) {
-            clearTimeout(draftSaveTimerRef.current);
-            draftSaveTimerRef.current = undefined;
+    const flushDraft = useStableCallback((k: string, v: string) => {
+        if (saveTimer.current) {
+            clearTimeout(saveTimer.current);
+            saveTimer.current = undefined;
         }
-        saveThreadDraft(key, value);
+        saveThreadDraft(k, v);
     });
 
-    const updateCurrentAttachments = useStableCallback(
-        (updater: (prev: AttachmentRecord[]) => AttachmentRecord[]): void => {
-            const key = prevDraftKeyRef.current;
-            setAttachments((prev) => {
-                const next = updater(prev);
-                saveStagedAttachments(key, next);
-                return next;
-            });
+    useEffect(
+        () => () => {
+            if (saveTimer.current) {
+                saveThreadDraft(latestDraft.current.key, latestDraft.current.value);
+                clearTimeout(saveTimer.current);
+            }
         },
+        [],
     );
 
-    // Flush pending draft synchronously on unmount
     useEffect(() => {
-        return () => {
-            if (draftSaveTimerRef.current !== undefined) {
-                const pending = latestDraftRef.current;
-                saveThreadDraft(pending.key, pending.value);
-                clearTimeout(draftSaveTimerRef.current);
-                draftSaveTimerRef.current = undefined;
+        if (prevKey.current !== draftKey) {
+            if (saveTimer.current) {
+                saveThreadDraft(prevKey.current, latestDraft.current.value);
+                clearTimeout(saveTimer.current);
+                saveTimer.current = undefined;
             }
-        };
-    }, []);
-
-    // Switch draft & restore per-draftKey staged attachments ONLY when draftKey changes
-    useEffect(() => {
-        if (prevDraftKeyRef.current !== draftKey) {
-            // Flush pending save for previous draftKey synchronously BEFORE clearing timer
-            if (draftSaveTimerRef.current !== undefined) {
-                saveThreadDraft(prevDraftKeyRef.current, latestDraftRef.current.value);
-                clearTimeout(draftSaveTimerRef.current);
-                draftSaveTimerRef.current = undefined;
-            }
-            prevDraftKeyRef.current = draftKey;
+            prevKey.current = draftKey;
             const loaded = loadThreadDraft(draftKey);
-            latestDraftRef.current = { key: draftKey, value: loaded };
+            latestDraft.current = { key: draftKey, value: loaded };
             setDraft(loaded);
             setCaretPos(loaded.length);
-            setAttachments(loadStagedAttachments(draftKey));
-            setUploading((activeUploadsByKeyRef.current.get(draftKey) ?? 0) > 0);
-            setUploadError(undefined);
-            setTriggerDismissedAt(undefined);
-            historyIndexRef.current = null;
+            setAtts(loadAtts(draftKey));
+            setUploading((uploadsByKey.current.get(draftKey) ?? 0) > 0);
+            setUploadErr(undefined);
+            setDismissedAt(undefined);
+            histIdx.current = null;
         }
     }, [draftKey]);
 
-    // Focus textarea when switching draftKey or becoming enabled
     useEffect(() => {
-        if (!disabled) {
-            textareaRef.current?.focus();
-        }
+        if (!disabled) taRef.current?.focus();
     }, [draftKey, disabled]);
 
-    // Debounced saveThreadDraft (180ms)
     useEffect(() => {
-        if (prevDraftKeyRef.current !== draftKey) {
-            return undefined;
-        }
-        if (draftSaveTimerRef.current !== undefined) {
-            clearTimeout(draftSaveTimerRef.current);
-        }
-        draftSaveTimerRef.current = setTimeout(() => {
+        if (prevKey.current !== draftKey) return undefined;
+        if (saveTimer.current) clearTimeout(saveTimer.current);
+        saveTimer.current = setTimeout(() => {
             saveThreadDraft(draftKey, draft);
-            draftSaveTimerRef.current = undefined;
-        }, DRAFT_SAVE_DEBOUNCE_MS);
+            saveTimer.current = undefined;
+        }, 180);
         return () => {
-            if (draftSaveTimerRef.current !== undefined) {
-                clearTimeout(draftSaveTimerRef.current);
-                draftSaveTimerRef.current = undefined;
+            if (saveTimer.current) {
+                clearTimeout(saveTimer.current);
+                saveTimer.current = undefined;
             }
         };
     }, [draftKey, draft]);
 
-    // Auto-size composer textarea
     useEffect(() => {
-        const el = textareaRef.current;
-        if (el === null) {
-            return;
-        }
-        if (draft.length === 0) {
+        const el = taRef.current;
+        if (!el) return;
+        if (!draft) {
             el.style.height = "";
             return;
         }
@@ -479,863 +291,552 @@ export function ChatComposer({
         () => drivers.find((d) => d.config.id === selectedDriverId) ?? drivers[0],
         [drivers, selectedDriverId],
     );
-
     const isLaunchpad = draftKey === "launchpad";
 
     const activeTrigger = useMemo(() => {
-        if (disabled) {
-            return undefined;
-        }
-        const detected = detectComposerTrigger(draft, caretPos);
-        if (detected !== undefined && triggerDismissedAt === detected.start) {
-            return undefined;
-        }
-        return detected;
-    }, [draft, caretPos, disabled, triggerDismissedAt]);
+        if (disabled) return undefined;
+        const t = detectComposerTrigger(draft, caretPos);
+        return t && dismissedAt !== t.start ? t : undefined;
+    }, [draft, caretPos, disabled, dismissedAt]);
 
-    // Ensure ModelPickerPopover, ComposerPermissionsPopover, and inline TriggerPopover never overlap
     useEffect(() => {
-        if (activeTrigger !== undefined && modelPickerOpen) {
-            setModelPickerOpen(false);
+        if (activeTrigger && modelOpen) {
+            setModelOpen(false);
             onModelPickerOpenChange?.(false);
         }
-        if (activeTrigger !== undefined && permPopoverOpen) {
-            setPermPopoverOpen(false);
-        }
-    }, [activeTrigger, modelPickerOpen, permPopoverOpen, onModelPickerOpenChange]);
+        if (activeTrigger && permOpen) setPermOpen(false);
+    }, [activeTrigger, modelOpen, permOpen, onModelPickerOpenChange]);
 
-    const openModelPicker = useStableCallback((): void => {
-        if (activeTrigger !== undefined) {
-            setTriggerDismissedAt(activeTrigger.start);
-        }
-        setPermPopoverOpen(false);
-        setModelPickerOpen(true);
-        onModelPickerOpenChange?.(true);
-    });
+    const atActive = activeTrigger?.kind === "@" && Boolean(onSearchWorkspaceFiles) && !composing;
+    const { data: queriedFiles, loading: filesLoading } = useDebouncedQuery(
+        atActive,
+        [activeTrigger?.query],
+        async () => (await onSearchWorkspaceFiles!(activeTrigger!.query)).slice(0, 16),
+        120,
+    );
+    const fileHits = activeTrigger?.kind === "@" ? (queriedFiles ?? EMPTY_FILES) : EMPTY_FILES;
 
-    const toggleModelPicker = useStableCallback((): void => {
-        setModelPickerOpen((prev) => {
-            const next = !prev;
-            if (next) {
-                setPermPopoverOpen(false);
-                if (activeTrigger !== undefined) {
-                    setTriggerDismissedAt(activeTrigger.start);
-                }
-            }
-            onModelPickerOpenChange?.(next);
-            return next;
-        });
-    });
-
-    const togglePermPopover = useStableCallback((): void => {
-        setPermPopoverOpen((prev) => {
-            const next = !prev;
-            if (next) {
-                if (modelPickerOpen) {
-                    setModelPickerOpen(false);
-                    onModelPickerOpenChange?.(false);
-                }
-                if (activeTrigger !== undefined) {
-                    setTriggerDismissedAt(activeTrigger.start);
-                }
-            }
-            return next;
-        });
-    });
-
-    // Debounced @ file search (suppressed during IME composition)
-    useEffect(() => {
-        if (activeTrigger?.kind !== "@" || onSearchWorkspaceFiles === undefined || isComposing) {
-            if (activeTrigger?.kind !== "@") {
-                setFileSuggestions([]);
-            }
-            setFilesLoading(false);
-            return undefined;
-        }
-        let cancelled = false;
-        setFilesLoading(true);
-        const timer = setTimeout(() => {
-            void onSearchWorkspaceFiles(activeTrigger.query)
-                .then((files) => {
-                    if (!cancelled) {
-                        setFileSuggestions(files.slice(0, 16));
-                    }
-                })
-                .catch(() => {
-                    if (!cancelled) {
-                        setFileSuggestions([]);
-                    }
-                })
-                .finally(() => {
-                    if (!cancelled) {
-                        setFilesLoading(false);
-                    }
-                });
-        }, 120);
-        return () => {
-            cancelled = true;
-            clearTimeout(timer);
-        };
-    }, [activeTrigger?.kind, activeTrigger?.query, onSearchWorkspaceFiles, isComposing]);
-
-    // Merge workspace/personal skills + activeDriver.skills cleanly
-    const mergedSkills = useMemo<SlashCommandDescriptor[]>(() => {
+    const mergedSkills = useMemo(() => {
         const seen = new Set<string>();
-        const list: SlashCommandDescriptor[] = [];
-        const addSkill = (skill: SlashCommandDescriptor): void => {
-            const bare = normalizeSkillBareName(skill.name).toLowerCase();
-            if (bare.length === 0 || seen.has(bare)) {
-                return;
-            }
-            seen.add(bare);
-            list.push(skill);
-        };
-        for (const skill of skills) {
-            addSkill(skill);
-        }
-        if (activeDriver?.skills !== undefined) {
-            for (const skill of activeDriver.skills) {
-                addSkill(skill);
+        const out: C.SlashCommandDescriptor[] = [];
+        for (const s of [...skills, ...(activeDriver?.skills ?? [])]) {
+            const b = bareSkill(s.name).toLowerCase();
+            if (b && !seen.has(b)) {
+                seen.add(b);
+                out.push(s);
             }
         }
-        return list;
+        return out;
     }, [skills, activeDriver?.skills]);
 
-    // Context-gated built-in Harness slash commands
-    const enabledBuiltInCommands = useMemo<TriggerSuggestion[]>(() => {
-        if (disabled) {
-            return [];
-        }
-        const list: TriggerSuggestion[] = [];
-        for (const spec of HARNESS_SLASH_SPECS) {
-            if (spec.threadOnly === true && isLaunchpad) {
-                continue;
-            }
-            if (spec.requiresRollback === true && !canRollback) {
-                continue;
-            }
-            list.push({
-                id: spec.id,
-                kind: "/",
-                name: spec.name,
-                description: spec.description,
-                insertText: spec.name,
-                action: spec.action,
-                sourceBadge: "Harness",
-                sourceGroup: "built-in",
-                argumentHint: spec.argumentHint,
-            });
-        }
-        return list;
-    }, [disabled, isLaunchpad, canRollback]);
+    const builtIns = useMemo<TriggerSuggestion[]>(
+        () =>
+            disabled
+                ? []
+                : SLASH_SPECS.filter(
+                      ([, , , fl]) =>
+                          !(fl?.includes("t") && isLaunchpad) &&
+                          !(fl?.includes("r") && !canRollback),
+                  ).map(([name, description, action]) => ({
+                      id: `cmd-${action}`,
+                      kind: "/",
+                      name: name!,
+                      description: description!,
+                      insertText: name!,
+                      action: action as TriggerAction,
+                      sourceBadge: "Harness",
+                      sourceGroup: "built-in",
+                  })),
+        [disabled, isLaunchpad, canRollback],
+    );
 
     const triggerItems = useMemo<TriggerSuggestion[]>(() => {
-        if (activeTrigger === undefined) {
-            return [];
-        }
-
+        if (!activeTrigger) return [];
         if (activeTrigger.kind === "/") {
             const seen = new Set<string>();
             const list: TriggerSuggestion[] = [];
-
-            if (activeTrigger.isAtPromptStart) {
-                for (const builtIn of enabledBuiltInCommands) {
-                    seen.add(builtIn.name.toLowerCase());
-                    list.push(builtIn);
+            const add = (item: TriggerSuggestion) => {
+                const k = item.name.toLowerCase();
+                if (!seen.has(k)) {
+                    seen.add(k);
+                    list.push(item);
                 }
-
-                // Merge live thread commands + probed/cached driver commands
-                const providerCommands: SlashCommandDescriptor[] = [
-                    ...availableCommands,
-                    ...(activeDriver?.commands ?? []),
-                ];
-                for (const cmd of providerCommands) {
-                    const normalized = cmd.name.startsWith("/") ? cmd.name : `/${cmd.name}`;
-                    const key = normalized.toLowerCase();
-                    if (seen.has(key)) {
-                        continue;
-                    }
-                    seen.add(key);
-                    list.push({
-                        id: `provider-cmd-${key}`,
+            };
+            if (activeTrigger.isAtPromptStart) {
+                builtIns.forEach(add);
+                for (const c of [...availableCommands, ...(activeDriver?.commands ?? [])]) {
+                    const name = c.name.startsWith("/") ? c.name : `/${c.name}`;
+                    add({
+                        id: `provider-cmd-${name.toLowerCase()}`,
                         kind: "/",
-                        name: normalized,
-                        description: cmd.description,
-                        insertText: `${normalized} `,
+                        name,
+                        description: c.description,
+                        insertText: `${name} `,
                         sourceBadge: "Provider",
                         sourceGroup: "provider",
-                        argumentHint: cmd.argumentHint,
+                        argumentHint: c.argumentHint,
                     });
                 }
             } else {
-                // Mid-prompt `/`: only `/model` + fused skills
-                const modelCmd = enabledBuiltInCommands.find((cmd) => cmd.action === "model");
-                if (modelCmd !== undefined) {
-                    seen.add(modelCmd.name.toLowerCase());
-                    list.push(modelCmd);
-                }
+                const m = builtIns.find((b) => b.action === "model");
+                if (m) add(m);
             }
-
-            // Fuse workspace & personal skills into `/` as `/skill:<name>`
-            for (const skill of mergedSkills) {
-                const bare = normalizeSkillBareName(skill.name);
-                const slashName = `/skill:${bare}`;
-                const key = slashName.toLowerCase();
-                if (seen.has(key)) {
-                    continue;
-                }
-                seen.add(key);
-                list.push({
+            for (const s of mergedSkills) {
+                const bare = bareSkill(s.name);
+                add({
                     id: `slash-skill-${bare}`,
                     kind: "/",
-                    name: slashName,
-                    description: skill.description,
-                    insertText: `${slashName} `,
-                    sourceBadge: resolveSkillSourceBadge(skill),
+                    name: `/skill:${bare}`,
+                    description: s.description,
+                    insertText: `/skill:${bare} `,
+                    sourceBadge: skillBadge(s),
                     sourceGroup: "skill",
-                    argumentHint: skill.argumentHint,
+                    argumentHint: s.argumentHint,
                     searchAliases: [bare, `$${bare}`],
                 });
             }
-
             return rankTriggerItems(list, activeTrigger.query);
         }
-
         if (activeTrigger.kind === "$") {
-            const sigil = activeTrigger.triggerChar === ":" ? ":" : "$";
-            const list: TriggerSuggestion[] = mergedSkills.map((skill) => {
-                const bare = normalizeSkillBareName(skill.name);
-                return {
-                    id: `skill-${bare}`,
-                    kind: "$",
-                    name: `${sigil}${bare}`,
-                    description: skill.description,
-                    insertText: `${sigil}${bare} `,
-                    sourceBadge: resolveSkillSourceBadge(skill),
-                    sourceGroup: "skill",
-                    argumentHint: skill.argumentHint,
-                    searchAliases: [bare],
-                };
-            });
-            return rankTriggerItems(list, activeTrigger.query);
+            const sig = activeTrigger.triggerChar === ":" ? ":" : "$";
+            return rankTriggerItems(
+                mergedSkills.map((s) => {
+                    const bare = bareSkill(s.name);
+                    return {
+                        id: `skill-${bare}`,
+                        kind: "$",
+                        name: `${sig}${bare}`,
+                        description: s.description,
+                        insertText: `${sig}${bare} `,
+                        sourceBadge: skillBadge(s),
+                        sourceGroup: "skill",
+                        argumentHint: s.argumentHint,
+                        searchAliases: [bare],
+                    };
+                }),
+                activeTrigger.query,
+            );
         }
-
-        const fileItems: TriggerSuggestion[] = fileSuggestions.map((filePath) => ({
-            id: `file-${filePath}`,
-            kind: "@",
-            name: `@${filePath}`,
-            description: "Attach workspace file reference",
-            insertText: `@${filePath} `,
-            sourceGroup: "file",
-        }));
-        return rankTriggerItems(fileItems, activeTrigger.query);
+        return rankTriggerItems(
+            fileHits.map((fp) => ({
+                id: `file-${fp}`,
+                kind: "@",
+                name: `@${fp}`,
+                description: "Attach workspace file reference",
+                insertText: `@${fp} `,
+                sourceGroup: "file",
+            })),
+            activeTrigger.query,
+        );
     }, [
         activeTrigger,
-        enabledBuiltInCommands,
+        builtIns,
         availableCommands,
         activeDriver?.commands,
         mergedSkills,
-        fileSuggestions,
+        fileHits,
     ]);
 
     useEffect(() => {
-        setTriggerIndex(0);
+        setTrigIdx(0);
     }, [activeTrigger?.kind, activeTrigger?.triggerChar, activeTrigger?.query]);
+    const clampedIdx = triggerItems.length ? Math.min(trigIdx, triggerItems.length - 1) : 0;
 
-    const clampedTriggerIndex =
-        triggerItems.length === 0 ? 0 : Math.min(triggerIndex, triggerItems.length - 1);
-
-    const executeBuiltInAction = useStableCallback((action: TriggerAction): void => {
-        switch (action) {
-            case "model":
-                openModelPicker();
-                return;
-            case "plan":
-                onChangeApprovalProfile("plan");
-                return;
-            case "clear":
-                if (onClearThread !== undefined) {
-                    onClearThread();
-                } else {
-                    onSlashAction?.("clear");
-                }
-                return;
-            case "fork":
-                if (onForkThread !== undefined) {
-                    onForkThread();
-                } else {
-                    onSlashAction?.("fork");
-                }
-                return;
-            case "usage":
-                if (onOpenUsage !== undefined) {
-                    onOpenUsage();
-                } else {
-                    onSlashAction?.("usage");
-                }
-                return;
-            default:
-                onSlashAction?.(action);
-        }
+    const runAction = useStableCallback((action: TriggerAction) => {
+        if (action === "model") {
+            if (activeTrigger) setDismissedAt(activeTrigger.start);
+            setPermOpen(false);
+            setModelOpen(true);
+            onModelPickerOpenChange?.(true);
+        } else if (action === "plan") onChangeApprovalProfile("plan");
+        else if (action === "clear") (onClearThread ?? (() => onSlashAction?.("clear")))();
+        else if (action === "fork") (onForkThread ?? (() => onSlashAction?.("fork")))();
+        else if (action === "usage") (onOpenUsage ?? (() => onSlashAction?.("usage")))();
+        else onSlashAction?.(action);
     });
 
-    const handleSelectTriggerItem = useStableCallback((item: TriggerSuggestion): void => {
-        if (activeTrigger === undefined) {
+    const selectTrigger = useStableCallback((item: TriggerSuggestion) => {
+        if (!activeTrigger) return;
+        const before = draft.slice(0, activeTrigger.start),
+            after = draft.slice(activeTrigger.end);
+        if (item.action) {
+            const rem = `${before}${after}`.trim();
+            setDraft(rem);
+            setCaretPos(rem.length);
+            setDismissedAt(undefined);
+            runAction(item.action);
             return;
         }
-        const before = draft.slice(0, activeTrigger.start);
-        const after = draft.slice(activeTrigger.end);
-
-        if (item.action !== undefined) {
-            const remaining = `${before}${after}`.trim();
-            setDraft(remaining);
-            setCaretPos(remaining.length);
-            setTriggerDismissedAt(undefined);
-            executeBuiltInAction(item.action);
-            return;
-        }
-
-        // Swallow duplicate trailing space if the text after the trigger already begins with one
-        const insertion =
+        const ins =
             item.insertText.endsWith(" ") && after.startsWith(" ")
                 ? item.insertText.slice(0, -1)
                 : item.insertText;
-        const nextText = `${before}${insertion}${after}`;
         const nextCaret = before.length + item.insertText.length;
-        setDraft(nextText);
+        setDraft(`${before}${ins}${after}`);
         setCaretPos(nextCaret);
-        setTriggerDismissedAt(undefined);
+        setDismissedAt(undefined);
         requestAnimationFrame(() => {
-            if (textareaRef.current !== null) {
-                textareaRef.current.focus();
-                textareaRef.current.setSelectionRange(nextCaret, nextCaret);
-            }
+            taRef.current?.focus();
+            taRef.current?.setSelectionRange(nextCaret, nextCaret);
         });
     });
 
-    const handleUploadFiles = useStableCallback(
-        async (fileList: FileList | File[]): Promise<void> => {
-            if (onUploadAttachment === undefined || disabled) {
-                return;
+    const uploadFiles = useStableCallback(async (fileList: FileList | File[]) => {
+        if (!onUploadAttachment || disabled) return;
+        const files = Array.from(fileList);
+        if (!files.length) return;
+        const key = draftKey;
+        uploadsByKey.current.set(key, (uploadsByKey.current.get(key) ?? 0) + 1);
+        if (prevKey.current === key) {
+            setUploading(true);
+            setUploadErr(undefined);
+        }
+        try {
+            for (const f of files) {
+                const uploaded = await onUploadAttachment({
+                    name: f.name || "attachment",
+                    mimeType: f.type || "application/octet-stream",
+                    dataBase64: await toBase64(f),
+                });
+                const updated = [...loadAtts(key), uploaded];
+                saveAtts(key, updated);
+                if (prevKey.current === key) setAtts(updated);
             }
-            const files = Array.from(fileList);
-            if (files.length === 0) {
-                return;
-            }
-            const uploadDraftKey = draftKey;
-            const prevCount = activeUploadsByKeyRef.current.get(uploadDraftKey) ?? 0;
-            activeUploadsByKeyRef.current.set(uploadDraftKey, prevCount + 1);
-            if (prevDraftKeyRef.current === uploadDraftKey) {
-                setUploading(true);
-                setUploadError(undefined);
-            }
-            try {
-                for (const file of files) {
-                    const dataBase64 = await fileToBase64(file);
-                    const uploaded = await onUploadAttachment({
-                        name: file.name || "attachment",
-                        mimeType: file.type || "application/octet-stream",
-                        dataBase64,
-                    });
-                    const updatedForKey = [...loadStagedAttachments(uploadDraftKey), uploaded];
-                    saveStagedAttachments(uploadDraftKey, updatedForKey);
-                    if (prevDraftKeyRef.current === uploadDraftKey) {
-                        setAttachments(updatedForKey);
-                    }
-                }
-            } catch (error) {
-                if (prevDraftKeyRef.current === uploadDraftKey) {
-                    const detail =
-                        error instanceof Error && error.message.trim().length > 0
-                            ? error.message
-                            : "Failed to upload attachment.";
-                    setUploadError(detail);
-                }
-            } finally {
-                const remaining = (activeUploadsByKeyRef.current.get(uploadDraftKey) ?? 1) - 1;
-                if (remaining <= 0) {
-                    activeUploadsByKeyRef.current.delete(uploadDraftKey);
-                } else {
-                    activeUploadsByKeyRef.current.set(uploadDraftKey, remaining);
-                }
-                if (prevDraftKeyRef.current === uploadDraftKey) {
-                    setUploading(remaining > 0);
-                }
-            }
-        },
-    );
+        } catch (err: unknown) {
+            if (prevKey.current === key)
+                setUploadErr(
+                    err instanceof Error && err.message.trim()
+                        ? err.message
+                        : "Failed to upload attachment.",
+                );
+        } finally {
+            const rem = (uploadsByKey.current.get(key) ?? 1) - 1;
+            if (rem <= 0) uploadsByKey.current.delete(key);
+            else uploadsByKey.current.set(key, rem);
+            if (prevKey.current === key) setUploading(rem > 0);
+        }
+    });
 
-    const handleFileInputChange = (event: ChangeEvent<HTMLInputElement>): void => {
-        if (event.target.files !== null && event.target.files.length > 0) {
-            void handleUploadFiles(event.target.files);
-            event.target.value = "";
-        }
-    };
-
-    const handlePaste = (event: ClipboardEvent<HTMLTextAreaElement>): void => {
-        if (onUploadAttachment === undefined || disabled) {
-            return;
-        }
-        const files: File[] = [];
-        for (const item of Array.from(event.clipboardData.items)) {
-            if (item.kind === "file") {
-                const file = item.getAsFile();
-                if (file !== null) {
-                    files.push(file);
-                }
-            }
-        }
-        if (files.length > 0) {
-            event.preventDefault();
-            void handleUploadFiles(files);
-        }
-    };
-
-    const handleDragEnter = (event: DragEvent<HTMLDivElement>): void => {
-        if (onUploadAttachment === undefined || disabled) {
-            return;
-        }
-        if (!Array.from(event.dataTransfer.types).includes("Files")) {
-            return;
-        }
-        event.preventDefault();
-        dragDepthRef.current += 1;
-        setIsDragOver(true);
-    };
-
-    const handleDragOver = (event: DragEvent<HTMLDivElement>): void => {
-        if (onUploadAttachment === undefined || disabled) {
-            return;
-        }
-        if (!Array.from(event.dataTransfer.types).includes("Files")) {
-            return;
-        }
-        event.preventDefault();
-        event.dataTransfer.dropEffect = "copy";
-    };
-
-    const handleDragLeave = (event: DragEvent<HTMLDivElement>): void => {
-        if (onUploadAttachment === undefined || disabled) {
-            return;
-        }
-        event.preventDefault();
-        dragDepthRef.current = Math.max(0, dragDepthRef.current - 1);
-        if (dragDepthRef.current === 0) {
-            setIsDragOver(false);
-        }
-    };
-
-    const handleDrop = (event: DragEvent<HTMLDivElement>): void => {
-        if (onUploadAttachment === undefined || disabled) {
-            return;
-        }
-        event.preventDefault();
-        dragDepthRef.current = 0;
-        setIsDragOver(false);
-        if (event.dataTransfer.files.length > 0) {
-            void handleUploadFiles(event.dataTransfer.files);
-        }
-    };
-
-    const submitWithMode = useStableCallback((mode: InteractMode): void => {
+    const submit = useStableCallback((mode: C.InteractMode) => {
         const trimmed = draft.trim();
-        if ((trimmed.length === 0 && attachments.length === 0) || disabled) {
-            return;
-        }
-
-        // Handle exact built-in slash command execution if typed directly
-        if (attachments.length === 0) {
-            const matchedCmd = enabledBuiltInCommands.find(
-                (cmd) => cmd.name.toLowerCase() === trimmed.toLowerCase(),
-            );
-            if (matchedCmd?.action !== undefined) {
+        if ((!trimmed && !atts.length) || disabled) return;
+        if (!atts.length) {
+            const hit = builtIns.find((c) => c.name.toLowerCase() === trimmed.toLowerCase());
+            if (hit?.action) {
                 setDraft("");
                 setCaretPos(0);
-                historyIndexRef.current = null;
-                flushDraftNow(draftKey, "");
-                executeBuiltInAction(matchedCmd.action);
+                histIdx.current = null;
+                flushDraft(draftKey, "");
+                runAction(hit.action);
                 return;
             }
         }
-
-        if (trimmed.length > 0) {
-            pushPromptHistory(trimmed, historyScopeKey);
-        }
-
-        const currentAttachments = attachments.length > 0 ? [...attachments] : undefined;
+        if (trimmed) pushPromptHistory(trimmed, historyScopeKey);
+        const curAtts = atts.length ? [...atts] : undefined;
         setDraft("");
         setCaretPos(0);
-        setAttachments([]);
-        saveStagedAttachments(draftKey, []);
-        setUploadError(undefined);
-        historyIndexRef.current = null;
-        flushDraftNow(draftKey, "");
-        onSend(trimmed, mode, currentAttachments);
+        setAtts([]);
+        saveAtts(draftKey, []);
+        setUploadErr(undefined);
+        histIdx.current = null;
+        flushDraft(draftKey, "");
+        onSend(trimmed, mode, curAtts);
     });
 
-    const handleKeyDown = useStableCallback((event: KeyboardEvent<HTMLTextAreaElement>): void => {
-        if (event.nativeEvent.isComposing || event.keyCode === 229) {
-            return;
-        }
+    const gs = globalSettings ?? DEFAULT_GLOBAL_SETTINGS;
+    const primaryRunMode: C.InteractMode =
+        gs.followUpBehavior === "steer" && canSteer ? "steer" : "followUp";
+    const recallHistory = (nextText: string) => {
+        setDraft(nextText);
+        setCaretPos(nextText.length);
+        requestAnimationFrame(() =>
+            taRef.current?.setSelectionRange(nextText.length, nextText.length),
+        );
+    };
 
-        if (activeTrigger !== undefined && triggerItems.length > 0) {
-            if (event.key === "ArrowDown") {
-                event.preventDefault();
-                setTriggerIndex((prev) => (prev + 1) % triggerItems.length);
+    const onKeyDown = useStableCallback((e: KeyboardEvent<HTMLTextAreaElement>) => {
+        if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+        if (activeTrigger && triggerItems.length > 0) {
+            if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+                e.preventDefault();
+                setTrigIdx(
+                    (idx) =>
+                        (idx + (e.key === "ArrowDown" ? 1 : -1) + triggerItems.length) %
+                        triggerItems.length,
+                );
                 return;
             }
-            if (event.key === "ArrowUp") {
-                event.preventDefault();
-                setTriggerIndex((prev) => (prev - 1 + triggerItems.length) % triggerItems.length);
+            if (e.key === "Tab" || (e.key === "Enter" && !e.shiftKey)) {
+                e.preventDefault();
+                if (!e.repeat && triggerItems[clampedIdx]) selectTrigger(triggerItems[clampedIdx]);
                 return;
             }
-            if (event.key === "Tab" || (event.key === "Enter" && !event.shiftKey)) {
-                if (event.repeat) {
-                    event.preventDefault();
+            if (e.key === "Escape") {
+                e.preventDefault();
+                e.stopPropagation();
+                setDismissedAt(activeTrigger.start);
+                return;
+            }
+        }
+        const plain = !e.shiftKey && !e.altKey && !e.ctrlKey && !e.metaKey;
+        const { selectionStart: s = 0, selectionEnd: end = 0 } = e.currentTarget;
+        if (e.key === "ArrowUp" && plain && s === end && !draft.slice(0, s).includes("\n")) {
+            if (histIdx.current === null) {
+                const h = loadPromptHistory(historyScopeKey);
+                if (h.length) {
+                    e.preventDefault();
+                    histSnap.current = h;
+                    unsentRef.current = draft;
+                    histIdx.current = h.length - 1;
+                    recallHistory(h[h.length - 1] ?? "");
                     return;
                 }
-                event.preventDefault();
-                const chosen = triggerItems[clampedTriggerIndex];
-                if (chosen !== undefined) {
-                    handleSelectTriggerItem(chosen);
-                }
-                return;
-            }
-            if (event.key === "Escape") {
-                event.preventDefault();
-                event.stopPropagation();
-                setTriggerDismissedAt(activeTrigger.start);
+            } else if (histIdx.current > 0) {
+                e.preventDefault();
+                histIdx.current -= 1;
+                recallHistory(histSnap.current[histIdx.current] ?? "");
                 return;
             }
         }
-
-        // Prompt history recall (ArrowUp on line 1 or empty; ArrowDown moves forward back to unsent draft)
         if (
-            event.key === "ArrowUp" &&
-            !event.shiftKey &&
-            !event.altKey &&
-            !event.ctrlKey &&
-            !event.metaKey
+            e.key === "ArrowDown" &&
+            histIdx.current !== null &&
+            plain &&
+            s === end &&
+            !draft.slice(end).includes("\n")
         ) {
-            const target = event.currentTarget;
-            const selStart = target.selectionStart ?? 0;
-            const selEnd = target.selectionEnd ?? 0;
-            const onFirstLine = selStart === selEnd && !draft.slice(0, selStart).includes("\n");
-            if (onFirstLine) {
-                if (historyIndexRef.current === null) {
-                    const history = loadPromptHistory(historyScopeKey);
-                    if (history.length > 0) {
-                        event.preventDefault();
-                        historySnapshotRef.current = history;
-                        unsentDraftRef.current = draft;
-                        const nextIdx = history.length - 1;
-                        historyIndexRef.current = nextIdx;
-                        const recalled = history[nextIdx] ?? "";
-                        setDraft(recalled);
-                        setCaretPos(recalled.length);
-                        requestAnimationFrame(() => {
-                            textareaRef.current?.setSelectionRange(
-                                recalled.length,
-                                recalled.length,
-                            );
-                        });
-                        return;
-                    }
-                } else if (historyIndexRef.current > 0) {
-                    event.preventDefault();
-                    const nextIdx = historyIndexRef.current - 1;
-                    historyIndexRef.current = nextIdx;
-                    const recalled = historySnapshotRef.current[nextIdx] ?? "";
-                    setDraft(recalled);
-                    setCaretPos(recalled.length);
-                    requestAnimationFrame(() => {
-                        textareaRef.current?.setSelectionRange(recalled.length, recalled.length);
-                    });
-                    return;
-                }
-            }
+            e.preventDefault();
+            histIdx.current += 1;
+            if (histIdx.current >= histSnap.current.length) {
+                histIdx.current = null;
+                recallHistory(unsentRef.current);
+            } else recallHistory(histSnap.current[histIdx.current] ?? "");
+            return;
         }
-
+        if (e.key !== "Enter") return;
+        const mod = e.metaKey || e.ctrlKey;
         if (
-            event.key === "ArrowDown" &&
-            historyIndexRef.current !== null &&
-            !event.shiftKey &&
-            !event.altKey &&
-            !event.ctrlKey &&
-            !event.metaKey
-        ) {
-            const target = event.currentTarget;
-            const selStart = target.selectionStart ?? draft.length;
-            const selEnd = target.selectionEnd ?? draft.length;
-            const onLastLine = selStart === selEnd && !draft.slice(selEnd).includes("\n");
-            if (onLastLine) {
-                event.preventDefault();
-                const nextIdx = historyIndexRef.current + 1;
-                if (nextIdx >= historySnapshotRef.current.length) {
-                    historyIndexRef.current = null;
-                    const restored = unsentDraftRef.current;
-                    setDraft(restored);
-                    setCaretPos(restored.length);
-                    requestAnimationFrame(() => {
-                        textareaRef.current?.setSelectionRange(restored.length, restored.length);
-                    });
-                } else {
-                    historyIndexRef.current = nextIdx;
-                    const recalled = historySnapshotRef.current[nextIdx] ?? "";
-                    setDraft(recalled);
-                    setCaretPos(recalled.length);
-                    requestAnimationFrame(() => {
-                        textareaRef.current?.setSelectionRange(recalled.length, recalled.length);
-                    });
-                }
-                return;
-            }
-        }
-
-        if (event.key !== "Enter") {
+            gs.sendShortcut === "mod-enter"
+                ? !mod
+                : gs.sendShortcut === "mod-enter-multiline"
+                  ? draft.includes("\n")
+                      ? !mod
+                      : e.shiftKey
+                  : e.shiftKey
+        )
             return;
-        }
-        const effectiveSettings = globalSettings ?? DEFAULT_GLOBAL_SETTINGS;
-        const sendShortcut = effectiveSettings.sendShortcut;
-        const followUpBehavior = effectiveSettings.followUpBehavior;
-        const hasMod = event.metaKey || event.ctrlKey;
-
-        if (sendShortcut === "mod-enter") {
-            if (!hasMod) {
-                return;
-            }
-        } else if (sendShortcut === "mod-enter-multiline") {
-            if (draft.includes("\n")) {
-                if (!hasMod) {
-                    return;
-                }
-            } else if (event.shiftKey) {
-                return;
-            }
-        } else if (event.shiftKey) {
-            return;
-        }
-
-        if (event.repeat) {
-            event.preventDefault();
-            return;
-        }
-        event.preventDefault();
-
-        const primaryRunningMode: InteractMode =
-            followUpBehavior === "steer" && canSteer ? "steer" : "followUp";
-        const alternateRunningMode: InteractMode =
-            primaryRunningMode === "steer" ? "followUp" : canSteer ? "steer" : "followUp";
-
-        if (event.altKey) {
-            submitWithMode(isRunning ? alternateRunningMode : "followUp");
-            return;
-        }
-        const defaultMode: InteractMode = isRunning ? primaryRunningMode : "followUp";
-        submitWithMode(defaultMode);
+        e.preventDefault();
+        if (e.repeat) return;
+        const altMode: C.InteractMode =
+            primaryRunMode === "steer" ? "followUp" : canSteer ? "steer" : "followUp";
+        submit(
+            e.altKey ? (isRunning ? altMode : "followUp") : isRunning ? primaryRunMode : "followUp",
+        );
     });
 
-    const effectiveGlobalSettings = globalSettings ?? DEFAULT_GLOBAL_SETTINGS;
-    const primaryRunningMode: InteractMode =
-        effectiveGlobalSettings.followUpBehavior === "steer" && canSteer ? "steer" : "followUp";
-
-    const handleSendClick = useStableCallback((): void => {
-        const defaultMode: InteractMode = isRunning ? primaryRunningMode : "followUp";
-        submitWithMode(defaultMode);
-    });
-
-    const modelLabel = resolveFriendlyModelLabel(activeDriver, selectedModel);
-
-    const driverHint =
-        activeDriver !== undefined
-            ? `${activeDriver.config.name} ${activeDriver.config.command ?? ""}`
-            : "";
-
-    const canSubmit = (draft.trim().length > 0 || attachments.length > 0) && !disabled;
-    const showSteerHint = isRunning && draft.trim().length > 0;
+    const canSubmit = Boolean((draft.trim() || atts.length) && !disabled);
     const sendKeyHint =
-        effectiveGlobalSettings.sendShortcut === "mod-enter" ||
-        (effectiveGlobalSettings.sendShortcut === "mod-enter-multiline" && draft.includes("\n"))
+        gs.sendShortcut === "mod-enter" ||
+        (gs.sendShortcut === "mod-enter-multiline" && draft.includes("\n"))
             ? "⌘/Ctrl+Enter"
             : "Enter";
-    const altKeyHint =
-        effectiveGlobalSettings.sendShortcut === "mod-enter" ? "⌘/Ctrl+Alt+Enter" : "Alt+Enter";
-    const isCustomPermissions =
-        approvalProfile !== effectiveGlobalSettings.defaultApprovalProfile ||
-        executionMode !== effectiveGlobalSettings.defaultExecutionMode;
+    const altKeyHint = gs.sendShortcut === "mod-enter" ? "⌘/Ctrl+Alt+Enter" : "Alt+Enter";
+    const isCustomPerms =
+        approvalProfile !== gs.defaultApprovalProfile || executionMode !== gs.defaultExecutionMode;
+
+    const handleDrag =
+        (kind: "enter" | "over" | "leave" | "drop") => (e: DragEvent<HTMLDivElement>) => {
+            if (!onUploadAttachment || disabled) return;
+            if (
+                kind !== "leave" &&
+                kind !== "drop" &&
+                !Array.from(e.dataTransfer.types).includes("Files")
+            )
+                return;
+            e.preventDefault();
+            if (kind === "enter") {
+                dragDepth.current += 1;
+                setDragOver(true);
+            } else if (kind === "over") e.dataTransfer.dropEffect = "copy";
+            else if (kind === "leave") {
+                dragDepth.current = Math.max(0, dragDepth.current - 1);
+                if (dragDepth.current === 0) setDragOver(false);
+            } else {
+                dragDepth.current = 0;
+                setDragOver(false);
+                if (e.dataTransfer.files.length) void uploadFiles(e.dataTransfer.files);
+            }
+        };
 
     return (
-        <div ref={wrapperRef} className="composer-wrapper">
+        <div ref={wrapRef} className="composer-wrapper">
             <ComposerTriggerPopover
-                id={triggerListboxId}
-                open={activeTrigger !== undefined}
+                id={listboxId}
+                open={Boolean(activeTrigger)}
                 kind={activeTrigger?.kind ?? "/"}
                 triggerChar={activeTrigger?.triggerChar}
                 query={activeTrigger?.query ?? ""}
                 items={triggerItems}
-                activeIndex={clampedTriggerIndex}
+                activeIndex={clampedIdx}
                 loading={filesLoading}
-                anchorRef={wrapperRef}
-                onHoverIndex={setTriggerIndex}
-                onSelect={handleSelectTriggerItem}
+                anchorRef={wrapRef}
+                onHoverIndex={setTrigIdx}
+                onSelect={selectTrigger}
                 onDismiss={() => {
-                    if (activeTrigger !== undefined) {
-                        setTriggerDismissedAt(activeTrigger.start);
-                    }
+                    if (activeTrigger) setDismissedAt(activeTrigger.start);
                 }}
             />
-
             <ComposerPermissionsPopover
-                open={permPopoverOpen}
+                open={permOpen}
                 approvalProfile={approvalProfile}
                 executionMode={executionMode}
                 supportsStrictMode={activeDriver?.capabilities.disableBuiltinTools === true}
                 isRemoteWorkspace={isRemoteWorkspace}
-                onClose={() => setPermPopoverOpen(false)}
+                onClose={() => setPermOpen(false)}
                 onChangeApprovalProfile={onChangeApprovalProfile}
                 onChangeExecutionMode={onChangeExecutionMode}
             />
-
             <ModelPickerPopover
-                open={modelPickerOpen}
+                open={modelOpen}
                 drivers={drivers}
                 favoriteModels={favoriteModels}
                 selectedDriverId={selectedDriverId}
                 selectedModel={selectedModel}
                 reasoningEffort={reasoningEffort}
-                approvalProfile={approvalProfile}
-                executionMode={executionMode}
                 onClose={() => {
-                    setModelPickerOpen(false);
+                    setModelOpen(false);
                     onModelPickerOpenChange?.(false);
                 }}
-                onSelectModel={(driverId, model) => {
-                    onSelectModel(driverId, model);
-                }}
+                onSelectModel={onSelectModel}
                 onToggleFavorite={onToggleFavoriteModel}
                 onChangeReasoningEffort={onChangeReasoningEffort}
-                onChangeApprovalProfile={onChangeApprovalProfile}
-                onChangeExecutionMode={onChangeExecutionMode}
                 onOpenProvidersSettings={onOpenProvidersSettings}
                 onRefreshModels={onRefreshModels}
             />
 
             <div
-                className={`composer-card${isDragOver ? " composer-card--drag-over" : ""}`}
-                onDragEnter={handleDragEnter}
-                onDragOver={handleDragOver}
-                onDragLeave={handleDragLeave}
-                onDrop={handleDrop}
+                className={`composer-card${dragOver ? " composer-card--drag-over" : ""}`}
+                onDragEnter={handleDrag("enter")}
+                onDragOver={handleDrag("over")}
+                onDragLeave={handleDrag("leave")}
+                onDrop={handleDrag("drop")}
             >
-                {isDragOver ? (
+                {dragOver && (
                     <div className="composer-drop-overlay" data-testid="composer-drop-overlay">
-                        <PaperclipIcon size={16} />
+                        <Ic.PaperclipIcon size={16} />
                         <span>Drop files to attach</span>
                     </div>
-                ) : null}
-
-                {uploadError !== undefined ? (
+                )}
+                {uploadErr && (
                     <div
                         className="composer-upload-error"
                         role="alert"
                         data-testid="composer-upload-error"
                     >
-                        <span>{uploadError}</span>
+                        <span>{uploadErr}</span>
                         <button
                             type="button"
                             className="composer-upload-error-dismiss"
                             aria-label="Dismiss upload error"
-                            onClick={() => setUploadError(undefined)}
+                            onClick={() => setUploadErr(undefined)}
                         >
-                            <XIcon size={12} />
+                            <Ic.XIcon size={12} />
                         </button>
                     </div>
-                ) : null}
-
-                {attachments.length > 0 ? (
+                )}
+                {atts.length > 0 && (
                     <div className="composer-attachments">
-                        {attachments.map((att) => {
-                            const thumbSrc = att.previewDataUrl ?? att.url;
-                            const showImageThumb =
-                                isImageAttachment(att) &&
-                                thumbSrc !== undefined &&
-                                thumbSrc.length > 0;
-                            const sizeText = formatFileSize(att.size);
+                        {atts.map((a) => {
+                            const thumb = a.previewDataUrl ?? a.url;
+                            const isImg = Boolean(
+                                a.mimeType.toLowerCase().startsWith("image/") && thumb,
+                            );
                             return (
                                 <span
-                                    key={att.id}
-                                    className={`attachment-chip${showImageThumb ? " attachment-chip--image" : ""}`}
+                                    key={a.id}
+                                    className={`attachment-chip${isImg ? " attachment-chip--image" : ""}`}
                                 >
-                                    {showImageThumb ? (
+                                    {isImg ? (
                                         <img
-                                            src={thumbSrc}
-                                            alt={att.name}
+                                            src={thumb}
+                                            alt={a.name}
                                             className="attachment-thumb"
                                         />
                                     ) : (
-                                        <PaperclipIcon size={11} />
+                                        <Ic.PaperclipIcon size={11} />
                                     )}
                                     <span className="attachment-meta">
-                                        <span className="attachment-name mono" title={att.name}>
-                                            {att.name}
+                                        <span className="attachment-name mono" title={a.name}>
+                                            {a.name}
                                         </span>
-                                        {sizeText.length > 0 ? (
+                                        {fmtSize(a.size) && (
                                             <span className="attachment-size tabular-nums">
-                                                {sizeText}
+                                                {fmtSize(a.size)}
                                             </span>
-                                        ) : null}
+                                        )}
                                     </span>
                                     <button
                                         type="button"
                                         className="attachment-chip-remove"
-                                        aria-label={`Remove ${att.name}`}
+                                        aria-label={`Remove ${a.name}`}
                                         onClick={() =>
-                                            updateCurrentAttachments((prev) =>
-                                                prev.filter((item) => item.id !== att.id),
-                                            )
+                                            setAtts((prev) => {
+                                                const n = prev.filter((x) => x.id !== a.id);
+                                                saveAtts(prevKey.current, n);
+                                                return n;
+                                            })
                                         }
                                     >
-                                        <XIcon size={11} />
+                                        <Ic.XIcon size={11} />
                                     </button>
                                 </span>
                             );
                         })}
                     </div>
-                ) : null}
+                )}
 
                 <textarea
-                    ref={textareaRef}
+                    ref={taRef}
                     className="composer-textarea"
                     aria-label="Message prompt"
-                    aria-controls={activeTrigger !== undefined ? triggerListboxId : undefined}
+                    aria-controls={activeTrigger ? listboxId : undefined}
                     aria-activedescendant={
-                        activeTrigger !== undefined && triggerItems.length > 0
-                            ? `${triggerListboxId}-opt-${clampedTriggerIndex}`
+                        activeTrigger && triggerItems.length
+                            ? `${listboxId}-opt-${clampedIdx}`
                             : undefined
                     }
                     placeholder={
                         disabled
                             ? "This session has ended"
-                            : isNarrowViewport
+                            : narrow
                               ? "Ask anything... (/, $, @)"
                               : "Ask anything... Type / commands, $ skills, or @ files"
                     }
                     value={draft}
                     disabled={disabled}
-                    onChange={(event) => {
-                        historyIndexRef.current = null;
-                        setDraft(event.target.value);
-                        setCaretPos(event.target.selectionStart ?? event.target.value.length);
-                        setTriggerDismissedAt(undefined);
+                    onChange={(e) => {
+                        histIdx.current = null;
+                        setDraft(e.target.value);
+                        setCaretPos(e.target.selectionStart ?? e.target.value.length);
+                        setDismissedAt(undefined);
                     }}
-                    onSelect={(event) => {
-                        const target = event.currentTarget;
-                        setCaretPos(target.selectionStart ?? target.value.length);
+                    onSelect={(e) =>
+                        setCaretPos(e.currentTarget.selectionStart ?? e.currentTarget.value.length)
+                    }
+                    onKeyDown={onKeyDown}
+                    onPaste={(e: ClipboardEvent<HTMLTextAreaElement>) => {
+                        if (!onUploadAttachment || disabled) return;
+                        const files = Array.from(e.clipboardData.items)
+                            .filter((i) => i.kind === "file")
+                            .map((i) => i.getAsFile())
+                            .filter((f): f is File => f !== null);
+                        if (files.length) {
+                            e.preventDefault();
+                            void uploadFiles(files);
+                        }
                     }}
-                    onKeyDown={handleKeyDown}
-                    onPaste={handlePaste}
-                    onCompositionStart={() => setIsComposing(true)}
-                    onCompositionEnd={() => setIsComposing(false)}
+                    onCompositionStart={() => setComposing(true)}
+                    onCompositionEnd={() => setComposing(false)}
                     rows={1}
                 />
 
@@ -1349,17 +850,21 @@ export function ChatComposer({
                             disabled={disabled}
                             onClick={onLeftAction}
                         >
-                            <PlusIcon size={15} />
+                            <Ic.PlusIcon size={15} />
                         </button>
-
-                        {onUploadAttachment !== undefined ? (
+                        {onUploadAttachment && (
                             <>
                                 <input
-                                    ref={fileInputRef}
+                                    ref={fileRef}
                                     type="file"
                                     multiple
                                     style={{ display: "none" }}
-                                    onChange={handleFileInputChange}
+                                    onChange={(e: ChangeEvent<HTMLInputElement>) => {
+                                        if (e.target.files?.length) {
+                                            void uploadFiles(e.target.files);
+                                            e.target.value = "";
+                                        }
+                                    }}
                                 />
                                 <button
                                     type="button"
@@ -1367,55 +872,64 @@ export function ChatComposer({
                                     aria-label="Attach file"
                                     title={uploading ? "Uploading..." : "Attach file"}
                                     disabled={disabled || uploading}
-                                    onClick={() => fileInputRef.current?.click()}
+                                    onClick={() => fileRef.current?.click()}
                                 >
-                                    <PaperclipIcon size={14} />
+                                    <Ic.PaperclipIcon size={14} />
                                 </button>
                             </>
-                        ) : null}
-
+                        )}
                         <button
                             type="button"
-                            className={`composer-model-pill${modelPickerOpen ? " composer-model-pill--open" : ""}`}
+                            className={`composer-model-pill${modelOpen ? " composer-model-pill--open" : ""}`}
                             data-model-picker-trigger="true"
                             aria-label="Select model and thinking level"
-                            aria-expanded={modelPickerOpen}
+                            aria-expanded={modelOpen}
                             disabled={disabled}
-                            onClick={toggleModelPicker}
+                            onClick={() =>
+                                setModelOpen((prev) => {
+                                    const next = !prev;
+                                    if (next) {
+                                        setPermOpen(false);
+                                        if (activeTrigger) setDismissedAt(activeTrigger.start);
+                                    }
+                                    onModelPickerOpenChange?.(next);
+                                    return next;
+                                })
+                            }
                         >
-                            {activeDriver !== undefined ? (
-                                <ProviderGlyph
+                            {activeDriver && (
+                                <Ic.ProviderGlyph
                                     driver={activeDriver.config.driver}
-                                    hint={driverHint}
+                                    hint={`${activeDriver.config.name} ${activeDriver.config.command ?? ""}`}
                                     accountTag={activeDriver.config.accountTag}
                                     size={14}
                                 />
-                            ) : null}
-                            <span className="composer-model-label">{modelLabel}</span>
-                            {reasoningEffort !== undefined && reasoningEffort !== "none" ? (
+                            )}
+                            <span className="composer-model-label">
+                                {Fmt.resolveFriendlyModelLabel(activeDriver, selectedModel)}
+                            </span>
+                            {reasoningEffort && reasoningEffort !== "none" && (
                                 <span className="composer-effort-tag">
-                                    {formatReasoningEffortLabel(reasoningEffort)}
+                                    {Fmt.formatReasoningEffortLabel(reasoningEffort)}
                                 </span>
-                            ) : null}
-                            <ChevronDownIcon
+                            )}
+                            <Ic.ChevronDownIcon
                                 size={12}
-                                className={`chevron-rot chevron-rot--down${modelPickerOpen ? " chevron-rot--flip" : ""}`}
+                                className={`chevron-rot chevron-rot--down${modelOpen ? " chevron-rot--flip" : ""}`}
                             />
                         </button>
                     </div>
-
                     <div className="composer-inner-right">
-                        {showSteerHint ? (
+                        {isRunning && draft.trim() && (
                             <span className="composer-steer-hint">
-                                {primaryRunningMode === "steer"
+                                {primaryRunMode === "steer"
                                     ? `${sendKeyHint} to steer · ${altKeyHint} to queue`
                                     : canSteer
                                       ? `${sendKeyHint} to queue · ${altKeyHint} to steer`
                                       : `${sendKeyHint} to queue`}
                             </span>
-                        ) : null}
-
-                        {isRunning ? (
+                        )}
+                        {isRunning && (
                             <button
                                 type="button"
                                 className="composer-circle-btn composer-circle-btn--stop"
@@ -1423,29 +937,28 @@ export function ChatComposer({
                                 title="Stop active run"
                                 onClick={onAbort}
                             >
-                                <StopIcon size={12} />
+                                <Ic.StopIcon size={12} />
                             </button>
-                        ) : null}
-
+                        )}
                         <button
                             type="button"
                             className="composer-circle-btn composer-circle-btn--send"
                             aria-label={
-                                isRunning && primaryRunningMode === "steer"
+                                isRunning && primaryRunMode === "steer"
                                     ? "Steer run"
                                     : "Send message"
                             }
                             title={
-                                isRunning && primaryRunningMode === "steer"
+                                isRunning && primaryRunMode === "steer"
                                     ? `Steer active run (${sendKeyHint})`
                                     : isRunning
                                       ? `Queue follow-up (${sendKeyHint})`
                                       : `Send message (${sendKeyHint})`
                             }
                             disabled={!canSubmit}
-                            onClick={handleSendClick}
+                            onClick={() => submit(isRunning ? primaryRunMode : "followUp")}
                         >
-                            <ArrowUpIcon size={15} />
+                            <Ic.ArrowUpIcon size={15} />
                         </button>
                     </div>
                 </div>
@@ -1453,49 +966,55 @@ export function ChatComposer({
 
             <div className="composer-below-row">
                 <div className="composer-below-left">
-                    {branchSlot !== undefined ? (
-                        branchSlot
-                    ) : (
+                    {branchSlot ?? (
                         <div className="composer-env-meta" dir="ltr">
-                            {worktreeBranch !== undefined ? (
-                                <>
-                                    <GitBranchIcon size={12} />
-                                    <span>{instanceName}</span>
-                                    <span className="meta-dot">·</span>
-                                    <span>{worktreeBranch}</span>
-                                </>
+                            {worktreeBranch ? (
+                                <Ic.GitBranchIcon size={12} />
                             ) : (
-                                <>
-                                    <FolderIcon size={12} />
-                                    <span>{instanceName}</span>
-                                    <span className="meta-dot">·</span>
-                                    <span>Local copy</span>
-                                </>
+                                <Ic.FolderIcon size={12} />
                             )}
+                            <span>{instanceName}</span>
+                            <span className="meta-dot">·</span>
+                            <span>{worktreeBranch ?? "Local copy"}</span>
                         </div>
                     )}
                 </div>
-
                 <button
                     type="button"
-                    className={`composer-perm-summary${isCustomPermissions ? " composer-perm-summary--custom" : ""}${permPopoverOpen ? " composer-perm-summary--open" : ""}`}
+                    className={`composer-perm-summary${isCustomPerms ? " composer-perm-summary--custom" : ""}${permOpen ? " composer-perm-summary--open" : ""}`}
                     data-perm-popover-trigger="true"
                     data-testid="composer-perm-summary"
                     aria-label="Permission and sandbox settings"
-                    aria-expanded={permPopoverOpen}
+                    aria-expanded={permOpen}
                     title={
-                        isCustomPermissions
+                        isCustomPerms
                             ? "Custom permissions & DevShell mode (differs from global defaults)"
                             : "Change approval profile & DevShell tools mode"
                     }
                     disabled={disabled}
-                    onClick={togglePermPopover}
+                    onClick={() =>
+                        setPermOpen((prev) => {
+                            const next = !prev;
+                            if (next) {
+                                if (modelOpen) {
+                                    setModelOpen(false);
+                                    onModelPickerOpenChange?.(false);
+                                }
+                                if (activeTrigger) setDismissedAt(activeTrigger.start);
+                            }
+                            return next;
+                        })
+                    }
                 >
-                    <ShieldIcon size={12} />
-                    <span>{formatApprovalProfileLabel(approvalProfile)}</span>
+                    <Ic.ShieldIcon size={12} />
+                    <span>{Fmt.formatApprovalProfileLabel(approvalProfile)}</span>
                     <span className="meta-dot">·</span>
-                    <LockIcon size={11} />
-                    <span>{formatExecutionModeSummaryLabel(executionMode)}</span>
+                    <Ic.LockIcon size={11} />
+                    <span>
+                        {executionMode === "devshell-disabled"
+                            ? "DevShell Off"
+                            : Fmt.formatExecutionModeLabel(executionMode, "long")}
+                    </span>
                 </button>
             </div>
         </div>

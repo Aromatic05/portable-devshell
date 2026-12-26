@@ -1,9 +1,8 @@
-import type {
-    DirectoryBrowseResponse,
-    InstanceStatusEntry,
-    ProjectRecord,
-    ThreadRecord,
-} from "@portable-devshell/harness-contracts";
+import {
+    pickPreferredInstanceName,
+    type HarnessClient,
+} from "@portable-devshell/harness-client-runtime";
+import type * as C from "@portable-devshell/harness-contracts";
 import {
     useCallback,
     useEffect,
@@ -13,54 +12,27 @@ import {
     type KeyboardEvent,
     type ReactNode,
 } from "react";
-import { formatDriverLabel, getMonogramTone, getProjectMonogram } from "../../lib/format.js";
+import * as Fmt from "../../lib/format.js";
 import "../../styles/palette-sidebar.css";
+import * as Ic from "../ui/Icons.js";
+import { Dot, Monogram, parseTable, useAsyncAction, useDebouncedQuery } from "../ui/Primitives.js";
 import type { SettingsTabId } from "./SettingsModal.js";
-import { pickPreferredInstanceName } from "./NewProjectModal.js";
-import {
-    ArchiveIcon,
-    BrainIcon,
-    ChevronRightIcon,
-    CommandIcon,
-    CopyIcon,
-    CpuIcon,
-    EditSquareIcon,
-    FileIcon,
-    FolderIcon,
-    GitBranchIcon,
-    GlobeIcon,
-    ListDetailsIcon,
-    MessageSquareIcon,
-    MonitorIcon,
-    PanelBottomIcon,
-    PanelLeftIcon,
-    PanelRightIcon,
-    PencilIcon,
-    PinIcon,
-    PlusIcon,
-    RotateCcwIcon,
-    SearchIcon,
-    SettingsIcon,
-    SparklesIcon,
-    SunIcon,
-    TrashIcon,
-} from "../ui/Icons.js";
 
 export type CommandPaletteInitialView = "root" | "add-project" | "projects" | "files";
 
 export interface CommandPaletteProps {
     open: boolean;
-    projects: readonly ProjectRecord[];
-    threads: readonly ThreadRecord[];
-    hasActiveThread: boolean;
-    initialView?: CommandPaletteInitialView;
-    instances?: readonly InstanceStatusEntry[];
-    activeThread?: ThreadRecord;
+    client: HarnessClient;
+    onSafe: (p: Promise<unknown>) => Promise<void>;
+    projects: readonly C.ProjectRecord[];
+    threads: readonly C.ThreadRecord[];
+    instances: readonly C.InstanceStatusEntry[];
+    activeThread?: C.ThreadRecord;
     pinnedThreadIds?: ReadonlySet<string>;
+    initialView?: CommandPaletteInitialView;
     onClose: () => void;
     onSelectThread: (threadId: string) => void;
     onOpenNewThread: (projectId?: string) => void;
-    onOpenNewProject: () => void;
     onOpenProjectSettings: (projectId: string) => void;
     onOpenSpawnModal: () => void;
     onOpenSettings: (tab: SettingsTabId) => void;
@@ -68,57 +40,31 @@ export interface CommandPaletteProps {
     onToggleThreadDetails: () => void;
     onToggleTerminalDrawer: () => void;
     onToggleWorkspaceSheet: () => void;
-    onCompactContext: () => void;
     onToggleSidebar: () => void;
-    onOpenScratchSession?: (instance?: string) => void | Promise<void>;
-    onOpenFindInThread?: () => void;
-    onOpenShortcuts?: () => void;
-    onBrowseDirectory?: (input: {
-        instance?: string;
-        path?: string;
-        includeHidden?: boolean;
-    }) => Promise<DirectoryBrowseResponse>;
-    onCreateProject?: (input: {
-        name: string;
-        instance: string;
-        path: string;
-        gitWorktreeDefault?: boolean;
-    }) => Promise<void>;
-    onInitGitProject?: (input: {
-        name: string;
-        instance?: string;
-        parentDir?: string;
-    }) => Promise<void>;
-    onCloneGitProject?: (input: {
-        url: string;
-        instance?: string;
-        parentDir?: string;
-        name?: string;
-    }) => Promise<void>;
-    onSearchMessages?: (query: string) => Promise<ThreadRecord[]>;
-    onSearchWorkspaceFiles?: (query: string) => Promise<string[]>;
-    onOpenWorkspaceFile?: (filePath: string) => void;
-    onTogglePinThread?: (thread: ThreadRecord) => void;
-    onRenameThread?: (threadId: string, title: string) => void;
-    onForkThread?: (threadId: string) => void;
-    onClearThread?: (threadId: string) => void;
-    onArchiveThread?: (threadId: string, archived?: boolean) => void;
-    onCopyPath?: (path: string) => void;
-    onCopyThreadLink?: (thread: ThreadRecord) => void;
+    onOpenScratchSession: (instance?: string) => void | Promise<void>;
+    onOpenFindInThread: () => void;
+    onOpenShortcuts: () => void;
+    onOpenWorkspaceFile: (filePath: string) => void;
+    onTogglePinThread: (thread: C.ThreadRecord) => void;
+    onForkThread: (threadId: string) => void;
+    onCopyPath: (path: string) => void;
+    onCopyThreadLink: (thread: C.ThreadRecord) => void;
 }
 
 type PaletteView =
-    | { kind: "root" }
-    | { kind: "projects" }
-    | { kind: "add-project-instance" }
-    | { kind: "add-project-source"; instance: string; homeDirectory?: string }
-    | { kind: "add-project-browse"; instance: string; homeDirectory?: string }
-    | { kind: "add-project-new-git"; instance: string; homeDirectory?: string }
-    | { kind: "add-project-clone"; instance: string; homeDirectory?: string }
-    | { kind: "files" }
-    | { kind: "rename-thread"; thread: ThreadRecord };
+    | { kind: "root" | "projects" | "add-project-instance" | "files" }
+    | {
+          kind:
+              | "add-project-source"
+              | "add-project-browse"
+              | "add-project-new-git"
+              | "add-project-clone";
+          instance: string;
+          homeDirectory?: string;
+      }
+    | { kind: "rename-thread"; thread: C.ThreadRecord };
 
-type PaletteGroupName =
+type GroupName =
     | "Quick Actions"
     | "Active Thread"
     | "Projects"
@@ -129,14 +75,14 @@ type PaletteGroupName =
     | "Folders"
     | "Files";
 
-interface PaletteEntry {
+interface Entry {
     id: string;
-    group: PaletteGroupName;
+    group: GroupName;
     label: string;
-    subtitle?: string;
+    sub?: string;
     badge?: string;
     hint?: string;
-    keywords: string;
+    kw: string;
     monoSub?: boolean;
     monoLabel?: boolean;
     icon: ReactNode;
@@ -144,1784 +90,1172 @@ interface PaletteEntry {
     run: () => void;
 }
 
-function ArrowLeftGlyph() {
-    return (
-        <svg
-            width={14}
-            height={14}
-            viewBox="0 0 24 24"
-            fill="none"
-            stroke="currentColor"
-            strokeWidth={1.8}
-            strokeLinecap="round"
-            strokeLinejoin="round"
-            aria-hidden="true"
-        >
-            <path d="M19 12H5M11 6L5 12L11 18" />
-        </svg>
-    );
-}
+const EMPTY_THREADS: readonly C.ThreadRecord[] = [];
+const EMPTY_STRINGS: readonly string[] = [];
 
-function scoreSingleToken(token: string, text: string): number {
-    if (text.length === 0) {
-        return 0;
-    }
-    if (text === token) {
-        return 220;
-    }
-    if (text.startsWith(token)) {
-        return 140;
-    }
-    const idx = text.indexOf(token);
-    if (idx !== -1) {
-        const prevChar = idx > 0 ? text[idx - 1] : " ";
-        const isBoundary =
-            prevChar === " " ||
-            prevChar === "/" ||
-            prevChar === "-" ||
-            prevChar === "_" ||
-            prevChar === "." ||
-            prevChar === ":";
-        return isBoundary ? 95 : 55;
-    }
-    // Fuzzy subsequence match
-    let ti = 0;
-    let consecutive = 0;
-    let bonus = 0;
-    for (let i = 0; i < text.length && ti < token.length; i += 1) {
-        if (text[i] === token[ti]) {
-            ti += 1;
-            consecutive += 1;
-            bonus += consecutive * 3;
-        } else {
-            consecutive = 0;
-        }
-    }
-    if (ti === token.length) {
-        return 12 + Math.min(30, bonus);
-    }
-    return 0;
-}
+const GROUPS: readonly GroupName[] = [
+    "Quick Actions",
+    "Active Thread",
+    "Projects",
+    "Sessions",
+    "In Messages",
+    "Instances",
+    "Add Project",
+    "Folders",
+    "Files",
+];
 
-function scorePaletteMatch(
-    rawQuery: string,
+const pe = (
+    id: string,
+    group: GroupName,
     label: string,
-    subtitle: string | undefined,
-    keywords: string,
-): number {
-    const trimmed = rawQuery.trim().toLowerCase();
-    if (trimmed.length === 0) {
-        return 1;
-    }
-    const tokens = trimmed.split(/\s+/u).filter((t) => t.length > 0);
-    const lLabel = label.toLowerCase();
-    const lSub = (subtitle ?? "").toLowerCase();
-    const lKey = keywords.toLowerCase();
+    sub: string | undefined,
+    kw: string,
+    icon: ReactNode,
+    run: () => void,
+    extra?: Pick<Entry, "badge" | "hint" | "monoSub" | "monoLabel">,
+): Entry => ({ id, group, label, sub, kw, icon, run, ...extra });
 
-    let total = 0;
-    for (const token of tokens) {
-        const sLabel = scoreSingleToken(token, lLabel) * 2;
-        const sSub = scoreSingleToken(token, lSub);
-        const sKey = Math.round(scoreSingleToken(token, lKey) * 0.8);
-        const best = Math.max(sLabel, sSub, sKey);
-        if (best === 0) {
-            return 0;
-        }
-        total += best;
+const scoreToken = (tok: string, text: string): number => {
+    if (!text) return 0;
+    if (text === tok) return 220;
+    if (text.startsWith(tok)) return 140;
+    const idx = text.indexOf(tok);
+    if (idx !== -1) return idx === 0 || /[\s/\-_.:]/u.test(text[idx - 1]) ? 95 : 55;
+    let ti = 0,
+        streak = 0,
+        bonus = 0;
+    for (let i = 0; i < text.length && ti < tok.length; i += 1) {
+        if (text[i] === tok[ti]) {
+            ti += 1;
+            streak += 1;
+            bonus += streak * 3;
+        } else streak = 0;
     }
-    return total;
-}
+    return ti === tok.length ? 12 + Math.min(30, bonus) : 0;
+};
 
-function splitBrowseInput(rawInput: string): { dirPath: string; filterSegment: string } {
-    const trimmed = rawInput.trimStart();
-    if (trimmed.length === 0) {
-        return { dirPath: "~/", filterSegment: "" };
-    }
-    if (trimmed.endsWith("/")) {
-        return { dirPath: trimmed, filterSegment: "" };
-    }
-    const lastSlash = trimmed.lastIndexOf("/");
-    if (lastSlash !== -1) {
-        return {
-            dirPath: trimmed.slice(0, lastSlash + 1),
-            filterSegment: trimmed.slice(lastSlash + 1),
-        };
-    }
-    if (trimmed === "~") {
-        return { dirPath: "~", filterSegment: "" };
-    }
-    return { dirPath: "~/", filterSegment: trimmed };
-}
+const rank = (list: Entry[], q: string): Entry[] => {
+    const tokens = q.trim().toLowerCase().split(/\s+/u).filter(Boolean);
+    if (!tokens.length) return list;
+    return list
+        .map((e) => {
+            const l = e.label.toLowerCase(),
+                s = (e.sub ?? "").toLowerCase(),
+                k = e.kw.toLowerCase();
+            let total = 0;
+            for (const t of tokens) {
+                const best = Math.max(
+                    scoreToken(t, l) * 2,
+                    scoreToken(t, s),
+                    Math.round(scoreToken(t, k) * 0.8),
+                );
+                if (!best) return { ...e, score: 0 };
+                total += best;
+            }
+            return { ...e, score: total };
+        })
+        .filter((e) => (e.score ?? 0) > 0)
+        .sort((a, b) => (b.score ?? 0) - (a.score ?? 0));
+};
 
-function formatDisplayBrowsePath(absPath: string, homePath?: string): string {
-    const clean = absPath.replace(/\/+$/u, "") || "/";
-    if (homePath !== undefined && homePath.length > 0) {
-        const cleanHome = homePath.replace(/\/+$/u, "");
-        if (clean === cleanHome) {
-            return "~/";
-        }
-        if (clean.startsWith(`${cleanHome}/`)) {
-            return `~/${clean.slice(cleanHome.length + 1)}/`;
-        }
+const splitBrowse = (raw: string) => {
+    const t = raw.trimStart();
+    if (!t) return { dir: "~/", filter: "" };
+    if (t.endsWith("/")) return { dir: t, filter: "" };
+    const slash = t.lastIndexOf("/");
+    if (slash !== -1) return { dir: t.slice(0, slash + 1), filter: t.slice(slash + 1) };
+    return t === "~" ? { dir: "~", filter: "" } : { dir: "~/", filter: t };
+};
+const fmtPath = (abs: string, home?: string): string => {
+    const c = abs.replace(/\/+$/u, "") || "/";
+    if (home) {
+        const h = home.replace(/\/+$/u, "");
+        if (c === h) return "~/";
+        if (c.startsWith(`${h}/`)) return `~/${c.slice(h.length + 1)}/`;
     }
-    return clean === "/" ? "/" : `${clean}/`;
-}
-
-function inferProjectNameFromPath(rawPath: string): string {
-    const cleaned = rawPath.replace(/\/+$/u, "");
-    if (cleaned.length === 0 || cleaned === "~" || cleaned === "/" || cleaned === ".") {
-        return "workspace";
-    }
-    const idx = cleaned.lastIndexOf("/");
-    const leaf = idx === -1 ? cleaned : cleaned.slice(idx + 1);
-    return leaf.length > 0 ? leaf : "workspace";
-}
-
-function inferRepoNameFromUrl(rawUrl: string): string {
-    const cleaned = rawUrl
+    return c === "/" ? "/" : `${c}/`;
+};
+const inferName = (raw: string): string => {
+    const c = raw.replace(/\/+$/u, "");
+    return !c || c === "~" || c === "/" || c === "."
+        ? "workspace"
+        : c.slice(c.lastIndexOf("/") + 1) || "workspace";
+};
+const inferRepo = (url: string): string => {
+    const c = url
         .trim()
         .replace(/\/+$/u, "")
         .replace(/\.git$/iu, "");
-    if (cleaned.length === 0) {
-        return "";
+    return c ? c.slice(Math.max(c.lastIndexOf("/"), c.lastIndexOf(":")) + 1) : "";
+};
+const resolvePath = (raw: string, res?: C.DirectoryBrowseResponse): string => {
+    const t = raw.trim();
+    if (!t) return res?.path ?? "~/";
+    if (t.endsWith("/") && res) return res.path;
+    const h = res?.homePath?.replace(/\/+$/u, "");
+    if (h) {
+        if (t === "~" || t === "~/") return h;
+        if (t.startsWith("~/")) return `${h}/${t.slice(2).replace(/\/+$/u, "")}`;
     }
-    const slashIdx = cleaned.lastIndexOf("/");
-    const colonIdx = cleaned.lastIndexOf(":");
-    const cut = Math.max(slashIdx, colonIdx);
-    return cut === -1 ? cleaned : cleaned.slice(cut + 1);
+    return t.replace(/\/+$/u, "") || "/";
+};
+
+const initStack = (
+    view: CommandPaletteInitialView,
+    insts: readonly C.InstanceStatusEntry[],
+): PaletteView[] => {
+    if (view === "projects" || view === "files") return [{ kind: view }];
+    if (view === "add-project") {
+        const ready = insts.filter((i) => i.ready);
+        const list = ready.length ? ready : insts;
+        if (list.length > 1) return [{ kind: "add-project-instance" }];
+        const p = list[0];
+        return [
+            {
+                kind: "add-project-source",
+                instance: p?.name ?? pickPreferredInstanceName(insts),
+                homeDirectory: p?.homeDirectory,
+            },
+        ];
+    }
+    return [{ kind: "root" }];
+};
+
+const VIEW_META = Object.fromEntries(
+    parseTable(`
+root||Search commands, projects, and sessions|Search sessions, projects, or type > for actions...|Select
+projects|Projects|Filter projects or start without a project|Filter projects...|Select
+add-project-instance|Add Project · Instance|Select target DevShell instance|Pick target DevShell instance...|Select
+add-project-source|Add Project · {i}|Choose how to add project|Choose project source...|Select
+add-project-browse|Browse · {i}|Directory path|~/path/to/workspace|Open folder
+add-project-new-git|New Git Repo · {i}|New Git repository name|Repository name (e.g. my-service)|Create
+add-project-clone|Clone URL · {i}|Git repository URL|https://github.com/org/repo.git or git@github.com:org/repo.git|Clone
+files|Go to File|Search workspace files|Type a file path to jump...|Open file
+rename-thread|Rename Thread|New thread title|Enter new thread title...|Save
+`).map(([k, crumb, aria, ph, enter]) => [k, { crumb, aria, ph, enter }]),
+) as Record<PaletteView["kind"], { crumb: string; aria: string; ph: string; enter: string }>;
+
+function getViewMeta(view: PaletteView, submitting: boolean, browseIsNew: boolean) {
+    const m = VIEW_META[view.kind];
+    const inst = "instance" in view ? view.instance : "";
+    const submit =
+        view.kind === "add-project-browse"
+            ? submitting
+                ? "Adding..."
+                : browseIsNew
+                  ? "Create & Add"
+                  : "Add"
+            : view.kind === "add-project-new-git"
+              ? submitting
+                  ? "Creating..."
+                  : "Create"
+              : view.kind === "add-project-clone"
+                ? submitting
+                    ? "Cloning..."
+                    : "Clone"
+                : view.kind === "rename-thread"
+                  ? "Save"
+                  : undefined;
+    return {
+        crumb: m.crumb ? m.crumb.replace("{i}", inst) : undefined,
+        aria: m.aria,
+        ph: m.ph,
+        enter: m.enter,
+        submit,
+    };
 }
 
-function resolveSubmitPath(
-    rawInput: string,
-    browseResponse: DirectoryBrowseResponse | undefined,
-): string {
-    const trimmed = rawInput.trim();
-    if (trimmed.length === 0) {
-        return browseResponse?.path ?? "~/";
-    }
-    if (trimmed.endsWith("/") && browseResponse !== undefined) {
-        return browseResponse.path;
-    }
-    const home = browseResponse?.homePath;
-    if (home !== undefined && home.length > 0) {
-        if (trimmed === "~" || trimmed === "~/") {
-            return home;
-        }
-        if (trimmed.startsWith("~/")) {
-            return `${home.replace(/\/+$/u, "")}/${trimmed.slice(2).replace(/\/+$/u, "")}`;
-        }
-    }
-    return trimmed.replace(/\/+$/u, "") || "/";
-}
-
-function buildAddProjectStack(
-    instances: readonly InstanceStatusEntry[],
-    includeRootUnderneath: boolean,
-): PaletteView[] {
-    const readyInstances = instances.filter((entry) => entry.ready);
-    const pool = readyInstances.length > 0 ? readyInstances : instances;
-    const base: PaletteView[] = includeRootUnderneath ? [{ kind: "root" }] : [];
-    if (pool.length > 1) {
-        return [...base, { kind: "add-project-instance" }];
-    }
-    const picked = pool[0];
-    const instanceName = picked?.name ?? pickPreferredInstanceName(instances);
-    return [
-        ...base,
-        {
-            kind: "add-project-source",
-            instance: instanceName,
-            homeDirectory: picked?.homeDirectory,
-        },
-    ];
-}
-
-function buildInitialViewStack(
-    initialView: CommandPaletteInitialView,
-    instances: readonly InstanceStatusEntry[],
-): PaletteView[] {
-    switch (initialView) {
-        case "projects":
-            return [{ kind: "projects" }];
-        case "files":
-            return [{ kind: "files" }];
-        case "add-project":
-            return buildAddProjectStack(instances, false);
-        case "root":
-        default:
-            return [{ kind: "root" }];
-    }
-}
-
-const EMPTY_INSTANCES: readonly InstanceStatusEntry[] = [];
-
-export function CommandPalette({
-    open,
-    projects,
-    threads,
-    hasActiveThread,
-    initialView = "root",
-    instances = EMPTY_INSTANCES,
-    activeThread,
-    pinnedThreadIds,
-    onClose,
-    onSelectThread,
-    onOpenNewThread,
-    onOpenNewProject,
-    onOpenProjectSettings,
-    onOpenSpawnModal,
-    onOpenSettings,
-    onToggleTheme,
-    onToggleThreadDetails,
-    onToggleTerminalDrawer,
-    onToggleWorkspaceSheet,
-    onCompactContext,
-    onToggleSidebar,
-    onOpenScratchSession,
-    onOpenFindInThread,
-    onOpenShortcuts,
-    onBrowseDirectory,
-    onCreateProject,
-    onInitGitProject,
-    onCloneGitProject,
-    onSearchMessages,
-    onSearchWorkspaceFiles,
-    onOpenWorkspaceFile,
-    onTogglePinThread,
-    onRenameThread,
-    onForkThread,
-    onClearThread,
-    onArchiveThread,
-    onCopyPath,
-    onCopyThreadLink,
-}: CommandPaletteProps) {
-    const [viewStack, setViewStack] = useState<PaletteView[]>([{ kind: "root" }]);
-    const [query, setQuery] = useState("");
-    const [selectedIndex, setSelectedIndex] = useState(0);
-    const [submitting, setSubmitting] = useState(false);
-    const [actionError, setActionError] = useState<string | undefined>(undefined);
-
-    // Debounced message search state (root view)
-    const [messageHits, setMessageHits] = useState<ThreadRecord[]>([]);
-    const [messageSearching, setMessageSearching] = useState(false);
-    const messageReqRef = useRef(0);
-
-    // Workspace files search state (files view)
-    const [fileHits, setFileHits] = useState<string[]>([]);
-    const [filesLoading, setFilesLoading] = useState(false);
-    const fileReqRef = useRef(0);
-
-    // ~/ Directory browser state (add-project-browse view)
-    const [browseResponse, setBrowseResponse] = useState<DirectoryBrowseResponse | undefined>(
-        undefined,
-    );
-    const [browseLoading, setBrowseLoading] = useState(false);
-    const [includeHidden, setIncludeHidden] = useState(false);
-    const browseReqRef = useRef(0);
-
-    const inputRef = useRef<HTMLInputElement | null>(null);
-    const itemRefs = useRef<Map<number, HTMLButtonElement | null>>(new Map());
-    const wasOpenRef = useRef(false);
-    const previousFocusRef = useRef<HTMLElement | null>(null);
-    const focusTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
-
-    const scheduleInputFocus = useCallback((): void => {
-        if (focusTimerRef.current !== undefined) {
-            clearTimeout(focusTimerRef.current);
-        }
-        focusTimerRef.current = setTimeout(() => {
-            focusTimerRef.current = undefined;
-            inputRef.current?.focus();
-        }, 0);
-    }, []);
-
-    useEffect(() => {
-        return () => {
-            if (focusTimerRef.current !== undefined) {
-                clearTimeout(focusTimerRef.current);
-                focusTimerRef.current = undefined;
-            }
-        };
-    }, []);
-
-    const currentView: PaletteView = viewStack[viewStack.length - 1] ?? { kind: "root" };
-    const canGoBack = viewStack.length > 1;
-    const hasInlineProjectFlows =
-        onBrowseDirectory !== undefined ||
-        onCreateProject !== undefined ||
-        onInitGitProject !== undefined ||
-        onCloneGitProject !== undefined;
-
-    const pushView = useCallback(
-        (nextView: PaletteView, nextQuery = ""): void => {
-            setViewStack((prev) => [...prev, nextView]);
-            setQuery(nextQuery);
-            setSelectedIndex(0);
-            setActionError(undefined);
-            scheduleInputFocus();
-        },
-        [scheduleInputFocus],
-    );
-
-    const popView = useCallback((): void => {
-        setViewStack((prev) => {
-            if (prev.length <= 1) {
-                return prev;
-            }
-            return prev.slice(0, -1);
-        });
-        setQuery("");
-        setSelectedIndex(0);
-        setActionError(undefined);
-        scheduleInputFocus();
-    }, [scheduleInputFocus]);
-
-    const startAddProjectFlow = useCallback((): void => {
-        if (!hasInlineProjectFlows) {
-            onClose();
-            onOpenNewProject();
-            return;
-        }
-        const readyInstances = instances.filter((entry) => entry.ready);
-        const pool = readyInstances.length > 0 ? readyInstances : instances;
-        if (pool.length > 1) {
-            pushView({ kind: "add-project-instance" });
-            return;
-        }
-        const picked = pool[0];
-        const instanceName = picked?.name ?? pickPreferredInstanceName(instances);
-        pushView({
-            kind: "add-project-source",
-            instance: instanceName,
-            homeDirectory: picked?.homeDirectory,
-        });
-    }, [hasInlineProjectFlows, instances, onClose, onOpenNewProject, pushView]);
-
-    // Restore previous focus on close
-    useEffect(() => {
-        if (!open) {
-            return undefined;
-        }
-        const active = document.activeElement;
-        previousFocusRef.current =
-            active instanceof HTMLElement && active !== document.body ? active : null;
-        return () => {
-            const toRestore = previousFocusRef.current;
-            previousFocusRef.current = null;
-            if (toRestore !== null) {
-                queueMicrotask(() => {
-                    if (toRestore.isConnected) {
-                        toRestore.focus({ preventScroll: true });
-                    }
-                });
-            }
-        };
-    }, [open]);
-
-    // Reset state only when palette transitions from closed -> open
-    useEffect(() => {
-        const wasOpen = wasOpenRef.current;
-        wasOpenRef.current = open;
-        if (!open || wasOpen) {
-            return;
-        }
-        const stack = buildInitialViewStack(initialView, instances);
-        setViewStack(stack);
-        const top = stack[stack.length - 1];
-        setQuery(top?.kind === "add-project-browse" ? "~/" : "");
-        setSelectedIndex(0);
-        setActionError(undefined);
-        setSubmitting(false);
-        setMessageHits([]);
-        setFileHits([]);
-        setBrowseResponse(undefined);
-        setIncludeHidden(false);
-        inputRef.current?.focus();
-    }, [open, initialView, instances]);
-
-    // Project lookup maps
-    const projectById = useMemo(() => {
-        const map = new Map<string, ProjectRecord>();
-        for (const project of projects) {
-            map.set(project.id, project);
-        }
-        return map;
-    }, [projects]);
-
-    const latestThreadByProjectId = useMemo(() => {
-        const map = new Map<string, ThreadRecord>();
-        for (const thread of threads) {
-            if (thread.lifecycle !== "alive" || thread.parentThreadId !== undefined) {
-                continue;
-            }
-            const existing = map.get(thread.projectId);
-            const threadTs = thread.lastActivity ?? thread.updatedAt;
-            const existingTs =
-                existing !== undefined ? (existing.lastActivity ?? existing.updatedAt) : "";
-            if (existing === undefined || threadTs.localeCompare(existingTs) > 0) {
-                map.set(thread.projectId, thread);
-            }
-        }
-        return map;
-    }, [threads]);
-
-    // Debounced live search in messages on root view
-    useEffect(() => {
-        if (!open || currentView.kind !== "root" || onSearchMessages === undefined) {
-            setMessageHits([]);
-            setMessageSearching(false);
-            return undefined;
-        }
-        const trimmed = query.trim();
-        if (trimmed.length < 2 || trimmed.startsWith(">")) {
-            setMessageHits([]);
-            setMessageSearching(false);
-            return undefined;
-        }
-        const reqId = ++messageReqRef.current;
-        setMessageSearching(true);
-        const timer = setTimeout(() => {
-            void onSearchMessages(trimmed)
-                .then((results) => {
-                    if (reqId === messageReqRef.current) {
-                        setMessageHits(results);
-                    }
-                })
-                .catch(() => {
-                    if (reqId === messageReqRef.current) {
-                        setMessageHits([]);
-                    }
-                })
-                .finally(() => {
-                    if (reqId === messageReqRef.current) {
-                        setMessageSearching(false);
-                    }
-                });
-        }, 220);
-        return () => clearTimeout(timer);
-    }, [open, currentView.kind, query, onSearchMessages]);
-
-    // Debounced workspace file search on files view
-    useEffect(() => {
-        if (!open || currentView.kind !== "files" || onSearchWorkspaceFiles === undefined) {
-            return undefined;
-        }
-        const reqId = ++fileReqRef.current;
-        setFilesLoading(true);
-        const timer = setTimeout(() => {
-            void onSearchWorkspaceFiles(query.trim())
-                .then((results) => {
-                    if (reqId === fileReqRef.current) {
-                        setFileHits(results);
-                    }
-                })
-                .catch(() => {
-                    if (reqId === fileReqRef.current) {
-                        setFileHits([]);
-                    }
-                })
-                .finally(() => {
-                    if (reqId === fileReqRef.current) {
-                        setFilesLoading(false);
-                    }
-                });
-        }, 120);
-        return () => clearTimeout(timer);
-    }, [open, currentView.kind, query, onSearchWorkspaceFiles]);
-
-    // Directory browser live query on add-project-browse view
-    const browseSplit = useMemo(() => splitBrowseInput(query), [query]);
-    const effectiveIncludeHidden = includeHidden || browseSplit.filterSegment.startsWith(".");
-
-    useEffect(() => {
-        if (!open || currentView.kind !== "add-project-browse" || onBrowseDirectory === undefined) {
-            return undefined;
-        }
-        const reqId = ++browseReqRef.current;
-        setBrowseLoading(true);
-        setBrowseResponse(undefined);
-        setActionError(undefined);
-        const timer = setTimeout(() => {
-            void onBrowseDirectory({
-                instance: currentView.instance,
-                path: browseSplit.dirPath,
-                includeHidden: effectiveIncludeHidden,
-            })
-                .then((res) => {
-                    if (reqId === browseReqRef.current) {
-                        setBrowseResponse(res);
-                    }
-                })
-                .catch((err: unknown) => {
-                    if (reqId === browseReqRef.current) {
-                        setActionError(err instanceof Error ? err.message : String(err));
-                    }
-                })
-                .finally(() => {
-                    if (reqId === browseReqRef.current) {
-                        setBrowseLoading(false);
-                    }
-                });
-        }, 90);
-        return () => clearTimeout(timer);
-    }, [open, currentView, browseSplit.dirPath, effectiveIncludeHidden, onBrowseDirectory]);
-
-    const browsePathIsNew = useMemo(() => {
-        if (
-            currentView.kind !== "add-project-browse" ||
-            browseResponse === undefined ||
-            query.trim().length === 0
-        ) {
-            return false;
-        }
-        if (!browseResponse.exists) {
-            return true;
-        }
-        if (browseSplit.filterSegment.length === 0) {
-            return false;
-        }
-        return !browseResponse.entries.some(
-            (entry) => entry.kind === "directory" && entry.name === browseSplit.filterSegment,
-        );
-    }, [currentView.kind, browseResponse, query, browseSplit.filterSegment]);
-
-    // Submit handlers for create/browse views
-    const submitBrowseProject = useCallback(async (): Promise<void> => {
-        if (currentView.kind !== "add-project-browse" || submitting) {
-            return;
-        }
-        const targetPath = resolveSubmitPath(query, browseResponse);
-        const name = inferProjectNameFromPath(targetPath);
-        if (onCreateProject === undefined) {
-            onClose();
-            onOpenNewProject();
-            return;
-        }
-        setSubmitting(true);
-        setActionError(undefined);
-        try {
-            await onCreateProject({
-                name,
-                instance: currentView.instance,
-                path: targetPath,
-                gitWorktreeDefault: false,
-            });
-            onClose();
-        } catch (err: unknown) {
-            setActionError(err instanceof Error ? err.message : String(err));
-        } finally {
-            setSubmitting(false);
-        }
-    }, [
-        currentView,
-        submitting,
-        query,
-        browseResponse,
-        onCreateProject,
-        onClose,
-        onOpenNewProject,
-    ]);
-
-    const submitNewGitProject = useCallback(async (): Promise<void> => {
-        if (currentView.kind !== "add-project-new-git" || submitting) {
-            return;
-        }
-        const repoName = query.trim();
-        if (repoName.length === 0) {
-            return;
-        }
-        setSubmitting(true);
-        setActionError(undefined);
-        try {
-            if (onInitGitProject !== undefined) {
-                await onInitGitProject({
-                    name: repoName,
-                    instance: currentView.instance,
-                    parentDir: "~/projects",
-                });
-                onClose();
-            } else if (onCreateProject !== undefined) {
-                await onCreateProject({
-                    name: repoName,
-                    instance: currentView.instance,
-                    path: `~/projects/${repoName}`,
-                    gitWorktreeDefault: false,
-                });
-                onClose();
-            } else {
-                onClose();
-                onOpenNewProject();
-            }
-        } catch (err: unknown) {
-            setActionError(err instanceof Error ? err.message : String(err));
-        } finally {
-            setSubmitting(false);
-        }
-    }, [
-        currentView,
-        submitting,
-        query,
-        onInitGitProject,
-        onCreateProject,
-        onClose,
-        onOpenNewProject,
-    ]);
-
-    const submitCloneGitProject = useCallback(async (): Promise<void> => {
-        if (currentView.kind !== "add-project-clone" || submitting) {
-            return;
-        }
-        const url = query.trim();
-        if (url.length === 0) {
-            return;
-        }
-        const inferredName = inferRepoNameFromUrl(url);
-        setSubmitting(true);
-        setActionError(undefined);
-        try {
-            if (onCloneGitProject !== undefined) {
-                await onCloneGitProject({
-                    url,
-                    instance: currentView.instance,
-                    parentDir: "~/projects",
-                    name: inferredName.length > 0 ? inferredName : undefined,
-                });
-                onClose();
-            } else {
-                onClose();
-                onOpenNewProject();
-            }
-        } catch (err: unknown) {
-            setActionError(err instanceof Error ? err.message : String(err));
-        } finally {
-            setSubmitting(false);
-        }
-    }, [currentView, submitting, query, onCloneGitProject, onClose, onOpenNewProject]);
-
-    const submitRenameThread = useCallback((): void => {
-        if (currentView.kind !== "rename-thread" || onRenameThread === undefined) {
-            return;
-        }
-        const trimmed = query.trim();
-        if (trimmed.length === 0) {
-            return;
-        }
-        onRenameThread(currentView.thread.id, trimmed);
-        onClose();
-    }, [currentView, onRenameThread, query, onClose]);
-
-    // Build visible entries for the active view
-    const entries = useMemo<PaletteEntry[]>(() => {
-        if (currentView.kind === "root") {
-            const trimmed = query.trimStart();
-            const actionsOnly = trimmed.startsWith(">");
-            const effectiveQuery = actionsOnly ? trimmed.slice(1).trim() : query.trim();
-
-            const list: PaletteEntry[] = [
-                {
-                    id: "act-add-project",
-                    group: "Quick Actions",
-                    label: "Add Project",
-                    subtitle: "Create, browse ~/ folder, or clone a Git repository",
-                    hint: hasInlineProjectFlows ? "Drill down" : undefined,
-                    keywords: "add new project repo workspace folder clone git init",
-                    icon: <FolderIcon size={14} />,
-                    run: () => startAddProjectFlow(),
-                },
-                {
-                    id: "act-new-session",
-                    group: "Quick Actions",
-                    label: "New Session",
-                    subtitle: "Start a new conversation thread or switch project",
-                    keywords: "new session thread chat create switch project",
-                    icon: <EditSquareIcon size={14} />,
-                    run: () => {
-                        if (projects.length > 0 || onOpenScratchSession !== undefined) {
-                            pushView({ kind: "projects" });
-                        } else {
-                            onClose();
-                            onOpenNewThread();
-                        }
-                    },
-                },
-            ];
-
-            if (onOpenScratchSession !== undefined) {
-                list.push({
-                    id: "act-scratch",
-                    group: "Quick Actions",
-                    label: "Start without a project",
-                    subtitle: "Open a scratch session immediately",
-                    hint: "Ctrl+Alt+N",
-                    keywords: "scratch no project quick session temporary",
-                    icon: <SparklesIcon size={14} />,
-                    run: () => {
-                        onClose();
-                        void onOpenScratchSession();
-                    },
-                });
-            }
-
-            if (hasActiveThread && onSearchWorkspaceFiles !== undefined) {
-                list.push({
-                    id: "act-goto-file",
-                    group: "Quick Actions",
-                    label: "Go to File",
-                    subtitle: "Search workspace files and open in Files panel",
-                    hint: "Files",
-                    keywords: "go to file open search workspace code",
-                    icon: <FileIcon size={14} />,
-                    run: () => pushView({ kind: "files" }),
-                });
-            }
-
-            if (hasActiveThread && onOpenFindInThread !== undefined) {
-                list.push({
-                    id: "act-find-thread",
-                    group: "Quick Actions",
-                    label: "Find in Thread",
-                    subtitle: "Search messages and tool output in active thread",
-                    hint: "Ctrl+F",
-                    keywords: "find search transcript messages thread",
-                    icon: <SearchIcon size={14} />,
-                    run: () => {
-                        onClose();
-                        onOpenFindInThread();
-                    },
-                });
-            }
-
-            if (hasActiveThread) {
-                list.push(
-                    {
-                        id: "act-spawn",
-                        group: "Quick Actions",
-                        label: "Spawn Subagent",
-                        subtitle: "Delegate a task to a child agent",
-                        keywords: "spawn child subagent delegate agent",
-                        icon: <PlusIcon size={14} />,
-                        run: () => {
-                            onClose();
-                            onOpenSpawnModal();
-                        },
-                    },
-                    {
-                        id: "act-compact",
-                        group: "Quick Actions",
-                        label: "Compact Context",
-                        subtitle: "Summarize and shrink active conversation context",
-                        hint: "/compact",
-                        keywords: "compact context tokens shrink summarize",
-                        icon: <SparklesIcon size={14} />,
-                        run: () => {
-                            onClose();
-                            onCompactContext();
-                        },
-                    },
-                );
-            }
-
-            list.push(
-                {
-                    id: "act-memory",
-                    group: "Quick Actions",
-                    label: "Open Memory",
-                    subtitle: "Browse and manage saved memories",
-                    keywords: "memory sqlite notes recall",
-                    icon: <BrainIcon size={14} />,
-                    run: () => {
-                        onClose();
-                        onOpenSettings("memory");
-                    },
-                },
-                {
-                    id: "act-providers",
-                    group: "Quick Actions",
-                    label: "Agent Providers",
-                    subtitle: "Configure Native, Claude, Codex, and ACP drivers",
-                    keywords: "providers drivers models claude codex acp native agy",
-                    icon: <CpuIcon size={14} />,
-                    run: () => {
-                        onClose();
-                        onOpenSettings("providers");
-                    },
-                },
-                {
-                    id: "act-settings",
-                    group: "Quick Actions",
-                    label: "Open Settings",
-                    subtitle: "Appearance, projects, shortcuts, and environments",
-                    hint: "⌘,",
-                    keywords: "settings preferences configuration",
-                    icon: <SettingsIcon size={14} />,
-                    run: () => {
-                        onClose();
-                        onOpenSettings("general");
-                    },
-                },
-                {
-                    id: "act-theme",
-                    group: "Quick Actions",
-                    label: "Toggle Theme",
-                    subtitle: "Switch between Dark and Light mode",
-                    keywords: "theme dark light appearance mode",
-                    icon: <SunIcon size={14} />,
-                    run: () => {
-                        onClose();
-                        onToggleTheme();
-                    },
-                },
-                {
-                    id: "act-details",
-                    group: "Quick Actions",
-                    label: "Toggle Thread Details",
-                    subtitle: "Show or hide compact floating session summary",
-                    keywords: "details context card summary",
-                    icon: <ListDetailsIcon size={14} />,
-                    run: () => {
-                        onClose();
-                        onToggleThreadDetails();
-                    },
-                },
-                {
-                    id: "act-terminal",
-                    group: "Quick Actions",
-                    label: "Toggle Terminal Drawer",
-                    subtitle: "Open or close bottom workspace terminal",
-                    keywords: "terminal shell console drawer",
-                    icon: <PanelBottomIcon size={14} />,
-                    run: () => {
-                        onClose();
-                        onToggleTerminalDrawer();
-                    },
-                },
-                {
-                    id: "act-sheet",
-                    group: "Quick Actions",
-                    label: "Toggle Workspace Sheet",
-                    subtitle: "Open multi-tab Diff, Files, Subagents, and Tools sheet",
-                    keywords: "workspace sheet diff files panel open",
-                    icon: <PanelRightIcon size={14} />,
-                    run: () => {
-                        onClose();
-                        onToggleWorkspaceSheet();
-                    },
-                },
-                {
-                    id: "act-sidebar",
-                    group: "Quick Actions",
-                    label: "Toggle Sidebar",
-                    subtitle: "Collapse or expand workspace sidebar",
-                    keywords: "sidebar collapse expand navigation",
-                    icon: <PanelLeftIcon size={14} />,
-                    run: () => {
-                        onClose();
-                        onToggleSidebar();
-                    },
-                },
-            );
-
-            if (onOpenShortcuts !== undefined) {
-                list.push({
-                    id: "act-shortcuts",
-                    group: "Quick Actions",
-                    label: "Keyboard Shortcuts",
-                    subtitle: "View navigation, composer, and panel shortcuts",
-                    hint: "⌘/",
-                    keywords: "keyboard shortcuts hotkeys keybindings help reference",
-                    icon: <CommandIcon size={14} />,
-                    run: () => {
-                        onClose();
-                        onOpenShortcuts();
-                    },
-                });
-            }
-
-            // Active thread actions
-            if (activeThread !== undefined) {
-                const isPinned =
-                    activeThread.pinned === true || pinnedThreadIds?.has(activeThread.id) === true;
-                if (onTogglePinThread !== undefined) {
-                    list.push({
-                        id: "thread-act-pin",
-                        group: "Active Thread",
-                        label: isPinned ? "Unpin Thread" : "Pin Thread",
-                        subtitle: activeThread.title,
-                        keywords: "pin unpin thread favorite top",
-                        icon: <PinIcon size={14} />,
-                        run: () => {
-                            onClose();
-                            onTogglePinThread(activeThread);
-                        },
-                    });
-                }
-                if (onRenameThread !== undefined) {
-                    list.push({
-                        id: "thread-act-rename",
-                        group: "Active Thread",
-                        label: "Rename Thread",
-                        subtitle: activeThread.title,
-                        keywords: "rename title thread edit",
-                        icon: <PencilIcon size={14} />,
-                        run: () =>
-                            pushView(
-                                { kind: "rename-thread", thread: activeThread },
-                                activeThread.title,
-                            ),
-                    });
-                }
-                if (onForkThread !== undefined) {
-                    list.push({
-                        id: "thread-act-fork",
-                        group: "Active Thread",
-                        label: "Fork Thread",
-                        subtitle: "Branch a new conversation from current history",
-                        keywords: "fork clone branch duplicate thread",
-                        icon: <GitBranchIcon size={14} />,
-                        run: () => {
-                            onClose();
-                            onForkThread(activeThread.id);
-                        },
-                    });
-                }
-                if (onClearThread !== undefined) {
-                    list.push({
-                        id: "thread-act-clear",
-                        group: "Active Thread",
-                        label: "Clear Thread",
-                        subtitle: "Clear conversation transcript",
-                        keywords: "clear reset history transcript thread",
-                        icon: <TrashIcon size={14} />,
-                        run: () => {
-                            onClose();
-                            onClearThread(activeThread.id);
-                        },
-                    });
-                }
-                if (onArchiveThread !== undefined) {
-                    const isArchived = activeThread.lifecycle === "archived";
-                    list.push({
-                        id: "thread-act-archive",
-                        group: "Active Thread",
-                        label: isArchived ? "Unarchive Thread" : "Archive Thread",
-                        subtitle: activeThread.title,
-                        keywords: isArchived
-                            ? "unarchive restore thread"
-                            : "archive hide done thread",
-                        icon: isArchived ? <RotateCcwIcon size={14} /> : <ArchiveIcon size={14} />,
-                        run: () => {
-                            onClose();
-                            onArchiveThread(activeThread.id, !isArchived);
-                        },
-                    });
-                }
-                if (onCopyPath !== undefined) {
-                    list.push({
-                        id: "thread-act-copy-path",
-                        group: "Active Thread",
-                        label: "Copy Thread Path",
-                        subtitle: activeThread.path,
-                        monoSub: true,
-                        keywords: "copy path thread address",
-                        icon: <CopyIcon size={14} />,
-                        run: () => {
-                            onClose();
-                            onCopyPath(activeThread.path);
-                        },
-                    });
-                }
-                if (onCopyThreadLink !== undefined) {
-                    list.push({
-                        id: "thread-act-copy-link",
-                        group: "Active Thread",
-                        label: "Copy Thread Link",
-                        subtitle: activeThread.title,
-                        keywords: "copy link url share thread",
-                        icon: <CopyIcon size={14} />,
-                        run: () => {
-                            onClose();
-                            onCopyThreadLink(activeThread);
-                        },
-                    });
-                }
-            }
-
-            if (!actionsOnly) {
-                for (const project of projects) {
-                    const tone = getMonogramTone(project.name);
-                    const latestThread = latestThreadByProjectId.get(project.id);
-                    list.push({
-                        id: `proj-${project.id}`,
-                        group: "Projects",
-                        label: project.name,
-                        subtitle: `${project.target.instance} · ${project.target.path}`,
-                        hint: latestThread !== undefined ? "Open latest" : "New session",
-                        keywords: `${project.name} ${project.target.instance} ${project.target.path}`,
-                        icon: (
-                            <span
-                                className={`project-monogram project-monogram--${tone}`}
-                                aria-hidden="true"
-                            >
-                                {getProjectMonogram(project.name)}
-                            </span>
-                        ),
-                        run: () => {
-                            onClose();
-                            if (latestThread !== undefined) {
-                                onSelectThread(latestThread.id);
-                            } else {
-                                onOpenNewThread(project.id);
-                            }
-                        },
-                    });
-                    list.push({
-                        id: `proj-new-thread-${project.id}`,
-                        group: "Projects",
-                        label: `New thread in ${project.name}`,
-                        subtitle: `${project.target.instance}:${project.target.path}`,
-                        hint: "New session",
-                        keywords: `new thread session ${project.name} ${project.target.instance}`,
-                        icon: <PlusIcon size={14} />,
-                        run: () => {
-                            onClose();
-                            onOpenNewThread(project.id);
-                        },
-                    });
-                    list.push({
-                        id: `proj-settings-${project.id}`,
-                        group: "Projects",
-                        label: `Project Settings: ${project.name}`,
-                        subtitle: "Runtime, instructions, memory, schedules & scripts",
-                        hint: "Settings",
-                        keywords: `project settings ${project.name} instructions scripts schedules`,
-                        icon: <SettingsIcon size={14} />,
-                        run: () => {
-                            onClose();
-                            onOpenProjectSettings(project.id);
-                        },
-                    });
-                }
-
-                for (const thread of threads) {
-                    const proj = projectById.get(thread.projectId);
-                    list.push({
-                        id: `thread-${thread.id}`,
-                        group: "Sessions",
-                        label: thread.title,
-                        subtitle: thread.path,
-                        badge: proj?.name,
-                        hint: `${thread.target.instance} · ${formatDriverLabel(thread.driverKind)}`,
-                        monoSub: true,
-                        keywords: `${thread.title} ${thread.path} ${thread.sid} ${thread.driverKind} ${thread.target.instance} ${proj?.name ?? ""}`,
-                        icon: <span className="palette-thread-dot" aria-hidden="true" />,
-                        run: () => {
-                            onClose();
-                            onSelectThread(thread.id);
-                        },
-                    });
-                }
-            }
-
-            // Score & rank
-            const scored: PaletteEntry[] = [];
-            for (const entry of list) {
-                const s = scorePaletteMatch(
-                    effectiveQuery,
-                    entry.label,
-                    entry.subtitle,
-                    entry.keywords,
-                );
-                if (s > 0) {
-                    scored.push({ ...entry, score: s });
-                }
-            }
-
-            if (effectiveQuery.length > 0) {
-                scored.sort((a, b) => (b.score ?? 0) - (a.score ?? 0));
-            }
-
-            // Append live message search matches
-            if (!actionsOnly && effectiveQuery.length >= 2 && messageHits.length > 0) {
-                for (const hit of messageHits) {
-                    const proj = projectById.get(hit.projectId);
-                    scored.push({
-                        id: `msg-hit-${hit.id}`,
-                        group: "In Messages",
-                        label: hit.title,
-                        subtitle: `Matched in messages · ${hit.path}`,
-                        badge: proj?.name,
-                        hint: hit.target.instance,
-                        keywords: "",
-                        icon: <MessageSquareIcon size={14} />,
-                        run: () => {
-                            onClose();
-                            onSelectThread(hit.id);
-                        },
-                    });
-                }
-            }
-
-            return scored;
-        }
-
-        if (currentView.kind === "projects") {
-            const list: PaletteEntry[] = [];
-            for (const project of projects) {
-                const tone = getMonogramTone(project.name);
-                list.push({
-                    id: `switch-proj-${project.id}`,
-                    group: "Projects",
-                    label: project.name,
-                    subtitle: `${project.target.instance} · ${project.target.path}`,
-                    hint: "New session",
-                    keywords: `${project.name} ${project.target.instance} ${project.target.path}`,
-                    icon: (
-                        <span
-                            className={`project-monogram project-monogram--${tone}`}
-                            aria-hidden="true"
-                        >
-                            {getProjectMonogram(project.name)}
-                        </span>
-                    ),
-                    run: () => {
-                        onClose();
-                        onOpenNewThread(project.id);
-                    },
-                });
-            }
-            if (onOpenScratchSession !== undefined) {
-                list.push({
-                    id: "switch-no-project",
-                    group: "Quick Actions",
-                    label: "No project",
-                    subtitle: "Start a scratch session without creating a project",
-                    hint: "Ctrl+Alt+N",
-                    keywords: "no project scratch empty quick session",
-                    icon: <SparklesIcon size={14} />,
-                    run: () => {
-                        onClose();
-                        void onOpenScratchSession();
-                    },
-                });
-            }
-            list.push({
-                id: "switch-add-project",
-                group: "Quick Actions",
-                label: "+ Add Project",
-                subtitle: "Create, browse ~/ folder, or clone a repository",
-                keywords: "add project new folder clone git",
-                icon: <PlusIcon size={14} />,
-                run: () => startAddProjectFlow(),
-            });
-
-            if (query.trim().length === 0) {
-                return list;
-            }
-            return list
-                .map((entry) => ({
-                    ...entry,
-                    score: scorePaletteMatch(query, entry.label, entry.subtitle, entry.keywords),
-                }))
-                .filter((entry) => (entry.score ?? 0) > 0)
-                .sort((a, b) => (b.score ?? 0) - (a.score ?? 0));
-        }
-
-        if (currentView.kind === "add-project-instance") {
-            const sorted = [...instances].sort((a, b) => {
-                if (a.ready !== b.ready) {
-                    return a.ready ? -1 : 1;
-                }
-                if (a.kind === "local" && b.kind !== "local") {
-                    return -1;
-                }
-                if (b.kind === "local" && a.kind !== "local") {
-                    return 1;
-                }
-                return a.name.localeCompare(b.name);
-            });
-            const list: PaletteEntry[] = sorted.map((entry) => ({
-                id: `inst-${entry.name}`,
-                group: "Instances",
-                label: entry.name,
-                subtitle:
-                    entry.homeDirectory ??
-                    (entry.kind === "local" ? "Local host" : "Remote DevShell"),
-                hint: entry.ready ? "Ready" : "Offline",
-                monoSub: entry.homeDirectory !== undefined,
-                keywords: `${entry.name} ${entry.kind ?? ""} ${entry.homeDirectory ?? ""}`,
-                icon: (
-                    <span style={{ display: "inline-flex", alignItems: "center", gap: 5 }}>
-                        <span
-                            className={`status-dot ${
-                                entry.ready ? "status-dot--completed" : "status-dot--failed"
-                            }`}
-                        />
-                        <MonitorIcon size={14} />
-                    </span>
-                ),
-                run: () =>
-                    pushView({
-                        kind: "add-project-source",
-                        instance: entry.name,
-                        homeDirectory: entry.homeDirectory,
-                    }),
-            }));
-            if (query.trim().length === 0) {
-                return list;
-            }
-            return list
-                .map((entry) => ({
-                    ...entry,
-                    score: scorePaletteMatch(query, entry.label, entry.subtitle, entry.keywords),
-                }))
-                .filter((entry) => (entry.score ?? 0) > 0)
-                .sort((a, b) => (b.score ?? 0) - (a.score ?? 0));
-        }
-
-        if (currentView.kind === "add-project-source") {
-            const list: PaletteEntry[] = [
-                {
-                    id: "src-new-git",
-                    group: "Add Project",
-                    label: "New project",
-                    subtitle: `Create a new Git repository by name on ${currentView.instance}`,
-                    hint: "git init",
-                    keywords: "new project create git init repository",
-                    icon: <PlusIcon size={14} />,
-                    run: () =>
-                        pushView({
-                            kind: "add-project-new-git",
-                            instance: currentView.instance,
-                            homeDirectory: currentView.homeDirectory,
-                        }),
-                },
-                {
-                    id: "src-browse",
-                    group: "Add Project",
-                    label: "Browse folder",
-                    subtitle: `Browse directories on ${currentView.instance} (~/...)`,
-                    hint: "~/",
-                    keywords: "browse folder directory filesystem local path home",
-                    icon: <FolderIcon size={14} />,
-                    run: () =>
-                        pushView(
-                            {
-                                kind: "add-project-browse",
-                                instance: currentView.instance,
-                                homeDirectory: currentView.homeDirectory,
-                            },
-                            "~/",
-                        ),
-                },
-                {
-                    id: "src-clone",
-                    group: "Add Project",
-                    label: "Git URL",
-                    subtitle: `Clone a remote repository URL onto ${currentView.instance}`,
-                    hint: "git clone",
-                    keywords: "git url clone remote github gitlab repo",
-                    icon: <GlobeIcon size={14} />,
-                    run: () =>
-                        pushView({
-                            kind: "add-project-clone",
-                            instance: currentView.instance,
-                            homeDirectory: currentView.homeDirectory,
-                        }),
-                },
-            ];
-            if (query.trim().length === 0) {
-                return list;
-            }
-            return list
-                .map((entry) => ({
-                    ...entry,
-                    score: scorePaletteMatch(query, entry.label, entry.subtitle, entry.keywords),
-                }))
-                .filter((entry) => (entry.score ?? 0) > 0);
-        }
-
-        if (currentView.kind === "add-project-browse") {
-            const list: PaletteEntry[] = [];
-            const homePath = browseResponse?.homePath ?? currentView.homeDirectory;
-            const filterLower = browseSplit.filterSegment.toLowerCase();
-
-            if (browseResponse?.parentPath !== undefined && filterLower.length === 0) {
-                const parentDisplay = formatDisplayBrowsePath(browseResponse.parentPath, homePath);
-                list.push({
-                    id: "browse-parent",
-                    group: "Folders",
-                    label: "..",
-                    subtitle: browseResponse.parentPath,
-                    hint: "Parent folder",
-                    monoLabel: true,
-                    monoSub: true,
-                    keywords: ".. parent up",
-                    icon: <FolderIcon size={14} />,
-                    run: () => {
-                        setQuery(parentDisplay);
-                        setSelectedIndex(0);
-                    },
-                });
-            }
-
-            const dirEntries = (browseResponse?.entries ?? [])
-                .filter((entry) => entry.kind === "directory")
-                .filter((entry) =>
-                    filterLower.length === 0
-                        ? true
-                        : entry.name.toLowerCase().includes(filterLower),
-                )
-                .sort((a, b) => {
-                    if (filterLower.length > 0) {
-                        const aStarts = a.name.toLowerCase().startsWith(filterLower) ? 0 : 1;
-                        const bStarts = b.name.toLowerCase().startsWith(filterLower) ? 0 : 1;
-                        if (aStarts !== bStarts) {
-                            return aStarts - bStarts;
-                        }
-                    }
-                    return a.name.localeCompare(b.name);
-                });
-
-            for (const dir of dirEntries) {
-                const nextDisplay = formatDisplayBrowsePath(dir.path, homePath);
-                list.push({
-                    id: `dir-${dir.path}`,
-                    group: "Folders",
-                    label: dir.name,
-                    subtitle: dir.path,
-                    hint: "Open",
-                    monoLabel: true,
-                    monoSub: true,
-                    keywords: dir.name,
-                    icon: <FolderIcon size={14} />,
-                    run: () => {
-                        setQuery(nextDisplay);
-                        setSelectedIndex(0);
-                    },
-                });
-            }
-
-            if (browsePathIsNew) {
-                const resolved = resolveSubmitPath(query, browseResponse);
-                const inferredName = inferProjectNameFromPath(resolved);
-                list.push({
-                    id: "browse-create-and-add",
-                    group: "Add Project",
-                    label: `Create & Add "${inferredName}"`,
-                    subtitle: `${resolved} on ${currentView.instance}`,
-                    hint: "Enter",
-                    monoSub: true,
-                    keywords: inferredName,
-                    icon: <PlusIcon size={14} />,
-                    run: () => void submitBrowseProject(),
-                });
-            }
-
-            return list;
-        }
-
-        if (currentView.kind === "files") {
-            const trimmed = query.trim();
-            return fileHits
-                .map((filePath) => ({
-                    id: `file-${filePath}`,
-                    group: "Files" as const,
-                    label: filePath,
-                    monoLabel: true,
-                    hint: "Open",
-                    keywords: filePath,
-                    icon: <FileIcon size={14} />,
-                    score: scorePaletteMatch(trimmed, filePath, undefined, filePath),
-                    run: () => {
-                        onClose();
-                        if (onOpenWorkspaceFile !== undefined) {
-                            onOpenWorkspaceFile(filePath);
-                        } else if (onCopyPath !== undefined) {
-                            onCopyPath(filePath);
-                        }
-                    },
-                }))
-                .filter((entry) => trimmed.length === 0 || (entry.score ?? 0) > 0)
-                .sort((a, b) => (b.score ?? 0) - (a.score ?? 0));
-        }
-
-        return [];
-    }, [
-        currentView,
-        query,
-        hasInlineProjectFlows,
+export function CommandPalette(props: CommandPaletteProps) {
+    const {
+        open,
+        client,
+        onSafe,
         projects,
         threads,
-        hasActiveThread,
+        instances,
         activeThread,
         pinnedThreadIds,
-        instances,
-        projectById,
-        latestThreadByProjectId,
-        messageHits,
-        browseResponse,
-        browsePathIsNew,
-        browseSplit.filterSegment,
-        fileHits,
-        startAddProjectFlow,
-        pushView,
+        initialView = "root",
         onClose,
+        onSelectThread,
         onOpenNewThread,
-        onOpenScratchSession,
-        onSearchWorkspaceFiles,
-        onOpenFindInThread,
-        onOpenShortcuts,
+        onOpenProjectSettings,
         onOpenSpawnModal,
-        onCompactContext,
         onOpenSettings,
         onToggleTheme,
         onToggleThreadDetails,
         onToggleTerminalDrawer,
         onToggleWorkspaceSheet,
         onToggleSidebar,
+        onOpenScratchSession,
+        onOpenFindInThread,
+        onOpenShortcuts,
+        onOpenWorkspaceFile,
         onTogglePinThread,
-        onRenameThread,
         onForkThread,
-        onClearThread,
-        onArchiveThread,
         onCopyPath,
         onCopyThreadLink,
-        onSelectThread,
-        onOpenProjectSettings,
-        onOpenWorkspaceFile,
-        submitBrowseProject,
-    ]);
+    } = props;
 
-    const clampedIndex = entries.length === 0 ? 0 : Math.min(selectedIndex, entries.length - 1);
+    const [stack, setStack] = useState<PaletteView[]>([{ kind: "root" }]);
+    const [query, setQuery] = useState("");
+    const [selIdx, setSelIdx] = useState(0);
+    const submitAct = useAsyncAction();
+    const [includeHidden, setIncludeHidden] = useState(false);
 
-    // Keep active item scrolled into view
+    const inputRef = useRef<HTMLInputElement | null>(null);
+    const itemRefs = useRef(new Map<number, HTMLButtonElement | null>());
+    const wasOpenRef = useRef(false);
+    const prevFocusRef = useRef<HTMLElement | null>(null);
+    const focusTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+
+    const focusInput = useCallback(() => {
+        if (focusTimer.current) clearTimeout(focusTimer.current);
+        focusTimer.current = setTimeout(() => {
+            focusTimer.current = undefined;
+            inputRef.current?.focus();
+        }, 0);
+    }, []);
+    useEffect(
+        () => () => {
+            if (focusTimer.current) clearTimeout(focusTimer.current);
+        },
+        [],
+    );
+
+    const view = stack[stack.length - 1] ?? { kind: "root" };
+    const canBack = stack.length > 1;
+    const hasActive = Boolean(activeThread);
+
+    const pushView = useCallback(
+        (v: PaletteView, nextQ = "") => {
+            setStack((p) => [...p, v]);
+            setQuery(nextQ);
+            setSelIdx(0);
+            submitAct.clear();
+            focusInput();
+        },
+        [focusInput, submitAct.clear],
+    );
+
+    const popView = useCallback(() => {
+        setStack((p) => (p.length > 1 ? p.slice(0, -1) : p));
+        setQuery("");
+        setSelIdx(0);
+        submitAct.clear();
+        focusInput();
+    }, [focusInput, submitAct.clear]);
+
+    const startAddProj = useCallback(() => {
+        const ready = instances.filter((i) => i.ready);
+        const pool = ready.length ? ready : instances;
+        if (pool.length > 1) pushView({ kind: "add-project-instance" });
+        else
+            pushView({
+                kind: "add-project-source",
+                instance: pool[0]?.name ?? pickPreferredInstanceName(instances),
+                homeDirectory: pool[0]?.homeDirectory,
+            });
+    }, [instances, pushView]);
+
     useEffect(() => {
-        if (!open) {
-            return;
-        }
-        itemRefs.current.get(clampedIndex)?.scrollIntoView?.({ block: "nearest" });
-    }, [open, clampedIndex, currentView.kind]);
-
-    // Window-level Escape & Ctrl/Cmd+Enter handler so focus on buttons (.*, Back, etc.) never traps Escape
-    useEffect(() => {
-        if (!open) {
-            return undefined;
-        }
-        const handleWindowKeyDown = (event: globalThis.KeyboardEvent): void => {
-            if (event.defaultPrevented || event.isComposing || event.keyCode === 229) {
-                return;
-            }
-            if (event.key === "Escape") {
-                event.preventDefault();
-                event.stopPropagation();
-                if (canGoBack) {
-                    popView();
-                } else {
-                    onClose();
-                }
-                return;
-            }
-            if ((event.ctrlKey || event.metaKey) && event.key === "Enter") {
-                if (currentView.kind === "add-project-browse") {
-                    event.preventDefault();
-                    void submitBrowseProject();
-                } else if (currentView.kind === "add-project-new-git") {
-                    event.preventDefault();
-                    void submitNewGitProject();
-                } else if (currentView.kind === "add-project-clone") {
-                    event.preventDefault();
-                    void submitCloneGitProject();
-                } else if (currentView.kind === "rename-thread") {
-                    event.preventDefault();
-                    submitRenameThread();
-                }
-            }
+        if (!open) return undefined;
+        const a = document.activeElement;
+        prevFocusRef.current = a instanceof HTMLElement && a !== document.body ? a : null;
+        return () => {
+            const r = prevFocusRef.current;
+            prevFocusRef.current = null;
+            if (r)
+                queueMicrotask(() => {
+                    if (r.isConnected) r.focus({ preventScroll: true });
+                });
         };
-        window.addEventListener("keydown", handleWindowKeyDown);
-        return () => window.removeEventListener("keydown", handleWindowKeyDown);
-    }, [
-        open,
-        canGoBack,
-        popView,
-        onClose,
-        currentView.kind,
-        submitBrowseProject,
-        submitNewGitProject,
-        submitCloneGitProject,
-        submitRenameThread,
-    ]);
+    }, [open]);
 
-    const handleKeyDown = (event: KeyboardEvent<HTMLInputElement>): void => {
-        if (event.nativeEvent.isComposing || event.keyCode === 229) {
-            return;
+    useEffect(() => {
+        const was = wasOpenRef.current;
+        wasOpenRef.current = open;
+        if (!open || was) return;
+        const init = initStack(initialView, instances);
+        setStack(init);
+        setQuery(init[init.length - 1]?.kind === "add-project-browse" ? "~/" : "");
+        setSelIdx(0);
+        submitAct.clear();
+        setIncludeHidden(false);
+        inputRef.current?.focus();
+    }, [open, initialView, instances, submitAct.clear]);
+
+    const projMap = useMemo(() => new Map(projects.map((p) => [p.id, p])), [projects]);
+    const latestByProj = useMemo(() => {
+        const m = new Map<string, C.ThreadRecord>();
+        for (const t of threads) {
+            if (t.lifecycle !== "alive" || t.parentThreadId) continue;
+            const prev = m.get(t.projectId);
+            if (
+                !prev ||
+                (t.lastActivity ?? t.updatedAt).localeCompare(prev.lastActivity ?? prev.updatedAt) >
+                    0
+            )
+                m.set(t.projectId, t);
         }
+        return m;
+    }, [threads]);
 
-        const isSubmitChord = (event.ctrlKey || event.metaKey) && event.key === "Enter";
+    const trimmedQ = query.trim();
+    const { data: msgHitsData, loading: msgLoading } = useDebouncedQuery(
+        open && view.kind === "root" && trimmedQ.length >= 2 && !trimmedQ.startsWith(">"),
+        [trimmedQ, client],
+        () => client.searchThreads({ query: trimmedQ, limit: 20 }),
+        220,
+    );
+    const msgHits =
+        open && view.kind === "root" && trimmedQ.length >= 2 && !trimmedQ.startsWith(">")
+            ? (msgHitsData ?? EMPTY_THREADS)
+            : EMPTY_THREADS;
 
-        if (isSubmitChord) {
-            if (currentView.kind === "add-project-browse") {
-                event.preventDefault();
-                void submitBrowseProject();
-                return;
-            }
-            if (currentView.kind === "add-project-new-git") {
-                event.preventDefault();
-                void submitNewGitProject();
-                return;
-            }
-            if (currentView.kind === "add-project-clone") {
-                event.preventDefault();
-                void submitCloneGitProject();
-                return;
-            }
-            if (currentView.kind === "rename-thread") {
-                event.preventDefault();
-                submitRenameThread();
-                return;
-            }
-        }
+    const { data: fileHitsData, loading: fileLoading } = useDebouncedQuery(
+        open && view.kind === "files" && Boolean(activeThread),
+        [activeThread?.id, trimmedQ, client],
+        async () => (await client.listWorkspaceFiles(activeThread!.id, trimmedQ, 60)).files,
+        120,
+    );
+    const fileHits =
+        open && view.kind === "files" && activeThread
+            ? (fileHitsData ?? EMPTY_STRINGS)
+            : EMPTY_STRINGS;
 
-        if (event.key === "Escape") {
-            event.preventDefault();
-            event.stopPropagation();
-            if (canGoBack) {
-                popView();
-            } else {
+    const bSplit = useMemo(() => splitBrowse(query), [query]);
+    const effHidden = includeHidden || bSplit.filter.startsWith(".");
+    const browseInst = view.kind === "add-project-browse" ? view.instance : "";
+    const {
+        data: browseResData,
+        loading: browseLoading,
+        error: browseErr,
+    } = useDebouncedQuery(
+        open && view.kind === "add-project-browse",
+        [browseInst, bSplit.dir, effHidden, client],
+        () =>
+            client.browseDirectory({
+                instance: browseInst,
+                path: bSplit.dir,
+                includeHidden: effHidden,
+            }),
+        90,
+    );
+    const browseRes = view.kind === "add-project-browse" ? browseResData : undefined;
+    const err = submitAct.error ?? (view.kind === "add-project-browse" ? browseErr : undefined);
+
+    const browseIsNew = Boolean(
+        view.kind === "add-project-browse" &&
+        browseRes &&
+        query.trim() &&
+        (!browseRes.exists ||
+            (bSplit.filter &&
+                !browseRes.entries.some(
+                    (e) => e.kind === "directory" && e.name === bSplit.filter,
+                ))),
+    );
+
+    const runSubmit = useCallback(async () => {
+        if (submitAct.busy) return;
+        if (view.kind === "rename-thread") {
+            if (query.trim()) {
+                void onSafe(client.updateThread({ threadId: view.thread.id, title: query.trim() }));
                 onClose();
             }
             return;
         }
+        await submitAct.run(async () => {
+            if (view.kind === "add-project-browse") {
+                const path = resolvePath(query, browseRes);
+                await client.createProject({
+                    name: inferName(path),
+                    target: { instance: view.instance, path },
+                    gitWorktreeDefault: false,
+                });
+            } else if (view.kind === "add-project-new-git") {
+                const name = query.trim();
+                if (!name) return;
+                await client.initGitProject({
+                    name,
+                    instance: view.instance,
+                    parentDir: "~/projects",
+                });
+            } else if (view.kind === "add-project-clone") {
+                const url = query.trim();
+                if (!url) return;
+                await client.cloneGitProject({
+                    url,
+                    instance: view.instance,
+                    parentDir: "~/projects",
+                    name: inferRepo(url) || undefined,
+                });
+            }
+            onClose();
+        });
+    }, [submitAct, view, query, browseRes, client, onSafe, onClose]);
 
-        if (event.key === "Backspace") {
-            const inputEl = event.currentTarget;
-            const atEmptySelection =
-                inputEl.selectionStart === inputEl.selectionEnd &&
-                inputEl.selectionEnd === query.length;
+    const closeThen = useCallback(
+        (fn: () => void) => () => {
+            onClose();
+            fn();
+        },
+        [onClose],
+    );
 
-            if (currentView.kind === "add-project-browse") {
-                if (query.length === 0) {
-                    if (canGoBack) {
-                        event.preventDefault();
-                        popView();
-                    }
+    const entries = useMemo<Entry[]>(() => {
+        if (view.kind === "root") {
+            const trimmed = query.trimStart();
+            const actionsOnly = trimmed.startsWith(">");
+            const effQ = actionsOnly ? trimmed.slice(1).trim() : query.trim();
+            const quickRows: Array<
+                [string, string, string, string, ReactNode, () => void, string?, boolean?]
+            > = [
+                [
+                    "act-add-project",
+                    "Add Project",
+                    "Create, browse ~/ folder, or clone a Git repository",
+                    "add new project repo workspace folder clone git init",
+                    <Ic.FolderIcon size={14} />,
+                    startAddProj,
+                    "Drill down",
+                ],
+                [
+                    "act-new-session",
+                    "New Session",
+                    "Start a new conversation thread or switch project",
+                    "new session thread chat create switch project",
+                    <Ic.EditSquareIcon size={14} />,
+                    () => pushView({ kind: "projects" }),
+                ],
+                [
+                    "act-scratch",
+                    "Start without a project",
+                    "Open a scratch session immediately",
+                    "scratch no project quick session temporary",
+                    <Ic.SparklesIcon size={14} />,
+                    closeThen(() => void onOpenScratchSession()),
+                    "Ctrl+Alt+N",
+                ],
+                [
+                    "act-goto-file",
+                    "Go to File",
+                    "Search workspace files and open in Files panel",
+                    "go to file open search workspace code",
+                    <Ic.FileIcon size={14} />,
+                    () => pushView({ kind: "files" }),
+                    "Files",
+                    true,
+                ],
+                [
+                    "act-find-thread",
+                    "Find in Thread",
+                    "Search messages and tool output in active thread",
+                    "find search transcript messages thread",
+                    <Ic.SearchIcon size={14} />,
+                    closeThen(onOpenFindInThread),
+                    "Ctrl+F",
+                    true,
+                ],
+                [
+                    "act-spawn",
+                    "Spawn Subagent",
+                    "Delegate a task to a child agent",
+                    "spawn child subagent delegate agent",
+                    <Ic.PlusIcon size={14} />,
+                    closeThen(onOpenSpawnModal),
+                    undefined,
+                    true,
+                ],
+                [
+                    "act-compact",
+                    "Compact Context",
+                    "Summarize and shrink active conversation context",
+                    "compact context tokens shrink summarize",
+                    <Ic.SparklesIcon size={14} />,
+                    closeThen(() => {
+                        if (activeThread) void onSafe(client.compactThread(activeThread.id));
+                    }),
+                    "/compact",
+                    true,
+                ],
+                [
+                    "act-memory",
+                    "Open Memory",
+                    "Browse and manage saved memories",
+                    "memory sqlite notes recall",
+                    <Ic.BrainIcon size={14} />,
+                    closeThen(() => onOpenSettings("memory")),
+                ],
+                [
+                    "act-providers",
+                    "Agent Providers",
+                    "Configure Native, Claude, Codex, and ACP drivers",
+                    "providers drivers models claude codex acp native agy",
+                    <Ic.CpuIcon size={14} />,
+                    closeThen(() => onOpenSettings("providers")),
+                ],
+                [
+                    "act-settings",
+                    "Open Settings",
+                    "Appearance, projects, shortcuts, and environments",
+                    "settings preferences configuration",
+                    <Ic.SettingsIcon size={14} />,
+                    closeThen(() => onOpenSettings("general")),
+                    "⌘,",
+                ],
+                [
+                    "act-theme",
+                    "Toggle Theme",
+                    "Switch between Dark and Light mode",
+                    "theme dark light appearance mode",
+                    <Ic.SunIcon size={14} />,
+                    closeThen(onToggleTheme),
+                ],
+                [
+                    "act-details",
+                    "Toggle Thread Details",
+                    "Show or hide compact floating session summary",
+                    "details context card summary",
+                    <Ic.ListDetailsIcon size={14} />,
+                    closeThen(onToggleThreadDetails),
+                ],
+                [
+                    "act-terminal",
+                    "Toggle Terminal Drawer",
+                    "Open or close bottom workspace terminal",
+                    "terminal shell console drawer",
+                    <Ic.PanelBottomIcon size={14} />,
+                    closeThen(onToggleTerminalDrawer),
+                ],
+                [
+                    "act-sheet",
+                    "Toggle Workspace Sheet",
+                    "Open multi-tab Diff, Files, Subagents, and Tools sheet",
+                    "workspace sheet diff files panel open",
+                    <Ic.PanelRightIcon size={14} />,
+                    closeThen(onToggleWorkspaceSheet),
+                ],
+                [
+                    "act-sidebar",
+                    "Toggle Sidebar",
+                    "Collapse or expand workspace sidebar",
+                    "sidebar collapse expand navigation",
+                    <Ic.PanelLeftIcon size={14} />,
+                    closeThen(onToggleSidebar),
+                ],
+                [
+                    "act-shortcuts",
+                    "Keyboard Shortcuts",
+                    "View navigation, composer, and panel shortcuts",
+                    "keyboard shortcuts hotkeys keybindings help",
+                    <Ic.CommandIcon size={14} />,
+                    closeThen(onOpenShortcuts),
+                    "⌘/",
+                ],
+            ];
+            const list: Entry[] = quickRows
+                .filter((r) => !r[7] || hasActive)
+                .map(([id, label, sub, kw, icon, run, hint]) =>
+                    pe(id, "Quick Actions", label, sub, kw, icon, run, hint ? { hint } : undefined),
+                );
+
+            if (activeThread) {
+                const pinned =
+                    activeThread.pinned === true || pinnedThreadIds?.has(activeThread.id) === true;
+                const archived = activeThread.lifecycle === "archived";
+                const tRows: Array<
+                    [string, string, string, string, ReactNode, () => void, Pick<Entry, "monoSub">?]
+                > = [
+                    [
+                        "pin",
+                        pinned ? "Unpin Thread" : "Pin Thread",
+                        activeThread.title,
+                        "pin unpin thread favorite",
+                        <Ic.PinIcon size={14} />,
+                        closeThen(() => onTogglePinThread(activeThread)),
+                    ],
+                    [
+                        "rename",
+                        "Rename Thread",
+                        activeThread.title,
+                        "rename title thread edit",
+                        <Ic.PencilIcon size={14} />,
+                        () =>
+                            pushView(
+                                { kind: "rename-thread", thread: activeThread },
+                                activeThread.title,
+                            ),
+                    ],
+                    [
+                        "fork",
+                        "Fork Thread",
+                        "Branch a new conversation from current history",
+                        "fork clone branch duplicate",
+                        <Ic.GitBranchIcon size={14} />,
+                        closeThen(() => onForkThread(activeThread.id)),
+                    ],
+                    [
+                        "clear",
+                        "Clear Thread",
+                        "Clear conversation transcript",
+                        "clear reset history transcript",
+                        <Ic.TrashIcon size={14} />,
+                        closeThen(() => void onSafe(client.clearThread(activeThread.id))),
+                    ],
+                    [
+                        "archive",
+                        archived ? "Unarchive Thread" : "Archive Thread",
+                        activeThread.title,
+                        archived ? "unarchive restore" : "archive hide done",
+                        archived ? <Ic.RotateCcwIcon size={14} /> : <Ic.ArchiveIcon size={14} />,
+                        closeThen(
+                            () =>
+                                void onSafe(
+                                    client.updateThread({
+                                        threadId: activeThread.id,
+                                        archived: !archived,
+                                    }),
+                                ),
+                        ),
+                    ],
+                    [
+                        "copy-path",
+                        "Copy Thread Path",
+                        activeThread.path,
+                        "copy path address",
+                        <Ic.CopyIcon size={14} />,
+                        closeThen(() => onCopyPath(activeThread.path)),
+                        { monoSub: true },
+                    ],
+                    [
+                        "copy-link",
+                        "Copy Thread Link",
+                        activeThread.title,
+                        "copy link url share",
+                        <Ic.CopyIcon size={14} />,
+                        closeThen(() => onCopyThreadLink(activeThread)),
+                    ],
+                ];
+                tRows.forEach(([k, l, s, kw, ic, run, ex]) =>
+                    list.push(pe(`thread-act-${k}`, "Active Thread", l, s, kw, ic, run, ex)),
+                );
+            }
+            if (!actionsOnly) {
+                for (const p of projects) {
+                    const latest = latestByProj.get(p.id);
+                    list.push(
+                        pe(
+                            `proj-${p.id}`,
+                            "Projects",
+                            p.name,
+                            `${p.target.instance} · ${p.target.path}`,
+                            `${p.name} ${p.target.instance} ${p.target.path}`,
+                            <Monogram name={p.name} />,
+                            closeThen(() =>
+                                latest ? onSelectThread(latest.id) : onOpenNewThread(p.id),
+                            ),
+                            { hint: latest ? "Open latest" : "New session" },
+                        ),
+                        pe(
+                            `proj-new-thread-${p.id}`,
+                            "Projects",
+                            `New thread in ${p.name}`,
+                            `${p.target.instance}:${p.target.path}`,
+                            `new thread session ${p.name} ${p.target.instance}`,
+                            <Ic.PlusIcon size={14} />,
+                            closeThen(() => onOpenNewThread(p.id)),
+                            { hint: "New session" },
+                        ),
+                        pe(
+                            `proj-settings-${p.id}`,
+                            "Projects",
+                            `Project Settings: ${p.name}`,
+                            "Runtime, instructions, memory, permissions & scripts",
+                            `project settings ${p.name} instructions scripts`,
+                            <Ic.SettingsIcon size={14} />,
+                            closeThen(() => onOpenProjectSettings(p.id)),
+                            { hint: "Settings" },
+                        ),
+                    );
+                }
+                for (const t of threads) {
+                    const proj = projMap.get(t.projectId);
+                    list.push(
+                        pe(
+                            `thread-${t.id}`,
+                            "Sessions",
+                            t.title,
+                            t.path,
+                            `${t.title} ${t.path} ${t.sid} ${t.driverKind} ${t.target.instance} ${proj?.name ?? ""}`,
+                            <span className="palette-thread-dot" aria-hidden="true" />,
+                            closeThen(() => onSelectThread(t.id)),
+                            {
+                                badge: proj?.name,
+                                hint: `${t.target.instance} · ${Fmt.formatDriverLabel(t.driverKind)}`,
+                                monoSub: true,
+                            },
+                        ),
+                    );
+                }
+            }
+            const ranked = rank(list, effQ);
+            if (!actionsOnly && effQ.length >= 2) {
+                for (const h of msgHits)
+                    ranked.push(
+                        pe(
+                            `msg-hit-${h.id}`,
+                            "In Messages",
+                            h.title,
+                            `Matched in messages · ${h.path}`,
+                            "",
+                            <Ic.MessageSquareIcon size={14} />,
+                            closeThen(() => onSelectThread(h.id)),
+                            { badge: projMap.get(h.projectId)?.name, hint: h.target.instance },
+                        ),
+                    );
+            }
+            return ranked;
+        }
+        if (view.kind === "projects") {
+            return rank(
+                [
+                    ...projects.map((p) =>
+                        pe(
+                            `switch-proj-${p.id}`,
+                            "Projects",
+                            p.name,
+                            `${p.target.instance} · ${p.target.path}`,
+                            `${p.name} ${p.target.instance} ${p.target.path}`,
+                            <Monogram name={p.name} />,
+                            closeThen(() => onOpenNewThread(p.id)),
+                            { hint: "New session" },
+                        ),
+                    ),
+                    pe(
+                        "switch-no-project",
+                        "Quick Actions",
+                        "No project",
+                        "Start a scratch session without creating a project",
+                        "no project scratch empty quick",
+                        <Ic.SparklesIcon size={14} />,
+                        closeThen(() => void onOpenScratchSession()),
+                        { hint: "Ctrl+Alt+N" },
+                    ),
+                    pe(
+                        "switch-add-project",
+                        "Quick Actions",
+                        "+ Add Project",
+                        "Create, browse ~/ folder, or clone a repository",
+                        "add project new folder clone git",
+                        <Ic.PlusIcon size={14} />,
+                        startAddProj,
+                    ),
+                ],
+                query,
+            );
+        }
+        if (view.kind === "add-project-instance") {
+            const sorted = [...instances].sort(
+                (a, b) =>
+                    Number(b.ready) - Number(a.ready) ||
+                    (a.kind === "local"
+                        ? -1
+                        : b.kind === "local"
+                          ? 1
+                          : a.name.localeCompare(b.name)),
+            );
+            return rank(
+                sorted.map((i) =>
+                    pe(
+                        `inst-${i.name}`,
+                        "Instances",
+                        i.name,
+                        i.homeDirectory ?? (i.kind === "local" ? "Local host" : "Remote DevShell"),
+                        `${i.name} ${i.kind ?? ""} ${i.homeDirectory ?? ""}`,
+                        <span style={{ display: "inline-flex", alignItems: "center", gap: 5 }}>
+                            <Dot status={i.ready ? "completed" : "failed"} />
+                            <Ic.MonitorIcon size={14} />
+                        </span>,
+                        () =>
+                            pushView({
+                                kind: "add-project-source",
+                                instance: i.name,
+                                homeDirectory: i.homeDirectory,
+                            }),
+                        { hint: i.ready ? "Ready" : "Offline", monoSub: Boolean(i.homeDirectory) },
+                    ),
+                ),
+                query,
+            );
+        }
+        if (view.kind === "add-project-source") {
+            const base = { instance: view.instance, homeDirectory: view.homeDirectory };
+            return rank(
+                [
+                    pe(
+                        "src-new-git",
+                        "Add Project",
+                        "New project",
+                        `Create a new Git repository by name on ${view.instance}`,
+                        "new project create git init repo",
+                        <Ic.PlusIcon size={14} />,
+                        () => pushView({ kind: "add-project-new-git", ...base }),
+                        { hint: "git init" },
+                    ),
+                    pe(
+                        "src-browse",
+                        "Add Project",
+                        "Browse folder",
+                        `Browse directories on ${view.instance} (~/...)`,
+                        "browse folder directory filesystem path home",
+                        <Ic.FolderIcon size={14} />,
+                        () => pushView({ kind: "add-project-browse", ...base }, "~/"),
+                        { hint: "~/" },
+                    ),
+                    pe(
+                        "src-clone",
+                        "Add Project",
+                        "Git URL",
+                        `Clone a remote repository URL onto ${view.instance}`,
+                        "git url clone remote github gitlab",
+                        <Ic.GlobeIcon size={14} />,
+                        () => pushView({ kind: "add-project-clone", ...base }),
+                        { hint: "git clone" },
+                    ),
+                ],
+                query,
+            );
+        }
+        if (view.kind === "add-project-browse") {
+            const list: Entry[] = [];
+            const home = browseRes?.homePath ?? view.homeDirectory;
+            const fLow = bSplit.filter.toLowerCase();
+            if (browseRes?.parentPath && !fLow) {
+                const disp = fmtPath(browseRes.parentPath, home);
+                list.push(
+                    pe(
+                        "browse-parent",
+                        "Folders",
+                        "..",
+                        browseRes.parentPath,
+                        ".. parent up",
+                        <Ic.FolderIcon size={14} />,
+                        () => {
+                            setQuery(disp);
+                            setSelIdx(0);
+                        },
+                        { hint: "Parent folder", monoLabel: true, monoSub: true },
+                    ),
+                );
+            }
+            const dirs = (browseRes?.entries ?? [])
+                .filter(
+                    (e) => e.kind === "directory" && (!fLow || e.name.toLowerCase().includes(fLow)),
+                )
+                .sort(
+                    (a, b) =>
+                        (fLow
+                            ? Number(b.name.toLowerCase().startsWith(fLow)) -
+                              Number(a.name.toLowerCase().startsWith(fLow))
+                            : 0) || a.name.localeCompare(b.name),
+                );
+            for (const d of dirs) {
+                const disp = fmtPath(d.path, home);
+                list.push(
+                    pe(
+                        `dir-${d.path}`,
+                        "Folders",
+                        d.name,
+                        d.path,
+                        d.name,
+                        <Ic.FolderIcon size={14} />,
+                        () => {
+                            setQuery(disp);
+                            setSelIdx(0);
+                        },
+                        { hint: "Open", monoLabel: true, monoSub: true },
+                    ),
+                );
+            }
+            if (browseIsNew) {
+                const resolved = resolvePath(query, browseRes);
+                const name = inferName(resolved);
+                list.push(
+                    pe(
+                        "browse-create-and-add",
+                        "Add Project",
+                        `Create & Add "${name}"`,
+                        `${resolved} on ${view.instance}`,
+                        name,
+                        <Ic.PlusIcon size={14} />,
+                        () => void runSubmit(),
+                        { hint: "Enter", monoSub: true },
+                    ),
+                );
+            }
+            return list;
+        }
+        if (view.kind === "files") {
+            return rank(
+                fileHits.map((fp) =>
+                    pe(
+                        `file-${fp}`,
+                        "Files",
+                        fp,
+                        undefined,
+                        fp,
+                        <Ic.FileIcon size={14} />,
+                        closeThen(() => onOpenWorkspaceFile(fp)),
+                        { monoLabel: true, hint: "Open" },
+                    ),
+                ),
+                query,
+            );
+        }
+        return [];
+    }, [
+        view,
+        query,
+        projects,
+        threads,
+        hasActive,
+        activeThread,
+        pinnedThreadIds,
+        instances,
+        projMap,
+        latestByProj,
+        msgHits,
+        browseRes,
+        browseIsNew,
+        bSplit.filter,
+        fileHits,
+        startAddProj,
+        pushView,
+        closeThen,
+        runSubmit,
+        client,
+        onSafe,
+    ]);
+
+    const clamped = entries.length ? Math.min(selIdx, entries.length - 1) : 0;
+    useEffect(() => {
+        if (open) itemRefs.current.get(clamped)?.scrollIntoView?.({ block: "nearest" });
+    }, [open, clamped, view.kind]);
+
+    const isFormView =
+        view.kind === "add-project-new-git" ||
+        view.kind === "add-project-clone" ||
+        view.kind === "rename-thread";
+
+    useEffect(() => {
+        if (!open) return undefined;
+        const onKey = (e: globalThis.KeyboardEvent) => {
+            if (e.defaultPrevented || e.isComposing || e.keyCode === 229) return;
+            if (e.key === "Escape") {
+                e.preventDefault();
+                e.stopPropagation();
+                if (canBack) popView();
+                else onClose();
+            } else if (
+                (e.ctrlKey || e.metaKey) &&
+                e.key === "Enter" &&
+                (view.kind === "add-project-browse" || isFormView)
+            ) {
+                e.preventDefault();
+                void runSubmit();
+            }
+        };
+        window.addEventListener("keydown", onKey);
+        return () => window.removeEventListener("keydown", onKey);
+    }, [open, canBack, popView, onClose, view.kind, isFormView, runSubmit]);
+
+    const onInputKey = (e: KeyboardEvent<HTMLInputElement>) => {
+        if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+        if (e.key === "Backspace") {
+            const el = e.currentTarget;
+            if (view.kind === "add-project-browse") {
+                if (!query && canBack) {
+                    e.preventDefault();
+                    popView();
                     return;
                 }
                 if (
-                    atEmptySelection &&
-                    browseSplit.filterSegment.length === 0 &&
+                    el.selectionStart === el.selectionEnd &&
+                    el.selectionEnd === query.length &&
+                    !bSplit.filter &&
                     query.endsWith("/")
                 ) {
-                    event.preventDefault();
-                    if (browseResponse?.parentPath !== undefined) {
-                        const homePath = browseResponse.homePath ?? currentView.homeDirectory;
-                        setQuery(formatDisplayBrowsePath(browseResponse.parentPath, homePath));
-                        setSelectedIndex(0);
-                    } else if (canGoBack) {
-                        popView();
-                    }
+                    e.preventDefault();
+                    if (browseRes?.parentPath) {
+                        setQuery(
+                            fmtPath(browseRes.parentPath, browseRes.homePath ?? view.homeDirectory),
+                        );
+                        setSelIdx(0);
+                    } else if (canBack) popView();
                     return;
                 }
-            } else if (query.length === 0 && canGoBack) {
-                event.preventDefault();
+            } else if (!query && canBack) {
+                e.preventDefault();
                 popView();
                 return;
             }
         }
-
-        if (event.key === "Tab" && currentView.kind === "add-project-browse") {
-            const chosen = entries[clampedIndex];
-            if (chosen !== undefined && chosen.id.startsWith("dir-")) {
-                event.preventDefault();
-                chosen.run();
-            }
+        if (
+            e.key === "Tab" &&
+            view.kind === "add-project-browse" &&
+            entries[clamped]?.id.startsWith("dir-")
+        ) {
+            e.preventDefault();
+            entries[clamped].run();
             return;
         }
-
-        if (event.key === "ArrowDown") {
-            event.preventDefault();
-            if (entries.length > 0) {
-                setSelectedIndex((prev) => (prev + 1) % entries.length);
-            }
+        if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+            e.preventDefault();
+            if (entries.length)
+                setSelIdx(
+                    (p) => (p + (e.key === "ArrowDown" ? 1 : -1) + entries.length) % entries.length,
+                );
             return;
         }
-        if (event.key === "ArrowUp") {
-            event.preventDefault();
-            if (entries.length > 0) {
-                setSelectedIndex((prev) => (prev - 1 + entries.length) % entries.length);
-            }
-            return;
-        }
-
-        if (event.key === "Enter") {
-            event.preventDefault();
-            if (currentView.kind === "add-project-new-git") {
-                void submitNewGitProject();
-                return;
-            }
-            if (currentView.kind === "add-project-clone") {
-                void submitCloneGitProject();
-                return;
-            }
-            if (currentView.kind === "rename-thread") {
-                submitRenameThread();
-                return;
-            }
-            const chosen = entries[clampedIndex];
-            if (chosen !== undefined) {
-                chosen.run();
-            } else if (currentView.kind === "add-project-browse") {
-                void submitBrowseProject();
-            }
+        if (e.key === "Enter") {
+            e.preventDefault();
+            if (isFormView) void runSubmit();
+            else if (entries[clamped]) entries[clamped].run();
+            else if (view.kind === "add-project-browse") void runSubmit();
         }
     };
 
-    if (!open) {
-        return null;
-    }
+    if (!open) return null;
+    const meta = getViewMeta(view, submitAct.busy, browseIsNew);
+    const isLtr =
+        view.kind === "add-project-browse" ||
+        view.kind === "add-project-clone" ||
+        view.kind === "add-project-new-git" ||
+        view.kind === "files";
 
-    const breadcrumbLabel = (() => {
-        switch (currentView.kind) {
-            case "root":
-                return undefined;
-            case "projects":
-                return "Projects";
-            case "add-project-instance":
-                return "Add Project · Instance";
-            case "add-project-source":
-                return `Add Project · ${currentView.instance}`;
-            case "add-project-browse":
-                return `Browse · ${currentView.instance}`;
-            case "add-project-new-git":
-                return `New Git Repo · ${currentView.instance}`;
-            case "add-project-clone":
-                return `Clone URL · ${currentView.instance}`;
-            case "files":
-                return "Go to File";
-            case "rename-thread":
-                return "Rename Thread";
-        }
-    })();
+    const renderPreviewCard = () => {
+        const isNew = view.kind === "add-project-new-git";
+        const isClone = view.kind === "add-project-clone";
+        const repo = isClone ? inferRepo(query) : "";
+        const title = isNew
+            ? query.trim() || "New Git project"
+            : isClone
+              ? repo || "Clone Git repository"
+              : view.kind === "rename-thread"
+                ? query.trim() || view.thread.title
+                : "";
+        const sub = isNew
+            ? query.trim()
+                ? `Creates ~/projects/${query.trim()} on ${view.instance}`
+                : `Initializes inside ~/projects/ on ${view.instance}`
+            : isClone
+              ? repo
+                  ? `Clones into ~/projects/${repo} on ${view.instance}`
+                  : `Clones into ~/projects/ on ${view.instance}`
+              : view.kind === "rename-thread"
+                ? view.thread.path
+                : "";
+        return (
+            <div
+                className="palette-preview-card"
+                data-testid={
+                    isNew
+                        ? "palette-new-git-preview"
+                        : isClone
+                          ? "palette-clone-preview"
+                          : undefined
+                }
+            >
+                <span className="palette-preview-icon">
+                    {isNew ? (
+                        <Ic.FolderIcon size={15} />
+                    ) : isClone ? (
+                        <Ic.GlobeIcon size={15} />
+                    ) : (
+                        <Ic.PencilIcon size={15} />
+                    )}
+                </span>
+                <div className="palette-preview-copy">
+                    <span className="palette-preview-title">{title}</span>
+                    <span className="palette-preview-sub mono" dir="ltr">
+                        {sub}
+                    </span>
+                </div>
+            </div>
+        );
+    };
 
-    const inputAriaLabel = (() => {
-        switch (currentView.kind) {
-            case "root":
-                return "Search commands, projects, and sessions";
-            case "projects":
-                return "Filter projects or start without a project";
-            case "add-project-instance":
-                return "Select target DevShell instance";
-            case "add-project-source":
-                return "Choose how to add project";
-            case "add-project-browse":
-                return "Directory path";
-            case "add-project-new-git":
-                return "New Git repository name";
-            case "add-project-clone":
-                return "Git repository URL";
-            case "files":
-                return "Search workspace files";
-            case "rename-thread":
-                return "New thread title";
-        }
-    })();
+    const renderGroup = (g: GroupName) => {
+        const items = entries
+            .map((entry, idx) => ({ entry, idx }))
+            .filter((x) => x.entry.group === g);
+        if (!items.length) return null;
+        const showChevron =
+            view.kind === "add-project-source" || view.kind === "add-project-instance";
+        return (
+            <div key={g} className="palette-group">
+                <div className="palette-group-label">{g}</div>
+                {items.map(({ entry, idx }) => (
+                    <button
+                        key={entry.id}
+                        ref={(el) => {
+                            itemRefs.current.set(idx, el);
+                        }}
+                        type="button"
+                        role="option"
+                        aria-selected={idx === clamped}
+                        className={`palette-item${idx === clamped ? " palette-item--active" : ""}`}
+                        onMouseEnter={() => setSelIdx(idx)}
+                        onClick={() => entry.run()}
+                    >
+                        <span className="palette-item-icon">{entry.icon}</span>
+                        <span className="palette-item-text">
+                            <span
+                                className={`palette-item-label${entry.monoLabel ? " mono" : ""}`}
+                                dir={entry.monoLabel ? "ltr" : undefined}
+                            >
+                                {entry.label}
+                            </span>
+                            {entry.sub && (
+                                <span
+                                    className={`palette-item-sub${entry.monoSub ? " mono" : ""}`}
+                                    dir={entry.monoSub ? "ltr" : undefined}
+                                >
+                                    {entry.sub}
+                                </span>
+                            )}
+                        </span>
+                        <span className="palette-item-meta">
+                            {entry.badge && (
+                                <span className="palette-item-badge">{entry.badge}</span>
+                            )}
+                            {entry.hint && <span className="palette-item-hint">{entry.hint}</span>}
+                            {showChevron && <Ic.ChevronRightIcon size={13} />}
+                        </span>
+                    </button>
+                ))}
+            </div>
+        );
+    };
 
-    const inputPlaceholder = (() => {
-        switch (currentView.kind) {
-            case "root":
-                return "Search sessions, projects, or type > for actions...";
-            case "projects":
-                return "Filter projects...";
-            case "add-project-instance":
-                return "Pick target DevShell instance...";
-            case "add-project-source":
-                return "Choose project source...";
-            case "add-project-browse":
-                return "~/path/to/workspace";
-            case "add-project-new-git":
-                return "Repository name (e.g. my-service)";
-            case "add-project-clone":
-                return "https://github.com/org/repo.git or git@github.com:org/repo.git";
-            case "files":
-                return "Type a file path to jump...";
-            case "rename-thread":
-                return "Enter new thread title...";
-        }
-    })();
-
-    const submitControl = (() => {
-        if (currentView.kind === "add-project-browse") {
-            return {
-                label: submitting ? "Adding..." : browsePathIsNew ? "Create & Add" : "Add",
-                disabled: submitting || query.trim().length === 0,
-                onSubmit: () => void submitBrowseProject(),
-            };
-        }
-        if (currentView.kind === "add-project-new-git") {
-            return {
-                label: submitting ? "Creating..." : "Create",
-                disabled: submitting || query.trim().length === 0,
-                onSubmit: () => void submitNewGitProject(),
-            };
-        }
-        if (currentView.kind === "add-project-clone") {
-            return {
-                label: submitting ? "Cloning..." : "Clone",
-                disabled: submitting || query.trim().length === 0,
-                onSubmit: () => void submitCloneGitProject(),
-            };
-        }
-        if (currentView.kind === "rename-thread") {
-            return {
-                label: "Save",
-                disabled: query.trim().length === 0,
-                onSubmit: () => submitRenameThread(),
-            };
-        }
-        return undefined;
-    })();
-
-    const enterActionLabel = (() => {
-        switch (currentView.kind) {
-            case "add-project-browse":
-                return "Open folder";
-            case "add-project-new-git":
-                return "Create";
-            case "add-project-clone":
-                return "Clone";
-            case "rename-thread":
-                return "Save";
-            case "files":
-                return "Open file";
-            default:
-                return "Select";
-        }
-    })();
-
-    const groupOrder: PaletteGroupName[] = [
-        "Quick Actions",
-        "Active Thread",
-        "Projects",
-        "Sessions",
-        "In Messages",
-        "Instances",
-        "Add Project",
-        "Folders",
-        "Files",
-    ];
-
-    const newGitName = query.trim();
-    const cloneUrl = query.trim();
-    const inferredCloneRepo = inferRepoNameFromUrl(cloneUrl);
+    const emptyText =
+        view.kind === "add-project-browse" && browseLoading
+            ? "Loading directories..."
+            : view.kind === "files" && fileLoading
+              ? "Searching workspace files..."
+              : view.kind === "add-project-browse"
+                ? "No matching subdirectories. Press Ctrl+Enter to add this path."
+                : "No matching results.";
 
     return (
         <div
             className="palette-backdrop"
             role="presentation"
             data-testid="command-palette"
-            onMouseDown={(event) => {
-                if (event.target === event.currentTarget) {
-                    onClose();
-                }
+            onMouseDown={(e) => {
+                if (e.target === e.currentTarget) onClose();
             }}
         >
             <div
@@ -1931,7 +1265,7 @@ export function CommandPalette({
                 aria-label="Command palette"
             >
                 <div className="palette-input-row palette-input-row--drill">
-                    {canGoBack ? (
+                    {canBack ? (
                         <button
                             type="button"
                             className="palette-back-btn"
@@ -1939,239 +1273,100 @@ export function CommandPalette({
                             title="Back (Backspace / Esc)"
                             onClick={popView}
                         >
-                            <ArrowLeftGlyph />
+                            <svg
+                                width={14}
+                                height={14}
+                                viewBox="0 0 24 24"
+                                fill="none"
+                                stroke="currentColor"
+                                strokeWidth={1.8}
+                                strokeLinecap="round"
+                                strokeLinejoin="round"
+                                aria-hidden="true"
+                            >
+                                <path d="M19 12H5M11 6L5 12L11 18" />
+                            </svg>
                         </button>
                     ) : (
-                        <SearchIcon
+                        <Ic.SearchIcon
                             size={16}
                             style={{ color: "var(--text-muted)", flexShrink: 0 }}
                         />
                     )}
-
-                    {breadcrumbLabel !== undefined ? (
-                        <span className="palette-breadcrumb" title={breadcrumbLabel}>
-                            {breadcrumbLabel}
+                    {meta.crumb && (
+                        <span className="palette-breadcrumb" title={meta.crumb}>
+                            {meta.crumb}
                         </span>
-                    ) : null}
-
+                    )}
                     <input
                         ref={inputRef}
                         type="text"
-                        dir={
-                            currentView.kind === "add-project-browse" ||
-                            currentView.kind === "add-project-clone" ||
-                            currentView.kind === "add-project-new-git" ||
-                            currentView.kind === "files"
-                                ? "ltr"
-                                : undefined
-                        }
-                        className={`palette-input${
-                            currentView.kind === "add-project-browse" ||
-                            currentView.kind === "add-project-clone"
-                                ? " mono"
-                                : ""
-                        }`}
-                        aria-label={inputAriaLabel}
-                        placeholder={inputPlaceholder}
+                        dir={isLtr ? "ltr" : undefined}
+                        className={`palette-input${view.kind === "add-project-browse" || view.kind === "add-project-clone" ? " mono" : ""}`}
+                        aria-label={meta.aria}
+                        placeholder={meta.ph}
                         value={query}
-                        onChange={(event) => {
-                            setQuery(event.target.value);
-                            setSelectedIndex(0);
-                            setActionError(undefined);
+                        onChange={(e) => {
+                            setQuery(e.target.value);
+                            setSelIdx(0);
+                            submitAct.clear();
                         }}
-                        onKeyDown={handleKeyDown}
+                        onKeyDown={onInputKey}
                     />
-
-                    {currentView.kind === "add-project-browse" ? (
+                    {view.kind === "add-project-browse" && (
                         <button
                             type="button"
-                            className={`palette-hidden-toggle${effectiveIncludeHidden ? " palette-hidden-toggle--active" : ""}`}
+                            className={`palette-hidden-toggle${effHidden ? " palette-hidden-toggle--active" : ""}`}
                             title="Toggle dotfiles"
-                            aria-pressed={effectiveIncludeHidden}
-                            onClick={() => setIncludeHidden((prev) => !prev)}
+                            aria-pressed={effHidden}
+                            onClick={() => setIncludeHidden((p) => !p)}
                         >
                             .*
                         </button>
-                    ) : null}
-
-                    {submitControl !== undefined ? (
+                    )}
+                    {meta.submit && (
                         <button
                             type="button"
                             className="palette-submit-btn"
-                            disabled={submitControl.disabled}
-                            onMouseDown={(event) => event.preventDefault()}
-                            onClick={submitControl.onSubmit}
+                            disabled={submitAct.busy || !query.trim()}
+                            onMouseDown={(e) => e.preventDefault()}
+                            onClick={() => void runSubmit()}
                         >
-                            <span>{submitControl.label}</span>
+                            <span>{meta.submit}</span>
                             <kbd className="kbd">Ctrl+↵</kbd>
                         </button>
-                    ) : null}
+                    )}
                 </div>
 
-                {currentView.kind === "add-project-browse" && browseResponse !== undefined ? (
+                {view.kind === "add-project-browse" && browseRes && (
                     <div className="palette-subbar">
-                        <span
-                            className="palette-subbar-path mono"
-                            dir="ltr"
-                            title={browseResponse.path}
-                        >
-                            {browseResponse.path}
+                        <span className="palette-subbar-path mono" dir="ltr" title={browseRes.path}>
+                            {browseRes.path}
                         </span>
                         <span>
-                            {browsePathIsNew
+                            {browseIsNew
                                 ? "Path does not exist yet"
-                                : `Adds as "${inferProjectNameFromPath(resolveSubmitPath(query, browseResponse))}"`}
+                                : `Adds as "${inferName(resolvePath(query, browseRes))}"`}
                         </span>
                     </div>
-                ) : null}
-
-                {actionError !== undefined ? (
+                )}
+                {err && (
                     <div className="palette-error-banner" role="alert">
-                        {actionError}
+                        {err}
                     </div>
-                ) : null}
+                )}
 
                 <div className="palette-results" role="listbox">
-                    {currentView.kind === "add-project-new-git" ? (
-                        <div className="palette-preview-card" data-testid="palette-new-git-preview">
-                            <span className="palette-preview-icon">
-                                <FolderIcon size={15} />
-                            </span>
-                            <div className="palette-preview-copy">
-                                <span className="palette-preview-title">
-                                    {newGitName.length > 0 ? newGitName : "New Git project"}
-                                </span>
-                                <span className="palette-preview-sub mono" dir="ltr">
-                                    {newGitName.length > 0
-                                        ? `Creates ~/projects/${newGitName} on ${currentView.instance}`
-                                        : `Initializes inside ~/projects/ on ${currentView.instance}`}
-                                </span>
-                            </div>
-                        </div>
-                    ) : currentView.kind === "add-project-clone" ? (
-                        <div className="palette-preview-card" data-testid="palette-clone-preview">
-                            <span className="palette-preview-icon">
-                                <GlobeIcon size={15} />
-                            </span>
-                            <div className="palette-preview-copy">
-                                <span className="palette-preview-title">
-                                    {inferredCloneRepo.length > 0
-                                        ? inferredCloneRepo
-                                        : "Clone Git repository"}
-                                </span>
-                                <span className="palette-preview-sub mono" dir="ltr">
-                                    {inferredCloneRepo.length > 0
-                                        ? `Clones into ~/projects/${inferredCloneRepo} on ${currentView.instance}`
-                                        : `Clones into ~/projects/ on ${currentView.instance}`}
-                                </span>
-                            </div>
-                        </div>
-                    ) : currentView.kind === "rename-thread" ? (
-                        <div className="palette-preview-card">
-                            <span className="palette-preview-icon">
-                                <PencilIcon size={15} />
-                            </span>
-                            <div className="palette-preview-copy">
-                                <span className="palette-preview-title">
-                                    {query.trim().length > 0
-                                        ? query.trim()
-                                        : currentView.thread.title}
-                                </span>
-                                <span className="palette-preview-sub mono" dir="ltr">
-                                    {currentView.thread.path}
-                                </span>
-                            </div>
-                        </div>
+                    {isFormView ? (
+                        renderPreviewCard()
                     ) : entries.length === 0 ? (
-                        <div className="palette-empty">
-                            {currentView.kind === "add-project-browse" && browseLoading
-                                ? "Loading directories..."
-                                : currentView.kind === "files" && filesLoading
-                                  ? "Searching workspace files..."
-                                  : currentView.kind === "add-project-browse"
-                                    ? "No matching subdirectories. Press Ctrl+Enter to add this path."
-                                    : "No matching results."}
-                        </div>
+                        <div className="palette-empty">{emptyText}</div>
                     ) : (
-                        groupOrder.map((groupName) => {
-                            const groupEntries = entries
-                                .map((entry, idx) => ({ entry, idx }))
-                                .filter(({ entry }) => entry.group === groupName);
-                            if (groupEntries.length === 0) {
-                                return null;
-                            }
-                            return (
-                                <div key={groupName} className="palette-group">
-                                    <div className="palette-group-label">{groupName}</div>
-                                    {groupEntries.map(({ entry, idx }) => {
-                                        const active = idx === clampedIndex;
-                                        return (
-                                            <button
-                                                key={entry.id}
-                                                ref={(el) => {
-                                                    itemRefs.current.set(idx, el);
-                                                }}
-                                                type="button"
-                                                role="option"
-                                                aria-selected={active}
-                                                className={`palette-item${active ? " palette-item--active" : ""}`}
-                                                onMouseEnter={() => setSelectedIndex(idx)}
-                                                onClick={() => entry.run()}
-                                            >
-                                                <span className="palette-item-icon">
-                                                    {entry.icon}
-                                                </span>
-                                                <span className="palette-item-text">
-                                                    <span
-                                                        className={`palette-item-label${entry.monoLabel === true ? " mono" : ""}`}
-                                                        dir={
-                                                            entry.monoLabel === true
-                                                                ? "ltr"
-                                                                : undefined
-                                                        }
-                                                    >
-                                                        {entry.label}
-                                                    </span>
-                                                    {entry.subtitle !== undefined ? (
-                                                        <span
-                                                            className={`palette-item-sub${entry.monoSub === true ? " mono" : ""}`}
-                                                            dir={
-                                                                entry.monoSub === true
-                                                                    ? "ltr"
-                                                                    : undefined
-                                                            }
-                                                        >
-                                                            {entry.subtitle}
-                                                        </span>
-                                                    ) : null}
-                                                </span>
-                                                <span className="palette-item-meta">
-                                                    {entry.badge !== undefined ? (
-                                                        <span className="palette-item-badge">
-                                                            {entry.badge}
-                                                        </span>
-                                                    ) : null}
-                                                    {entry.hint !== undefined ? (
-                                                        <span className="palette-item-hint">
-                                                            {entry.hint}
-                                                        </span>
-                                                    ) : null}
-                                                    {currentView.kind === "add-project-source" ||
-                                                    currentView.kind === "add-project-instance" ? (
-                                                        <ChevronRightIcon size={13} />
-                                                    ) : null}
-                                                </span>
-                                            </button>
-                                        );
-                                    })}
-                                </div>
-                            );
-                        })
+                        GROUPS.map(renderGroup)
                     )}
-
-                    {currentView.kind === "root" && messageSearching ? (
+                    {view.kind === "root" && msgLoading && (
                         <div className="palette-loading-row">Searching messages...</div>
-                    ) : null}
+                    )}
                 </div>
 
                 <div className="palette-footer palette-footer--dynamic">
@@ -2180,27 +1375,27 @@ export function CommandPalette({
                             <kbd className="kbd">↑↓</kbd> Move
                         </span>
                         <span>
-                            <kbd className="kbd">↵</kbd> {enterActionLabel}
+                            <kbd className="kbd">↵</kbd> {meta.enter}
                         </span>
-                        {currentView.kind === "add-project-browse" ? (
+                        {view.kind === "add-project-browse" && (
                             <span>
                                 <kbd className="kbd">Tab</kbd> Complete
                             </span>
-                        ) : null}
-                        {canGoBack ? (
+                        )}
+                        {canBack && (
                             <span>
                                 <kbd className="kbd">Backspace</kbd> Back
                             </span>
-                        ) : null}
+                        )}
                         <span>
-                            <kbd className="kbd">Esc</kbd> {canGoBack ? "Back" : "Close"}
+                            <kbd className="kbd">Esc</kbd> {canBack ? "Back" : "Close"}
                         </span>
                     </div>
-                    {currentView.kind === "root" ? (
+                    {view.kind === "root" && (
                         <span>
-                            <kbd className="kbd">&gt;</kbd> Actions only
+                            Type <kbd className="kbd">&gt;</kbd> for actions
                         </span>
-                    ) : null}
+                    )}
                 </div>
             </div>
         </div>

@@ -1,55 +1,20 @@
-import type {
-    BotStatusEntry,
-    DiffFileRecord,
-    DriverStatusEntry,
-    EventMatcher,
-    ExecutionMode,
-    InstanceStatusEntry,
-    McpToolExposureMode,
-    ProjectRecord,
-    ProjectScriptRecord,
-    SessionChannelBinding,
-    ThreadRecord,
-    ThreadToolSurfaceStats,
-    TriggerRecord,
-    TurnRecord,
-    VcsStatusResponse,
-} from "@portable-devshell/harness-contracts";
+import type * as C from "@portable-devshell/harness-contracts";
 import { createContext, useContext, useEffect, useMemo, useState } from "react";
-import {
-    computeCacheHitPct,
-    computeTokenUsageSummary,
-    formatCompactNumber,
-    formatDriverLabel,
-    formatTimeShort,
-    resolveFriendlyModelLabel,
-} from "../../lib/format.js";
+import * as Fmt from "../../lib/format.js";
 import "../../styles/bots.css";
 import "../../styles/panels.css";
 import { BranchToolbar } from "../chat/BranchToolbar.js";
-import {
-    BotIcon,
-    ChevronRightIcon,
-    FileDiffIcon,
-    LinkIcon,
-    PlayIcon,
-    PlusIcon,
-    ProviderGlyph,
-    RefreshIcon,
-    SettingsIcon,
-    SparklesIcon,
-    TrashIcon,
-    ZapIcon,
-} from "../ui/Icons.js";
+import * as Ic from "../ui/Icons.js";
+import { formatCheckedAgo, formatCooldown, useQuotaCooldown } from "../ui/Primitives.js";
 
 export interface ThreadAutomationContextValue {
-    readonly triggers: readonly TriggerRecord[];
-    readonly channelBindings: readonly SessionChannelBinding[];
-    readonly bots: readonly BotStatusEntry[];
+    readonly triggers: readonly C.TriggerRecord[];
+    readonly channelBindings: readonly C.SessionChannelBinding[];
+    readonly bots: readonly C.BotStatusEntry[];
     readonly onSetTriggerEnabled?: (triggerId: string, enabled: boolean) => void | Promise<void>;
     readonly onFireTrigger?: (triggerId: string) => void | Promise<void>;
     readonly onDeleteTrigger?: (triggerId: string) => void | Promise<void>;
-    readonly onPromoteToBot?: (thread: ThreadRecord) => void | Promise<void>;
+    readonly onPromoteToBot?: (thread: C.ThreadRecord) => void | Promise<void>;
     readonly onManageInBots?: (threadId: string) => void;
 }
 
@@ -57,42 +22,22 @@ export const ThreadAutomationContext = createContext<ThreadAutomationContextValu
     undefined,
 );
 
-function formatTriggerMatcherKind(matcher?: EventMatcher): string {
-    if (matcher === undefined) {
-        return "Trigger";
-    }
-    switch (matcher.kind) {
-        case "timer":
-            return matcher.cron !== undefined ? "Cron" : "Timer";
-        case "callback":
-            return "Callback";
-        case "task":
-            return "Task";
-        case "agent":
-            return "Agent";
-        case "channel":
-            return "Channel";
-        case "board":
-            return "Board";
-    }
-}
-
 export interface ThreadDetailsCardProps {
     open: boolean;
-    activeThread?: ThreadRecord;
-    activeProject?: ProjectRecord;
-    allThreads: readonly ThreadRecord[];
-    drivers: readonly DriverStatusEntry[];
-    turns: readonly TurnRecord[];
-    diffFiles: readonly DiffFileRecord[];
+    activeThread?: C.ThreadRecord;
+    activeProject?: C.ProjectRecord;
+    allThreads: readonly C.ThreadRecord[];
+    drivers: readonly C.DriverStatusEntry[];
+    turns: readonly C.TurnRecord[];
+    diffFiles: readonly C.DiffFileRecord[];
     onOpenProjectSettings: (projectId: string, tab?: "general" | "automation") => void;
     onOpenDiffSheet: () => void;
     onOpenSubagentsSheet: () => void;
-    onRunScript: (script: ProjectScriptRecord) => void;
+    onRunScript: (script: C.ProjectScriptRecord) => void;
     onCompactContext: () => void;
-    vcsStatus?: VcsStatusResponse;
+    vcsStatus?: C.VcsStatusResponse;
     vcsLoading?: boolean;
-    instances?: readonly InstanceStatusEntry[];
+    instances?: readonly C.InstanceStatusEntry[];
     onSwitchBranch?: (branch: string, options?: { create?: boolean }) => void | Promise<void>;
     onRefreshVcs?: () => void;
     onSwitchInstance?: (instanceName: string) => void;
@@ -100,354 +45,199 @@ export interface ThreadDetailsCardProps {
     onCopyPath?: (path: string) => void;
     onRefreshDriverUsage?: (driverInstanceId: string) => Promise<void>;
     autoCompactThresholdPct?: number;
-    toolSurfaceStats?: ThreadToolSurfaceStats;
-    executionMode?: ExecutionMode;
+    toolSurfaceStats?: C.ThreadToolSurfaceStats;
+    executionMode?: C.ExecutionMode;
     enableProgrammaticToolCalling?: boolean;
-    onChangeExecutionMode?: (mode: ExecutionMode) => void;
-    triggers?: readonly TriggerRecord[];
-    channelBindings?: readonly SessionChannelBinding[];
-    bots?: readonly BotStatusEntry[];
-    onSetTriggerEnabled?: (triggerId: string, enabled: boolean) => void | Promise<void>;
-    onFireTrigger?: (triggerId: string) => void | Promise<void>;
-    onDeleteTrigger?: (triggerId: string) => void | Promise<void>;
-    onPromoteToBot?: (thread: ThreadRecord) => void | Promise<void>;
-    onManageInBots?: (threadId: string) => void;
+    onChangeExecutionMode?: (mode: C.ExecutionMode) => void;
 }
 
-function formatExecutionModeDisplay(mode: ExecutionMode): string {
-    switch (mode) {
-        case "devshell-strict":
-            return "Full DevShell";
-        case "devshell-disabled":
-            return "Off";
-        case "local-hybrid":
-        default:
-            return "Hybrid";
-    }
-}
+const EXEC_MODES: readonly [C.ExecutionMode, string][] = [
+    ["devshell-strict", "Full DevShell"],
+    ["local-hybrid", "Hybrid"],
+    ["devshell-disabled", "Off"],
+];
+const EXPOSURE_LABELS: Record<C.McpToolExposureMode, string> = {
+    "deferred-proxy": "Progressive (proxy)",
+    deferred: "Progressive (list)",
+    eager: "Eager",
+};
 
-function formatExposureModeDisplay(mode: McpToolExposureMode): string {
-    switch (mode) {
-        case "deferred-proxy":
-            return "Progressive (proxy)";
-        case "deferred":
-            return "Progressive (list)";
-        case "eager":
-            return "Eager";
+const triggerKind = (m?: C.EventMatcher) =>
+    !m
+        ? "Trigger"
+        : m.kind === "timer"
+          ? m.cron !== undefined
+              ? "Cron"
+              : "Timer"
+          : m.kind[0]!.toUpperCase() + m.kind.slice(1);
+const resetLabel = (iso: string | undefined, nowMs: number) => {
+    if (!iso) return undefined;
+    const ms = Date.parse(iso);
+    if (Number.isNaN(ms)) return undefined;
+    const sec = Math.floor((ms - nowMs) / 1000);
+    if (sec <= 0) return "Resets soon";
+    if (sec < 3600) return `Resets in ${Math.max(1, Math.ceil(sec / 60))}m`;
+    if (sec < 86_400) {
+        const h = Math.floor(sec / 3600),
+            m = Math.floor((sec % 3600) / 60);
+        return m > 0 ? `Resets in ${h}h ${m}m` : `Resets in ${h}h`;
     }
-}
+    const s = Fmt.formatTimeShort(iso);
+    return s ? `Resets ${s}` : undefined;
+};
 
-function formatCheckedAgo(iso: string, nowMs: number): string {
-    const parsed = Date.parse(iso);
-    if (Number.isNaN(parsed)) {
-        return "";
-    }
-    const diffSec = Math.max(0, Math.floor((nowMs - parsed) / 1000));
-    if (diffSec < 60) {
-        return "Checked just now";
-    }
-    const diffMin = Math.floor(diffSec / 60);
-    if (diffMin < 60) {
-        return `Checked ${diffMin}m ago`;
-    }
-    const diffHr = Math.floor(diffMin / 60);
-    if (diffHr < 24) {
-        return `Checked ${diffHr}h ago`;
-    }
-    return `Checked ${Math.floor(diffHr / 24)}d ago`;
-}
+export function ThreadDetailsCard(p: ThreadDetailsCardProps) {
+    const {
+        open,
+        activeThread,
+        activeProject,
+        allThreads,
+        drivers,
+        turns,
+        diffFiles,
+        onOpenProjectSettings,
+        onOpenDiffSheet,
+        onOpenSubagentsSheet,
+        onRunScript,
+        onCompactContext,
+        vcsStatus,
+        vcsLoading,
+        instances,
+        onSwitchBranch,
+        onRefreshVcs,
+        onSwitchInstance,
+        onToggleWorktree,
+        onCopyPath,
+        onRefreshDriverUsage,
+        autoCompactThresholdPct = 75,
+        toolSurfaceStats,
+        executionMode,
+        enableProgrammaticToolCalling = false,
+        onChangeExecutionMode,
+    } = p;
 
-function formatResetLabel(iso: string | undefined, nowMs: number): string | undefined {
-    if (iso === undefined || iso.length === 0) {
-        return undefined;
-    }
-    const targetMs = Date.parse(iso);
-    if (Number.isNaN(targetMs)) {
-        return undefined;
-    }
-    const diffSec = Math.floor((targetMs - nowMs) / 1000);
-    if (diffSec <= 0) {
-        return "Resets soon";
-    }
-    if (diffSec < 3600) {
-        const mins = Math.max(1, Math.ceil(diffSec / 60));
-        return `Resets in ${mins}m`;
-    }
-    if (diffSec < 86_400) {
-        const hrs = Math.floor(diffSec / 3600);
-        const mins = Math.floor((diffSec % 3600) / 60);
-        return mins > 0 ? `Resets in ${hrs}h ${mins}m` : `Resets in ${hrs}h`;
-    }
-    const shortTime = formatTimeShort(iso);
-    return shortTime.length > 0 ? `Resets ${shortTime}` : undefined;
-}
-
-function formatCooldownSeconds(seconds: number): string {
-    if (seconds < 60) {
-        return `${seconds}s`;
-    }
-    const mins = Math.floor(seconds / 60);
-    const secs = seconds % 60;
-    return secs > 0 ? `${mins}m ${secs}s` : `${mins}m`;
-}
-
-export function ThreadDetailsCard({
-    open,
-    activeThread,
-    activeProject,
-    allThreads,
-    drivers,
-    turns,
-    diffFiles,
-    onOpenProjectSettings,
-    onOpenDiffSheet,
-    onOpenSubagentsSheet,
-    onRunScript,
-    onCompactContext,
-    vcsStatus,
-    vcsLoading,
-    instances,
-    onSwitchBranch,
-    onRefreshVcs,
-    onSwitchInstance,
-    onToggleWorktree,
-    onCopyPath,
-    onRefreshDriverUsage,
-    autoCompactThresholdPct = 75,
-    toolSurfaceStats,
-    executionMode,
-    enableProgrammaticToolCalling = false,
-    onChangeExecutionMode,
-    triggers: propTriggers,
-    channelBindings: propChannelBindings,
-    bots: propBots,
-    onSetTriggerEnabled: propOnSetTriggerEnabled,
-    onFireTrigger: propOnFireTrigger,
-    onDeleteTrigger: propOnDeleteTrigger,
-    onPromoteToBot: propOnPromoteToBot,
-    onManageInBots: propOnManageInBots,
-}: ThreadDetailsCardProps) {
-    const automationCtx = useContext(ThreadAutomationContext);
-    const [refreshingDriverIds, setRefreshingDriverIds] = useState<ReadonlySet<string>>(
-        () => new Set(),
-    );
-    const [nowMs, setNowMs] = useState(() => Date.now());
-    const [contextBreakdownOpen, setContextBreakdownOpen] = useState(false);
+    const ctx = useContext(ThreadAutomationContext);
+    const [refIds, setRefIds] = useState<ReadonlySet<string>>(() => new Set());
+    const [bdOpen, setBdOpen] = useState(false);
 
     useEffect(() => {
-        setContextBreakdownOpen(false);
+        setBdOpen(false);
     }, [activeThread?.id, open]);
 
-    const tokenSummary = useMemo(() => computeTokenUsageSummary(turns), [turns]);
-
-    const subagentCount = useMemo(() => {
-        if (activeThread === undefined) {
-            return 0;
-        }
-        return allThreads.filter(
-            (t) => t.sid === activeThread.sid && t.parentThreadId !== undefined,
-        ).length;
-    }, [activeThread, allThreads]);
-
-    const activeDriver = useMemo(
+    const tokSum = useMemo(() => Fmt.computeTokenUsageSummary(turns), [turns]);
+    const subCount = useMemo(
         () =>
-            activeThread === undefined
-                ? undefined
-                : drivers.find((d) => d.config.id === activeThread.driverInstanceId),
+            activeThread
+                ? allThreads.filter(
+                      (t) => t.sid === activeThread.sid && t.parentThreadId !== undefined,
+                  ).length
+                : 0,
+        [activeThread, allThreads],
+    );
+    const drv = useMemo(
+        () =>
+            activeThread
+                ? drivers.find((d) => d.config.id === activeThread.driverInstanceId)
+                : undefined,
         [activeThread, drivers],
     );
+    const ul = drv?.usageLimits;
+    const { cooldownSec: cdSec, nowMs, refreshNow } = useQuotaCooldown(ul, open);
 
-    const usageLimits = activeDriver?.usageLimits;
-
-    const cooldownUntilMs = useMemo(() => {
-        const nextAllowed =
-            usageLimits?.nextAllowedAt !== undefined
-                ? Date.parse(usageLimits.nextAllowedAt)
-                : Number.NaN;
-        const backoff =
-            usageLimits?.backoffUntil !== undefined
-                ? Date.parse(usageLimits.backoffUntil)
-                : Number.NaN;
-        const candidates = [nextAllowed, backoff].filter((val) => !Number.isNaN(val));
-        if (candidates.length === 0) {
-            return undefined;
-        }
-        return Math.max(...candidates);
-    }, [usageLimits?.nextAllowedAt, usageLimits?.backoffUntil]);
-
-    const cooldownRemainingSec =
-        cooldownUntilMs !== undefined && cooldownUntilMs > nowMs
-            ? Math.ceil((cooldownUntilMs - nowMs) / 1000)
-            : 0;
-
-    // Tick 1s while in active cooldown, or 30s to keep relative timestamps fresh; NEVER auto-poll quota
-    useEffect(() => {
-        if (!open || usageLimits === undefined) {
-            return undefined;
-        }
-        const current = Date.now();
-        setNowMs(current);
-        const inCooldown = cooldownUntilMs !== undefined && cooldownUntilMs > current;
-        const intervalMs = inCooldown ? 1_000 : 30_000;
-        const timer = setInterval(() => {
-            setNowMs(Date.now());
-        }, intervalMs);
-        return () => clearInterval(timer);
-    }, [open, usageLimits, cooldownUntilMs]);
-
-    const effectiveTriggers = useMemo(() => {
-        if (activeThread === undefined) {
-            return [];
-        }
-        const source = propTriggers ?? automationCtx?.triggers ?? [];
-        return source.filter((t) => t.threadId === activeThread.id);
-    }, [activeThread, propTriggers, automationCtx?.triggers]);
-
-    const effectiveBindings = useMemo(() => {
-        if (activeThread === undefined) {
-            return [];
-        }
-        const source = propChannelBindings ?? automationCtx?.channelBindings ?? [];
-        return source.filter((b) => b.threadId === activeThread.id);
-    }, [activeThread, propChannelBindings, automationCtx?.channelBindings]);
-
-    const effectiveBots = propBots ?? automationCtx?.bots ?? [];
-    const effectiveOnSetTriggerEnabled =
-        propOnSetTriggerEnabled ?? automationCtx?.onSetTriggerEnabled;
-    const effectiveOnFireTrigger = propOnFireTrigger ?? automationCtx?.onFireTrigger;
-    const effectiveOnDeleteTrigger = propOnDeleteTrigger ?? automationCtx?.onDeleteTrigger;
-    const effectiveOnPromoteToBot = propOnPromoteToBot ?? automationCtx?.onPromoteToBot;
-    const effectiveOnManageInBots = propOnManageInBots ?? automationCtx?.onManageInBots;
-
-    const botById = useMemo(() => {
-        const map = new Map<string, BotStatusEntry>();
-        for (const entry of effectiveBots) {
-            map.set(entry.config.id, entry);
-        }
-        return map;
-    }, [effectiveBots]);
-
-    if (!open || activeThread === undefined) {
-        return null;
-    }
-
-    const isBotSession = activeThread.isBot === true || activeThread.origin === "bot";
-    const showAutomationBlock =
-        isBotSession ||
-        effectiveTriggers.length > 0 ||
-        effectiveBindings.length > 0 ||
-        effectiveOnPromoteToBot !== undefined ||
-        effectiveOnManageInBots !== undefined;
-
-    const totalAdd = diffFiles.reduce((sum, f) => sum + f.additions, 0);
-    const totalDel = diffFiles.reduce((sum, f) => sum + f.deletions, 0);
-
-    const rawModelId = activeThread.model ?? activeDriver?.config.model;
-    const modelDescriptor =
-        activeDriver?.models?.find((m) => m.id === rawModelId) ??
-        activeDriver?.models?.find((m) => m.isDefault === true) ??
-        activeDriver?.models?.[0];
-    const driverDisplayName =
-        activeDriver?.config.name ?? formatDriverLabel(activeThread.driverKind);
-    const modelName = resolveFriendlyModelLabel(
-        activeDriver,
-        activeThread.model,
-        activeThread.driverKind,
+    const effTrigs = useMemo(
+        () =>
+            activeThread ? (ctx?.triggers ?? []).filter((t) => t.threadId === activeThread.id) : [],
+        [activeThread, ctx?.triggers],
     );
-    const showModelSuffix = modelName.length > 0 && modelName !== driverDisplayName;
-    const contextWindow = activeThread.contextWindow ?? modelDescriptor?.contextWindow;
+    const effBinds = useMemo(
+        () =>
+            activeThread
+                ? (ctx?.channelBindings ?? []).filter((b) => b.threadId === activeThread.id)
+                : [],
+        [activeThread, ctx?.channelBindings],
+    );
+    const effBots = ctx?.bots ?? [];
+    const onSetTrig = ctx?.onSetTriggerEnabled;
+    const onFireTrig = ctx?.onFireTrigger;
+    const onDelTrig = ctx?.onDeleteTrigger;
+    const onPromote = ctx?.onPromoteToBot;
+    const onManage = ctx?.onManageInBots;
+    const botById = useMemo(() => new Map(effBots.map((b) => [b.config.id, b])), [effBots]);
 
-    const hasLatestInput = activeThread.latestInputTokens !== undefined;
-    const usedTokens = hasLatestInput
-        ? (activeThread.latestInputTokens ?? 0) + (activeThread.latestCachedTokens ?? 0)
-        : (activeThread.totalTokens ?? tokenSummary.totalTokens);
-    const usagePct =
-        contextWindow !== undefined && contextWindow > 0
-            ? Math.min(100, Math.round((usedTokens / contextWindow) * 100))
-            : undefined;
-    const isDangerLimit = usagePct !== undefined && usagePct >= 90;
-    const isWarnLimit = usagePct !== undefined && usagePct >= 80 && !isDangerLimit;
+    if (!open || !activeThread) return null;
 
-    const inputBreakdown = activeThread.latestInputTokens ?? tokenSummary.inputTokens;
-    const cachedBreakdown = activeThread.latestCachedTokens ?? tokenSummary.cachedTokens;
-    const outputBreakdown = activeThread.latestOutputTokens ?? tokenSummary.outputTokens;
-    const totalBreakdown = activeThread.totalTokens ?? tokenSummary.totalTokens;
-    const latestCacheHitPct = computeCacheHitPct(inputBreakdown, cachedBreakdown);
-    const effectiveExecMode: ExecutionMode = executionMode ?? activeThread.executionMode;
-    const strictSupported = activeDriver?.capabilities.disableBuiltinTools !== false;
-    const thresholdTickPct = Math.min(98, Math.max(5, autoCompactThresholdPct));
-    const hasContextWindow = contextWindow !== undefined && contextWindow > 0;
-    const contextFillWidth =
-        usagePct !== undefined
-            ? usedTokens > 0
-                ? `${Math.max(4, usagePct)}%`
-                : "0%"
-            : usedTokens > 0
-              ? "18%"
-              : "0%";
+    const isBot = activeThread.isBot === true || activeThread.origin === "bot";
+    const showAuto =
+        isBot ||
+        effTrigs.length > 0 ||
+        effBinds.length > 0 ||
+        onPromote !== undefined ||
+        onManage !== undefined;
+    const totalAdd = diffFiles.reduce((s, f) => s + f.additions, 0);
+    const totalDel = diffFiles.reduce((s, f) => s + f.deletions, 0);
+    const rawM = activeThread.model ?? drv?.config.model;
+    const mDesc =
+        drv?.models?.find((m) => m.id === rawM) ??
+        drv?.models?.find((m) => m.isDefault) ??
+        drv?.models?.[0];
+    const drvName = drv?.config.name ?? Fmt.formatDriverLabel(activeThread.driverKind);
+    const mName = Fmt.resolveFriendlyModelLabel(drv, activeThread.model, activeThread.driverKind);
+    const ctxWin = activeThread.contextWindow ?? mDesc?.contextWindow;
+    const used =
+        activeThread.latestInputTokens !== undefined
+            ? activeThread.latestInputTokens + (activeThread.latestCachedTokens ?? 0)
+            : (activeThread.totalTokens ?? tokSum.totalTokens);
+    const hasWin = ctxWin !== undefined && ctxWin > 0;
+    const pct = hasWin ? Math.min(100, Math.round((used / ctxWin) * 100)) : undefined;
+    const tone =
+        pct !== undefined && pct >= 90
+            ? "--danger"
+            : pct !== undefined && pct >= 80
+              ? "--warn"
+              : "";
+    const inTok = activeThread.latestInputTokens ?? tokSum.inputTokens;
+    const caTok = activeThread.latestCachedTokens ?? tokSum.cachedTokens;
+    const outTok = activeThread.latestOutputTokens ?? tokSum.outputTokens;
+    const totTok = activeThread.totalTokens ?? tokSum.totalTokens;
+    const cachePct = Fmt.computeCacheHitPct(inTok, caTok);
+    const effMode: C.ExecutionMode = executionMode ?? activeThread.executionMode;
+    const strictOk = drv?.capabilities.disableBuiltinTools !== false;
+    const fillW =
+        pct !== undefined ? (used > 0 ? `${Math.max(4, pct)}%` : "0%") : used > 0 ? "18%" : "0%";
 
-    const contextTooltipLines = [
-        hasContextWindow && usagePct !== undefined
-            ? `Context: ${usagePct}% (${usedTokens.toLocaleString()} / ${contextWindow.toLocaleString()} tokens)`
-            : `Context: ${usedTokens.toLocaleString()} tokens`,
-        `Input: ${inputBreakdown.toLocaleString()} · Cached: ${cachedBreakdown.toLocaleString()}`,
-        `Output: ${outputBreakdown.toLocaleString()} · Total: ${totalBreakdown.toLocaleString()}`,
+    const tooltip = [
+        hasWin && pct !== undefined
+            ? `Context: ${pct}% (${used.toLocaleString()} / ${ctxWin.toLocaleString()} tokens)`
+            : `Context: ${used.toLocaleString()} tokens`,
+        `Input: ${inTok.toLocaleString()} · Cached: ${caTok.toLocaleString()}`,
+        `Output: ${outTok.toLocaleString()} · Total: ${totTok.toLocaleString()}`,
         `Auto-compact threshold: ${Math.round(autoCompactThresholdPct)}%`,
-    ];
-    if (toolSurfaceStats !== undefined) {
-        contextTooltipLines.push(
-            `Tools: ${toolSurfaceStats.directCount} direct · ${toolSurfaceStats.searchableCount} searchable (${toolSurfaceStats.exposureMode}) · DevShell ${toolSurfaceStats.devshellEnabled ? "on" : "off"}`,
-        );
-    }
-    const contextTooltip = contextTooltipLines.join("\n");
+        ...(toolSurfaceStats
+            ? [
+                  `Tools: ${toolSurfaceStats.directCount} direct · ${toolSurfaceStats.searchableCount} searchable (${toolSurfaceStats.exposureMode}) · DevShell ${toolSurfaceStats.devshellEnabled ? "on" : "off"}`,
+              ]
+            : []),
+    ].join("\n");
 
     const scripts = activeProject?.scripts ?? [];
-    const driverHint =
-        activeDriver !== undefined
-            ? `${activeDriver.config.name} ${activeDriver.config.command ?? ""}`
-            : "";
-
-    const worktreeBranch = activeThread.target.worktree?.branch;
-
-    const showQuotaBlock =
-        activeDriver !== undefined &&
-        (usageLimits !== undefined || onRefreshDriverUsage !== undefined);
-
-    const refreshingQuota =
-        activeDriver !== undefined && refreshingDriverIds.has(activeDriver.config.id);
-
-    const handleRefreshQuota = (): void => {
-        if (
-            activeDriver === undefined ||
-            onRefreshDriverUsage === undefined ||
-            refreshingQuota ||
-            cooldownRemainingSec > 0
-        ) {
-            return;
-        }
-        const targetDriverId = activeDriver.config.id;
-        setRefreshingDriverIds((prev) => {
-            const next = new Set(prev);
-            next.add(targetDriverId);
-            return next;
-        });
-        void onRefreshDriverUsage(targetDriverId)
-            .catch(() => undefined)
-            .finally(() => {
-                setRefreshingDriverIds((prev) => {
-                    const next = new Set(prev);
-                    next.delete(targetDriverId);
-                    return next;
-                });
-                setNowMs(Date.now());
-            });
-    };
-
-    const compactIconToneClass = isDangerLimit
-        ? " details-context-compact-icon-btn--danger"
-        : isWarnLimit
-          ? " details-context-compact-icon-btn--warn"
-          : "";
+    const refQuota = drv !== undefined && refIds.has(drv.config.id);
+    const bdRows: readonly [string, string, boolean?][] = [
+        [
+            "Window",
+            hasWin && pct !== undefined
+                ? `${Fmt.formatCompactNumber(used)} / ${Fmt.formatCompactNumber(ctxWin)} · ${pct}%`
+                : `${Fmt.formatCompactNumber(used)} tok`,
+            true,
+        ],
+        ["Auto-Compact", `${Math.round(autoCompactThresholdPct)}%`, true],
+        [
+            "Prompt Cache",
+            cachePct !== undefined
+                ? `${cachePct}% · ${Fmt.formatCompactNumber(caTok)} cached`
+                : "0% · no cache",
+            true,
+        ],
+    ];
 
     return (
         <aside
@@ -455,14 +245,13 @@ export function ThreadDetailsCard({
             aria-label="Thread details"
             data-testid="thread-details-card"
         >
-            {/* Block 1: Interactive Instance, Worktree/Branch & Changes */}
             <div className="details-block">
                 <div className="details-branch-wrap">
                     <BranchToolbar
                         instanceName={activeThread.target.instance}
                         workspacePath={activeThread.target.path}
                         isWorktree={activeThread.target.worktree !== undefined}
-                        worktreeBranch={worktreeBranch}
+                        worktreeBranch={activeThread.target.worktree?.branch}
                         vcsStatus={vcsStatus}
                         vcsLoading={vcsLoading}
                         instances={instances}
@@ -475,22 +264,19 @@ export function ThreadDetailsCard({
                         onCopyPath={onCopyPath}
                     />
                 </div>
-
                 <button type="button" className="details-action-row" onClick={onOpenDiffSheet}>
-                    <FileDiffIcon size={13} className="details-row-icon" />
+                    <Ic.FileDiffIcon size={13} className="details-row-icon" />
                     <span className="details-row-text">Changes</span>
                     <span className="diff-stats tabular-nums">
                         <span className="diff-add-stat">+{totalAdd}</span>
                         <span className="diff-del-stat">-{totalDel}</span>
                     </span>
-                    <ChevronRightIcon size={12} className="details-row-chevron" />
+                    <Ic.ChevronRightIcon size={12} className="details-row-chevron" />
                 </button>
             </div>
-
             <div className="details-divider" />
 
-            {/* Block 2: Project Settings & Scripts (Manage Scripts ALWAYS visible) */}
-            {activeProject !== undefined ? (
+            {activeProject && (
                 <>
                     <div className="details-block">
                         <button
@@ -498,280 +284,246 @@ export function ThreadDetailsCard({
                             className="details-action-row"
                             onClick={() => onOpenProjectSettings(activeProject.id, "general")}
                         >
-                            <SettingsIcon size={13} className="details-row-icon" />
+                            <Ic.SettingsIcon size={13} className="details-row-icon" />
                             <span className="details-row-text">Project Settings</span>
-                            <ChevronRightIcon size={12} className="details-row-chevron" />
+                            <Ic.ChevronRightIcon size={12} className="details-row-chevron" />
                         </button>
-
-                        {scripts.length > 0 ? (
+                        {scripts.length > 0 && (
                             <div className="details-scripts-list">
-                                {scripts.slice(0, 4).map((script) => (
+                                {scripts.slice(0, 4).map((s) => (
                                     <button
-                                        key={script.id}
+                                        key={s.id}
                                         type="button"
                                         className="details-action-row"
-                                        title={script.command}
-                                        onClick={() => onRunScript(script)}
+                                        title={s.command}
+                                        onClick={() => onRunScript(s)}
                                     >
-                                        <PlayIcon size={11} className="details-row-icon" />
-                                        <span className="details-row-text">{script.name}</span>
+                                        <Ic.PlayIcon size={11} className="details-row-icon" />
+                                        <span className="details-row-text">{s.name}</span>
                                         <span className="details-script-cmd mono" dir="ltr">
-                                            {script.command}
+                                            {s.command}
                                         </span>
                                     </button>
                                 ))}
                             </div>
-                        ) : null}
-
+                        )}
                         <button
                             type="button"
                             className="details-action-row details-action-row--muted"
                             onClick={() => onOpenProjectSettings(activeProject.id, "automation")}
                         >
-                            <PlusIcon size={13} className="details-row-icon" />
+                            <Ic.PlusIcon size={13} className="details-row-icon" />
                             <span className="details-row-text">
                                 {scripts.length > 0 ? "Manage Scripts" : "Project Scripts"}
                             </span>
                         </button>
                     </div>
-
                     <div className="details-divider" />
                 </>
-            ) : null}
+            )}
 
-            {/* Block 3: Driver/Model, Provider Quota & Subagents */}
             <div className="details-block">
                 <div className="details-info-row">
-                    <ProviderGlyph
+                    <Ic.ProviderGlyph
                         driver={activeThread.driverKind}
-                        hint={driverHint}
-                        accountTag={activeDriver?.config.accountTag}
+                        hint={drv ? `${drv.config.name} ${drv.config.command ?? ""}` : ""}
+                        accountTag={drv?.config.accountTag}
                         size={14}
                     />
                     <span className="details-row-text">
-                        {driverDisplayName}
-                        {showModelSuffix ? ` · ${modelName}` : ""}
+                        {drvName}
+                        {mName && mName !== drvName ? ` · ${mName}` : ""}
                     </span>
                 </div>
-
-                {showQuotaBlock ? (
+                {drv && (ul || onRefreshDriverUsage) && (
                     <div className="details-quota-block" data-testid="details-quota-block">
                         <div className="details-quota-header">
                             <div className="details-quota-title-group">
                                 <span className="details-quota-label">Quota</span>
-                                {usageLimits !== undefined ? (
+                                {ul && (
                                     <span className="details-quota-checked">
-                                        {formatCheckedAgo(usageLimits.checkedAt, nowMs)}
+                                        {formatCheckedAgo(ul.checkedAt, nowMs) ?? ""}
                                     </span>
-                                ) : null}
+                                )}
                             </div>
-                            {onRefreshDriverUsage !== undefined ? (
+                            {onRefreshDriverUsage && (
                                 <button
                                     type="button"
                                     className="details-quota-refresh-btn"
                                     aria-label="Refresh Quota"
-                                    disabled={refreshingQuota || cooldownRemainingSec > 0}
+                                    disabled={refQuota || cdSec > 0}
                                     title={
-                                        cooldownRemainingSec > 0
-                                            ? `Quota refresh available in ${formatCooldownSeconds(cooldownRemainingSec)}`
+                                        cdSec > 0
+                                            ? `Quota refresh available in ${formatCooldown(cdSec)}`
                                             : "Refresh provider usage quota"
                                     }
-                                    onClick={handleRefreshQuota}
+                                    onClick={() => {
+                                        if (refQuota || cdSec > 0) return;
+                                        const id = drv.config.id;
+                                        setRefIds((pr) => new Set(pr).add(id));
+                                        void onRefreshDriverUsage(id)
+                                            .catch(() => undefined)
+                                            .finally(() => {
+                                                setRefIds((pr) => {
+                                                    const n = new Set(pr);
+                                                    n.delete(id);
+                                                    return n;
+                                                });
+                                                refreshNow();
+                                            });
+                                    }}
                                 >
-                                    <RefreshIcon size={10} />
+                                    <Ic.RefreshIcon size={10} />
                                     <span className="tabular-nums">
-                                        {refreshingQuota
+                                        {refQuota
                                             ? "Checking..."
-                                            : cooldownRemainingSec > 0
-                                              ? formatCooldownSeconds(cooldownRemainingSec)
+                                            : cdSec > 0
+                                              ? formatCooldown(cdSec)
                                               : "Refresh Quota"}
                                     </span>
                                 </button>
-                            ) : null}
+                            )}
                         </div>
-
-                        {usageLimits !== undefined && usageLimits.windows.length > 0 ? (
+                        {ul && ul.windows.length > 0 ? (
                             <div className="details-quota-list">
-                                {usageLimits.windows.map((win) => {
-                                    const remaining = Math.max(
+                                {ul.windows.map((w) => {
+                                    const rem = Math.max(
                                         0,
-                                        Math.min(100, Math.round(win.remainingPercent)),
+                                        Math.min(100, Math.round(w.remainingPercent)),
                                     );
-                                    const tone =
-                                        remaining <= 15
-                                            ? "danger"
-                                            : remaining <= 35
-                                              ? "warn"
-                                              : "ok";
-                                    const resetLabel = formatResetLabel(win.resetsAt, nowMs);
+                                    const qt = rem <= 15 ? "--danger" : rem <= 35 ? "--warn" : "";
+                                    const rl = resetLabel(w.resetsAt, nowMs);
                                     return (
-                                        <div key={win.id} className="details-quota-item">
+                                        <div key={w.id} className="details-quota-item">
                                             <div className="details-quota-item-top">
                                                 <span className="details-quota-window-label">
-                                                    {win.label}
+                                                    {w.label}
                                                 </span>
                                                 <span
-                                                    className={`details-quota-window-pct mono tabular-nums${
-                                                        tone !== "ok"
-                                                            ? ` details-quota-window-pct--${tone}`
-                                                            : ""
-                                                    }`}
+                                                    className={`details-quota-window-pct mono tabular-nums${qt ? ` details-quota-window-pct${qt}` : ""}`}
                                                 >
-                                                    {remaining}% left
+                                                    {rem}% left
                                                 </span>
                                             </div>
                                             <div className="details-quota-bar" aria-hidden="true">
                                                 <div
-                                                    className={`details-quota-fill${
-                                                        tone !== "ok"
-                                                            ? ` details-quota-fill--${tone}`
-                                                            : ""
-                                                    }`}
-                                                    style={{ width: `${remaining}%` }}
+                                                    className={`details-quota-fill${qt ? ` details-quota-fill${qt}` : ""}`}
+                                                    style={{ width: `${rem}%` }}
                                                 />
                                             </div>
-                                            {resetLabel !== undefined ? (
-                                                <span className="details-quota-reset">
-                                                    {resetLabel}
-                                                </span>
-                                            ) : null}
+                                            {rl && (
+                                                <span className="details-quota-reset">{rl}</span>
+                                            )}
                                         </div>
                                     );
                                 })}
                             </div>
-                        ) : usageLimits?.unsupported === true ||
-                          (usageLimits?.message !== undefined && usageLimits.message.length > 0) ? (
+                        ) : ul?.unsupported || ul?.message ? (
                             <div className="details-quota-note">
-                                {usageLimits.message ??
-                                    "Quota reporting unavailable for this provider."}
+                                {ul.message ?? "Quota reporting unavailable for this provider."}
                             </div>
                         ) : null}
                     </div>
-                ) : null}
-
-                {subagentCount > 0 ? (
+                )}
+                {subCount > 0 && (
                     <button
                         type="button"
                         className="details-action-row"
                         onClick={onOpenSubagentsSheet}
                     >
-                        <BotIcon size={13} className="details-row-icon" />
+                        <Ic.BotIcon size={13} className="details-row-icon" />
                         <span className="details-row-text tabular-nums">
-                            {subagentCount} {subagentCount === 1 ? "subagent" : "subagents"}
+                            {subCount} {subCount === 1 ? "subagent" : "subagents"}
                         </span>
-                        <ChevronRightIcon size={12} className="details-row-chevron" />
+                        <Ic.ChevronRightIcon size={12} className="details-row-chevron" />
                     </button>
-                ) : null}
+                )}
             </div>
-
             <div className="details-divider" />
 
-            {/* Block 4: Interactive Context Progress Meter & Breakdown Popover */}
             <div className="details-block">
                 <div
                     className="details-context-row"
-                    title={contextTooltip}
+                    title={tooltip}
                     data-testid="details-context-meter"
                 >
                     <button
                         type="button"
-                        className={`details-context-trigger${contextBreakdownOpen ? " details-context-trigger--open" : ""}`}
-                        aria-expanded={contextBreakdownOpen}
+                        className={`details-context-trigger${bdOpen ? " details-context-trigger--open" : ""}`}
+                        aria-expanded={bdOpen}
                         aria-label="Toggle context breakdown"
-                        onClick={() => setContextBreakdownOpen((prev) => !prev)}
+                        onClick={() => setBdOpen((x) => !x)}
                     >
                         <span className="details-context-label">Context</span>
                         <div className="details-context-bar" aria-hidden="true">
                             <div
-                                className={`details-context-fill${
-                                    isDangerLimit
-                                        ? " details-context-fill--danger"
-                                        : isWarnLimit
-                                          ? " details-context-fill--warn"
-                                          : ""
-                                }`}
-                                style={{ width: contextFillWidth }}
+                                className={`details-context-fill${tone ? ` details-context-fill${tone}` : ""}`}
+                                style={{ width: fillW }}
                             />
-                            {hasContextWindow ? (
+                            {hasWin && (
                                 <span
                                     className="details-context-tick"
-                                    style={{ left: `${thresholdTickPct}%` }}
+                                    style={{
+                                        left: `${Math.min(98, Math.max(5, autoCompactThresholdPct))}%`,
+                                    }}
                                 />
-                            ) : null}
+                            )}
                         </div>
                         <span
-                            className={`details-context-val mono tabular-nums${
-                                isDangerLimit
-                                    ? " details-context-val--danger"
-                                    : isWarnLimit
-                                      ? " details-context-val--warn"
-                                      : ""
-                            }`}
+                            className={`details-context-val mono tabular-nums${tone ? ` details-context-val${tone}` : ""}`}
                         >
-                            {hasContextWindow
-                                ? `${formatCompactNumber(usedTokens)} / ${formatCompactNumber(contextWindow)}`
-                                : `${formatCompactNumber(usedTokens)} tok`}
+                            {hasWin
+                                ? `${Fmt.formatCompactNumber(used)} / ${Fmt.formatCompactNumber(ctxWin)}`
+                                : `${Fmt.formatCompactNumber(used)} tok`}
                         </span>
-                        {latestCacheHitPct !== undefined ? (
+                        {cachePct !== undefined && (
                             <span
                                 className="details-cache-badge mono tabular-nums"
-                                title={`Prompt cache hit rate: ${latestCacheHitPct}% (${cachedBreakdown.toLocaleString()} cached tokens)`}
+                                title={`Prompt cache hit rate: ${cachePct}% (${caTok.toLocaleString()} cached tokens)`}
                             >
-                                Cache {latestCacheHitPct}%
+                                Cache {cachePct}%
                             </span>
-                        ) : null}
+                        )}
                     </button>
                     <button
                         type="button"
-                        className={`details-context-compact-icon-btn${compactIconToneClass}`}
+                        className={`details-context-compact-icon-btn${tone ? ` details-context-compact-icon-btn${tone}` : ""}`}
                         aria-label="Compact context"
                         title="Compact context (/compact)"
                         onClick={onCompactContext}
                     >
-                        <SparklesIcon size={12} />
+                        <Ic.SparklesIcon size={12} />
                     </button>
                 </div>
 
-                {contextBreakdownOpen ? (
+                {bdOpen && (
                     <div
                         className="details-context-breakdown"
                         data-testid="details-context-breakdown"
                     >
-                        <div className="details-breakdown-row">
-                            <span className="details-breakdown-key">Window</span>
-                            <span className="details-breakdown-val mono tabular-nums">
-                                {hasContextWindow && usagePct !== undefined
-                                    ? `${formatCompactNumber(usedTokens)} / ${formatCompactNumber(contextWindow)} · ${usagePct}%`
-                                    : `${formatCompactNumber(usedTokens)} tok`}
-                            </span>
-                        </div>
-                        <div className="details-breakdown-row">
-                            <span className="details-breakdown-key">Auto-Compact</span>
-                            <span className="details-breakdown-val mono tabular-nums">
-                                {Math.round(autoCompactThresholdPct)}%
-                            </span>
-                        </div>
-                        <div className="details-breakdown-row">
-                            <span className="details-breakdown-key">Prompt Cache</span>
-                            <span className="details-breakdown-val mono tabular-nums">
-                                {latestCacheHitPct !== undefined
-                                    ? `${latestCacheHitPct}% · ${formatCompactNumber(cachedBreakdown)} cached`
-                                    : "0% · no cache"}
-                            </span>
-                        </div>
+                        {bdRows.map(([k, v, m]) => (
+                            <div key={k} className="details-breakdown-row">
+                                <span className="details-breakdown-key">{k}</span>
+                                <span
+                                    className={`details-breakdown-val${m ? " mono tabular-nums" : ""}`}
+                                >
+                                    {v}
+                                </span>
+                            </div>
+                        ))}
                         <div className="details-breakdown-divider" />
                         <div className="details-breakdown-row">
                             <span className="details-breakdown-key">Execution Mode</span>
                             <span className="details-breakdown-val">
-                                {formatExecutionModeDisplay(effectiveExecMode)}
+                                {EXEC_MODES.find(([v]) => v === effMode)?.[1]}
                             </span>
                         </div>
-                        {toolSurfaceStats !== undefined ? (
+                        {toolSurfaceStats && (
                             <>
                                 <div className="details-breakdown-row">
                                     <span className="details-breakdown-key">Tool Exposure</span>
                                     <span className="details-breakdown-val">
-                                        {formatExposureModeDisplay(toolSurfaceStats.exposureMode)}
+                                        {EXPOSURE_LABELS[toolSurfaceStats.exposureMode]}
                                     </span>
                                 </div>
                                 <div className="details-breakdown-row">
@@ -782,212 +534,180 @@ export function ThreadDetailsCard({
                                     </span>
                                 </div>
                             </>
-                        ) : null}
-                        {enableProgrammaticToolCalling ? (
+                        )}
+                        {enableProgrammaticToolCalling && (
                             <div className="details-breakdown-row">
                                 <span className="details-breakdown-key">Batching</span>
                                 <span className="details-breakdown-ptc-badge">PTC Batch Mode</span>
                             </div>
-                        ) : null}
-
+                        )}
                         <div className="details-breakdown-divider" />
-
-                        {onChangeExecutionMode !== undefined ? (
+                        {onChangeExecutionMode && (
                             <div
                                 className="details-breakdown-modes"
                                 role="group"
                                 aria-label="Switch execution mode"
                             >
-                                {(
-                                    [
-                                        { value: "devshell-strict", label: "Full DevShell" },
-                                        { value: "local-hybrid", label: "Hybrid" },
-                                        { value: "devshell-disabled", label: "Off" },
-                                    ] as const
-                                ).map((opt) => {
-                                    const active = effectiveExecMode === opt.value;
-                                    const disabled =
-                                        opt.value === "devshell-strict" && !strictSupported;
-                                    return (
-                                        <button
-                                            key={opt.value}
-                                            type="button"
-                                            className={`details-breakdown-mode-btn${active ? " details-breakdown-mode-btn--active" : ""}`}
-                                            disabled={disabled}
-                                            aria-pressed={active}
-                                            onClick={() => onChangeExecutionMode(opt.value)}
-                                        >
-                                            {opt.label}
-                                        </button>
-                                    );
-                                })}
+                                {EXEC_MODES.map(([val, lbl]) => (
+                                    <button
+                                        key={val}
+                                        type="button"
+                                        className={`details-breakdown-mode-btn${effMode === val ? " details-breakdown-mode-btn--active" : ""}`}
+                                        disabled={val === "devshell-strict" && !strictOk}
+                                        aria-pressed={effMode === val}
+                                        onClick={() => onChangeExecutionMode(val)}
+                                    >
+                                        {lbl}
+                                    </button>
+                                ))}
                             </div>
-                        ) : null}
-
+                        )}
                         <button
                             type="button"
                             className="details-breakdown-compact-btn"
                             onClick={() => {
                                 onCompactContext();
-                                setContextBreakdownOpen(false);
+                                setBdOpen(false);
                             }}
                         >
-                            <SparklesIcon size={12} />
+                            <Ic.SparklesIcon size={12} />
                             <span>Compact Context</span>
                         </button>
                     </div>
-                ) : null}
+                )}
             </div>
 
-            {showAutomationBlock ? (
+            {showAuto && (
                 <>
                     <div className="details-divider" />
-
-                    {/* Block 5: Automation & Channels */}
                     <div className="details-block" data-testid="details-automation-section">
                         <div className="details-automation-head">
                             <span className="details-automation-title">
-                                <ZapIcon size={12} />
+                                <Ic.ZapIcon size={12} />
                                 <span>Automation &amp; Channels</span>
                             </span>
-                            {isBotSession ? (
-                                <span className="details-automation-bot-pill">Bot</span>
-                            ) : null}
+                            {isBot && <span className="details-automation-bot-pill">Bot</span>}
                         </div>
-
-                        {effectiveBindings.length > 0 ? (
+                        {effBinds.length > 0 && (
                             <div
                                 className="details-automation-badges"
                                 data-testid="details-bound-channels"
                             >
-                                {effectiveBindings.map((binding) => {
-                                    const channel = botById.get(binding.channelId);
+                                {effBinds.map((b) => {
                                     const label =
-                                        binding.label ?? channel?.config.name ?? binding.channelId;
+                                        b.label ??
+                                        botById.get(b.channelId)?.config.name ??
+                                        b.channelId;
                                     return (
                                         <span
-                                            key={binding.id}
+                                            key={b.id}
                                             className="details-channel-pill"
                                             title={
-                                                binding.targetChatId !== undefined
-                                                    ? `${label} (${binding.targetChatId})`
+                                                b.targetChatId
+                                                    ? `${label} (${b.targetChatId})`
                                                     : label
                                             }
                                         >
-                                            <LinkIcon size={10} />
+                                            <Ic.LinkIcon size={10} />
                                             <span>{label}</span>
                                         </span>
                                     );
                                 })}
                             </div>
-                        ) : null}
-
-                        {effectiveTriggers.length > 0 ? (
+                        )}
+                        {effTrigs.length > 0 ? (
                             <div
                                 className="details-triggers-list"
                                 data-testid="details-triggers-list"
                             >
-                                {effectiveTriggers.map((trig) => (
+                                {effTrigs.map((tr) => (
                                     <div
-                                        key={trig.id}
+                                        key={tr.id}
                                         className="details-trigger-item"
-                                        data-testid={`details-trigger-${trig.id}`}
+                                        data-testid={`details-trigger-${tr.id}`}
                                     >
                                         <div className="details-trigger-item-copy">
                                             <span
                                                 className="details-trigger-item-name"
-                                                title={trig.label}
+                                                title={tr.label}
                                             >
-                                                {trig.label}
+                                                {tr.label}
                                             </span>
                                             <span className="details-trigger-item-kind">
-                                                {formatTriggerMatcherKind(trig.matchers[0])}
+                                                {triggerKind(tr.matchers[0])}
                                             </span>
                                         </div>
-
                                         <div className="details-trigger-item-actions">
-                                            {effectiveOnSetTriggerEnabled !== undefined ? (
+                                            {onSetTrig && (
                                                 <button
                                                     type="button"
                                                     role="switch"
-                                                    aria-checked={trig.enabled}
-                                                    aria-label={`Toggle trigger ${trig.label}`}
-                                                    className={`details-mini-switch${trig.enabled ? " details-mini-switch--on" : ""}`}
+                                                    aria-checked={tr.enabled}
+                                                    aria-label={`Toggle trigger ${tr.label}`}
+                                                    className={`details-mini-switch${tr.enabled ? " details-mini-switch--on" : ""}`}
                                                     onClick={() =>
-                                                        void effectiveOnSetTriggerEnabled(
-                                                            trig.id,
-                                                            !trig.enabled,
-                                                        )
+                                                        void onSetTrig(tr.id, !tr.enabled)
                                                     }
                                                 />
-                                            ) : null}
-                                            {effectiveOnFireTrigger !== undefined ? (
+                                            )}
+                                            {onFireTrig && (
                                                 <button
                                                     type="button"
                                                     className="details-mini-icon-btn"
-                                                    aria-label={`Fire trigger ${trig.label}`}
+                                                    aria-label={`Fire trigger ${tr.label}`}
                                                     title="Fire trigger now"
-                                                    onClick={() =>
-                                                        void effectiveOnFireTrigger(trig.id)
-                                                    }
+                                                    onClick={() => void onFireTrig(tr.id)}
                                                 >
-                                                    <PlayIcon size={10} />
+                                                    <Ic.PlayIcon size={10} />
                                                 </button>
-                                            ) : null}
-                                            {effectiveOnDeleteTrigger !== undefined ? (
+                                            )}
+                                            {onDelTrig && (
                                                 <button
                                                     type="button"
                                                     className="details-mini-icon-btn details-mini-icon-btn--danger"
-                                                    aria-label={`Delete trigger ${trig.label}`}
+                                                    aria-label={`Delete trigger ${tr.label}`}
                                                     title="Delete trigger"
-                                                    onClick={() =>
-                                                        void effectiveOnDeleteTrigger(trig.id)
-                                                    }
+                                                    onClick={() => void onDelTrig(tr.id)}
                                                 >
-                                                    <TrashIcon size={10} />
+                                                    <Ic.TrashIcon size={10} />
                                                 </button>
-                                            ) : null}
+                                            )}
                                         </div>
                                     </div>
                                 ))}
                             </div>
-                        ) : effectiveBindings.length === 0 ? (
+                        ) : effBinds.length === 0 ? (
                             <div className="details-automation-empty">
                                 No triggers or channels bound.
                             </div>
                         ) : null}
-
-                        {!isBotSession && effectiveOnPromoteToBot !== undefined ? (
+                        {!isBot && onPromote && (
                             <button
                                 type="button"
                                 className="details-action-row"
                                 data-testid="details-promote-bot-btn"
-                                onClick={() => void effectiveOnPromoteToBot(activeThread)}
+                                onClick={() => void onPromote(activeThread)}
                             >
-                                <BotIcon size={13} className="details-row-icon" />
+                                <Ic.BotIcon size={13} className="details-row-icon" />
                                 <span className="details-row-text">Promote to Bot Session</span>
-                                <ChevronRightIcon size={12} className="details-row-chevron" />
+                                <Ic.ChevronRightIcon size={12} className="details-row-chevron" />
                             </button>
-                        ) : null}
-
-                        {effectiveOnManageInBots !== undefined &&
-                        (isBotSession ||
-                            effectiveTriggers.length > 0 ||
-                            effectiveBindings.length > 0) ? (
+                        )}
+                        {onManage && (isBot || effTrigs.length > 0 || effBinds.length > 0) && (
                             <button
                                 type="button"
                                 className="details-action-row"
                                 data-testid="details-manage-bots-btn"
-                                onClick={() => effectiveOnManageInBots(activeThread.id)}
+                                onClick={() => onManage(activeThread.id)}
                             >
-                                <BotIcon size={13} className="details-row-icon" />
+                                <Ic.BotIcon size={13} className="details-row-icon" />
                                 <span className="details-row-text">Manage in Bots</span>
-                                <ChevronRightIcon size={12} className="details-row-chevron" />
+                                <Ic.ChevronRightIcon size={12} className="details-row-chevron" />
                             </button>
-                        ) : null}
+                        )}
                     </div>
                 </>
-            ) : null}
+            )}
         </aside>
     );
 }

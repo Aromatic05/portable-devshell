@@ -48,22 +48,6 @@ export function saveHiddenModelsMap(next: HiddenModelsMap): void {
     }
 }
 
-export function toggleHiddenModel(driverId: string, modelId: string): HiddenModelsMap {
-    const current = loadHiddenModelsMap();
-    const existing = current[driverId] ?? [];
-    const nextForDriver = existing.includes(modelId)
-        ? existing.filter((id) => id !== modelId)
-        : [...existing, modelId];
-    const next: Record<string, readonly string[]> = { ...current };
-    if (nextForDriver.length === 0) {
-        delete next[driverId];
-    } else {
-        next[driverId] = nextForDriver;
-    }
-    saveHiddenModelsMap(next);
-    return next;
-}
-
 export function isModelHidden(map: HiddenModelsMap, driverId: string, modelId: string): boolean {
     const list = map[driverId];
     return list !== undefined && list.includes(modelId);

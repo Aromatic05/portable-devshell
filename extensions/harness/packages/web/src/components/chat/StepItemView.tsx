@@ -1,67 +1,20 @@
-import type {
-    JsonValue,
-    StepItem,
-    ThinkingStepItem,
-    ThreadPlanStep,
-    TimestampFormatMode,
-    ToolCallStatus,
-    ToolCallStepItem,
-    ToolCallVisibility,
-    TurnRecord,
-} from "@portable-devshell/harness-contracts";
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import {
-    classifySemanticTool,
-    computeCacheHitPct,
-    computeWorkGroupElapsedMs,
-    extractFileEditDiffLines,
-    extractReasoningPreview,
-    extractShellCommand,
-    extractToolArgPreview,
-    extractToolFilePath,
-    formatCompactNumber,
-    formatDurationMs,
-    formatElapsedDuration,
-    formatJsonPayload,
-    formatTimestamp,
-    groupProcessSegments,
-    isTurnActivelyRunning,
-    summarizeWorkGroup,
-    summarizeWorkGroupSemantic,
-    type SemanticToolKind,
-} from "../../lib/format.js";
-import { tokenizeLine } from "../../lib/syntax.js";
+import { formatEventMatcherSummary } from "@portable-devshell/harness-client-runtime";
+import type * as C from "@portable-devshell/harness-contracts";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import * as Fmt from "../../lib/format.js";
 import "../../styles/transcript.css";
-import { Badge, type BadgeVariant } from "../ui/Badge.js";
-import { Button } from "../ui/Button.js";
-import {
-    ArrowDownIcon,
-    ArrowUpRightIcon,
-    BrainIcon,
-    CheckIcon,
-    ChevronRightIcon,
-    ClockIcon,
-    CopyIcon,
-    FileDiffIcon,
-    FileIcon,
-    ListChecksIcon,
-    MessageSquareIcon,
-    RotateCcwIcon,
-    SearchIcon,
-    ShieldAlertIcon,
-    TerminalIcon,
-    UsersIcon,
-    WrenchIcon,
-} from "../ui/Icons.js";
-import { MarkdownView } from "./MarkdownView.js";
+import type { BadgeVariant } from "../ui/Badge.js";
+import * as Ic from "../ui/Icons.js";
+import { Btn, Tag, useCopyFeedback } from "../ui/Primitives.js";
+import { HighlightedCode, MarkdownView } from "./MarkdownView.js";
 
 export interface StepItemViewProps {
-    item: StepItem;
-    turn?: TurnRecord;
+    item: C.StepItem;
+    turn?: C.TurnRecord;
     showTurnFooter?: boolean;
     canRollback?: boolean;
     highlighted?: boolean;
-    timestampFormat?: TimestampFormatMode;
+    timestampFormat?: C.TimestampFormatMode;
     onJumpToPath: (path: string) => void;
     onOpenDiffTab: () => void;
     onRollbackTurn?: (turnId: string) => void;
@@ -69,74 +22,29 @@ export interface StepItemViewProps {
     onRunCommand?: (command: string) => void;
 }
 
-const SHELL_COMMAND_COLLAPSE_LINES = 4;
-const DIFF_PREVIEW_COLLAPSE_LINES = 40;
+const isObj = (v: C.JsonValue | undefined): v is Record<string, C.JsonValue> =>
+    typeof v === "object" && v !== null && !Array.isArray(v);
+const firstNum = (o: Record<string, C.JsonValue>, keys: readonly string[]) => {
+    for (const k of keys) if (typeof o[k] === "number") return o[k];
+    return undefined;
+};
+const firstStr = (o: Record<string, C.JsonValue>, keys: readonly string[]) => {
+    for (const k of keys) if (typeof o[k] === "string" && o[k].trim()) return o[k];
+    return undefined;
+};
+const trunc = (s: string, max: number) => {
+    const c = s.replace(/\s+/gu, " ").trim();
+    return c.length > max ? `${c.slice(0, max - 1)}…` : c;
+};
 
-function isJsonObject(value: JsonValue | undefined): value is Record<string, JsonValue> {
-    return (
-        value !== undefined && value !== null && typeof value === "object" && !Array.isArray(value)
-    );
-}
-
-function SemanticCategoryIcon({
-    category,
-    size = 13,
-}: {
-    category: SemanticToolKind;
-    size?: number;
-}) {
-    switch (category) {
-        case "command":
-            return <TerminalIcon size={size} />;
-        case "read":
-            return <FileIcon size={size} />;
-        case "edit":
-            return <FileDiffIcon size={size} />;
-        case "search":
-            return <SearchIcon size={size} />;
-        case "event_wait":
-        case "trigger":
-            return <ClockIcon size={size} />;
-        case "channel":
-            return <MessageSquareIcon size={size} />;
-        default:
-            return <WrenchIcon size={size} />;
-    }
-}
-
-function HighlightedShellCode({ text }: { text: string }) {
-    const lines = text.split("\n");
-    return (
-        <>
-            {lines.map((line, lineIdx) => {
-                const tokens = tokenizeLine(line, "bash");
-                return (
-                    <span key={lineIdx} className="tool-shell-cmd-line">
-                        {tokens.length === 0
-                            ? " "
-                            : tokens.map((tok, tokIdx) =>
-                                  tok.kind === "plain" ? (
-                                      <span key={tokIdx}>{tok.value}</span>
-                                  ) : (
-                                      <span key={tokIdx} className={`tok-${tok.kind}`}>
-                                          {tok.value}
-                                      </span>
-                                  ),
-                              )}
-                        {lineIdx < lines.length - 1 ? "\n" : null}
-                    </span>
-                );
-            })}
-        </>
-    );
-}
-
-interface ScrollableOutputViewportProps {
-    output?: string;
-    isRunning: boolean;
-    error?: string;
-    exitCode?: number;
-    emptyHint?: string;
+function CategoryIcon({ category, size = 13 }: { category: Fmt.SemanticToolKind; size?: number }) {
+    if (category === "shell") return <Ic.TerminalIcon size={size} />;
+    if (category === "file_read") return <Ic.FileIcon size={size} />;
+    if (category === "file_edit") return <Ic.FileDiffIcon size={size} />;
+    if (category === "search") return <Ic.SearchIcon size={size} />;
+    if (category === "event_wait" || category === "trigger") return <Ic.ClockIcon size={size} />;
+    if (category === "channel") return <Ic.MessageSquareIcon size={size} />;
+    return <Ic.WrenchIcon size={size} />;
 }
 
 function ScrollableOutputViewport({
@@ -145,258 +53,374 @@ function ScrollableOutputViewport({
     error,
     exitCode,
     emptyHint,
-}: ScrollableOutputViewportProps) {
-    const scrollRef = useRef<HTMLPreElement | null>(null);
-    const atBottomRef = useRef(isRunning);
-    const [showScrollPill, setShowScrollPill] = useState(false);
+}: {
+    output?: string;
+    isRunning: boolean;
+    error?: string;
+    exitCode?: number;
+    emptyHint?: string;
+}) {
+    const ref = useRef<HTMLPreElement | null>(null);
+    const stickyRef = useRef(isRunning);
+    const [showPill, setShowPill] = useState(false);
 
-    const handleScroll = (): void => {
-        const el = scrollRef.current;
-        if (el === null) {
-            return;
-        }
-        const distance = el.scrollHeight - el.scrollTop - el.clientHeight;
-        const nearBottom = distance < 24;
-        atBottomRef.current = nearBottom;
-        const hasOverflow = el.scrollHeight > el.clientHeight + 8;
-        setShowScrollPill(!nearBottom && hasOverflow);
-    };
-
-    const scrollToBottom = (): void => {
-        const el = scrollRef.current;
-        if (el === null) {
-            return;
-        }
-        el.scrollTop = el.scrollHeight;
-        atBottomRef.current = true;
-        setShowScrollPill(false);
+    const onScroll = () => {
+        const el = ref.current;
+        if (!el) return;
+        const near = el.scrollHeight - el.scrollTop - el.clientHeight < 24;
+        stickyRef.current = near;
+        setShowPill(!near && el.scrollHeight > el.clientHeight + 8);
     };
 
     useLayoutEffect(() => {
-        const el = scrollRef.current;
-        if (el === null) {
-            return;
-        }
-        const hasOverflow = el.scrollHeight > el.clientHeight + 8;
-        if (isRunning && atBottomRef.current) {
+        const el = ref.current;
+        if (!el) return;
+        const overflow = el.scrollHeight > el.clientHeight + 8;
+        if (isRunning && stickyRef.current) {
             el.scrollTop = el.scrollHeight;
-            setShowScrollPill(false);
-        } else {
-            const distance = el.scrollHeight - el.scrollTop - el.clientHeight;
-            setShowScrollPill(hasOverflow && distance >= 24);
-        }
+            setShowPill(false);
+        } else setShowPill(overflow && el.scrollHeight - el.scrollTop - el.clientHeight >= 24);
     }, [output, isRunning]);
 
-    const hasOutput = output !== undefined && output.length > 0;
-    const hasError = error !== undefined && error.length > 0;
-    const hasNonZeroExit = exitCode !== undefined && exitCode !== 0;
-
+    const nonZero = exitCode !== undefined && exitCode !== 0;
     return (
         <div className="tool-output-zone">
-            {hasOutput ? (
+            {output ? (
                 <div className="tool-output-viewport-wrap">
                     <pre
-                        ref={scrollRef}
+                        ref={ref}
                         className="tool-output-viewport"
                         dir="ltr"
                         data-testid="tool-output-viewport"
-                        onScroll={handleScroll}
+                        onScroll={onScroll}
                     >
                         {output}
                     </pre>
-                    {showScrollPill ? (
+                    {showPill && (
                         <button
                             type="button"
                             className="tool-output-scroll-pill"
                             data-testid="tool-output-scroll-pill"
-                            onClick={scrollToBottom}
+                            onClick={() => {
+                                if (ref.current) ref.current.scrollTop = ref.current.scrollHeight;
+                                stickyRef.current = true;
+                                setShowPill(false);
+                            }}
                         >
-                            <ArrowDownIcon size={11} />
+                            <Ic.ArrowDownIcon size={11} />
                             <span>Scroll to bottom</span>
                         </button>
-                    ) : null}
+                    )}
                 </div>
             ) : isRunning ? (
                 <div className="tool-output-running" data-testid="tool-output-running">
                     <span className="thinking-pulse-dot" aria-hidden="true" />
                     <span>Running...</span>
                 </div>
-            ) : !hasError && !hasNonZeroExit && emptyHint !== undefined ? (
+            ) : !error && !nonZero && emptyHint ? (
                 <div className="tool-output-empty">{emptyHint}</div>
             ) : null}
-
-            {hasNonZeroExit || hasError ? (
+            {(nonZero || error) && (
                 <div className="tool-output-error-box" dir="ltr">
-                    {hasNonZeroExit ? (
-                        <div className="tool-output-exit-label">Exit code {exitCode}</div>
-                    ) : null}
-                    {hasError ? <pre className="tool-output-error-pre">{error}</pre> : null}
+                    {nonZero && <div className="tool-output-exit-label">Exit code {exitCode}</div>}
+                    {error && <pre className="tool-output-error-pre">{error}</pre>}
                 </div>
-            ) : null}
+            )}
         </div>
     );
 }
 
-function RawParametersToggle({ input }: { input: JsonValue | undefined }) {
+function RawParamsToggle({ input }: { input: C.JsonValue | undefined }) {
     const [open, setOpen] = useState(false);
-    const formatted = useMemo(() => formatJsonPayload(input), [input]);
-    if (formatted.length === 0 || formatted === "{}") {
-        return null;
-    }
+    const fmt = useMemo(() => Fmt.formatJsonPayload(input), [input]);
+    if (!fmt || fmt === "{}") return null;
     return (
         <div className="tool-raw-params">
             <button
                 type="button"
                 className="tool-raw-params-toggle"
                 aria-expanded={open}
-                onClick={() => setOpen((prev) => !prev)}
+                onClick={() => setOpen((p) => !p)}
             >
-                <ChevronRightIcon
+                <Ic.ChevronRightIcon
                     size={11}
                     className={`chevron-rot${open ? " chevron-rot--open" : ""}`}
                 />
                 <span>Raw parameters</span>
             </button>
-            {open ? (
+            {open && (
                 <pre className="payload-pre tool-raw-params-pre" dir="ltr">
-                    {formatted}
+                    {fmt}
                 </pre>
-            ) : null}
+            )}
         </div>
     );
 }
 
-interface SemanticToolViewProps {
-    item: ToolCallStepItem;
-    defaultExpanded?: boolean;
-    highlighted?: boolean;
-    onOpenFile?: (path: string, line?: number) => void;
+function buildToolChips(
+    cat: Fmt.SemanticToolKind,
+    input: C.JsonValue | undefined,
+): Array<[string, string]> {
+    if (!isObj(input)) return [];
+    const out: Array<[string, string]> = [];
+    if (cat === "file_read") {
+        const fp = Fmt.extractToolFilePath(input);
+        if (fp) out.push(["File", fp]);
+        const s = firstNum(input, ["StartLine", "start_line", "offset"]);
+        const e =
+            firstNum(input, ["EndLine", "end_line"]) ??
+            (s !== undefined && typeof input.limit === "number" ? s + input.limit : undefined);
+        if (s !== undefined || e !== undefined)
+            out.push([
+                "Lines",
+                s !== undefined && e !== undefined
+                    ? `L${s}–L${e}`
+                    : s !== undefined
+                      ? `from L${s}`
+                      : `up to L${e}`,
+            ]);
+        return out;
+    }
+    if (cat === "search") {
+        const q = firstStr(input, ["pattern", "query", "Query", "glob"]);
+        const sc = firstStr(input, ["path", "SearchPath", "directory"]);
+        if (q) out.push(["Query", q]);
+        if (sc) out.push(["In", sc]);
+        return out;
+    }
+    if (cat === "event_wait") {
+        if (typeof input.match === "string") out.push(["Match", input.match]);
+        if (typeof input.timeoutMs === "number")
+            out.push(["Timeout", Fmt.formatDurationMs(input.timeoutMs)]);
+        if (Array.isArray(input.events)) {
+            const desc = input.events.filter(isObj).map(formatEventMatcherSummary);
+            if (desc.length) out.push(["Events", desc.join(", ")]);
+        }
+        return out;
+    }
+    if (cat === "trigger") {
+        if (typeof input.label === "string") out.push(["Trigger", input.label]);
+        if (typeof input.cronExpr === "string") out.push(["Schedule", input.cronExpr]);
+        if (typeof input.enabled === "boolean")
+            out.push(["State", input.enabled ? "enabled" : "disabled"]);
+        if (typeof input.deliveryMode === "string") out.push(["Delivery", input.deliveryMode]);
+        if (typeof input.prompt === "string" && input.prompt.trim())
+            out.push(["Prompt", trunc(input.prompt, 72)]);
+        return out;
+    }
+    if (cat === "channel") {
+        const tgt = firstStr(input, ["channelId", "bindingId"]);
+        if (tgt) out.push(["Channel", tgt]);
+        if (typeof input.chatId === "string") out.push(["Chat", input.chatId]);
+        const msg = firstStr(input, ["text", "message"]);
+        if (msg) out.push(["Message", trunc(msg, 84)]);
+        return out;
+    }
+    for (const [k, v] of Object.entries(input)) {
+        if (out.length >= 4) break;
+        if (typeof v === "string" && v.trim()) out.push([k, trunc(v, 72)]);
+        else if (typeof v === "number" || typeof v === "boolean") out.push([k, String(v)]);
+    }
+    return out;
 }
 
-function ShellToolView({
+function getStructuredPreview(
+    cat: Fmt.SemanticToolKind,
+    item: C.ToolCallStepItem,
+): [string, string | undefined] {
+    const inp = item.input;
+    if (cat === "file_read") {
+        const fp = Fmt.extractToolFilePath(inp);
+        const s = isObj(inp) ? firstNum(inp, ["StartLine", "start_line"]) : undefined;
+        const e = isObj(inp) ? firstNum(inp, ["EndLine", "end_line"]) : undefined;
+        return [
+            fp ?? item.toolName,
+            s !== undefined && e !== undefined
+                ? `L${s}–L${e}`
+                : s !== undefined
+                  ? `L${s}+`
+                  : undefined,
+        ];
+    }
+    if (cat === "search") {
+        const prev = Fmt.extractToolArgPreview(item.toolName, inp);
+        const sc = isObj(inp) ? firstStr(inp, ["path", "SearchPath"]) : undefined;
+        return [prev || item.toolName, sc && sc !== prev ? sc : undefined];
+    }
+    if (cat === "event_wait" && isObj(inp)) {
+        const n = Array.isArray(inp.events) ? inp.events.length : 0;
+        const mode = typeof inp.match === "string" ? inp.match : "any";
+        return [
+            n > 0 ? `Wait for ${mode} of ${n} ${n === 1 ? "event" : "events"}` : item.toolName,
+            typeof inp.timeoutMs === "number"
+                ? `timeout ${Fmt.formatDurationMs(inp.timeoutMs)}`
+                : undefined,
+        ];
+    }
+    if (cat === "trigger" && isObj(inp))
+        return [
+            firstStr(inp, ["label", "triggerId"]) ?? item.toolName,
+            typeof inp.cronExpr === "string" ? inp.cronExpr : undefined,
+        ];
+    if (cat === "channel" && isObj(inp))
+        return [
+            firstStr(inp, ["channelId", "bindingId"]) ?? item.toolName,
+            typeof inp.text === "string" ? trunc(inp.text, 60) : undefined,
+        ];
+    const prev = Fmt.extractToolArgPreview(item.toolName, inp);
+    return [item.toolName, prev || undefined];
+}
+
+function ToolRow({
+    item,
+    testId,
+    extraClass = "",
+    expanded,
+    onToggle,
+    left,
+    right,
+    openFilePath,
+    onOpenFile,
+    highlighted,
+    children,
+}: {
+    item: C.ToolCallStepItem;
+    testId: string;
+    extraClass?: string;
+    expanded: boolean;
+    onToggle: () => void;
+    left: ReactNode;
+    right?: ReactNode;
+    openFilePath?: string;
+    onOpenFile?: (p: string) => void;
+    highlighted?: boolean;
+    children: ReactNode;
+}) {
+    const failed = item.status === "failed";
+    const dur = Fmt.formatDurationMs(item.durationMs);
+    const hdr = (
+        <button
+            type="button"
+            className="tool-semantic-header"
+            aria-expanded={expanded}
+            title={item.toolName}
+            onClick={onToggle}
+        >
+            <span className="tool-semantic-header-left">
+                <Ic.ChevronRightIcon
+                    size={11}
+                    className={`chevron-rot${expanded ? " chevron-rot--open" : ""}`}
+                />
+                {left}
+            </span>
+            <span className="tool-semantic-header-right">
+                {right}
+                {dur && <span className="tool-duration mono tabular-nums">{dur}</span>}
+                {(failed || (item.exitCode !== undefined && item.exitCode !== 0)) && (
+                    <Tag variant="rose">
+                        {item.exitCode !== undefined && item.exitCode !== 0
+                            ? `exit ${item.exitCode}`
+                            : "failed"}
+                    </Tag>
+                )}
+            </span>
+        </button>
+    );
+    return (
+        <div
+            className={`tool-semantic-item${extraClass ? ` ${extraClass}` : ""}${failed ? " tool-semantic-item--failed" : ""}${highlighted ? " step-item--highlighted" : ""}`}
+            data-item-id={item.id}
+            data-tool-name={item.toolName}
+            data-testid={testId}
+        >
+            {openFilePath && onOpenFile ? (
+                <div className="tool-semantic-header-row">
+                    {hdr}
+                    <button
+                        type="button"
+                        className="tool-open-file-btn"
+                        title={`Open ${openFilePath}`}
+                        aria-label={`Open ${openFilePath}`}
+                        onClick={() => onOpenFile(openFilePath)}
+                    >
+                        <Ic.ArrowUpRightIcon size={12} />
+                    </button>
+                </div>
+            ) : (
+                hdr
+            )}
+            {expanded && children}
+        </div>
+    );
+}
+
+function SemanticToolCallView({
     item,
     defaultExpanded = false,
     highlighted = false,
-}: SemanticToolViewProps) {
-    const isRunning = item.status === "running";
-    const isFailed = item.status === "failed";
-    const [expanded, setExpanded] = useState(defaultExpanded || isFailed || isRunning);
-    const [cmdExpanded, setCmdExpanded] = useState(false);
-    const [copiedCmd, setCopiedCmd] = useState(false);
-    const prevStatusRef = useRef<ToolCallStatus>(item.status);
-    const copyTimerRef = useRef<number | null>(null);
+    onOpenFile,
+}: {
+    item: C.ToolCallStepItem;
+    defaultExpanded?: boolean;
+    highlighted?: boolean;
+    onOpenFile?: (path: string, line?: number) => void;
+}) {
+    const cat = Fmt.classifySemanticTool(item.toolName);
+    const running = item.status === "running";
+    const failed = item.status === "failed";
+    const [expanded, setExpanded] = useState(
+        defaultExpanded || failed || (cat === "shell" && running),
+    );
+    const [showMore, setShowMore] = useState(false);
+    const { copied, copy } = useCopyFeedback(1400);
+    const prevRef = useRef<C.ToolCallStatus>(item.status);
 
     useEffect(() => {
-        const prev = prevStatusRef.current;
-        prevStatusRef.current = item.status;
-        if (item.status === "failed" && prev !== "failed") {
-            setExpanded(true);
-        } else if (item.status === "running" && prev !== "running") {
-            setExpanded(true);
-        }
-    }, [item.status]);
-
-    useEffect(() => {
-        if (defaultExpanded) {
-            setExpanded(true);
-        }
-    }, [defaultExpanded]);
-
-    useEffect(() => {
-        return () => {
-            if (copyTimerRef.current !== null) {
-                window.clearTimeout(copyTimerRef.current);
-            }
-        };
-    }, []);
-
-    const commandText = extractShellCommand(item.input).trim();
-    const singleLinePreview =
-        commandText.length > 0
-            ? commandText.replace(/\s+/gu, " ").slice(0, 96) +
-              (commandText.replace(/\s+/gu, " ").length > 96 ? "…" : "")
-            : item.toolName;
-    const commandLines = commandText.length > 0 ? commandText.split("\n") : [];
-    const isLongCommand = commandLines.length > SHELL_COMMAND_COLLAPSE_LINES;
-    const displayedCommand =
-        isLongCommand && !cmdExpanded
-            ? commandLines.slice(0, SHELL_COMMAND_COLLAPSE_LINES).join("\n")
-            : commandText;
-    const durationText = formatDurationMs(item.durationMs);
-    const highlightClass = highlighted ? " step-item--highlighted" : "";
-
-    const handleCopyCommand = (): void => {
+        const prev = prevRef.current;
+        prevRef.current = item.status;
         if (
-            commandText.length === 0 ||
-            typeof navigator === "undefined" ||
-            navigator.clipboard === undefined
-        ) {
-            return;
-        }
-        void navigator.clipboard.writeText(commandText).then(
-            () => {
-                setCopiedCmd(true);
-                if (copyTimerRef.current !== null) {
-                    window.clearTimeout(copyTimerRef.current);
-                }
-                copyTimerRef.current = window.setTimeout(() => {
-                    setCopiedCmd(false);
-                    copyTimerRef.current = null;
-                }, 1400);
-            },
-            () => undefined,
-        );
-    };
+            (item.status === "failed" || (cat === "shell" && item.status === "running")) &&
+            prev !== item.status
+        )
+            setExpanded(true);
+    }, [item.status, cat]);
+    useEffect(() => {
+        if (defaultExpanded || failed) setExpanded(true);
+    }, [defaultExpanded, failed]);
 
-    return (
-        <div
-            className={`tool-semantic-item tool-semantic-item--shell${isFailed ? " tool-semantic-item--failed" : ""}${highlightClass}`}
-            data-item-id={item.id}
-            data-tool-name={item.toolName}
-            data-testid="shell-tool-item"
-        >
-            <button
-                type="button"
-                className="tool-semantic-header"
-                aria-expanded={expanded}
-                title={item.toolName}
-                onClick={() => setExpanded((prev) => !prev)}
-            >
-                <span className="tool-semantic-header-left">
-                    <ChevronRightIcon
-                        size={11}
-                        className={`chevron-rot${expanded ? " chevron-rot--open" : ""}`}
-                    />
-                    <span className="tool-shell-prompt-glyph" aria-hidden="true">
-                        &gt;_
-                    </span>
-                    <span className="tool-semantic-preview mono" dir="ltr">
-                        {singleLinePreview}
-                    </span>
-                </span>
-                <span className="tool-semantic-header-right">
-                    {isRunning ? (
-                        <span className="tool-status-running">
-                            <span className="thinking-pulse-dot" aria-hidden="true" />
-                            <span>Running</span>
+    const runningTag = (label: string) =>
+        running ? (
+            <span className="tool-status-running">
+                <span className="thinking-pulse-dot" aria-hidden="true" />
+                <span>{label}</span>
+            </span>
+        ) : null;
+
+    if (cat === "shell") {
+        const cmd = Fmt.extractShellCommand(item.input).trim();
+        const cmdLines = cmd ? cmd.split("\n") : [];
+        const longCmd = cmdLines.length > 4;
+        const shownCmd = longCmd && !showMore ? cmdLines.slice(0, 4).join("\n") : cmd;
+        return (
+            <ToolRow
+                item={item}
+                testId="shell-tool-item"
+                extraClass="tool-semantic-item--shell"
+                expanded={expanded}
+                highlighted={highlighted}
+                onToggle={() => setExpanded((p) => !p)}
+                left={
+                    <>
+                        <span className="tool-shell-prompt-glyph" aria-hidden="true">
+                            &gt;_
                         </span>
-                    ) : null}
-                    {durationText.length > 0 ? (
-                        <span className="tool-duration mono tabular-nums">{durationText}</span>
-                    ) : null}
-                    {isFailed ? (
-                        <Badge variant="rose" size="xs">
-                            {item.exitCode !== undefined ? `exit ${item.exitCode}` : "failed"}
-                        </Badge>
-                    ) : item.exitCode !== undefined && item.exitCode !== 0 ? (
-                        <Badge variant="rose" size="xs">
-                            exit {item.exitCode}
-                        </Badge>
-                    ) : null}
-                </span>
-            </button>
-
-            {expanded ? (
+                        <span className="tool-semantic-preview mono" dir="ltr">
+                            {cmd ? trunc(cmd, 97) : item.toolName}
+                        </span>
+                    </>
+                }
+                right={runningTag("Running")}
+            >
                 <div className="tool-shell-card" data-testid="shell-tool-card">
                     <div className="tool-shell-cmd-box" dir="ltr">
                         <div className="tool-shell-cmd-row">
@@ -404,619 +428,183 @@ function ShellToolView({
                                 $
                             </span>
                             <pre className="tool-shell-cmd-pre">
-                                <HighlightedShellCode
-                                    text={
-                                        displayedCommand.length > 0
-                                            ? displayedCommand
-                                            : item.toolName
-                                    }
-                                />
+                                <HighlightedCode content={shownCmd || item.toolName} lang="bash" />
                             </pre>
-                            {commandText.length > 0 ? (
+                            {cmd && (
                                 <button
                                     type="button"
                                     className="tool-shell-copy-btn"
-                                    aria-label={copiedCmd ? "Copied command" : "Copy command"}
-                                    title={copiedCmd ? "Copied" : "Copy command"}
-                                    onClick={handleCopyCommand}
+                                    aria-label={copied ? "Copied command" : "Copy command"}
+                                    title={copied ? "Copied" : "Copy command"}
+                                    onClick={() => copy(cmd)}
                                 >
-                                    {copiedCmd ? <CheckIcon size={11} /> : <CopyIcon size={11} />}
+                                    {copied ? (
+                                        <Ic.CheckIcon size={11} />
+                                    ) : (
+                                        <Ic.CopyIcon size={11} />
+                                    )}
                                 </button>
-                            ) : null}
+                            )}
                         </div>
-                        {isLongCommand ? (
+                        {longCmd && (
                             <button
                                 type="button"
                                 className="tool-shell-show-more-btn"
-                                onClick={() => setCmdExpanded((prev) => !prev)}
+                                onClick={() => setShowMore((p) => !p)}
                             >
-                                {cmdExpanded
+                                {showMore
                                     ? "Show less"
-                                    : `Show more (${commandLines.length - SHELL_COMMAND_COLLAPSE_LINES} more lines)`}
+                                    : `Show more (${cmdLines.length - 4} more lines)`}
                             </button>
-                        ) : null}
+                        )}
                     </div>
-
                     <ScrollableOutputViewport
                         output={item.output}
-                        isRunning={isRunning}
+                        isRunning={running}
                         error={item.error}
                         exitCode={item.exitCode}
                         emptyHint={item.status === "completed" ? "(no output)" : undefined}
                     />
                 </div>
-            ) : null}
-        </div>
-    );
-}
+            </ToolRow>
+        );
+    }
 
-function FileEditToolView({
-    item,
-    defaultExpanded = false,
-    highlighted = false,
-    onOpenFile,
-}: SemanticToolViewProps) {
-    const isRunning = item.status === "running";
-    const isFailed = item.status === "failed";
-    const [expanded, setExpanded] = useState(defaultExpanded || isFailed);
-    const [showAllDiff, setShowAllDiff] = useState(false);
-
-    useEffect(() => {
-        if (defaultExpanded || isFailed) {
-            setExpanded(true);
-        }
-    }, [defaultExpanded, isFailed]);
-
-    const diff = useMemo(() => extractFileEditDiffLines(item.input), [item.input]);
-    const filePath = diff.path ?? extractToolArgPreview(item.toolName, item.input) ?? item.toolName;
-    const durationText = formatDurationMs(item.durationMs);
-    const highlightClass = highlighted ? " step-item--highlighted" : "";
-    const isLongDiff = diff.lines.length > DIFF_PREVIEW_COLLAPSE_LINES;
-    const visibleLines =
-        isLongDiff && !showAllDiff ? diff.lines.slice(0, DIFF_PREVIEW_COLLAPSE_LINES) : diff.lines;
-
-    return (
-        <div
-            className={`tool-semantic-item${isFailed ? " tool-semantic-item--failed" : ""}${highlightClass}`}
-            data-item-id={item.id}
-            data-tool-name={item.toolName}
-            data-testid="file-edit-tool-item"
-        >
-            <div className="tool-semantic-header-row">
-                <button
-                    type="button"
-                    className="tool-semantic-header"
-                    aria-expanded={expanded}
-                    title={item.toolName}
-                    onClick={() => setExpanded((prev) => !prev)}
-                >
-                    <span className="tool-semantic-header-left">
-                        <ChevronRightIcon
-                            size={11}
-                            className={`chevron-rot${expanded ? " chevron-rot--open" : ""}`}
-                        />
-                        <FileDiffIcon size={12} />
+    if (cat === "file_edit") {
+        const diff = Fmt.extractFileEditDiffLines(item.input);
+        const filePath =
+            diff.path ?? Fmt.extractToolArgPreview(item.toolName, item.input) ?? item.toolName;
+        const longDiff = diff.lines.length > 40;
+        const visible = longDiff && !showMore ? diff.lines.slice(0, 40) : diff.lines;
+        return (
+            <ToolRow
+                item={item}
+                testId="file-edit-tool-item"
+                expanded={expanded}
+                highlighted={highlighted}
+                openFilePath={diff.path}
+                onOpenFile={onOpenFile}
+                onToggle={() => setExpanded((p) => !p)}
+                left={
+                    <>
+                        <Ic.FileDiffIcon size={12} />
                         <span className="tool-semantic-path mono" dir="ltr">
                             {filePath}
                         </span>
-                        {diff.additions > 0 || diff.deletions > 0 ? (
+                        {(diff.additions > 0 || diff.deletions > 0) && (
                             <span className="diff-stats tabular-nums">
-                                {diff.additions > 0 ? (
+                                {diff.additions > 0 && (
                                     <span className="diff-add-stat">+{diff.additions}</span>
-                                ) : null}
-                                {diff.deletions > 0 ? (
+                                )}
+                                {diff.deletions > 0 && (
                                     <span className="diff-del-stat">-{diff.deletions}</span>
-                                ) : null}
+                                )}
                             </span>
-                        ) : null}
-                    </span>
-                    <span className="tool-semantic-header-right">
-                        {isRunning ? (
-                            <span className="tool-status-running">
-                                <span className="thinking-pulse-dot" aria-hidden="true" />
-                                <span>Editing</span>
-                            </span>
-                        ) : null}
-                        {durationText.length > 0 ? (
-                            <span className="tool-duration mono tabular-nums">{durationText}</span>
-                        ) : null}
-                        {isFailed ? (
-                            <Badge variant="rose" size="xs">
-                                failed
-                            </Badge>
-                        ) : null}
-                    </span>
-                </button>
-                {onOpenFile !== undefined && diff.path !== undefined ? (
-                    <button
-                        type="button"
-                        className="tool-open-file-btn"
-                        title={`Open ${diff.path}`}
-                        aria-label={`Open ${diff.path}`}
-                        onClick={() => onOpenFile(diff.path!)}
-                    >
-                        <ArrowUpRightIcon size={12} />
-                    </button>
-                ) : null}
-            </div>
-
-            {expanded ? (
+                        )}
+                    </>
+                }
+                right={runningTag("Editing")}
+            >
                 <div className="tool-semantic-body">
-                    {visibleLines.length > 0 ? (
+                    {visible.length > 0 && (
                         <div className="tool-diff-preview" dir="ltr" data-testid="file-edit-diff">
-                            {visibleLines.map((line, idx) => (
+                            {visible.map((l, idx) => (
                                 <div
                                     key={idx}
-                                    className={`tool-diff-line tool-diff-line--${line.kind}`}
+                                    className={`tool-diff-line tool-diff-line--${l.kind}`}
                                 >
                                     <span className="tool-diff-sign" aria-hidden="true">
-                                        {line.kind === "add"
+                                        {l.kind === "add"
                                             ? "+"
-                                            : line.kind === "del"
+                                            : l.kind === "del"
                                               ? "-"
-                                              : line.kind === "hunk"
+                                              : l.kind === "hunk"
                                                 ? ""
                                                 : " "}
                                     </span>
-                                    <span className="tool-diff-text">{line.content || " "}</span>
+                                    <span className="tool-diff-text">{l.content || " "}</span>
                                 </div>
                             ))}
-                            {isLongDiff ? (
+                            {longDiff && (
                                 <button
                                     type="button"
                                     className="tool-shell-show-more-btn"
-                                    onClick={() => setShowAllDiff((prev) => !prev)}
+                                    onClick={() => setShowMore((p) => !p)}
                                 >
-                                    {showAllDiff
+                                    {showMore
                                         ? "Show less"
-                                        : `Show more (${diff.lines.length - DIFF_PREVIEW_COLLAPSE_LINES} more lines)`}
+                                        : `Show more (${diff.lines.length - 40} more lines)`}
                                 </button>
-                            ) : null}
+                            )}
                         </div>
-                    ) : null}
-
-                    {(item.output !== undefined && item.output.length > 0) ||
-                    (item.error !== undefined && item.error.length > 0) ||
-                    isRunning ? (
+                    )}
+                    {(item.output || item.error || running) && (
                         <ScrollableOutputViewport
                             output={item.output}
-                            isRunning={isRunning}
+                            isRunning={running}
                             error={item.error}
                             exitCode={item.exitCode}
                         />
-                    ) : null}
-
-                    <RawParametersToggle input={item.input} />
+                    )}
+                    <RawParamsToggle input={item.input} />
                 </div>
-            ) : null}
-        </div>
-    );
-}
-
-function summarizeSpecialToolChips(
-    category: SemanticToolKind,
-    input: JsonValue | undefined,
-): Array<{ label: string; value: string }> {
-    const chips: Array<{ label: string; value: string }> = [];
-    if (!isJsonObject(input)) {
-        return chips;
+            </ToolRow>
+        );
     }
 
-    if (category === "read") {
-        const path = extractToolFilePath(input);
-        if (path !== undefined) {
-            chips.push({ label: "File", value: path });
-        }
-        const start =
-            typeof input.StartLine === "number"
-                ? input.StartLine
-                : typeof input.start_line === "number"
-                  ? input.start_line
-                  : typeof input.offset === "number"
-                    ? input.offset
-                    : undefined;
-        const end =
-            typeof input.EndLine === "number"
-                ? input.EndLine
-                : typeof input.end_line === "number"
-                  ? input.end_line
-                  : typeof input.limit === "number" && start !== undefined
-                    ? start + input.limit
-                    : undefined;
-        if (start !== undefined || end !== undefined) {
-            chips.push({
-                label: "Lines",
-                value:
-                    start !== undefined && end !== undefined
-                        ? `L${start}–L${end}`
-                        : start !== undefined
-                          ? `from L${start}`
-                          : `up to L${end}`,
-            });
-        }
-        return chips;
-    }
-
-    if (category === "search") {
-        const query =
-            typeof input.pattern === "string"
-                ? input.pattern
-                : typeof input.query === "string"
-                  ? input.query
-                  : typeof input.Query === "string"
-                    ? input.Query
-                    : typeof input.glob === "string"
-                      ? input.glob
-                      : undefined;
-        if (query !== undefined) {
-            chips.push({ label: "Query", value: query });
-        }
-        const scope =
-            typeof input.path === "string"
-                ? input.path
-                : typeof input.SearchPath === "string"
-                  ? input.SearchPath
-                  : typeof input.directory === "string"
-                    ? input.directory
-                    : undefined;
-        if (scope !== undefined) {
-            chips.push({ label: "In", value: scope });
-        }
-        return chips;
-    }
-
-    if (category === "event_wait") {
-        if (typeof input.match === "string") {
-            chips.push({ label: "Match", value: input.match });
-        }
-        if (typeof input.timeoutMs === "number") {
-            chips.push({ label: "Timeout", value: formatDurationMs(input.timeoutMs) });
-        }
-        if (Array.isArray(input.events)) {
-            const described = input.events
-                .map((ev) => {
-                    if (!isJsonObject(ev)) {
-                        return undefined;
-                    }
-                    const kind = typeof ev.kind === "string" ? ev.kind : "event";
-                    if (kind === "task" && typeof ev.taskId === "string") {
-                        return `task:${ev.taskId}${typeof ev.on === "string" ? ` (${ev.on})` : ""}`;
-                    }
-                    if (kind === "agent") {
-                        const target =
-                            typeof ev.agent === "string"
-                                ? ev.agent
-                                : typeof ev.threadId === "string"
-                                  ? ev.threadId
-                                  : "any";
-                        return `agent:${target}${typeof ev.on === "string" ? ` (${ev.on})` : ""}`;
-                    }
-                    if (kind === "timer") {
-                        if (typeof ev.cron === "string") return `cron:${ev.cron}`;
-                        if (typeof ev.afterMs === "number")
-                            return `timer:${formatDurationMs(ev.afterMs)}`;
-                        if (typeof ev.at === "string") return `at:${ev.at}`;
-                    }
-                    if (kind === "channel" && typeof ev.channelId === "string") {
-                        return `channel:${ev.channelId}`;
-                    }
-                    if (kind === "callback" && typeof ev.callbackId === "string") {
-                        return `callback:${ev.callbackId}`;
-                    }
-                    if (kind === "board") {
-                        return typeof ev.topic === "string" ? `board:${ev.topic}` : "board";
-                    }
-                    return kind;
-                })
-                .filter((s): s is string => s !== undefined);
-            if (described.length > 0) {
-                chips.push({ label: "Events", value: described.join(", ") });
-            }
-        }
-        return chips;
-    }
-
-    if (category === "trigger") {
-        if (typeof input.label === "string") {
-            chips.push({ label: "Trigger", value: input.label });
-        }
-        if (typeof input.cronExpr === "string") {
-            chips.push({ label: "Schedule", value: input.cronExpr });
-        }
-        if (typeof input.enabled === "boolean") {
-            chips.push({ label: "State", value: input.enabled ? "enabled" : "disabled" });
-        }
-        if (typeof input.deliveryMode === "string") {
-            chips.push({ label: "Delivery", value: input.deliveryMode });
-        }
-        if (typeof input.prompt === "string" && input.prompt.trim().length > 0) {
-            const cleaned = input.prompt.replace(/\s+/gu, " ").trim();
-            chips.push({
-                label: "Prompt",
-                value: cleaned.length > 72 ? `${cleaned.slice(0, 71)}…` : cleaned,
-            });
-        }
-        return chips;
-    }
-
-    if (category === "channel") {
-        const target =
-            typeof input.channelId === "string"
-                ? input.channelId
-                : typeof input.bindingId === "string"
-                  ? input.bindingId
-                  : undefined;
-        if (target !== undefined) {
-            chips.push({ label: "Channel", value: target });
-        }
-        if (typeof input.chatId === "string") {
-            chips.push({ label: "Chat", value: input.chatId });
-        }
-        const msg =
-            typeof input.text === "string"
-                ? input.text
-                : typeof input.message === "string"
-                  ? input.message
-                  : undefined;
-        if (msg !== undefined && msg.trim().length > 0) {
-            const cleaned = msg.replace(/\s+/gu, " ").trim();
-            chips.push({
-                label: "Message",
-                value: cleaned.length > 84 ? `${cleaned.slice(0, 83)}…` : cleaned,
-            });
-        }
-        return chips;
-    }
-
-    // Generic MCP / other tool: show up to 4 concise scalar fields
-    for (const [k, v] of Object.entries(input)) {
-        if (chips.length >= 4) {
-            break;
-        }
-        if (typeof v === "string" && v.trim().length > 0) {
-            const cleaned = v.replace(/\s+/gu, " ").trim();
-            chips.push({
-                label: k,
-                value: cleaned.length > 72 ? `${cleaned.slice(0, 71)}…` : cleaned,
-            });
-        } else if (typeof v === "number" || typeof v === "boolean") {
-            chips.push({ label: k, value: String(v) });
-        }
-    }
-    return chips;
-}
-
-function getStructuredHeaderPreview(
-    category: SemanticToolKind,
-    item: ToolCallStepItem,
-): { primary: string; secondary?: string } {
-    const input = item.input;
-    if (category === "read") {
-        const path = extractToolFilePath(input);
-        let range: string | undefined;
-        if (isJsonObject(input)) {
-            const start =
-                typeof input.StartLine === "number"
-                    ? input.StartLine
-                    : typeof input.start_line === "number"
-                      ? input.start_line
-                      : undefined;
-            const end =
-                typeof input.EndLine === "number"
-                    ? input.EndLine
-                    : typeof input.end_line === "number"
-                      ? input.end_line
-                      : undefined;
-            if (start !== undefined && end !== undefined) {
-                range = `L${start}–L${end}`;
-            } else if (start !== undefined) {
-                range = `L${start}+`;
-            }
-        }
-        return { primary: path ?? item.toolName, secondary: range };
-    }
-
-    if (category === "search") {
-        const preview = extractToolArgPreview(item.toolName, input);
-        const scope = isJsonObject(input)
-            ? typeof input.path === "string"
-                ? input.path
-                : typeof input.SearchPath === "string"
-                  ? input.SearchPath
-                  : undefined
-            : undefined;
-        return {
-            primary: preview.length > 0 ? preview : item.toolName,
-            secondary: scope !== undefined && scope !== preview ? scope : undefined,
-        };
-    }
-
-    if (category === "event_wait" && isJsonObject(input)) {
-        const count = Array.isArray(input.events) ? input.events.length : 0;
-        const mode = typeof input.match === "string" ? input.match : "any";
-        return {
-            primary:
-                count > 0
-                    ? `Wait for ${mode} of ${count} ${count === 1 ? "event" : "events"}`
-                    : item.toolName,
-            secondary:
-                typeof input.timeoutMs === "number"
-                    ? `timeout ${formatDurationMs(input.timeoutMs)}`
-                    : undefined,
-        };
-    }
-
-    if (category === "trigger" && isJsonObject(input)) {
-        const label =
-            typeof input.label === "string"
-                ? input.label
-                : typeof input.triggerId === "string"
-                  ? input.triggerId
-                  : item.toolName;
-        return {
-            primary: label,
-            secondary: typeof input.cronExpr === "string" ? input.cronExpr : undefined,
-        };
-    }
-
-    if (category === "channel" && isJsonObject(input)) {
-        const target =
-            typeof input.channelId === "string"
-                ? input.channelId
-                : typeof input.bindingId === "string"
-                  ? input.bindingId
-                  : item.toolName;
-        const text =
-            typeof input.text === "string"
-                ? input.text.replace(/\s+/gu, " ").trim().slice(0, 60)
-                : undefined;
-        return { primary: target, secondary: text };
-    }
-
-    const fallbackPreview = extractToolArgPreview(item.toolName, input);
-    return {
-        primary: item.toolName,
-        secondary: fallbackPreview.length > 0 ? fallbackPreview : undefined,
-    };
-}
-
-function StructuredToolView({
-    item,
-    category,
-    defaultExpanded = false,
-    highlighted = false,
-    onOpenFile,
-}: SemanticToolViewProps & { category: SemanticToolKind }) {
-    const isRunning = item.status === "running";
-    const isFailed = item.status === "failed";
-    const [expanded, setExpanded] = useState(defaultExpanded || isFailed);
-
-    useEffect(() => {
-        if (defaultExpanded || isFailed) {
-            setExpanded(true);
-        }
-    }, [defaultExpanded, isFailed]);
-
-    const header = useMemo(() => getStructuredHeaderPreview(category, item), [category, item]);
-    const chips = useMemo(
-        () => summarizeSpecialToolChips(category, item.input),
-        [category, item.input],
-    );
-    const filePath = category === "read" ? extractToolFilePath(item.input) : undefined;
-    const durationText = formatDurationMs(item.durationMs);
-    const highlightClass = highlighted ? " step-item--highlighted" : "";
-
+    const [primary, secondary] = getStructuredPreview(cat, item);
+    const chips = buildToolChips(cat, item.input);
+    const filePath = cat === "file_read" ? Fmt.extractToolFilePath(item.input) : undefined;
     return (
-        <div
-            className={`tool-semantic-item${isFailed ? " tool-semantic-item--failed" : ""}${highlightClass}`}
-            data-item-id={item.id}
-            data-tool-name={item.toolName}
-            data-testid={`tool-item-${category}`}
-        >
-            <div className="tool-semantic-header-row">
-                <button
-                    type="button"
-                    className="tool-semantic-header"
-                    aria-expanded={expanded}
-                    title={item.toolName}
-                    onClick={() => setExpanded((prev) => !prev)}
-                >
-                    <span className="tool-semantic-header-left">
-                        <ChevronRightIcon
-                            size={11}
-                            className={`chevron-rot${expanded ? " chevron-rot--open" : ""}`}
-                        />
-                        <SemanticCategoryIcon category={category} size={12} />
-                        <span className="tool-semantic-path mono" dir="ltr">
-                            {header.primary}
+        <ToolRow
+            item={item}
+            testId={`tool-item-${cat}`}
+            expanded={expanded}
+            highlighted={highlighted}
+            openFilePath={filePath}
+            onOpenFile={onOpenFile}
+            onToggle={() => setExpanded((p) => !p)}
+            left={
+                <>
+                    <CategoryIcon category={cat} size={12} />
+                    <span className="tool-semantic-path mono" dir="ltr">
+                        {primary}
+                    </span>
+                    {secondary && (
+                        <span className="tool-semantic-secondary mono" dir="ltr">
+                            {secondary}
                         </span>
-                        {header.secondary !== undefined ? (
-                            <span className="tool-semantic-secondary mono" dir="ltr">
-                                {header.secondary}
-                            </span>
-                        ) : null}
-                    </span>
-                    <span className="tool-semantic-header-right">
-                        {isRunning ? (
-                            <span className="tool-status-running">
-                                <span className="thinking-pulse-dot" aria-hidden="true" />
-                                <span>Running</span>
-                            </span>
-                        ) : null}
-                        {durationText.length > 0 ? (
-                            <span className="tool-duration mono tabular-nums">{durationText}</span>
-                        ) : null}
-                        {isFailed ? (
-                            <Badge variant="rose" size="xs">
-                                failed
-                            </Badge>
-                        ) : null}
-                    </span>
-                </button>
-                {onOpenFile !== undefined && filePath !== undefined ? (
-                    <button
-                        type="button"
-                        className="tool-open-file-btn"
-                        title={`Open ${filePath}`}
-                        aria-label={`Open ${filePath}`}
-                        onClick={() => onOpenFile(filePath)}
-                    >
-                        <ArrowUpRightIcon size={12} />
-                    </button>
-                ) : null}
+                    )}
+                </>
+            }
+            right={runningTag("Running")}
+        >
+            <div className="tool-semantic-body">
+                {chips.length > 0 && (
+                    <div className="tool-kv-grid">
+                        {chips.map(([k, v], i) => (
+                            <div key={`${k}-${i}`} className="tool-kv-chip">
+                                <span className="tool-kv-key">{k}</span>
+                                <span className="tool-kv-val mono" dir="ltr">
+                                    {v}
+                                </span>
+                            </div>
+                        ))}
+                    </div>
+                )}
+                <ScrollableOutputViewport
+                    output={item.output}
+                    isRunning={running}
+                    error={item.error}
+                    exitCode={item.exitCode}
+                    emptyHint={
+                        item.status === "completed" && !chips.length ? "(completed)" : undefined
+                    }
+                />
+                <RawParamsToggle input={item.input} />
             </div>
-
-            {expanded ? (
-                <div className="tool-semantic-body">
-                    {chips.length > 0 ? (
-                        <div className="tool-kv-grid">
-                            {chips.map((chip, idx) => (
-                                <div key={`${chip.label}-${idx}`} className="tool-kv-chip">
-                                    <span className="tool-kv-key">{chip.label}</span>
-                                    <span className="tool-kv-val mono" dir="ltr">
-                                        {chip.value}
-                                    </span>
-                                </div>
-                            ))}
-                        </div>
-                    ) : null}
-
-                    <ScrollableOutputViewport
-                        output={item.output}
-                        isRunning={isRunning}
-                        error={item.error}
-                        exitCode={item.exitCode}
-                        emptyHint={
-                            item.status === "completed" && chips.length === 0
-                                ? "(completed)"
-                                : undefined
-                        }
-                    />
-
-                    <RawParametersToggle input={item.input} />
-                </div>
-            ) : null}
-        </div>
+        </ToolRow>
     );
-}
-
-function SemanticToolCallView(props: SemanticToolViewProps) {
-    const category = classifySemanticTool(props.item.toolName);
-    if (category === "command") {
-        return <ShellToolView {...props} />;
-    }
-    if (category === "edit") {
-        return <FileEditToolView {...props} />;
-    }
-    return <StructuredToolView {...props} category={category} />;
-}
-
-interface ReasoningRowViewProps {
-    item: ThinkingStepItem;
-    highlighted?: boolean;
-    timestampFormat?: TimestampFormatMode;
-    onOpenFile?: (path: string, line?: number) => void;
-    onRunCommand?: (command: string) => void;
 }
 
 function ReasoningRowView({
@@ -1025,34 +613,32 @@ function ReasoningRowView({
     timestampFormat = "locale",
     onOpenFile,
     onRunCommand,
-}: ReasoningRowViewProps) {
-    const isStreaming = item.streaming === true;
-    const [expanded, setExpanded] = useState(isStreaming || highlighted);
-    const prevStreamingRef = useRef(isStreaming);
+}: {
+    item: C.ThinkingStepItem;
+    highlighted?: boolean;
+    timestampFormat?: C.TimestampFormatMode;
+    onOpenFile?: (path: string, line?: number) => void;
+    onRunCommand?: (command: string) => void;
+}) {
+    const streaming = item.streaming === true;
+    const [expanded, setExpanded] = useState(streaming || highlighted);
+    const prevRef = useRef(streaming);
 
     useEffect(() => {
-        const prev = prevStreamingRef.current;
-        prevStreamingRef.current = isStreaming;
-        if (isStreaming && !prev) {
-            setExpanded(true);
-        } else if (!isStreaming && prev && !highlighted) {
-            setExpanded(false);
-        }
-    }, [isStreaming, highlighted]);
-
+        const prev = prevRef.current;
+        prevRef.current = streaming;
+        if (streaming && !prev) setExpanded(true);
+        else if (!streaming && prev && !highlighted) setExpanded(false);
+    }, [streaming, highlighted]);
     useEffect(() => {
-        if (highlighted) {
-            setExpanded(true);
-        }
+        if (highlighted) setExpanded(true);
     }, [highlighted]);
 
-    const preview = extractReasoningPreview(item.text);
-    const timeLabel = formatTimestamp(item.createdAt, timestampFormat);
-    const highlightClass = highlighted ? " step-item--highlighted" : "";
-
+    const preview = Fmt.extractReasoningPreview(item.text);
+    const time = Fmt.formatTimestamp(item.createdAt, timestampFormat);
     return (
         <div
-            className={`process-reasoning-row${isStreaming ? " process-reasoning-row--streaming" : ""}${highlightClass}`}
+            className={`process-reasoning-row${streaming ? " process-reasoning-row--streaming" : ""}${highlighted ? " step-item--highlighted" : ""}`}
             data-item-id={item.id}
             data-testid="reasoning-preview-row"
         >
@@ -1060,94 +646,84 @@ function ReasoningRowView({
                 type="button"
                 className="process-summary-line"
                 aria-expanded={expanded}
-                onClick={() => setExpanded((prev) => !prev)}
+                onClick={() => setExpanded((p) => !p)}
             >
                 <span className="process-summary-line-left">
-                    <BrainIcon size={13} className="process-summary-icon" />
-                    {isStreaming ? (
-                        <span className="thinking-pulse-dot" aria-hidden="true" />
-                    ) : null}
+                    <Ic.BrainIcon size={13} className="process-summary-icon" />
+                    {streaming && <span className="thinking-pulse-dot" aria-hidden="true" />}
                     <span className="process-reasoning-preview">
-                        {preview.length > 0 ? preview : isStreaming ? "Thinking..." : "Reasoning"}
+                        {preview || (streaming ? "Thinking..." : "Reasoning")}
                     </span>
                 </span>
                 <span className="process-summary-line-right">
-                    {timeLabel.length > 0 ? (
-                        <span className="process-summary-time tabular-nums">{timeLabel}</span>
-                    ) : null}
-                    <ChevronRightIcon
+                    {time && <span className="process-summary-time tabular-nums">{time}</span>}
+                    <Ic.ChevronRightIcon
                         size={12}
                         className={`chevron-rot${expanded ? " chevron-rot--open" : ""}`}
                     />
                 </span>
             </button>
-            {expanded ? (
+            {expanded && (
                 <div
-                    className={
-                        isStreaming
-                            ? "process-reasoning-body process-reasoning-body--live"
-                            : "process-reasoning-body"
-                    }
+                    className={`process-reasoning-body${streaming ? " process-reasoning-body--live" : ""}`}
                 >
                     <div className="step-thinking-md">
                         <MarkdownView
                             text={item.text}
-                            streaming={isStreaming}
+                            streaming={streaming}
                             compact
                             onOpenFile={onOpenFile}
                             onRunCommand={onRunCommand}
                         />
-                        {isStreaming ? (
+                        {streaming && (
                             <span className="streaming-cursor" aria-label="Streaming reasoning" />
-                        ) : null}
+                        )}
                     </div>
                 </div>
-            ) : null}
+            )}
         </div>
     );
 }
 
-function TasksSummaryRowView({ planSteps }: { planSteps: readonly ThreadPlanStep[] }) {
-    const hasInProgress = planSteps.some((step) => step.status === "in_progress");
-    const hasBlocked = planSteps.some((step) => step.status === "blocked");
-    const [expanded, setExpanded] = useState(hasInProgress || hasBlocked);
-
-    const doneCount = planSteps.filter((step) => step.status === "done").length;
-
+function TasksSummaryRow({ planSteps }: { planSteps: readonly C.ThreadPlanStep[] }) {
+    const [expanded, setExpanded] = useState(() =>
+        planSteps.some((s) => s.status === "in_progress" || s.status === "blocked"),
+    );
+    const done = planSteps.filter((s) => s.status === "done").length;
     return (
         <div className="process-tasks-row" data-testid="process-tasks-row">
             <button
                 type="button"
                 className="process-summary-line"
                 aria-expanded={expanded}
-                onClick={() => setExpanded((prev) => !prev)}
+                onClick={() => setExpanded((p) => !p)}
             >
                 <span className="process-summary-line-left">
-                    <ListChecksIcon size={13} className="process-summary-icon" />
+                    <Ic.ListChecksIcon size={13} className="process-summary-icon" />
                     <span className="process-summary-label tabular-nums">
-                        Tasks {doneCount}/{planSteps.length}
+                        Tasks {done}/{planSteps.length}
                     </span>
                 </span>
                 <span className="process-summary-line-right">
-                    <ChevronRightIcon
+                    <Ic.ChevronRightIcon
                         size={12}
                         className={`chevron-rot${expanded ? " chevron-rot--open" : ""}`}
                     />
                 </span>
             </button>
-            {expanded ? (
+            {expanded && (
                 <ul className="process-tasks-list" data-testid="process-tasks-list">
-                    {planSteps.map((step) => (
+                    {planSteps.map((s) => (
                         <li
-                            key={step.id}
-                            className={`process-task-step process-task-step--${step.status}`}
+                            key={s.id}
+                            className={`process-task-step process-task-step--${s.status}`}
                         >
-                            <span className="process-task-glyph" aria-label={step.status}>
-                                {step.status === "done" ? (
-                                    <CheckIcon size={11} />
-                                ) : step.status === "in_progress" ? (
+                            <span className="process-task-glyph" aria-label={s.status}>
+                                {s.status === "done" ? (
+                                    <Ic.CheckIcon size={11} />
+                                ) : s.status === "in_progress" ? (
                                     <span className="thinking-pulse-dot" aria-hidden="true" />
-                                ) : step.status === "blocked" ? (
+                                ) : s.status === "blocked" ? (
                                     <span className="process-task-blocked-mark" aria-hidden="true">
                                         !
                                     </span>
@@ -1155,26 +731,16 @@ function TasksSummaryRowView({ planSteps }: { planSteps: readonly ThreadPlanStep
                                     <span className="process-task-pending-dot" aria-hidden="true" />
                                 )}
                             </span>
-                            <span className="process-task-title">{step.title}</span>
-                            {step.detail !== undefined && step.detail.trim().length > 0 ? (
-                                <span className="process-task-detail">{step.detail}</span>
-                            ) : null}
+                            <span className="process-task-title">{s.title}</span>
+                            {s.detail?.trim() && (
+                                <span className="process-task-detail">{s.detail}</span>
+                            )}
                         </li>
                     ))}
                 </ul>
-            ) : null}
+            )}
         </div>
     );
-}
-
-interface ToolSubGroupViewProps {
-    groupId: string;
-    category: SemanticToolKind;
-    label: string;
-    items: readonly ToolCallStepItem[];
-    isLatestActive: boolean;
-    highlightedItemId?: string;
-    onOpenFile?: (path: string, line?: number) => void;
 }
 
 function ToolSubGroupView({
@@ -1185,29 +751,32 @@ function ToolSubGroupView({
     isLatestActive,
     highlightedItemId,
     onOpenFile,
-}: ToolSubGroupViewProps) {
-    const hasRunning = items.some((i) => i.status === "running");
-    const hasFailed = items.some((i) => i.status === "failed");
-    const containsHighlight =
-        highlightedItemId !== undefined && items.some((i) => i.id === highlightedItemId);
-    const shouldAutoExpand = isLatestActive || hasRunning || hasFailed || containsHighlight;
-
-    const [expanded, setExpanded] = useState(shouldAutoExpand);
-    const prevAutoRef = useRef(shouldAutoExpand);
-
-    useEffect(() => {
-        const prev = prevAutoRef.current;
-        prevAutoRef.current = shouldAutoExpand;
-        if (shouldAutoExpand && !prev) {
-            setExpanded(true);
-        }
-    }, [shouldAutoExpand]);
-
+}: {
+    groupId: string;
+    category: Fmt.SemanticToolKind;
+    label: string;
+    items: readonly C.ToolCallStepItem[];
+    isLatestActive: boolean;
+    highlightedItemId?: string;
+    onOpenFile?: (path: string, line?: number) => void;
+}) {
+    const running = items.some((i) => i.status === "running");
     const failedCount = items.filter((i) => i.status === "failed").length;
+    const auto =
+        isLatestActive ||
+        running ||
+        failedCount > 0 ||
+        (highlightedItemId !== undefined && items.some((i) => i.id === highlightedItemId));
+    const [expanded, setExpanded] = useState(auto);
+    const prevAuto = useRef(auto);
+    useEffect(() => {
+        if (auto && !prevAuto.current) setExpanded(true);
+        prevAuto.current = auto;
+    }, [auto]);
 
     return (
         <div
-            className={`tool-subgroup${hasFailed ? " tool-subgroup--failed" : ""}`}
+            className={`tool-subgroup${failedCount > 0 ? " tool-subgroup--failed" : ""}`}
             data-subgroup-id={groupId}
             data-testid={`tool-subgroup-${category}`}
         >
@@ -1215,52 +784,44 @@ function ToolSubGroupView({
                 type="button"
                 className="tool-subgroup-toggle"
                 aria-expanded={expanded}
-                onClick={() => setExpanded((prev) => !prev)}
+                onClick={() => setExpanded((p) => !p)}
             >
                 <span className="tool-subgroup-left">
-                    {category === "command" ? (
+                    {category === "shell" ? (
                         <span className="tool-shell-prompt-glyph" aria-hidden="true">
                             &gt;_
                         </span>
                     ) : (
-                        <SemanticCategoryIcon category={category} size={13} />
+                        <CategoryIcon category={category} size={13} />
                     )}
                     <span className="tool-subgroup-label">{label}</span>
-                    {hasRunning ? <span className="thinking-pulse-dot" aria-hidden="true" /> : null}
-                    {failedCount > 0 ? (
-                        <Badge variant="rose" size="xs">
-                            {failedCount} failed
-                        </Badge>
-                    ) : null}
+                    {running && <span className="thinking-pulse-dot" aria-hidden="true" />}
+                    {failedCount > 0 && <Tag variant="rose">{failedCount} failed</Tag>}
                 </span>
-                <ChevronRightIcon
+                <Ic.ChevronRightIcon
                     size={12}
                     className={`chevron-rot${expanded ? " chevron-rot--open" : ""}`}
                 />
             </button>
-
-            {expanded ? (
+            {expanded && (
                 <div className="tool-subgroup-body">
-                    {items.map((toolItem, idx) => {
-                        const isLast = idx === items.length - 1;
-                        const autoExpandItem =
-                            items.length === 1 ||
-                            toolItem.status === "running" ||
-                            toolItem.status === "failed" ||
-                            highlightedItemId === toolItem.id ||
-                            (isLatestActive && isLast);
-                        return (
-                            <SemanticToolCallView
-                                key={toolItem.id}
-                                item={toolItem}
-                                defaultExpanded={autoExpandItem}
-                                highlighted={highlightedItemId === toolItem.id}
-                                onOpenFile={onOpenFile}
-                            />
-                        );
-                    })}
+                    {items.map((ti, idx) => (
+                        <SemanticToolCallView
+                            key={ti.id}
+                            item={ti}
+                            defaultExpanded={
+                                items.length === 1 ||
+                                ti.status === "running" ||
+                                ti.status === "failed" ||
+                                highlightedItemId === ti.id ||
+                                (isLatestActive && idx === items.length - 1)
+                            }
+                            highlighted={highlightedItemId === ti.id}
+                            onOpenFile={onOpenFile}
+                        />
+                    ))}
                 </div>
-            ) : null}
+            )}
         </div>
     );
 }
@@ -1278,131 +839,81 @@ export function StepItemView({
     onOpenFile,
     onRunCommand,
 }: StepItemViewProps) {
-    const [copiedMarkdown, setCopiedMarkdown] = useState(false);
-    const copyTimerRef = useRef<number | null>(null);
-
-    useEffect(() => {
-        return () => {
-            if (copyTimerRef.current !== null) {
-                window.clearTimeout(copyTimerRef.current);
-            }
-        };
-    }, []);
-
-    const highlightClass = highlighted ? " step-item--highlighted" : "";
+    const { copied: copiedMd, copy: copyMd } = useCopyFeedback();
+    const hl = highlighted ? " step-item--highlighted" : "";
 
     switch (item.kind) {
         case "user_message":
             return (
-                <div className={`step-user${highlightClass}`} data-item-id={item.id} dir="auto">
+                <div className={`step-user${hl}`} data-item-id={item.id} dir="auto">
                     <div className="step-user-text">{item.text}</div>
-                    {item.attachments !== undefined && item.attachments.length > 0 ? (
+                    {item.attachments && item.attachments.length > 0 && (
                         <div className="step-user-attachments">
-                            {item.attachments.map((att, idx) => (
-                                <Badge key={`${att.name}-${idx}`} variant="neutral" size="xs" mono>
-                                    {att.name}
-                                </Badge>
+                            {item.attachments.map((a, i) => (
+                                <Tag key={`${a.name}-${i}`} mono>
+                                    {a.name}
+                                </Tag>
                             ))}
                         </div>
-                    ) : null}
+                    )}
                     <div className="step-user-meta tabular-nums">
-                        {formatTimestamp(item.createdAt, timestampFormat)}
+                        {Fmt.formatTimestamp(item.createdAt, timestampFormat)}
                     </div>
                 </div>
             );
 
         case "assistant_message": {
-            const isStreaming = item.streaming === true;
-            const timeLabel = formatTimestamp(item.createdAt, timestampFormat);
-            const showRestoreButton =
-                showTurnFooter &&
-                turn !== undefined &&
-                turn.checkpointRef !== undefined &&
-                onRollbackTurn !== undefined;
-
-            const turnUsage =
-                !isStreaming && showTurnFooter && turn !== undefined ? turn.tokenUsage : undefined;
-            const turnDurationMs = (() => {
-                if (turn === undefined || turn.finishedAt === undefined) {
-                    return undefined;
-                }
-                const startMs = Date.parse(turn.startedAt);
-                const endMs = Date.parse(turn.finishedAt);
-                if (Number.isNaN(startMs) || Number.isNaN(endMs) || endMs < startMs) {
-                    return undefined;
-                }
-                return endMs - startMs;
-            })();
-            const cacheHitPct =
-                turnUsage !== undefined
-                    ? computeCacheHitPct(turnUsage.inputTokens, turnUsage.cachedTokens)
+            const streaming = item.streaming === true;
+            const time = Fmt.formatTimestamp(item.createdAt, timestampFormat);
+            const showRestore = Boolean(showTurnFooter && turn?.checkpointRef && onRollbackTurn);
+            const usage = !streaming && showTurnFooter ? turn?.tokenUsage : undefined;
+            const durMs = turn?.finishedAt
+                ? Math.max(0, Date.parse(turn.finishedAt) - Date.parse(turn.startedAt))
+                : undefined;
+            const validDur =
+                durMs !== undefined && !Number.isNaN(durMs) && durMs > 0 ? durMs : undefined;
+            const cachePct = usage
+                ? Fmt.computeCacheHitPct(usage.inputTokens, usage.cachedTokens)
+                : undefined;
+            const tps =
+                usage && usage.outputTokens > 0 && validDur && validDur > 200
+                    ? Math.round(usage.outputTokens / (validDur / 1000))
                     : undefined;
-            const tokensPerSec =
-                turnUsage !== undefined &&
-                turnUsage.outputTokens > 0 &&
-                turnDurationMs !== undefined &&
-                turnDurationMs > 200
-                    ? Math.round(turnUsage.outputTokens / (turnDurationMs / 1000))
-                    : undefined;
-            const showTurnTelemetry =
-                turnUsage !== undefined &&
-                (cacheHitPct !== undefined ||
-                    (tokensPerSec !== undefined && tokensPerSec > 0) ||
-                    (turnDurationMs !== undefined && turnDurationMs > 0));
-
-            const handleCopyMarkdown = (): void => {
-                if (typeof navigator !== "undefined" && navigator.clipboard !== undefined) {
-                    void navigator.clipboard.writeText(item.text).then(
-                        () => {
-                            setCopiedMarkdown(true);
-                            if (copyTimerRef.current !== null) {
-                                window.clearTimeout(copyTimerRef.current);
-                            }
-                            copyTimerRef.current = window.setTimeout(() => {
-                                setCopiedMarkdown(false);
-                                copyTimerRef.current = null;
-                            }, 1600);
-                        },
-                        () => undefined,
-                    );
-                }
-            };
+            const showTel = Boolean(
+                usage && (cachePct !== undefined || (tps && tps > 0) || validDur),
+            );
 
             return (
-                <div className={`step-assistant${highlightClass}`} data-item-id={item.id}>
+                <div className={`step-assistant${hl}`} data-item-id={item.id}>
                     <MarkdownView
                         text={item.text}
-                        streaming={isStreaming}
+                        streaming={streaming}
                         onOpenFile={onOpenFile}
                         onRunCommand={onRunCommand}
                     />
-                    {isStreaming ? (
-                        <span className="streaming-cursor" aria-label="Streaming" />
-                    ) : null}
-                    {!isStreaming || showRestoreButton ? (
+                    {streaming && <span className="streaming-cursor" aria-label="Streaming" />}
+                    {(!streaming || showRestore) && (
                         <div className="step-assistant-footer">
                             <div
-                                className={`step-assistant-actions${copiedMarkdown || showRestoreButton ? " step-assistant-actions--visible" : ""}`}
+                                className={`step-assistant-actions${copiedMd || showRestore ? " step-assistant-actions--visible" : ""}`}
                             >
-                                {!isStreaming && item.text.length > 0 ? (
+                                {!streaming && item.text && (
                                     <button
                                         type="button"
-                                        className={`step-assistant-action-btn${copiedMarkdown ? " step-assistant-action-btn--copied" : ""}`}
-                                        aria-label={
-                                            copiedMarkdown ? "Copied markdown" : "Copy markdown"
-                                        }
-                                        title={copiedMarkdown ? "Copied markdown" : "Copy markdown"}
-                                        onClick={handleCopyMarkdown}
+                                        className={`step-assistant-action-btn${copiedMd ? " step-assistant-action-btn--copied" : ""}`}
+                                        aria-label={copiedMd ? "Copied markdown" : "Copy markdown"}
+                                        title={copiedMd ? "Copied markdown" : "Copy markdown"}
+                                        onClick={() => copyMd(item.text)}
                                     >
-                                        {copiedMarkdown ? (
-                                            <CheckIcon size={12} />
+                                        {copiedMd ? (
+                                            <Ic.CheckIcon size={12} />
                                         ) : (
-                                            <CopyIcon size={12} />
+                                            <Ic.CopyIcon size={12} />
                                         )}
-                                        <span>{copiedMarkdown ? "Copied" : "Copy"}</span>
+                                        <span>{copiedMd ? "Copied" : "Copy"}</span>
                                     </button>
-                                ) : null}
-                                {showRestoreButton ? (
+                                )}
+                                {showRestore && turn && onRollbackTurn && (
                                     <button
                                         type="button"
                                         className="turn-restore-btn"
@@ -1414,48 +925,46 @@ export function StepItemView({
                                         }
                                         onClick={() => onRollbackTurn(turn.id)}
                                     >
-                                        <RotateCcwIcon size={12} />
+                                        <Ic.RotateCcwIcon size={12} />
                                         <span>Restore checkpoint</span>
                                     </button>
-                                ) : null}
+                                )}
                             </div>
                             <div className="step-assistant-meta">
-                                {showTurnTelemetry && turnUsage !== undefined ? (
+                                {showTel && usage && (
                                     <div
                                         className="step-turn-telemetry"
                                         data-testid="turn-telemetry"
                                     >
-                                        {cacheHitPct !== undefined ? (
+                                        {cachePct !== undefined && (
                                             <span
                                                 className="turn-telemetry-pill turn-telemetry-pill--cache tabular-nums"
-                                                title={`Prompt cache hit rate: ${cacheHitPct}% (${formatCompactNumber(turnUsage.cachedTokens ?? 0)} cached)`}
+                                                title={`Prompt cache hit rate: ${cachePct}% (${Fmt.formatCompactNumber(usage.cachedTokens ?? 0)} cached)`}
                                             >
-                                                Cache {cacheHitPct}%
+                                                Cache {cachePct}%
                                             </span>
-                                        ) : null}
-                                        {tokensPerSec !== undefined && tokensPerSec > 0 ? (
+                                        )}
+                                        {tps !== undefined && tps > 0 && (
                                             <span
                                                 className="turn-telemetry-pill tabular-nums"
-                                                title={`${turnUsage.outputTokens.toLocaleString()} output tokens`}
+                                                title={`${usage.outputTokens.toLocaleString()} output tokens`}
                                             >
-                                                {tokensPerSec} tok/s
+                                                {tps} tok/s
                                             </span>
-                                        ) : null}
-                                        {turnDurationMs !== undefined && turnDurationMs > 0 ? (
+                                        )}
+                                        {validDur !== undefined && (
                                             <span className="turn-telemetry-pill tabular-nums">
-                                                {formatDurationMs(turnDurationMs)}
+                                                {Fmt.formatDurationMs(validDur)}
                                             </span>
-                                        ) : null}
+                                        )}
                                     </div>
-                                ) : null}
-                                {!isStreaming && timeLabel.length > 0 ? (
-                                    <span className="step-assistant-time tabular-nums">
-                                        {timeLabel}
-                                    </span>
-                                ) : null}
+                                )}
+                                {!streaming && time && (
+                                    <span className="step-assistant-time tabular-nums">{time}</span>
+                                )}
                             </div>
                         </div>
-                    ) : null}
+                    )}
                 </div>
             );
         }
@@ -1470,7 +979,6 @@ export function StepItemView({
                     onRunCommand={onRunCommand}
                 />
             );
-
         case "tool_call":
             return (
                 <SemanticToolCallView
@@ -1479,93 +987,78 @@ export function StepItemView({
                     onOpenFile={onOpenFile}
                 />
             );
-
         case "agent_event":
             return (
-                <div className={`step-agent-event${highlightClass}`} data-item-id={item.id}>
+                <div className={`step-agent-event${hl}`} data-item-id={item.id}>
                     <div className="step-agent-event-main">
-                        <UsersIcon size={13} style={{ color: "var(--text-muted)" }} />
+                        <Ic.UsersIcon size={13} style={{ color: "var(--text-muted)" }} />
                         <span className="step-source-tag mono">{item.eventKind}</span>
                         <span className="step-agent-summary">{item.summary}</span>
                     </div>
-                    <Button
-                        variant="ghost"
-                        size="xs"
-                        onClick={() => onJumpToPath(item.targetPath)}
-                        dir="ltr"
-                    >
+                    <Btn dir="ltr" onClick={() => onJumpToPath(item.targetPath)}>
                         <span className="mono">{item.targetPath}</span>
-                        <ArrowUpRightIcon size={12} />
-                    </Button>
+                        <Ic.ArrowUpRightIcon size={12} />
+                    </Btn>
                 </div>
             );
-
         case "diff_summary": {
-            const totalAdd = item.files.reduce((sum, file) => sum + file.additions, 0);
-            const totalDel = item.files.reduce((sum, file) => sum + file.deletions, 0);
+            const add = item.files.reduce((s, f) => s + f.additions, 0);
+            const del = item.files.reduce((s, f) => s + f.deletions, 0);
             return (
-                <div className={`step-diff-card${highlightClass}`} data-item-id={item.id}>
+                <div className={`step-diff-card${hl}`} data-item-id={item.id}>
                     <div className="step-diff-header">
                         <div className="step-diff-title">
-                            <FileDiffIcon size={13} />
+                            <Ic.FileDiffIcon size={13} />
                             <span>
                                 {item.files.length} {item.files.length === 1 ? "file" : "files"}{" "}
                                 changed
                             </span>
                             <span className="diff-stats tabular-nums">
-                                <span className="diff-add-stat">+{totalAdd}</span>
-                                <span className="diff-del-stat">-{totalDel}</span>
+                                <span className="diff-add-stat">+{add}</span>
+                                <span className="diff-del-stat">-{del}</span>
                             </span>
                         </div>
-                        <Button variant="secondary" size="xs" onClick={onOpenDiffTab}>
-                            <span>Inspect Diff</span>
-                            <ArrowUpRightIcon size={12} />
-                        </Button>
+                        <Btn onClick={onOpenDiffTab}>
+                            Inspect Diff <Ic.ArrowUpRightIcon size={12} />
+                        </Btn>
                     </div>
-                    {item.files.slice(0, 6).map((file) => (
-                        <div key={file.path} className="step-diff-file-row" dir="ltr">
-                            <span className="step-diff-file-name">{file.path}</span>
+                    {item.files.slice(0, 6).map((f) => (
+                        <div key={f.path} className="step-diff-file-row" dir="ltr">
+                            <span className="step-diff-file-name">{f.path}</span>
                             <span className="diff-stats tabular-nums">
-                                <span className="diff-add-stat">+{file.additions}</span>
-                                <span className="diff-del-stat">-{file.deletions}</span>
+                                <span className="diff-add-stat">+{f.additions}</span>
+                                <span className="diff-del-stat">-{f.deletions}</span>
                             </span>
                         </div>
                     ))}
                 </div>
             );
         }
-
         case "approval": {
-            const statusVariant: BadgeVariant =
+            const v: BadgeVariant =
                 item.status === "approved"
                     ? "emerald"
                     : item.status === "denied"
                       ? "rose"
                       : "amber";
             return (
-                <div className={`process-approval-row${highlightClass}`} data-item-id={item.id}>
+                <div className={`process-approval-row${hl}`} data-item-id={item.id}>
                     <span className="tool-semantic-header-left">
-                        <ShieldAlertIcon size={12} style={{ color: "var(--accent-amber)" }} />
+                        <Ic.ShieldAlertIcon size={12} style={{ color: "var(--accent-amber)" }} />
                         <span className="mono step-tool-name">{item.toolName}</span>
                         <span className="step-agent-summary">{item.summary}</span>
                     </span>
-                    <Badge variant={statusVariant} size="xs">
-                        {item.decision ?? item.status}
-                    </Badge>
+                    <Tag variant={v}>{item.decision ?? item.status}</Tag>
                 </div>
             );
         }
-
-        case "system_notice": {
-            const levelClass =
-                item.level === "error"
-                    ? " step-notice--error"
-                    : item.level === "warning"
-                      ? " step-notice--warning"
-                      : "";
+        case "system_notice":
             return (
-                <div className={`step-notice${levelClass}${highlightClass}`} data-item-id={item.id}>
-                    <Badge
+                <div
+                    className={`step-notice${item.level === "error" ? " step-notice--error" : item.level === "warning" ? " step-notice--warning" : ""}${hl}`}
+                    data-item-id={item.id}
+                >
+                    <Tag
                         variant={
                             item.level === "error"
                                 ? "rose"
@@ -1573,25 +1066,23 @@ export function StepItemView({
                                   ? "amber"
                                   : "neutral"
                         }
-                        size="xs"
                     >
                         {item.level}
-                    </Badge>
+                    </Tag>
                     <span>{item.text}</span>
                 </div>
             );
-        }
     }
 }
 
 export interface TurnProcessGroupProps {
     groupId: string;
-    items: readonly StepItem[];
+    items: readonly C.StepItem[];
     isLive: boolean;
-    turn?: TurnRecord;
-    planSteps?: readonly ThreadPlanStep[];
-    toolCallVisibility?: ToolCallVisibility;
-    timestampFormat?: TimestampFormatMode;
+    turn?: C.TurnRecord;
+    planSteps?: readonly C.ThreadPlanStep[];
+    toolCallVisibility?: C.ToolCallVisibility;
+    timestampFormat?: C.TimestampFormatMode;
     forceExpanded?: boolean;
     highlightedItemId?: string;
     onJumpToPath: (path: string) => void;
@@ -1599,7 +1090,6 @@ export interface TurnProcessGroupProps {
     onOpenFile?: (path: string, line?: number) => void;
     onRunCommand?: (command: string) => void;
 }
-
 export type TurnWorkGroupProps = TurnProcessGroupProps;
 export type TurnFoldProps = TurnProcessGroupProps;
 
@@ -1618,115 +1108,87 @@ export function TurnProcessGroup({
     onOpenFile,
     onRunCommand,
 }: TurnProcessGroupProps) {
-    const visibleGroupItems = useMemo(() => {
-        if (toolCallVisibility === "showAll") {
-            return items;
-        }
-        return items.filter((entry) => {
-            if (toolCallVisibility === "hideSuccessful") {
-                return !(entry.kind === "tool_call" && entry.status === "completed");
-            }
-            if (toolCallVisibility === "hideAll") {
-                return entry.kind !== "tool_call";
-            }
-            return false;
-        });
-    }, [items, toolCallVisibility]);
-
-    const hasFailedTool = visibleGroupItems.some(
-        (i) => i.kind === "tool_call" && i.status === "failed",
+    const visibleItems = useMemo(
+        () =>
+            toolCallVisibility === "showAll"
+                ? items
+                : items.filter((e) =>
+                      toolCallVisibility === "hideSuccessful"
+                          ? !(e.kind === "tool_call" && e.status === "completed")
+                          : toolCallVisibility === "hideAll"
+                            ? e.kind !== "tool_call"
+                            : false,
+                  ),
+        [items, toolCallVisibility],
     );
-    const isActive = isLive || isTurnActivelyRunning(turn);
 
-    const [manualExpanded, setManualExpanded] = useState(isActive || hasFailedTool);
-    const prevIsActiveRef = useRef<boolean>(isActive);
-    const prevHasFailedToolRef = useRef<boolean>(hasFailedTool);
-
+    const hasFailed = visibleItems.some((i) => i.kind === "tool_call" && i.status === "failed");
+    const isActive = isLive || Fmt.isTurnActivelyRunning(turn);
+    const [manualExp, setManualExp] = useState(isActive || hasFailed);
+    const prevActiveRef = useRef(isActive);
+    const prevFailedRef = useRef(hasFailed);
     const summaryRef = useRef<HTMLSpanElement | null>(null);
-    const itemsRef = useRef(visibleGroupItems);
-    itemsRef.current = visibleGroupItems;
+    const itemsRef = useRef(visibleItems);
+    itemsRef.current = visibleItems;
     const turnRef = useRef(turn);
     turnRef.current = turn;
 
     useEffect(() => {
-        const prevActive = prevIsActiveRef.current;
-        prevIsActiveRef.current = isActive;
-        if (isActive && !prevActive) {
-            setManualExpanded(true);
-        } else if (!isActive && prevActive && !hasFailedTool) {
-            setManualExpanded(false);
-        }
-    }, [isActive, hasFailedTool]);
+        if (isActive && !prevActiveRef.current) setManualExp(true);
+        else if (!isActive && prevActiveRef.current && !hasFailed) setManualExp(false);
+        prevActiveRef.current = isActive;
+    }, [isActive, hasFailed]);
+    useEffect(() => {
+        if (hasFailed && !prevFailedRef.current) setManualExp(true);
+        prevFailedRef.current = hasFailed;
+    }, [hasFailed]);
 
     useEffect(() => {
-        const prev = prevHasFailedToolRef.current;
-        prevHasFailedToolRef.current = hasFailedTool;
-        if (hasFailedTool && !prev) {
-            setManualExpanded(true);
-        }
-    }, [hasFailedTool]);
-
-    // Update live elapsed summary directly via DOM ref so the expanded tool subtree does not re-render every second.
-    useEffect(() => {
-        if (!isActive || visibleGroupItems.length === 0) {
-            return undefined;
-        }
-        const updateSummaryDom = (): void => {
-            const el = summaryRef.current;
-            if (el === null) {
-                return;
-            }
-            const liveMs = computeWorkGroupElapsedMs(itemsRef.current, turnRef.current, Date.now());
-            const liveElapsedText =
-                liveMs !== undefined ? formatElapsedDuration(liveMs, { live: true }) : undefined;
-            el.textContent = summarizeWorkGroup(itemsRef.current, true, liveElapsedText);
+        if (!isActive || !visibleItems.length) return undefined;
+        const tick = () => {
+            if (!summaryRef.current) return;
+            const ms = Fmt.computeWorkGroupElapsedMs(itemsRef.current, turnRef.current, Date.now());
+            summaryRef.current.textContent = Fmt.summarizeWorkGroup(
+                itemsRef.current,
+                true,
+                ms !== undefined ? Fmt.formatElapsedDuration(ms, { live: true }) : undefined,
+            );
         };
-        updateSummaryDom();
-        const intervalId = window.setInterval(updateSummaryDom, 1000);
-        return () => {
-            window.clearInterval(intervalId);
-        };
-    }, [isActive, visibleGroupItems.length]);
+        tick();
+        const id = window.setInterval(tick, 1000);
+        return () => window.clearInterval(id);
+    }, [isActive, visibleItems.length]);
 
-    const segments = useMemo(() => groupProcessSegments(visibleGroupItems), [visibleGroupItems]);
+    const segments = useMemo(() => Fmt.groupProcessSegments(visibleItems), [visibleItems]);
+    if (!visibleItems.length) return null;
 
-    if (visibleGroupItems.length === 0) {
-        return null;
-    }
-
-    const expanded = manualExpanded || forceExpanded;
-    const elapsedMs = computeWorkGroupElapsedMs(
-        visibleGroupItems,
+    const expanded = manualExp || forceExpanded;
+    const elapsedMs = Fmt.computeWorkGroupElapsedMs(
+        visibleItems,
         turn,
         isActive ? Date.now() : undefined,
     );
-    const elapsedText =
-        elapsedMs !== undefined ? formatElapsedDuration(elapsedMs, { live: isActive }) : undefined;
-    const headerSummary = summarizeWorkGroup(visibleGroupItems, isActive, elapsedText);
-    const semanticSummary = summarizeWorkGroupSemantic(visibleGroupItems);
+    const headerSummary = Fmt.summarizeWorkGroup(
+        visibleItems,
+        isActive,
+        elapsedMs !== undefined
+            ? Fmt.formatElapsedDuration(elapsedMs, { live: isActive })
+            : undefined,
+    );
+    const semanticSummary = Fmt.summarizeWorkGroupSemantic(visibleItems);
 
-    // Split leading thinking items into top summary rows so Codex-style summary stack appears at top without duplication.
-    let leadingThinkingEnd = 0;
-    while (
-        leadingThinkingEnd < segments.length &&
-        segments[leadingThinkingEnd].kind === "thinking"
-    ) {
-        leadingThinkingEnd += 1;
-    }
-    const leadingThinking = segments.slice(0, leadingThinkingEnd);
-    const timelineSegments = segments.slice(leadingThinkingEnd);
-
-    const hasNonThinkingActions = visibleGroupItems.some((entry) => entry.kind !== "thinking");
-    const showActivitySummary = hasNonThinkingActions && semanticSummary.length > 0;
-    const hasPlanSteps = planSteps !== undefined && planSteps.length > 0;
-
-    let lastToolGroupIndex = -1;
-    for (let i = timelineSegments.length - 1; i >= 0; i -= 1) {
-        if (timelineSegments[i].kind === "tool_group") {
-            lastToolGroupIndex = i;
+    let leadEnd = 0;
+    while (leadEnd < segments.length && segments[leadEnd].kind === "thinking") leadEnd += 1;
+    const leadThinking = segments.slice(0, leadEnd);
+    const timeline = segments.slice(leadEnd);
+    const showActivity =
+        visibleItems.some((e) => e.kind !== "thinking") && Boolean(semanticSummary);
+    let lastToolIdx = -1;
+    for (let i = timeline.length - 1; i >= 0; i -= 1)
+        if (timeline[i].kind === "tool_group") {
+            lastToolIdx = i;
             break;
         }
-    }
 
     return (
         <div
@@ -1738,140 +1200,124 @@ export function TurnProcessGroup({
                 type="button"
                 className={`work-group-toggle turn-process-toggle${isActive ? " work-group-toggle--live" : ""}`}
                 aria-expanded={expanded}
-                title={semanticSummary.length > 0 ? semanticSummary : headerSummary}
-                onClick={() => setManualExpanded((prev) => !prev)}
+                title={semanticSummary || headerSummary}
+                onClick={() => setManualExp((p) => !p)}
             >
                 <span className="work-group-primary">
-                    {isActive ? <span className="status-dot status-dot--running" /> : null}
+                    {isActive && <span className="status-dot status-dot--running" />}
                     <span ref={summaryRef} className="work-group-summary">
                         {headerSummary}
                     </span>
-                    <ChevronRightIcon
+                    <Ic.ChevronRightIcon
                         size={13}
                         className={`chevron-rot${expanded ? " chevron-rot--open" : ""}`}
                     />
                 </span>
             </button>
-
             <div className={`accordion-panel${expanded ? " accordion-panel--open" : ""}`}>
                 <div className="accordion-panel-inner">
-                    {expanded ? (
+                    {expanded && (
                         <div className="work-group-body turn-process-body">
-                            {leadingThinking.length > 0 || hasPlanSteps || showActivitySummary ? (
+                            {(leadThinking.length > 0 ||
+                                (planSteps?.length ?? 0) > 0 ||
+                                showActivity) && (
                                 <div className="process-summary-stack">
-                                    {leadingThinking.map((seg) =>
-                                        seg.kind === "thinking" ? (
+                                    {leadThinking.map((s) =>
+                                        s.kind === "thinking" ? (
                                             <ReasoningRowView
-                                                key={seg.item.id}
-                                                item={seg.item}
-                                                highlighted={highlightedItemId === seg.item.id}
+                                                key={s.item.id}
+                                                item={s.item}
+                                                highlighted={highlightedItemId === s.item.id}
                                                 timestampFormat={timestampFormat}
                                                 onOpenFile={onOpenFile}
                                                 onRunCommand={onRunCommand}
                                             />
                                         ) : null,
                                     )}
-                                    {hasPlanSteps ? (
-                                        <TasksSummaryRowView planSteps={planSteps} />
-                                    ) : null}
-                                    {showActivitySummary ? (
+                                    {planSteps && planSteps.length > 0 && (
+                                        <TasksSummaryRow planSteps={planSteps} />
+                                    )}
+                                    {showActivity && (
                                         <div
                                             className="process-activity-summary"
                                             data-testid="process-activity-summary"
                                         >
-                                            <WrenchIcon
+                                            <Ic.WrenchIcon
                                                 size={13}
                                                 className="process-summary-icon"
                                             />
                                             <span>{semanticSummary}</span>
                                         </div>
-                                    ) : null}
+                                    )}
                                 </div>
-                            ) : null}
-
-                            {timelineSegments.length > 0 ? (
+                            )}
+                            {timeline.length > 0 && (
                                 <div className="process-timeline">
-                                    {timelineSegments.map((seg, segIdx) => {
-                                        switch (seg.kind) {
-                                            case "thinking":
-                                                return (
-                                                    <ReasoningRowView
-                                                        key={seg.item.id}
-                                                        item={seg.item}
-                                                        highlighted={
-                                                            highlightedItemId === seg.item.id
-                                                        }
-                                                        timestampFormat={timestampFormat}
+                                    {timeline.map((s, idx) => {
+                                        if (s.kind === "thinking")
+                                            return (
+                                                <ReasoningRowView
+                                                    key={s.item.id}
+                                                    item={s.item}
+                                                    highlighted={highlightedItemId === s.item.id}
+                                                    timestampFormat={timestampFormat}
+                                                    onOpenFile={onOpenFile}
+                                                    onRunCommand={onRunCommand}
+                                                />
+                                            );
+                                        if (s.kind === "commentary")
+                                            return (
+                                                <div
+                                                    key={s.item.id}
+                                                    className={`process-commentary${highlightedItemId === s.item.id ? " step-item--highlighted" : ""}`}
+                                                    data-item-id={s.item.id}
+                                                    data-testid="process-commentary"
+                                                >
+                                                    <MarkdownView
+                                                        text={s.item.text}
+                                                        streaming={s.item.streaming === true}
+                                                        compact
                                                         onOpenFile={onOpenFile}
                                                         onRunCommand={onRunCommand}
                                                     />
-                                                );
-                                            case "commentary":
-                                                return (
-                                                    <div
-                                                        key={seg.item.id}
-                                                        className={`process-commentary${
-                                                            highlightedItemId === seg.item.id
-                                                                ? " step-item--highlighted"
-                                                                : ""
-                                                        }`}
-                                                        data-item-id={seg.item.id}
-                                                        data-testid="process-commentary"
-                                                    >
-                                                        <MarkdownView
-                                                            text={seg.item.text}
-                                                            streaming={seg.item.streaming === true}
-                                                            compact
-                                                            onOpenFile={onOpenFile}
-                                                            onRunCommand={onRunCommand}
+                                                    {s.item.streaming && (
+                                                        <span
+                                                            className="streaming-cursor"
+                                                            aria-label="Streaming commentary"
                                                         />
-                                                        {seg.item.streaming === true ? (
-                                                            <span
-                                                                className="streaming-cursor"
-                                                                aria-label="Streaming commentary"
-                                                            />
-                                                        ) : null}
-                                                    </div>
-                                                );
-                                            case "tool_group":
-                                                return (
-                                                    <ToolSubGroupView
-                                                        key={seg.id}
-                                                        groupId={seg.id}
-                                                        category={seg.category}
-                                                        label={seg.label}
-                                                        items={seg.items}
-                                                        isLatestActive={
-                                                            isActive &&
-                                                            segIdx === lastToolGroupIndex
-                                                        }
-                                                        highlightedItemId={highlightedItemId}
-                                                        onOpenFile={onOpenFile}
-                                                    />
-                                                );
-                                            case "agent_event":
-                                            case "diff_summary":
-                                            case "approval":
-                                                return (
-                                                    <StepItemView
-                                                        key={seg.item.id}
-                                                        item={seg.item}
-                                                        highlighted={
-                                                            highlightedItemId === seg.item.id
-                                                        }
-                                                        timestampFormat={timestampFormat}
-                                                        onJumpToPath={onJumpToPath}
-                                                        onOpenDiffTab={onOpenDiffTab}
-                                                        onOpenFile={onOpenFile}
-                                                        onRunCommand={onRunCommand}
-                                                    />
-                                                );
-                                        }
+                                                    )}
+                                                </div>
+                                            );
+                                        if (s.kind === "tool_group")
+                                            return (
+                                                <ToolSubGroupView
+                                                    key={s.id}
+                                                    groupId={s.id}
+                                                    category={s.category}
+                                                    label={s.label}
+                                                    items={s.items}
+                                                    isLatestActive={isActive && idx === lastToolIdx}
+                                                    highlightedItemId={highlightedItemId}
+                                                    onOpenFile={onOpenFile}
+                                                />
+                                            );
+                                        return (
+                                            <StepItemView
+                                                key={s.item.id}
+                                                item={s.item}
+                                                highlighted={highlightedItemId === s.item.id}
+                                                timestampFormat={timestampFormat}
+                                                onJumpToPath={onJumpToPath}
+                                                onOpenDiffTab={onOpenDiffTab}
+                                                onOpenFile={onOpenFile}
+                                                onRunCommand={onRunCommand}
+                                            />
+                                        );
                                     })}
                                 </div>
-                            ) : null}
+                            )}
                         </div>
-                    ) : null}
+                    )}
                 </div>
             </div>
         </div>

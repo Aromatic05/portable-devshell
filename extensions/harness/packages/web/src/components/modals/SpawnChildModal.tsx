@@ -1,46 +1,41 @@
-import type {
-    DriverStatusEntry,
-    ExecutionMode,
-    ThreadRecord,
-} from "@portable-devshell/harness-contracts";
-import { useEffect, useRef, useState, type FormEvent } from "react";
-import { formatDriverLabel } from "../../lib/format.js";
+import { pickPreferredDriverId } from "@portable-devshell/harness-client-runtime";
+import type * as C from "@portable-devshell/harness-contracts";
+import { useEffect, useMemo, useRef, type FormEvent } from "react";
 import { Badge } from "../ui/Badge.js";
-import { Button } from "../ui/Button.js";
 import { Dialog } from "../ui/Dialog.js";
-import { ProviderGlyph } from "../ui/Icons.js";
-import { Input, Textarea } from "../ui/Input.js";
-import { PopoverMenu, type PopoverMenuOption } from "../ui/PopoverMenu.js";
-import { Switch } from "../ui/Switch.js";
-import { pickPreferredDriverId } from "./NewProjectModal.js";
-
-function resolveSpawnDriverId(
-    parentThread: ThreadRecord,
-    drivers: readonly DriverStatusEntry[],
-): string {
-    const parentEntry = drivers.find((entry) => entry.config.id === parentThread.driverInstanceId);
-    if (parentEntry !== undefined && parentEntry.config.enabled) {
-        return parentEntry.config.id;
-    }
-    return pickPreferredDriverId(drivers);
-}
+import {
+    Btn,
+    buildDriverMenuOptions,
+    field,
+    FieldGrid,
+    mkOpts,
+    useAsyncAction,
+    useDraftState,
+} from "../ui/Primitives.js";
 
 export interface SpawnChildModalProps {
     open: boolean;
-    parentThread?: ThreadRecord;
-    drivers: readonly DriverStatusEntry[];
+    parentThread?: C.ThreadRecord;
+    drivers: readonly C.DriverStatusEntry[];
     onClose: () => void;
     onSubmit: (input: {
-        parentThread: ThreadRecord;
+        parentThread: C.ThreadRecord;
         name: string;
         driverInstanceId?: string;
         task: string;
         worktree: boolean;
-        executionMode: ExecutionMode;
+        executionMode: C.ExecutionMode;
     }) => Promise<void>;
 }
 
-const VALID_CHILD_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/u;
+const VALID_CHILD = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/u;
+const SPAWN_EXEC_OPTS = mkOpts([
+    ["local-hybrid", "local-hybrid"],
+    ["devshell-strict", "devshell-strict"],
+]);
+const resolveSpawnDriver = (p: C.ThreadRecord, drivers: readonly C.DriverStatusEntry[]) =>
+    drivers.find((e) => e.config.id === p.driverInstanceId && e.config.enabled)?.config.id ??
+    pickPreferredDriverId(drivers);
 
 function SpawnChildForm({
     parentThread,
@@ -48,109 +43,58 @@ function SpawnChildForm({
     onClose,
     onSubmit,
 }: {
-    parentThread: ThreadRecord;
-    drivers: readonly DriverStatusEntry[];
+    parentThread: C.ThreadRecord;
+    drivers: readonly C.DriverStatusEntry[];
     onClose: () => void;
     onSubmit: SpawnChildModalProps["onSubmit"];
 }) {
-    const [name, setName] = useState("");
-    const [driverInstanceId, setDriverInstanceId] = useState(() =>
-        resolveSpawnDriverId(parentThread, drivers),
-    );
-    const [task, setTask] = useState("");
-    const [worktree, setWorktree] = useState(false);
-    const [executionMode, setExecutionMode] = useState<ExecutionMode>(parentThread.executionMode);
-    const [submitting, setSubmitting] = useState(false);
-    const [error, setError] = useState<string | undefined>(undefined);
-
-    const userTouchedDriverRef = useRef(false);
+    const [d, patch] = useDraftState(() => ({
+        name: "",
+        driverInstanceId: resolveSpawnDriver(parentThread, drivers),
+        task: "",
+        worktree: false,
+        executionMode: parentThread.executionMode,
+    }));
+    const action = useAsyncAction();
+    const touched = useRef(false);
 
     useEffect(() => {
-        if (userTouchedDriverRef.current || drivers.length === 0) {
-            return;
+        if (touched.current || !drivers.length) return;
+        const cur = drivers.find((e) => e.config.id === d.driverInstanceId);
+        if (!d.driverInstanceId || !cur?.config.enabled) {
+            const pref = resolveSpawnDriver(parentThread, drivers);
+            if (pref !== d.driverInstanceId) patch({ driverInstanceId: pref });
         }
-        const current = drivers.find((entry) => entry.config.id === driverInstanceId);
-        if (driverInstanceId.length === 0 || current === undefined || !current.config.enabled) {
-            const preferred = resolveSpawnDriverId(parentThread, drivers);
-            if (preferred !== driverInstanceId) {
-                setDriverInstanceId(preferred);
-            }
-        }
-    }, [drivers, driverInstanceId, parentThread]);
+    }, [drivers, d.driverInstanceId, parentThread, patch]);
 
-    const driverOptions: PopoverMenuOption[] = [
-        {
-            value: "",
-            label: "Auto",
-            description: "Best available enabled driver",
-        },
-        ...drivers.map((entry) => {
-            const statusLabel = !entry.config.enabled
-                ? "Disabled"
-                : entry.available
-                  ? "Ready"
-                  : "Unavailable";
-            const dotClass = !entry.config.enabled
-                ? "status-dot--idle"
-                : entry.available
-                  ? "status-dot--completed"
-                  : "status-dot--failed";
-            return {
-                value: entry.config.id,
-                label: entry.config.name,
-                description: `${formatDriverLabel(entry.config.driver)} · ${statusLabel}`,
-                disabled: !entry.config.enabled,
-                icon: (
-                    <span style={{ display: "inline-flex", alignItems: "center", gap: 5 }}>
-                        <span className={`status-dot ${dotClass}`} />
-                        <ProviderGlyph
-                            driver={entry.config.driver}
-                            hint={`${entry.config.name} ${entry.config.command ?? ""}`}
-                            size={13}
-                        />
-                    </span>
-                ),
-            };
-        }),
-    ];
+    const drvOpts = useMemo(() => buildDriverMenuOptions(drivers, { rich: true }), [drivers]);
 
-    const execModeOptions: PopoverMenuOption[] = [
-        { value: "local-hybrid", label: "local-hybrid" },
-        { value: "devshell-strict", label: "devshell-strict" },
-    ];
-
-    const handleSubmit = async (event: FormEvent): Promise<void> => {
-        event.preventDefault();
-        const trimmedName = name.trim();
-        if (!VALID_CHILD_NAME.test(trimmedName)) {
-            setError(
+    const submit = (e: FormEvent) => {
+        e.preventDefault();
+        const name = d.name.trim();
+        if (!VALID_CHILD.test(name)) {
+            action.setError(
                 "Child name must start with a letter/digit and use only letters, digits, '.', '_', or '-'.",
             );
             return;
         }
-        setSubmitting(true);
-        setError(undefined);
-        try {
+        void action.run(async () => {
             await onSubmit({
                 parentThread,
-                name: trimmedName,
-                driverInstanceId: driverInstanceId.length > 0 ? driverInstanceId : undefined,
-                task: task.trim(),
-                worktree,
-                executionMode,
+                name,
+                driverInstanceId: d.driverInstanceId || undefined,
+                task: d.task.trim(),
+                worktree: d.worktree,
+                executionMode: d.executionMode,
             });
             onClose();
-        } catch (err: unknown) {
-            setError(err instanceof Error ? err.message : String(err));
-        } finally {
-            setSubmitting(false);
-        }
+        });
     };
 
     return (
         <form
             id="spawn-child-form"
-            onSubmit={(e) => void handleSubmit(e)}
+            onSubmit={submit}
             style={{ display: "flex", flexDirection: "column", gap: 12 }}
         >
             <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
@@ -159,94 +103,58 @@ function SpawnChildForm({
                     {parentThread.path}
                 </Badge>
             </div>
-
-            {error !== undefined ? <div className="form-error">{error}</div> : null}
-
-            <div className="form-field">
-                <label className="form-label" htmlFor="child-name">
-                    Subagent Name
-                </label>
-                <Input
-                    id="child-name"
-                    size="md"
-                    dir="ltr"
-                    autoFocus
-                    placeholder="codex-review"
-                    value={name}
-                    onChange={(event) => {
-                        setName(event.target.value);
-                        setError(undefined);
-                    }}
-                    required
-                />
-                <span
-                    className="mono"
-                    dir="ltr"
-                    style={{ fontSize: 11, color: "var(--text-muted)" }}
-                >
-                    Target path: {parentThread.path}/{name.trim() || "<name>"}
-                </span>
-            </div>
-
-            <div className="form-row">
-                <div className="form-field">
-                    <label className="form-label" htmlFor="child-driver">
-                        Engine Driver
-                    </label>
-                    <PopoverMenu
-                        id="child-driver"
-                        ariaLabel="Engine Driver"
-                        size="md"
-                        value={driverInstanceId}
-                        options={driverOptions}
-                        onChange={(val) => {
-                            userTouchedDriverRef.current = true;
-                            setDriverInstanceId(val);
-                        }}
-                    />
-                </div>
-
-                <div className="form-field">
-                    <label className="form-label" htmlFor="child-mode">
-                        Execution Mode
-                    </label>
-                    <PopoverMenu
-                        id="child-mode"
-                        ariaLabel="Execution Mode"
-                        size="md"
-                        value={executionMode}
-                        options={execModeOptions}
-                        onChange={(val) => setExecutionMode(val as ExecutionMode)}
-                    />
-                </div>
-            </div>
-
-            <div className="form-field">
-                <label className="form-label" htmlFor="child-task">
-                    Task Instructions (optional)
-                </label>
-                <Textarea
-                    id="child-task"
-                    rows={3}
-                    placeholder="Audit diff in packages/web and report edge cases back to parent..."
-                    value={task}
-                    onChange={(event) => setTask(event.target.value)}
-                />
-            </div>
-
-            <Switch
-                checked={worktree}
-                onChange={setWorktree}
-                label="Isolate subagent in dedicated Git worktree"
+            {action.error && <div className="form-error">{action.error}</div>}
+            <FieldGrid
+                draft={d}
+                patch={(p) => {
+                    if ("name" in p) action.setError(undefined);
+                    patch(p);
+                }}
+                size="md"
+                rows={[
+                    field("name", "Subagent Name", {
+                        id: "child-name",
+                        dir: "ltr",
+                        placeholder: "codex-review",
+                        required: true,
+                        hint: (
+                            <span className="mono" dir="ltr">
+                                Target path: {parentThread.path}/{d.name.trim() || "<name>"}
+                            </span>
+                        ),
+                    }),
+                    [
+                        field("driverInstanceId", "Engine Driver", {
+                            id: "child-driver",
+                            options: drvOpts,
+                            onValue: (v) => {
+                                touched.current = true;
+                                patch({ driverInstanceId: v });
+                            },
+                        }),
+                        field("executionMode", "Execution Mode", {
+                            id: "child-mode",
+                            options: SPAWN_EXEC_OPTS,
+                        }),
+                    ],
+                    field("task", "Task Instructions (optional)", {
+                        id: "child-task",
+                        type: "textarea",
+                        placeholder:
+                            "Audit diff in packages/web and report edge cases back to parent...",
+                    }),
+                    field("worktree", "Isolate subagent in dedicated Git worktree", {
+                        type: "switch",
+                    }),
+                ]}
             />
-
             <div className="modal-inline-footer">
-                <Button variant="ghost" size="sm" onClick={onClose} disabled={submitting}>
+                <Btn variant="ghost" size="sm" onClick={onClose} disabled={action.busy}>
                     Cancel
-                </Button>
-                <Button variant="primary" size="sm" type="submit" disabled={submitting}>
-                    {submitting ? "Spawning..." : "Spawn Subagent"}
-                </Button>
+                </Btn>
+                <Btn variant="primary" size="sm" type="submit" disabled={action.busy}>
+                    {action.busy ? "Spawning..." : "Spawn Subagent"}
+                </Btn>
             </div>
         </form>
     );
@@ -259,19 +167,17 @@ export function SpawnChildModal({
     onClose,
     onSubmit,
 }: SpawnChildModalProps) {
-    if (parentThread === undefined) {
-        return null;
-    }
+    if (!parentThread) return null;
     return (
         <Dialog open={open} title="Spawn Subagent" onClose={onClose}>
-            {open ? (
+            {open && (
                 <SpawnChildForm
                     parentThread={parentThread}
                     drivers={drivers}
                     onClose={onClose}
                     onSubmit={onSubmit}
                 />
-            ) : null}
+            )}
         </Dialog>
     );
 }

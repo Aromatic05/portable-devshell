@@ -18,383 +18,188 @@ export interface RankableTriggerItem {
     readonly sourceGroup?: TriggerSourceGroup;
 }
 
-/**
- * CJK, full-width, and Arabic script punctuation marks that act as token boundaries
- * for inline `$` / `:` skill and `@` file triggers (e.g. full-width comma or colon before `$review` or `@src`).
- */
 export const SCRIPT_PUNCTUATION =
     /(?=[\u3000-\u303f\uff00-\uffef\u060c\u061b\u061f\u06d4])[\p{P}\p{S}]/u;
 
-// Currency amount detection:
-// `$5`, `$9.99`, `$10k`, `$5-10`, `$1,000+`, `$5+tax`, `$20/month`, `$3/1M`, `($5)`.
-const CURRENCY_AMOUNT_ATOM = String.raw`\p{Nd}[\p{Nd},._٫٬]*(?![\p{Nd},._٫٬])(?:[kK]|[mMbBtT]n?|[eE]\p{Nd}+)?`;
-const CURRENCY_AMOUNT_QUERY = new RegExp(
-    String.raw`^[.٫]?${CURRENCY_AMOUNT_ATOM}(?:[-–]\p{Sc}?(?:${CURRENCY_AMOUNT_ATOM})?)?(?:\+[A-Za-z]*|%)?(?:\/(?:\p{Nd}+(?:[.٫]\p{Nd}+)?)?[A-Za-z]*)*[.,;:!?\p{Pe}*~"'«“‘‹’”»›…]*$`,
+const CURRENCY_ATOM = String.raw`\p{Nd}[\p{Nd},._٫٬]*(?![\p{Nd},._٫٬])(?:[kK]|[mMbBtT]n?|[eE]\p{Nd}+)?`;
+const CURRENCY_QUERY = new RegExp(
+    String.raw`^[.٫]?${CURRENCY_ATOM}(?:[-–]\p{Sc}?(?:${CURRENCY_ATOM})?)?(?:\+[A-Za-z]*|%)?(?:\/(?:\p{Nd}+(?:[.٫]\p{Nd}+)?)?[A-Za-z]*)*[.,;:!?\p{Pe}*~"'«“‘‹’”»›…]*$`,
     "u",
 );
-
-const SKILL_DOLLAR_TRIGGER_PATTERN = new RegExp(
+const DOLLAR_RE = new RegExp(
     String.raw`(?:^|(?<=${SCRIPT_PUNCTUATION.source}))\$(?!\$)((?:(?!${SCRIPT_PUNCTUATION.source})\S)*)$`,
     "u",
 );
-
-const SKILL_COLON_TRIGGER_PATTERN = new RegExp(
+const COLON_RE = new RegExp(
     String.raw`(?:^|(?<=${SCRIPT_PUNCTUATION.source})):(?=[\p{L}\p{N}_-]|$)((?:(?!${SCRIPT_PUNCTUATION.source})\S)*)$`,
     "u",
 );
-
-const FILE_AT_TRIGGER_PATTERN = new RegExp(
+const AT_RE = new RegExp(
     String.raw`(?:^|(?<=^\()|(?<=${SCRIPT_PUNCTUATION.source}))@((?:(?!${SCRIPT_PUNCTUATION.source}@)\S)*)$`,
     "u",
 );
 
-const WHITESPACE_SCAN_CHUNK = 1024;
-const WORD_BOUNDARY_SEPARATORS = new Set(["-", "_", "/", ":", ".", " "]);
-
-function clampCaret(text: string, caret: number): number {
-    if (!Number.isFinite(caret)) {
-        return text.length;
-    }
-    return Math.max(0, Math.min(text.length, Math.floor(caret)));
-}
-
-function isWhitespaceChar(char: string): boolean {
-    return /\s/u.test(char);
-}
-
-/**
- * A second `/` or `\` anywhere in the whitespace-delimited word makes it a file path
- * (e.g. `/usr/bin/node`), even when the caret sits before the second separator.
- */
-export function isPathWord(text: string, wordStart: number, caret: number): boolean {
-    let wordEnd = caret;
-    while (wordEnd < text.length && !isWhitespaceChar(text[wordEnd] ?? "")) {
-        wordEnd += 1;
-    }
-    return /[/\\]/u.test(text.slice(wordStart + 1, wordEnd));
-}
-
-/**
- * Returns true when a `$` query looks like a currency amount rather than a skill name
- * (e.g. `$100`, `$5.99`, `$5-10`, `$20/month`, `$10k`, `($5)`).
- */
-export function isCurrencyAmountQuery(query: string): boolean {
-    return CURRENCY_AMOUNT_QUERY.test(query);
-}
-
-/**
- * Returns true when an `@` query already names a line or line range
- * (e.g. `@App.tsx:42-60` or `@terminal-1:12`).
- */
-export function isLineReferenceQuery(query: string): boolean {
-    return /[^:]:\d+(?:-\d+)?[^\w/\\]*$/u.test(query);
-}
-
-export function isTriggerAtPromptStart(text: string, start: number): boolean {
-    return text.slice(0, start).trim().length === 0;
-}
-
-export function detectComposerTrigger(
-    text: string,
-    caretInput: number,
-): DetectedComposerTrigger | undefined {
-    const caret = clampCaret(text, caretInput);
-    let tokenIdx = caret - 1;
-
-    while (
-        tokenIdx >= WHITESPACE_SCAN_CHUNK - 1 &&
-        !/\s/u.test(text.slice(tokenIdx - WHITESPACE_SCAN_CHUNK + 1, tokenIdx + 1))
-    ) {
-        tokenIdx -= WHITESPACE_SCAN_CHUNK;
-    }
-    while (tokenIdx >= 0 && !isWhitespaceChar(text[tokenIdx] ?? "")) {
-        tokenIdx -= 1;
-    }
-
-    const tokenStart = tokenIdx + 1;
-    const token = text.slice(tokenStart, caret);
-    if (token.length === 0) {
-        return undefined;
-    }
-
-    // 1. `/` slash trigger (suppressed on file paths like `/usr/bin/node`)
-    if (token.startsWith("/")) {
-        if (isPathWord(text, tokenStart, caret)) {
-            return undefined;
-        }
-        return {
-            kind: "/",
-            triggerChar: "/",
-            query: token.slice(1),
-            start: tokenStart,
-            end: caret,
-            isAtPromptStart: isTriggerAtPromptStart(text, tokenStart),
-        };
-    }
-
-    // 2. `:` or `$` skill trigger (suppressed on currency amounts like `$100`, `$5.99`, `$20/month`)
-    const colonMatch = SKILL_COLON_TRIGGER_PATTERN.exec(token);
-    if (colonMatch !== null) {
-        const query = colonMatch[1] ?? "";
-        const start = tokenStart + colonMatch.index;
-        return {
-            kind: "$",
-            triggerChar: ":",
-            query,
-            start,
-            end: caret,
-            isAtPromptStart: isTriggerAtPromptStart(text, start),
-        };
-    }
-
-    const dollarMatch = SKILL_DOLLAR_TRIGGER_PATTERN.exec(token);
-    if (dollarMatch !== null) {
-        const query = dollarMatch[1] ?? "";
-        if (isCurrencyAmountQuery(query)) {
-            return undefined;
-        }
-        const start = tokenStart + dollarMatch.index;
-        return {
-            kind: "$",
-            triggerChar: "$",
-            query,
-            start,
-            end: caret,
-            isAtPromptStart: isTriggerAtPromptStart(text, start),
-        };
-    }
-
-    // 3. `@` workspace file trigger (supports `(@src/foo.ts)` and CJK punctuation; suppresses `@App.tsx:42-60`)
-    const fileMatch = FILE_AT_TRIGGER_PATTERN.exec(token);
-    if (fileMatch !== null) {
-        const query = fileMatch[1] ?? "";
-        if (isLineReferenceQuery(query)) {
-            return undefined;
-        }
-        if (
-            token[fileMatch.index - 1] === "(" &&
-            query.split(")").length > query.split("(").length
-        ) {
-            return undefined;
-        }
-        const start = tokenStart + fileMatch.index;
-        return {
-            kind: "@",
-            triggerChar: "@",
-            query,
-            start,
-            end: caret,
-            isAtPromptStart: isTriggerAtPromptStart(text, start),
-        };
-    }
-
-    return undefined;
-}
-
-const SOURCE_GROUP_RANK: Readonly<Record<TriggerSourceGroup, number>> = {
+const BOUNDARY_SEPS = new Set(["-", "_", "/", ":", ".", " "]);
+const GROUP_RANK: Record<TriggerSourceGroup, number> = {
     "built-in": 0,
     provider: 1,
     skill: 2,
     file: 3,
 };
 
-function getSourceGroupRank(group?: TriggerSourceGroup): number {
-    return group === undefined ? 1 : SOURCE_GROUP_RANK[group];
+export function isPathWord(text: string, wordStart: number, caret: number): boolean {
+    let end = caret;
+    while (end < text.length && !/\s/u.test(text[end] ?? "")) end += 1;
+    return /[/\\]/u.test(text.slice(wordStart + 1, end));
 }
 
-function stripLeadingSigil(value: string): string {
-    if (value.startsWith("/skill:")) {
-        return value.slice("/skill:".length);
-    }
-    if (
-        value.startsWith("/") ||
-        value.startsWith("$") ||
-        value.startsWith(":") ||
-        value.startsWith("@")
-    ) {
-        return value.slice(1);
-    }
-    return value;
-}
+export const isCurrencyAmountQuery = (q: string): boolean => CURRENCY_QUERY.test(q);
+export const isLineReferenceQuery = (q: string): boolean => /[^:]:\d+(?:-\d+)?[^\w/\\]*$/u.test(q);
+export const isTriggerAtPromptStart = (text: string, start: number): boolean =>
+    text.slice(0, start).trim().length === 0;
 
-interface MatchScore {
-    readonly tier: number;
-    readonly secondary: number;
-}
+export function detectComposerTrigger(
+    text: string,
+    caretInput: number,
+): DetectedComposerTrigger | undefined {
+    const caret = Number.isFinite(caretInput)
+        ? Math.max(0, Math.min(text.length, Math.floor(caretInput)))
+        : text.length;
+    let idx = caret - 1;
+    while (idx >= 1023 && !/\s/u.test(text.slice(idx - 1023, idx + 1))) idx -= 1024;
+    while (idx >= 0 && !/\s/u.test(text[idx] ?? "")) idx -= 1;
+    const tokenStart = idx + 1;
+    const token = text.slice(tokenStart, caret);
+    if (!token) return undefined;
 
-function scoreCandidateString(candidate: string, needle: string): MatchScore | undefined {
-    const lower = candidate.toLowerCase();
-    if (lower === needle) {
-        return { tier: 0, secondary: 0 };
-    }
-    if (lower.startsWith(needle)) {
-        return { tier: 1, secondary: lower.length - needle.length };
-    }
+    const hit = (
+        kind: DetectedTriggerKind,
+        triggerChar: TriggerChar,
+        query: string,
+        start: number,
+    ): DetectedComposerTrigger => ({
+        kind,
+        triggerChar,
+        query,
+        start,
+        end: caret,
+        isAtPromptStart: isTriggerAtPromptStart(text, start),
+    });
 
-    // Word-boundary prefix match after `-`, `_`, `/`, `:`, `.`, or space
-    for (let i = 1; i < lower.length; i += 1) {
-        const prev = lower[i - 1] ?? "";
-        if (WORD_BOUNDARY_SEPARATORS.has(prev) && lower.startsWith(needle, i)) {
-            return { tier: 2, secondary: i };
-        }
+    if (token.startsWith("/")) {
+        return isPathWord(text, tokenStart, caret)
+            ? undefined
+            : hit("/", "/", token.slice(1), tokenStart);
     }
+    const colon = COLON_RE.exec(token);
+    if (colon) return hit("$", ":", colon[1] ?? "", tokenStart + colon.index);
 
-    const includesIdx = lower.indexOf(needle);
-    if (includesIdx >= 0) {
-        return { tier: 3, secondary: includesIdx };
-    }
-
-    // Fuzzy subsequence match
-    let qIdx = 0;
-    let firstMatch = -1;
-    let lastMatch = -1;
-    let gaps = 0;
-    for (let i = 0; i < lower.length && qIdx < needle.length; i += 1) {
-        if (lower[i] === needle[qIdx]) {
-            if (firstMatch < 0) {
-                firstMatch = i;
-            } else if (i > lastMatch + 1) {
-                gaps += i - lastMatch - 1;
-            }
-            lastMatch = i;
-            qIdx += 1;
-        }
-    }
-    if (qIdx === needle.length) {
-        return { tier: 4, secondary: gaps * 10 + Math.max(0, firstMatch) };
+    const dollar = DOLLAR_RE.exec(token);
+    if (dollar) {
+        const q = dollar[1] ?? "";
+        return isCurrencyAmountQuery(q) ? undefined : hit("$", "$", q, tokenStart + dollar.index);
     }
 
-    return undefined;
-}
-
-function scoreTriggerItem(item: RankableTriggerItem, needle: string): MatchScore | undefined {
-    const candidates: string[] = [item.name];
-    const bare = stripLeadingSigil(item.name);
-    if (bare !== item.name && bare.length > 0) {
-        candidates.push(bare);
-    }
-    if (item.name.startsWith("/skill:")) {
-        candidates.push(item.name.slice(1)); // `skill:<name>`
-    }
-    if (item.searchAliases !== undefined) {
-        for (const alias of item.searchAliases) {
-            candidates.push(alias);
-        }
-    }
-
-    let best: MatchScore | undefined;
-    for (const candidate of candidates) {
-        const score = scoreCandidateString(candidate, needle);
-        if (score === undefined) {
-            continue;
-        }
+    const file = AT_RE.exec(token);
+    if (file) {
+        const q = file[1] ?? "";
         if (
-            best === undefined ||
-            score.tier < best.tier ||
-            (score.tier === best.tier && score.secondary < best.secondary)
+            isLineReferenceQuery(q) ||
+            (token[file.index - 1] === "(" && q.split(")").length > q.split("(").length)
         ) {
-            best = score;
+            return undefined;
         }
+        return hit("@", "@", q, tokenStart + file.index);
     }
-
-    if (best !== undefined) {
-        return best;
-    }
-
-    if (item.description !== undefined && item.description.length > 0) {
-        const descIdx = item.description.toLowerCase().indexOf(needle);
-        if (descIdx >= 0) {
-            return { tier: 5, secondary: descIdx };
-        }
-    }
-
     return undefined;
 }
 
-/**
- * Ranks trigger suggestions deterministically:
- * exact > prefix > word-boundary (`-`, `_`, `/`, `:`) > includes > fuzzy > description match,
- * with deterministic tie-breakers (`built-in` < `provider` < `skill` < `file`, then original order).
- */
+function scoreCandidate(candidate: string, needle: string): [number, number] | undefined {
+    const low = candidate.toLowerCase();
+    if (low === needle) return [0, 0];
+    if (low.startsWith(needle)) return [1, low.length - needle.length];
+    for (let i = 1; i < low.length; i += 1) {
+        if (BOUNDARY_SEPS.has(low[i - 1] ?? "") && low.startsWith(needle, i)) return [2, i];
+    }
+    const inc = low.indexOf(needle);
+    if (inc >= 0) return [3, inc];
+    let qi = 0;
+    let first = -1;
+    let last = -1;
+    let gaps = 0;
+    for (let i = 0; i < low.length && qi < needle.length; i += 1) {
+        if (low[i] === needle[qi]) {
+            if (first < 0) first = i;
+            else if (i > last + 1) gaps += i - last - 1;
+            last = i;
+            qi += 1;
+        }
+    }
+    return qi === needle.length ? [4, gaps * 10 + Math.max(0, first)] : undefined;
+}
+
+function scoreItem(item: RankableTriggerItem, needle: string): [number, number] | undefined {
+    const cands = [item.name];
+    const bare = item.name.startsWith("/skill:")
+        ? item.name.slice(7)
+        : /^[/\$:@]/u.test(item.name)
+          ? item.name.slice(1)
+          : item.name;
+    if (bare && bare !== item.name) cands.push(bare);
+    if (item.name.startsWith("/skill:")) cands.push(item.name.slice(1));
+    if (item.searchAliases) cands.push(...item.searchAliases);
+
+    let best: [number, number] | undefined;
+    for (const c of cands) {
+        const s = scoreCandidate(c, needle);
+        if (s && (!best || s[0] < best[0] || (s[0] === best[0] && s[1] < best[1]))) best = s;
+    }
+    if (best) return best;
+    const di = item.description ? item.description.toLowerCase().indexOf(needle) : -1;
+    return di >= 0 ? [5, di] : undefined;
+}
+
 export function rankTriggerItems<T extends RankableTriggerItem>(
     items: readonly T[],
     query: string,
 ): T[] {
     const needle = query.trim().toLowerCase();
-    if (needle.length === 0) {
+    const gRank = (g?: TriggerSourceGroup) => (g === undefined ? 1 : GROUP_RANK[g]);
+    if (!needle) {
         return items
-            .map((item, index) => ({
-                item,
-                index,
-                groupRank: getSourceGroupRank(item.sourceGroup),
-            }))
-            .sort((a, b) => a.groupRank - b.groupRank || a.index - b.index)
-            .map((entry) => entry.item);
+            .map((item, i) => ({ item, i, g: gRank(item.sourceGroup) }))
+            .sort((a, b) => a.g - b.g || a.i - b.i)
+            .map((e) => e.item);
     }
-
-    const scored: {
-        readonly item: T;
-        readonly index: number;
-        readonly score: MatchScore;
-        readonly groupRank: number;
-    }[] = [];
-
-    for (let i = 0; i < items.length; i += 1) {
-        const item = items[i];
-        if (item === undefined) {
-            continue;
-        }
-        const score = scoreTriggerItem(item, needle);
-        if (score !== undefined) {
-            scored.push({
-                item,
-                index: i,
-                score,
-                groupRank: getSourceGroupRank(item.sourceGroup),
-            });
-        }
-    }
-
-    scored.sort((a, b) => {
-        if (a.score.tier !== b.score.tier) {
-            return a.score.tier - b.score.tier;
-        }
-        if (a.groupRank !== b.groupRank) {
-            return a.groupRank - b.groupRank;
-        }
-        if (a.score.secondary !== b.score.secondary) {
-            return a.score.secondary - b.score.secondary;
-        }
-        return a.item.name.localeCompare(b.item.name) || a.index - b.index;
-    });
-
-    return scored.map((entry) => entry.item);
+    return items
+        .flatMap((item, i) => {
+            const s = scoreItem(item, needle);
+            return s ? [{ item, i, s, g: gRank(item.sourceGroup) }] : [];
+        })
+        .sort(
+            (a, b) =>
+                a.s[0] - b.s[0] ||
+                a.g - b.g ||
+                a.s[1] - b.s[1] ||
+                a.item.name.localeCompare(b.item.name) ||
+                a.i - b.i,
+        )
+        .map((e) => e.item);
 }
 
-const PROMPT_HISTORY_PREFIX = "devshell.harness.promptHistory.";
-const MAX_PROMPT_HISTORY = 50;
-
-function promptHistoryStorageKey(scopeKey?: string): string {
-    const normalized =
-        scopeKey !== undefined && scopeKey.trim().length > 0 ? scopeKey.trim() : "global";
-    return `${PROMPT_HISTORY_PREFIX}${normalized}`;
-}
+const HISTORY_KEY = (scope?: string) =>
+    `devshell.harness.promptHistory.${scope?.trim() || "global"}`;
 
 export function loadPromptHistory(scopeKey?: string): string[] {
     try {
-        const raw = globalThis.localStorage?.getItem(promptHistoryStorageKey(scopeKey));
-        if (raw === null || raw === undefined || raw.length === 0) {
-            return [];
-        }
-        const parsed: unknown = JSON.parse(raw);
-        if (!Array.isArray(parsed)) {
-            return [];
-        }
-        return parsed
-            .filter(
-                (entry): entry is string => typeof entry === "string" && entry.trim().length > 0,
-            )
-            .slice(-MAX_PROMPT_HISTORY);
+        const parsed: unknown = JSON.parse(
+            globalThis.localStorage?.getItem(HISTORY_KEY(scopeKey)) || "[]",
+        );
+        return Array.isArray(parsed)
+            ? parsed
+                  .filter((e): e is string => typeof e === "string" && e.trim().length > 0)
+                  .slice(-50)
+            : [];
     } catch {
         return [];
     }
@@ -402,18 +207,13 @@ export function loadPromptHistory(scopeKey?: string): string[] {
 
 export function pushPromptHistory(prompt: string, scopeKey?: string): string[] {
     const trimmed = prompt.trim();
-    const current = loadPromptHistory(scopeKey);
-    if (trimmed.length === 0) {
-        return current;
-    }
-    if (current[current.length - 1] === trimmed) {
-        return current;
-    }
-    const next = [...current, trimmed].slice(-MAX_PROMPT_HISTORY);
+    const cur = loadPromptHistory(scopeKey);
+    if (!trimmed || cur[cur.length - 1] === trimmed) return cur;
+    const next = [...cur, trimmed].slice(-50);
     try {
-        globalThis.localStorage?.setItem(promptHistoryStorageKey(scopeKey), JSON.stringify(next));
+        globalThis.localStorage?.setItem(HISTORY_KEY(scopeKey), JSON.stringify(next));
     } catch {
-        // Ignore storage quota / restriction errors
+        // ignore storage errors
     }
     return next;
 }
