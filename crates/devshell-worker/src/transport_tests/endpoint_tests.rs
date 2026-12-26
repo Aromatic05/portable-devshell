@@ -1654,6 +1654,9 @@ fn slow_stream_input_defers_frame_window_consume_until_writer_finishes() {
         ) -> Result<Box<dyn crate::transport::endpoint::StreamReader>, EndpointError> {
             Ok(Box::new(EmptyReader))
         }
+        fn output_complete(&mut self) -> Result<bool, EndpointError> {
+            Ok(false)
+        }
     }
     struct GatedFactory {
         started: mpsc::Sender<()>,
