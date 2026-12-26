@@ -10,8 +10,10 @@ import android.graphics.Bitmap
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
+import android.util.Log
 import android.view.View
 import android.view.ViewGroup
+import android.webkit.ConsoleMessage
 import android.webkit.CookieManager
 import android.webkit.RenderProcessGoneDetail
 import android.webkit.URLUtil
@@ -90,6 +92,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
+import com.portabledevshell.android.BuildConfig
 import com.portabledevshell.android.bridge.MobilePairUri
 import com.portabledevshell.android.ui.AppViewModel
 import com.portabledevshell.android.ui.components.CardCorner
@@ -218,7 +221,14 @@ fun ControlScreen(
             AndroidView(
                 modifier = Modifier.fillMaxSize(),
                 factory = { ctx ->
+                    if (BuildConfig.DEBUG) {
+                        WebView.setWebContentsDebuggingEnabled(true)
+                    }
                     WebView(ctx).apply {
+                        layoutParams = ViewGroup.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                        )
                         setBackgroundColor(bgArgb)
                         visibility = if (visible && webUrl != null) View.VISIBLE else View.INVISIBLE
                         settings.javaScriptEnabled = true
@@ -402,6 +412,16 @@ fun ControlScreen(
                         }
 
                         webChromeClient = object : WebChromeClient() {
+                            override fun onConsoleMessage(consoleMessage: ConsoleMessage?): Boolean {
+                                if (BuildConfig.DEBUG && consoleMessage?.messageLevel() == ConsoleMessage.MessageLevel.ERROR) {
+                                    Log.e(
+                                        "DevShellWebView",
+                                        "${consoleMessage.sourceId().orEmpty()}:${consoleMessage.lineNumber()} ${consoleMessage.message().orEmpty()}",
+                                    )
+                                }
+                                return true
+                            }
+
                             override fun onProgressChanged(view: WebView?, newProgress: Int) {
                                 loadProgress = newProgress
                             }
