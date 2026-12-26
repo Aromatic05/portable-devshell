@@ -454,6 +454,31 @@ export interface ApprovalRecord {
     resolvedAt?: string;
 }
 
+export type UserQuestionStatus = "pending" | "answered" | "cancelled";
+
+export interface UserQuestionOption {
+    readonly id: string;
+    readonly label: string;
+    readonly description?: string;
+}
+
+export interface UserQuestionRecord {
+    readonly id: string;
+    readonly threadId: string;
+    readonly turnId: string;
+    readonly source: ApprovalSource;
+    readonly prompt: string;
+    readonly header?: string;
+    readonly options?: readonly UserQuestionOption[];
+    readonly multiSelect?: boolean;
+    readonly allowFreeText?: boolean;
+    readonly status: UserQuestionStatus;
+    readonly selectedOptionIds?: readonly string[];
+    readonly answer?: string;
+    readonly createdAt: string;
+    readonly resolvedAt?: string;
+}
+
 export interface MemoryRecord {
     id: string;
     scope: MemoryScope;

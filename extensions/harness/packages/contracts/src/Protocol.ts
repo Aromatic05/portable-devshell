@@ -35,6 +35,7 @@ import type {
     ThreadRecord,
     ThreadToolSurfaceStats,
     TurnRecord,
+    UserQuestionRecord,
 } from "./Domain.js";
 import type { ReplayCursor, StoredEventEnvelope } from "./Events.js";
 import type { ApprovalProfile, CapabilityBoundary, PermissionRule } from "./Permissions.js";
@@ -91,6 +92,7 @@ export interface ShellSnapshot {
     sessions: SessionRecord[];
     threads: ThreadRecord[];
     pendingApprovals: ApprovalRecord[];
+    readonly pendingQuestions?: readonly UserQuestionRecord[];
     drivers: DriverStatusEntry[];
     instances: InstanceStatusEntry[];
     channels: ChannelAdapterStatus[];
@@ -111,6 +113,7 @@ export interface ThreadDetailSnapshot {
     items: StepItem[];
     children: ThreadRecord[];
     pendingApprovals: ApprovalRecord[];
+    readonly pendingQuestions?: readonly UserQuestionRecord[];
     diff: DiffFileRecord[];
     diffComments: DiffCommentRecord[];
     readonly queuedTurns?: readonly TurnRecord[];
@@ -286,6 +289,13 @@ export type HarnessCommand =
           reason?: string;
           rulePattern?: string;
           ruleLabel?: string;
+      }
+    | {
+          type: "question.answer";
+          questionId: string;
+          selectedOptionIds?: readonly string[];
+          answer?: string;
+          cancelled?: boolean;
       }
     | {
           type: "memory.upsert";

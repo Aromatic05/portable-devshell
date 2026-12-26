@@ -530,10 +530,17 @@ describe("StdioJsonRpcClient & JsonUtils", () => {
             mode: "followUp",
             toolDiscoveryMode: "progressive",
             strictKeepWebSearch: true,
+            enableProgrammaticToolCalling: true,
             attachedEnvironments: attached,
+            availableRemoteInstances: ["gpu-box"],
             history: [],
             mcpBridge,
             requestApproval: async () => "approve",
+            requestUserInput: async (req) => ({
+                cancelled: false,
+                selectedOptionIds: req.options?.map((o) => o.id),
+                answer: "confirmed",
+            }),
             emit: () => undefined,
             signal: ac.signal,
         };
@@ -544,6 +551,24 @@ describe("StdioJsonRpcClient & JsonUtils", () => {
         assert.equal(result.status, "completed");
         assert.equal(turnContext.toolDiscoveryMode, "progressive");
         assert.equal(turnContext.strictKeepWebSearch, true);
+        assert.equal(turnContext.enableProgrammaticToolCalling, true);
         assert.deepEqual(turnContext.attachedEnvironments, attached);
+        assert.deepEqual(turnContext.availableRemoteInstances, ["gpu-box"]);
+        const userResp = await turnContext.requestUserInput?.({
+            prompt: "Pick mode",
+            options: [{ id: "opt-1", label: "Fast" }],
+        });
+        assert.deepEqual(userResp, {
+            cancelled: false,
+            selectedOptionIds: ["opt-1"],
+            answer: "confirmed",
+        });
+
+        const compactionEvent: DriverTurnEvent = {
+            type: "compaction_applied",
+            summary: "Compacted earlier messages",
+            compactedUpToSeq: 42,
+        };
+        assert.equal(compactionEvent.type, "compaction_applied");
     });
 });

@@ -172,6 +172,38 @@ export function toDevshellToolName(toolName: string): string | undefined {
     return undefined;
 }
 
+export const INSTANCE_PROPERTY_DESCRIPTION =
+    "Optional remote DevShell instance name (e.g. from ds_instance_list). Omit for the primary local workspace; never pass a filesystem path.";
+
+export function enhanceInstanceInInputSchema(schema: JsonValue): JsonValue {
+    if (typeof schema !== "object" || schema === null || Array.isArray(schema)) {
+        return schema;
+    }
+    const properties = schema.properties;
+    if (
+        typeof properties !== "object" ||
+        properties === null ||
+        Array.isArray(properties) ||
+        !("instance" in properties)
+    ) {
+        return schema;
+    }
+    const instanceProp = properties.instance;
+    if (typeof instanceProp !== "object" || instanceProp === null || Array.isArray(instanceProp)) {
+        return schema;
+    }
+    return {
+        ...schema,
+        properties: {
+            ...properties,
+            instance: {
+                ...instanceProp,
+                description: INSTANCE_PROPERTY_DESCRIPTION,
+            },
+        },
+    };
+}
+
 export function stripInstanceFromInputSchema(schema: JsonValue): JsonValue {
     if (typeof schema !== "object" || schema === null || Array.isArray(schema)) {
         return schema;
@@ -266,10 +298,11 @@ export function projectBridgeTools(
     }
 
     const normalizedPrimary = options.primaryInstance?.trim() || undefined;
+    const effectivePrimary = normalizedPrimary ?? "local";
     const hasRemoteAttached =
         options.attachedEnvironments?.some((env) => {
             const name = env.instance.trim();
-            return name.length > 0 && name !== normalizedPrimary;
+            return name.length > 0 && name !== effectivePrimary;
         }) ?? false;
     const explicitRemoteOverride =
         options.attachedEnvironments !== undefined &&
@@ -342,7 +375,7 @@ export function projectBridgeTools(
             devshellName,
             description: tool.description,
             inputSchema: effectiveSupportsRemote
-                ? tool.inputSchema
+                ? enhanceInstanceInInputSchema(tool.inputSchema)
                 : stripInstanceFromInputSchema(tool.inputSchema),
             supportsRemote: effectiveSupportsRemote,
         });

@@ -17,6 +17,7 @@ import type {
     ThreadRecord,
     ToolCallStatus,
     TurnRecord,
+    UserQuestionRecord,
 } from "./Domain.js";
 import type { ApprovalProfile, CapabilityBoundary, PermissionRule } from "./Permissions.js";
 import type { InstanceStatusEntry } from "./Protocol.js";
@@ -119,6 +120,14 @@ export type HarnessEvent =
     | {
           type: "approval.resolved";
           approval: ApprovalRecord;
+      }
+    | {
+          readonly type: "question.requested";
+          readonly question: UserQuestionRecord;
+      }
+    | {
+          readonly type: "question.resolved";
+          readonly question: UserQuestionRecord;
       }
     | {
           type: "memory.upserted";

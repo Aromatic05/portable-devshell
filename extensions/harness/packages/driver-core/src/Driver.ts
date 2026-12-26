@@ -23,6 +23,7 @@ import type {
     TokenUsage,
     ToolCallSource,
     ToolDiscoveryMode,
+    UserQuestionOption,
 } from "@portable-devshell/harness-contracts";
 
 export function isApprovalAllowed(decision: ApprovalDecision): boolean {
@@ -75,6 +76,25 @@ export interface DriverApprovalRequest {
 }
 
 export type DriverApprovalRequester = (req: DriverApprovalRequest) => Promise<ApprovalDecision>;
+
+export interface DriverUserInputRequest {
+    readonly prompt: string;
+    readonly header?: string;
+    readonly source?: ApprovalSource;
+    readonly options?: readonly UserQuestionOption[];
+    readonly multiSelect?: boolean;
+    readonly allowFreeText?: boolean;
+}
+
+export interface DriverUserInputResponse {
+    readonly cancelled: boolean;
+    readonly selectedOptionIds?: readonly string[];
+    readonly answer?: string;
+}
+
+export type DriverUserInputRequester = (
+    request: DriverUserInputRequest,
+) => Promise<DriverUserInputResponse>;
 
 export interface DriverMcpInjection {
     endpointUrl: string;
@@ -147,6 +167,11 @@ export type DriverTurnEvent =
           modes?: readonly ApprovalProfile[];
           commands?: readonly SlashCommandDescriptor[];
           contextWindow?: number;
+      }
+    | {
+          type: "compaction_applied";
+          summary: string;
+          compactedUpToSeq?: number;
       };
 
 export interface DriverTurnContext {
@@ -159,7 +184,9 @@ export interface DriverTurnContext {
     capabilityBoundary?: CapabilityBoundary;
     toolDiscoveryMode?: ToolDiscoveryMode;
     strictKeepWebSearch?: boolean;
+    enableProgrammaticToolCalling?: boolean;
     attachedEnvironments?: readonly ProjectAttachedEnvironment[];
+    availableRemoteInstances?: readonly string[];
     attachments?: readonly AttachmentRecord[];
     history: readonly StepItem[];
     memorySnippets?: readonly MemoryRecord[];
@@ -167,6 +194,7 @@ export interface DriverTurnContext {
     mcpBridge?: DriverMcpInjection;
     toolExecutor?: DriverToolExecutor;
     requestApproval: DriverApprovalRequester;
+    requestUserInput?: DriverUserInputRequester;
     emit: (event: DriverTurnEvent) => void;
     signal: AbortSignal;
 }

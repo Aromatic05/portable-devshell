@@ -16,6 +16,7 @@ import {
     ControlOfflineError,
     DEVSHELL_CORE_DIRECT_TOOLS,
     HIDDEN_INTERNAL_BRIDGE_TOOLS,
+    INSTANCE_PROPERTY_DESCRIPTION,
     InstanceAccessDeniedError,
     ToolUnavailableError,
     assertInstanceAllowed,
@@ -312,6 +313,19 @@ describe("ToolProjection ExecutionMode filtering", () => {
         assert.ok(names.includes("ds_instance_list"));
         const bashTool = projected.find((tool) => tool.name === "ds_bash_run");
         assert.equal(bashTool?.supportsRemote, true);
+        const instanceProp = (
+            bashTool?.inputSchema as {
+                properties?: { instance?: { type?: string; description?: string } };
+            }
+        )?.properties?.instance;
+        assert.equal(instanceProp?.type, "string");
+        assert.equal(instanceProp?.description, INSTANCE_PROPERTY_DESCRIPTION);
+        // Original inputSchema must not be mutated
+        const rawBash = tools.find((tool) => tool.name === "ds_bash_run");
+        const rawInstanceProp = (
+            rawBash?.inputSchema as { properties?: { instance?: { description?: string } } }
+        )?.properties?.instance;
+        assert.equal(rawInstanceProp?.description, undefined);
     });
 
     it("rejects calls to tools filtered out in local-hybrid mode without invoking the session", async () => {
@@ -1618,6 +1632,28 @@ describe("Wave 2A tool projection, hidden internal tools, and attachedEnvironmen
             objectRpc.close();
             serverRpc.close();
             serverEndpoint.close();
+        }
+    });
+
+    it("treats local-only attachedEnvironments as zero remotes even when primaryInstance is omitted", () => {
+        const tools = makeStandardTools(true);
+        const projected = projectBridgeTools(tools, {
+            executionMode: "local-hybrid",
+            excludeLocalBuiltins: true,
+            remoteManagement: true,
+            attachedEnvironments: [{ instance: "local", workspace: "/repo" }],
+        });
+        assert.deepEqual(
+            projected.map((t) => t.name),
+            ["ds_task_input", "ds_task_inspect", "ds_task_manage", "ds_code_eval"],
+        );
+        for (const tool of projected) {
+            assert.equal(tool.supportsRemote, false);
+            const props = (tool.inputSchema as { properties?: Record<string, unknown> })
+                ?.properties;
+            if (props) {
+                assert.equal("instance" in props, false);
+            }
         }
     });
 });
