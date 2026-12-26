@@ -116,6 +116,7 @@ export interface SettingsModalProps {
     onUpdateGlobalSettings?: (patch: GlobalSettingsPatch) => Promise<void>;
     onResetGlobalSettings?: () => Promise<void>;
     onOpenBots?: () => void;
+    onOpenBotsView?: () => void;
     onBrowseDirectories?: (instance: string, path?: string) => Promise<DirectoryBrowseResponse>;
     onUpsertDriver: (config: DriverInstanceConfig) => Promise<void>;
     onDeleteDriver: (driverInstanceId: string) => Promise<void>;
@@ -349,6 +350,7 @@ const GLOBAL_SETTING_KEYS: ReadonlyArray<Exclude<keyof GlobalSettings, "updatedA
     "defaultExecutionMode",
     "toolDiscoveryMode",
     "strictKeepWebSearch",
+    "enableProgrammaticToolCalling",
     "defaultWorktree",
     "autoCompactThresholdPct",
     "sendShortcut",
@@ -722,6 +724,15 @@ export function buildGlobalSettingsSearchEntries(
             scope: "global",
             globalTab: "general",
             targetId: "global-strict-web-search",
+        },
+        {
+            id: "global-ptc-batch-mode",
+            title: "Programmatic Tool Calling (PTC Batch Mode)",
+            sectionLabel: "General · Defaults & Permissions",
+            keywords: "programmatic tool calling ptc batch mode code execution devshell",
+            scope: "global",
+            globalTab: "general",
+            targetId: "global-ptc-batch-mode",
         },
         {
             id: "global-default-worktree",
@@ -2458,6 +2469,7 @@ export function SettingsModal({
     onUpdateGlobalSettings,
     onResetGlobalSettings,
     onOpenBots,
+    onOpenBotsView,
     onBrowseDirectories,
     onUpsertDriver,
     onDeleteDriver,
@@ -2688,10 +2700,7 @@ export function SettingsModal({
                         id: "automation",
                         label: "Automation",
                         icon: <BotIcon size={15} />,
-                        count:
-                            schedules.length + channels.length > 0
-                                ? schedules.length + channels.length
-                                : undefined,
+                        count: schedules.length > 0 ? schedules.length : undefined,
                     },
                     {
                         id: "environments",
@@ -2713,14 +2722,7 @@ export function SettingsModal({
                 ],
             },
         ],
-        [
-            drivers.length,
-            memories.length,
-            schedules.length,
-            channels.length,
-            instances.length,
-            projects.length,
-        ],
+        [drivers.length, memories.length, schedules.length, instances.length, projects.length],
     );
 
     const projectNavGroups = useMemo<SettingsNavGroupDef[]>(() => {
@@ -3385,6 +3387,39 @@ export function SettingsModal({
                                                         onChange={(checked) =>
                                                             void handlePatchGlobalSettings({
                                                                 strictKeepWebSearch: checked,
+                                                            })
+                                                        }
+                                                    />
+                                                </div>
+                                            </div>
+
+                                            <div
+                                                id="global-ptc-batch-mode"
+                                                className="settings-row"
+                                            >
+                                                <div className="settings-row-copy">
+                                                    <div className="settings-row-label">
+                                                        Programmatic Tool Calling (PTC Batch Mode)
+                                                    </div>
+                                                    <div className="settings-row-desc">
+                                                        Allow agents to batch multiple tool
+                                                        invocations in a single programmatic step to
+                                                        reduce round-trip latency and context
+                                                        growth.
+                                                    </div>
+                                                </div>
+                                                <div className="settings-row-control">
+                                                    <Switch
+                                                        checked={
+                                                            effectiveGlobalSettings.enableProgrammaticToolCalling ===
+                                                            true
+                                                        }
+                                                        disabled={globalSettingsSaving}
+                                                        ariaLabel="Programmatic Tool Calling (PTC Batch Mode)"
+                                                        onChange={(checked) =>
+                                                            void handlePatchGlobalSettings({
+                                                                enableProgrammaticToolCalling:
+                                                                    checked,
                                                             })
                                                         }
                                                     />
@@ -4624,6 +4659,36 @@ export function SettingsModal({
 
                             {!isProjectScoped && activeTab === "automation" ? (
                                 <div className="settings-stack">
+                                    {(onOpenBotsView ?? onOpenBots) !== undefined ? (
+                                        <div
+                                            className="settings-bots-banner"
+                                            data-testid="settings-bots-banner"
+                                        >
+                                            <div className="settings-bots-banner-copy">
+                                                <div className="settings-bots-banner-title">
+                                                    <BotIcon size={14} />
+                                                    <span>Messaging Bots &amp; Webhooks</span>
+                                                </div>
+                                                <div className="settings-bots-banner-desc">
+                                                    Configure Telegram, Feishu, Discord, and webhook
+                                                    bots, inspect delivery history, and jump to bot
+                                                    threads in the dedicated Bots view.
+                                                </div>
+                                            </div>
+                                            <Button
+                                                variant="primary"
+                                                size="xs"
+                                                type="button"
+                                                onClick={() => {
+                                                    const handler = onOpenBotsView ?? onOpenBots;
+                                                    handler?.();
+                                                }}
+                                            >
+                                                <span>Manage Bots →</span>
+                                            </Button>
+                                        </div>
+                                    ) : null}
+
                                     <section id="global-bot-channels" className="settings-group">
                                         <div className="settings-card-row">
                                             <div>
@@ -4635,12 +4700,16 @@ export function SettingsModal({
                                                     channels ({channels.length}).
                                                 </div>
                                             </div>
-                                            {onOpenBots !== undefined ? (
+                                            {(onOpenBotsView ?? onOpenBots) !== undefined ? (
                                                 <Button
                                                     variant="secondary"
                                                     size="xs"
                                                     type="button"
-                                                    onClick={onOpenBots}
+                                                    onClick={() => {
+                                                        const handler =
+                                                            onOpenBotsView ?? onOpenBots;
+                                                        handler?.();
+                                                    }}
                                                 >
                                                     <BotIcon size={12} />
                                                     <span>Open Bots Manager</span>

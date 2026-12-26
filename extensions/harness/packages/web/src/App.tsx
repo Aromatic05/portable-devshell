@@ -16,6 +16,7 @@ import type {
     ReasoningEffort,
     RunState,
     ThreadRecord,
+    VcsMutationResult,
     VcsStatusResponse,
 } from "@portable-devshell/harness-contracts";
 import { useEffect, useMemo, useRef, useState } from "react";
@@ -49,7 +50,7 @@ import { useHarnessClient } from "./hooks/useHarnessClient.js";
 import { useStableCallback } from "./hooks/useStableCallback.js";
 import { loadPinnedThreadIds, savePinnedThreadIds } from "./lib/drafts.js";
 import { getStoredToken, resolveHarnessEndpoints, setStoredToken } from "./lib/endpoint.js";
-import { extractDiffFilesFromItems } from "./lib/format.js";
+import { extractDiffFilesFromItems, pickBestDefaultDriver } from "./lib/format.js";
 import { applyTheme, getStoredTheme, type ThemeMode } from "./lib/theme.js";
 
 export interface AppProps {
@@ -237,6 +238,10 @@ function HarnessWorkspace({ client: injectedClient }: AppProps) {
     const vcsReqIdRef = useRef(0);
 
     const [compareBaseRef, setCompareBaseRef] = useState<string | undefined>(undefined);
+    const [diffIgnoreWhitespace, setDiffIgnoreWhitespace] = useState<boolean>(
+        () => state.globalSettings.diffIgnoreWhitespace,
+    );
+    const [diffQueryActive, setDiffQueryActive] = useState(false);
     const [comparedDiffFiles, setComparedDiffFiles] = useState<DiffFileRecord[] | undefined>(
         undefined,
     );
@@ -368,17 +373,44 @@ function HarnessWorkspace({ client: injectedClient }: AppProps) {
     useEffect(() => {
         setCompareBaseRef(undefined);
         setComparedDiffFiles(undefined);
+        setDiffQueryActive(false);
     }, [activeThreadId]);
 
+    // Sync local diffIgnoreWhitespace state when global setting changes
+    const prevGlobalDiffWhitespaceRef = useRef(state.globalSettings.diffIgnoreWhitespace);
+    useEffect(() => {
+        if (prevGlobalDiffWhitespaceRef.current !== state.globalSettings.diffIgnoreWhitespace) {
+            prevGlobalDiffWhitespaceRef.current = state.globalSettings.diffIgnoreWhitespace;
+            setDiffIgnoreWhitespace(state.globalSettings.diffIgnoreWhitespace);
+            setDiffQueryActive(true);
+        }
+    }, [state.globalSettings.diffIgnoreWhitespace]);
+
+    // Auto-collapse floating ThreadDetailsCard whenever WorkspaceSheet opens
+    useEffect(() => {
+        if (sheetOpen) {
+            setDetailsOpen(false);
+        }
+    }, [sheetOpen]);
+
     const fetchComparedDiff = useStableCallback(
-        (threadId: string | undefined, baseRef: string | undefined): void => {
+        (
+            threadId: string | undefined,
+            baseRef: string | undefined,
+            ignoreWhitespace: boolean,
+            forceQuery = false,
+        ): void => {
             const reqId = ++diffCompareReqIdRef.current;
-            if (threadId === undefined || baseRef === undefined || baseRef.length === 0) {
+            const hasBaseRef = baseRef !== undefined && baseRef.length > 0;
+            if (threadId === undefined || (!hasBaseRef && !forceQuery)) {
                 setComparedDiffFiles(undefined);
                 return;
             }
             void client
-                .getThreadDiff(threadId, baseRef)
+                .getThreadDiff(threadId, {
+                    ...(hasBaseRef ? { baseRef } : {}),
+                    ignoreWhitespace,
+                })
                 .then((res) => {
                     if (reqId === diffCompareReqIdRef.current) {
                         setComparedDiffFiles(res.files);
@@ -393,8 +425,8 @@ function HarnessWorkspace({ client: injectedClient }: AppProps) {
     );
 
     useEffect(() => {
-        fetchComparedDiff(activeThreadId, compareBaseRef);
-    }, [activeThreadId, compareBaseRef, fetchComparedDiff]);
+        fetchComparedDiff(activeThreadId, compareBaseRef, diffIgnoreWhitespace, diffQueryActive);
+    }, [activeThreadId, compareBaseRef, diffIgnoreWhitespace, diffQueryActive, fetchComparedDiff]);
 
     // Real PTY WebSocket URL for live browser runtime; omitted under injected mock clients in tests
     const terminalConnection = useMemo(() => {
@@ -503,9 +535,11 @@ function HarnessWorkspace({ client: injectedClient }: AppProps) {
                 extractCreatedProjectId(scratchResult) ??
                 projects.find((p) => p.isScratch === true)?.id;
             if (scratchProjectId !== undefined) {
+                const defaultDriverId = pickBestDefaultDriver(state.drivers)?.config.id;
                 const created = await client.createThread({
                     projectId: scratchProjectId,
                     title: "Scratch Session",
+                    ...(defaultDriverId !== undefined ? { driverInstanceId: defaultDriverId } : {}),
                     approvalProfile: state.globalSettings.defaultApprovalProfile,
                     executionMode: state.globalSettings.defaultExecutionMode,
                     worktree: false,
@@ -601,11 +635,28 @@ function HarnessWorkspace({ client: injectedClient }: AppProps) {
 
     const handleOpenBots = useStableCallback((): void => {
         setActiveView("bots");
+        setSheetOpen(false);
         setMobileSidebarOpen(false);
+    });
+
+    const handleToggleTerminal = useStableCallback((): void => {
+        setTerminalOpen((prev) => {
+            if (
+                prev &&
+                state.globalSettings.confirmTerminalClose === true &&
+                typeof window !== "undefined" &&
+                typeof window.confirm === "function" &&
+                !window.confirm("Close terminal drawer?")
+            ) {
+                return prev;
+            }
+            return !prev;
+        });
     });
 
     const handleOpenSheetToKind = useStableCallback(
         (kind: Exclude<WorkspacePanelKind, "launcher">): void => {
+            setDetailsOpen(false);
             setSheetOpen(true);
             setSheetTabs((prev) => {
                 const existing = prev.find((tab) => tab.kind === kind);
@@ -627,12 +678,16 @@ function HarnessWorkspace({ client: injectedClient }: AppProps) {
 
     const handleToggleSheet = useStableCallback((): void => {
         setSheetOpen((prev) => {
-            if (!prev && sheetTabs.length === 0) {
-                const tab = createWorkspaceTab("launcher");
-                setSheetTabs([tab]);
-                setActiveSheetTabId(tab.id);
+            const next = !prev;
+            if (next) {
+                setDetailsOpen(false);
+                if (sheetTabs.length === 0) {
+                    const tab = createWorkspaceTab("launcher");
+                    setSheetTabs([tab]);
+                    setActiveSheetTabId(tab.id);
+                }
             }
-            return !prev;
+            return next;
         });
     });
 
@@ -801,10 +856,12 @@ function HarnessWorkspace({ client: injectedClient }: AppProps) {
                     if (projectId === undefined) {
                         return;
                     }
+                    const resolvedDriverId =
+                        input.driverInstanceId ?? pickBestDefaultDriver(state.drivers)?.config.id;
                     const result = await client.createThread({
                         projectId,
                         title: title.length > 0 ? title : undefined,
-                        driverInstanceId: input.driverInstanceId,
+                        driverInstanceId: resolvedDriverId,
                         model: input.model,
                         reasoningEffort: input.reasoningEffort,
                         approvalProfile:
@@ -873,8 +930,13 @@ function HarnessWorkspace({ client: injectedClient }: AppProps) {
             });
             fetchVcsStatus(activeThread.id);
             void client.refreshDiff(activeThread.id).catch(() => undefined);
-            if (compareBaseRef !== undefined) {
-                fetchComparedDiff(activeThread.id, compareBaseRef);
+            if (compareBaseRef !== undefined || diffQueryActive) {
+                fetchComparedDiff(
+                    activeThread.id,
+                    compareBaseRef,
+                    diffIgnoreWhitespace,
+                    diffQueryActive,
+                );
             }
         },
     );
@@ -1082,10 +1144,77 @@ function HarnessWorkspace({ client: injectedClient }: AppProps) {
 
     const handleRefreshDiff = useStableCallback((threadId: string): void => {
         void client.refreshDiff(threadId).catch(reportCommandError);
-        if (compareBaseRef !== undefined && threadId === activeThread?.id) {
-            fetchComparedDiff(threadId, compareBaseRef);
+        if ((compareBaseRef !== undefined || diffQueryActive) && threadId === activeThread?.id) {
+            fetchComparedDiff(threadId, compareBaseRef, diffIgnoreWhitespace, diffQueryActive);
         }
     });
+
+    const handleToggleDiffIgnoreWhitespace = useStableCallback((ignore: boolean): void => {
+        setDiffIgnoreWhitespace(ignore);
+        setDiffQueryActive(true);
+        if (activeThreadId !== undefined) {
+            fetchComparedDiff(activeThreadId, compareBaseRef, ignore, true);
+        }
+    });
+
+    const handleSendReviewToAgent = useStableCallback(
+        (threadId: string, reviewPrompt: string): void => {
+            const targetThread = state.threads[threadId];
+            void client
+                .sendMessage({
+                    threadId,
+                    message: reviewPrompt,
+                    mode: "followUp",
+                    executionMode:
+                        targetThread?.executionMode ?? state.globalSettings.defaultExecutionMode,
+                })
+                .catch(reportCommandError);
+        },
+    );
+
+    const refreshDiffAndVcs = useStableCallback((threadId: string): void => {
+        fetchVcsStatus(threadId);
+        void client.refreshDiff(threadId).catch(() => undefined);
+        if (threadId === activeThreadId && (compareBaseRef !== undefined || diffQueryActive)) {
+            fetchComparedDiff(threadId, compareBaseRef, diffIgnoreWhitespace, true);
+        }
+    });
+
+    const handleStageChanges = useStableCallback(
+        async (threadId: string, paths?: readonly string[]): Promise<VcsMutationResult> => {
+            const result = await client.stageThreadChanges(threadId, paths);
+            refreshDiffAndVcs(threadId);
+            return result;
+        },
+    );
+
+    const handleUnstageChanges = useStableCallback(
+        async (threadId: string, paths?: readonly string[]): Promise<VcsMutationResult> => {
+            const result = await client.unstageThreadChanges(threadId, paths);
+            refreshDiffAndVcs(threadId);
+            return result;
+        },
+    );
+
+    const handleDiscardChanges = useStableCallback(
+        async (threadId: string, paths: readonly string[]): Promise<VcsMutationResult> => {
+            const result = await client.discardThreadChanges(threadId, paths);
+            refreshDiffAndVcs(threadId);
+            return result;
+        },
+    );
+
+    const handleCommitChanges = useStableCallback(
+        async (
+            threadId: string,
+            message: string,
+            stageAll?: boolean,
+        ): Promise<VcsMutationResult> => {
+            const result = await client.commitThreadChanges(threadId, message, stageAll);
+            refreshDiffAndVcs(threadId);
+            return result;
+        },
+    );
 
     const handleUpsertDriver = useStableCallback(
         async (config: DriverInstanceConfig): Promise<void> => {
@@ -1308,10 +1437,12 @@ function HarnessWorkspace({ client: injectedClient }: AppProps) {
             executionMode: ExecutionMode;
             worktree: boolean;
         }): Promise<void> => {
+            const resolvedDriverId =
+                input.driverInstanceId ?? pickBestDefaultDriver(state.drivers)?.config.id;
             const result = await client.createThread({
                 projectId: input.projectId,
                 title: input.title,
-                driverInstanceId: input.driverInstanceId,
+                driverInstanceId: resolvedDriverId,
                 model: input.model,
                 approvalProfile: input.approvalProfile,
                 executionMode: input.executionMode,
@@ -1427,7 +1558,7 @@ function HarnessWorkspace({ client: injectedClient }: AppProps) {
     );
 
     const effectiveDiffFiles = useMemo(() => {
-        if (compareBaseRef !== undefined && comparedDiffFiles !== undefined) {
+        if ((compareBaseRef !== undefined || diffQueryActive) && comparedDiffFiles !== undefined) {
             return comparedDiffFiles;
         }
         if (activeDetail === undefined) {
@@ -1437,7 +1568,7 @@ function HarnessWorkspace({ client: injectedClient }: AppProps) {
             return activeDetail.diff;
         }
         return extractDiffFilesFromItems(activeDetail.items);
-    }, [compareBaseRef, comparedDiffFiles, activeDetail]);
+    }, [compareBaseRef, diffQueryActive, comparedDiffFiles, activeDetail]);
 
     const sideThreads = useMemo(
         () =>
@@ -1452,10 +1583,12 @@ function HarnessWorkspace({ client: injectedClient }: AppProps) {
 
     const diffComments = activeDetail?.diffComments ?? [];
 
+    const effectiveSheetOpen = sheetOpen && activeView !== "bots";
+
     const shellClasses = [
         "workspace-shell",
         sidebarCollapsed ? "workspace-shell--sidebar-collapsed" : undefined,
-        sheetOpen
+        effectiveSheetOpen
             ? sheetWide
                 ? "workspace-shell--sheet-wide"
                 : "workspace-shell--sheet-open"
@@ -1596,7 +1729,7 @@ function HarnessWorkspace({ client: injectedClient }: AppProps) {
                     onOpenCommandPalette={() => handleOpenCommandPalette("root")}
                     onToggleSidebarCollapse={() => setSidebarCollapsed((prev) => !prev)}
                     onToggleDetails={() => setDetailsOpen((prev) => !prev)}
-                    onToggleTerminal={() => setTerminalOpen((prev) => !prev)}
+                    onToggleTerminal={handleToggleTerminal}
                     onToggleSheet={handleToggleSheet}
                     onOpenDiffSheet={() => handleOpenSheetToKind("diff")}
                     onOpenSubagentsSheet={() => handleOpenSheetToKind("subagents")}
@@ -1606,7 +1739,7 @@ function HarnessWorkspace({ client: injectedClient }: AppProps) {
             )}
 
             <WorkspaceSheet
-                open={sheetOpen}
+                open={effectiveSheetOpen}
                 tabs={sheetTabs}
                 activeTabId={activeSheetTabId}
                 wide={sheetWide}
@@ -1618,6 +1751,14 @@ function HarnessWorkspace({ client: injectedClient }: AppProps) {
                 controlConnected={state.controlConnected}
                 diffFiles={effectiveDiffFiles}
                 diffComments={diffComments}
+                globalSettings={state.globalSettings}
+                diffIgnoreWhitespace={diffIgnoreWhitespace}
+                onToggleDiffIgnoreWhitespace={handleToggleDiffIgnoreWhitespace}
+                onSendReviewToAgent={handleSendReviewToAgent}
+                onStageChanges={handleStageChanges}
+                onUnstageChanges={handleUnstageChanges}
+                onDiscardChanges={handleDiscardChanges}
+                onCommitChanges={handleCommitChanges}
                 terminalWsUrl={terminalConnection.wsUrl}
                 terminalToken={terminalConnection.token}
                 vcsBranches={vcsStatus?.branches}
@@ -1700,6 +1841,12 @@ function HarnessWorkspace({ client: injectedClient }: AppProps) {
                 onResetGlobalSettings={handleResetGlobalSettings}
                 onOpenBots={() => {
                     setSettingsOpen(false);
+                    setSheetOpen(false);
+                    setActiveView("bots");
+                }}
+                onOpenBotsView={() => {
+                    setSettingsOpen(false);
+                    setSheetOpen(false);
                     setActiveView("bots");
                 }}
                 onBrowseDirectories={handleBrowseDirectoriesForSettings}
@@ -1743,7 +1890,7 @@ function HarnessWorkspace({ client: injectedClient }: AppProps) {
                 onOpenSettings={handleOpenSettings}
                 onToggleTheme={handleToggleTheme}
                 onToggleThreadDetails={() => setDetailsOpen((prev) => !prev)}
-                onToggleTerminalDrawer={() => setTerminalOpen((prev) => !prev)}
+                onToggleTerminalDrawer={handleToggleTerminal}
                 onToggleWorkspaceSheet={handleToggleSheet}
                 onCompactContext={() => {
                     if (activeThread !== undefined) {

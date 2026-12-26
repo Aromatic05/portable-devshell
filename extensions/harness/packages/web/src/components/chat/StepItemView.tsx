@@ -1,17 +1,20 @@
 import type {
     StepItem,
+    TimestampFormatMode,
     ToolCallStatus,
     ToolCallVisibility,
     TurnRecord,
 } from "@portable-devshell/harness-contracts";
 import { useEffect, useRef, useState } from "react";
 import {
+    computeCacheHitPct,
     computeWorkGroupElapsedMs,
     extractToolArgPreview,
+    formatCompactNumber,
     formatDurationMs,
     formatElapsedDuration,
     formatJsonPayload,
-    formatTimeShort,
+    formatTimestamp,
     getToolCategory,
     isTurnActivelyRunning,
     summarizeWorkGroup,
@@ -42,6 +45,7 @@ export interface StepItemViewProps {
     showTurnFooter?: boolean;
     canRollback?: boolean;
     highlighted?: boolean;
+    timestampFormat?: TimestampFormatMode;
     onJumpToPath: (path: string) => void;
     onOpenDiffTab: () => void;
     onRollbackTurn?: (turnId: string) => void;
@@ -79,6 +83,7 @@ export function StepItemView({
     showTurnFooter = false,
     canRollback = false,
     highlighted = false,
+    timestampFormat = "locale",
     onJumpToPath,
     onOpenDiffTab,
     onRollbackTurn,
@@ -151,19 +156,49 @@ export function StepItemView({
                         </div>
                     ) : null}
                     <div className="step-user-meta tabular-nums">
-                        {formatTimeShort(item.createdAt)}
+                        {formatTimestamp(item.createdAt, timestampFormat)}
                     </div>
                 </div>
             );
 
         case "assistant_message": {
             const isStreaming = item.streaming === true;
-            const timeLabel = formatTimeShort(item.createdAt);
+            const timeLabel = formatTimestamp(item.createdAt, timestampFormat);
             const showRestoreButton =
                 showTurnFooter &&
                 turn !== undefined &&
                 turn.checkpointRef !== undefined &&
                 onRollbackTurn !== undefined;
+
+            const turnUsage =
+                !isStreaming && showTurnFooter && turn !== undefined ? turn.tokenUsage : undefined;
+            const turnDurationMs = (() => {
+                if (turn === undefined || turn.finishedAt === undefined) {
+                    return undefined;
+                }
+                const startMs = Date.parse(turn.startedAt);
+                const endMs = Date.parse(turn.finishedAt);
+                if (Number.isNaN(startMs) || Number.isNaN(endMs) || endMs < startMs) {
+                    return undefined;
+                }
+                return endMs - startMs;
+            })();
+            const cacheHitPct =
+                turnUsage !== undefined
+                    ? computeCacheHitPct(turnUsage.inputTokens, turnUsage.cachedTokens)
+                    : undefined;
+            const tokensPerSec =
+                turnUsage !== undefined &&
+                turnUsage.outputTokens > 0 &&
+                turnDurationMs !== undefined &&
+                turnDurationMs > 200
+                    ? Math.round(turnUsage.outputTokens / (turnDurationMs / 1000))
+                    : undefined;
+            const showTurnTelemetry =
+                turnUsage !== undefined &&
+                (cacheHitPct !== undefined ||
+                    (tokensPerSec !== undefined && tokensPerSec > 0) ||
+                    (turnDurationMs !== undefined && turnDurationMs > 0));
 
             const handleCopyMarkdown = (): void => {
                 if (typeof navigator !== "undefined" && navigator.clipboard !== undefined) {
@@ -234,11 +269,41 @@ export function StepItemView({
                                     </button>
                                 ) : null}
                             </div>
-                            {!isStreaming && timeLabel.length > 0 ? (
-                                <span className="step-assistant-time tabular-nums">
-                                    {timeLabel}
-                                </span>
-                            ) : null}
+                            <div className="step-assistant-meta">
+                                {showTurnTelemetry && turnUsage !== undefined ? (
+                                    <div
+                                        className="step-turn-telemetry"
+                                        data-testid="turn-telemetry"
+                                    >
+                                        {cacheHitPct !== undefined ? (
+                                            <span
+                                                className="turn-telemetry-pill turn-telemetry-pill--cache tabular-nums"
+                                                title={`Prompt cache hit rate: ${cacheHitPct}% (${formatCompactNumber(turnUsage.cachedTokens ?? 0)} cached)`}
+                                            >
+                                                Cache {cacheHitPct}%
+                                            </span>
+                                        ) : null}
+                                        {tokensPerSec !== undefined && tokensPerSec > 0 ? (
+                                            <span
+                                                className="turn-telemetry-pill tabular-nums"
+                                                title={`${turnUsage.outputTokens.toLocaleString()} output tokens`}
+                                            >
+                                                {tokensPerSec} tok/s
+                                            </span>
+                                        ) : null}
+                                        {turnDurationMs !== undefined && turnDurationMs > 0 ? (
+                                            <span className="turn-telemetry-pill tabular-nums">
+                                                {formatDurationMs(turnDurationMs)}
+                                            </span>
+                                        ) : null}
+                                    </div>
+                                ) : null}
+                                {!isStreaming && timeLabel.length > 0 ? (
+                                    <span className="step-assistant-time tabular-nums">
+                                        {timeLabel}
+                                    </span>
+                                ) : null}
+                            </div>
                         </div>
                     ) : null}
                 </div>
@@ -505,6 +570,7 @@ export interface TurnWorkGroupProps {
     isLive: boolean;
     turn?: TurnRecord;
     toolCallVisibility?: ToolCallVisibility;
+    timestampFormat?: TimestampFormatMode;
     forceExpanded?: boolean;
     highlightedItemId?: string;
     onJumpToPath: (path: string) => void;
@@ -521,6 +587,7 @@ export function TurnWorkGroup({
     isLive,
     turn,
     toolCallVisibility = "showAll",
+    timestampFormat = "locale",
     forceExpanded = false,
     highlightedItemId,
     onJumpToPath,
@@ -631,6 +698,7 @@ export function TurnWorkGroup({
                                     key={item.id}
                                     item={item}
                                     highlighted={highlightedItemId === item.id}
+                                    timestampFormat={timestampFormat}
                                     onJumpToPath={onJumpToPath}
                                     onOpenDiffTab={onOpenDiffTab}
                                     onOpenFile={onOpenFile}

@@ -950,6 +950,250 @@
     gap: 6px;
 }
 
+/* Diff Review Loop & Git Actions Bar */
+
+.diff-send-review-btn {
+    white-space: nowrap;
+}
+
+.diff-empty-actions {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    flex-wrap: wrap;
+    gap: 6px;
+    max-width: 100%;
+}
+
+.diff-git-bar {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    padding: 8px 9px;
+    border-radius: var(--radius-md);
+    border: 1px solid var(--border-hairline);
+    background: var(--bg-canvas);
+    min-width: 0;
+}
+
+.diff-git-bar-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 6px;
+    min-width: 0;
+}
+
+.diff-git-bar-status {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    font-size: 11.5px;
+    color: var(--text-secondary);
+    min-width: 0;
+}
+
+.diff-git-bar-actions {
+    display: inline-flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 4px;
+}
+
+.diff-commit-form {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+}
+
+.diff-commit-input {
+    flex: 1;
+    min-width: 0;
+}
+
+.diff-commit-submit-btn {
+    flex-shrink: 0;
+    white-space: nowrap;
+}
+
+@keyframes diff-spin {
+    to {
+        transform: rotate(360deg);
+    }
+}
+
+.diff-spinner {
+    display: inline-block;
+    width: 11px;
+    height: 11px;
+    border-radius: 50%;
+    border: 1.5px solid currentColor;
+    border-top-color: transparent;
+    animation: diff-spin 0.7s linear infinite;
+    flex-shrink: 0;
+}
+
+.diff-vcs-feedback {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    padding: 5px 8px;
+    border-radius: var(--radius-sm);
+    font-size: 11.5px;
+    line-height: 1.35;
+    min-width: 0;
+    max-width: 100%;
+}
+
+.diff-vcs-feedback--success {
+    background: var(--accent-emerald-soft);
+    border: 1px solid var(--accent-emerald-border);
+    color: var(--accent-emerald-text);
+}
+
+.diff-vcs-feedback--error {
+    background: var(--accent-rose-soft);
+    border: 1px solid var(--accent-rose-border);
+    color: var(--accent-rose-text);
+}
+
+.diff-vcs-feedback-text {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    word-break: break-word;
+    min-width: 0;
+}
+
+.diff-vcs-feedback-close {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 20px;
+    height: 20px;
+    padding: 0;
+    border: none;
+    border-radius: var(--radius-xs);
+    background: transparent;
+    color: inherit;
+    opacity: 0.75;
+    cursor: pointer;
+    flex-shrink: 0;
+}
+
+.diff-vcs-feedback-close:hover {
+    opacity: 1;
+    background: rgba(255, 255, 255, 0.08);
+}
+
+/* Diff File Row with Inline Staged Badge & Per-File VCS Actions */
+
+.diff-file-row {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    min-width: 0;
+    border-radius: var(--radius-sm);
+    border: 1px solid transparent;
+    transition:
+        background-color 110ms ease,
+        border-color 110ms ease;
+}
+
+.diff-file-row:hover {
+    background: var(--bg-hover);
+}
+
+.diff-file-row--active {
+    background: var(--bg-active);
+    border-color: var(--border-subtle);
+}
+
+.diff-file-row .diff-file-btn {
+    flex: 1;
+    min-width: 0;
+    width: auto;
+    border: none;
+    background: transparent;
+}
+
+.diff-file-row .diff-file-btn:hover,
+.diff-file-row .diff-file-btn--active {
+    background: transparent;
+    border-color: transparent;
+}
+
+.diff-file-row-actions {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    padding-right: 6px;
+    flex-shrink: 0;
+}
+
+.diff-file-discard-confirm {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+}
+
+.diff-file-action-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    height: 22px;
+    padding: 0 7px;
+    border-radius: var(--radius-xs);
+    border: 1px solid var(--border-hairline);
+    background: var(--bg-elevated);
+    color: var(--text-secondary);
+    font-size: 10.5px;
+    font-weight: 500;
+    cursor: pointer;
+    white-space: nowrap;
+    transition:
+        background-color 110ms ease,
+        border-color 110ms ease,
+        color 110ms ease;
+}
+
+.diff-file-action-btn:hover:not(:disabled) {
+    background: var(--bg-hover);
+    border-color: var(--border-strong);
+    color: var(--text-primary);
+}
+
+.diff-file-action-btn:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
+}
+
+.diff-file-action-btn--danger:hover:not(:disabled) {
+    background: var(--accent-rose-soft);
+    border-color: var(--accent-rose-border);
+    color: var(--accent-rose-text);
+}
+
+.diff-file-action-btn--confirm {
+    background: var(--accent-rose-soft);
+    border-color: var(--accent-rose-border);
+    color: var(--accent-rose-text);
+    font-weight: 600;
+}
+
+.diff-file-action-btn--confirm:hover:not(:disabled) {
+    background: var(--accent-rose);
+    border-color: var(--accent-rose);
+    color: #fff;
+}
+
+.diff-file-action-btn--cancel {
+    width: 22px;
+    padding: 0;
+}
+
 /* ==========================================================================
    Wave 5A: ComposerPermissionsPopover
    ========================================================================== */
@@ -1180,6 +1424,14 @@
     .diff-toolbar--extended {
         flex-wrap: wrap;
         gap: 6px;
+        max-width: 100%;
+    }
+
+    .diff-toolbar-left,
+    .diff-toolbar-right {
+        max-width: 100%;
+        min-width: 0;
+        flex-wrap: wrap;
     }
 
     .diff-compare-menu {
@@ -1187,8 +1439,66 @@
     }
 
     .diff-toggle-btn,
+    .diff-send-review-btn,
     .diff-file-btn {
         min-height: 36px;
+    }
+
+    .diff-git-bar {
+        padding: 8px;
+        max-width: 100%;
+    }
+
+    .diff-git-bar-actions .ui-btn,
+    .diff-commit-submit-btn {
+        min-height: 36px;
+    }
+
+    .diff-commit-form {
+        flex-wrap: wrap;
+    }
+
+    .diff-commit-input {
+        flex: 1 1 170px;
+        min-height: 36px;
+        font-size: 13px;
+    }
+
+    .diff-file-row {
+        flex-wrap: wrap;
+    }
+
+    .diff-file-row .diff-file-btn {
+        flex: 1 1 200px;
+    }
+
+    .diff-file-row-actions {
+        width: 100%;
+        justify-content: flex-end;
+        flex-wrap: wrap;
+        padding: 0 6px 6px;
+        gap: 6px;
+    }
+
+    .diff-file-action-btn {
+        min-height: 32px;
+        padding: 0 10px;
+        font-size: 11.5px;
+    }
+
+    .diff-file-action-btn--cancel {
+        width: 32px;
+        padding: 0;
+    }
+
+    .diff-viewer {
+        min-width: 0;
+        max-width: 100%;
+    }
+
+    .diff-viewer-header {
+        flex-wrap: wrap;
+        min-width: 0;
     }
 
     .diff-comment-icon-btn {

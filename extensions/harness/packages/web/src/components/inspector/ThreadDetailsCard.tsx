@@ -1,7 +1,9 @@
 import type {
     DiffFileRecord,
     DriverStatusEntry,
+    ExecutionMode,
     InstanceStatusEntry,
+    McpToolExposureMode,
     ProjectRecord,
     ProjectScriptRecord,
     ThreadRecord,
@@ -11,10 +13,12 @@ import type {
 } from "@portable-devshell/harness-contracts";
 import { useEffect, useMemo, useState } from "react";
 import {
+    computeCacheHitPct,
     computeTokenUsageSummary,
     formatCompactNumber,
     formatDriverLabel,
     formatTimeShort,
+    resolveFriendlyModelLabel,
 } from "../../lib/format.js";
 import "../../styles/panels.css";
 import { BranchToolbar } from "../chat/BranchToolbar.js";
@@ -54,6 +58,32 @@ export interface ThreadDetailsCardProps {
     onRefreshDriverUsage?: (driverInstanceId: string) => Promise<void>;
     autoCompactThresholdPct?: number;
     toolSurfaceStats?: ThreadToolSurfaceStats;
+    executionMode?: ExecutionMode;
+    enableProgrammaticToolCalling?: boolean;
+    onChangeExecutionMode?: (mode: ExecutionMode) => void;
+}
+
+function formatExecutionModeDisplay(mode: ExecutionMode): string {
+    switch (mode) {
+        case "devshell-strict":
+            return "Full DevShell";
+        case "devshell-disabled":
+            return "Off";
+        case "local-hybrid":
+        default:
+            return "Hybrid";
+    }
+}
+
+function formatExposureModeDisplay(mode: McpToolExposureMode): string {
+    switch (mode) {
+        case "deferred-proxy":
+            return "Progressive (deferred-proxy)";
+        case "deferred":
+            return "Progressive (deferred)";
+        case "eager":
+            return "Eager";
+    }
 }
 
 function formatCheckedAgo(iso: string, nowMs: number): string {
@@ -134,11 +164,19 @@ export function ThreadDetailsCard({
     onRefreshDriverUsage,
     autoCompactThresholdPct = 75,
     toolSurfaceStats,
+    executionMode,
+    enableProgrammaticToolCalling = false,
+    onChangeExecutionMode,
 }: ThreadDetailsCardProps) {
     const [refreshingDriverIds, setRefreshingDriverIds] = useState<ReadonlySet<string>>(
         () => new Set(),
     );
     const [nowMs, setNowMs] = useState(() => Date.now());
+    const [contextBreakdownOpen, setContextBreakdownOpen] = useState(false);
+
+    useEffect(() => {
+        setContextBreakdownOpen(false);
+    }, [activeThread?.id, open]);
 
     const tokenSummary = useMemo(() => computeTokenUsageSummary(turns), [turns]);
 
@@ -204,11 +242,19 @@ export function ThreadDetailsCard({
     const totalAdd = diffFiles.reduce((sum, f) => sum + f.additions, 0);
     const totalDel = diffFiles.reduce((sum, f) => sum + f.deletions, 0);
 
-    const modelName =
-        activeThread.model ??
-        activeDriver?.config.model ??
-        formatDriverLabel(activeThread.driverKind);
-    const modelDescriptor = activeDriver?.models?.find((m) => m.id === modelName);
+    const rawModelId = activeThread.model ?? activeDriver?.config.model;
+    const modelDescriptor =
+        activeDriver?.models?.find((m) => m.id === rawModelId) ??
+        activeDriver?.models?.find((m) => m.isDefault === true) ??
+        activeDriver?.models?.[0];
+    const driverDisplayName =
+        activeDriver?.config.name ?? formatDriverLabel(activeThread.driverKind);
+    const modelName = resolveFriendlyModelLabel(
+        activeDriver,
+        activeThread.model,
+        activeThread.driverKind,
+    );
+    const showModelSuffix = modelName.length > 0 && modelName !== driverDisplayName;
     const contextWindow = activeThread.contextWindow ?? modelDescriptor?.contextWindow;
 
     const hasLatestInput = activeThread.latestInputTokens !== undefined;
@@ -226,6 +272,9 @@ export function ThreadDetailsCard({
     const cachedBreakdown = activeThread.latestCachedTokens ?? tokenSummary.cachedTokens;
     const outputBreakdown = activeThread.latestOutputTokens ?? tokenSummary.outputTokens;
     const totalBreakdown = activeThread.totalTokens ?? tokenSummary.totalTokens;
+    const latestCacheHitPct = computeCacheHitPct(inputBreakdown, cachedBreakdown);
+    const effectiveExecMode: ExecutionMode = executionMode ?? activeThread.executionMode;
+    const strictSupported = activeDriver?.capabilities.disableBuiltinTools !== false;
     const thresholdTickPct = Math.min(98, Math.max(5, autoCompactThresholdPct));
     const hasContextWindow = contextWindow !== undefined && contextWindow > 0;
     const contextFillWidth =
@@ -400,8 +449,8 @@ export function ThreadDetailsCard({
                         size={14}
                     />
                     <span className="details-row-text">
-                        {activeDriver?.config.name ?? formatDriverLabel(activeThread.driverKind)}
-                        {modelName.length > 0 ? ` · ${modelName}` : ""}
+                        {driverDisplayName}
+                        {showModelSuffix ? ` · ${modelName}` : ""}
                     </span>
                 </div>
 
@@ -517,45 +566,61 @@ export function ThreadDetailsCard({
 
             <div className="details-divider" />
 
-            {/* Block 4: Sleek Single-Row Context Progress Meter */}
+            {/* Block 4: Interactive Context Progress Meter & Breakdown Popover */}
             <div className="details-block">
                 <div
                     className="details-context-row"
                     title={contextTooltip}
                     data-testid="details-context-meter"
                 >
-                    <span className="details-context-label">Context</span>
-                    <div className="details-context-bar" aria-hidden="true">
-                        <div
-                            className={`details-context-fill${
+                    <button
+                        type="button"
+                        className={`details-context-trigger${contextBreakdownOpen ? " details-context-trigger--open" : ""}`}
+                        aria-expanded={contextBreakdownOpen}
+                        aria-label="Toggle context breakdown"
+                        onClick={() => setContextBreakdownOpen((prev) => !prev)}
+                    >
+                        <span className="details-context-label">Context</span>
+                        <div className="details-context-bar" aria-hidden="true">
+                            <div
+                                className={`details-context-fill${
+                                    isDangerLimit
+                                        ? " details-context-fill--danger"
+                                        : isWarnLimit
+                                          ? " details-context-fill--warn"
+                                          : ""
+                                }`}
+                                style={{ width: contextFillWidth }}
+                            />
+                            {hasContextWindow ? (
+                                <span
+                                    className="details-context-tick"
+                                    style={{ left: `${thresholdTickPct}%` }}
+                                />
+                            ) : null}
+                        </div>
+                        <span
+                            className={`details-context-val mono tabular-nums${
                                 isDangerLimit
-                                    ? " details-context-fill--danger"
+                                    ? " details-context-val--danger"
                                     : isWarnLimit
-                                      ? " details-context-fill--warn"
+                                      ? " details-context-val--warn"
                                       : ""
                             }`}
-                            style={{ width: contextFillWidth }}
-                        />
-                        {hasContextWindow ? (
+                        >
+                            {hasContextWindow
+                                ? `${formatCompactNumber(usedTokens)} / ${formatCompactNumber(contextWindow)}`
+                                : `${formatCompactNumber(usedTokens)} tok`}
+                        </span>
+                        {latestCacheHitPct !== undefined ? (
                             <span
-                                className="details-context-tick"
-                                style={{ left: `${thresholdTickPct}%` }}
-                            />
+                                className="details-cache-badge mono tabular-nums"
+                                title={`Prompt cache hit rate: ${latestCacheHitPct}% (${cachedBreakdown.toLocaleString()} cached tokens)`}
+                            >
+                                Cache {latestCacheHitPct}%
+                            </span>
                         ) : null}
-                    </div>
-                    <span
-                        className={`details-context-val mono tabular-nums${
-                            isDangerLimit
-                                ? " details-context-val--danger"
-                                : isWarnLimit
-                                  ? " details-context-val--warn"
-                                  : ""
-                        }`}
-                    >
-                        {hasContextWindow
-                            ? `${formatCompactNumber(usedTokens)} / ${formatCompactNumber(contextWindow)}`
-                            : `${formatCompactNumber(usedTokens)} tok`}
-                    </span>
+                    </button>
                     <button
                         type="button"
                         className={`details-context-compact-icon-btn${compactIconToneClass}`}
@@ -566,6 +631,112 @@ export function ThreadDetailsCard({
                         <SparklesIcon size={12} />
                     </button>
                 </div>
+
+                {contextBreakdownOpen ? (
+                    <div
+                        className="details-context-breakdown"
+                        data-testid="details-context-breakdown"
+                    >
+                        <div className="details-breakdown-row">
+                            <span className="details-breakdown-key">Window</span>
+                            <span className="details-breakdown-val mono tabular-nums">
+                                {hasContextWindow && usagePct !== undefined
+                                    ? `${formatCompactNumber(usedTokens)} / ${formatCompactNumber(contextWindow)} · ${usagePct}%`
+                                    : `${formatCompactNumber(usedTokens)} tok`}
+                            </span>
+                        </div>
+                        <div className="details-breakdown-row">
+                            <span className="details-breakdown-key">Auto-Compact</span>
+                            <span className="details-breakdown-val mono tabular-nums">
+                                {Math.round(autoCompactThresholdPct)}%
+                            </span>
+                        </div>
+                        <div className="details-breakdown-row">
+                            <span className="details-breakdown-key">Prompt Cache</span>
+                            <span className="details-breakdown-val mono tabular-nums">
+                                {latestCacheHitPct !== undefined
+                                    ? `${latestCacheHitPct}% · ${formatCompactNumber(cachedBreakdown)} cached`
+                                    : "0% · no cache"}
+                            </span>
+                        </div>
+                        <div className="details-breakdown-divider" />
+                        <div className="details-breakdown-row">
+                            <span className="details-breakdown-key">Execution Mode</span>
+                            <span className="details-breakdown-val">
+                                {formatExecutionModeDisplay(effectiveExecMode)}
+                            </span>
+                        </div>
+                        {toolSurfaceStats !== undefined ? (
+                            <>
+                                <div className="details-breakdown-row">
+                                    <span className="details-breakdown-key">Tool Exposure</span>
+                                    <span className="details-breakdown-val">
+                                        {formatExposureModeDisplay(toolSurfaceStats.exposureMode)}
+                                    </span>
+                                </div>
+                                <div className="details-breakdown-row">
+                                    <span className="details-breakdown-key">Tool Surface</span>
+                                    <span className="details-breakdown-val mono tabular-nums">
+                                        {toolSurfaceStats.directCount} core ·{" "}
+                                        {toolSurfaceStats.searchableCount} deferred
+                                    </span>
+                                </div>
+                            </>
+                        ) : null}
+                        {enableProgrammaticToolCalling ? (
+                            <div className="details-breakdown-row">
+                                <span className="details-breakdown-key">Batching</span>
+                                <span className="details-breakdown-ptc-badge">PTC Batch Mode</span>
+                            </div>
+                        ) : null}
+
+                        <div className="details-breakdown-divider" />
+
+                        {onChangeExecutionMode !== undefined ? (
+                            <div
+                                className="details-breakdown-modes"
+                                role="group"
+                                aria-label="Switch execution mode"
+                            >
+                                {(
+                                    [
+                                        { value: "devshell-strict", label: "Full DevShell" },
+                                        { value: "local-hybrid", label: "Hybrid" },
+                                        { value: "devshell-disabled", label: "Off" },
+                                    ] as const
+                                ).map((opt) => {
+                                    const active = effectiveExecMode === opt.value;
+                                    const disabled =
+                                        opt.value === "devshell-strict" && !strictSupported;
+                                    return (
+                                        <button
+                                            key={opt.value}
+                                            type="button"
+                                            className={`details-breakdown-mode-btn${active ? " details-breakdown-mode-btn--active" : ""}`}
+                                            disabled={disabled}
+                                            aria-pressed={active}
+                                            onClick={() => onChangeExecutionMode(opt.value)}
+                                        >
+                                            {opt.label}
+                                        </button>
+                                    );
+                                })}
+                            </div>
+                        ) : null}
+
+                        <button
+                            type="button"
+                            className="details-breakdown-compact-btn"
+                            onClick={() => {
+                                onCompactContext();
+                                setContextBreakdownOpen(false);
+                            }}
+                        >
+                            <SparklesIcon size={12} />
+                            <span>Compact Context</span>
+                        </button>
+                    </div>
+                ) : null}
             </div>
         </aside>
     );

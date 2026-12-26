@@ -160,6 +160,40 @@
     color: var(--accent-emerald-text);
 }
 
+.step-assistant-meta {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+    margin-left: auto;
+}
+
+.step-turn-telemetry {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    flex-wrap: wrap;
+}
+
+.turn-telemetry-pill {
+    display: inline-flex;
+    align-items: center;
+    padding: 1px 6px;
+    border-radius: var(--radius-xs);
+    background: var(--bg-elevated);
+    border: 1px solid var(--border-hairline);
+    color: var(--text-muted);
+    font-family: var(--font-mono);
+    font-size: 10.5px;
+    line-height: 1.35;
+}
+
+.turn-telemetry-pill--cache {
+    background: var(--accent-emerald-soft);
+    border-color: var(--accent-emerald-border);
+    color: var(--accent-emerald-text);
+}
+
 .step-assistant-time {
     font-size: 11px;
     color: var(--text-muted);

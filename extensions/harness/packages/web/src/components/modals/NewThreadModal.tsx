@@ -7,14 +7,17 @@ import {
     type ProjectRecord,
 } from "@portable-devshell/harness-contracts";
 import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
-import { formatApprovalProfileLabel, formatDriverLabel } from "../../lib/format.js";
+import {
+    formatApprovalProfileLabel,
+    formatDriverLabel,
+    pickBestDefaultDriverId,
+} from "../../lib/format.js";
 import { Button } from "../ui/Button.js";
 import { Dialog } from "../ui/Dialog.js";
 import { ProviderGlyph } from "../ui/Icons.js";
 import { Input } from "../ui/Input.js";
 import { PopoverMenu, type PopoverMenuOption } from "../ui/PopoverMenu.js";
 import { Switch } from "../ui/Switch.js";
-import { pickPreferredDriverId } from "./NewProjectModal.js";
 
 function resolveProjectDriverId(
     project: ProjectRecord | undefined,
@@ -27,7 +30,7 @@ function resolveProjectDriverId(
             return projectDefault;
         }
     }
-    return pickPreferredDriverId(drivers);
+    return pickBestDefaultDriverId(drivers);
 }
 
 export interface NewThreadModalProps {
@@ -430,8 +433,8 @@ function NewThreadForm({
                     <Button
                         variant="secondary"
                         size="sm"
+                        className="new-thread-scratch-btn"
                         disabled={submitting}
-                        style={{ marginRight: "auto" }}
                         onClick={() => void handleStartScratch()}
                     >
                         Start without a project

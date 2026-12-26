@@ -1,7 +1,9 @@
 import type {
     DiffCommentRecord,
     DiffFileRecord,
+    GlobalSettings,
     VcsBranchInfo,
+    VcsMutationResult,
 } from "@portable-devshell/harness-contracts";
 import { Fragment, useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { buildSplitDiffRows, parseUnifiedPatch, type ParsedDiffLine } from "../../lib/format.js";
@@ -20,7 +22,9 @@ import {
     PencilIcon,
     RefreshIcon,
     SendIcon,
+    SparklesIcon,
     TrashIcon,
+    XIcon,
 } from "../ui/Icons.js";
 import { Textarea } from "../ui/Input.js";
 import { PopoverMenu, type PopoverMenuOption } from "../ui/PopoverMenu.js";
@@ -45,6 +49,18 @@ export interface DiffPanelProps {
     onChangeCompareBaseRef?: (baseRef: string | undefined) => void;
     onEditComment?: (threadId: string, commentId: string, body: string) => void;
     onDeleteComment?: (threadId: string, commentId: string) => void;
+    globalSettings?: GlobalSettings;
+    diffIgnoreWhitespace?: boolean;
+    onToggleDiffIgnoreWhitespace?: (ignore: boolean) => void;
+    onSendReviewToAgent?: (threadId: string, reviewPrompt: string) => void;
+    onStageChanges?: (threadId: string, paths?: readonly string[]) => Promise<VcsMutationResult>;
+    onUnstageChanges?: (threadId: string, paths?: readonly string[]) => Promise<VcsMutationResult>;
+    onDiscardChanges?: (threadId: string, paths: readonly string[]) => Promise<VcsMutationResult>;
+    onCommitChanges?: (
+        threadId: string,
+        message: string,
+        stageAll?: boolean,
+    ) => Promise<VcsMutationResult>;
 }
 
 type DiffViewMode = "unified" | "split";
@@ -90,6 +106,23 @@ function renderDiffCode(line: ParsedDiffLine, lang: string) {
     );
 }
 
+function buildCommitDraft(files: readonly DiffFileRecord[]): string {
+    const count = files.length;
+    if (count === 0) {
+        return "";
+    }
+    const baseNames = files.slice(0, 3).map((file) => {
+        const parts = file.path.split("/");
+        return parts[parts.length - 1] || file.path;
+    });
+    const suffix = count > 3 ? `, +${count - 3} more` : "";
+    const allAdded = files.every((file) => file.status === "added");
+    const allDeleted = files.every((file) => file.status === "deleted");
+    const verb = allAdded ? "add" : allDeleted ? "remove" : "update";
+    const unit = count === 1 ? "file" : "files";
+    return `chore: ${verb} ${count} ${unit} (${baseNames.join(", ")}${suffix})`;
+}
+
 export function DiffPanel({
     threadId,
     files,
@@ -102,10 +135,20 @@ export function DiffPanel({
     onChangeCompareBaseRef,
     onEditComment,
     onDeleteComment,
+    globalSettings,
+    diffIgnoreWhitespace,
+    onToggleDiffIgnoreWhitespace,
+    onSendReviewToAgent,
+    onStageChanges,
+    onUnstageChanges,
+    onDiscardChanges,
+    onCommitChanges,
 }: DiffPanelProps) {
     const [selectedPath, setSelectedPath] = useState<string | undefined>(files[0]?.path);
-    const [viewMode, setViewMode] = useState<DiffViewMode>("unified");
-    const [wordWrap, setWordWrap] = useState(false);
+    const [viewMode, setViewMode] = useState<DiffViewMode>(() =>
+        globalSettings?.diffLayout === "split" ? "split" : "unified",
+    );
+    const [wordWrap, setWordWrap] = useState<boolean>(() => globalSettings?.wordWrap ?? true);
     const [collapsedFiles, setCollapsedFiles] = useState<ReadonlySet<string>>(() => new Set());
     const [commentTarget, setCommentTarget] = useState<{ index: number; line: number } | undefined>(
         undefined,
@@ -113,27 +156,57 @@ export function DiffPanel({
     const [commentBody, setCommentBody] = useState("");
     const [editingCommentId, setEditingCommentId] = useState<string | undefined>(undefined);
     const [editingCommentBody, setEditingCommentBody] = useState("");
+    const [commitMessage, setCommitMessage] = useState("");
+    const [vcsBusyAction, setVcsBusyAction] = useState<string | undefined>(undefined);
+    const [vcsFeedback, setVcsFeedback] = useState<
+        { kind: "success" | "error"; text: string } | undefined
+    >(undefined);
+    const [confirmDiscardPath, setConfirmDiscardPath] = useState<string | undefined>(undefined);
     const diffLinesRef = useRef<HTMLDivElement | null>(null);
+    const commitInputRef = useRef<HTMLInputElement | null>(null);
     const copyTimerRef = useRef<number | null>(null);
+    const feedbackTimerRef = useRef<number | null>(null);
+    const mountedRef = useRef(true);
     const [copiedFile, setCopiedFile] = useState(false);
 
     useEffect(() => {
+        mountedRef.current = true;
         return () => {
+            mountedRef.current = false;
             if (copyTimerRef.current !== null) {
                 window.clearTimeout(copyTimerRef.current);
+            }
+            if (feedbackTimerRef.current !== null) {
+                window.clearTimeout(feedbackTimerRef.current);
             }
         };
     }, []);
 
     useEffect(() => {
+        if (globalSettings?.diffLayout !== undefined) {
+            setViewMode(globalSettings.diffLayout === "split" ? "split" : "unified");
+        }
+    }, [globalSettings?.diffLayout]);
+
+    useEffect(() => {
+        if (globalSettings?.wordWrap !== undefined) {
+            setWordWrap(globalSettings.wordWrap);
+        }
+    }, [globalSettings?.wordWrap]);
+
+    useEffect(() => {
         if (files.length === 0) {
             setSelectedPath(undefined);
+            setConfirmDiscardPath(undefined);
             return;
         }
         if (selectedPath === undefined || !files.some((f) => f.path === selectedPath)) {
             setSelectedPath(files[0].path);
         }
-    }, [files, selectedPath]);
+        if (confirmDiscardPath !== undefined && !files.some((f) => f.path === confirmDiscardPath)) {
+            setConfirmDiscardPath(undefined);
+        }
+    }, [files, selectedPath, confirmDiscardPath]);
 
     useEffect(() => {
         setCommentTarget(undefined);
@@ -144,6 +217,9 @@ export function DiffPanel({
 
     useEffect(() => {
         setCollapsedFiles(new Set());
+        setCommitMessage("");
+        setVcsFeedback(undefined);
+        setConfirmDiscardPath(undefined);
     }, [threadId]);
 
     const compareOptions = useMemo<PopoverMenuOption[]>(() => {
@@ -218,6 +294,15 @@ export function DiffPanel({
         return comments.filter((comment) => comment.filePath === activeFile.path);
     }, [comments, activeFile]);
 
+    const unresolvedComments = useMemo(
+        () => comments.filter((comment) => !comment.resolved),
+        [comments],
+    );
+
+    const stagedCount = useMemo(() => files.filter((file) => file.staged === true).length, [files]);
+
+    const activeIgnoreWs = diffIgnoreWhitespace ?? globalSettings?.diffIgnoreWhitespace ?? true;
+
     const { commentsByLineIndex, unmatchedComments } = useMemo(() => {
         const byIndex = new Map<number, DiffCommentRecord[]>();
         const newLineToIndex = new Map<number, number>();
@@ -279,6 +364,25 @@ export function DiffPanel({
             />
         ) : null;
 
+    const renderVcsFeedback = () =>
+        vcsFeedback !== undefined ? (
+            <div
+                className={`diff-vcs-feedback diff-vcs-feedback--${vcsFeedback.kind}`}
+                role={vcsFeedback.kind === "error" ? "alert" : "status"}
+                data-testid="diff-vcs-feedback"
+            >
+                <span className="diff-vcs-feedback-text">{vcsFeedback.text}</span>
+                <button
+                    type="button"
+                    className="diff-vcs-feedback-close"
+                    aria-label="Dismiss message"
+                    onClick={() => setVcsFeedback(undefined)}
+                >
+                    <XIcon size={11} />
+                </button>
+            </div>
+        ) : null;
+
     if (files.length === 0) {
         return (
             <div className="empty-panel-state">
@@ -288,19 +392,234 @@ export function DiffPanel({
                         ? `No differences against ${compareBaseRef}.`
                         : "No file changes yet."}
                 </span>
-                {renderCompareMenu()}
-                {onRefreshDiff !== undefined ? (
-                    <Button variant="secondary" size="xs" onClick={() => onRefreshDiff(threadId)}>
-                        <RefreshIcon size={12} />
-                        <span>Refresh Diff</span>
-                    </Button>
-                ) : null}
+                {renderVcsFeedback()}
+                <div className="diff-empty-actions">
+                    {renderCompareMenu()}
+                    {onToggleDiffIgnoreWhitespace !== undefined ? (
+                        <button
+                            type="button"
+                            className={`diff-toggle-btn${activeIgnoreWs ? " diff-toggle-btn--active" : ""}`}
+                            aria-pressed={activeIgnoreWs}
+                            title={
+                                activeIgnoreWs
+                                    ? "Ignoring whitespace changes (click to include)"
+                                    : "Showing whitespace changes (click to ignore)"
+                            }
+                            onClick={() => onToggleDiffIgnoreWhitespace(!activeIgnoreWs)}
+                        >
+                            <span>Ignore WS</span>
+                        </button>
+                    ) : null}
+                    {onRefreshDiff !== undefined ? (
+                        <Button
+                            variant="secondary"
+                            size="xs"
+                            onClick={() => onRefreshDiff(threadId)}
+                        >
+                            <RefreshIcon size={12} />
+                            <span>Refresh Diff</span>
+                        </Button>
+                    ) : null}
+                </div>
             </div>
         );
     }
 
     const allCollapsed = files.length > 0 && files.every((file) => collapsedFiles.has(file.path));
     const isActiveCollapsed = activeFile !== undefined && collapsedFiles.has(activeFile.path);
+    const hasGitActions =
+        onStageChanges !== undefined ||
+        onUnstageChanges !== undefined ||
+        onDiscardChanges !== undefined ||
+        onCommitChanges !== undefined;
+    const hasFileRowActions =
+        onStageChanges !== undefined ||
+        onUnstageChanges !== undefined ||
+        onDiscardChanges !== undefined;
+    const isVcsBusy = vcsBusyAction !== undefined;
+    const allStaged = files.length > 0 && stagedCount === files.length;
+
+    const showVcsFeedback = (kind: "success" | "error", text: string): void => {
+        if (!mountedRef.current) {
+            return;
+        }
+        setVcsFeedback({ kind, text });
+        if (feedbackTimerRef.current !== null) {
+            window.clearTimeout(feedbackTimerRef.current);
+            feedbackTimerRef.current = null;
+        }
+        if (kind === "success") {
+            feedbackTimerRef.current = window.setTimeout(() => {
+                if (mountedRef.current) {
+                    setVcsFeedback(undefined);
+                }
+                feedbackTimerRef.current = null;
+            }, 6000);
+        }
+    };
+
+    const handleSendReviewToAgent = (): void => {
+        if (onSendReviewToAgent === undefined || unresolvedComments.length === 0) {
+            return;
+        }
+        const reviewPrompt = [
+            "Please address the following diff review comments:",
+            ...unresolvedComments.map(
+                (comment) => `- \`${comment.filePath}:${comment.line}\`: ${comment.body}`,
+            ),
+        ].join("\n");
+        onSendReviewToAgent(threadId, reviewPrompt);
+    };
+
+    const handleStageAll = async (): Promise<void> => {
+        if (onStageChanges === undefined || isVcsBusy) {
+            return;
+        }
+        setVcsBusyAction("stage-all");
+        setVcsFeedback(undefined);
+        try {
+            const result = await onStageChanges(threadId);
+            showVcsFeedback(
+                result.ok ? "success" : "error",
+                result.summary.length > 0
+                    ? result.summary
+                    : result.ok
+                      ? "Staged all changes."
+                      : "Failed to stage changes.",
+            );
+        } catch (err: unknown) {
+            showVcsFeedback("error", err instanceof Error ? err.message : String(err));
+        } finally {
+            if (mountedRef.current) {
+                setVcsBusyAction(undefined);
+            }
+        }
+    };
+
+    const handleStageFile = async (filePath: string): Promise<void> => {
+        if (onStageChanges === undefined || isVcsBusy) {
+            return;
+        }
+        setVcsBusyAction(`stage:${filePath}`);
+        setVcsFeedback(undefined);
+        try {
+            const result = await onStageChanges(threadId, [filePath]);
+            showVcsFeedback(
+                result.ok ? "success" : "error",
+                result.summary.length > 0
+                    ? result.summary
+                    : result.ok
+                      ? `Staged ${filePath}.`
+                      : `Failed to stage ${filePath}.`,
+            );
+        } catch (err: unknown) {
+            showVcsFeedback("error", err instanceof Error ? err.message : String(err));
+        } finally {
+            if (mountedRef.current) {
+                setVcsBusyAction(undefined);
+            }
+        }
+    };
+
+    const handleUnstageFile = async (filePath: string): Promise<void> => {
+        if (onUnstageChanges === undefined || isVcsBusy) {
+            return;
+        }
+        setVcsBusyAction(`unstage:${filePath}`);
+        setVcsFeedback(undefined);
+        try {
+            const result = await onUnstageChanges(threadId, [filePath]);
+            showVcsFeedback(
+                result.ok ? "success" : "error",
+                result.summary.length > 0
+                    ? result.summary
+                    : result.ok
+                      ? `Unstaged ${filePath}.`
+                      : `Failed to unstage ${filePath}.`,
+            );
+        } catch (err: unknown) {
+            showVcsFeedback("error", err instanceof Error ? err.message : String(err));
+        } finally {
+            if (mountedRef.current) {
+                setVcsBusyAction(undefined);
+            }
+        }
+    };
+
+    const handleDiscardFile = async (filePath: string): Promise<void> => {
+        if (onDiscardChanges === undefined || isVcsBusy) {
+            return;
+        }
+        setVcsBusyAction(`discard:${filePath}`);
+        setVcsFeedback(undefined);
+        try {
+            const result = await onDiscardChanges(threadId, [filePath]);
+            if (mountedRef.current) {
+                setConfirmDiscardPath(undefined);
+            }
+            showVcsFeedback(
+                result.ok ? "success" : "error",
+                result.summary.length > 0
+                    ? result.summary
+                    : result.ok
+                      ? `Discarded changes in ${filePath}.`
+                      : `Failed to discard ${filePath}.`,
+            );
+        } catch (err: unknown) {
+            showVcsFeedback("error", err instanceof Error ? err.message : String(err));
+        } finally {
+            if (mountedRef.current) {
+                setVcsBusyAction(undefined);
+            }
+        }
+    };
+
+    const handleDraftCommitMessage = (): void => {
+        setCommitMessage(buildCommitDraft(files));
+        commitInputRef.current?.focus();
+    };
+
+    const handleCommit = async (): Promise<void> => {
+        const trimmed = commitMessage.trim();
+        if (onCommitChanges === undefined || isVcsBusy || trimmed.length === 0) {
+            return;
+        }
+        setVcsBusyAction("commit");
+        setVcsFeedback(undefined);
+        try {
+            const stageAll = stagedCount === 0;
+            const result = await onCommitChanges(threadId, trimmed, stageAll);
+            if (result.ok) {
+                if (mountedRef.current) {
+                    setCommitMessage("");
+                }
+                const shortHash =
+                    result.commitHash !== undefined && result.commitHash.length > 0
+                        ? result.commitHash.slice(0, 7)
+                        : undefined;
+                const text =
+                    shortHash !== undefined
+                        ? result.summary.includes(shortHash)
+                            ? result.summary
+                            : `Committed ${shortHash}${result.summary.length > 0 ? ` · ${result.summary}` : ""}`
+                        : result.summary.length > 0
+                          ? result.summary
+                          : "Changes committed.";
+                showVcsFeedback("success", text);
+            } else {
+                showVcsFeedback(
+                    "error",
+                    result.summary.length > 0 ? result.summary : "Commit failed.",
+                );
+            }
+        } catch (err: unknown) {
+            showVcsFeedback("error", err instanceof Error ? err.message : String(err));
+        } finally {
+            if (mountedRef.current) {
+                setVcsBusyAction(undefined);
+            }
+        }
+    };
 
     const handleToggleCollapseAll = (): void => {
         if (allCollapsed) {
@@ -573,6 +892,34 @@ export function DiffPanel({
                 </div>
 
                 <div className="diff-toolbar-right">
+                    {unresolvedComments.length > 0 && onSendReviewToAgent !== undefined ? (
+                        <Button
+                            variant="primary"
+                            size="xs"
+                            className="diff-send-review-btn"
+                            data-testid="diff-send-review-btn"
+                            title="Send all unresolved diff review comments to the agent"
+                            onClick={handleSendReviewToAgent}
+                        >
+                            <SendIcon size={11} />
+                            <span>Send Review ({unresolvedComments.length})</span>
+                        </Button>
+                    ) : null}
+
+                    <button
+                        type="button"
+                        className={`diff-toggle-btn${activeIgnoreWs ? " diff-toggle-btn--active" : ""}`}
+                        aria-pressed={activeIgnoreWs}
+                        title={
+                            activeIgnoreWs
+                                ? "Ignoring whitespace changes (click to include)"
+                                : "Showing whitespace changes (click to ignore)"
+                        }
+                        onClick={() => onToggleDiffIgnoreWhitespace?.(!activeIgnoreWs)}
+                    >
+                        <span>Ignore WS</span>
+                    </button>
+
                     <button
                         type="button"
                         className={`diff-toggle-btn${wordWrap ? " diff-toggle-btn--active" : ""}`}
@@ -609,42 +956,212 @@ export function DiffPanel({
                 </div>
             </div>
 
+            {hasGitActions ? (
+                <div className="diff-git-bar" data-testid="diff-git-bar">
+                    <div className="diff-git-bar-top">
+                        <div className="diff-git-bar-status">
+                            <GitBranchIcon size={12} />
+                            <span className="tabular-nums">
+                                {stagedCount > 0
+                                    ? `${stagedCount}/${files.length} staged`
+                                    : `${files.length} ${files.length === 1 ? "file" : "files"} changed`}
+                            </span>
+                        </div>
+                        <div className="diff-git-bar-actions">
+                            {onStageChanges !== undefined ? (
+                                <Button
+                                    variant="secondary"
+                                    size="xs"
+                                    disabled={isVcsBusy || allStaged}
+                                    title="Stage all changed files"
+                                    onClick={() => void handleStageAll()}
+                                >
+                                    <span>
+                                        {vcsBusyAction === "stage-all" ? "Staging..." : "Stage All"}
+                                    </span>
+                                </Button>
+                            ) : null}
+                            {onCommitChanges !== undefined ? (
+                                <Button
+                                    variant="ghost"
+                                    size="xs"
+                                    disabled={isVcsBusy}
+                                    title="Pre-fill a conventional commit message draft"
+                                    onClick={handleDraftCommitMessage}
+                                >
+                                    <SparklesIcon size={11} />
+                                    <span>Draft</span>
+                                </Button>
+                            ) : null}
+                        </div>
+                    </div>
+
+                    {onCommitChanges !== undefined ? (
+                        <form
+                            className="diff-commit-form"
+                            onSubmit={(event) => {
+                                event.preventDefault();
+                                void handleCommit();
+                            }}
+                        >
+                            <input
+                                ref={commitInputRef}
+                                type="text"
+                                className="ui-input ui-input--sm diff-commit-input"
+                                aria-label="Commit message"
+                                placeholder="Commit message..."
+                                value={commitMessage}
+                                disabled={isVcsBusy}
+                                onChange={(event) => setCommitMessage(event.target.value)}
+                            />
+                            <Button
+                                type="submit"
+                                variant="primary"
+                                size="xs"
+                                className="diff-commit-submit-btn"
+                                disabled={isVcsBusy || commitMessage.trim().length === 0}
+                                title={
+                                    stagedCount > 0
+                                        ? `Commit ${stagedCount} staged ${stagedCount === 1 ? "file" : "files"}`
+                                        : "Stage all changes and commit"
+                                }
+                            >
+                                {vcsBusyAction === "commit" ? (
+                                    <>
+                                        <span className="diff-spinner" aria-hidden="true" />
+                                        <span>Committing...</span>
+                                    </>
+                                ) : (
+                                    <>
+                                        <CheckIcon size={11} />
+                                        <span>Commit</span>
+                                    </>
+                                )}
+                            </Button>
+                        </form>
+                    ) : null}
+
+                    {renderVcsFeedback()}
+                </div>
+            ) : null}
+
             <div className="diff-file-list" aria-label="Changed files">
                 {files.map((file) => {
                     const badge = statusBadge(file.status);
                     const active = file.path === activeFile?.path;
                     const fileComments = comments.filter((c) => c.filePath === file.path).length;
                     const isFileCollapsed = collapsedFiles.has(file.path);
+                    const isConfirmingDiscard = confirmDiscardPath === file.path;
+                    const isFileStaged = file.staged === true;
                     return (
-                        <button
+                        <div
                             key={file.path}
-                            type="button"
-                            className={`diff-file-btn${active ? " diff-file-btn--active" : ""}`}
-                            onClick={() => {
-                                if (active && isFileCollapsed) {
-                                    handleToggleFileCollapsed(file.path);
-                                }
-                                setSelectedPath(file.path);
-                            }}
+                            className={`diff-file-row${active ? " diff-file-row--active" : ""}`}
                         >
-                            <div className="diff-file-btn-left">
-                                <Badge variant={badge.variant} size="xs" mono>
-                                    {badge.letter}
-                                </Badge>
-                                <span className="diff-file-path" dir="ltr">
-                                    {file.path}
-                                </span>
-                            </div>
-                            <div className="diff-stats tabular-nums">
-                                {fileComments > 0 ? (
-                                    <Badge variant="blue" size="xs" mono>
-                                        {fileComments}
+                            <button
+                                type="button"
+                                className={`diff-file-btn${active ? " diff-file-btn--active" : ""}`}
+                                onClick={() => {
+                                    if (active && isFileCollapsed) {
+                                        handleToggleFileCollapsed(file.path);
+                                    }
+                                    setSelectedPath(file.path);
+                                }}
+                            >
+                                <div className="diff-file-btn-left">
+                                    <Badge variant={badge.variant} size="xs" mono>
+                                        {badge.letter}
                                     </Badge>
-                                ) : null}
-                                <span className="diff-add-stat">+{file.additions}</span>
-                                <span className="diff-del-stat">-{file.deletions}</span>
-                            </div>
-                        </button>
+                                    <span className="diff-file-path" dir="ltr" title={file.path}>
+                                        {file.path}
+                                    </span>
+                                    {isFileStaged ? (
+                                        <Badge variant="emerald" size="xs">
+                                            Staged
+                                        </Badge>
+                                    ) : null}
+                                </div>
+                                <div className="diff-stats tabular-nums">
+                                    {fileComments > 0 ? (
+                                        <Badge variant="blue" size="xs" mono>
+                                            {fileComments}
+                                        </Badge>
+                                    ) : null}
+                                    <span className="diff-add-stat">+{file.additions}</span>
+                                    <span className="diff-del-stat">-{file.deletions}</span>
+                                </div>
+                            </button>
+
+                            {hasFileRowActions ? (
+                                <div className="diff-file-row-actions">
+                                    {isFileStaged && onUnstageChanges !== undefined ? (
+                                        <button
+                                            type="button"
+                                            className="diff-file-action-btn"
+                                            disabled={isVcsBusy}
+                                            title={`Unstage ${file.path}`}
+                                            onClick={() => void handleUnstageFile(file.path)}
+                                        >
+                                            {vcsBusyAction === `unstage:${file.path}`
+                                                ? "..."
+                                                : "Unstage"}
+                                        </button>
+                                    ) : !isFileStaged && onStageChanges !== undefined ? (
+                                        <button
+                                            type="button"
+                                            className="diff-file-action-btn"
+                                            disabled={isVcsBusy}
+                                            title={`Stage ${file.path}`}
+                                            onClick={() => void handleStageFile(file.path)}
+                                        >
+                                            {vcsBusyAction === `stage:${file.path}`
+                                                ? "..."
+                                                : "Stage"}
+                                        </button>
+                                    ) : null}
+
+                                    {onDiscardChanges !== undefined ? (
+                                        isConfirmingDiscard ? (
+                                            <span className="diff-file-discard-confirm">
+                                                <button
+                                                    type="button"
+                                                    className="diff-file-action-btn diff-file-action-btn--confirm"
+                                                    disabled={isVcsBusy}
+                                                    title={`Confirm discarding changes in ${file.path}`}
+                                                    onClick={() =>
+                                                        void handleDiscardFile(file.path)
+                                                    }
+                                                >
+                                                    {vcsBusyAction === `discard:${file.path}`
+                                                        ? "Discarding..."
+                                                        : "Confirm discard?"}
+                                                </button>
+                                                <button
+                                                    type="button"
+                                                    className="diff-file-action-btn diff-file-action-btn--cancel"
+                                                    aria-label="Cancel discard"
+                                                    title="Cancel discard"
+                                                    disabled={isVcsBusy}
+                                                    onClick={() => setConfirmDiscardPath(undefined)}
+                                                >
+                                                    <XIcon size={10} />
+                                                </button>
+                                            </span>
+                                        ) : (
+                                            <button
+                                                type="button"
+                                                className="diff-file-action-btn diff-file-action-btn--danger"
+                                                disabled={isVcsBusy}
+                                                title={`Discard changes in ${file.path}`}
+                                                onClick={() => setConfirmDiscardPath(file.path)}
+                                            >
+                                                Discard
+                                            </button>
+                                        )
+                                    ) : null}
+                                </div>
+                            ) : null}
+                        </div>
                     );
                 })}
             </div>

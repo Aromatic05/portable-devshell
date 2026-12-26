@@ -144,6 +144,7 @@ const RULE_ACTION_OPTIONS: readonly PopoverMenuOption[] = [
 ];
 
 const APPROVAL_OPTIONS: readonly PopoverMenuOption[] = [
+    { value: "", label: "Inherit (Global Default)", description: "Use global workspace default" },
     { value: "plan", label: "Plan", description: "Read-only planning" },
     { value: "supervised", label: "Supervised", description: "Approve writes & commands" },
     {
@@ -272,8 +273,8 @@ export function ProjectSettingsEditor({
     const [path, setPath] = useState(project.target.path);
     const [defaultDriverId, setDefaultDriverId] = useState(project.defaultDriverInstanceId ?? "");
     const [defaultModel, setDefaultModel] = useState(project.defaultModel ?? "");
-    const [defaultApprovalProfile, setDefaultApprovalProfile] = useState<ApprovalProfile>(
-        project.defaultApprovalProfile ?? "supervised",
+    const [defaultApprovalProfile, setDefaultApprovalProfile] = useState<ApprovalProfile | "">(
+        project.defaultApprovalProfile ?? "",
     );
     const [defaultExecutionMode, setDefaultExecutionMode] = useState<ExecutionMode | "">(
         project.defaultExecutionMode ?? "",
@@ -374,7 +375,7 @@ export function ProjectSettingsEditor({
         setPath(target.target.path);
         setDefaultDriverId(target.defaultDriverInstanceId ?? "");
         setDefaultModel(target.defaultModel ?? "");
-        setDefaultApprovalProfile(target.defaultApprovalProfile ?? "supervised");
+        setDefaultApprovalProfile(target.defaultApprovalProfile ?? "");
         setDefaultExecutionMode(target.defaultExecutionMode ?? "");
         setDefaultReasoningEffort(target.defaultReasoningEffort ?? "");
         setGitWorktreeDefault(target.gitWorktreeDefault ?? false);
@@ -630,7 +631,8 @@ export function ProjectSettingsEditor({
                 },
                 defaultDriverInstanceId: defaultDriverId.length > 0 ? defaultDriverId : null,
                 defaultModel: defaultModel.trim().length > 0 ? defaultModel.trim() : null,
-                defaultApprovalProfile,
+                defaultApprovalProfile:
+                    defaultApprovalProfile === "" ? null : defaultApprovalProfile,
                 defaultExecutionMode: defaultExecutionMode !== "" ? defaultExecutionMode : null,
                 defaultReasoningEffort:
                     defaultReasoningEffort !== "" ? defaultReasoningEffort : null,
@@ -1238,7 +1240,7 @@ export function ProjectSettingsEditor({
                                     options={APPROVAL_OPTIONS}
                                     onChange={(val) => {
                                         markGeneralDirty();
-                                        setDefaultApprovalProfile(val as ApprovalProfile);
+                                        setDefaultApprovalProfile(val as ApprovalProfile | "");
                                     }}
                                 />
                             </div>
@@ -1308,8 +1310,10 @@ export function ProjectSettingsEditor({
 
                     <div className="settings-form-actions">
                         <span className="settings-muted">
-                            {formatApprovalProfileLabel(defaultApprovalProfile)} ·{" "}
-                            {formatExecutionModeLabel(defaultExecutionMode)}
+                            {defaultApprovalProfile === ""
+                                ? "Inherit"
+                                : formatApprovalProfileLabel(defaultApprovalProfile)}{" "}
+                            · {formatExecutionModeLabel(defaultExecutionMode)}
                             {defaultReasoningEffort !== ""
                                 ? ` · ${formatReasoningEffortLabel(defaultReasoningEffort)}`
                                 : ""}

@@ -872,6 +872,11 @@ a:hover {
     display: flex;
     flex-direction: column;
     gap: 5px;
+    min-width: 0;
+}
+
+.new-thread-scratch-btn {
+    margin-right: auto;
 }
 
 .form-label {
@@ -5382,5 +5387,422 @@ a:hover {
         right: 10px;
         bottom: max(12px, env(safe-area-inset-bottom, 0px));
         max-width: calc(100vw - 20px);
+    }
+
+    .form-row {
+        grid-template-columns: 1fr;
+    }
+
+    .ui-dialog {
+        width: calc(100vw - 16px);
+        max-width: calc(100vw - 16px);
+    }
+
+    .ui-dialog-body {
+        padding: 14px;
+    }
+
+    .ui-dialog-footer,
+    .modal-inline-footer {
+        flex-wrap: wrap;
+        justify-content: flex-end;
+    }
+
+    .new-thread-scratch-btn {
+        margin-right: 0;
+        width: 100%;
+    }
+}
+
+/* ==========================================================================
+   Wave B1: Context Breakdown Popover, Cache Badge & Approvals Inbox Popover
+   ========================================================================== */
+
+.details-context-trigger {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    flex: 1;
+    min-width: 0;
+    padding: 3px 5px;
+    margin: -3px -5px;
+    border: none;
+    border-radius: var(--radius-xs);
+    background: transparent;
+    color: inherit;
+    font: inherit;
+    text-align: left;
+    cursor: pointer;
+    transition: background-color 110ms ease;
+}
+
+.details-context-trigger:hover,
+.details-context-trigger--open {
+    background: var(--bg-hover);
+}
+
+.details-cache-badge {
+    display: inline-flex;
+    align-items: center;
+    padding: 1px 5px;
+    border-radius: var(--radius-xs);
+    background: var(--accent-emerald-soft);
+    border: 1px solid var(--accent-emerald-border);
+    color: var(--accent-emerald-text);
+    font-size: 10px;
+    font-weight: 500;
+    line-height: 1.3;
+    flex-shrink: 0;
+    white-space: nowrap;
+}
+
+.details-context-breakdown {
+    margin-top: 6px;
+    padding: 8px 9px;
+    border-radius: var(--radius-sm);
+    background: var(--bg-elevated);
+    border: 1px solid var(--border-subtle);
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+    font-size: 11.5px;
+    animation: popover-in 110ms ease-out;
+}
+
+.details-breakdown-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+}
+
+.details-breakdown-key {
+    color: var(--text-muted);
+    flex-shrink: 0;
+}
+
+.details-breakdown-val {
+    color: var(--text-primary);
+    font-weight: 500;
+    text-align: right;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.details-breakdown-divider {
+    height: 1px;
+    background: var(--border-hairline);
+    margin: 2px 0;
+}
+
+.details-breakdown-ptc-badge {
+    display: inline-flex;
+    align-items: center;
+    padding: 1px 6px;
+    border-radius: var(--radius-xs);
+    background: var(--accent-violet-soft);
+    border: 1px solid var(--accent-violet-border);
+    color: var(--accent-violet-text);
+    font-size: 10.5px;
+    font-weight: 600;
+}
+
+.details-breakdown-modes {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 3px;
+    padding: 2px;
+    border-radius: var(--radius-sm);
+    background: var(--bg-panel);
+    border: 1px solid var(--border-hairline);
+}
+
+.details-breakdown-mode-btn {
+    border: none;
+    border-radius: 4px;
+    padding: 4px 5px;
+    background: transparent;
+    color: var(--text-muted);
+    font-size: 10.5px;
+    font-weight: 500;
+    cursor: pointer;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    transition:
+        background-color 110ms ease,
+        color 110ms ease;
+}
+
+.details-breakdown-mode-btn:hover:not(:disabled) {
+    color: var(--text-primary);
+    background: var(--bg-hover);
+}
+
+.details-breakdown-mode-btn--active {
+    background: var(--bg-card);
+    color: var(--text-primary);
+    box-shadow: var(--shadow-sm);
+}
+
+.details-breakdown-mode-btn:disabled {
+    opacity: 0.4;
+    cursor: not-allowed;
+}
+
+.details-breakdown-compact-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 5px;
+    width: 100%;
+    padding: 5px 8px;
+    border-radius: var(--radius-sm);
+    border: 1px solid var(--border-subtle);
+    background: var(--bg-card);
+    color: var(--text-primary);
+    font-size: 11.5px;
+    font-weight: 500;
+    cursor: pointer;
+    transition:
+        background-color 110ms ease,
+        border-color 110ms ease;
+}
+
+.details-breakdown-compact-btn:hover {
+    background: var(--bg-hover);
+    border-color: var(--border-strong);
+}
+
+/* ── Approvals & Activity Inbox Popover ─────────────────────────────────── */
+
+.inbox-popover-wrap {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+}
+
+.inbox-trigger-btn {
+    position: relative;
+}
+
+.inbox-count-badge {
+    position: absolute;
+    top: -2px;
+    right: -2px;
+    min-width: 15px;
+    height: 15px;
+    padding: 0 3.5px;
+    border-radius: var(--radius-full);
+    background: var(--accent-amber);
+    color: #0b0c0f;
+    font-size: 9.5px;
+    font-weight: 700;
+    line-height: 15px;
+    text-align: center;
+    box-shadow: 0 0 0 1.5px var(--bg-canvas);
+    pointer-events: none;
+}
+
+.inbox-attention-dot {
+    position: absolute;
+    top: 4px;
+    right: 4px;
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: var(--accent-blue);
+    box-shadow: 0 0 0 1.5px var(--bg-canvas);
+    pointer-events: none;
+}
+
+.inbox-popover {
+    position: absolute;
+    top: calc(100% + 6px);
+    right: 0;
+    z-index: 160;
+    width: 360px;
+    max-width: calc(100vw - 16px);
+    max-height: min(500px, 75vh);
+    display: flex;
+    flex-direction: column;
+    border-radius: var(--radius-md);
+    background: var(--bg-panel);
+    border: 1px solid var(--border-subtle);
+    box-shadow: var(--specular-top), var(--shadow-float);
+    overflow: hidden;
+    animation: popover-in 110ms ease-out;
+}
+
+.inbox-popover-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 10px 12px;
+    border-bottom: 1px solid var(--border-hairline);
+    background: var(--bg-sidebar);
+    flex-shrink: 0;
+}
+
+.inbox-popover-title {
+    font-size: 12.5px;
+    font-weight: 600;
+    color: var(--text-primary);
+}
+
+.inbox-popover-body {
+    overflow-y: auto;
+    padding: 10px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+}
+
+.inbox-section {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+}
+
+.inbox-section-label {
+    font-size: 10.5px;
+    font-weight: 600;
+    letter-spacing: 0.03em;
+    text-transform: uppercase;
+    color: var(--text-muted);
+    padding: 0 2px;
+}
+
+.inbox-empty-note {
+    font-size: 12px;
+    color: var(--text-muted);
+    padding: 6px 4px;
+}
+
+.inbox-list {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+}
+
+.inbox-divider {
+    height: 1px;
+    background: var(--border-hairline);
+}
+
+.inbox-approval-card {
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+    padding: 8px 9px;
+    border-radius: var(--radius-sm);
+    background: var(--bg-card);
+    border: 1px solid var(--accent-amber-border);
+}
+
+.inbox-approval-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    min-width: 0;
+}
+
+.inbox-approval-thread {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--text-primary);
+    min-width: 0;
+    flex: 1;
+}
+
+.inbox-ellipsis {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.inbox-approval-tool {
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--accent-amber-text);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.inbox-approval-summary {
+    font-size: 11.5px;
+    line-height: 1.4;
+    color: var(--text-secondary);
+    word-break: break-word;
+}
+
+.inbox-approval-actions {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 4px;
+    padding-top: 3px;
+}
+
+.inbox-open-thread-btn {
+    margin-left: auto;
+}
+
+.inbox-activity-row {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    width: 100%;
+    padding: 6px 8px;
+    border: 1px solid transparent;
+    border-radius: var(--radius-sm);
+    background: transparent;
+    color: var(--text-primary);
+    font-size: 12px;
+    text-align: left;
+    cursor: pointer;
+    transition: background-color 110ms ease;
+}
+
+.inbox-activity-row:hover {
+    background: var(--bg-hover);
+}
+
+.inbox-activity-row--active {
+    background: var(--bg-active);
+    border-color: var(--border-hairline);
+}
+
+.inbox-activity-title {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-weight: 500;
+}
+
+.inbox-item-time {
+    font-size: 10.5px;
+    color: var(--text-muted);
+    flex-shrink: 0;
+}
+
+@media (max-width: 640px) {
+    .inbox-popover {
+        position: fixed;
+        top: calc(var(--topbar-height) + env(safe-area-inset-top, 0px) + 6px);
+        left: 8px;
+        right: 8px;
+        width: auto;
+        max-width: calc(100vw - 16px);
+        max-height: calc(100dvh - var(--topbar-height) - 24px);
     }
 }

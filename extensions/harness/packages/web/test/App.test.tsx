@@ -822,15 +822,23 @@ describe("DevShell Harness WebUI", () => {
                 reasoningEffort: "high",
             });
 
-            // Switch 2D Permission -> Workspace Auto + Strict
-            fireEvent.click(within(picker).getByRole("button", { name: "Workspace Auto" }));
+            // Switch 2D Permission via independent ComposerPermissionsPopover -> Workspace + Full DevShell
+            const permTrigger = document.querySelector<HTMLButtonElement>(
+                '[data-perm-popover-trigger="true"]',
+            );
+            expect(permTrigger).not.toBeNull();
+            fireEvent.click(permTrigger!);
+            const permPopover = screen.getByRole("dialog", {
+                name: /Permissions and DevShell tools/i,
+            });
+            fireEvent.click(within(permPopover).getByRole("radio", { name: /^Workspace$/i }));
             expect(socket.commands).toContainEqual({
                 type: "thread.update",
                 threadId: "t-main",
                 approvalProfile: "workspace-auto",
             });
 
-            fireEvent.click(within(picker).getByRole("button", { name: "Strict" }));
+            fireEvent.click(within(permPopover).getByRole("radio", { name: /Full DevShell/i }));
             expect(socket.commands).toContainEqual({
                 type: "thread.update",
                 threadId: "t-main",

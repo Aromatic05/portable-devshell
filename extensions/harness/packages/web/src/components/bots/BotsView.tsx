@@ -1,7 +1,9 @@
 import type {
     ApprovalProfile,
+    BotAdapterConfigField,
     BotAdapterDescriptor,
     BotConfigRecord,
+    BotDeliveryRecord,
     BotEventSubscription,
     BotRuntimeStatus,
     BotStatusEntry,
@@ -12,11 +14,13 @@ import type {
     ProjectRecord,
     ThreadRecord,
 } from "@portable-devshell/harness-contracts";
-import { useMemo, useRef, useState, type FormEvent } from "react";
+import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
+import { resolveBaseUrlFromHref } from "../../lib/endpoint.js";
 import {
     formatApprovalProfileLabel,
     formatDriverLabel,
     formatRelativeTime,
+    formatTimeShort,
     getLeafPathName,
     getRunStateDotClass,
 } from "../../lib/format.js";
@@ -26,8 +30,10 @@ import { Button } from "../ui/Button.js";
 import {
     BotIcon,
     CheckIcon,
+    ChevronDownIcon,
     ChevronRightIcon,
     ClockIcon,
+    CopyIcon,
     FolderIcon,
     GlobeIcon,
     MenuIcon,
@@ -96,6 +102,280 @@ const DEFAULT_SUBSCRIPTIONS: readonly BotEventSubscription[] = [
     "approval.requested",
     "turn.failed",
 ];
+
+const TOP_LEVEL_DEDUPED_CONFIG_KEYS: ReadonlySet<string> = new Set([
+    "outboundUrl",
+    "secretRef",
+    "allowedChatIds",
+]);
+
+const TELEGRAM_DEDICATED_CONFIG_KEYS: ReadonlySet<string> = new Set(["botTokenRef", "apiBaseUrl"]);
+
+const COPY_CONFIRM_DURATION_MS = 1500;
+const DEFAULT_VISIBLE_DELIVERIES = 3;
+
+function isWebhookLikeKind(kind: ChannelKind): boolean {
+    return kind === "webhook" || kind === "custom";
+}
+
+function getExtraConfigFields(
+    kind: ChannelKind,
+    adapter?: BotAdapterDescriptor,
+): readonly BotAdapterConfigField[] {
+    if (adapter?.configFields === undefined || adapter.configFields.length === 0) {
+        return [];
+    }
+    return adapter.configFields.filter((field) => {
+        if (TOP_LEVEL_DEDUPED_CONFIG_KEYS.has(field.key)) {
+            return false;
+        }
+        if (kind === "telegram" && TELEGRAM_DEDICATED_CONFIG_KEYS.has(field.key)) {
+            return false;
+        }
+        return true;
+    });
+}
+
+function detectHarnessBasePrefix(): string {
+    if (typeof window === "undefined") {
+        return "";
+    }
+    try {
+        let baseHref = window.location.href;
+        if (typeof document !== "undefined") {
+            const baseElHref = document.querySelector("base")?.getAttribute("href")?.trim();
+            if (baseElHref !== undefined && baseElHref.length > 0) {
+                baseHref = new URL(baseElHref, window.location.href).toString();
+            }
+        }
+        const parsed = new URL(baseHref);
+        if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+            return "";
+        }
+        return resolveBaseUrlFromHref(baseHref);
+    } catch {
+        return "";
+    }
+}
+
+function buildInboundWebhookUrl(botId?: string): string {
+    const base = detectHarnessBasePrefix();
+    const segment =
+        botId !== undefined && botId.trim().length > 0
+            ? encodeURIComponent(botId.trim())
+            : "<bot-id>";
+    return `${base}/api/webhooks/${segment}`;
+}
+
+function buildInboundWebhookCurl(url: string): string {
+    return `curl -X POST "${url}" -H "Content-Type: application/json" -H "X-Harness-Secret: <secret>" -d '{"chatId":"ops","text":"Check git status"}'`;
+}
+
+async function copyTextToClipboard(text: string): Promise<boolean> {
+    try {
+        if (
+            typeof navigator !== "undefined" &&
+            navigator.clipboard !== undefined &&
+            typeof navigator.clipboard.writeText === "function"
+        ) {
+            await navigator.clipboard.writeText(text);
+            return true;
+        }
+    } catch {
+        // Fall back to execCommand below
+    }
+    if (typeof document !== "undefined" && typeof document.execCommand === "function") {
+        try {
+            const textarea = document.createElement("textarea");
+            textarea.value = text;
+            textarea.setAttribute("readonly", "");
+            textarea.style.position = "fixed";
+            textarea.style.opacity = "0";
+            document.body.appendChild(textarea);
+            textarea.select();
+            const ok = document.execCommand("copy");
+            document.body.removeChild(textarea);
+            return ok;
+        } catch {
+            return false;
+        }
+    }
+    return false;
+}
+
+interface WebhookEndpointBoxProps {
+    readonly botId?: string;
+    readonly compact?: boolean;
+}
+
+function WebhookEndpointBox({ botId, compact = false }: WebhookEndpointBoxProps) {
+    const [copiedKind, setCopiedKind] = useState<"url" | "curl" | null>(null);
+    const resetTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+    useEffect(() => {
+        return () => {
+            if (resetTimerRef.current !== null) {
+                clearTimeout(resetTimerRef.current);
+            }
+        };
+    }, []);
+
+    const inboundUrl = buildInboundWebhookUrl(botId);
+    const curlSnippet = buildInboundWebhookCurl(inboundUrl);
+
+    const handleCopy = (kind: "url" | "curl", text: string): void => {
+        void copyTextToClipboard(text).finally(() => {
+            setCopiedKind(kind);
+            if (resetTimerRef.current !== null) {
+                clearTimeout(resetTimerRef.current);
+            }
+            resetTimerRef.current = setTimeout(() => {
+                setCopiedKind(null);
+                resetTimerRef.current = null;
+            }, COPY_CONFIRM_DURATION_MS);
+        });
+    };
+
+    return (
+        <div
+            className={`bots-endpoint-box${compact ? " bots-endpoint-box--compact" : ""}`}
+            data-testid={
+                botId !== undefined ? `webhook-endpoint-${botId}` : "webhook-endpoint-preview"
+            }
+        >
+            <div className="bots-endpoint-head">
+                <div className="bots-endpoint-label-wrap">
+                    <span className="bots-endpoint-label">Inbound Webhook URL</span>
+                    {botId === undefined ? (
+                        <Badge variant="neutral" size="xs">
+                            Preview
+                        </Badge>
+                    ) : null}
+                </div>
+                <div className="bots-endpoint-actions">
+                    <Button
+                        variant="secondary"
+                        size="xs"
+                        onClick={() => handleCopy("url", inboundUrl)}
+                    >
+                        {copiedKind === "url" ? <CheckIcon size={11} /> : <CopyIcon size={11} />}
+                        <span>{copiedKind === "url" ? "Copied!" : "Copy URL"}</span>
+                    </Button>
+                    <Button
+                        variant="ghost"
+                        size="xs"
+                        onClick={() => handleCopy("curl", curlSnippet)}
+                    >
+                        {copiedKind === "curl" ? (
+                            <CheckIcon size={11} />
+                        ) : (
+                            <TerminalIcon size={11} />
+                        )}
+                        <span>{copiedKind === "curl" ? "Copied!" : "Copy curl"}</span>
+                    </Button>
+                </div>
+            </div>
+
+            <code className="bots-endpoint-url mono" data-testid="webhook-inbound-url">
+                {inboundUrl}
+            </code>
+
+            <details className="bots-curl-details">
+                <summary className="bots-curl-summary">curl snippet</summary>
+                <pre className="bots-curl-code mono">{curlSnippet}</pre>
+            </details>
+        </div>
+    );
+}
+
+interface RecentDeliveriesSectionProps {
+    readonly botId: string;
+    readonly deliveries: readonly BotDeliveryRecord[];
+}
+
+function RecentDeliveriesSection({ botId, deliveries }: RecentDeliveriesSectionProps) {
+    const [collapsed, setCollapsed] = useState(false);
+    const [expandedAll, setExpandedAll] = useState(false);
+
+    if (deliveries.length === 0) {
+        return null;
+    }
+
+    const hasOverflow = deliveries.length > DEFAULT_VISIBLE_DELIVERIES;
+    const visibleDeliveries = expandedAll
+        ? deliveries
+        : deliveries.slice(0, DEFAULT_VISIBLE_DELIVERIES);
+
+    return (
+        <div className="bots-deliveries" data-testid={`bot-deliveries-${botId}`}>
+            <button
+                type="button"
+                className="bots-deliveries-toggle"
+                aria-expanded={!collapsed}
+                onClick={() => setCollapsed((prev) => !prev)}
+            >
+                <span className="bots-deliveries-title-wrap">
+                    {collapsed ? <ChevronRightIcon size={12} /> : <ChevronDownIcon size={12} />}
+                    <span>Recent Deliveries ({deliveries.length})</span>
+                </span>
+            </button>
+
+            {!collapsed ? (
+                <div className="bots-delivery-list">
+                    {visibleDeliveries.map((item, idx) => {
+                        const shortTime =
+                            formatTimeShort(item.timestamp) || formatRelativeTime(item.timestamp);
+                        return (
+                            <div
+                                key={`${item.timestamp}-${item.direction}-${idx}`}
+                                className="bots-delivery-row"
+                                data-testid="bot-delivery-row"
+                            >
+                                <span
+                                    className={`bots-delivery-dot bots-delivery-dot--${item.ok ? "ok" : "fail"}`}
+                                    aria-label={item.ok ? "Delivery succeeded" : "Delivery failed"}
+                                />
+                                <span
+                                    className={`bots-delivery-dir bots-delivery-dir--${item.direction} mono`}
+                                >
+                                    {item.direction === "in" ? "IN" : "OUT"}
+                                </span>
+                                {item.statusCode !== undefined ? (
+                                    <span
+                                        className={`bots-delivery-code mono tabular-nums${item.ok ? "" : " bots-delivery-code--fail"}`}
+                                    >
+                                        {item.statusCode}
+                                    </span>
+                                ) : null}
+                                <span className="bots-delivery-summary" title={item.summary}>
+                                    {item.summary}
+                                </span>
+                                {shortTime.length > 0 ? (
+                                    <span
+                                        className="bots-delivery-time mono tabular-nums"
+                                        title={item.timestamp}
+                                    >
+                                        {shortTime}
+                                    </span>
+                                ) : null}
+                            </div>
+                        );
+                    })}
+
+                    {hasOverflow ? (
+                        <button
+                            type="button"
+                            className="bots-deliveries-more"
+                            onClick={() => setExpandedAll((prev) => !prev)}
+                        >
+                            {expandedAll ? "Show fewer" : `Show all ${deliveries.length}`}
+                        </button>
+                    ) : null}
+                </div>
+            ) : null}
+        </div>
+    );
+}
 
 interface BotDraft {
     readonly id?: string;
@@ -202,10 +482,12 @@ function formatTestResult(result: JsonValue): TestResultState {
 function createEmptyDraft(kind: ChannelKind, adapters: readonly BotAdapterDescriptor[]): BotDraft {
     const adapter = adapters.find((a) => a.kind === kind);
     const initialConfig: Record<string, string> = {};
-    if (adapter?.configFields !== undefined) {
-        for (const field of adapter.configFields) {
-            initialConfig[field.key] = "";
-        }
+    if (kind === "telegram") {
+        initialConfig.botTokenRef = "";
+        initialConfig.apiBaseUrl = "";
+    }
+    for (const field of getExtraConfigFields(kind, adapter)) {
+        initialConfig[field.key] = "";
     }
     return {
         name: "",
@@ -229,14 +511,18 @@ function draftFromConfig(
 ): BotDraft {
     const adapter = adapters.find((a) => a.kind === config.kind);
     const mergedConfig: Record<string, string> = {};
-    if (adapter?.configFields !== undefined) {
-        for (const field of adapter.configFields) {
-            mergedConfig[field.key] = config.config?.[field.key] ?? "";
-        }
+    if (config.kind === "telegram") {
+        mergedConfig.botTokenRef = config.config?.botTokenRef ?? "";
+        mergedConfig.apiBaseUrl = config.config?.apiBaseUrl ?? "";
+    }
+    for (const field of getExtraConfigFields(config.kind, adapter)) {
+        mergedConfig[field.key] = config.config?.[field.key] ?? "";
     }
     if (config.config !== undefined) {
         for (const [k, v] of Object.entries(config.config)) {
-            mergedConfig[k] = v;
+            if (!TOP_LEVEL_DEDUPED_CONFIG_KEYS.has(k)) {
+                mergedConfig[k] = v;
+            }
         }
     }
     return {
@@ -248,9 +534,10 @@ function draftFromConfig(
         defaultDriverInstanceId: config.defaultDriverInstanceId ?? "",
         defaultApprovalProfile: config.defaultApprovalProfile ?? "",
         defaultExecutionMode: config.defaultExecutionMode ?? "",
-        outboundUrl: config.outboundUrl ?? "",
-        secretRef: config.secretRef ?? "",
-        allowedChatIdsText: config.allowedChatIds?.join(", ") ?? "",
+        outboundUrl: config.outboundUrl ?? config.config?.outboundUrl ?? "",
+        secretRef: config.secretRef ?? config.config?.secretRef ?? "",
+        allowedChatIdsText:
+            config.allowedChatIds?.join(", ") ?? config.config?.allowedChatIds ?? "",
         eventSubscriptions: [...config.eventSubscriptions],
         config: mergedConfig,
     };
@@ -382,6 +669,16 @@ export function BotsView({
         [botAdapters, draft],
     );
 
+    const extraConfigFields = useMemo(
+        () => (draft === null ? [] : getExtraConfigFields(draft.kind, selectedAdapter)),
+        [draft, selectedAdapter],
+    );
+
+    const telegramAdapterReady = useMemo(
+        () => botAdapters.some((a) => a.kind === "telegram" && a.implemented),
+        [botAdapters],
+    );
+
     const openCreateEditor = (kind?: ChannelKind): void => {
         const defaultKind: ChannelKind =
             kind ??
@@ -410,10 +707,12 @@ export function BotsView({
             }
             const nextAdapter = botAdapters.find((a) => a.kind === nextKind);
             const nextConfig: Record<string, string> = {};
-            if (nextAdapter?.configFields !== undefined) {
-                for (const field of nextAdapter.configFields) {
-                    nextConfig[field.key] = prev.config[field.key] ?? "";
-                }
+            if (nextKind === "telegram") {
+                nextConfig.botTokenRef = prev.config.botTokenRef ?? "";
+                nextConfig.apiBaseUrl = prev.config.apiBaseUrl ?? "";
+            }
+            for (const field of getExtraConfigFields(nextKind, nextAdapter)) {
+                nextConfig[field.key] = prev.config[field.key] ?? "";
             }
             return {
                 ...prev,
@@ -454,11 +753,16 @@ export function BotsView({
 
         const cleanedConfig: Record<string, string> = {};
         for (const [key, value] of Object.entries(draft.config)) {
+            if (TOP_LEVEL_DEDUPED_CONFIG_KEYS.has(key)) {
+                continue;
+            }
             const trimmedVal = value.trim();
             if (trimmedVal.length > 0) {
                 cleanedConfig[key] = trimmedVal;
             }
         }
+
+        const includeWebhookTopLevel = isWebhookLikeKind(draft.kind);
 
         const payload: Omit<BotConfigRecord, "id" | "createdAt" | "updatedAt"> & {
             readonly id?: string;
@@ -479,10 +783,12 @@ export function BotsView({
             ...(draft.defaultExecutionMode !== ""
                 ? { defaultExecutionMode: draft.defaultExecutionMode }
                 : {}),
-            ...(draft.outboundUrl.trim().length > 0
+            ...(includeWebhookTopLevel && draft.outboundUrl.trim().length > 0
                 ? { outboundUrl: draft.outboundUrl.trim() }
                 : {}),
-            ...(draft.secretRef.trim().length > 0 ? { secretRef: draft.secretRef.trim() } : {}),
+            ...(includeWebhookTopLevel && draft.secretRef.trim().length > 0
+                ? { secretRef: draft.secretRef.trim() }
+                : {}),
             ...(parsedAllowedChatIds.length > 0 ? { allowedChatIds: parsedAllowedChatIds } : {}),
             eventSubscriptions: draft.eventSubscriptions,
             ...(Object.keys(cleanedConfig).length > 0 ? { config: cleanedConfig } : {}),
@@ -653,7 +959,11 @@ export function BotsView({
                                         <Input
                                             size="sm"
                                             required
-                                            placeholder="e.g. Deploy Notifications Webhook"
+                                            placeholder={
+                                                draft.kind === "telegram"
+                                                    ? "e.g. Ops Telegram Bot"
+                                                    : "e.g. Deploy Notifications Webhook"
+                                            }
                                             value={draft.name}
                                             onChange={(e) =>
                                                 setDraft((prev) =>
@@ -749,55 +1059,69 @@ export function BotsView({
                                         />
                                     </div>
 
-                                    {draft.kind === "webhook" ? (
-                                        <label className="bots-field bots-field--span2">
-                                            <span className="bots-field-label">
-                                                Outbound Webhook URL
-                                            </span>
-                                            <Input
-                                                size="sm"
-                                                type="url"
-                                                placeholder="https://hooks.example.com/harness"
-                                                value={draft.outboundUrl}
-                                                onChange={(e) =>
-                                                    setDraft((prev) =>
-                                                        prev !== null
-                                                            ? {
-                                                                  ...prev,
-                                                                  outboundUrl: e.target.value,
-                                                              }
-                                                            : prev,
-                                                    )
-                                                }
-                                            />
-                                        </label>
+                                    {isWebhookLikeKind(draft.kind) ? (
+                                        <>
+                                            <label className="bots-field bots-field--span2">
+                                                <span className="bots-field-label">
+                                                    Outbound Webhook URL
+                                                </span>
+                                                <Input
+                                                    size="sm"
+                                                    type="url"
+                                                    placeholder="https://hooks.example.com/harness"
+                                                    value={draft.outboundUrl}
+                                                    onChange={(e) =>
+                                                        setDraft((prev) =>
+                                                            prev !== null
+                                                                ? {
+                                                                      ...prev,
+                                                                      outboundUrl: e.target.value,
+                                                                  }
+                                                                : prev,
+                                                        )
+                                                    }
+                                                />
+                                            </label>
+
+                                            <label className="bots-field">
+                                                <span className="bots-field-label">
+                                                    Shared Secret (env var or value)
+                                                </span>
+                                                <Input
+                                                    size="sm"
+                                                    className="mono"
+                                                    autoComplete="off"
+                                                    placeholder="HARNESS_WEBHOOK_SECRET"
+                                                    value={draft.secretRef}
+                                                    onChange={(e) =>
+                                                        setDraft((prev) =>
+                                                            prev !== null
+                                                                ? {
+                                                                      ...prev,
+                                                                      secretRef: e.target.value,
+                                                                  }
+                                                                : prev,
+                                                        )
+                                                    }
+                                                />
+                                            </label>
+                                        </>
                                     ) : null}
 
-                                    <label className="bots-field">
-                                        <span className="bots-field-label">Secret Ref</span>
-                                        <Input
-                                            size="sm"
-                                            className="mono"
-                                            placeholder="HARNESS_WEBHOOK_SECRET"
-                                            value={draft.secretRef}
-                                            onChange={(e) =>
-                                                setDraft((prev) =>
-                                                    prev !== null
-                                                        ? { ...prev, secretRef: e.target.value }
-                                                        : prev,
-                                                )
-                                            }
-                                        />
-                                    </label>
-
-                                    <label className="bots-field">
+                                    <label
+                                        className={`bots-field${isWebhookLikeKind(draft.kind) ? "" : " bots-field--span2"}`}
+                                    >
                                         <span className="bots-field-label">
                                             Allowed Chat IDs (comma-separated)
                                         </span>
                                         <Input
                                             size="sm"
                                             className="mono"
-                                            placeholder="chat_ops, chat_release"
+                                            placeholder={
+                                                draft.kind === "telegram"
+                                                    ? "123456789, -100987654321"
+                                                    : "chat_ops, chat_release"
+                                            }
                                             value={draft.allowedChatIdsText}
                                             onChange={(e) =>
                                                 setDraft((prev) =>
@@ -810,17 +1134,132 @@ export function BotsView({
                                                 )
                                             }
                                         />
+                                        {draft.kind === "telegram" ? (
+                                            <span className="bots-field-hint">
+                                                Get chat ID from @userinfobot; leave empty to allow
+                                                any chat
+                                            </span>
+                                        ) : null}
                                     </label>
                                 </div>
 
-                                {selectedAdapter?.configFields !== undefined &&
-                                selectedAdapter.configFields.length > 0 ? (
+                                {draft.kind === "webhook" ? (
+                                    <div className="bots-form-subsection">
+                                        <div className="bots-subsection-title">
+                                            Inbound Webhook Endpoint
+                                        </div>
+                                        <WebhookEndpointBox botId={draft.id} />
+                                    </div>
+                                ) : null}
+
+                                {draft.kind === "telegram" ? (
+                                    <div
+                                        className="bots-form-subsection"
+                                        data-testid="telegram-settings-section"
+                                    >
+                                        <div className="bots-subsection-title">
+                                            Telegram Settings
+                                        </div>
+                                        <div className="bots-form-grid">
+                                            <label className="bots-field">
+                                                <span className="bots-field-label">
+                                                    Bot Token (env var or raw token) *
+                                                </span>
+                                                <Input
+                                                    size="sm"
+                                                    type="password"
+                                                    required
+                                                    className="mono"
+                                                    autoComplete="off"
+                                                    placeholder="TELEGRAM_BOT_TOKEN"
+                                                    value={draft.config.botTokenRef ?? ""}
+                                                    onChange={(e) =>
+                                                        setDraft((prev) =>
+                                                            prev !== null
+                                                                ? {
+                                                                      ...prev,
+                                                                      config: {
+                                                                          ...prev.config,
+                                                                          botTokenRef:
+                                                                              e.target.value,
+                                                                      },
+                                                                  }
+                                                                : prev,
+                                                        )
+                                                    }
+                                                />
+                                            </label>
+
+                                            <label className="bots-field">
+                                                <span className="bots-field-label">
+                                                    API Base URL (optional)
+                                                </span>
+                                                <Input
+                                                    size="sm"
+                                                    type="url"
+                                                    className="mono"
+                                                    placeholder="https://api.telegram.org"
+                                                    value={draft.config.apiBaseUrl ?? ""}
+                                                    onChange={(e) =>
+                                                        setDraft((prev) =>
+                                                            prev !== null
+                                                                ? {
+                                                                      ...prev,
+                                                                      config: {
+                                                                          ...prev.config,
+                                                                          apiBaseUrl:
+                                                                              e.target.value,
+                                                                      },
+                                                                  }
+                                                                : prev,
+                                                        )
+                                                    }
+                                                />
+                                            </label>
+
+                                            {extraConfigFields.map((field) => (
+                                                <label key={field.key} className="bots-field">
+                                                    <span className="bots-field-label">
+                                                        {field.label}
+                                                        {field.required === true ? " *" : ""}
+                                                    </span>
+                                                    <Input
+                                                        size="sm"
+                                                        type={
+                                                            field.secret === true
+                                                                ? "password"
+                                                                : "text"
+                                                        }
+                                                        required={field.required === true}
+                                                        placeholder={field.placeholder ?? ""}
+                                                        value={draft.config[field.key] ?? ""}
+                                                        onChange={(e) =>
+                                                            setDraft((prev) =>
+                                                                prev !== null
+                                                                    ? {
+                                                                          ...prev,
+                                                                          config: {
+                                                                              ...prev.config,
+                                                                              [field.key]:
+                                                                                  e.target.value,
+                                                                          },
+                                                                      }
+                                                                    : prev,
+                                                            )
+                                                        }
+                                                    />
+                                                </label>
+                                            ))}
+                                        </div>
+                                    </div>
+                                ) : extraConfigFields.length > 0 &&
+                                  selectedAdapter !== undefined ? (
                                     <div className="bots-form-subsection">
                                         <div className="bots-subsection-title">
                                             {selectedAdapter.label} Settings
                                         </div>
                                         <div className="bots-form-grid">
-                                            {selectedAdapter.configFields.map((field) => (
+                                            {extraConfigFields.map((field) => (
                                                 <label key={field.key} className="bots-field">
                                                     <span className="bots-field-label">
                                                         {field.label}
@@ -945,8 +1384,9 @@ export function BotsView({
                                 </div>
                                 <h3 className="bots-empty-title">No bots configured yet</h3>
                                 <p className="bots-empty-desc">
-                                    Connect a Webhook bot to receive turn summaries and approvals,
-                                    or preview upcoming messaging adapter slots below.
+                                    {telegramAdapterReady
+                                        ? "Connect a Webhook or Telegram bot to receive turn summaries, approvals, and chat triggers."
+                                        : "Connect a Webhook bot to receive turn summaries and approvals, or preview upcoming messaging adapter slots below."}
                                 </p>
                                 <div className="bots-empty-actions">
                                     <Button
@@ -957,6 +1397,16 @@ export function BotsView({
                                         <PlusIcon size={14} />
                                         <span>Create Webhook Bot</span>
                                     </Button>
+                                    {telegramAdapterReady ? (
+                                        <Button
+                                            variant="secondary"
+                                            size="sm"
+                                            onClick={() => openCreateEditor("telegram")}
+                                        >
+                                            <PlusIcon size={14} />
+                                            <span>Create Telegram Bot</span>
+                                        </Button>
+                                    ) : null}
                                 </div>
                             </div>
                         ) : (
@@ -1088,6 +1538,18 @@ export function BotsView({
                                                 </span>
                                             </div>
 
+                                            {config.kind === "webhook" ? (
+                                                <WebhookEndpointBox botId={config.id} compact />
+                                            ) : null}
+
+                                            {entry.recentDeliveries !== undefined &&
+                                            entry.recentDeliveries.length > 0 ? (
+                                                <RecentDeliveriesSection
+                                                    botId={config.id}
+                                                    deliveries={entry.recentDeliveries}
+                                                />
+                                            ) : null}
+
                                             {testResult !== undefined ? (
                                                 <div
                                                     className={`bots-test-pill bots-test-pill--${testResult.ok ? "ok" : "error"}`}
@@ -1203,7 +1665,7 @@ export function BotsView({
                             {botAdapters.map((adapter) => (
                                 <article
                                     key={adapter.kind}
-                                    className="bots-adapter-card"
+                                    className={`bots-adapter-card${adapter.implemented ? " bots-adapter-card--ready" : ""}`}
                                     data-testid={`bot-adapter-${adapter.kind}`}
                                 >
                                     <div className="bots-adapter-top">

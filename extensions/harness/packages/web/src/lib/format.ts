@@ -2,11 +2,13 @@ import type {
     ApprovalProfile,
     DiffFileRecord,
     DriverKind,
+    DriverStatusEntry,
     JsonValue,
     ReasoningEffort,
     RunState,
     StepItem,
     ThreadRecord,
+    TimestampFormatMode,
     TurnRecord,
 } from "@portable-devshell/harness-contracts";
 
@@ -282,6 +284,13 @@ export function computeWorkGroupElapsedMs(
 }
 
 export function formatTimeShort(iso?: string): string {
+    return formatTimestamp(iso, "locale");
+}
+
+export function formatTimestamp(
+    iso: string | undefined,
+    format: TimestampFormatMode = "locale",
+): string {
     if (iso === undefined || iso.length === 0) {
         return "";
     }
@@ -289,7 +298,150 @@ export function formatTimeShort(iso?: string): string {
     if (Number.isNaN(parsed.getTime())) {
         return "";
     }
+    if (format === "12-hour") {
+        return parsed.toLocaleTimeString([], {
+            hour: "numeric",
+            minute: "2-digit",
+            hour12: true,
+        });
+    }
+    if (format === "24-hour") {
+        return parsed.toLocaleTimeString([], {
+            hour: "2-digit",
+            minute: "2-digit",
+            hour12: false,
+        });
+    }
     return parsed.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+}
+
+export function computeCacheHitPct(
+    inputTokens?: number,
+    cachedTokens?: number,
+): number | undefined {
+    if (cachedTokens === undefined || cachedTokens <= 0) {
+        return undefined;
+    }
+    const totalPrompt = (inputTokens ?? 0) + cachedTokens;
+    if (totalPrompt <= 0) {
+        return undefined;
+    }
+    return Math.min(100, Math.round((cachedTokens / totalPrompt) * 100));
+}
+
+function isMockDriverEntry(entry: DriverStatusEntry): boolean {
+    const id = entry.config.id.toLowerCase();
+    const model = (entry.config.model ?? "").toLowerCase();
+    const name = entry.config.name.toLowerCase();
+    return (
+        entry.config.apiProtocol === "mock" ||
+        model === "native-mock" ||
+        id === "native-mock" ||
+        id.includes("mock") ||
+        name === "native mock"
+    );
+}
+
+function driverDefaultPriority(entry: DriverStatusEntry): number {
+    const id = entry.config.id.toLowerCase();
+    const name = entry.config.name.toLowerCase();
+    const cmd = (entry.config.command ?? "").toLowerCase();
+    const hint = `${id} ${name} ${cmd}`;
+    if (id === "agy-acp" || hint.includes("agy-acp") || hint.includes("antigravity")) {
+        return 0;
+    }
+    if (id === "codex-cli" || entry.config.driver === "codex" || hint.includes("codex")) {
+        return 1;
+    }
+    if (id === "claude-code" || entry.config.driver === "claude" || hint.includes("claude")) {
+        return 2;
+    }
+    return 3;
+}
+
+export function pickBestDefaultDriver(
+    drivers: readonly DriverStatusEntry[],
+): DriverStatusEntry | undefined {
+    if (drivers.length === 0) {
+        return undefined;
+    }
+    const sortByPriority = (list: readonly DriverStatusEntry[]): DriverStatusEntry[] =>
+        [...list].sort((a, b) => driverDefaultPriority(a) - driverDefaultPriority(b));
+
+    const readyNonMock = sortByPriority(
+        drivers.filter((d) => d.config.enabled && d.available && !isMockDriverEntry(d)),
+    );
+    if (readyNonMock.length > 0) {
+        return readyNonMock[0];
+    }
+
+    const enabledNonMock = sortByPriority(
+        drivers.filter((d) => d.config.enabled && !isMockDriverEntry(d)),
+    );
+    if (enabledNonMock.length > 0) {
+        return enabledNonMock[0];
+    }
+
+    const readyAny = drivers.find((d) => d.config.enabled && d.available);
+    if (readyAny !== undefined) {
+        return readyAny;
+    }
+
+    const enabledAny = drivers.find((d) => d.config.enabled);
+    if (enabledAny !== undefined) {
+        return enabledAny;
+    }
+
+    return drivers[0];
+}
+
+export function pickBestDefaultDriverId(drivers: readonly DriverStatusEntry[]): string {
+    return pickBestDefaultDriver(drivers)?.config.id ?? "";
+}
+
+export function resolveFriendlyModelLabel(
+    activeDriver: DriverStatusEntry | undefined,
+    selectedModel?: string,
+    fallbackDriverKind?: DriverKind,
+): string {
+    const models = activeDriver?.models;
+    const trimmedSelected = selectedModel?.trim() ?? "";
+    if (trimmedSelected.length > 0) {
+        const matched = models?.find((m) => m.id === trimmedSelected);
+        return matched?.label !== undefined && matched.label.trim().length > 0
+            ? matched.label
+            : trimmedSelected;
+    }
+
+    const configuredModel = activeDriver?.config.model?.trim() ?? "";
+    if (configuredModel.length > 0) {
+        const matched = models?.find((m) => m.id === configuredModel);
+        return matched?.label !== undefined && matched.label.trim().length > 0
+            ? matched.label
+            : configuredModel;
+    }
+
+    if (models !== undefined && models.length > 0) {
+        const defaultModel = models.find((m) => m.isDefault === true) ?? models[0];
+        if (defaultModel !== undefined) {
+            return defaultModel.label !== undefined && defaultModel.label.trim().length > 0
+                ? defaultModel.label
+                : defaultModel.id;
+        }
+    }
+
+    if (activeDriver !== undefined) {
+        if (activeDriver.config.name.trim().length > 0) {
+            return activeDriver.config.name;
+        }
+        return formatDriverLabel(activeDriver.config.driver);
+    }
+
+    if (fallbackDriverKind !== undefined) {
+        return formatDriverLabel(fallbackDriverKind);
+    }
+
+    return "Default";
 }
 
 export function formatRelativeTime(iso?: string, nowMs: number = Date.now()): string {

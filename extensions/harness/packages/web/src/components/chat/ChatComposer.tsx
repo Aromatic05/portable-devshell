@@ -32,8 +32,8 @@ import {
 import { loadThreadDraft, saveThreadDraft } from "../../lib/drafts.js";
 import {
     formatApprovalProfileLabel,
-    formatDriverLabel,
     formatReasoningEffortLabel,
+    resolveFriendlyModelLabel,
 } from "../../lib/format.js";
 import "../../styles/composer.css";
 import {
@@ -1144,14 +1144,7 @@ export function ChatComposer({
         submitWithMode(defaultMode);
     });
 
-    const modelLabel =
-        selectedModel !== undefined && selectedModel.length > 0
-            ? selectedModel
-            : activeDriver?.config.model !== undefined && activeDriver.config.model.length > 0
-              ? activeDriver.config.model
-              : activeDriver !== undefined
-                ? formatDriverLabel(activeDriver.config.driver)
-                : "Default";
+    const modelLabel = resolveFriendlyModelLabel(activeDriver, selectedModel);
 
     const driverHint =
         activeDriver !== undefined

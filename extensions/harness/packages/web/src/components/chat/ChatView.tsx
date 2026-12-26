@@ -33,10 +33,10 @@ import {
     getStepItemSearchableText,
     groupTranscriptBlocks,
     isThreadActiveRunState,
+    pickBestDefaultDriverId,
 } from "../../lib/format.js";
 import { TerminalDrawer } from "../inspector/TerminalDrawer.js";
 import { ThreadDetailsCard } from "../inspector/ThreadDetailsCard.js";
-import { pickPreferredDriverId } from "../modals/NewProjectModal.js";
 import { Button } from "../ui/Button.js";
 import {
     ArrowDownIcon,
@@ -56,6 +56,7 @@ import { ChatComposer } from "./ChatComposer.js";
 import { ComposerBanner, type ResolveApprovalPayload } from "./ComposerBanner.js";
 import type { TriggerSuggestion } from "./ComposerTriggerPopover.js";
 import { FindBar } from "./FindBar.js";
+import { InboxPopover } from "./InboxPopover.js";
 import { StepItemView, TurnWorkGroup } from "./StepItemView.js";
 
 export interface ChatViewProps {
@@ -285,7 +286,7 @@ export function ChatView({
     const initialLaunchProject = projects[0];
     const initialLaunchDriverId =
         initialLaunchProject?.defaultDriverInstanceId ??
-        (pickPreferredDriverId(drivers) || (drivers[0]?.config.id ?? ""));
+        (pickBestDefaultDriverId(drivers) || (drivers[0]?.config.id ?? ""));
     const initialLaunchDriver = drivers.find((d) => d.config.id === initialLaunchDriverId);
 
     const [launchProjectId, setLaunchProjectId] = useState<string>(initialLaunchProject?.id ?? "");
@@ -341,7 +342,7 @@ export function ChatView({
         setLaunchProjectId(project.id);
         const preferredDriverId =
             project.defaultDriverInstanceId ??
-            (pickPreferredDriverId(drivers) || (drivers[0]?.config.id ?? ""));
+            (pickBestDefaultDriverId(drivers) || (drivers[0]?.config.id ?? ""));
         const matchedDriver = drivers.find((d) => d.config.id === preferredDriverId);
         setLaunchDriverId(preferredDriverId);
         setLaunchModel(project.defaultModel ?? matchedDriver?.config.model);
@@ -382,7 +383,7 @@ export function ChatView({
 
     useEffect(() => {
         if (launchDriverId.length === 0 && drivers[0] !== undefined) {
-            const preferredId = pickPreferredDriverId(drivers) || drivers[0].config.id;
+            const preferredId = pickBestDefaultDriverId(drivers) || drivers[0].config.id;
             const preferred = drivers.find((d) => d.config.id === preferredId) ?? drivers[0];
             setLaunchDriverId(preferred.config.id);
             setLaunchModel((prev) => prev ?? preferred.config.model);
@@ -660,6 +661,12 @@ export function ChatView({
                     </div>
 
                     <div className="chat-topbar-right">
+                        <InboxPopover
+                            pendingApprovals={pendingApprovals}
+                            threads={allThreads}
+                            onResolveApproval={onResolveApproval}
+                            onSelectThread={onSelectThread}
+                        />
                         <Button
                             variant="ghost"
                             size="icon"
@@ -896,6 +903,14 @@ export function ChatView({
                         </Button>
                     ) : null}
 
+                    <InboxPopover
+                        pendingApprovals={pendingApprovals}
+                        threads={allThreads}
+                        activeThreadId={activeThread.id}
+                        onResolveApproval={onResolveApproval}
+                        onSelectThread={onSelectThread}
+                    />
+
                     <Button
                         variant="ghost"
                         size="icon"
@@ -1001,6 +1016,11 @@ export function ChatView({
                     onRefreshDriverUsage={onRefreshDriverUsage}
                     autoCompactThresholdPct={effectiveGlobalSettings.autoCompactThresholdPct}
                     toolSurfaceStats={toolSurfaceStats ?? threadDetail?.toolSurfaceStats}
+                    executionMode={effectiveExecutionMode}
+                    enableProgrammaticToolCalling={
+                        effectiveGlobalSettings.enableProgrammaticToolCalling === true
+                    }
+                    onChangeExecutionMode={(mode) => onChangeExecutionMode(activeThread.id, mode)}
                 />
 
                 <section
@@ -1036,6 +1056,9 @@ export function ChatView({
                                             toolCallVisibility={
                                                 effectiveGlobalSettings.toolCallVisibility
                                             }
+                                            timestampFormat={
+                                                effectiveGlobalSettings.timestampFormat
+                                            }
                                             forceExpanded={containsMatch}
                                             highlightedItemId={activeMatchItemId}
                                             onJumpToPath={handleJumpToPath}
@@ -1053,6 +1076,7 @@ export function ChatView({
                                         showTurnFooter={block.showTurnFooter}
                                         canRollback={canRollback}
                                         highlighted={activeMatchItemId === block.item.id}
+                                        timestampFormat={effectiveGlobalSettings.timestampFormat}
                                         onJumpToPath={handleJumpToPath}
                                         onOpenDiffTab={onOpenDiffSheet}
                                         onRollbackTurn={handleRollback}

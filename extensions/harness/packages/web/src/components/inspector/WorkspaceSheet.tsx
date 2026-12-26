@@ -6,10 +6,12 @@ import type {
     DiffCommentRecord,
     DiffFileRecord,
     DriverStatusEntry,
+    GlobalSettings,
     InstanceStatusEntry,
     ProjectRecord,
     ThreadRecord,
     VcsBranchInfo,
+    VcsMutationResult,
 } from "@portable-devshell/harness-contracts";
 import {
     useCallback,
@@ -126,6 +128,19 @@ export interface WorkspaceSheetProps {
     onSendSideChat?: (message: string, sideThreadId?: string) => Promise<void>;
     requestedFilePath?: string;
     onConsumeRequestedFile?: () => void;
+    // Optional Wave B1/B2 Diff Review Loop & GlobalSettings wiring
+    globalSettings?: GlobalSettings;
+    diffIgnoreWhitespace?: boolean;
+    onToggleDiffIgnoreWhitespace?: (ignore: boolean) => void;
+    onSendReviewToAgent?: (threadId: string, reviewPrompt: string) => void;
+    onStageChanges?: (threadId: string, paths?: readonly string[]) => Promise<VcsMutationResult>;
+    onUnstageChanges?: (threadId: string, paths?: readonly string[]) => Promise<VcsMutationResult>;
+    onDiscardChanges?: (threadId: string, paths: readonly string[]) => Promise<VcsMutationResult>;
+    onCommitChanges?: (
+        threadId: string,
+        message: string,
+        stageAll?: boolean,
+    ) => Promise<VcsMutationResult>;
 }
 
 interface LauncherEntry {
@@ -851,6 +866,14 @@ export function WorkspaceSheet({
     onSendSideChat,
     requestedFilePath,
     onConsumeRequestedFile,
+    globalSettings,
+    diffIgnoreWhitespace,
+    onToggleDiffIgnoreWhitespace,
+    onSendReviewToAgent,
+    onStageChanges,
+    onUnstageChanges,
+    onDiscardChanges,
+    onCommitChanges,
 }: WorkspaceSheetProps) {
     const [nowMs, setNowMs] = useState(() => Date.now());
     const activeTab = tabs.find((tab) => tab.id === activeTabId) ?? tabs[0];
@@ -893,6 +916,43 @@ export function WorkspaceSheet({
         }, 1_000);
         return () => clearInterval(timer);
     }, [open, activeTab?.kind, hasRunningSubagent]);
+
+    // Escape closes WorkspaceSheet when not composing, no dialog is open, and focus is outside text inputs
+    useEffect(() => {
+        if (!open) {
+            return undefined;
+        }
+        const handleEscape = (event: globalThis.KeyboardEvent): void => {
+            if (
+                event.key !== "Escape" ||
+                event.defaultPrevented ||
+                event.isComposing ||
+                event.keyCode === 229 ||
+                event.metaKey ||
+                event.ctrlKey ||
+                event.altKey
+            ) {
+                return;
+            }
+            if (document.querySelector(".ui-dialog") !== null) {
+                return;
+            }
+            const target = event.target as HTMLElement | null;
+            if (
+                target !== null &&
+                (target.tagName === "INPUT" ||
+                    target.tagName === "TEXTAREA" ||
+                    target.tagName === "SELECT" ||
+                    target.isContentEditable)
+            ) {
+                return;
+            }
+            event.preventDefault();
+            onCloseSheet();
+        };
+        window.addEventListener("keydown", handleEscape);
+        return () => window.removeEventListener("keydown", handleEscape);
+    }, [open, onCloseSheet]);
 
     // Single-key shortcuts (B/T/F/D/M/A/S) when Open Panel launcher is active
     useEffect(() => {
@@ -1081,6 +1141,14 @@ export function WorkspaceSheet({
                                 onChangeCompareBaseRef={onChangeCompareBaseRef}
                                 onEditComment={onEditDiffComment}
                                 onDeleteComment={onDeleteDiffComment}
+                                globalSettings={globalSettings}
+                                diffIgnoreWhitespace={diffIgnoreWhitespace}
+                                onToggleDiffIgnoreWhitespace={onToggleDiffIgnoreWhitespace}
+                                onSendReviewToAgent={onSendReviewToAgent}
+                                onStageChanges={onStageChanges}
+                                onUnstageChanges={onUnstageChanges}
+                                onDiscardChanges={onDiscardChanges}
+                                onCommitChanges={onCommitChanges}
                             />
                         </div>
                     ) : null}

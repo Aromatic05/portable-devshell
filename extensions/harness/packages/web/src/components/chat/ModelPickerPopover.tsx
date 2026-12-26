@@ -8,7 +8,6 @@ import type {
 } from "@portable-devshell/harness-contracts";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
-    formatApprovalProfileLabel,
     formatCompactNumber,
     formatDriverLabel,
     formatReasoningEffortLabel,
@@ -22,13 +21,11 @@ import {
 import "../../styles/composer.css";
 import {
     CheckIcon,
-    LockIcon,
     PlusIcon,
     ProviderGlyph,
     RefreshIcon,
     SearchIcon,
     SettingsIcon,
-    ShieldIcon,
     StarIcon,
 } from "../ui/Icons.js";
 
@@ -39,16 +36,16 @@ export interface ModelPickerPopoverProps {
     selectedDriverId: string;
     selectedModel?: string;
     reasoningEffort?: ReasoningEffort;
-    approvalProfile: ApprovalProfile;
-    executionMode: ExecutionMode;
+    approvalProfile?: ApprovalProfile;
+    executionMode?: ExecutionMode;
     initialDriverId?: string;
     refreshingDriverId?: string;
     onClose: () => void;
     onSelectModel: (driverInstanceId: string, model?: string) => void;
     onToggleFavorite: (driverInstanceId: string, model: string) => void;
     onChangeReasoningEffort: (effort: ReasoningEffort) => void;
-    onChangeApprovalProfile: (profile: ApprovalProfile) => void;
-    onChangeExecutionMode: (mode: ExecutionMode) => void;
+    onChangeApprovalProfile?: (profile: ApprovalProfile) => void;
+    onChangeExecutionMode?: (mode: ExecutionMode) => void;
     onOpenProvidersSettings: () => void;
     onRefreshModels?: (driverInstanceId: string) => void | Promise<void>;
 }
@@ -61,12 +58,6 @@ interface ModelRowItem {
 type FocusColumn = "rail" | "models" | "effort";
 
 const ALL_EFFORTS: readonly ReasoningEffort[] = ["none", "low", "medium", "high", "xhigh", "max"];
-const APPROVAL_PROFILES: readonly ApprovalProfile[] = [
-    "plan",
-    "supervised",
-    "workspace-auto",
-    "full-auto",
-];
 
 function makeRowKey(row: ModelRowItem): string {
     return `${row.driver.config.id}::${row.descriptor.id}`;
@@ -191,16 +182,12 @@ export function ModelPickerPopover({
     selectedDriverId,
     selectedModel,
     reasoningEffort,
-    approvalProfile,
-    executionMode,
     initialDriverId,
     refreshingDriverId,
     onClose,
     onSelectModel,
     onToggleFavorite,
     onChangeReasoningEffort,
-    onChangeApprovalProfile,
-    onChangeExecutionMode,
     onOpenProvidersSettings,
     onRefreshModels,
 }: ModelPickerPopoverProps) {
@@ -607,17 +594,6 @@ export function ModelPickerPopover({
         onChangeReasoningEffort(level);
     };
 
-    const handleSelectExecutionMode = (mode: ExecutionMode): void => {
-        if (
-            mode === "devshell-strict" &&
-            browsedDriver?.capabilities.disableBuiltinTools !== true
-        ) {
-            return;
-        }
-        ensureBrowsedModelCommitted();
-        onChangeExecutionMode(mode);
-    };
-
     // Outside click & full keyboard navigation
     useEffect(() => {
         if (!open) {
@@ -779,7 +755,6 @@ export function ModelPickerPopover({
         return null;
     }
 
-    const strictSupported = browsedDriver?.capabilities.disableBuiltinTools === true;
     const refreshTargetDriver =
         !isGlobalSearch && selectedRailDriver !== undefined ? selectedRailDriver : browsedDriver;
     const isRefreshing =
@@ -1171,62 +1146,6 @@ export function ModelPickerPopover({
                             ) : null}
                         </>
                     )}
-                </div>
-            </div>
-
-            {/* Bottom Footer Strip: Compact 2D Permission Picker */}
-            <div className="model-picker-footer">
-                <div className="permission-footer-group">
-                    <ShieldIcon size={12} style={{ color: "var(--text-muted)", flexShrink: 0 }} />
-                    <div className="permission-pills" role="group" aria-label="Approval profile">
-                        {APPROVAL_PROFILES.map((profile) => (
-                            <button
-                                key={profile}
-                                type="button"
-                                className={`perm-pill${approvalProfile === profile ? " perm-pill--active" : ""}`}
-                                onClick={() => onChangeApprovalProfile(profile)}
-                            >
-                                {formatApprovalProfileLabel(profile)}
-                            </button>
-                        ))}
-                    </div>
-                </div>
-
-                <div
-                    className="sandbox-toggle-group"
-                    role="group"
-                    aria-label="Execution sandbox mode"
-                >
-                    <LockIcon size={11} style={{ color: "var(--text-muted)" }} />
-                    <button
-                        type="button"
-                        className={`perm-pill${executionMode === "devshell-strict" ? " perm-pill--active" : ""}`}
-                        disabled={!strictSupported}
-                        title={
-                            strictSupported
-                                ? "Full DevShell sandbox (disables provider built-in tools)"
-                                : "Strict sandbox mode is not supported by this provider (requires disabling built-in tools)"
-                        }
-                        onClick={() => handleSelectExecutionMode("devshell-strict")}
-                    >
-                        Strict
-                    </button>
-                    <button
-                        type="button"
-                        className={`perm-pill${executionMode === "local-hybrid" ? " perm-pill--active" : ""}`}
-                        title="Hybrid mode (DevShell + provider native tools)"
-                        onClick={() => handleSelectExecutionMode("local-hybrid")}
-                    >
-                        Hybrid
-                    </button>
-                    <button
-                        type="button"
-                        className={`perm-pill${executionMode === "devshell-disabled" ? " perm-pill--active" : ""}`}
-                        title="DevShell Off (disable DevShell tool bridge; use native tools only)"
-                        onClick={() => handleSelectExecutionMode("devshell-disabled")}
-                    >
-                        Off
-                    </button>
                 </div>
             </div>
         </div>
