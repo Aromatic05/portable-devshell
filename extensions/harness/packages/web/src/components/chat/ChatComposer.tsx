@@ -1,3 +1,4 @@
+import type { UploadAttachmentInput } from "@portable-devshell/harness-client-runtime";
 import { DEFAULT_GLOBAL_SETTINGS } from "@portable-devshell/harness-contracts";
 import type * as C from "@portable-devshell/harness-contracts";
 import {
@@ -81,11 +82,7 @@ export interface ChatComposerProps {
     onCancelQueuedTurn?: (turnId: string) => void;
     onSteerQueuedTurn?: (turnId: string, message: string) => void;
     onSearchWorkspaceFiles?: (query: string) => Promise<string[]>;
-    onUploadAttachment?: (input: {
-        name: string;
-        mimeType: string;
-        dataBase64: string;
-    }) => Promise<C.AttachmentRecord>;
+    onUploadAttachment?: (input: UploadAttachmentInput) => Promise<C.AttachmentRecord>;
     onSend: (
         message: string,
         mode: C.InteractMode,
@@ -127,13 +124,95 @@ const SCOPE_BADGE: Record<string, TriggerSourceBadge> = {
     harness: "Harness",
 };
 
+interface StagedAttachment {
+    localId: string;
+    record?: C.AttachmentRecord;
+    name: string;
+    mimeType: string;
+    size: number;
+    objectUrl?: string;
+    pending?: boolean;
+}
+
 const EMPTY_FILES: readonly string[] = [];
-const stagedAtts = new Map<string, C.AttachmentRecord[]>();
-const loadAtts = (k: string): C.AttachmentRecord[] => [...(stagedAtts.get(k) ?? [])];
-const saveAtts = (k: string, next: readonly C.AttachmentRecord[]) => {
+const COMPRESS_MIN_BYTES = 1_500_000;
+const COMPRESS_MAX_EDGE = 2560;
+const COMPRESSIBLE_IMAGE_RE = /^image\/(?:png|jpe?g|webp)$/iu;
+let attLocalSeq = 1;
+const stagedAtts = new Map<string, StagedAttachment[]>();
+const loadAtts = (k: string): StagedAttachment[] => [...(stagedAtts.get(k) ?? [])];
+const saveAtts = (k: string, next: readonly StagedAttachment[]) => {
     if (next.length) stagedAtts.set(k, [...next]);
     else stagedAtts.delete(k);
 };
+const createPreviewObjectUrl = (file: File): string | undefined => {
+    if (!file.type.toLowerCase().startsWith("image/")) return undefined;
+    if (typeof URL === "undefined" || typeof URL.createObjectURL !== "function") return undefined;
+    try {
+        return URL.createObjectURL(file);
+    } catch {
+        return undefined;
+    }
+};
+const revokePreviewObjectUrl = (url?: string) => {
+    if (!url || typeof URL === "undefined" || typeof URL.revokeObjectURL !== "function") return;
+    try {
+        URL.revokeObjectURL(url);
+    } catch {
+        /* ignore */
+    }
+};
+
+async function maybeCompressImage(file: File): Promise<File> {
+    if (
+        !COMPRESSIBLE_IMAGE_RE.test(file.type) ||
+        file.size <= COMPRESS_MIN_BYTES ||
+        typeof createImageBitmap !== "function"
+    ) {
+        return file;
+    }
+    try {
+        const bitmap = await createImageBitmap(file);
+        try {
+            const maxDim = Math.max(bitmap.width, bitmap.height);
+            const scale = maxDim > COMPRESS_MAX_EDGE ? COMPRESS_MAX_EDGE / maxDim : 1;
+            const w = Math.max(1, Math.round(bitmap.width * scale));
+            const h = Math.max(1, Math.round(bitmap.height * scale));
+            let blob: Blob | null = null;
+            if (typeof OffscreenCanvas !== "undefined") {
+                const canvas = new OffscreenCanvas(w, h);
+                const ctx = canvas.getContext("2d");
+                if (!ctx) return file;
+                ctx.drawImage(bitmap, 0, 0, w, h);
+                blob =
+                    (await canvas
+                        .convertToBlob({ type: "image/webp", quality: 0.85 })
+                        .catch(() => null)) ??
+                    (await canvas
+                        .convertToBlob({ type: "image/jpeg", quality: 0.85 })
+                        .catch(() => null));
+            } else if (typeof document !== "undefined") {
+                const canvas = document.createElement("canvas");
+                canvas.width = w;
+                canvas.height = h;
+                const ctx = canvas.getContext?.("2d");
+                if (!ctx) return file;
+                ctx.drawImage(bitmap, 0, 0, w, h);
+                const encode = (type: string) =>
+                    new Promise<Blob | null>((res) => canvas.toBlob((b) => res(b), type, 0.85));
+                blob = (await encode("image/webp")) ?? (await encode("image/jpeg"));
+            }
+            if (!blob || blob.size >= file.size) return file;
+            const ext = blob.type === "image/webp" ? ".webp" : ".jpg";
+            const nextName = (file.name || "image").replace(/\.[^.]+$/u, "") + ext;
+            return new File([blob], nextName, { type: blob.type });
+        } finally {
+            bitmap.close?.();
+        }
+    } catch {
+        return file;
+    }
+}
 
 const fmtSize = (b: number): string =>
     !Number.isFinite(b) || b < 0
@@ -150,17 +229,6 @@ const skillBadge = (s: C.SlashCommandDescriptor): TriggerSourceBadge =>
         : "Repo");
 const bareSkill = (raw: string): string =>
     raw.startsWith("/skill:") ? raw.slice(7) : /^[$/:]/u.test(raw) ? raw.slice(1) : raw;
-const toBase64 = (file: File): Promise<string> =>
-    new Promise((res, rej) => {
-        const r = new FileReader();
-        r.onload = () => {
-            const s = typeof r.result === "string" ? r.result : "";
-            const i = s.indexOf(",");
-            res(i >= 0 ? s.slice(i + 1) : s);
-        };
-        r.onerror = () => rej(new Error(`Failed to read file "${file.name}"`));
-        r.readAsDataURL(file);
-    });
 
 export function ChatComposer(p: ChatComposerProps) {
     const { t } = useI18n();
@@ -218,7 +286,7 @@ export function ChatComposer(p: ChatComposerProps) {
     const [permOpen, setPermOpen] = useState(false);
     const [dismissedAt, setDismissedAt] = useState<number | undefined>();
     const [trigIdx, setTrigIdx] = useState(0);
-    const [atts, setAtts] = useState<C.AttachmentRecord[]>(() => loadAtts(draftKey));
+    const [atts, setAtts] = useState<StagedAttachment[]>(() => loadAtts(draftKey));
     const [uploading, setUploading] = useState(false);
     const [uploadErr, setUploadErr] = useState<string | undefined>();
     const [composing, setComposing] = useState(false);
@@ -246,6 +314,7 @@ export function ChatComposer(p: ChatComposerProps) {
     const extRef = useRef({ draft: 0, files: 0 });
     const dragDepth = useRef(0);
     const uploadsByKey = useRef<Map<string, number>>(new Map());
+    const ownedObjectUrlsRef = useRef<Set<string>>(new Set());
     const saveTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
     const prevKey = useRef(draftKey);
     const latestDraft = useRef({ key: draftKey, value: draft });
@@ -291,6 +360,19 @@ export function ChatComposer(p: ChatComposerProps) {
                 saveThreadDraft(latestDraft.current.key, latestDraft.current.value);
                 clearTimeout(saveTimer.current);
             }
+            const revoked = ownedObjectUrlsRef.current;
+            for (const url of revoked) revokePreviewObjectUrl(url);
+            for (const [k, list] of stagedAtts.entries()) {
+                const cleaned = list
+                    .filter((x) => !x.pending)
+                    .map((x) =>
+                        x.objectUrl && revoked.has(x.objectUrl)
+                            ? { ...x, objectUrl: undefined }
+                            : x,
+                    );
+                saveAtts(k, cleaned);
+            }
+            revoked.clear();
         },
         [],
     );
@@ -546,34 +628,86 @@ export function ChatComposer(p: ChatComposerProps) {
         const files = Array.from(fileList);
         if (!files.length) return;
         const key = draftKey;
-        uploadsByKey.current.set(key, (uploadsByKey.current.get(key) ?? 0) + 1);
+        const pendingPairs = files.map((file) => {
+            const objectUrl = createPreviewObjectUrl(file);
+            if (objectUrl) ownedObjectUrlsRef.current.add(objectUrl);
+            const item: StagedAttachment = {
+                localId: `att-local-${++attLocalSeq}`,
+                name: file.name || "attachment",
+                mimeType: file.type || "application/octet-stream",
+                size: file.size,
+                objectUrl,
+                pending: true,
+            };
+            return { file, item };
+        });
+
+        const optimistic = [...loadAtts(key), ...pendingPairs.map((x) => x.item)];
+        saveAtts(key, optimistic);
+        uploadsByKey.current.set(key, (uploadsByKey.current.get(key) ?? 0) + pendingPairs.length);
         if (prevKey.current === key) {
+            setAtts(optimistic);
             setUploading(true);
             setUploadErr(undefined);
         }
-        try {
-            for (const f of files) {
-                const uploaded = await onUploadAttachment({
-                    name: f.name || "attachment",
-                    mimeType: f.type || "application/octet-stream",
-                    dataBase64: await toBase64(f),
-                });
-                const updated = [...loadAtts(key), uploaded];
-                saveAtts(key, updated);
-                if (prevKey.current === key) setAtts(updated);
-            }
-        } catch (err: unknown) {
-            if (prevKey.current === key)
-                setUploadErr(
-                    err instanceof Error && err.message.trim()
-                        ? err.message
-                        : t("Failed to upload attachment."),
-                );
-        } finally {
-            const rem = (uploadsByKey.current.get(key) ?? 1) - 1;
-            if (rem <= 0) uploadsByKey.current.delete(key);
-            else uploadsByKey.current.set(key, rem);
-            if (prevKey.current === key) setUploading(rem > 0);
+
+        const results = await Promise.allSettled(
+            pendingPairs.map(async ({ file, item }) => {
+                try {
+                    const prepared = await maybeCompressImage(file);
+                    const uploaded = await onUploadAttachment({
+                        file: prepared,
+                        name: prepared.name || item.name,
+                        mimeType: prepared.type || item.mimeType || "application/octet-stream",
+                    });
+                    const cur = loadAtts(key);
+                    const exists = cur.some((x) => x.localId === item.localId);
+                    if (exists) {
+                        const next = cur.map((x) =>
+                            x.localId === item.localId
+                                ? {
+                                      ...x,
+                                      record: uploaded,
+                                      name: uploaded.name,
+                                      mimeType: uploaded.mimeType,
+                                      size: uploaded.size,
+                                      pending: false,
+                                  }
+                                : x,
+                        );
+                        saveAtts(key, next);
+                        if (prevKey.current === key) setAtts(next);
+                    }
+                } catch (err) {
+                    const cur = loadAtts(key);
+                    const removed = cur.find((x) => x.localId === item.localId);
+                    if (removed?.objectUrl) {
+                        revokePreviewObjectUrl(removed.objectUrl);
+                        ownedObjectUrlsRef.current.delete(removed.objectUrl);
+                    }
+                    const next = cur.filter((x) => x.localId !== item.localId);
+                    saveAtts(key, next);
+                    if (prevKey.current === key) setAtts(next);
+                    throw err;
+                } finally {
+                    const rem = (uploadsByKey.current.get(key) ?? 1) - 1;
+                    if (rem <= 0) uploadsByKey.current.delete(key);
+                    else uploadsByKey.current.set(key, rem);
+                    if (prevKey.current === key) setUploading(rem > 0);
+                }
+            }),
+        );
+
+        const firstFailure = results.find(
+            (r): r is PromiseRejectedResult => r.status === "rejected",
+        );
+        if (firstFailure && prevKey.current === key) {
+            const err: unknown = firstFailure.reason;
+            setUploadErr(
+                err instanceof Error && err.message.trim()
+                    ? err.message
+                    : t("Failed to upload attachment."),
+            );
         }
     });
 
@@ -623,10 +757,14 @@ export function ChatComposer(p: ChatComposerProps) {
         }
     });
 
+    const hasPendingUploads = uploading || atts.some((a) => a.pending);
     const submit = useStableCallback((mode: C.InteractMode) => {
         const trimmed = draft.trim();
-        if ((!trimmed && !atts.length) || disabled) return;
-        if (!atts.length) {
+        const readyAtts = atts
+            .map((a) => a.record)
+            .filter((r): r is C.AttachmentRecord => Boolean(r));
+        if ((!trimmed && !readyAtts.length) || disabled || hasPendingUploads) return;
+        if (!readyAtts.length) {
             const mArg = !isLaunchpad
                 ? /^\/(side|btw|snooze)(?:\s+([\s\S]+))?$/iu.exec(trimmed)
                 : null;
@@ -648,7 +786,13 @@ export function ChatComposer(p: ChatComposerProps) {
         const effectiveMode: C.InteractMode =
             isRunning && QUEUE_ONLY_SLASH_RE.test(trimmed) ? "followUp" : mode;
         if (trimmed) pushPromptHistory(trimmed, historyScopeKey);
-        const curAtts = atts.length ? [...atts] : undefined;
+        const curAtts = readyAtts.length ? readyAtts : undefined;
+        for (const a of atts) {
+            if (a.objectUrl) {
+                revokePreviewObjectUrl(a.objectUrl);
+                ownedObjectUrlsRef.current.delete(a.objectUrl);
+            }
+        }
         setDraft("");
         setCaretPos(0);
         setAtts([]);
@@ -814,7 +958,9 @@ export function ChatComposer(p: ChatComposerProps) {
         );
     });
 
-    const canSubmit = Boolean((draft.trim() || atts.length) && !disabled);
+    const canSubmit = Boolean(
+        (draft.trim() || atts.some((a) => Boolean(a.record))) && !disabled && !hasPendingUploads,
+    );
     const sendKeyHint =
         gs.sendShortcut === "mod-enter" ||
         (gs.sendShortcut === "mod-enter-multiline" && draft.includes("\n"))
@@ -931,14 +1077,19 @@ export function ChatComposer(p: ChatComposerProps) {
                 {atts.length > 0 && (
                     <div className="composer-attachments">
                         {atts.map((a) => {
-                            const thumb = a.previewDataUrl ?? a.url;
+                            const thumb = a.objectUrl ?? a.record?.previewDataUrl ?? a.record?.url;
                             const isImg = Boolean(
                                 a.mimeType.toLowerCase().startsWith("image/") && thumb,
                             );
                             return (
                                 <span
-                                    key={a.id}
-                                    className={`attachment-chip${isImg ? " attachment-chip--image" : ""}`}
+                                    key={a.localId}
+                                    data-testid={
+                                        a.pending
+                                            ? "attachment-chip-pending"
+                                            : "attachment-chip-ready"
+                                    }
+                                    className={`attachment-chip${isImg ? " attachment-chip--image" : ""}${a.pending ? " attachment-chip--pending" : ""}`}
                                 >
                                     {isImg ? (
                                         <img
@@ -953,10 +1104,16 @@ export function ChatComposer(p: ChatComposerProps) {
                                         <span className="attachment-name mono" title={a.name}>
                                             {a.name}
                                         </span>
-                                        {fmtSize(a.size) && (
-                                            <span className="attachment-size tabular-nums">
-                                                {fmtSize(a.size)}
+                                        {a.pending ? (
+                                            <span className="attachment-size">
+                                                {t("Uploading...")}
                                             </span>
+                                        ) : (
+                                            fmtSize(a.size) && (
+                                                <span className="attachment-size tabular-nums">
+                                                    {fmtSize(a.size)}
+                                                </span>
+                                            )
                                         )}
                                     </span>
                                     <button
@@ -965,7 +1122,18 @@ export function ChatComposer(p: ChatComposerProps) {
                                         aria-label={`Remove ${a.name}`}
                                         onClick={() =>
                                             setAtts((prev) => {
-                                                const n = prev.filter((x) => x.id !== a.id);
+                                                const target = prev.find(
+                                                    (x) => x.localId === a.localId,
+                                                );
+                                                if (target?.objectUrl) {
+                                                    revokePreviewObjectUrl(target.objectUrl);
+                                                    ownedObjectUrlsRef.current.delete(
+                                                        target.objectUrl,
+                                                    );
+                                                }
+                                                const n = prev.filter(
+                                                    (x) => x.localId !== a.localId,
+                                                );
                                                 saveAtts(prevKey.current, n);
                                                 return n;
                                             })
@@ -1067,7 +1235,7 @@ export function ChatComposer(p: ChatComposerProps) {
                                     className="composer-icon-btn"
                                     aria-label={t("Attach file")}
                                     title={uploading ? t("Uploading...") : t("Attach file")}
-                                    disabled={disabled || uploading}
+                                    disabled={disabled}
                                     onClick={() => fileRef.current?.click()}
                                 >
                                     <Ic.PaperclipIcon size={14} />

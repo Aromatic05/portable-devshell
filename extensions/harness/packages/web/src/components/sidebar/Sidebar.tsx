@@ -45,6 +45,7 @@ export interface SidebarProps {
     onToggleTheme: () => void;
     onToggleCollapse: () => void;
     onOpenNewThread: (projectId?: string) => void;
+    onOpenParallelModal?: (projectId?: string) => void;
     onOpenNewProject: () => void;
     onOpenProjectSettings: (projectId: string) => void;
     onDeleteProject: (projectId: string) => void;
@@ -213,6 +214,11 @@ function SidebarContextMenu({
     const renderProjectMenu = (pr: C.ProjectRecord) =>
         renderRows([
             [<Ic.PlusIcon size={13} />, tr("New Session"), () => p.onOpenNewThread(pr.id)],
+            p.onOpenParallelModal && [
+                <Ic.UsersIcon size={13} />,
+                tr("Parallel multi-model…"),
+                () => p.onOpenParallelModal!(pr.id),
+            ],
             [
                 <Ic.SettingsIcon size={13} />,
                 tr("Project Settings…"),

@@ -2,6 +2,7 @@ import type {
     ConnectionState,
     TerminalExecResponse,
     ThreadDetailState,
+    UploadAttachmentInput,
 } from "@portable-devshell/harness-client-runtime";
 import { DEFAULT_GLOBAL_SETTINGS } from "@portable-devshell/harness-contracts";
 import type * as C from "@portable-devshell/harness-contracts";
@@ -19,6 +20,7 @@ import { FindBar } from "./FindBar.js";
 import { InboxPopover } from "./InboxPopover.js";
 import { QuestionBanner, type AnswerQuestionPayload } from "./QuestionBanner.js";
 import { StepItemView, TurnWorkGroup } from "./StepItemView.js";
+import { TurnMinimap, type TurnMinimapEntry } from "./TurnMinimap.js";
 
 const LazyTerminalDrawer = lazy(() =>
     import("../inspector/TerminalDrawer.js").then((m) => ({ default: m.TerminalDrawer })),
@@ -54,6 +56,7 @@ export interface ChatViewProps {
     sheetOpen: boolean;
     pendingScriptCommand?: string;
     findOpen: boolean;
+    initialLaunchProjectId?: string;
     onCloseFind: () => void;
     onSelectThread: (threadId: string) => void;
     onSendMessage: (
@@ -70,9 +73,11 @@ export interface ChatViewProps {
         reasoningEffort?: C.ReasoningEffort;
         approvalProfile?: C.ApprovalProfile;
         executionMode: C.ExecutionMode;
+        worktree?: boolean;
         message: string;
         attachments?: readonly C.AttachmentRecord[];
     }) => void;
+    onOpenParallelModal?: (projectId?: string) => void;
     onOpenScratchSession: (instance?: string) => void | Promise<void>;
     onAbortThread: (threadId: string) => void;
     onRollbackTurn: (threadId: string, turnId: string) => void;
@@ -100,6 +105,7 @@ export interface ChatViewProps {
     onLoadOlderItems?: (threadId: string, beforeSeq: number) => Promise<void> | void;
     onToggleAutoResume?: (threadId: string, enabled: boolean) => void;
     onLoadThreadPorts?: (threadId: string) => Promise<C.ListeningPortEntry[]>;
+    onLoadThreadActivity?: (threadId: string) => Promise<C.ThreadActivitySnapshot>;
     externalDraft?: { text: string; mode?: "replace" | "append"; nonce: number };
     externalFiles?: { files: File[]; nonce: number };
     onSelectModel: (threadId: string, driverInstanceId: string, model?: string) => void;
@@ -115,11 +121,7 @@ export interface ChatViewProps {
     onResolveApproval: (payload: ResolveApprovalPayload) => Promise<void>;
     onAnswerQuestion?: (payload: AnswerQuestionPayload) => Promise<void>;
     onSearchWorkspaceFiles: (threadId: string, query: string) => Promise<string[]>;
-    onUploadAttachment: (input: {
-        name: string;
-        mimeType: string;
-        dataBase64: string;
-    }) => Promise<C.AttachmentRecord>;
+    onUploadAttachment: (input: UploadAttachmentInput) => Promise<C.AttachmentRecord>;
     onRunTerminalCommand: (threadId: string, command: string) => Promise<TerminalExecResponse>;
     onConsumePendingScript: () => void;
     onSwitchBranch: (branch: string, options?: { create?: boolean }) => Promise<void>;
@@ -142,6 +144,8 @@ export interface ChatViewProps {
     onToggleTerminal: () => void;
     onToggleSheet: () => void;
     onOpenDiffSheet: () => void;
+    onOpenFilesSheet?: () => void;
+    onOpenBrowserSheet?: () => void;
     onOpenSubagentsSheet: () => void;
     onToggleMobileSidebar: () => void;
     onCopyPath: (path: string) => void;
@@ -168,6 +172,99 @@ function filterByVisibility(items: readonly C.StepItem[], vis: C.ToolCallVisibil
                 item.kind !== "agent_event" &&
                 !(item.kind === "system_notice" && item.level === "info"),
     );
+}
+
+const AUTO_COLLAPSE_THRESHOLD = 6;
+const KEEP_RECENT_TURNS = 5;
+
+interface TurnSection {
+    key: string;
+    turnId?: string;
+    anchorItemId: string;
+    itemIds: string[];
+    blocks: Fmt.TranscriptBlock[];
+    userPrompt: string;
+    assistantPreview: string;
+}
+
+const compactPreview = (raw: string, maxLen: number): string => {
+    const clean = raw.replace(/\s+/gu, " ").trim();
+    return clean.length > maxLen ? `${clean.slice(0, maxLen - 1)}…` : clean;
+};
+
+function groupTurnSections(
+    blocks: readonly Fmt.TranscriptBlock[],
+    fallbackLabel: string,
+): TurnSection[] {
+    const sections: TurnSection[] = [];
+    const seenKeys = new Set<string>();
+    const claimKey = (preferred: string, fallback: string): string => {
+        const base = preferred || fallback;
+        if (!seenKeys.has(base)) {
+            seenKeys.add(base);
+            return base;
+        }
+        let n = 2;
+        while (seenKeys.has(`${base}-${n}`)) n += 1;
+        const unique = `${base}-${n}`;
+        seenKeys.add(unique);
+        return unique;
+    };
+
+    let current: TurnSection | undefined;
+    for (const block of blocks) {
+        if (block.kind === "item" && block.item.kind === "user_message") {
+            const item = block.item;
+            current = {
+                key: claimKey(item.turnId || item.id, item.id),
+                turnId: item.turnId || undefined,
+                anchorItemId: item.id,
+                itemIds: [item.id],
+                blocks: [block],
+                userPrompt: compactPreview(item.text, 120),
+                assistantPreview: "",
+            };
+            sections.push(current);
+            continue;
+        }
+        if (!current) {
+            const firstId =
+                block.kind === "item" ? block.item.id : (block.items[0]?.id ?? block.id);
+            const inferredTurnId =
+                block.kind === "item"
+                    ? "turnId" in block.item
+                        ? block.item.turnId
+                        : undefined
+                    : block.turnId;
+            current = {
+                key: claimKey(firstId, block.kind === "work_group" ? block.id : firstId),
+                turnId: inferredTurnId || undefined,
+                anchorItemId: firstId,
+                itemIds: [],
+                blocks: [],
+                userPrompt: fallbackLabel,
+                assistantPreview: "",
+            };
+            sections.push(current);
+        }
+        current.blocks.push(block);
+        if (block.kind === "item") {
+            current.itemIds.push(block.item.id);
+            if (block.item.kind === "assistant_message" && block.item.text.trim()) {
+                current.assistantPreview = compactPreview(block.item.text, 220);
+            } else if (block.item.kind === "ui_render") {
+                const txt = Fmt.getStepItemSearchableText(block.item);
+                if (txt.trim()) current.assistantPreview = compactPreview(txt, 220);
+            }
+        } else {
+            for (const sub of block.items) current.itemIds.push(sub.id);
+            if (!current.assistantPreview) {
+                const summary = Fmt.summarizeWorkGroupSemantic(block.items);
+                if (summary) current.assistantPreview = compactPreview(summary, 220);
+            }
+        }
+    }
+    return sections;
 }
 
 export function ChatView(p: ChatViewProps) {
@@ -199,10 +296,12 @@ export function ChatView(p: ChatViewProps) {
         sheetOpen,
         pendingScriptCommand,
         findOpen,
+        initialLaunchProjectId,
         onCloseFind,
         onSelectThread,
         onSendMessage,
         onLaunchpadSend,
+        onOpenParallelModal,
         onOpenScratchSession,
         onAbortThread,
         onRollbackTurn,
@@ -216,6 +315,7 @@ export function ChatView(p: ChatViewProps) {
         onLoadOlderItems,
         onToggleAutoResume,
         onLoadThreadPorts,
+        onLoadThreadActivity,
         externalDraft,
         externalFiles,
         onSelectModel,
@@ -254,6 +354,8 @@ export function ChatView(p: ChatViewProps) {
         onToggleTerminal,
         onToggleSheet,
         onOpenDiffSheet,
+        onOpenFilesSheet,
+        onOpenBrowserSheet,
         onOpenSubagentsSheet,
         onToggleMobileSidebar,
         onCopyPath,
@@ -275,17 +377,21 @@ export function ChatView(p: ChatViewProps) {
     }>();
     const [selToolbar, setSelToolbar] = useState<{ text: string; top: number; left: number }>();
     const [nowMs, setNowMs] = useState(() => Date.now());
+    const [expandedOldTurns, setExpandedOldTurns] = useState<ReadonlySet<string>>(() => new Set());
+    const [activeTurnKey, setActiveTurnKey] = useState<string | undefined>();
 
     const stageRef = useRef<HTMLDivElement | null>(null);
     const transcriptRef = useRef<HTMLDivElement | null>(null);
     const innerRef = useRef<HTMLDivElement | null>(null);
     const stickyRef = useRef(true);
+    const scrollRafRef = useRef<number | undefined>(undefined);
+    const pendingJumpRef = useRef<{ turnKey: string; anchorItemId: string } | null>(null);
     const prependScrollRef = useRef<{
         threadId: string;
         scrollHeight: number;
         scrollTop: number;
     } | null>(null);
-    const touched = useRef({ profile: false, mode: false });
+    const touched = useRef({ profile: false, mode: false, worktree: false });
     const draftNonceRef = useRef(1);
 
     const pushLocalDraft = useStableCallback(
@@ -303,7 +409,10 @@ export function ChatView(p: ChatViewProps) {
     );
 
     const [launch, patchLaunch] = useDraftState(() => {
-        const p0 = projects[0];
+        const p0 =
+            (initialLaunchProjectId
+                ? projects.find((pr) => pr.id === initialLaunchProjectId)
+                : undefined) ?? projects[0];
         const dId =
             p0?.defaultDriverInstanceId ??
             (Fmt.pickBestDefaultDriverId(drivers) || (drivers[0]?.config.id ?? ""));
@@ -321,6 +430,7 @@ export function ChatView(p: ChatViewProps) {
                 p0?.defaultExecutionMode ??
                 drv?.config.defaultExecutionMode ??
                 gs.defaultExecutionMode,
+            worktree: p0?.gitWorktreeDefault ?? gs.defaultWorktree,
         };
     });
 
@@ -345,10 +455,13 @@ export function ChatView(p: ChatViewProps) {
                 proj?.defaultExecutionMode ??
                 drv?.config.defaultExecutionMode ??
                 gs.defaultExecutionMode;
+        if (!touched.current.worktree)
+            upd.worktree = proj?.gitWorktreeDefault ?? gs.defaultWorktree;
         if (Object.keys(upd).length) patchLaunch(upd);
     }, [
         gs.defaultApprovalProfile,
         gs.defaultExecutionMode,
+        gs.defaultWorktree,
         projects,
         drivers,
         launch.projectId,
@@ -360,7 +473,7 @@ export function ChatView(p: ChatViewProps) {
             proj.defaultDriverInstanceId ??
             (Fmt.pickBestDefaultDriverId(drivers) || (drivers[0]?.config.id ?? ""));
         const drv = drivers.find((d) => d.config.id === dId);
-        touched.current = { profile: false, mode: false };
+        touched.current = { profile: false, mode: false, worktree: false };
         patchLaunch({
             projectId: proj.id,
             driverId: dId,
@@ -374,8 +487,23 @@ export function ChatView(p: ChatViewProps) {
                 proj.defaultExecutionMode ??
                 drv?.config.defaultExecutionMode ??
                 gs.defaultExecutionMode,
+            worktree: proj.gitWorktreeDefault ?? gs.defaultWorktree,
         });
     });
+
+    const prevInitProjRef = useRef<string | undefined>(initialLaunchProjectId);
+    useEffect(() => {
+        if (!initialLaunchProjectId) {
+            prevInitProjRef.current = undefined;
+            return;
+        }
+        if (initialLaunchProjectId === prevInitProjRef.current) return;
+        const target = projects.find((pr) => pr.id === initialLaunchProjectId);
+        if (target) {
+            prevInitProjRef.current = initialLaunchProjectId;
+            selectLaunchProj(target);
+        }
+    }, [initialLaunchProjectId, projects, selectLaunchProj]);
 
     useEffect(() => {
         if (!launch.projectId && projects[0]) selectLaunchProj(projects[0]);
@@ -396,12 +524,24 @@ export function ChatView(p: ChatViewProps) {
     useEffect(() => {
         stickyRef.current = true;
         prependScrollRef.current = null;
+        pendingJumpRef.current = null;
         setIsAtBottom(true);
         setFindQuery("");
         setFindIndex(0);
         setEditTarget(undefined);
         setSelToolbar(undefined);
+        setExpandedOldTurns(new Set());
+        setActiveTurnKey(undefined);
     }, [activeId]);
+    useEffect(
+        () => () => {
+            if (scrollRafRef.current !== undefined) {
+                cancelAnimationFrame(scrollRafRef.current);
+                scrollRafRef.current = undefined;
+            }
+        },
+        [],
+    );
     useEffect(() => {
         if (!activeThread?.usageLimitResetAt) return undefined;
         setNowMs(Date.now());
@@ -458,6 +598,75 @@ export function ChatView(p: ChatViewProps) {
         () => Fmt.groupTranscriptBlocks(visibleItems, turns, isRunning),
         [visibleItems, turns, isRunning],
     );
+    const turnSections = useMemo(
+        () => groupTurnSections(blocks, t("Earlier messages")),
+        [blocks, t],
+    );
+    const { failedTurnById, lastSectionIdxByTurnId, unanchoredFailedTurns } = useMemo(() => {
+        const failed = new Map<string, C.TurnRecord>();
+        for (const tr of turns) {
+            if (
+                tr.state === "failed" &&
+                tr.error?.trim() &&
+                !items.some(
+                    (e) => e.kind === "system_notice" && e.level === "error" && e.turnId === tr.id,
+                )
+            ) {
+                failed.set(tr.id, tr);
+            }
+        }
+        const lastIdx = new Map<string, number>();
+        turnSections.forEach((sec, idx) => {
+            if (sec.turnId) lastIdx.set(sec.turnId, idx);
+        });
+        const latestTurnId = turns[turns.length - 1]?.id;
+        const unanchored = [...failed.values()].filter(
+            (tr) => !lastIdx.has(tr.id) && tr.id === latestTurnId,
+        );
+        return {
+            failedTurnById: failed,
+            lastSectionIdxByTurnId: lastIdx,
+            unanchoredFailedTurns: unanchored,
+        };
+    }, [turns, items, turnSections]);
+    const collapseCutoff =
+        turnSections.length > AUTO_COLLAPSE_THRESHOLD ? turnSections.length - KEEP_RECENT_TURNS : 0;
+    const collapsedTurnKeys = useMemo(
+        () =>
+            collapseCutoff > 0
+                ? turnSections
+                      .slice(0, collapseCutoff)
+                      .filter((sec) => !expandedOldTurns.has(sec.key))
+                      .map((sec) => sec.key)
+                : [],
+        [turnSections, collapseCutoff, expandedOldTurns],
+    );
+    const collapsedTurnKeySet = useMemo(() => new Set(collapsedTurnKeys), [collapsedTurnKeys]);
+    const minimapEntries = useMemo<TurnMinimapEntry[]>(
+        () =>
+            turnSections.map((sec) => ({
+                turnKey: sec.key,
+                anchorItemId: sec.anchorItemId,
+                userPrompt: sec.userPrompt,
+                assistantPreview: sec.assistantPreview,
+                collapsed: collapsedTurnKeySet.has(sec.key),
+            })),
+        [turnSections, collapsedTurnKeySet],
+    );
+    const lastAssistantItemId = useMemo(() => {
+        for (let i = blocks.length - 1; i >= 0; i -= 1) {
+            const b = blocks[i]!;
+            if (b.kind === "item" && b.item.kind === "assistant_message") return b.item.id;
+        }
+        return undefined;
+    }, [blocks]);
+    const lastWorkGroupId = useMemo(() => {
+        for (let i = blocks.length - 1; i >= 0; i -= 1) {
+            const b = blocks[i]!;
+            if (b.kind === "work_group") return b.id;
+        }
+        return undefined;
+    }, [blocks]);
 
     const matchIds = useMemo(() => {
         const q = findQuery.trim().toLowerCase();
@@ -471,11 +680,74 @@ export function ChatView(p: ChatViewProps) {
     const activeMatchId = matchIds[safeFindIdx];
 
     useEffect(() => {
-        if (activeMatchId)
-            transcriptRef.current
-                ?.querySelector<HTMLElement>(`[data-item-id="${activeMatchId}"]`)
-                ?.scrollIntoView?.({ block: "center" });
-    }, [activeMatchId]);
+        if (!activeMatchId) return;
+        const hit = turnSections.find(
+            (sec) => collapsedTurnKeySet.has(sec.key) && sec.itemIds.includes(activeMatchId),
+        );
+        if (hit) {
+            setExpandedOldTurns((prev) => {
+                if (prev.has(hit.key)) return prev;
+                const next = new Set(prev);
+                next.add(hit.key);
+                return next;
+            });
+            return;
+        }
+        transcriptRef.current
+            ?.querySelector<HTMLElement>(`[data-item-id="${activeMatchId}"]`)
+            ?.scrollIntoView?.({ block: "center" });
+    }, [activeMatchId, turnSections, collapsedTurnKeySet, expandedOldTurns]);
+
+    const scrollToTurnAnchor = useStableCallback((turnKey: string, anchorItemId: string) => {
+        const container = transcriptRef.current;
+        if (!container) return;
+        const target =
+            container.querySelector<HTMLElement>(`[data-item-id="${anchorItemId}"]`) ??
+            container.querySelector<HTMLElement>(`[data-turn-key="${turnKey}"]`);
+        target?.scrollIntoView?.({ behavior: "smooth", block: "start" });
+    });
+
+    useEffect(() => {
+        const pending = pendingJumpRef.current;
+        if (!pending) return;
+        if (collapsedTurnKeySet.has(pending.turnKey)) return;
+        pendingJumpRef.current = null;
+        scrollToTurnAnchor(pending.turnKey, pending.anchorItemId);
+    }, [expandedOldTurns, collapsedTurnKeySet, scrollToTurnAnchor]);
+
+    const handleSelectMinimapTurn = useStableCallback((turnKey: string, anchorItemId: string) => {
+        stickyRef.current = false;
+        setActiveTurnKey(turnKey);
+        if (collapsedTurnKeySet.has(turnKey)) {
+            pendingJumpRef.current = { turnKey, anchorItemId };
+            setExpandedOldTurns((prev) => {
+                if (prev.has(turnKey)) return prev;
+                const next = new Set(prev);
+                next.add(turnKey);
+                return next;
+            });
+            return;
+        }
+        scrollToTurnAnchor(turnKey, anchorItemId);
+    });
+
+    const syncActiveTurnFromScroll = useStableCallback(() => {
+        const container = transcriptRef.current;
+        const inner = innerRef.current;
+        if (!container || !inner || turnSections.length < 2) return;
+        const probeY = container.getBoundingClientRect().top + 80;
+        const nodes = inner.querySelectorAll<HTMLElement>("[data-turn-key]");
+        let found: string | undefined;
+        for (const el of nodes) {
+            const top = el.getBoundingClientRect().top;
+            if (top <= probeY) found = el.dataset.turnKey;
+            else if (!found) {
+                found = el.dataset.turnKey;
+                break;
+            }
+        }
+        if (found) setActiveTurnKey((prev) => (prev === found ? prev : found));
+    });
 
     const last = items[items.length - 1];
     const lastLen = last
@@ -743,6 +1015,42 @@ export function ChatView(p: ChatViewProps) {
                             leftActionLabel={t("New project")}
                             skills={skills}
                             externalDraft={mergedExternalDraft}
+                            branchSlot={
+                                selProj ? (
+                                    <div className="composer-env-meta" dir="ltr">
+                                        <span>{selProj.target.instance}</span>
+                                        <span className="meta-dot">·</span>
+                                        <button
+                                            type="button"
+                                            className={`branch-toolbar-pill${launch.worktree ? " branch-toolbar-pill--active" : ""}`}
+                                            data-testid="launchpad-worktree-toggle"
+                                            aria-pressed={launch.worktree}
+                                            title={
+                                                launch.worktree
+                                                    ? t(
+                                                          "Create isolated Git worktree for this session",
+                                                      )
+                                                    : t("Run directly in local project copy")
+                                            }
+                                            onClick={() => {
+                                                touched.current.worktree = true;
+                                                patchLaunch({ worktree: !launch.worktree });
+                                            }}
+                                        >
+                                            {launch.worktree ? (
+                                                <Ic.GitBranchIcon size={12} />
+                                            ) : (
+                                                <Ic.FolderIcon size={12} />
+                                            )}
+                                            <span>
+                                                {launch.worktree
+                                                    ? t("Git worktree")
+                                                    : t("Local copy")}
+                                            </span>
+                                        </button>
+                                    </div>
+                                ) : undefined
+                            }
                             onLeftAction={onOpenNewProject}
                             onSelectModel={(driverId, model) => patchLaunch({ driverId, model })}
                             onToggleFavoriteModel={onToggleFavoriteModel}
@@ -768,13 +1076,14 @@ export function ChatView(p: ChatViewProps) {
                                     reasoningEffort: launch.effort,
                                     approvalProfile: launch.profile,
                                     executionMode: launch.mode,
+                                    worktree: launch.worktree,
                                     message,
                                     attachments,
                                 })
                             }
                             onAbort={() => {}}
                         />
-                        <div style={{ display: "flex", justifyContent: "center" }}>
+                        <div className="launchpad-actions-row">
                             <Btn
                                 variant="ghost"
                                 testId="launchpad-scratch-cta"
@@ -783,6 +1092,18 @@ export function ChatView(p: ChatViewProps) {
                             >
                                 {t("Or start without a project")}
                             </Btn>
+                            {onOpenParallelModal &&
+                                selProj &&
+                                drivers.filter((d) => d.config.enabled).length >= 2 && (
+                                    <Btn
+                                        variant="ghost"
+                                        testId="launchpad-parallel-cta"
+                                        icon={<Ic.UsersIcon size={12} />}
+                                        onClick={() => onOpenParallelModal(selProj.id)}
+                                    >
+                                        {t("Multi-model parallel")}
+                                    </Btn>
+                                )}
                         </div>
                     </div>
                 </div>
@@ -833,12 +1154,10 @@ export function ChatView(p: ChatViewProps) {
         window.getSelection?.()?.removeAllRanges();
         setSelToolbar(undefined);
     };
-    let lastWorkIdx = -1;
-    for (let i = blocks.length - 1; i >= 0; i -= 1)
-        if (blocks[i].kind === "work_group") {
-            lastWorkIdx = i;
-            break;
-        }
+    const effectiveActiveTurnKey =
+        activeTurnKey && turnSections.some((sec) => sec.key === activeTurnKey)
+            ? activeTurnKey
+            : turnSections[turnSections.length - 1]?.key;
 
     return (
         <main className="chat-workspace">
@@ -1100,9 +1419,18 @@ export function ChatView(p: ChatViewProps) {
                             allThreads={allThreads}
                             drivers={drivers}
                             turns={turns}
+                            queuedTurns={queuedTurns}
+                            pendingApprovals={pendingApprovals}
+                            pendingQuestions={pendingQuestions}
+                            items={items}
+                            planSteps={planSteps}
                             diffFiles={diffFiles}
                             onOpenDiffSheet={onOpenDiffSheet}
+                            onOpenFilesSheet={onOpenFilesSheet}
+                            onOpenBrowserSheet={onOpenBrowserSheet}
+                            onToggleTerminal={onToggleTerminal}
                             onOpenSubagentsSheet={onOpenSubagentsSheet}
+                            onClose={onCloseDetails}
                             onCompactContext={() => onCompactThread(activeThread.id)}
                             onRefreshDriverUsage={onRefreshDriverUsage}
                             autoCompactThresholdPct={gs.autoCompactThresholdPct}
@@ -1115,9 +1443,16 @@ export function ChatView(p: ChatViewProps) {
                             onChangeExecutionMode={(m) => onChangeExecutionMode(activeThread.id, m)}
                             onSelectThread={onSelectThread}
                             onLoadThreadPorts={onLoadThreadPorts}
+                            onLoadThreadActivity={onLoadThreadActivity}
                         />
                     </Suspense>
                 )}
+
+                <TurnMinimap
+                    entries={minimapEntries}
+                    activeTurnKey={effectiveActiveTurnKey}
+                    onSelectTurn={handleSelectMinimapTurn}
+                />
 
                 <section
                     ref={transcriptRef}
@@ -1130,6 +1465,12 @@ export function ChatView(p: ChatViewProps) {
                         const near = el.scrollHeight - el.scrollTop - el.clientHeight < 64;
                         stickyRef.current = near;
                         setIsAtBottom(near);
+                        if (scrollRafRef.current === undefined) {
+                            scrollRafRef.current = requestAnimationFrame(() => {
+                                scrollRafRef.current = undefined;
+                                syncActiveTurnFromScroll();
+                            });
+                        }
                     }}
                 >
                     <div ref={innerRef} className="chat-transcript-inner">
@@ -1162,6 +1503,29 @@ export function ChatView(p: ChatViewProps) {
                                 </Btn>
                             </div>
                         )}
+                        {collapsedTurnKeys.length >= 2 && (
+                            <div className="collapsed-turns-bar">
+                                <button
+                                    type="button"
+                                    className="collapsed-turns-expand-all"
+                                    data-testid="expand-all-old-turns-btn"
+                                    onClick={() =>
+                                        setExpandedOldTurns((prev) => {
+                                            const next = new Set(prev);
+                                            for (const k of collapsedTurnKeys) next.add(k);
+                                            return next;
+                                        })
+                                    }
+                                >
+                                    <Ic.ChevronDownIcon size={12} />
+                                    <span>
+                                        {t("Expand all ({n} earlier turns)", {
+                                            n: collapsedTurnKeys.length,
+                                        })}
+                                    </span>
+                                </button>
+                            </div>
+                        )}
                         {items.length === 0 ? (
                             <div className="transcript-empty">
                                 <h2 className="transcript-empty-title" dir="auto">
@@ -1173,74 +1537,141 @@ export function ChatView(p: ChatViewProps) {
                                 </span>
                             </div>
                         ) : (
-                            blocks.map((b, bi) =>
-                                b.kind === "work_group" ? (
-                                    <TurnWorkGroup
-                                        key={b.id}
-                                        groupId={b.id}
-                                        items={b.items}
-                                        isLive={b.isLive}
-                                        turn={b.turn}
-                                        planSteps={bi === lastWorkIdx ? planSteps : undefined}
-                                        toolCallVisibility={gs.toolCallVisibility}
-                                        timestampFormat={gs.timestampFormat}
-                                        forceExpanded={Boolean(
-                                            activeMatchId &&
-                                            b.items.some((e) => e.id === activeMatchId),
+                            turnSections.map((sec, secIdx) => {
+                                if (collapsedTurnKeySet.has(sec.key)) {
+                                    return (
+                                        <div
+                                            key={sec.key}
+                                            className="collapsed-turn-row"
+                                            data-turn-key={sec.key}
+                                            data-item-id={sec.anchorItemId}
+                                            data-testid={`collapsed-turn-${sec.key}`}
+                                        >
+                                            <button
+                                                type="button"
+                                                className="collapsed-turn-btn"
+                                                aria-expanded={false}
+                                                onClick={() =>
+                                                    setExpandedOldTurns((prev) => {
+                                                        const next = new Set(prev);
+                                                        next.add(sec.key);
+                                                        return next;
+                                                    })
+                                                }
+                                            >
+                                                <Ic.ChevronRightIcon
+                                                    size={12}
+                                                    className="collapsed-turn-chevron"
+                                                />
+                                                <span className="collapsed-turn-prompt" dir="auto">
+                                                    {sec.userPrompt || t("Earlier messages")}
+                                                </span>
+                                                {sec.assistantPreview && (
+                                                    <span
+                                                        className="collapsed-turn-preview"
+                                                        dir="auto"
+                                                    >
+                                                        {sec.assistantPreview}
+                                                    </span>
+                                                )}
+                                                <span className="collapsed-turn-cta">
+                                                    {t("Expand turn")}
+                                                </span>
+                                            </button>
+                                        </div>
+                                    );
+                                }
+                                return (
+                                    <div
+                                        key={sec.key}
+                                        className="turn-section"
+                                        data-turn-key={sec.key}
+                                    >
+                                        {sec.blocks.map((b) =>
+                                            b.kind === "work_group" ? (
+                                                <TurnWorkGroup
+                                                    key={b.id}
+                                                    groupId={b.id}
+                                                    items={b.items}
+                                                    isLive={b.isLive}
+                                                    turn={b.turn}
+                                                    planSteps={
+                                                        b.id === lastWorkGroupId
+                                                            ? planSteps
+                                                            : undefined
+                                                    }
+                                                    toolCallVisibility={gs.toolCallVisibility}
+                                                    timestampFormat={gs.timestampFormat}
+                                                    forceExpanded={Boolean(
+                                                        activeMatchId &&
+                                                        b.items.some((e) => e.id === activeMatchId),
+                                                    )}
+                                                    highlightedItemId={activeMatchId}
+                                                    onJumpToPath={jumpPath}
+                                                    onOpenDiffTab={stableOpenDiffSheet}
+                                                    onOpenFile={stableOpenFile}
+                                                    onRunCommand={stableRunCommand}
+                                                />
+                                            ) : (
+                                                <StepItemView
+                                                    key={b.item.id}
+                                                    item={b.item}
+                                                    turn={b.turn}
+                                                    showTurnFooter={b.showTurnFooter}
+                                                    isLatestAssistant={
+                                                        b.item.id === lastAssistantItemId
+                                                    }
+                                                    canRollback={canRollback}
+                                                    hasWorktree={hasWorktree}
+                                                    highlighted={activeMatchId === b.item.id}
+                                                    timestampFormat={gs.timestampFormat}
+                                                    onJumpToPath={jumpPath}
+                                                    onOpenDiffTab={stableOpenDiffSheet}
+                                                    onRollbackTurn={handleRollbackTurn}
+                                                    onForkFromTurn={handleForkFromTurn}
+                                                    onEditFromTurn={
+                                                        onEditAndResend
+                                                            ? handleEditFromTurn
+                                                            : undefined
+                                                    }
+                                                    onSendPrompt={handleSendPrompt}
+                                                    onOpenFile={stableOpenFile}
+                                                    onRunCommand={stableRunCommand}
+                                                />
+                                            ),
                                         )}
-                                        highlightedItemId={activeMatchId}
-                                        onJumpToPath={jumpPath}
-                                        onOpenDiffTab={stableOpenDiffSheet}
-                                        onOpenFile={stableOpenFile}
-                                        onRunCommand={stableRunCommand}
-                                    />
-                                ) : (
-                                    <StepItemView
-                                        key={b.item.id}
-                                        item={b.item}
-                                        turn={b.turn}
-                                        showTurnFooter={b.showTurnFooter}
-                                        canRollback={canRollback}
-                                        hasWorktree={hasWorktree}
-                                        highlighted={activeMatchId === b.item.id}
-                                        timestampFormat={gs.timestampFormat}
-                                        onJumpToPath={jumpPath}
-                                        onOpenDiffTab={stableOpenDiffSheet}
-                                        onRollbackTurn={handleRollbackTurn}
-                                        onForkFromTurn={handleForkFromTurn}
-                                        onEditFromTurn={
-                                            onEditAndResend ? handleEditFromTurn : undefined
-                                        }
-                                        onSendPrompt={handleSendPrompt}
-                                        onOpenFile={stableOpenFile}
-                                        onRunCommand={stableRunCommand}
-                                    />
-                                ),
-                            )
+                                        {sec.turnId &&
+                                            lastSectionIdxByTurnId.get(sec.turnId) === secIdx &&
+                                            failedTurnById.get(sec.turnId) && (
+                                                <div
+                                                    key={`turn-error-${sec.turnId}`}
+                                                    className="step-notice step-notice--error"
+                                                    role="alert"
+                                                >
+                                                    <span>
+                                                        {t("Turn failed: {error}", {
+                                                            error:
+                                                                failedTurnById.get(sec.turnId)!
+                                                                    .error ?? "",
+                                                        })}
+                                                    </span>
+                                                </div>
+                                            )}
+                                    </div>
+                                );
+                            })
                         )}
-                        {turns
-                            .filter(
-                                (t) =>
-                                    t.state === "failed" &&
-                                    t.error?.trim() &&
-                                    !items.some(
-                                        (e) =>
-                                            e.kind === "system_notice" &&
-                                            e.level === "error" &&
-                                            e.turnId === t.id,
-                                    ),
-                            )
-                            .map((turn) => (
-                                <div
-                                    key={`turn-error-${turn.id}`}
-                                    className="step-notice step-notice--error"
-                                    role="alert"
-                                >
-                                    <span>
-                                        {t("Turn failed: {error}", { error: turn.error ?? "" })}
-                                    </span>
-                                </div>
-                            ))}
+                        {unanchoredFailedTurns.map((turn) => (
+                            <div
+                                key={`turn-error-${turn.id}`}
+                                className="step-notice step-notice--error"
+                                role="alert"
+                            >
+                                <span>
+                                    {t("Turn failed: {error}", { error: turn.error ?? "" })}
+                                </span>
+                            </div>
+                        ))}
                     </div>
                 </section>
 

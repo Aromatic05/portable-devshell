@@ -165,6 +165,7 @@ function HarnessWorkspace({ client: injectedClient }: AppProps) {
     const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
     const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
     const [showLaunchpad, setShowLaunchpad] = useState(false);
+    const [launchpadProjectId, setLaunchpadProjectId] = useState<string | undefined>();
     const [modal, setModal] = useState<ModalState>({ kind: "none" });
     const [findOpen, setFindOpen] = useState(false);
     const [detailsOpen, setDetailsOpen] = useState(() =>
@@ -176,7 +177,9 @@ function HarnessWorkspace({ client: injectedClient }: AppProps) {
     const [sheetWide, setSheetWide] = useState(false);
     const [sheetTabs, setSheetTabs] = useState<WorkspaceTab[]>(() => [makeTab("launcher")]);
     const [activeSheetTabId, setActiveSheetTabId] = useState(() => sheetTabs[0]!.id);
-    const [requestedFilePath, setRequestedFilePath] = useState<string | undefined>();
+    const [requestedFile, setRequestedFile] = useState<
+        { path: string; line?: number } | undefined
+    >();
     const [pendingRoute, setPendingRoute] = useState(() =>
         typeof window !== "undefined"
             ? parseRouteLocation(window.location, resolveAppBasePath())
@@ -285,6 +288,7 @@ function HarnessWorkspace({ client: injectedClient }: AppProps) {
             navModeRef.current = historyMode;
             setActiveView("chat");
             setShowLaunchpad(false);
+            setLaunchpadProjectId(undefined);
             setFindOpen(false);
             client.selectThread(id);
         },
@@ -726,6 +730,7 @@ function HarnessWorkspace({ client: injectedClient }: AppProps) {
             reasoningEffort?: C.ReasoningEffort;
             approvalProfile?: C.ApprovalProfile;
             executionMode: C.ExecutionMode;
+            worktree?: boolean;
             message: string;
             attachments?: readonly C.AttachmentRecord[];
         }) => {
@@ -735,7 +740,8 @@ function HarnessWorkspace({ client: injectedClient }: AppProps) {
                 (async () => {
                     let pid = input.projectId;
                     const worktree = pid
-                        ? (state.projects[pid]?.gitWorktreeDefault ??
+                        ? (input.worktree ??
+                          state.projects[pid]?.gitWorktreeDefault ??
                           state.globalSettings.defaultWorktree)
                         : false;
                     if (!pid) {
@@ -900,7 +906,16 @@ function HarnessWorkspace({ client: injectedClient }: AppProps) {
     };
     const toggleTheme = () => changeTheme(theme === "dark" ? "light" : "dark");
     const toggleSidebar = () => setSidebarCollapsed((p) => !p);
-    const openNewThread = (projectId?: string) => setModal({ kind: "new-thread", projectId });
+    const openLaunchpadForProject = useStableCallback((projectId?: string) => {
+        setLaunchpadProjectId(projectId);
+        setActiveView("chat");
+        setShowLaunchpad(true);
+        setFindOpen(false);
+        setMobileSidebarOpen(false);
+    });
+    const openParallelModal = useStableCallback((projectId?: string) =>
+        setModal({ kind: "new-thread", projectId }),
+    );
     const openProjectSettings = (projectId: string, subTab: ProjectSettingsSectionId = "general") =>
         setModal({ kind: "project-settings", projectId, subTab });
     const openAddProject = () => setModal({ kind: "palette", view: "add-project" });
@@ -1010,8 +1025,8 @@ function HarnessWorkspace({ client: injectedClient }: AppProps) {
         setTerminalOpen(true);
         setPendingScript(s.command);
     };
-    const openFile = (p: string) => {
-        setRequestedFilePath(p);
+    const openFile = (path: string, line?: number) => {
+        setRequestedFile({ path, line });
         openSheetKind("files");
     };
     const openBotsView = () => {
@@ -1103,11 +1118,7 @@ function HarnessWorkspace({ client: injectedClient }: AppProps) {
                 collapsed={sidebarCollapsed}
                 mobileOpen={mobileSidebarOpen}
                 onSelectThread={selectThread}
-                onOpenLaunchpad={() => {
-                    setActiveView("chat");
-                    setShowLaunchpad(true);
-                    setFindOpen(false);
-                }}
+                onOpenLaunchpad={() => openLaunchpadForProject()}
                 onOpenBots={() => {
                     setActiveView("bots");
                     setSheetOpen(false);
@@ -1115,7 +1126,8 @@ function HarnessWorkspace({ client: injectedClient }: AppProps) {
                 }}
                 onToggleTheme={toggleTheme}
                 onToggleCollapse={toggleSidebar}
-                onOpenNewThread={openNewThread}
+                onOpenNewThread={openLaunchpadForProject}
+                onOpenParallelModal={openParallelModal}
                 onOpenNewProject={openAddProject}
                 onOpenProjectSettings={openProjectSettings}
                 onDeleteProject={runSafe(client.deleteProject)}
@@ -1204,6 +1216,7 @@ function HarnessWorkspace({ client: injectedClient }: AppProps) {
                         sheetOpen={sheetOpen}
                         pendingScriptCommand={pendingScript}
                         findOpen={findOpen}
+                        initialLaunchProjectId={launchpadProjectId}
                         onCloseFind={() => setFindOpen(false)}
                         onSelectThread={selectThread}
                         onSendMessage={(threadId, message, mode, executionMode, attachments) => {
@@ -1218,6 +1231,7 @@ function HarnessWorkspace({ client: injectedClient }: AppProps) {
                             );
                         }}
                         onLaunchpadSend={launchpadSend}
+                        onOpenParallelModal={openParallelModal}
                         onOpenScratchSession={openScratch}
                         onAbortThread={runSafe(client.abortThread)}
                         onRollbackTurn={runSafe(client.rollbackThread)}
@@ -1235,6 +1249,7 @@ function HarnessWorkspace({ client: injectedClient }: AppProps) {
                             void safe(client.updateThread({ threadId, usageLimitAutoResume }))
                         }
                         onLoadThreadPorts={(tid) => client.getThreadPorts(tid)}
+                        onLoadThreadActivity={(tid) => client.getThreadActivity(tid)}
                         externalDraft={externalDraft}
                         externalFiles={externalFiles}
                         onSelectModel={runSafe(client.switchDriver)}
@@ -1352,6 +1367,8 @@ function HarnessWorkspace({ client: injectedClient }: AppProps) {
                         onToggleTerminal={toggleTerminal}
                         onToggleSheet={toggleSheet}
                         onOpenDiffSheet={() => openSheetKind("diff")}
+                        onOpenFilesSheet={() => openSheetKind("files")}
+                        onOpenBrowserSheet={() => openSheetKind("browser")}
                         onOpenSubagentsSheet={() => openSheetKind("subagents")}
                         onToggleMobileSidebar={() => setMobileSidebarOpen((p) => !p)}
                         onCopyPath={copyClip}
@@ -1369,6 +1386,7 @@ function HarnessWorkspace({ client: injectedClient }: AppProps) {
                         client={client}
                         activeThread={activeThread}
                         activeProject={activeProject}
+                        activeItems={activeDetail?.items}
                         allThreads={threads}
                         drivers={state.drivers}
                         instances={state.instances}
@@ -1456,7 +1474,7 @@ function HarnessWorkspace({ client: injectedClient }: AppProps) {
                         onCloseSheet={() => setSheetOpen(false)}
                         onSelectThread={selectThread}
                         onOpenSpawnModal={openSpawnActive}
-                        onOpenNewThread={openNewThread}
+                        onOpenNewThread={openLaunchpadForProject}
                         onRefreshDiffAndVcs={refreshDiffAndVcs}
                         onRefreshDiff={(tid) => {
                             void safe(client.refreshDiff(tid));
@@ -1464,8 +1482,9 @@ function HarnessWorkspace({ client: injectedClient }: AppProps) {
                                 fetchDiff(tid, compareBaseRef, diffIgnoreWs, diffQueryActive);
                         }}
                         onSafe={safe}
-                        requestedFilePath={requestedFilePath}
-                        onConsumeRequestedFile={() => setRequestedFilePath(undefined)}
+                        requestedFilePath={requestedFile?.path}
+                        requestedFileLine={requestedFile?.line}
+                        onConsumeRequestedFile={() => setRequestedFile(undefined)}
                     />
                 </Suspense>
             )}
@@ -1505,7 +1524,7 @@ function HarnessWorkspace({ client: injectedClient }: AppProps) {
                         initialView={modal.view}
                         onClose={closeModal}
                         onSelectThread={selectThread}
-                        onOpenNewThread={openNewThread}
+                        onOpenNewThread={openLaunchpadForProject}
                         onOpenProjectSettings={openProjectSettings}
                         onOpenSpawnModal={openSpawnActive}
                         onOpenSettings={openSettings}

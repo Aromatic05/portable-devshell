@@ -34,6 +34,19 @@ export function FindBar({
         }
     }, [open]);
 
+    useEffect(() => {
+        if (!open) return undefined;
+        const onWindowKey = (e: globalThis.KeyboardEvent) => {
+            if (e.defaultPrevented || e.isComposing || e.keyCode === 229 || e.key !== "Escape")
+                return;
+            if (document.querySelector(".ui-dialog")) return;
+            e.preventDefault();
+            onClose();
+        };
+        window.addEventListener("keydown", onWindowKey);
+        return () => window.removeEventListener("keydown", onWindowKey);
+    }, [open, onClose]);
+
     if (!open) {
         return null;
     }

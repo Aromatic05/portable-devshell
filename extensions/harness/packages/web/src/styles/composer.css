@@ -920,3 +920,18 @@
     color: var(--accent-blue-text);
     font-size: 11.5px;
 }
+.attachment-chip--pending {
+    opacity: 0.72;
+    border-style: dashed;
+}
+.branch-toolbar-pill--active {
+    color: var(--accent-blue-text);
+    background: var(--accent-blue-soft);
+}
+.launchpad-actions-row {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    flex-wrap: wrap;
+    gap: 8px;
+}
