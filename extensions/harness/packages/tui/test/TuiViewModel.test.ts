@@ -6,11 +6,14 @@ import { join, resolve } from "node:path";
 import { describe, it } from "node:test";
 import stringWidth from "string-width";
 import WebSocket from "ws";
-import type {
-    ApprovalRecord,
-    ProjectRecord,
-    StepItem,
-    ThreadRecord,
+import {
+    DEFAULT_GLOBAL_SETTINGS,
+    type ApprovalRecord,
+    type BotStatusEntry,
+    type DriverStatusEntry,
+    type ProjectRecord,
+    type StepItem,
+    type ThreadRecord,
 } from "@portable-devshell/harness-contracts";
 import {
     createInitialHarnessClientState,
@@ -18,14 +21,29 @@ import {
 } from "@portable-devshell/harness-client-runtime";
 import {
     APPROVAL_DECISION_PAST_TENSE,
+    EXECUTION_MODES,
     buildTreeRows,
     computeDetailScrollWindow,
     computeTreeWindow,
+    countConnectedBots,
+    cycleExecutionMode,
     deleteLastGrapheme,
     formatApprovalInputPreview,
+    formatBotsStatusBadge,
+    formatBotsSummary,
+    formatExecutionModeLabel,
+    formatKeybindingHelpLine,
     formatStepLine,
+    formatTuiHelpSummary,
+    getAvailableExecutionModes,
     getSelectableThreadRows,
+    parseExecutionModeInput,
+    parseTuiSlashCommand,
+    resolveEffectiveApprovalProfile,
+    resolveEffectiveExecutionMode,
     resolveKeyAction,
+    resolveNewThreadDefaults,
+    resolveSendMode,
     truncateHeadToWidth,
     truncateToWidth,
     wrapLinesToWidth,
@@ -1369,5 +1387,404 @@ describe("Unicode width helpers and wrapLinesToWidth", () => {
             formatApprovalInputPreview({ command: "pnpm test" }),
             '{"command":"pnpm test"}',
         );
+    });
+});
+
+function makeDriverEntry(
+    id: string,
+    overrides?: {
+        readonly name?: string;
+        readonly driver?: DriverStatusEntry["config"]["driver"];
+        readonly disableBuiltinTools?: boolean;
+        readonly steer?: boolean;
+        readonly enabled?: boolean;
+        readonly available?: boolean;
+        readonly defaultExecutionMode?: DriverStatusEntry["config"]["defaultExecutionMode"];
+        readonly defaultApprovalProfile?: DriverStatusEntry["config"]["defaultApprovalProfile"];
+    },
+): DriverStatusEntry {
+    return {
+        config: {
+            id,
+            name: overrides?.name ?? id,
+            driver: overrides?.driver ?? "native",
+            enabled: overrides?.enabled ?? true,
+            ...(overrides?.defaultExecutionMode !== undefined
+                ? { defaultExecutionMode: overrides.defaultExecutionMode }
+                : {}),
+            ...(overrides?.defaultApprovalProfile !== undefined
+                ? { defaultApprovalProfile: overrides.defaultApprovalProfile }
+                : {}),
+        },
+        capabilities: {
+            streaming: true,
+            thinking: true,
+            resume: true,
+            steer: overrides?.steer ?? true,
+            followUp: true,
+            fork: true,
+            rollbackConversation: true,
+            approvalInterception: true,
+            mcpInjection: true,
+            disableBuiltinTools: overrides?.disableBuiltinTools ?? true,
+            modelSelection: true,
+        },
+        available: overrides?.available ?? true,
+    };
+}
+
+function makeBotEntry(
+    id: string,
+    name: string,
+    kind: BotStatusEntry["config"]["kind"],
+    connected: boolean,
+    status: BotStatusEntry["status"] = connected ? "running" : "stopped",
+): BotStatusEntry {
+    return {
+        config: {
+            id,
+            name,
+            kind,
+            enabled: connected || status === "running",
+            eventSubscriptions: ["turn.completed"],
+            createdAt: "2026-01-01T00:00:00.000Z",
+            updatedAt: "2026-01-01T00:00:00.000Z",
+        },
+        status,
+        connected,
+    };
+}
+
+describe("3-tier ExecutionMode formatting, parsing, and cycling", () => {
+    it("formats compact and long labels for all 3 ExecutionMode tiers", () => {
+        assert.deepEqual(EXECUTION_MODES, ["local-hybrid", "devshell-strict", "devshell-disabled"]);
+        assert.equal(formatExecutionModeLabel("local-hybrid"), "Hybrid");
+        assert.equal(formatExecutionModeLabel("local-hybrid", "long"), "Hybrid");
+        assert.equal(formatExecutionModeLabel("devshell-strict"), "Strict");
+        assert.equal(formatExecutionModeLabel("devshell-strict", "long"), "Full DevShell");
+        assert.equal(formatExecutionModeLabel("devshell-disabled"), "Off");
+        assert.equal(formatExecutionModeLabel("devshell-disabled", "long"), "No DevShell");
+    });
+
+    it("parses canonical and friendly ExecutionMode inputs", () => {
+        assert.equal(parseExecutionModeInput("hybrid"), "local-hybrid");
+        assert.equal(parseExecutionModeInput("local-hybrid"), "local-hybrid");
+        assert.equal(parseExecutionModeInput("strict"), "devshell-strict");
+        assert.equal(parseExecutionModeInput("full-devshell"), "devshell-strict");
+        assert.equal(parseExecutionModeInput("devshell-strict"), "devshell-strict");
+        assert.equal(parseExecutionModeInput("off"), "devshell-disabled");
+        assert.equal(parseExecutionModeInput("no-devshell"), "devshell-disabled");
+        assert.equal(parseExecutionModeInput("devshell-disabled"), "devshell-disabled");
+        assert.equal(parseExecutionModeInput("invalid"), undefined);
+    });
+
+    it("cycles cleanly through all 3 modes and skips devshell-strict only when !driver.capabilities.disableBuiltinTools", () => {
+        const strictDriver = makeDriverEntry("drv-claude", {
+            driver: "claude",
+            disableBuiltinTools: true,
+        });
+        const nonStrictDriver = makeDriverEntry("drv-acp", {
+            driver: "acp",
+            disableBuiltinTools: false,
+        });
+
+        assert.deepEqual(getAvailableExecutionModes(strictDriver), [
+            "local-hybrid",
+            "devshell-strict",
+            "devshell-disabled",
+        ]);
+        assert.deepEqual(getAvailableExecutionModes(undefined), [
+            "local-hybrid",
+            "devshell-strict",
+            "devshell-disabled",
+        ]);
+        assert.deepEqual(getAvailableExecutionModes(nonStrictDriver), [
+            "local-hybrid",
+            "devshell-disabled",
+        ]);
+
+        // Full 3-tier cycle when disableBuiltinTools is true
+        assert.equal(cycleExecutionMode("local-hybrid", strictDriver), "devshell-strict");
+        assert.equal(cycleExecutionMode("devshell-strict", strictDriver), "devshell-disabled");
+        assert.equal(cycleExecutionMode("devshell-disabled", strictDriver), "local-hybrid");
+
+        // 2-tier cycle skipping devshell-strict when disableBuiltinTools is false
+        assert.equal(cycleExecutionMode("local-hybrid", nonStrictDriver), "devshell-disabled");
+        assert.equal(cycleExecutionMode("devshell-disabled", nonStrictDriver), "local-hybrid");
+        assert.equal(cycleExecutionMode("devshell-strict", nonStrictDriver), "devshell-disabled");
+    });
+
+    it("handles browse-mode [m] key to cycle executionMode respecting driver capabilities and read-only threads", () => {
+        const project = makeProject("p-1", "Workspace");
+        const strictDriver = makeDriverEntry("drv-strict", { disableBuiltinTools: true });
+        const nonStrictDriver = makeDriverEntry("drv-nonstrict", { disableBuiltinTools: false });
+
+        const tStrict = makeThread({
+            id: "t-strict",
+            sid: "a1b2c3",
+            projectId: "p-1",
+            path: "/a1b2c3/main",
+            driverInstanceId: "drv-strict",
+            executionMode: "local-hybrid",
+        });
+        const tNonStrict = makeThread({
+            id: "t-nonstrict",
+            sid: "d4e5f6",
+            projectId: "p-1",
+            path: "/d4e5f6/main",
+            driverInstanceId: "drv-nonstrict",
+            executionMode: "local-hybrid",
+        });
+        const tArchived = makeThread({
+            id: "t-archived",
+            sid: "g7h8i9",
+            projectId: "p-1",
+            path: "/g7h8i9/main",
+            driverInstanceId: "drv-strict",
+            lifecycle: "archived",
+            executionMode: "local-hybrid",
+        });
+
+        const baseState = makeState({
+            projects: { [project.id]: project },
+            drivers: [strictDriver, nonStrictDriver],
+            threads: {
+                [tStrict.id]: tStrict,
+                [tNonStrict.id]: tNonStrict,
+                [tArchived.id]: tArchived,
+            },
+        });
+
+        assert.deepEqual(
+            resolveKeyAction({ input: "m" }, "browse", {
+                client: { ...baseState, activeThreadId: "t-strict" },
+                detailTab: "transcript",
+            }),
+            { type: "set_execution_mode", threadId: "t-strict", executionMode: "devshell-strict" },
+        );
+
+        assert.deepEqual(
+            resolveKeyAction({ input: "m" }, "browse", {
+                client: { ...baseState, activeThreadId: "t-nonstrict" },
+                detailTab: "transcript",
+            }),
+            {
+                type: "set_execution_mode",
+                threadId: "t-nonstrict",
+                executionMode: "devshell-disabled",
+            },
+        );
+
+        assert.deepEqual(
+            resolveKeyAction({ input: "m" }, "browse", {
+                client: { ...baseState, activeThreadId: "t-archived" },
+                detailTab: "transcript",
+            }),
+            { type: "notify", message: "Thread is archived (read-only)." },
+        );
+    });
+});
+
+describe("globalSettings defaults, thread creation, and /bots status", () => {
+    it("respects state.globalSettings instead of hardcoded workspace-auto/local-hybrid defaults", () => {
+        const project = makeProject("p-1", "Workspace");
+        const driver = makeDriverEntry("drv-native", { disableBuiltinTools: true });
+        const customSettings = {
+            ...DEFAULT_GLOBAL_SETTINGS,
+            defaultApprovalProfile: "supervised" as const,
+            defaultExecutionMode: "devshell-disabled" as const,
+            defaultWorktree: true,
+            followUpBehavior: "queue" as const,
+        };
+        const state = makeState({
+            projects: { [project.id]: project },
+            drivers: [driver],
+            globalSettings: customSettings,
+        });
+
+        // Displayed defaults when no thread is selected
+        assert.equal(resolveEffectiveApprovalProfile(state), "supervised");
+        assert.equal(resolveEffectiveExecutionMode(state), "devshell-disabled");
+
+        // New thread defaults inherit globalSettings
+        assert.deepEqual(resolveNewThreadDefaults(state), {
+            projectId: "p-1",
+            driverInstanceId: "drv-native",
+            approvalProfile: "supervised",
+            executionMode: "devshell-disabled",
+            worktree: true,
+        });
+
+        // Browse-mode [n] key dispatches create_thread using globalSettings defaults
+        assert.deepEqual(
+            resolveKeyAction({ input: "n" }, "browse", {
+                client: state,
+                detailTab: "transcript",
+            }),
+            {
+                type: "create_thread",
+                projectId: "p-1",
+                driverInstanceId: "drv-native",
+                approvalProfile: "supervised",
+                executionMode: "devshell-disabled",
+                worktree: true,
+            },
+        );
+
+        // Project overrides take precedence over globalSettings
+        const overriddenProject: ProjectRecord = {
+            ...project,
+            defaultApprovalProfile: "full-auto",
+            defaultExecutionMode: "devshell-strict",
+            gitWorktreeDefault: false,
+        };
+        const stateWithOverrides = makeState({
+            ...state,
+            projects: { [overriddenProject.id]: overriddenProject },
+        });
+        assert.deepEqual(resolveNewThreadDefaults(stateWithOverrides), {
+            projectId: "p-1",
+            driverInstanceId: "drv-native",
+            approvalProfile: "full-auto",
+            executionMode: "devshell-strict",
+            worktree: false,
+        });
+
+        // If globalSettings requests devshell-strict on a driver without disableBuiltinTools, fall back to local-hybrid
+        const nonStrictDriver = makeDriverEntry("drv-acp", {
+            driver: "acp",
+            disableBuiltinTools: false,
+        });
+        const strictGlobalOnNonStrict = makeState({
+            projects: { [project.id]: project },
+            drivers: [nonStrictDriver],
+            globalSettings: {
+                ...DEFAULT_GLOBAL_SETTINGS,
+                defaultExecutionMode: "devshell-strict",
+            },
+        });
+        assert.equal(
+            resolveNewThreadDefaults(strictGlobalOnNonStrict).executionMode,
+            "local-hybrid",
+        );
+
+        // followUpBehavior: "queue" forces followUp even when driver supports steer
+        const runningThread = makeThread({
+            id: "t-run",
+            sid: "a1b2c3",
+            projectId: "p-1",
+            path: "/a1b2c3/main",
+            driverInstanceId: "drv-native",
+            runState: "running",
+        });
+        assert.equal(resolveSendMode(state, runningThread), "followUp");
+        assert.equal(
+            resolveSendMode(
+                { ...state, globalSettings: { ...customSettings, followUpBehavior: "steer" } },
+                runningThread,
+            ),
+            "steer",
+        );
+    });
+
+    it("formats concise read-only /bots status, handles TUI slash commands, and fits 80-col help lines", () => {
+        const project = makeProject("p-1", "Workspace");
+        const strictDriver = makeDriverEntry("drv-native", { disableBuiltinTools: true });
+        const nonStrictDriver = makeDriverEntry("drv-acp", {
+            name: "ACP Agent",
+            driver: "acp",
+            disableBuiltinTools: false,
+        });
+        const thread = makeThread({
+            id: "t-1",
+            sid: "a1b2c3",
+            projectId: "p-1",
+            path: "/a1b2c3/main",
+            driverInstanceId: "drv-native",
+            executionMode: "local-hybrid",
+        });
+        const bots: BotStatusEntry[] = [
+            makeBotEntry("bot-1", "TG Ops", "telegram", true, "running"),
+            makeBotEntry("bot-2", "Feishu Alert", "feishu", false, "stopped"),
+        ];
+
+        assert.equal(countConnectedBots([]), 0);
+        assert.equal(formatBotsStatusBadge([]), "");
+        assert.equal(formatBotsSummary([]), "No bots configured.");
+
+        assert.equal(countConnectedBots(bots), 1);
+        assert.equal(formatBotsStatusBadge(bots), "Bots:1/2");
+        assert.equal(
+            formatBotsSummary(bots),
+            "Bots (1/2 connected): TG Ops[telegram:connected], Feishu Alert[feishu:stopped]",
+        );
+
+        const state = makeState({
+            activeThreadId: "t-1",
+            projects: { [project.id]: project },
+            threads: { [thread.id]: thread },
+            drivers: [strictDriver, nonStrictDriver],
+            bots,
+            globalSettings: {
+                ...DEFAULT_GLOBAL_SETTINGS,
+                defaultApprovalProfile: "plan",
+                defaultExecutionMode: "devshell-strict",
+                defaultWorktree: true,
+            },
+        });
+
+        assert.deepEqual(parseTuiSlashCommand("/bots", state), {
+            kind: "bots",
+            summary:
+                "Bots (1/2 connected): TG Ops[telegram:connected], Feishu Alert[feishu:stopped]",
+        });
+
+        const helpCmd = parseTuiSlashCommand("/help", state);
+        assert.equal(helpCmd?.kind, "help");
+        if (helpCmd?.kind === "help") {
+            assert.match(helpCmd.summary, /\/bots/);
+            assert.match(helpCmd.summary, /Defaults: Strict, plan, wt:on/);
+            assert.match(helpCmd.summary, /Bots:1\/2/);
+        }
+        assert.match(formatTuiHelpSummary(state), /Bots:1\/2/);
+
+        assert.deepEqual(parseTuiSlashCommand("/mode", state), {
+            kind: "set_execution_mode",
+            threadId: "t-1",
+            executionMode: "devshell-strict",
+        });
+        assert.deepEqual(parseTuiSlashCommand("/mode off", state), {
+            kind: "set_execution_mode",
+            threadId: "t-1",
+            executionMode: "devshell-disabled",
+        });
+
+        // Rejects /mode strict when active driver does not support disableBuiltinTools
+        const nonStrictThread = { ...thread, driverInstanceId: "drv-acp" };
+        const nonStrictState = { ...state, threads: { [nonStrictThread.id]: nonStrictThread } };
+        const strictErr = parseTuiSlashCommand("/mode strict", nonStrictState);
+        assert.equal(strictErr?.kind, "error");
+        if (strictErr?.kind === "error") {
+            assert.match(strictErr.message, /does not support Full DevShell/);
+        }
+
+        // /new uses state.globalSettings defaults
+        assert.deepEqual(parseTuiSlashCommand("/new Sprint planning", state), {
+            kind: "create_thread",
+            projectId: "p-1",
+            driverInstanceId: "drv-native",
+            executionMode: "devshell-strict",
+            approvalProfile: "plan",
+            worktree: true,
+            title: "Sprint planning",
+        });
+
+        // Unknown / provider slash commands pass through to normal message sending
+        assert.equal(parseTuiSlashCommand("/compact", state), undefined);
+        assert.equal(parseTuiSlashCommand("hello world", state), undefined);
+
+        // Compact 80x24 help lines never exceed columns - 4
+        assert.ok(stringWidth(formatKeybindingHelpLine("browse", 80)) <= 76);
+        assert.ok(stringWidth(formatKeybindingHelpLine("compose", 80)) <= 76);
     });
 });

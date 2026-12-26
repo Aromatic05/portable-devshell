@@ -1,10 +1,15 @@
 import stringWidth from "string-width";
 import {
+    DEFAULT_GLOBAL_SETTINGS,
     parseAgentPath,
     type ApprovalDecision,
+    type ApprovalProfile,
     type ApprovalRecord,
+    type BotStatusEntry,
     type DriverKind,
+    type DriverStatusEntry,
     type ExecutionMode,
+    type InteractMode,
     type JsonValue,
     type MemoryRecord,
     type ProjectRecord,
@@ -25,6 +30,39 @@ export const DETAIL_TABS: readonly DetailTab[] = [
     "memory",
     "diff",
 ] as const;
+
+export const EXECUTION_MODES: readonly ExecutionMode[] = [
+    "local-hybrid",
+    "devshell-strict",
+    "devshell-disabled",
+] as const;
+
+export interface NewThreadDefaults {
+    readonly projectId?: string;
+    readonly driverInstanceId?: string;
+    readonly approvalProfile: ApprovalProfile;
+    readonly executionMode: ExecutionMode;
+    readonly worktree: boolean;
+}
+
+export type TuiSlashCommand =
+    | { readonly kind: "bots"; readonly summary: string }
+    | { readonly kind: "help"; readonly summary: string }
+    | {
+          readonly kind: "set_execution_mode";
+          readonly threadId: string;
+          readonly executionMode: ExecutionMode;
+      }
+    | {
+          readonly kind: "create_thread";
+          readonly projectId: string;
+          readonly driverInstanceId?: string;
+          readonly executionMode: ExecutionMode;
+          readonly approvalProfile: ApprovalProfile;
+          readonly worktree: boolean;
+          readonly title?: string;
+      }
+    | { readonly kind: "error"; readonly message: string };
 
 export interface TreeProjectRow {
     readonly kind: "project";
@@ -140,6 +178,19 @@ export type KeyAction =
           readonly ruleLabel?: string;
       }
     | { readonly type: "abort_thread"; readonly threadId: string }
+    | {
+          readonly type: "set_execution_mode";
+          readonly threadId: string;
+          readonly executionMode: ExecutionMode;
+      }
+    | {
+          readonly type: "create_thread";
+          readonly projectId: string;
+          readonly driverInstanceId?: string;
+          readonly executionMode: ExecutionMode;
+          readonly approvalProfile: ApprovalProfile;
+          readonly worktree: boolean;
+      }
     | { readonly type: "set_detail_tab"; readonly tab: DetailTab }
     | { readonly type: "quit" };
 
@@ -191,6 +242,331 @@ export function isAbortableRunState(runState: RunState): boolean {
 
 export function isReadOnlyThread(thread: Pick<ThreadRecord, "lifecycle">): boolean {
     return thread.lifecycle === "terminated" || thread.lifecycle === "archived";
+}
+
+export function formatExecutionModeLabel(
+    mode: ExecutionMode,
+    style: "compact" | "long" = "compact",
+): string {
+    switch (mode) {
+        case "local-hybrid":
+            return "Hybrid";
+        case "devshell-strict":
+            return style === "long" ? "Full DevShell" : "Strict";
+        case "devshell-disabled":
+            return style === "long" ? "No DevShell" : "Off";
+        default: {
+            const exhaustiveCheck: never = mode;
+            throw new Error(`Unhandled execution mode: ${String(exhaustiveCheck)}`);
+        }
+    }
+}
+
+export function parseExecutionModeInput(raw: string): ExecutionMode | undefined {
+    const normalized = raw.trim().toLowerCase();
+    switch (normalized) {
+        case "local-hybrid":
+        case "hybrid":
+            return "local-hybrid";
+        case "devshell-strict":
+        case "strict":
+        case "full":
+        case "full-devshell":
+            return "devshell-strict";
+        case "devshell-disabled":
+        case "off":
+        case "disabled":
+        case "none":
+        case "no-devshell":
+            return "devshell-disabled";
+        default:
+            return undefined;
+    }
+}
+
+export function getAvailableExecutionModes(
+    driver?: Pick<DriverStatusEntry, "capabilities">,
+): readonly ExecutionMode[] {
+    if (driver !== undefined && !driver.capabilities.disableBuiltinTools) {
+        return ["local-hybrid", "devshell-disabled"];
+    }
+    return EXECUTION_MODES;
+}
+
+export function cycleExecutionMode(
+    current: ExecutionMode,
+    driver?: Pick<DriverStatusEntry, "capabilities">,
+): ExecutionMode {
+    const available = getAvailableExecutionModes(driver);
+    const startIdx = EXECUTION_MODES.indexOf(current);
+    const safeStart = startIdx === -1 ? 0 : startIdx;
+    for (let step = 1; step <= EXECUTION_MODES.length; step += 1) {
+        const candidate = EXECUTION_MODES[(safeStart + step) % EXECUTION_MODES.length];
+        if (available.includes(candidate)) {
+            return candidate;
+        }
+    }
+    return available[0] ?? "local-hybrid";
+}
+
+export function resolveEffectiveApprovalProfile(
+    state: HarnessClientState,
+    thread?: ThreadRecord,
+    project?: ProjectRecord,
+    driver?: DriverStatusEntry,
+): ApprovalProfile {
+    const resolvedProject =
+        project ?? (thread !== undefined ? state.projects[thread.projectId] : undefined);
+    const resolvedDriver =
+        driver ??
+        (thread !== undefined
+            ? state.drivers.find((entry) => entry.config.id === thread.driverInstanceId)
+            : undefined);
+    const globalSettings = state.globalSettings ?? DEFAULT_GLOBAL_SETTINGS;
+    return (
+        thread?.approvalProfile ??
+        resolvedProject?.defaultApprovalProfile ??
+        resolvedDriver?.config.defaultApprovalProfile ??
+        globalSettings.defaultApprovalProfile
+    );
+}
+
+export function resolveEffectiveExecutionMode(
+    state: HarnessClientState,
+    thread?: ThreadRecord,
+    project?: ProjectRecord,
+    driver?: DriverStatusEntry,
+): ExecutionMode {
+    const resolvedProject =
+        project ?? (thread !== undefined ? state.projects[thread.projectId] : undefined);
+    const resolvedDriver =
+        driver ??
+        (thread !== undefined
+            ? state.drivers.find((entry) => entry.config.id === thread.driverInstanceId)
+            : undefined);
+    const globalSettings = state.globalSettings ?? DEFAULT_GLOBAL_SETTINGS;
+    return (
+        thread?.executionMode ??
+        resolvedProject?.defaultExecutionMode ??
+        resolvedDriver?.config.defaultExecutionMode ??
+        globalSettings.defaultExecutionMode
+    );
+}
+
+export function resolveNewThreadDefaults(
+    state: HarnessClientState,
+    project?: ProjectRecord,
+    driver?: DriverStatusEntry,
+): NewThreadDefaults {
+    const activeThread =
+        state.activeThreadId !== undefined ? state.threads[state.activeThreadId] : undefined;
+    const targetProject =
+        project ??
+        (activeThread !== undefined ? state.projects[activeThread.projectId] : undefined) ??
+        Object.values(state.projects).sort(compareProjects)[0];
+
+    const resolvedDriver =
+        driver ??
+        (targetProject?.defaultDriverInstanceId !== undefined
+            ? state.drivers.find(
+                  (entry) => entry.config.id === targetProject.defaultDriverInstanceId,
+              )
+            : undefined) ??
+        state.drivers.find((entry) => entry.config.enabled && entry.available) ??
+        state.drivers[0];
+
+    const globalSettings = state.globalSettings ?? DEFAULT_GLOBAL_SETTINGS;
+
+    const approvalProfile: ApprovalProfile =
+        targetProject?.defaultApprovalProfile ??
+        resolvedDriver?.config.defaultApprovalProfile ??
+        globalSettings.defaultApprovalProfile;
+
+    let executionMode: ExecutionMode =
+        targetProject?.defaultExecutionMode ??
+        resolvedDriver?.config.defaultExecutionMode ??
+        globalSettings.defaultExecutionMode;
+
+    if (
+        executionMode === "devshell-strict" &&
+        resolvedDriver !== undefined &&
+        !resolvedDriver.capabilities.disableBuiltinTools
+    ) {
+        executionMode = "local-hybrid";
+    }
+
+    const worktree = targetProject?.gitWorktreeDefault ?? globalSettings.defaultWorktree;
+
+    return {
+        ...(targetProject !== undefined ? { projectId: targetProject.id } : {}),
+        ...(resolvedDriver !== undefined ? { driverInstanceId: resolvedDriver.config.id } : {}),
+        approvalProfile,
+        executionMode,
+        worktree,
+    };
+}
+
+export function resolveSendMode(
+    state: HarnessClientState,
+    activeThread?: ThreadRecord,
+): InteractMode {
+    if (activeThread === undefined || !isAbortableRunState(activeThread.runState)) {
+        return "followUp";
+    }
+    const globalSettings = state.globalSettings ?? DEFAULT_GLOBAL_SETTINGS;
+    if (globalSettings.followUpBehavior === "queue") {
+        return "followUp";
+    }
+    const driverEntry = state.drivers.find(
+        (entry) => entry.config.id === activeThread.driverInstanceId,
+    );
+    return driverEntry?.capabilities.steer === true ? "steer" : "followUp";
+}
+
+export function countConnectedBots(bots: readonly BotStatusEntry[]): number {
+    return bots.filter((bot) => bot.connected).length;
+}
+
+export function formatBotsStatusBadge(bots: readonly BotStatusEntry[]): string {
+    if (bots.length === 0) {
+        return "";
+    }
+    const connected = countConnectedBots(bots);
+    return `Bots:${connected}/${bots.length}`;
+}
+
+export function formatBotsSummary(bots: readonly BotStatusEntry[]): string {
+    if (bots.length === 0) {
+        return "No bots configured.";
+    }
+    const connected = countConnectedBots(bots);
+    const details = bots
+        .map((bot) => {
+            const statusLabel = bot.connected ? "connected" : bot.status;
+            return `${bot.config.name}[${bot.config.kind}:${statusLabel}]`;
+        })
+        .join(", ");
+    return `Bots (${connected}/${bots.length} connected): ${details}`;
+}
+
+export function formatTuiHelpSummary(state: HarnessClientState): string {
+    const globalSettings = state.globalSettings ?? DEFAULT_GLOBAL_SETTINGS;
+    const defaultModeLabel = formatExecutionModeLabel(
+        globalSettings.defaultExecutionMode,
+        "compact",
+    );
+    const worktreeFlag = globalSettings.defaultWorktree ? "on" : "off";
+    const botsBadge = formatBotsStatusBadge(state.bots);
+    const parts = [
+        "Commands: /mode [hybrid|strict|off] · /new [title] · /bots · /help",
+        `Defaults: ${defaultModeLabel}, ${globalSettings.defaultApprovalProfile}, wt:${worktreeFlag}`,
+        ...(botsBadge.length > 0 ? [botsBadge] : []),
+    ];
+    return parts.join(" · ");
+}
+
+export function parseTuiSlashCommand(
+    rawInput: string,
+    state: HarnessClientState,
+): TuiSlashCommand | undefined {
+    const trimmed = rawInput.trim();
+    if (!trimmed.startsWith("/")) {
+        return undefined;
+    }
+
+    const firstSpace = trimmed.search(/\s/u);
+    const command = (firstSpace === -1 ? trimmed : trimmed.slice(0, firstSpace)).toLowerCase();
+    const arg = firstSpace === -1 ? "" : trimmed.slice(firstSpace).trim();
+
+    if (command === "/bots") {
+        return { kind: "bots", summary: formatBotsSummary(state.bots) };
+    }
+
+    if (command === "/help") {
+        return { kind: "help", summary: formatTuiHelpSummary(state) };
+    }
+
+    if (command === "/mode") {
+        const activeId = state.activeThreadId;
+        const activeThread = activeId !== undefined ? state.threads[activeId] : undefined;
+        if (activeThread === undefined) {
+            return { kind: "error", message: "Select a thread before changing execution mode." };
+        }
+        if (isReadOnlyThread(activeThread)) {
+            return {
+                kind: "error",
+                message:
+                    activeThread.lifecycle === "archived"
+                        ? "Thread is archived (read-only)."
+                        : "Thread is terminated (read-only).",
+            };
+        }
+        const driver = state.drivers.find(
+            (entry) => entry.config.id === activeThread.driverInstanceId,
+        );
+        if (arg.length === 0) {
+            return {
+                kind: "set_execution_mode",
+                threadId: activeThread.id,
+                executionMode: cycleExecutionMode(activeThread.executionMode, driver),
+            };
+        }
+        const parsed = parseExecutionModeInput(arg);
+        if (parsed === undefined) {
+            return {
+                kind: "error",
+                message: 'Unknown mode. Use: "hybrid", "strict", or "off".',
+            };
+        }
+        if (
+            parsed === "devshell-strict" &&
+            driver !== undefined &&
+            !driver.capabilities.disableBuiltinTools
+        ) {
+            return {
+                kind: "error",
+                message: `Driver "${driver.config.name}" does not support Full DevShell (devshell-strict).`,
+            };
+        }
+        return {
+            kind: "set_execution_mode",
+            threadId: activeThread.id,
+            executionMode: parsed,
+        };
+    }
+
+    if (command === "/new") {
+        const defaults = resolveNewThreadDefaults(state);
+        if (defaults.projectId === undefined) {
+            return { kind: "error", message: "No project available to create a thread." };
+        }
+        return {
+            kind: "create_thread",
+            projectId: defaults.projectId,
+            ...(defaults.driverInstanceId !== undefined
+                ? { driverInstanceId: defaults.driverInstanceId }
+                : {}),
+            executionMode: defaults.executionMode,
+            approvalProfile: defaults.approvalProfile,
+            worktree: defaults.worktree,
+            ...(arg.length > 0 ? { title: arg } : {}),
+        };
+    }
+
+    return undefined;
+}
+
+export function formatKeybindingHelpLine(mode: TuiMode, columns: number): string {
+    const budget = Math.max(10, columns - 4);
+    const text =
+        mode === "compose"
+            ? columns < 96
+                ? "COMPOSE: Enter send · /mode /new /bots /help · Esc cancel · Ctrl+C quit"
+                : "COMPOSE: Enter submit · /mode /new /bots /help · Esc cancel · Backspace delete · Ctrl+C quit"
+            : columns < 112
+              ? "j/k nav · i msg · n new · m mode · a/r/s/d ok · x stop · Tab · q quit"
+              : "BROWSE: j/k nav · Space/h/l fold · i compose · n new · m mode · a/r/s/d approve · x abort · Tab view · q quit";
+    return truncateToWidth(text, budget);
 }
 
 export function formatCompactTokenCount(tokens: number): string {
@@ -967,6 +1343,58 @@ export function resolveKeyAction(
             type: "resolve_approval",
             approvalId: top.id,
             decision,
+        };
+    }
+
+    if (key.input === "m") {
+        const activeId = state.client.activeThreadId;
+        if (activeId === undefined) {
+            return { type: "noop" };
+        }
+        const activeThread = state.client.threads[activeId];
+        if (activeThread === undefined) {
+            return { type: "noop" };
+        }
+        if (isReadOnlyThread(activeThread)) {
+            return {
+                type: "notify",
+                message:
+                    activeThread.lifecycle === "archived"
+                        ? "Thread is archived (read-only)."
+                        : "Thread is terminated (read-only).",
+            };
+        }
+        const driverEntry = state.client.drivers.find(
+            (entry) => entry.config.id === activeThread.driverInstanceId,
+        );
+        const nextMode = cycleExecutionMode(activeThread.executionMode, driverEntry);
+        if (nextMode === activeThread.executionMode) {
+            return { type: "noop" };
+        }
+        return {
+            type: "set_execution_mode",
+            threadId: activeThread.id,
+            executionMode: nextMode,
+        };
+    }
+
+    if (key.input === "n") {
+        const defaults = resolveNewThreadDefaults(state.client);
+        if (defaults.projectId === undefined) {
+            return {
+                type: "notify",
+                message: "No project available to create a thread.",
+            };
+        }
+        return {
+            type: "create_thread",
+            projectId: defaults.projectId,
+            ...(defaults.driverInstanceId !== undefined
+                ? { driverInstanceId: defaults.driverInstanceId }
+                : {}),
+            executionMode: defaults.executionMode,
+            approvalProfile: defaults.approvalProfile,
+            worktree: defaults.worktree,
         };
     }
 

@@ -5,6 +5,7 @@ import type {
     ApprovalProfile,
     ApprovalRecord,
     DiffFileRecord,
+    ExecutionMode,
     InteractMode,
     MemoryRecord,
     ThreadRecord,
@@ -20,17 +21,24 @@ import {
     buildTreeRows,
     computeDetailScrollWindow,
     computeTreeWindow,
+    countConnectedBots,
     deleteLastGrapheme,
     formatApprovalInputPreview,
+    formatBotsStatusBadge,
+    formatExecutionModeLabel,
+    formatKeybindingHelpLine,
     formatStepLine,
     formatThreadContextSummary,
     getAllPendingApprovals,
     getPendingApprovalsForThread,
     getSelectableThreadRows,
     getVisibleMemories,
-    isAbortableRunState,
     isReadOnlyThread,
+    parseTuiSlashCommand,
+    resolveEffectiveApprovalProfile,
+    resolveEffectiveExecutionMode,
     resolveKeyAction,
+    resolveSendMode,
     truncateHeadToWidth,
     truncateToWidth,
     wrapLinesToWidth,
@@ -84,16 +92,6 @@ function toneColor(tone: StepTone): string | undefined {
     }
 }
 
-function resolveSendMode(state: HarnessClientState, activeThread?: ThreadRecord): InteractMode {
-    if (activeThread === undefined || !isAbortableRunState(activeThread.runState)) {
-        return "followUp";
-    }
-    const driverEntry = state.drivers.find(
-        (entry) => entry.config.id === activeThread.driverInstanceId,
-    );
-    return driverEntry?.capabilities.steer === true ? "steer" : "followUp";
-}
-
 function formatReadOnlyNotice(thread: Pick<ThreadRecord, "lifecycle">): string {
     return thread.lifecycle === "archived"
         ? "Thread is archived (read-only)."
@@ -125,6 +123,17 @@ function approvalProfileColor(profile: ApprovalProfile): string {
             return "green";
         case "full-auto":
             return "red";
+    }
+}
+
+function executionModeColor(mode: ExecutionMode): string {
+    switch (mode) {
+        case "local-hybrid":
+            return "cyan";
+        case "devshell-strict":
+            return "magenta";
+        case "devshell-disabled":
+            return "gray";
     }
 }
 
@@ -602,8 +611,22 @@ export function HarnessTuiApp({
     const activeProjectId = activeThread?.projectId;
     const activeProject =
         activeProjectId !== undefined ? state.projects[activeProjectId] : undefined;
-    const activeApprovalProfile =
-        activeThread?.approvalProfile ?? activeProject?.defaultApprovalProfile;
+    const activeDriverEntry =
+        activeThread !== undefined
+            ? state.drivers.find((entry) => entry.config.id === activeThread.driverInstanceId)
+            : undefined;
+    const activeApprovalProfile = resolveEffectiveApprovalProfile(
+        state,
+        activeThread,
+        activeProject,
+        activeDriverEntry,
+    );
+    const activeExecutionMode = resolveEffectiveExecutionMode(
+        state,
+        activeThread,
+        activeProject,
+        activeDriverEntry,
+    );
 
     const activePendingApprovals = useMemo(
         () => getPendingApprovalsForThread(state, state.activeThreadId),
@@ -773,6 +796,91 @@ export function HarnessTuiApp({
                 if (message.length === 0) {
                     return;
                 }
+                const slashCommand = parseTuiSlashCommand(message, state);
+                if (slashCommand !== undefined) {
+                    switch (slashCommand.kind) {
+                        case "bots":
+                        case "help": {
+                            setStatusNotice(slashCommand.summary);
+                            return;
+                        }
+                        case "error": {
+                            setStatusNotice(slashCommand.message);
+                            return;
+                        }
+                        case "set_execution_mode": {
+                            const modeLabel = formatExecutionModeLabel(
+                                slashCommand.executionMode,
+                                "long",
+                            );
+                            setStatusNotice(`Setting execution mode (${modeLabel})…`);
+                            void client
+                                .updateThread({
+                                    threadId: slashCommand.threadId,
+                                    executionMode: slashCommand.executionMode,
+                                })
+                                .then(() => {
+                                    setStatusNotice(
+                                        `Execution mode: ${modeLabel} (${slashCommand.executionMode}).`,
+                                    );
+                                })
+                                .catch((error: unknown) => {
+                                    const msg =
+                                        error instanceof Error ? error.message : String(error);
+                                    setStatusNotice(`Mode update failed: ${msg}`);
+                                });
+                            return;
+                        }
+                        case "create_thread": {
+                            const modeLabel = formatExecutionModeLabel(
+                                slashCommand.executionMode,
+                                "compact",
+                            );
+                            setStatusNotice(
+                                `Creating thread (${modeLabel}, ${slashCommand.approvalProfile})…`,
+                            );
+                            void client
+                                .createThread({
+                                    projectId: slashCommand.projectId,
+                                    ...(slashCommand.driverInstanceId !== undefined
+                                        ? { driverInstanceId: slashCommand.driverInstanceId }
+                                        : {}),
+                                    executionMode: slashCommand.executionMode,
+                                    approvalProfile: slashCommand.approvalProfile,
+                                    worktree: slashCommand.worktree,
+                                    ...(slashCommand.title !== undefined
+                                        ? { title: slashCommand.title }
+                                        : {}),
+                                })
+                                .then((result) => {
+                                    if (
+                                        typeof result === "object" &&
+                                        result !== null &&
+                                        !Array.isArray(result) &&
+                                        typeof (result as Record<string, unknown>).threadId ===
+                                            "string"
+                                    ) {
+                                        const rec = result as Record<string, unknown>;
+                                        const newId = rec.threadId as string;
+                                        const pathLabel =
+                                            typeof rec.path === "string" ? rec.path : newId;
+                                        client.selectThread(newId);
+                                        setStatusNotice(
+                                            `Created ${pathLabel} (${modeLabel}, ${slashCommand.approvalProfile}${slashCommand.worktree ? ", wt" : ""}).`,
+                                        );
+                                    } else {
+                                        setStatusNotice("Thread created.");
+                                    }
+                                })
+                                .catch((error: unknown) => {
+                                    const msg =
+                                        error instanceof Error ? error.message : String(error);
+                                    setStatusNotice(`Create thread failed: ${msg}`);
+                                });
+                            return;
+                        }
+                    }
+                }
                 if (state.activeThreadId === undefined) {
                     setStatusNotice("Select a thread before sending a message.");
                     return;
@@ -902,6 +1010,60 @@ export function HarnessTuiApp({
                     });
                 return;
             }
+            case "set_execution_mode": {
+                const modeLabel = formatExecutionModeLabel(action.executionMode, "long");
+                setStatusNotice(`Setting execution mode (${modeLabel})…`);
+                void client
+                    .updateThread({
+                        threadId: action.threadId,
+                        executionMode: action.executionMode,
+                    })
+                    .then(() => {
+                        setStatusNotice(`Execution mode: ${modeLabel} (${action.executionMode}).`);
+                    })
+                    .catch((error: unknown) => {
+                        const msg = error instanceof Error ? error.message : String(error);
+                        setStatusNotice(`Mode update failed: ${msg}`);
+                    });
+                return;
+            }
+            case "create_thread": {
+                const modeLabel = formatExecutionModeLabel(action.executionMode, "compact");
+                setStatusNotice(`Creating thread (${modeLabel}, ${action.approvalProfile})…`);
+                void client
+                    .createThread({
+                        projectId: action.projectId,
+                        ...(action.driverInstanceId !== undefined
+                            ? { driverInstanceId: action.driverInstanceId }
+                            : {}),
+                        executionMode: action.executionMode,
+                        approvalProfile: action.approvalProfile,
+                        worktree: action.worktree,
+                    })
+                    .then((result) => {
+                        if (
+                            typeof result === "object" &&
+                            result !== null &&
+                            !Array.isArray(result) &&
+                            typeof (result as Record<string, unknown>).threadId === "string"
+                        ) {
+                            const rec = result as Record<string, unknown>;
+                            const newId = rec.threadId as string;
+                            const pathLabel = typeof rec.path === "string" ? rec.path : newId;
+                            client.selectThread(newId);
+                            setStatusNotice(
+                                `Created ${pathLabel} (${modeLabel}, ${action.approvalProfile}${action.worktree ? ", wt" : ""}).`,
+                            );
+                        } else {
+                            setStatusNotice("Thread created.");
+                        }
+                    })
+                    .catch((error: unknown) => {
+                        const msg = error instanceof Error ? error.message : String(error);
+                        setStatusNotice(`Create thread failed: ${msg}`);
+                    });
+                return;
+            }
             case "abort_thread": {
                 setStatusNotice("Aborting active run…");
                 void client
@@ -937,18 +1099,23 @@ export function HarnessTuiApp({
     );
     const ipcText = isCompactHeader ? "" : state.controlConnected ? "IPC:ok" : "IPC:off";
 
-    const leftHeaderWidth =
+    const rawBotsBadge = formatBotsStatusBadge(state.bots);
+    const connectedBotsCount = countConnectedBots(state.bots);
+    const baseLeftHeaderWidth =
         stringWidth(titleText) +
         headerGap +
         stringWidth(connText) +
         (ipcText.length > 0 ? headerGap + stringWidth(ipcText) : 0);
+    const showBotsInHeader =
+        rawBotsBadge.length > 0 &&
+        baseLeftHeaderWidth + headerGap + stringWidth(rawBotsBadge) + 18 <= headerInnerWidth;
+    const botsText = showBotsInHeader ? rawBotsBadge : "";
+
+    const leftHeaderWidth =
+        baseLeftHeaderWidth + (botsText.length > 0 ? headerGap + stringWidth(botsText) : 0);
     const rightHeaderBudget = Math.max(0, headerInnerWidth - leftHeaderWidth - 2);
 
     const activePathLabel = activeThread?.path ?? "(no thread)";
-    const activeDriverEntry =
-        activeThread !== undefined
-            ? state.drivers.find((entry) => entry.config.id === activeThread.driverInstanceId)
-            : undefined;
     const activeDriverDisplayName =
         activeDriverEntry?.config.name ?? activeThread?.driverKind ?? "no driver";
     const activeEffortSuffix =
@@ -956,17 +1123,11 @@ export function HarnessTuiApp({
     const activeContextSummary =
         activeThread !== undefined ? formatThreadContextSummary(activeThread) : "";
     const activeQuotaSummary = activeDriverEntry?.quotaSummary ?? "";
-    const activeDriverLabel =
-        activeThread !== undefined
-            ? [
-                  `${activeDriverDisplayName}${activeThread.model ? `/${activeThread.model}` : ""}${activeEffortSuffix}`,
-                  activeThread.executionMode,
-                  ...(activeContextSummary.length > 0 ? [activeContextSummary] : []),
-                  ...(activeQuotaSummary.length > 0 ? [activeQuotaSummary] : []),
-              ].join(" · ")
-            : "no driver";
-    const approvalProfileText =
-        activeApprovalProfile !== undefined ? `[${activeApprovalProfile}]` : "";
+    const executionModeCompact = formatExecutionModeLabel(activeExecutionMode, "compact");
+    const executionModeBadgeText = `[${executionModeCompact}]`;
+    const executionModeBadgeWidth = stringWidth(executionModeBadgeText);
+
+    const approvalProfileText = `[${activeApprovalProfile}]`;
     const approvalProfileWidth = stringWidth(approvalProfileText);
     const showApprovalProfileInHeader =
         approvalProfileText.length > 0 &&
@@ -975,12 +1136,28 @@ export function HarnessTuiApp({
         ? rightHeaderBudget - approvalProfileWidth - headerGap
         : rightHeaderBudget;
 
-    const showDriverInHeader = !isCompactHeader && remainingAfterProfile >= 24;
-    const pathHeaderBudget = showDriverInHeader
-        ? Math.floor((remainingAfterProfile - headerGap) * 0.52)
+    const showExecutionModeInHeader =
+        remainingAfterProfile >= executionModeBadgeWidth + headerGap + 10;
+    const remainingAfterMode = showExecutionModeInHeader
+        ? remainingAfterProfile - executionModeBadgeWidth - headerGap
         : remainingAfterProfile;
+
+    const activeDriverLabel =
+        activeThread !== undefined
+            ? [
+                  `${activeDriverDisplayName}${activeThread.model ? `/${activeThread.model}` : ""}${activeEffortSuffix}`,
+                  ...(!showExecutionModeInHeader ? [executionModeCompact] : []),
+                  ...(activeContextSummary.length > 0 ? [activeContextSummary] : []),
+                  ...(activeQuotaSummary.length > 0 ? [activeQuotaSummary] : []),
+              ].join(" · ")
+            : `def:${executionModeCompact}${state.globalSettings.defaultWorktree ? "+wt" : ""}`;
+
+    const showDriverInHeader = !isCompactHeader && remainingAfterMode >= 24;
+    const pathHeaderBudget = showDriverInHeader
+        ? Math.floor((remainingAfterMode - headerGap) * 0.52)
+        : remainingAfterMode;
     const driverHeaderBudget = showDriverInHeader
-        ? Math.max(0, remainingAfterProfile - headerGap - pathHeaderBudget)
+        ? Math.max(0, remainingAfterMode - headerGap - pathHeaderBudget)
         : 0;
 
     const sendModeHint = resolveSendMode(state, activeThread);
@@ -1035,18 +1212,28 @@ export function HarnessTuiApp({
                             {ipcText}
                         </Text>
                     ) : null}
+                    {botsText.length > 0 ? (
+                        <Text color={connectedBotsCount > 0 ? "green" : "gray"} wrap="truncate">
+                            {botsText}
+                        </Text>
+                    ) : null}
                 </Box>
                 {rightHeaderBudget > 0 ? (
                     <Box gap={headerGap}>
                         <Text bold wrap="truncate">
                             {truncateToWidth(activePathLabel, pathHeaderBudget)}
                         </Text>
-                        {showApprovalProfileInHeader && activeApprovalProfile !== undefined ? (
+                        {showApprovalProfileInHeader ? (
                             <Text
                                 color={approvalProfileColor(activeApprovalProfile)}
                                 wrap="truncate"
                             >
                                 {approvalProfileText}
+                            </Text>
+                        ) : null}
+                        {showExecutionModeInHeader ? (
+                            <Text color={executionModeColor(activeExecutionMode)} wrap="truncate">
+                                {executionModeBadgeText}
                             </Text>
                         ) : null}
                         {showDriverInHeader && driverHeaderBudget > 0 ? (
@@ -1186,12 +1373,7 @@ export function HarnessTuiApp({
                     </Text>
                 </Box>
                 <Text color="gray" wrap="truncate">
-                    {truncateToWidth(
-                        mode === "compose"
-                            ? "COMPOSE: Enter submit · Esc cancel · Backspace delete · Ctrl+C quit"
-                            : "BROWSE: j/k nav · Space/h/l fold · PgUp/Dn scroll · i compose · a/r/s/d approve · x abort · Tab view · q quit",
-                        columns - 4,
-                    )}
+                    {formatKeybindingHelpLine(mode, columns)}
                 </Text>
             </Box>
         </Box>
