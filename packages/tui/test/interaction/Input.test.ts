@@ -104,4 +104,63 @@ import { TuiInputFramer } from "../../src/testing.ts";
             { direction: "right", type: "reverseMigration.form.cursorMove" },
         ]);
     });
+
+    test("key dispatcher supports left/right and y/n/i in approval overlays, j/k across main scopes, and global a approval jump", () => {
+        const dispatcher = new TuiKeyDispatcher();
+        const left = { input: "", key: { leftArrow: true } };
+        const right = { input: "", key: { rightArrow: true } };
+
+        assert.deepEqual(dispatcher.dispatch("approvalDetail", left), [
+            { direction: "previous", type: "focus.move" },
+        ]);
+        assert.deepEqual(dispatcher.dispatch("approvalDetail", right), [
+            { direction: "next", type: "focus.move" },
+        ]);
+        assert.deepEqual(dispatcher.dispatch("approvalDetail", { input: "y", key: {} }), [
+            { action: "approve", type: "approval.activateAction" },
+        ]);
+        assert.deepEqual(dispatcher.dispatch("approvalDetail", { input: "n", key: {} }), [
+            { action: "deny", type: "approval.activateAction" },
+        ]);
+        assert.deepEqual(dispatcher.dispatch("approvalDetail", { input: "i", key: {} }), [
+            { action: "input", type: "approval.activateAction" },
+        ]);
+        assert.deepEqual(dispatcher.dispatch("denyConfirm", { input: "y", key: {} }), []);
+        assert.deepEqual(dispatcher.dispatch("denyConfirm", { input: "n", key: {} }), [
+            { action: "deny", type: "approval.activateAction" },
+        ]);
+
+        for (const scope of [
+            "sidebarContext",
+            "sidebarInstances",
+            "mainBoxes",
+            "boxDetail",
+        ] as const) {
+            assert.deepEqual(dispatcher.dispatch(scope, { input: "j", key: {} }), [
+                { direction: "down", type: "focus.move" },
+            ]);
+            assert.deepEqual(dispatcher.dispatch(scope, { input: "k", key: {} }), [
+                { direction: "up", type: "focus.move" },
+            ]);
+            assert.deepEqual(dispatcher.dispatch(scope, { input: "K", key: {} }), [
+                { type: "terminal.requestKill" },
+            ]);
+            assert.deepEqual(dispatcher.dispatch(scope, { input: "a", key: {} }), [
+                { type: "approval.jumpPending" },
+            ]);
+        }
+
+        // Regression: form & wizard must keep typing j/k verbatim; Ctrl+j/k/a must not trigger main-scope shortcuts.
+        for (const editorMode of ["form", "wizard"] as const) {
+            assert.deepEqual(dispatcher.dispatch(editorMode, { input: "j", key: {} }), [
+                { text: "j", type: "editor.append" },
+            ]);
+            assert.deepEqual(dispatcher.dispatch(editorMode, { input: "k", key: {} }), [
+                { text: "k", type: "editor.append" },
+            ]);
+        }
+        assert.deepEqual(dispatcher.dispatch("mainBoxes", { input: "j", key: { ctrl: true } }), []);
+        assert.deepEqual(dispatcher.dispatch("mainBoxes", { input: "k", key: { ctrl: true } }), []);
+        assert.deepEqual(dispatcher.dispatch("mainBoxes", { input: "a", key: { ctrl: true } }), []);
+    });
 }

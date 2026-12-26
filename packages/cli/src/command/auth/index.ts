@@ -84,5 +84,8 @@ function renderAuthExplain(result: AuthExplainResult): string {
         ...(result.targetUuid === undefined ? [] : [`Target:   ${result.targetUuid}`]),
         ...(result.code === undefined ? [] : [`Code:     ${result.code}`]),
         `Reason:   ${result.reason}`,
+        ...(result.trace === undefined || result.trace.length === 0
+            ? []
+            : ["Trace:", ...result.trace.map((step) => `  - ${step}`)]),
     ].join("\n")}\n`;
 }

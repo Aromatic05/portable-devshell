@@ -1,6 +1,7 @@
 import { spawnSync } from "node:child_process";
 import { constants as fsConstants } from "node:fs";
 import { access, lstat, opendir, rm, stat } from "node:fs/promises";
+import { createConnection } from "node:net";
 import { homedir, tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 
@@ -196,6 +197,85 @@ async function checkWorkerBinary(
             summary: `devshell-worker ready (${workerVersion ?? "unknown version"}) at ${binaryPath}`,
         },
     };
+}
+
+export async function checkStaleControlSocket(
+    xdgRuntimeDir: string | undefined,
+    fix: boolean,
+): Promise<DoctorCheck | undefined> {
+    if (process.platform === "win32") return undefined;
+    const socketPath = new ControlPathRuntime(xdgRuntimeDir).socketFile;
+    const currentUid = typeof process.getuid === "function" ? process.getuid() : undefined;
+    if (!(await isOwnedSocketFile(socketPath, currentUid))) return undefined;
+    if ((await probeUnixSocket(socketPath)) !== "stale") return undefined;
+
+    if (fix) {
+        try {
+            if (
+                (await isOwnedSocketFile(socketPath, currentUid)) &&
+                (await probeUnixSocket(socketPath)) === "stale"
+            ) {
+                await rm(socketPath, { force: true });
+                return {
+                    detail: { removed: true, socketPath },
+                    fixable: true,
+                    fixed: true,
+                    id: "control.stale_socket",
+                    section: "control",
+                    severity: "pass",
+                    summary: `Removed stale Control socket: ${socketPath}`,
+                };
+            }
+            return undefined;
+        } catch {
+            // Fall through to report remaining stale socket.
+        }
+    }
+
+    return {
+        detail: { socketPath },
+        fixable: true,
+        hint: "Run `devshell doctor --fix` or `devshell start` to clear the stale Control socket.",
+        id: "control.stale_socket",
+        section: "control",
+        severity: "warn",
+        summary: `Stale Control socket present while daemon is offline: ${socketPath}`,
+    };
+}
+
+async function isOwnedSocketFile(
+    socketPath: string,
+    currentUid: number | undefined,
+): Promise<boolean> {
+    try {
+        const info = await lstat(socketPath);
+        return info.isSocket() && (currentUid === undefined || info.uid === currentUid);
+    } catch {
+        return false;
+    }
+}
+
+function probeUnixSocket(
+    socketPath: string,
+    timeoutMs = 500,
+): Promise<"live" | "missing" | "other" | "stale"> {
+    return new Promise((resolve) => {
+        let settled = false;
+        const finish = (outcome: "live" | "missing" | "other" | "stale") => {
+            if (settled) return;
+            settled = true;
+            socket.destroy();
+            resolve(outcome);
+        };
+        const socket = createConnection(socketPath);
+        socket.setTimeout(timeoutMs, () => finish("other"));
+        socket.once("connect", () => finish("live"));
+        socket.once("error", (error: NodeJS.ErrnoException) => {
+            if (error.code === "ECONNREFUSED") finish("stale");
+            else if (error.code === "ENOENT") finish("missing");
+            else finish("other");
+        });
+    });
 }
 
 function checkRuntimeDir(

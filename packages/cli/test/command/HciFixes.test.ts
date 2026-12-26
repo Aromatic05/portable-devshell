@@ -213,3 +213,139 @@ test("startInteractive cancels a hung post-open start stream when AbortSignal fi
         return true;
     });
 });
+
+test("approval, tool calls, config, and oauth render human-readable text while preserving --output json", async () => {
+    const sampleApproval = {
+        approvalId: "appr-1",
+        callId: "call-1",
+        createdAt: "2026-12-25T00:00:00Z",
+        expiresAt: "2026-12-25T00:05:00Z",
+        inputSummary: '{"command":"rm -rf tmp"}',
+        instance: "box-a",
+        reason: "high risk",
+        riskLevel: "high",
+        source: "mcp",
+        status: "pending",
+        toolName: "bash_run",
+        workspace: "/repo",
+    };
+    const sampleCall = {
+        callId: "call-1",
+        startedAt: "2026-12-25T00:00:00Z",
+        status: "completed",
+        toolName: "file_read",
+        workspace: "/repo",
+    };
+    const sampleConfig = {
+        control: { artifactDirectTransfer: false, logLevel: "info" },
+        instances: [{ enabled: true, mcp: { enabled: true }, name: "box-a", provider: "local" }],
+        mcp: {
+            enabled: true,
+            listenHost: "127.0.0.1",
+            listenPort: 17890,
+            oauth2: { approval: "token" },
+            publicBaseUrl: "https://devshell.example",
+        },
+        restartControlRequired: true,
+        web: {
+            auth: "none",
+            enabled: true,
+            listenHost: "127.0.0.1",
+            listenPort: 17891,
+            publicBaseUrl: "http://127.0.0.1:17891",
+        },
+    };
+    const sampleOAuth = {
+        approvalId: "oa-1",
+        clientId: "cid-1",
+        clientName: "Gemini Web",
+        createdAt: "2026-12-25T00:00:00Z",
+        expiresAt: "2026-12-25T00:05:00Z",
+        kind: "authorization",
+        redirectUris: [],
+        requestedResources: [],
+        requestedScopes: ["mcp"],
+        status: "pending",
+    };
+    const { cli, stdout, stderr } = createTestCli({
+        approval: (inst: string) => ({
+            decide: async () => ({ ...sampleApproval, instance: inst, status: "approved" }),
+            get: async () => ({ ...sampleApproval, instance: inst }),
+            list: async () => (inst === "box-a" ? [sampleApproval] : []),
+        }),
+        cli: { commands: async () => [] },
+        config: {
+            get: async () => sampleConfig,
+            update: async () => sampleConfig,
+            validate: async () => sampleConfig,
+        },
+        instance: {
+            list: async () => [{ name: "box-a" }, { name: "box-b" }],
+        },
+        mcp: {
+            decideApproval: async () => ({ ...sampleOAuth, status: "approved" }),
+            listApprovals: async () => [sampleOAuth],
+            status: async () => ({ authMode: "oauth2", oauthReady: true, running: true }),
+        },
+        tool: () => ({
+            listCalls: async () => [sampleCall],
+        }),
+    });
+
+    // Aggregated approval list without <instance>
+    assert.equal(await cli.run(["approval", "list"]), 0);
+    assert.match(stdout.flush(), /appr-1\tbox-a\tpending\thigh\tbash_run/u);
+
+    assert.equal(await cli.run(["--output", "json", "approval", "list"]), 0);
+    assert.deepEqual(JSON.parse(stdout.flush()), [sampleApproval]);
+
+    assert.equal(await cli.run(["@box-a", "approval", "show", "appr-1"]), 0);
+    assert.match(stdout.flush(), /approvalId: appr-1[\s\S]*tool: bash_run[\s\S]*risk: high/u);
+
+    assert.equal(await cli.run(["@box-a", "tool", "calls"]), 0);
+    assert.match(stdout.flush(), /call-1\tfile_read\tcompleted/u);
+
+    assert.equal(await cli.run(["config", "get"]), 0);
+    assert.match(stdout.flush(), /mcp: enabled[\s\S]*restartControlRequired: true/u);
+
+    assert.equal(await cli.run(["--output", "json", "config", "get"]), 0);
+    assert.deepEqual(JSON.parse(stdout.flush()), sampleConfig);
+
+    assert.equal(await cli.run(["oauth", "status"]), 0);
+    assert.match(stdout.flush(), /running: true\noauthReady: true\nauthMode: oauth2\n/u);
+
+    assert.equal(await cli.run(["oauth", "list"]), 0);
+    assert.match(stdout.flush(), /oa-1\tpending\tauthorization\tGemini Web/u);
+
+    assert.equal(await cli.run(["oauth", "approve", "oa-1"]), 0);
+    assert.match(stdout.flush(), /approvalId: oa-1\nstatus: approved/u);
+
+    assert.equal(stderr.flush(), "");
+
+    // Aggregated approval list warns on partial failure while keeping stdout JSON valid, and fails when all instances fail
+    const partial = createTestCli({
+        approval: (inst: string) => ({
+            list: async () => {
+                if (inst === "box-b") throw new Error("box-b offline");
+                return [sampleApproval];
+            },
+        }),
+        cli: { commands: async () => [] },
+        instance: { list: async () => [{ name: "box-a" }, { name: "box-b" }] },
+    });
+    assert.equal(await partial.cli.run(["--output", "json", "approval", "list"]), 0);
+    assert.deepEqual(JSON.parse(partial.stdout.flush()), [sampleApproval]);
+    assert.match(partial.stderr.flush(), /warning: failed to list approvals for box-b/u);
+
+    const allFail = createTestCli({
+        approval: () => ({
+            list: async () => {
+                throw new Error("all instances unreachable");
+            },
+        }),
+        cli: { commands: async () => [] },
+        instance: { list: async () => [{ name: "box-a" }] },
+    });
+    assert.notEqual(await allFail.cli.run(["approval", "list"]), 0);
+    assert.match(allFail.stderr.flush(), /all instances unreachable/u);
+});

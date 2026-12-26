@@ -400,7 +400,7 @@ test("CliMain handles control lifecycle commands and exit code mapping", async (
     });
 
     assert.equal(await failureCli.run(["instance", "status", "missing"]), 4);
-    assert.equal(stderr.flush(), "missing\n");
+    assert.equal(stderr.flush(), "missing\nRun: devshell instance list\n");
 });
 
 test("CliMain keeps static help available without depending on Control business data", async () => {

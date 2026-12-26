@@ -58,6 +58,10 @@ export function renderCliError(
     }
 
     const lines = [message];
+    const hint = nextStepHint(code, message);
+    if (hint !== undefined) {
+        lines.push(hint);
+    }
     const details =
         body?.details &&
         typeof body.details === "object" &&
@@ -77,6 +81,21 @@ export function renderCliError(
     }
 
     return `${lines.join("\n")}\n`;
+}
+
+function nextStepHint(code: string | undefined, message: string): string | undefined {
+    switch (code) {
+        case "control.instanceNotFound":
+            return "Run: devshell instance list";
+        case "control.protocolVersionMismatch":
+            return message.includes("devshell ")
+                ? undefined
+                : "Run: devshell restart (or align CLI and Control versions)";
+        case "auth.denied":
+            return "Run: devshell auth explain <path> <method>";
+        default:
+            return undefined;
+    }
 }
 
 function renderDiagnosticSummary(details: Record<string, JsonValue> | undefined): string[] {

@@ -148,6 +148,8 @@ export type TuiUiIntent =
     | { shareId: string; type: "artifact.revokeShare" }
     | { transferId: string; type: "artifact.cancelTransfer" }
     | { approvalId: string; instance: string; type: "approval.open" }
+    | { action: "approve" | "deny" | "input"; type: "approval.activateAction" }
+    | { type: "approval.jumpPending" }
     | { type: "contextMessage.openCurrent" }
     | { type: "contextMessage.edit" }
     | { text: string; type: "contextMessage.append" }

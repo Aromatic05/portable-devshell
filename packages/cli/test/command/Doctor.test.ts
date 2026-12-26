@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { mkdtemp, mkdir, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { Readable } from "node:stream";
 import test from "node:test";
 
@@ -478,4 +478,256 @@ test("devshell doctor aggregates live Control overview, extensions, and enforces
     );
     assert.equal(report.checks.find((c) => c.id === "network.public_tls")?.severity, "warn");
     assert.equal(report.checks.find((c) => c.id === "extensions.failed.web")?.severity, "fail");
+});
+
+test("devshell doctor flags runtimeStale, cleanup debts (with --fix retry), --quick truncation, and offline stale Control socket", async () => {
+    const makeOverview = (count: number): OperationalOverview => ({
+        activity: [],
+        alerts: [],
+        controller: { pid: 100, uptimeSeconds: 60 },
+        counts: {
+            failedCalls24h: 0,
+            instancesAttention: 0,
+            instancesCritical: 0,
+            instancesReady: count,
+            instancesTotal: count,
+            pendingApprovals: 0,
+        },
+        generatedAt: "2026-12-25T00:00:00.000Z",
+        health: "healthy",
+        instances: Array.from({ length: count }, (_, idx) => ({
+            mcpEnabled: true,
+            name: `inst-${idx + 1}` as OperationalOverview["instances"][number]["name"],
+            pendingApprovals: 0,
+            provider: "local",
+            snapshot: {
+                connectionState: "connected",
+                daemonState: "running",
+                ready: true,
+            } as unknown as OperationalOverview["instances"][number]["snapshot"],
+        })),
+    });
+
+    let debts: Array<Record<string, string>> = [{ instance: "inst-1", state: "pending" }];
+    const retried: string[] = [];
+    const clients: CliClients = {
+        ...createOfflineClients(),
+        config: {
+            get: async () => ({
+                instances: Array.from({ length: 4 }, (_, i) => ({
+                    enabled: true,
+                    name: `inst-${i + 1}`,
+                    provider: "local",
+                })),
+                mcp: {
+                    enabled: false,
+                    listenHost: "127.0.0.1",
+                    listenPort: 17890,
+                    oauth2: { approval: "token" },
+                },
+            }),
+        } as unknown as CliClients["config"],
+        instance: {
+            listCleanupDebts: async () => debts,
+            retryCleanupDebt: async (name: string) => {
+                retried.push(name);
+                debts = debts.filter((d) => d.instance !== name);
+                return debts;
+            },
+        } as unknown as CliClients["instance"],
+        overview: { get: async () => makeOverview(4) } as unknown as CliClients["overview"],
+        server: {
+            hello: async () => ({ protocolVersion: "2.0.0" }),
+            status: async () => ({ instanceCount: 4, ok: true, runtimeStale: true }),
+        } as unknown as CliClients["server"],
+    };
+
+    const stdoutDry = createOutputBuffer();
+    const cliDry = new CliMain({
+        createCliClients: () => clients,
+        stdin: Readable.from([]),
+        stderr: createOutputBuffer(),
+        stdout: stdoutDry,
+    });
+    assert.equal(
+        await cliDry.run([
+            "--output",
+            "json",
+            "doctor",
+            "--quick",
+            "--section",
+            "control,instances",
+        ]),
+        cliExitCodes.success,
+    );
+    const reportDry = JSON.parse(stdoutDry.text) as DoctorReport;
+    assert.equal(reportDry.checks.find((c) => c.id === "control.runtime_stale")?.severity, "warn");
+    assert.equal(
+        reportDry.checks.find((c) => c.id === "instances.cleanup_debts")?.severity,
+        "warn",
+    );
+    const truncated = reportDry.checks.find((c) => c.id === "instances.quick_truncated");
+    assert.equal(truncated?.severity, "skip");
+    assert.match(truncated?.summary ?? "", /3 of 4 instances \(1 omitted\)/u);
+    assert.deepEqual(retried, []);
+
+    const stdoutFix = createOutputBuffer();
+    const cliFix = new CliMain({
+        createCliClients: () => clients,
+        stdin: Readable.from([]),
+        stderr: createOutputBuffer(),
+        stdout: stdoutFix,
+    });
+    assert.equal(
+        await cliFix.run(["--output", "json", "doctor", "--fix", "--section", "instances"]),
+        cliExitCodes.success,
+    );
+    const reportFix = JSON.parse(stdoutFix.text) as DoctorReport;
+    const fixedDebt = reportFix.checks.find((c) => c.id === "instances.cleanup_debts");
+    assert.equal(fixedDebt?.severity, "pass");
+    assert.equal(fixedDebt?.fixed, true);
+    assert.deepEqual(retried, ["inst-1"]);
+
+    // Partial retryCleanupDebt failure re-queries listCleanupDebts and surfaces retryErrors
+    const partialDebts: Array<Record<string, string>> = [
+        { instance: "inst-1", state: "pending" },
+        { instance: "inst-2", state: "pending" },
+    ];
+    let listQueries = 0;
+    const partialClients: CliClients = {
+        ...clients,
+        instance: {
+            listCleanupDebts: async () => {
+                listQueries += 1;
+                return listQueries === 1
+                    ? partialDebts
+                    : partialDebts.filter((d) => d.instance === "inst-2");
+            },
+            retryCleanupDebt: async (name: string) => {
+                if (name === "inst-2") throw new Error("docker busy");
+                return partialDebts.filter((d) => d.instance === "inst-2");
+            },
+        } as unknown as CliClients["instance"],
+    };
+    const stdoutPartialFix = createOutputBuffer();
+    const cliPartialFix = new CliMain({
+        createCliClients: () => partialClients,
+        stdin: Readable.from([]),
+        stderr: createOutputBuffer(),
+        stdout: stdoutPartialFix,
+    });
+    assert.equal(
+        await cliPartialFix.run(["--output", "json", "doctor", "--fix", "--section", "instances"]),
+        cliExitCodes.success,
+    );
+    const partialReport = JSON.parse(stdoutPartialFix.text) as DoctorReport;
+    const partialCheck = partialReport.checks.find((c) => c.id === "instances.cleanup_debts");
+    assert.equal(partialCheck?.severity, "warn");
+    assert.ok(listQueries >= 2);
+    assert.deepEqual(partialCheck?.detail?.retryErrors, [
+        { instance: "inst-2", message: "docker busy" },
+    ]);
+
+    if (process.platform !== "win32") {
+        const { spawnSync } = await import("node:child_process");
+        const { createServer } = await import("node:net");
+        const { ControlPathRuntime } = await import("@portable-devshell/shared");
+        const runtimeDir = await mkdtemp(join(tmpdir(), "devshell-doctor-sock-"));
+        const socketPath = new ControlPathRuntime(runtimeDir).socketFile;
+        const socketDir = dirname(socketPath);
+        try {
+            await mkdir(socketDir, { recursive: true });
+
+            // Live listening socket must NEVER be flagged or deleted even when controlOnline === false
+            const liveServer = createServer();
+            await new Promise<void>((resolve, reject) => {
+                liveServer.once("error", reject);
+                liveServer.listen(socketPath, () => resolve());
+            });
+            try {
+                const outLive = createOutputBuffer();
+                const cliLiveFix = new CliMain({
+                    createCliClients: createOfflineClients,
+                    stdin: Readable.from([]),
+                    stderr: createOutputBuffer(),
+                    stdout: outLive,
+                    xdgRuntimeDir: runtimeDir,
+                });
+                assert.equal(
+                    await cliLiveFix.run([
+                        "--output",
+                        "json",
+                        "doctor",
+                        "--fix",
+                        "--section",
+                        "control",
+                    ]),
+                    cliExitCodes.success,
+                );
+                const liveReport = JSON.parse(outLive.text) as DoctorReport;
+                assert.equal(
+                    liveReport.checks.find((c) => c.id === "control.stale_socket"),
+                    undefined,
+                );
+                assert.equal((await stat(socketPath)).isSocket(), true);
+            } finally {
+                await new Promise<void>((resolve) => liveServer.close(() => resolve()));
+            }
+
+            const created = spawnSync(
+                process.execPath,
+                [
+                    "-e",
+                    `const net=require("node:net");const s=net.createServer();s.listen(${JSON.stringify(socketPath)},()=>process.exit(0));`,
+                ],
+                { encoding: "utf8", timeout: 5000 },
+            );
+            assert.equal(created.status, 0, created.stderr);
+
+            const outWarn = createOutputBuffer();
+            const cliOffline = new CliMain({
+                createCliClients: createOfflineClients,
+                stdin: Readable.from([]),
+                stderr: createOutputBuffer(),
+                stdout: outWarn,
+                xdgRuntimeDir: runtimeDir,
+            });
+            assert.equal(
+                await cliOffline.run(["--output", "json", "doctor", "--section", "control"]),
+                cliExitCodes.success,
+            );
+            const offlineReport = JSON.parse(outWarn.text) as DoctorReport;
+            assert.equal(
+                offlineReport.checks.find((c) => c.id === "control.stale_socket")?.severity,
+                "warn",
+            );
+
+            const outFixed = createOutputBuffer();
+            const cliOfflineFix = new CliMain({
+                createCliClients: createOfflineClients,
+                stdin: Readable.from([]),
+                stderr: createOutputBuffer(),
+                stdout: outFixed,
+                xdgRuntimeDir: runtimeDir,
+            });
+            assert.equal(
+                await cliOfflineFix.run([
+                    "--output",
+                    "json",
+                    "doctor",
+                    "--fix",
+                    "--section",
+                    "control",
+                ]),
+                cliExitCodes.success,
+            );
+            const fixedReport = JSON.parse(outFixed.text) as DoctorReport;
+            const staleFixed = fixedReport.checks.find((c) => c.id === "control.stale_socket");
+            assert.equal(staleFixed?.severity, "pass");
+            assert.equal(staleFixed?.fixed, true);
+        } finally {
+            await rm(socketDir, { force: true, recursive: true });
+            await rm(runtimeDir, { force: true, recursive: true });
+        }
+    }
 });

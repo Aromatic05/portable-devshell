@@ -608,3 +608,42 @@ test("interactive init validates a public base URL and displays the complete end
     }
     assert.doesNotMatch(output, /mcp\/local-pc\/mcp/u);
 });
+
+test("init warns when --sandbox is passed with an existing local instance, prints Web UI URL when enabled, and supports --client agy", async () => {
+    const view = configView({ token: "********" });
+    view.web = {
+        auth: "none",
+        enabled: true,
+        listenHost: "127.0.0.1",
+        listenPort: 17891,
+        publicBaseUrl: "https://web.example.test",
+    };
+    let output = "";
+    let stderrText = "";
+    let result: Record<string, unknown> | undefined;
+    const context = makeInitContext({
+        getView: () => view,
+        onStderr: (chunk) => {
+            stderrText += chunk;
+        },
+        onValue: (value, text) => {
+            result = value as Record<string, unknown>;
+            output = text;
+        },
+    });
+
+    assert.deepEqual(parseInitCommand(["--client", "agy"]), { client: "agy", kind: "init" });
+    assert.equal(
+        await executeInit(
+            { client: "agy", kind: "init", noDoctor: true, sandbox: "auto", yes: true },
+            context,
+        ),
+        true,
+    );
+    assert.match(stderrText, /warning: ignored --sandbox auto/u);
+    assert.match(output, /Sandbox: unchanged \(ignored --sandbox auto/u);
+    assert.match(output, /Web UI\n {2}https:\/\/web\.example\.test/u);
+    assert.equal(result?.webUrl, "https://web.example.test");
+    assert.match(output, /Client setup \(Antigravity \(agy\)\)/u);
+    assert.match(output, /\/local-pc\/mcp\/agy-session/u);
+});

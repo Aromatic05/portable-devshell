@@ -1,5 +1,10 @@
 import { CliArgs } from "../Args.js";
-import { generateOAuth2ApprovalToken, type ConfigView } from "@portable-devshell/shared";
+import {
+    generateOAuth2ApprovalToken,
+    type AuthStatus,
+    type ConfigView,
+    type OAuthApprovalRequest,
+} from "@portable-devshell/shared";
 
 import { CliRenderError } from "../../app/Failure.js";
 import type { CliParsedCommand } from "../Parse.js";
@@ -61,12 +66,16 @@ export async function executeOAuthCommand(
     context: CliDispatchContext,
 ): Promise<boolean> {
     switch (command.kind) {
-        case "oauth.status":
-            context.writeJson(await context.clients.mcp.status());
+        case "oauth.status": {
+            const status = await context.clients.mcp.status();
+            context.writeValue(status, renderOAuthStatus(status));
             return true;
-        case "oauth.list":
-            context.writeJson(await context.clients.mcp.listApprovals());
+        }
+        case "oauth.list": {
+            const approvals = await context.clients.mcp.listApprovals();
+            context.writeRecords(approvals, renderOAuthApprovalList(approvals));
             return true;
+        }
         case "oauth.approval.status":
             return await showApprovalStatus(context);
         case "oauth.approval.tui":
@@ -82,14 +91,60 @@ export async function executeOAuthCommand(
             return await enableTokenApproval(context, false);
         case "oauth.approval.rotate":
             return await enableTokenApproval(context, true);
-        case "oauth.decide":
-            context.writeJson(
-                await context.clients.mcp.decideApproval(command.approvalId, command.decision),
+        case "oauth.decide": {
+            const result = await context.clients.mcp.decideApproval(
+                command.approvalId,
+                command.decision,
             );
+            context.writeValue(result, renderOAuthApprovalDetail(result));
             return true;
+        }
         default:
             return false;
     }
+}
+
+function renderKv(pairs: ReadonlyArray<readonly [string, boolean | string | undefined]>): string {
+    return `${pairs.flatMap(([k, v]) => (v === undefined ? [] : [`${k}: ${v}`])).join("\n")}\n`;
+}
+
+function renderOAuthStatus(s: AuthStatus): string {
+    return renderKv([
+        ["running", s.running],
+        ["oauthReady", s.oauthReady],
+        ["authMode", s.authMode],
+        ["publicBaseUrl", s.publicBaseUrl],
+        ["reason", s.reason],
+    ]);
+}
+
+function renderOAuthApprovalList(approvals: readonly OAuthApprovalRequest[]): string {
+    return approvals.length === 0
+        ? "no oauth approvals\n"
+        : `${approvals
+              .map((a) =>
+                  [
+                      a.approvalId,
+                      a.status ?? "-",
+                      a.kind ?? "-",
+                      a.clientName ?? a.clientId ?? "-",
+                      a.expiresAt ?? "",
+                  ]
+                      .join("\t")
+                      .trimEnd(),
+              )
+              .join("\n")}\n`;
+}
+
+function renderOAuthApprovalDetail(a: OAuthApprovalRequest): string {
+    return renderKv([
+        ["approvalId", a.approvalId],
+        ["status", a.status],
+        ["kind", a.kind],
+        ["client", a.clientName ?? a.clientId],
+        ["decidedBy", a.decidedBy],
+        ["decidedAt", a.decidedAt],
+    ]);
 }
 
 async function showApprovalStatus(context: CliDispatchContext): Promise<true> {

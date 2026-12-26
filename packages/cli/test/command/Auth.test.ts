@@ -90,6 +90,7 @@ test("CLI executes auth explain in text and --json modes", async () => {
         path: "/instances/box-a/secret",
         reason: 'Method "set" requires owner root authority.',
         targetUuid: "22222222-2222-4222-8222-222222222222",
+        trace: ["space=context:ctx-1", "layer=visibility -> deny"],
     };
     const context = {
         clients: {
@@ -119,6 +120,10 @@ test("CLI executes auth explain in text and --json modes", async () => {
     assert.match(textWrites[0]!.text, /Decision: DENY/u);
     assert.match(textWrites[0]!.text, /Layer:\s+visibility/u);
     assert.match(textWrites[0]!.text, /Space:\s+context:ctx-1 \(entry=box-a\)/u);
+    assert.match(
+        textWrites[0]!.text,
+        /Trace:\n {2}- space=context:ctx-1\n {2}- layer=visibility -> deny/u,
+    );
 
     assert.equal(
         await executeAuthCommand(
