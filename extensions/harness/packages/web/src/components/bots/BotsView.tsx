@@ -282,7 +282,9 @@ function RecentDeliveries({
                             className="bots-deliveries-more"
                             onClick={() => setAll((p) => !p)}
                         >
-                            {all ? t("Show fewer") : t("Show all {count}", { count: deliveries.length })}
+                            {all
+                                ? t("Show fewer")
+                                : t("Show all {count}", { count: deliveries.length })}
                         </button>
                     )}
                 </div>
@@ -496,7 +498,12 @@ function SessionChannelsSection({
                         rows={[
                             [
                                 menuFld("channelId", t("Channel"), `mount-ch-${tid}`, channelOpts),
-                                fld("label", t("Binding Label"), `mount-lbl-${tid}`, t("e.g. Ops Group")),
+                                fld(
+                                    "label",
+                                    t("Binding Label"),
+                                    `mount-lbl-${tid}`,
+                                    t("e.g. Ops Group"),
+                                ),
                                 fld(
                                     "targetChatId",
                                     t("Target Chat ID"),
@@ -659,9 +666,15 @@ function SessionTriggersSection({
                         rowClass="bots-form-grid"
                         rows={[
                             [
-                                fld("label", t("Label"), `trig-label-${tid}`, "Morning CI Summary", {
-                                    required: true,
-                                }),
+                                fld(
+                                    "label",
+                                    t("Label"),
+                                    `trig-label-${tid}`,
+                                    "Morning CI Summary",
+                                    {
+                                        required: true,
+                                    },
+                                ),
                                 trig.preset === "cron" &&
                                     fld(
                                         "cron",
@@ -713,9 +726,15 @@ function SessionTriggersSection({
                                         { dir: "ltr" },
                                     ),
                                 trig.preset === "watcher" &&
-                                    fld("taskId", t("Task ID"), `trig-task-${tid}`, "build-task-1", {
-                                        dir: "ltr",
-                                    }),
+                                    fld(
+                                        "taskId",
+                                        t("Task ID"),
+                                        `trig-task-${tid}`,
+                                        "build-task-1",
+                                        {
+                                            dir: "ltr",
+                                        },
+                                    ),
                                 menuFld(
                                     "deliveryMode",
                                     t("Delivery"),
@@ -756,7 +775,9 @@ function SessionTriggersSection({
                 </form>
             )}
             {!triggers.length ? (
-                <div className="bots-muted-empty">{t("No triggers configured on this session.")}</div>
+                <div className="bots-muted-empty">
+                    {t("No triggers configured on this session.")}
+                </div>
             ) : (
                 <div className="bots-list">
                     {triggers.map((tr) => {
@@ -950,9 +971,14 @@ function BotSessionCard({
                             ))}
                             {triggers.length > 0 && (
                                 <Tag variant="violet">
-                                    {t(triggers.length === 1 ? "{count} trigger" : "{count} triggers", {
-                                        count: triggers.length,
-                                    })}
+                                    {t(
+                                        triggers.length === 1
+                                            ? "{count} trigger"
+                                            : "{count} triggers",
+                                        {
+                                            count: triggers.length,
+                                        },
+                                    )}
                                 </Tag>
                             )}
                         </div>
@@ -1099,7 +1125,12 @@ function ChannelEditorForm({
                             onValue: (v) => reset(makeBotDraft(v as C.ChannelKind, botAdapters)),
                         }),
                         menuFld("defaultProjectId", t("Default Project"), "bot-proj", projectOpts),
-                        menuFld("defaultDriverInstanceId", t("Default Driver"), "bot-drv", driverOpts),
+                        menuFld(
+                            "defaultDriverInstanceId",
+                            t("Default Driver"),
+                            "bot-drv",
+                            driverOpts,
+                        ),
                         menuFld(
                             "defaultApprovalProfile",
                             t("Permission Profile"),
@@ -1235,7 +1266,11 @@ function ChannelEditorForm({
                         {t("Cancel")}
                     </Btn>
                     <Btn variant="primary" size="sm" type="submit" disabled={saving}>
-                        {saving ? t("Saving...") : draft.id ? t("Save Channel") : t("Create Channel")}
+                        {saving
+                            ? t("Saving...")
+                            : draft.id
+                              ? t("Save Channel")
+                              : t("Create Channel")}
                     </Btn>
                 </div>
             </div>
@@ -1431,7 +1466,10 @@ export function BotsView(props: BotsViewProps) {
         () => projects.map((p) => ({ value: p.id, label: p.name })),
         [projects],
     );
-    const drvOpts = useMemo(() => buildDriverMenuOptions(drivers, "Workspace default"), [drivers, t]);
+    const drvOpts = useMemo(
+        () => buildDriverMenuOptions(drivers, "Workspace default"),
+        [drivers, t],
+    );
     const chOpts = useMemo<PopoverMenuOption[]>(
         () =>
             bots.map((b) => ({
@@ -1810,7 +1848,9 @@ export function BotsView(props: BotsViewProps) {
                             )}
                         </section>
                         <section className="bots-section">
-                            <h2 className="bots-section-title">{t("Available Channel Adapters")}</h2>
+                            <h2 className="bots-section-title">
+                                {t("Available Channel Adapters")}
+                            </h2>
                             <div className="bots-adapters-grid">
                                 {botAdapters.map((a) => (
                                     <div

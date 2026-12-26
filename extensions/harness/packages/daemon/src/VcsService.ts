@@ -304,14 +304,28 @@ export class VcsService {
             ...(safeBase ? [safeBase] : []),
         ]);
         if (options?.sparsePatternsPath?.trim() && !this.#remote) {
-            const safeSparse = this.#validatePathsInRepo(repoPath, [options.sparsePatternsPath], false)[0];
+            const safeSparse = this.#validatePathsInRepo(
+                repoPath,
+                [options.sparsePatternsPath],
+                false,
+            )[0];
             const patterns = safeSparse
                 ? await readFile(join(repoPath, safeSparse), "utf8")
-                      .then((r) => r.split(/\r?\n/u).map((l) => l.trim()).filter((l) => l && !l.startsWith("#")))
+                      .then((r) =>
+                          r
+                              .split(/\r?\n/u)
+                              .map((l) => l.trim())
+                              .filter((l) => l && !l.startsWith("#")),
+                      )
                       .catch(() => [])
                 : [];
             if (patterns.length)
-                await this.#git(resolved, ["sparse-checkout", "set", "--no-cone", ...patterns]).catch(() => undefined);
+                await this.#git(resolved, [
+                    "sparse-checkout",
+                    "set",
+                    "--no-cone",
+                    ...patterns,
+                ]).catch(() => undefined);
         }
         if (options?.submodules === "recursive" || options?.submodules === "top-level") {
             await this.#git(resolved, [
@@ -324,22 +338,43 @@ export class VcsService {
         return { branch: safeBranch, path: resolved, ...compactObj({ baseRef: safeBase }) };
     }
     async restoreMissingWorktree(repoPath: string, spec: WorktreeSpec): Promise<boolean> {
-        if (!this.#remote && (await stat(spec.path).then((s) => s.isDirectory(), () => false))) return true;
+        if (
+            !this.#remote &&
+            (await stat(spec.path).then(
+                (s) => s.isDirectory(),
+                () => false,
+            ))
+        )
+            return true;
         if (!(await this.isGitRepo(repoPath))) return false;
         try {
             const safeBranch = validateGitRefName("branch", spec.branch);
             const resolved = resolve(spec.path);
             await this.#git(repoPath, ["worktree", "prune"]).catch(() => undefined);
-            const hasBranch = await this.#git(repoPath, ["rev-parse", "--verify", `refs/heads/${safeBranch}`]).then(
+            const hasBranch = await this.#git(repoPath, [
+                "rev-parse",
+                "--verify",
+                `refs/heads/${safeBranch}`,
+            ]).then(
                 () => true,
                 () => false,
             );
-            const safeBase = !hasBranch && spec.baseRef?.trim() ? validateGitRefName("baseRef", spec.baseRef) : undefined;
+            const safeBase =
+                !hasBranch && spec.baseRef?.trim()
+                    ? validateGitRefName("baseRef", spec.baseRef)
+                    : undefined;
             await this.#git(
                 repoPath,
                 hasBranch
                     ? ["worktree", "add", resolved, safeBranch]
-                    : ["worktree", "add", "-b", safeBranch, resolved, ...(safeBase ? [safeBase] : [])],
+                    : [
+                          "worktree",
+                          "add",
+                          "-b",
+                          safeBranch,
+                          resolved,
+                          ...(safeBase ? [safeBase] : []),
+                      ],
             );
             return true;
         } catch {
@@ -449,21 +484,33 @@ export class VcsService {
         ]);
         const cpFiles = new Set(split0(cpRaw.stdout));
         const changed = [...new Set([...split0(diffRaw.stdout), ...split0(untrackedRaw.stdout)])];
-        const hasIgnoreChange = changed.some((p) => /^\.git(ignore|attributes)$/u.test(basename(p)));
+        const hasIgnoreChange = changed.some((p) =>
+            /^\.git(ignore|attributes)$/u.test(basename(p)),
+        );
         if (!hasIgnoreChange && changed.length <= TARGETED_RESTORE_MAX_PATHS) {
             const toDelete = changed.filter((p) => !cpFiles.has(p));
             const toCheckout = changed.filter((p) => cpFiles.has(p));
             if (toDelete.length) {
-                await this.#git(repoPath, ["rm", "-f", "--cached", "--ignore-unmatch", "--", ...toDelete]).catch(() => undefined);
-                for (const rel of toDelete) await rm(join(repoPath, rel), { force: true }).catch(() => undefined);
+                await this.#git(repoPath, [
+                    "rm",
+                    "-f",
+                    "--cached",
+                    "--ignore-unmatch",
+                    "--",
+                    ...toDelete,
+                ]).catch(() => undefined);
+                for (const rel of toDelete)
+                    await rm(join(repoPath, rel), { force: true }).catch(() => undefined);
             }
-            if (toCheckout.length) await this.#git(repoPath, ["checkout", safeRef, "--", ...toCheckout]);
+            if (toCheckout.length)
+                await this.#git(repoPath, ["checkout", safeRef, "--", ...toCheckout]);
             return true;
         }
         return await this.#withTempIndex("devshell-harness-restore-", {}, async (env) => {
             const trackedRaw = await this.#git(repoPath, ["ls-files", "-z"]);
             for (const rel of [...split0(trackedRaw.stdout), ...split0(untrackedRaw.stdout)]) {
-                if (!cpFiles.has(rel)) await rm(join(repoPath, rel), { force: true }).catch(() => undefined);
+                if (!cpFiles.has(rel))
+                    await rm(join(repoPath, rel), { force: true }).catch(() => undefined);
             }
             await this.#git(repoPath, ["read-tree", safeRef], env);
             await this.#git(repoPath, ["checkout-index", "-a", "-f"], env);
@@ -542,8 +589,16 @@ export class VcsService {
     }
     async getAheadBehind(repoPath: string): Promise<{ ahead?: number; behind?: number }> {
         try {
-            const { stdout } = await this.#git(repoPath, ["rev-list", "--left-right", "--count", "@{u}...HEAD"]);
-            const [behind, ahead] = stdout.trim().split(/\s+/u).map((s) => Number.parseInt(s, 10));
+            const { stdout } = await this.#git(repoPath, [
+                "rev-list",
+                "--left-right",
+                "--count",
+                "@{u}...HEAD",
+            ]);
+            const [behind, ahead] = stdout
+                .trim()
+                .split(/\s+/u)
+                .map((s) => Number.parseInt(s, 10));
             return compactObj({
                 ahead: Number.isFinite(ahead) ? ahead : undefined,
                 behind: Number.isFinite(behind) ? behind : undefined,
@@ -559,7 +614,9 @@ export class VcsService {
             return { ok: true, summary: "Pushed branch to upstream." };
         } catch (err) {
             if (!/no upstream|set-upstream/iu.test(errText(err))) throw err;
-            const branch = (await this.#git(repoPath, ["symbolic-ref", "--short", "HEAD"])).stdout.trim();
+            const branch = (
+                await this.#git(repoPath, ["symbolic-ref", "--short", "HEAD"])
+            ).stdout.trim();
             if (!branch) throw err;
             const safeBranch = validateGitRefName("branch", branch);
             await this.#git(repoPath, ["push", "-u", "origin", safeBranch]);
@@ -568,7 +625,12 @@ export class VcsService {
     }
     async createPullRequest(
         repoPath: string,
-        opts: { readonly title: string; readonly body?: string; readonly base?: string; readonly draft?: boolean },
+        opts: {
+            readonly title: string;
+            readonly body?: string;
+            readonly base?: string;
+            readonly draft?: boolean;
+        },
     ): Promise<VcsMutationResult> {
         await this.#requireRepo(repoPath);
         const title = opts.title.trim();
@@ -577,11 +639,28 @@ export class VcsService {
         try {
             const res = await execFileAsync(
                 "gh",
-                ["pr", "create", "--title", title, "--body", opts.body ?? "", ...(safeBase ? ["--base", safeBase] : []), ...(opts.draft ? ["--draft"] : [])],
-                { cwd: repoPath, timeout: Math.max(this.#timeoutMs, 30_000), maxBuffer: MAX_GIT_BUFFER_BYTES },
+                [
+                    "pr",
+                    "create",
+                    "--title",
+                    title,
+                    "--body",
+                    opts.body ?? "",
+                    ...(safeBase ? ["--base", safeBase] : []),
+                    ...(opts.draft ? ["--draft"] : []),
+                ],
+                {
+                    cwd: repoPath,
+                    timeout: Math.max(this.#timeoutMs, 30_000),
+                    maxBuffer: MAX_GIT_BUFFER_BYTES,
+                },
             );
             const prUrl = /https?:\/\/\S+/u.exec(String(res.stdout ?? "").trim())?.[0];
-            return { ok: true, summary: prUrl ? `Created PR: ${prUrl}` : `Created PR: ${title}`, ...compactObj({ prUrl }) };
+            return {
+                ok: true,
+                summary: prUrl ? `Created PR: ${prUrl}` : `Created PR: ${title}`,
+                ...compactObj({ prUrl }),
+            };
         } catch (err) {
             if ((err as NodeJS.ErrnoException)?.code === "ENOENT")
                 throw new Error("GitHub CLI (gh) is not installed or unavailable in PATH.");
@@ -808,7 +887,11 @@ export class VcsService {
         };
     }
     fetchQuiet = async (repoPath: string): Promise<boolean> =>
-        (await this.isGitRepo(repoPath)) && this.#git(repoPath, ["fetch", "--quiet"]).then(() => true, () => false);
+        (await this.isGitRepo(repoPath)) &&
+        this.#git(repoPath, ["fetch", "--quiet"]).then(
+            () => true,
+            () => false,
+        );
     async checkPullRequestMerged(
         repoPath: string,
         prUrl: string,
@@ -816,13 +899,23 @@ export class VcsService {
         const target = prUrl.trim();
         if (!target || target.startsWith("-")) return { merged: false };
         try {
-            const r = await execFileAsync("gh", ["pr", "view", target, "--json", "state,mergedAt"], {
-                cwd: repoPath,
-                timeout: Math.min(this.#timeoutMs, 15_000),
-                maxBuffer: 512_000,
-            });
-            const data = JSON.parse(String(r.stdout ?? "{}")) as { state?: string; mergedAt?: string | null };
-            return { merged: data.state === "MERGED" || Boolean(data.mergedAt), ...compactObj({ state: data.state }) };
+            const r = await execFileAsync(
+                "gh",
+                ["pr", "view", target, "--json", "state,mergedAt"],
+                {
+                    cwd: repoPath,
+                    timeout: Math.min(this.#timeoutMs, 15_000),
+                    maxBuffer: 512_000,
+                },
+            );
+            const data = JSON.parse(String(r.stdout ?? "{}")) as {
+                state?: string;
+                mergedAt?: string | null;
+            };
+            return {
+                merged: data.state === "MERGED" || Boolean(data.mergedAt),
+                ...compactObj({ state: data.state }),
+            };
         } catch {
             return { merged: false };
         }
@@ -868,7 +961,14 @@ export class VcsService {
     }
     async #buildUntrackedDiff(repoPath: string, filePath: string): Promise<DiffFileRecord> {
         if (isBinaryFormat(filePath))
-            return { path: filePath, status: "added", additions: 0, deletions: 0, patch: "Binary file", staged: false };
+            return {
+                path: filePath,
+                status: "added",
+                additions: 0,
+                deletions: 0,
+                patch: "Binary file",
+                staged: false,
+            };
         let additions = 0;
         let patch = `diff --git a/${filePath} b/${filePath}\nnew file mode 100644`;
         try {

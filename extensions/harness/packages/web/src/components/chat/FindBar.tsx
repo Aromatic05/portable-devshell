@@ -65,7 +65,12 @@ export function FindBar({
               : `${activeMatchIndex + 1} / ${matchCount}`;
 
     return (
-        <div className="find-bar" role="search" aria-label={t("Find in thread")} data-testid="find-bar">
+        <div
+            className="find-bar"
+            role="search"
+            aria-label={t("Find in thread")}
+            data-testid="find-bar"
+        >
             <SearchIcon size={14} style={{ color: "var(--text-muted)", flexShrink: 0 }} />
             <input
                 ref={inputRef}

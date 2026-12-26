@@ -181,10 +181,31 @@ const sw = <K extends GlobalSettingKey>(
     kw?: string,
 ): GeneralRowDef => ({ key, label, desc, kind: "switch", id, kw });
 
-const txt = <K extends GlobalSettingKey>(key: K, label: string, desc: string, placeholder?: string, id?: string, kw?: string): GeneralRowDef => ({ key, label, desc, kind: "text", placeholder, id, kw });
-const IDLE_COMPACT_SEGS: readonly SegItem<C.GlobalSettings["idleCompactionMode"]>[] = [["off", "Off"], ["before_cache_expiry", "Before cache expiry"], ["on_return", "On return"]];
-const IDLE_MIN_TOK_SEGS: readonly SegItem<number>[] = [[50_000, "50k"], [100_000, "100k"], [150_000, "150k"], [200_000, "200k"]];
-const HANDOFF_CAP_SEGS: readonly SegItem<number>[] = [[8_000, "8k"], [16_000, "16k"], [32_000, "32k"], [64_000, "64k"]];
+const txt = <K extends GlobalSettingKey>(
+    key: K,
+    label: string,
+    desc: string,
+    placeholder?: string,
+    id?: string,
+    kw?: string,
+): GeneralRowDef => ({ key, label, desc, kind: "text", placeholder, id, kw });
+const IDLE_COMPACT_SEGS: readonly SegItem<C.GlobalSettings["idleCompactionMode"]>[] = [
+    ["off", "Off"],
+    ["before_cache_expiry", "Before cache expiry"],
+    ["on_return", "On return"],
+];
+const IDLE_MIN_TOK_SEGS: readonly SegItem<number>[] = [
+    [50_000, "50k"],
+    [100_000, "100k"],
+    [150_000, "150k"],
+    [200_000, "200k"],
+];
+const HANDOFF_CAP_SEGS: readonly SegItem<number>[] = [
+    [8_000, "8k"],
+    [16_000, "16k"],
+    [32_000, "32k"],
+    [64_000, "64k"],
+];
 
 const PERM_SEGS: readonly SegItem<C.GlobalSettings["defaultApprovalProfile"]>[] = [
     ["plan", "Plan"],
@@ -296,15 +317,77 @@ const GENERAL_SECTIONS: ReadonlyArray<{
         id: "global-compaction-titles",
         title: "Compaction, Titles & Power",
         rows: [
-            seg("idleCompactionMode", "Idle Compaction Mode", "Prepare or run context compaction while a session sits idle.", IDLE_COMPACT_SEGS, "global-idle-compaction-mode", "cache expiry idle"),
-            seg("idleCompactionMinTokens", "Idle Compaction Min Tokens", "Minimum token count before idle compaction activates.", IDLE_MIN_TOK_SEGS, "global-idle-compaction-min-tokens", "tokens threshold", true),
-            sw("backgroundCompactionEnabled", "Background Compaction", "Pre-compute compaction summaries in the background for instant handoff.", "global-background-compaction", "prepared compaction"),
-            seg("handoffTokenCap", "Handoff Token Cap", "Maximum token budget reserved for cross-turn or fork handoff summaries.", HANDOFF_CAP_SEGS, "global-handoff-token-cap", "handoff summary", true),
-            sw("keepAwakeWhileRunning", "Keep System Awake While Running", "Prevent system sleep while any Harness thread has an active run.", "global-keep-awake", "power sleep caffeinate"),
-            sw("autoTitleEnabled", "Auto-Generate Thread Titles", "Automatically summarize the first turn into a concise thread title.", "global-auto-title", "title generation"),
-            txt("titleInstructions", "Title Generation Instructions", "Optional custom guidance appended when generating thread titles.", "e.g. Keep under 6 words, use imperative verbs", "global-title-instructions", "title prompt"),
-            { key: "textGenDriverInstanceId", label: "Utility Text-Gen Driver", desc: "Driver used for auto-titling, commit messages, and background summaries.", kind: "driver", id: "global-textgen-driver", kw: "textgen commit title summary driver" },
-            txt("textGenModel", "Utility Text-Gen Model", "Optional model override for utility text generation tasks.", "e.g. gpt-5.4-mini or claude-haiku", "global-textgen-model", "textgen model"),
+            seg(
+                "idleCompactionMode",
+                "Idle Compaction Mode",
+                "Prepare or run context compaction while a session sits idle.",
+                IDLE_COMPACT_SEGS,
+                "global-idle-compaction-mode",
+                "cache expiry idle",
+            ),
+            seg(
+                "idleCompactionMinTokens",
+                "Idle Compaction Min Tokens",
+                "Minimum token count before idle compaction activates.",
+                IDLE_MIN_TOK_SEGS,
+                "global-idle-compaction-min-tokens",
+                "tokens threshold",
+                true,
+            ),
+            sw(
+                "backgroundCompactionEnabled",
+                "Background Compaction",
+                "Pre-compute compaction summaries in the background for instant handoff.",
+                "global-background-compaction",
+                "prepared compaction",
+            ),
+            seg(
+                "handoffTokenCap",
+                "Handoff Token Cap",
+                "Maximum token budget reserved for cross-turn or fork handoff summaries.",
+                HANDOFF_CAP_SEGS,
+                "global-handoff-token-cap",
+                "handoff summary",
+                true,
+            ),
+            sw(
+                "keepAwakeWhileRunning",
+                "Keep System Awake While Running",
+                "Prevent system sleep while any Harness thread has an active run.",
+                "global-keep-awake",
+                "power sleep caffeinate",
+            ),
+            sw(
+                "autoTitleEnabled",
+                "Auto-Generate Thread Titles",
+                "Automatically summarize the first turn into a concise thread title.",
+                "global-auto-title",
+                "title generation",
+            ),
+            txt(
+                "titleInstructions",
+                "Title Generation Instructions",
+                "Optional custom guidance appended when generating thread titles.",
+                "e.g. Keep under 6 words, use imperative verbs",
+                "global-title-instructions",
+                "title prompt",
+            ),
+            {
+                key: "textGenDriverInstanceId",
+                label: "Utility Text-Gen Driver",
+                desc: "Driver used for auto-titling, commit messages, and background summaries.",
+                kind: "driver",
+                id: "global-textgen-driver",
+                kw: "textgen commit title summary driver",
+            },
+            txt(
+                "textGenModel",
+                "Utility Text-Gen Model",
+                "Optional model override for utility text generation tasks.",
+                "e.g. gpt-5.4-mini or claude-haiku",
+                "global-textgen-model",
+                "textgen model",
+            ),
         ],
     },
     {
@@ -1047,7 +1130,9 @@ function ProviderModelsCard(p: {
                 <div>
                     <h4 className="settings-subhead">
                         {t("Models & Custom Models")}
-                        {entry?.models ? ` ${t("({count} discovered)", { count: entry.models.length })}` : ""}
+                        {entry?.models
+                            ? ` ${t("({count} discovered)", { count: entry.models.length })}`
+                            : ""}
                     </h4>
                     <div className="settings-muted">
                         {t("Click any model to set it as this provider's Default Model.")}
@@ -1177,7 +1262,9 @@ function ProviderQuotaAndCaps(p: {
                 <div className="settings-card-row">
                     <div className="settings-card-left">
                         <h4 className="settings-subhead">{t("Quota & Usage Limits")}</h4>
-                        {ul && <Tag>{ul.source === "passive_stream" ? t("Passive") : t("Manual")}</Tag>}
+                        {ul && (
+                            <Tag>{ul.source === "passive_stream" ? t("Passive") : t("Manual")}</Tag>
+                        )}
                         {ulChecked && (
                             <span className="settings-muted tabular-nums">{ulChecked}</span>
                         )}
@@ -1225,11 +1312,18 @@ function ProviderQuotaAndCaps(p: {
                                             <Tag>{w.kind}</Tag>
                                         </span>
                                         <span className="quota-window-stats">
-                                            <span>{t("{rem}% remaining", { rem: Math.round(rem) })}</span>
-                                            <span>{t("({used}% used)", { used: Math.round(used) })}</span>
+                                            <span>
+                                                {t("{rem}% remaining", { rem: Math.round(rem) })}
+                                            </span>
+                                            <span>
+                                                {t("({used}% used)", { used: Math.round(used) })}
+                                            </span>
                                             {w.resetsAt && (
                                                 <span>
-                                                    · {t("Resets {time}", { time: Fmt.formatTimeShort(w.resetsAt) })}
+                                                    ·{" "}
+                                                    {t("Resets {time}", {
+                                                        time: Fmt.formatTimeShort(w.resetsAt),
+                                                    })}
                                                 </span>
                                             )}
                                         </span>
@@ -1386,7 +1480,9 @@ function ProviderEditor(p: {
                 maxLength: 2,
             }),
             creating
-                ? fld("id", t("Instance ID (optional)"), "provider-id", "drv-custom-1", { dir: "ltr" })
+                ? fld("id", t("Instance ID (optional)"), "provider-id", "drv-custom-1", {
+                      dir: "ltr",
+                  })
                 : {
                       key: "inst-id",
                       render: (
@@ -1478,7 +1574,9 @@ function ProviderEditor(p: {
                     />
                     <div>
                         <h3 className="settings-section-title">
-                            {creating ? t("Add Agent Provider") : (entry?.config.name ?? t("Provider"))}
+                            {creating
+                                ? t("Add Agent Provider")
+                                : (entry?.config.name ?? t("Provider"))}
                         </h3>
                         {!creating && entry && (
                             <div className="settings-section-sub" dir="ltr">
@@ -1891,11 +1989,19 @@ function GeneralSettingsPanel(p: {
                                         <Input
                                             size="sm"
                                             aria-label={t(row.label)}
-                                            placeholder={row.placeholder ? t(row.placeholder) : undefined}
+                                            placeholder={
+                                                row.placeholder ? t(row.placeholder) : undefined
+                                            }
                                             disabled={busy}
                                             defaultValue={String(gs[row.key] ?? "")}
                                             key={`${row.key}:${String(gs[row.key] ?? "")}`}
-                                            onBlur={(e) => { const v = e.target.value.trim(); if (v !== String(gs[row.key] ?? "")) p.onPatch({ [row.key]: v || undefined } as C.GlobalSettingsPatch); }}
+                                            onBlur={(e) => {
+                                                const v = e.target.value.trim();
+                                                if (v !== String(gs[row.key] ?? ""))
+                                                    p.onPatch({
+                                                        [row.key]: v || undefined,
+                                                    } as C.GlobalSettingsPatch);
+                                            }}
                                         />
                                     ) : row.kind === "driver" || row.kind === "menu" ? (
                                         <PopoverMenu
@@ -1903,8 +2009,17 @@ function GeneralSettingsPanel(p: {
                                             size="sm"
                                             disabled={busy}
                                             value={String(gs[row.key] ?? "")}
-                                            options={row.kind === "driver" ? driverOpts : translateOpts(row.menu ?? [], t)}
-                                            onChange={(v) => p.onPatch({ [row.key]: row.kind === "driver" ? (v || undefined) : v } as C.GlobalSettingsPatch)}
+                                            options={
+                                                row.kind === "driver"
+                                                    ? driverOpts
+                                                    : translateOpts(row.menu ?? [], t)
+                                            }
+                                            onChange={(v) =>
+                                                p.onPatch({
+                                                    [row.key]:
+                                                        row.kind === "driver" ? v || undefined : v,
+                                                } as C.GlobalSettingsPatch)
+                                            }
                                         />
                                     ) : (
                                         <div
@@ -2150,7 +2265,9 @@ function EnvironmentsPanel(p: {
                     <div className="settings-card-row">
                         <div className="settings-card-left">
                             <Dot status={connDot} />
-                            <span className="settings-card-name">{t("DevShell /rpc Transport")}</span>
+                            <span className="settings-card-name">
+                                {t("DevShell /rpc Transport")}
+                            </span>
                             <Tag variant={connectionState === "connected" ? "emerald" : "amber"}>
                                 {connectionState}
                             </Tag>
@@ -2299,7 +2416,12 @@ export function SettingsModal(p: SettingsModalProps) {
                         <Ic.CpuIcon size={15} />,
                         drivers.length || undefined,
                     ],
-                    ["memory", t("Memory"), <Ic.BrainIcon size={15} />, memories.length || undefined],
+                    [
+                        "memory",
+                        t("Memory"),
+                        <Ic.BrainIcon size={15} />,
+                        memories.length || undefined,
+                    ],
                     [
                         "automation",
                         t("Automation"),
@@ -2338,7 +2460,12 @@ export function SettingsModal(p: SettingsModalProps) {
                 [
                     ["general", t("General & Runtime"), <Ic.SettingsIcon size={15} />],
                     ["instructions", t("Instructions"), <Ic.FileIcon size={15} />],
-                    ["memory", t("Project Memory"), <Ic.BrainIcon size={15} />, memCount || undefined],
+                    [
+                        "memory",
+                        t("Project Memory"),
+                        <Ic.BrainIcon size={15} />,
+                        memCount || undefined,
+                    ],
                     [
                         "permissions",
                         t("Permissions & ACL"),
@@ -2439,7 +2566,10 @@ export function SettingsModal(p: SettingsModalProps) {
         : instances.length === 1
           ? { label: instances[0]!.name, ready: instances[0]!.ready }
           : instances.length > 1
-            ? { label: t("{count} instances", { count: instances.length }), ready: instances.some((i) => i.ready) }
+            ? {
+                  label: t("{count} instances", { count: instances.length }),
+                  ready: instances.some((i) => i.ready),
+              }
             : { label: "local", ready: connectionState === "connected" };
 
     const applyScope = (next: string) => {
@@ -2695,7 +2825,11 @@ export function SettingsModal(p: SettingsModalProps) {
                                 </span>
                             </button>
                         </div>
-                        <IconBtn label={t("Close settings")} title={t("Close (Esc)")} onClick={p.onClose}>
+                        <IconBtn
+                            label={t("Close settings")}
+                            title={t("Close (Esc)")}
+                            onClick={p.onClose}
+                        >
                             <Ic.XIcon size={15} />
                         </IconBtn>
                     </div>

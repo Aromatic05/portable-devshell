@@ -526,7 +526,11 @@ export function summarizeWorkGroupSemantic(items: readonly StepItem[]): string {
     }
     const zh = getLocale() === "zh-CN";
     const cl = (key: string, n: number, enMany: string) =>
-        zh ? t(key, { n }) : key.replace("{n}", String(n)).replace(/ \w+$/u, ` ${n === 1 ? key.split(" ").pop()! : enMany}`);
+        zh
+            ? t(key, { n })
+            : key
+                  .replace("{n}", String(n))
+                  .replace(/ \w+$/u, ` ${n === 1 ? key.split(" ").pop()! : enMany}`);
     const clauses: string[] = [];
     if (cmds) clauses.push(cl("ran {n} command", cmds, "commands"));
     const editN = edited.size || editC;

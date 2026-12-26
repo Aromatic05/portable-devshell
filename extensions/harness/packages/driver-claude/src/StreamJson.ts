@@ -223,7 +223,10 @@ function sumModelUsage(raw: unknown): TokenUsage | undefined {
     return {
         inputTokens: list.reduce((s, u) => s + u.inputTokens, 0),
         outputTokens: list.reduce((s, u) => s + u.outputTokens, 0),
-        ...compactObj({ cachedTokens: sumOpt("cachedTokens"), cacheCreationTokens: sumOpt("cacheCreationTokens") }),
+        ...compactObj({
+            cachedTokens: sumOpt("cachedTokens"),
+            cacheCreationTokens: sumOpt("cacheCreationTokens"),
+        }),
     };
 }
 

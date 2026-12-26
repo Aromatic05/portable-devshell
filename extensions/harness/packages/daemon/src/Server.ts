@@ -220,7 +220,8 @@ function writeJson(
     acceptEncoding?: string,
 ): void {
     const raw = Buffer.from(JSON.stringify(payload), "utf8");
-    const useGzip = raw.byteLength >= JSON_GZIP_MIN_BYTES && acceptsEncoding(acceptEncoding, "gzip");
+    const useGzip =
+        raw.byteLength >= JSON_GZIP_MIN_BYTES && acceptsEncoding(acceptEncoding, "gzip");
     const body = useGzip ? gzipSync(raw, { level: 1 }) : raw;
     res.writeHead(status, {
         "content-type": "application/json; charset=utf-8",
@@ -376,8 +377,12 @@ export class HarnessDaemonServer {
         this.#orch.setBridgeEndpointUrl(mcpBridgeUrl);
         this.#unsubscribeStore = this.#orch.store.subscribe((env) => {
             const ev = env.event;
-            if (ev.type === "thread.deleted" || ev.type === "thread.terminated") this.#terminals.closeThread(ev.threadId);
-            else if (ev.type === "thread.updated" && (ev.thread.lifecycle === "settled" || ev.thread.lifecycle === "archived"))
+            if (ev.type === "thread.deleted" || ev.type === "thread.terminated")
+                this.#terminals.closeThread(ev.threadId);
+            else if (
+                ev.type === "thread.updated" &&
+                (ev.thread.lifecycle === "settled" || ev.thread.lifecycle === "archived")
+            )
                 this.#terminals.closeThread(ev.thread.id);
             else if (ev.type === "project.deleted") this.#terminals.closeProject(ev.projectId);
             this.#broadcastEnvelope(env);
@@ -397,7 +402,10 @@ export class HarnessDaemonServer {
         };
     }
     async close(): Promise<void> {
-        if (this.#deltaTimer) { clearTimeout(this.#deltaTimer); this.#deltaTimer = undefined; }
+        if (this.#deltaTimer) {
+            clearTimeout(this.#deltaTimer);
+            this.#deltaTimer = undefined;
+        }
         this.#deltaQueue = [];
         if (this.#heartbeatTimer) {
             clearInterval(this.#heartbeatTimer);
@@ -778,11 +786,18 @@ export class HarnessDaemonServer {
         }
         if (action === "push" || action === "commit-message")
             return await this.#runApi(res, () =>
-                action === "push" ? this.#orch.pushThreadChanges(threadId) : this.#orch.generateThreadCommitMessage(threadId),
+                action === "push"
+                    ? this.#orch.pushThreadChanges(threadId)
+                    : this.#orch.generateThreadCommitMessage(threadId),
             );
         if (action === "pr") {
             if (typeof b.title !== "string" || !b.title.trim())
-                return writeErr(res, 400, "invalid_request", 'Field "title" must be a non-empty string.');
+                return writeErr(
+                    res,
+                    400,
+                    "invalid_request",
+                    'Field "title" must be a non-empty string.',
+                );
             return await this.#runApi(res, () =>
                 this.#orch.createThreadPullRequest(
                     threadId,
@@ -880,12 +895,20 @@ export class HarnessDaemonServer {
             if (!this.#orch.store.getThread(threadId))
                 return writeErr(res, 404, "thread.not_found", `Thread "${threadId}" not found.`);
             if (action === "ports")
-                return await this.#runApi(res, async () => ({ ports: await scanListeningPorts(this.#terminals.getThreadPids(threadId)) }));
-            const intParam = (k: string) => { const n = Number.parseInt(url.searchParams.get(k) ?? "", 10); return Number.isFinite(n) ? n : undefined; };
+                return await this.#runApi(res, async () => ({
+                    ports: await scanListeningPorts(this.#terminals.getThreadPids(threadId)),
+                }));
+            const intParam = (k: string) => {
+                const n = Number.parseInt(url.searchParams.get(k) ?? "", 10);
+                return Number.isFinite(n) ? n : undefined;
+            };
             return writeJson(
                 res,
                 200,
-                this.#orch.store.listItemsPage(threadId, compactObj({ beforeSeq: intParam("beforeSeq"), limit: intParam("limit") })),
+                this.#orch.store.listItemsPage(
+                    threadId,
+                    compactObj({ beforeSeq: intParam("beforeSeq"), limit: intParam("limit") }),
+                ),
                 ae,
             );
         }
@@ -1460,11 +1483,24 @@ export class HarnessDaemonServer {
         const prev = this.#deltaQueue.at(-1);
         const pe = prev?.event.type === "item.delta" ? prev.event : undefined;
         const canMerge =
-            pe && prev!.threadId === env.threadId && pe.itemId === ev.itemId && pe.field === ev.field &&
-            (ev.field === "text" || ev.field === "output") && pe.delta !== undefined && ev.delta !== undefined &&
-            !pe.replace && !ev.replace && pe.status === ev.status && pe.error === ev.error &&
-            pe.streaming === ev.streaming && pe.durationMs === ev.durationMs;
-        if (canMerge) this.#deltaQueue[this.#deltaQueue.length - 1] = { ...env, event: { ...pe, delta: `${pe.delta}${ev.delta}` } };
+            pe &&
+            prev!.threadId === env.threadId &&
+            pe.itemId === ev.itemId &&
+            pe.field === ev.field &&
+            (ev.field === "text" || ev.field === "output") &&
+            pe.delta !== undefined &&
+            ev.delta !== undefined &&
+            !pe.replace &&
+            !ev.replace &&
+            pe.status === ev.status &&
+            pe.error === ev.error &&
+            pe.streaming === ev.streaming &&
+            pe.durationMs === ev.durationMs;
+        if (canMerge)
+            this.#deltaQueue[this.#deltaQueue.length - 1] = {
+                ...env,
+                event: { ...pe, delta: `${pe.delta}${ev.delta}` },
+            };
         else this.#deltaQueue.push(env);
         if (!this.#deltaTimer) {
             this.#deltaTimer = setTimeout(() => this.#flushDeltaQueue(), DELTA_COALESCE_MS);
@@ -1472,7 +1508,10 @@ export class HarnessDaemonServer {
         }
     }
     #flushDeltaQueue(): void {
-        if (this.#deltaTimer) { clearTimeout(this.#deltaTimer); this.#deltaTimer = undefined; }
+        if (this.#deltaTimer) {
+            clearTimeout(this.#deltaTimer);
+            this.#deltaTimer = undefined;
+        }
         if (!this.#deltaQueue.length) return;
         const batch = this.#deltaQueue;
         this.#deltaQueue = [];
@@ -1489,7 +1528,8 @@ export class HarnessDaemonServer {
         for (const rc of this.#rpcClients) {
             if (rc.closed || rc.channel.closed || !rc.eventSender) continue;
             const matched = filterFor(rc);
-            if (matched.length) void rc.eventSender.send("event_delta", { events: matched }).catch(() => undefined);
+            if (matched.length)
+                void rc.eventSender.send("event_delta", { events: matched }).catch(() => undefined);
         }
     }
     #sendWsChunked(s: WsClientSession, events: readonly C.StoredEventEnvelope[]): void {

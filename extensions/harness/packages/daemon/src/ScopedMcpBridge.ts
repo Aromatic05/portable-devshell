@@ -1605,14 +1605,22 @@ export class ScopedMcpBridge {
             return errRes(formatErrorMessage(e));
         }
     }
-    async #handleUiRender(scope: BridgeScopeGrant, input: Record<string, unknown>): Promise<DriverToolExecutionResult> {
+    async #handleUiRender(
+        scope: BridgeScopeGrant,
+        input: Record<string, unknown>,
+    ): Promise<DriverToolExecutionResult> {
         if (!isRecord(input.root) || typeof input.root.type !== "string" || !input.root.type.trim())
-            return errRes('ui_render requires "root" to be an object with a non-empty string "type".');
+            return errRes(
+                'ui_render requires "root" to be an object with a non-empty string "type".',
+            );
         let state: C.UiStateMap | undefined;
         if (input.state !== undefined) {
             if (!isRecord(input.state)) return errRes('ui_render "state" must be a flat object.');
-            const bad = Object.entries(input.state).find(([, v]) => !/^(string|number|boolean)$/u.test(typeof v));
-            if (bad) return errRes(`ui_render "state.${bad[0]}" must be string, number, or boolean.`);
+            const bad = Object.entries(input.state).find(
+                ([, v]) => !/^(string|number|boolean)$/u.test(typeof v),
+            );
+            if (bad)
+                return errRes(`ui_render "state.${bad[0]}" must be string, number, or boolean.`);
             state = input.state as C.UiStateMap;
         }
         const spec = compactObj({
@@ -1632,17 +1640,26 @@ export class ScopedMcpBridge {
                       {
                           type: "item.appended",
                           item: compactObj({
-                              kind: "ui_render" as const, id, threadId: scope.threadId,
-                              turnId: this.#host.store.getThread(scope.threadId)?.lastTurnId ?? "ui",
-                              seq: this.#host.store.nextItemSeq(scope.threadId), spec,
-                              plainText: plainText || undefined, createdAt: new Date().toISOString(),
+                              kind: "ui_render" as const,
+                              id,
+                              threadId: scope.threadId,
+                              turnId:
+                                  this.#host.store.getThread(scope.threadId)?.lastTurnId ?? "ui",
+                              seq: this.#host.store.nextItemSeq(scope.threadId),
+                              spec,
+                              plainText: plainText || undefined,
+                              createdAt: new Date().toISOString(),
                           }) as C.UiRenderStepItem,
                       },
                       { projectId: scope.projectId, sid: scope.sid, threadId: scope.threadId },
                   );
                   return id;
               })();
-        return okJson({ ok: true, itemId, summary: spec.title ?? spec.summary ?? "Rendered interactive UI" });
+        return okJson({
+            ok: true,
+            itemId,
+            summary: spec.title ?? spec.summary ?? "Rendered interactive UI",
+        });
     }
     #handleRecallThreads(
         scope: BridgeScopeGrant,
@@ -1930,7 +1947,12 @@ export class ScopedMcpBridge {
                     summary: clip(i.summary),
                 };
             if (i.kind === "ui_render")
-                return compactObj({ ...base, title: i.spec.title, summary: i.spec.summary, text: clip(i.plainText ?? extractUiPlainText(i.spec)) });
+                return compactObj({
+                    ...base,
+                    title: i.spec.title,
+                    summary: i.spec.summary,
+                    text: clip(i.plainText ?? extractUiPlainText(i.spec)),
+                });
             return {
                 ...base,
                 fileCount: i.files.length,

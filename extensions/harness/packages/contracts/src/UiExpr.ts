@@ -3,15 +3,16 @@ import type { UiNode, UiRenderSpec, UiStateMap, UiStateValue } from "./Domain.js
 type Tok = { k: "num"; v: number } | { k: "str" | "id" | "op"; v: string };
 
 const TOK_RE =
-    /\s+|(\d[\d.]*|\.\d[\d.]*)|'((?:\\.|[^'\\])*)'|"((?:\\.|[^"\\])*)"|([A-Za-z_$][A-Za-z0-9_$]*)|(==|!=|<=|>=|&&|\|\||[+\-*/%<>!?:(),.])/gyu;
+    /\s+|(\d[\d.]*|\.\d[\d.]*)|'((?:\\.|[^'\\])*)'|"((?:\\.|[^"\\])*)"|([A-Za-z_$][A-Za-z0-9_$]*)|(==|!=|<=|>=|&&|\|\||[+\-*/%<>!?:(),.])/guy;
 const hasOwn = (o: object, k: string) => Object.prototype.hasOwnProperty.call(o, k);
-const num = (v: unknown): number => (typeof v === "number" && Number.isFinite(v) ? v : Number(v) || 0);
+const num = (v: unknown): number =>
+    typeof v === "number" && Number.isFinite(v) ? v : Number(v) || 0;
 const clampInt = (d: unknown, max: number) => Math.max(0, Math.min(max, Math.trunc(num(d))));
 const sumArr = (a: unknown[]) => a.flat().reduce<number>((s, x) => s + num(x), 0);
 
 function tokenize(src: string): Tok[] {
     const out: Tok[] = [];
-    for (TOK_RE.lastIndex = 0; TOK_RE.lastIndex < src.length; ) {
+    for (TOK_RE.lastIndex = 0; TOK_RE.lastIndex < src.length;) {
         const m = TOK_RE.exec(src);
         if (!m) throw new Error(`Unexpected token "${src[TOK_RE.lastIndex]}"`);
         if (m[1] !== undefined) out.push({ k: "num", v: Number(m[1]) });
@@ -32,7 +33,13 @@ const BIN: Record<string, readonly [number, (l: unknown, r: unknown) => unknown]
     "<=": [4, (l, r) => num(l) <= num(r)],
     ">": [4, (l, r) => num(l) > num(r)],
     ">=": [4, (l, r) => num(l) >= num(r)],
-    "+": [5, (l, r) => (typeof l === "string" || typeof r === "string" ? `${l ?? ""}${r ?? ""}` : num(l) + num(r))],
+    "+": [
+        5,
+        (l, r) =>
+            typeof l === "string" || typeof r === "string"
+                ? `${l ?? ""}${r ?? ""}`
+                : num(l) + num(r),
+    ],
     "-": [5, (l, r) => num(l) - num(r)],
     "*": [6, (l, r) => num(l) * num(r)],
     "/": [6, (l, r) => (num(r) === 0 ? 0 : num(l) / num(r))],
@@ -49,7 +56,8 @@ const FUNCS: Record<string, (...a: unknown[]) => unknown> = {
     avg: (...a) => ((f) => (f.length ? sumArr(f) / f.length : 0))(a.flat()),
     clamp: (x, lo, hi) => Math.min(num(hi), Math.max(num(lo), num(x))),
     abs: (x) => Math.abs(num(x)),
-    fmt: (x) => (typeof x === "number" && Number.isFinite(x) ? x.toLocaleString("en-US") : String(x ?? "")),
+    fmt: (x) =>
+        typeof x === "number" && Number.isFinite(x) ? x.toLocaleString("en-US") : String(x ?? ""),
 };
 
 export function evalUiExpr(expr: string, state: Readonly<UiStateMap> = {}): unknown {
@@ -58,7 +66,8 @@ export function evalUiExpr(expr: string, state: Readonly<UiStateMap> = {}): unkn
     try {
         const toks = tokenize(trimmed);
         let p = 0;
-        const eat = (op: string) => (toks[p]?.k === "op" && toks[p]!.v === op ? ((p += 1), true) : false);
+        const eat = (op: string) =>
+            toks[p]?.k === "op" && toks[p]!.v === op ? ((p += 1), true) : false;
         const parseTernary = (): unknown => {
             const c = parseBin(1);
             if (!eat("?")) return c;
@@ -77,14 +86,20 @@ export function evalUiExpr(expr: string, state: Readonly<UiStateMap> = {}): unkn
             }
         };
         const parseUnary = (): unknown =>
-            eat("!") ? !parseUnary() : eat("-") ? -num(parseUnary()) : eat("+") ? num(parseUnary()) : parsePrimary();
+            eat("!")
+                ? !parseUnary()
+                : eat("-")
+                  ? -num(parseUnary())
+                  : eat("+")
+                    ? num(parseUnary())
+                    : parsePrimary();
         const parsePrimary = (): unknown => {
             const t = toks[p];
             if (!t) return undefined;
-            if (t.k === "num" || t.k === "str") return (p += 1), t.v;
+            if (t.k === "num" || t.k === "str") return ((p += 1), t.v);
             if (eat("(")) {
                 const v = parseTernary();
-                return eat(")"), v;
+                return (eat(")"), v);
             }
             if (t.k !== "id") return undefined;
             p += 1;
@@ -93,12 +108,16 @@ export function evalUiExpr(expr: string, state: Readonly<UiStateMap> = {}): unkn
                 const args: unknown[] = [];
                 while (toks[p] && !eat(")")) {
                     args.push(parseTernary());
-                    if (!eat(",")) { eat(")"); break; }
+                    if (!eat(",")) {
+                        eat(")");
+                        break;
+                    }
                 }
                 return hasOwn(FUNCS, t.v) ? FUNCS[t.v]!(...args) : undefined;
             }
             let key = t.v;
-            if ((key === "$state" || key === "state") && eat(".") && toks[p]?.k === "id") key = String(toks[p++]!.v);
+            if ((key === "$state" || key === "state") && eat(".") && toks[p]?.k === "id")
+                key = String(toks[p++]!.v);
             while (eat(".") && toks[p]?.k === "id") key += `.${toks[p++]!.v}`;
             return hasOwn(state, key) ? state[key] : undefined;
         };
@@ -112,12 +131,18 @@ export const interpolateUiText = (template: string, state: Readonly<UiStateMap> 
     template.includes("{{")
         ? template.replace(/\{\{([^}]+)\}\}/gu, (_, expr: string) => {
               const v = evalUiExpr(expr, state);
-              return v == null ? "" : typeof v === "number" && !Number.isInteger(v) ? String(Math.round(v * 10_000) / 10_000) : String(v);
+              return v == null
+                  ? ""
+                  : typeof v === "number" && !Number.isInteger(v)
+                    ? String(Math.round(v * 10_000) / 10_000)
+                    : String(v);
           })
         : template;
 
-export const evalUiVisible = (visible: string | undefined, state: Readonly<UiStateMap> = {}): boolean =>
-    !visible?.trim() || Boolean(evalUiExpr(visible, state));
+export const evalUiVisible = (
+    visible: string | undefined,
+    state: Readonly<UiStateMap> = {},
+): boolean => !visible?.trim() || Boolean(evalUiExpr(visible, state));
 
 export const resolveUiActionValue = (
     value: UiStateValue | undefined,
@@ -142,18 +167,29 @@ export function extractUiPlainText(spec: UiRenderSpec): string {
         if (!n || d > 12) return;
         const rec = n as unknown as Record<string, unknown>;
         for (const k of TEXT_FIELDS) if (typeof rec[k] === "string") push(rec[k]);
-        if (n.type === "metric") { push(n.value); push(n.delta); }
-        else if (n.type === "code") push(n.code.slice(0, 600));
+        if (n.type === "metric") {
+            push(n.value);
+            push(n.delta);
+        } else if (n.type === "code") push(n.code.slice(0, 600));
         else if (n.type === "table") {
             push(n.columns.map((c) => c.label).join(" | "));
-            for (const r of n.rows.slice(0, 50)) push(n.columns.map((c) => r[c.key] ?? "").join(" | "));
+            for (const r of n.rows.slice(0, 50))
+                push(n.columns.map((c) => r[c.key] ?? "").join(" | "));
         } else if (n.type === "chart") {
             push(n.labels?.join(", "));
             for (const s of n.series) push(`${s.name}: ${s.values.join(", ")}`);
         } else if (n.type === "html" || n.type === "svg")
-            push(n.content.replace(/<(script|style)[\s\S]*?<\/\1>|<[^>]+>/giu, " ").replace(/\s+/gu, " ").slice(0, 2_000));
+            push(
+                n.content
+                    .replace(/<(script|style)[\s\S]*?<\/\1>|<[^>]+>/giu, " ")
+                    .replace(/\s+/gu, " ")
+                    .slice(0, 2_000),
+            );
         else if (n.type === "tabs")
-            for (const t of n.tabs) { push(t.label); t.children.forEach((c) => walk(c, d + 1)); }
+            for (const t of n.tabs) {
+                push(t.label);
+                t.children.forEach((c) => walk(c, d + 1));
+            }
         else if ("children" in n && n.children) n.children.forEach((c) => walk(c, d + 1));
     };
     walk(spec.root, 0);

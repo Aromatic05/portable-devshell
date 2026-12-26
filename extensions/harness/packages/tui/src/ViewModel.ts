@@ -1,5 +1,11 @@
 import stringWidth from "string-width";
-import { DEFAULT_GLOBAL_SETTINGS, evalUiExpr, evalUiVisible, interpolateUiText, parseAgentPath } from "@portable-devshell/harness-contracts";
+import {
+    DEFAULT_GLOBAL_SETTINGS,
+    evalUiExpr,
+    evalUiVisible,
+    interpolateUiText,
+    parseAgentPath,
+} from "@portable-devshell/harness-contracts";
 import type * as K from "@portable-devshell/harness-contracts";
 import * as CR from "@portable-devshell/harness-client-runtime";
 import { splitComposerGraphemes } from "./ComposerState.js";
@@ -209,7 +215,15 @@ const RUN_GLYPHS = aliasMap<string>([
     ["○", "idle"],
 ]);
 export const getThreadRunStatusGlyph = (rs: K.RunState, lc: K.ThreadLifecycle, pend: number) =>
-    lc === "terminated" ? "×" : lc === "archived" ? "◌" : pend > 0 ? "!" : lc === "settled" ? "✓" : (RUN_GLYPHS[rs] ?? "○");
+    lc === "terminated"
+        ? "×"
+        : lc === "archived"
+          ? "◌"
+          : pend > 0
+            ? "!"
+            : lc === "settled"
+              ? "✓"
+              : (RUN_GLYPHS[rs] ?? "○");
 export const isReadOnlyThread = (t: Pick<TR, "lifecycle">) =>
     t.lifecycle === "terminated" || t.lifecycle === "archived";
 
@@ -642,12 +656,27 @@ export function parseTuiSlashCommand(raw: string, st: CS): TuiSlashCommand | und
         return chk(label) ?? { kind, threadId: act!.id };
     }
     if (cmd === "/rollback")
-        return chk("rolling back") ?? { kind: "rollback_thread", threadId: act!.id, ...(arg.split(/\s+/u).includes("--keep-files") ? { restoreFiles: false } : {}) };
+        return (
+            chk("rolling back") ?? {
+                kind: "rollback_thread",
+                threadId: act!.id,
+                ...(arg.split(/\s+/u).includes("--keep-files") ? { restoreFiles: false } : {}),
+            }
+        );
     if (cmd === "/side" || cmd === "/btw")
-        return !act ? err("Select a thread before starting a side chat.") : arg ? { kind: "side_chat", threadId: act.id, question: arg } : err("Usage: /side <question> (or /btw <question>)");
+        return !act
+            ? err("Select a thread before starting a side chat.")
+            : arg
+              ? { kind: "side_chat", threadId: act.id, question: arg }
+              : err("Usage: /side <question> (or /btw <question>)");
     if (cmd === "/settle") {
         const low = arg.toLowerCase();
-        return chk("settling thread") ?? (low && !REOPEN_WORDS.has(low) ? err("Usage: /settle [reopen]") : { kind: "settle_thread", threadId: act!.id, unsettle: REOPEN_WORDS.has(low) });
+        return (
+            chk("settling thread") ??
+            (low && !REOPEN_WORDS.has(low)
+                ? err("Usage: /settle [reopen]")
+                : { kind: "settle_thread", threadId: act!.id, unsettle: REOPEN_WORDS.has(low) })
+        );
     }
     if (cmd === "/snooze") {
         const e = chk("snoozing thread");
@@ -656,13 +685,22 @@ export function parseTuiSlashCommand(raw: string, st: CS): TuiSlashCommand | und
         if (SNOOZE_OFF.has(low)) return { kind: "snooze_thread", threadId: act!.id, minutes: null };
         const m = /^(\d+(?:\.\d+)?)\s*(m|min|h|hr)?$/iu.exec(low);
         const minutes = m ? Math.round(Number(m[1]) * (m[2]?.startsWith("h") ? 60 : 1)) : 0;
-        return minutes > 0 ? { kind: "snooze_thread", threadId: act!.id, minutes } : err("Usage: /snooze <mins> or /snooze off");
+        return minutes > 0
+            ? { kind: "snooze_thread", threadId: act!.id, minutes }
+            : err("Usage: /snooze <mins> or /snooze off");
     }
     const det = st.activeThreadId ? st.threadDetails[st.activeThreadId] : undefined;
     if (cmd === "/fork") {
         if (!act) return err("Select a thread before forking.");
-        const isTurn = Boolean(arg) && (Boolean(det?.turns.some((t) => t.id === arg)) || /^turn[_-][A-Za-z0-9_-]+$/iu.test(arg));
-        return { kind: "fork_thread", threadId: act.id, ...(isTurn ? { fromTurnId: arg } : titleOpt) };
+        const isTurn =
+            Boolean(arg) &&
+            (Boolean(det?.turns.some((t) => t.id === arg)) ||
+                /^turn[_-][A-Za-z0-9_-]+$/iu.test(arg));
+        return {
+            kind: "fork_thread",
+            threadId: act.id,
+            ...(isTurn ? { fromTurnId: arg } : titleOpt),
+        };
     }
     if (!isUnknownSlashCommand(trimmed, det?.availableCommands, st.skills)) return undefined;
     const message = `Unknown slash command "${cmd}". Type /help or / to see available commands.`;
@@ -712,7 +750,12 @@ export const formatThreadStatusBadges = (
         const ms = iso ? Date.parse(iso) - nowMs : 0;
         return ms > 0 ? `${lbl} ${fmtDur(ms)}` : "";
     };
-    return [t.isSideChat && "side", t.lifecycle === "settled" && "settled", due(t.snoozedUntil, "snoozed"), due(t.promptCacheExpiresAt, "cache TTL")].filter((x): x is string => Boolean(x));
+    return [
+        t.isSideChat && "side",
+        t.lifecycle === "settled" && "settled",
+        due(t.snoozedUntil, "snoozed"),
+        due(t.promptCacheExpiresAt, "cache TTL"),
+    ].filter((x): x is string => Boolean(x));
 };
 export const formatToolSurfaceSummary = (s?: K.ThreadToolSurfaceStats) =>
     s ? `tools ${s.directCount}c/${s.searchableCount}d` : "";
@@ -1078,7 +1121,9 @@ export function buildTreeRows(st: CS, collapsedIds?: ReadonlySet<string>): TreeR
                 isBot: isBotSessionThread(t),
                 ...(persona ? { botPersonaName: persona } : {}),
                 ...(t.isSideChat ? { isSideChat: true } : {}),
-                ...(t.snoozedUntil && Date.parse(t.snoozedUntil) > Date.now() ? { isSnoozed: true } : {}),
+                ...(t.snoozedUntil && Date.parse(t.snoozedUntil) > Date.now()
+                    ? { isSnoozed: true }
+                    : {}),
                 channelBindingCount: getChannelBindingsForThread(st, t.id).length,
                 activeTriggerCount: actTrgs(getTriggersForThread(st, t.id)),
             });
@@ -1241,7 +1286,9 @@ const TREND = { up: "▲", down: "▼", flat: "▸" } as const;
 const spark = (vs: readonly number[]) => {
     if (!vs.length) return "";
     const [lo, hi] = [Math.min(...vs), Math.max(...vs)];
-    return vs.map((v) => SPARK[Math.min(7, Math.max(0, Math.round(((v - lo) / (hi - lo || 1)) * 7)))]).join("");
+    return vs
+        .map((v) => SPARK[Math.min(7, Math.max(0, Math.round(((v - lo) / (hi - lo || 1)) * 7)))])
+        .join("");
 };
 const bar = (ratio: number, len = 10) => {
     const k = Math.round(Math.max(0, Math.min(1, Number.isFinite(ratio) ? ratio : 0)) * len);
@@ -1250,9 +1297,12 @@ const bar = (ratio: number, len = 10) => {
 
 export function renderUiSpecLines(spec: K.UiRenderSpec, width: number): string[] {
     const [st, w, out] = [spec.state ?? {}, Math.max(16, Math.floor(width)), [] as string[]];
-    const t = (v?: string | number | boolean | null) => (v == null ? "" : interpolateUiText(String(v), st));
-    const emit = (s: string, d = 0): void => void out.push(truncateToWidth(`${"  ".repeat(d)}${s}`, w));
-    if (spec.title || spec.summary) emit(`◈ ${t(spec.title ?? "UI")}${spec.summary ? ` — ${t(spec.summary)}` : ""}`);
+    const t = (v?: string | number | boolean | null) =>
+        v == null ? "" : interpolateUiText(String(v), st);
+    const emit = (s: string, d = 0): void =>
+        void out.push(truncateToWidth(`${"  ".repeat(d)}${s}`, w));
+    if (spec.title || spec.summary)
+        emit(`◈ ${t(spec.title ?? "UI")}${spec.summary ? ` — ${t(spec.summary)}` : ""}`);
     const walk = (n: K.UiNode, d: number): void => {
         if (d > 10 || !evalUiVisible(n.visible, st)) return;
         const rule = "─".repeat(Math.max(4, Math.min(w - d * 2 - 2, 48)));
@@ -1263,47 +1313,111 @@ export function renderUiSpecLines(spec: K.UiRenderSpec, width: number): string[]
             return void (b && emit(`└${rule}`, d));
         }
         if (n.type === "tabs" || n.type === "collapsible") {
-            const act = n.type === "tabs" ? (n.tabs.find((x) => x.id === n.defaultTab) ?? n.tabs[0]) : undefined;
-            emit(n.type === "tabs" ? n.tabs.map((x) => (x === act ? `[${t(x.label)}]` : t(x.label))).join(" | ") : `${n.defaultOpen ? "▾" : "▸"} ${t(n.title)}`, d);
-            return void (n.type === "tabs" ? act?.children : n.children)?.forEach((c) => walk(c, d + 1));
+            const act =
+                n.type === "tabs"
+                    ? (n.tabs.find((x) => x.id === n.defaultTab) ?? n.tabs[0])
+                    : undefined;
+            emit(
+                n.type === "tabs"
+                    ? n.tabs.map((x) => (x === act ? `[${t(x.label)}]` : t(x.label))).join(" | ")
+                    : `${n.defaultOpen ? "▾" : "▸"} ${t(n.title)}`,
+                d,
+            );
+            return void (n.type === "tabs" ? act?.children : n.children)?.forEach((c) =>
+                walk(c, d + 1),
+            );
         }
-        if (n.type === "text") return void t(n.text).split(/\r?\n/u).forEach((l) => emit(l, d));
+        if (n.type === "text")
+            return void t(n.text)
+                .split(/\r?\n/u)
+                .forEach((l) => emit(l, d));
         if (n.type === "code")
-            return void [`\`\`\`${n.language ?? ""}`, ...n.code.split(/\r?\n/u).slice(0, 12).map((l) => `  ${l}`), "```"].forEach((l) => emit(l, d));
+            return void [
+                `\`\`\`${n.language ?? ""}`,
+                ...n.code
+                    .split(/\r?\n/u)
+                    .slice(0, 12)
+                    .map((l) => `  ${l}`),
+                "```",
+            ].forEach((l) => emit(l, d));
         if (n.type === "table") {
             const rows = n.rows.slice(0, 20).map((r) => n.columns.map((c) => t(r[c.key] ?? "")));
-            const cw = n.columns.map((c, i) => Math.min(24, Math.max(t(c.label).length, ...rows.map((r) => r[i].length))));
-            const fmt = (cs: string[]) => cs.map((v, i) => v.slice(0, cw[i]).padEnd(cw[i])).join(" | ");
-            return void [fmt(n.columns.map((c) => t(c.label))), cw.map((k) => "─".repeat(k)).join("─┼─"), ...rows.map(fmt)].forEach((l) => emit(l, d));
+            const cw = n.columns.map((c, i) =>
+                Math.min(24, Math.max(t(c.label).length, ...rows.map((r) => r[i].length))),
+            );
+            const fmt = (cs: string[]) =>
+                cs.map((v, i) => v.slice(0, cw[i]).padEnd(cw[i])).join(" | ");
+            return void [
+                fmt(n.columns.map((c) => t(c.label))),
+                cw.map((k) => "─".repeat(k)).join("─┼─"),
+                ...rows.map(fmt),
+            ].forEach((l) => emit(l, d));
         }
         if (n.type === "chart") {
             if (n.title) emit(`📊 ${t(n.title)}`, d);
-            const [u, maxV] = [n.unit ?? "", Math.max(1, ...n.series.flatMap((s) => s.values).map(Math.abs))];
+            const [u, maxV] = [
+                n.unit ?? "",
+                Math.max(1, ...n.series.flatMap((s) => s.values).map(Math.abs)),
+            ];
             return n.series.length === 1 && n.labels?.length
-                ? void n.series[0].values.slice(0, 12).forEach((v, i) => emit(`${(n.labels?.[i] ?? `#${i + 1}`).slice(0, 10).padEnd(10)} ${bar(v / maxV, 12)} ${v}${u}`, d + 1))
-                : void n.series.forEach((s) => emit(`${s.name}: ${spark(s.values)} (${s.values.slice(0, 6).map((v) => `${v}${u}`).join(", ")})`, d + 1));
+                ? void n.series[0].values
+                      .slice(0, 12)
+                      .forEach((v, i) =>
+                          emit(
+                              `${(n.labels?.[i] ?? `#${i + 1}`).slice(0, 10).padEnd(10)} ${bar(v / maxV, 12)} ${v}${u}`,
+                              d + 1,
+                          ),
+                      )
+                : void n.series.forEach((s) =>
+                      emit(
+                          `${s.name}: ${spark(s.values)} (${s.values
+                              .slice(0, 6)
+                              .map((v) => `${v}${u}`)
+                              .join(", ")})`,
+                          d + 1,
+                      ),
+                  );
         }
         const line = (() => {
             switch (n.type) {
-                case "heading": return `${"#".repeat(n.level ?? 2)} ${t(n.text)}${n.subtitle ? ` — ${t(n.subtitle)}` : ""}`;
-                case "badge": return `[${t(n.text)}]`;
-                case "callout": return `┃ ${n.title ? `${t(n.title)}: ` : ""}${t(n.text)}`;
-                case "image": return `[image: ${t(n.alt ?? n.caption ?? n.src)}]`;
-                case "divider": return rule;
-                case "checkbox": return `[${st[n.bind] ? "x" : " "}] ${t(n.label)} (${n.bind})`;
-                case "button": return `[btn: ${t(n.label)}]`;
+                case "heading":
+                    return `${"#".repeat(n.level ?? 2)} ${t(n.text)}${n.subtitle ? ` — ${t(n.subtitle)}` : ""}`;
+                case "badge":
+                    return `[${t(n.text)}]`;
+                case "callout":
+                    return `┃ ${n.title ? `${t(n.title)}: ` : ""}${t(n.text)}`;
+                case "image":
+                    return `[image: ${t(n.alt ?? n.caption ?? n.src)}]`;
+                case "divider":
+                    return rule;
+                case "checkbox":
+                    return `[${st[n.bind] ? "x" : " "}] ${t(n.label)} (${n.bind})`;
+                case "button":
+                    return `[btn: ${t(n.label)}]`;
                 case "metric": {
                     const tr = n.trend ? TREND[n.trend] : "";
                     const dl = n.delta ? ` (${tr}${t(n.delta)})` : tr ? ` ${tr}` : "";
                     return `${t(n.label)}: ${t(n.value)}${dl}${n.sparkline?.length ? ` ${spark(n.sparkline)}` : ""}`;
                 }
                 case "progress": {
-                    const rv = typeof n.value === "number" ? n.value : Number(evalUiExpr(n.value.replace(/^\{\{|\}\}$/gu, ""), st)) || 0;
+                    const rv =
+                        typeof n.value === "number"
+                            ? n.value
+                            : Number(evalUiExpr(n.value.replace(/^\{\{|\}\}$/gu, ""), st)) || 0;
                     const ratio = rv / (n.max && n.max > 0 ? n.max : 100);
                     return `${n.label ? `${t(n.label)} ` : ""}${bar(ratio, 10)} ${Math.max(0, Math.min(100, Math.round(ratio * 100)))}%`;
                 }
-                case "slider": case "input": case "select": {
-                    const val = n.type === "slider" ? `${st[n.bind] ?? n.min}${n.unit ?? ""} (${n.min}..${n.max})` : n.type === "input" ? `${st[n.bind] ?? n.placeholder ?? ""}` : ((cur) => n.options.find((o) => o.value === cur)?.label ?? cur)(String(st[n.bind] ?? n.options[0]?.value ?? ""));
+                case "slider":
+                case "input":
+                case "select": {
+                    const val =
+                        n.type === "slider"
+                            ? `${st[n.bind] ?? n.min}${n.unit ?? ""} (${n.min}..${n.max})`
+                            : n.type === "input"
+                              ? `${st[n.bind] ?? n.placeholder ?? ""}`
+                              : ((cur) => n.options.find((o) => o.value === cur)?.label ?? cur)(
+                                    String(st[n.bind] ?? n.options[0]?.value ?? ""),
+                                );
                     return `[${n.type} ${n.bind}] ${n.label ? `${t(n.label)}: ` : ""}${val}`;
                 }
                 default: {

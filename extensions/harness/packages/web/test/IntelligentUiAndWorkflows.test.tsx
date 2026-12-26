@@ -33,7 +33,13 @@ import {
 } from "./WebTestSupport.js";
 
 const makeUiItem = (spec: C.UiRenderSpec, id = "ui-1"): C.UiRenderStepItem => ({
-    kind: "ui_render", id, threadId: "t-main", turnId: "turn-1", seq: 10, createdAt: NOW, spec,
+    kind: "ui_render",
+    id,
+    threadId: "t-main",
+    turnId: "turn-1",
+    seq: 10,
+    createdAt: NOW,
+    spec,
 });
 
 const makeComposerProps = (o?: Partial<ChatComposerProps>): ChatComposerProps => ({
@@ -68,66 +74,193 @@ describe("Intelligent UI renderer (UiRenderView)", () => {
         const item = makeUiItem({
             title: "Capacity Planner",
             summary: "Target: {{nodes}} nodes",
-            state: { nodes: 4, env: "prod", tier: "pro", note: "hello", autoscaling: true, enabled: false },
+            state: {
+                nodes: 4,
+                env: "prod",
+                tier: "pro",
+                note: "hello",
+                autoscaling: true,
+                enabled: false,
+            },
             root: {
-                type: "box", direction: "col", gap: "md", pad: "sm", border: true,
+                type: "box",
+                direction: "col",
+                gap: "md",
+                pad: "sm",
+                border: true,
                 children: [
-                    { type: "heading", level: 2, text: "Cluster ({{env}})", subtitle: "Live estimate" },
+                    {
+                        type: "heading",
+                        level: 2,
+                        text: "Cluster ({{env}})",
+                        subtitle: "Live estimate",
+                    },
                     { type: "text", text: "Estimated **{{nodes * 2}} vCPU** ready" },
                     { type: "badge", text: "tier:{{tier}}", tone: "info" },
                     { type: "callout", title: "Note", text: "Active: {{note}}", tone: "warn" },
                     { type: "divider" },
                     {
-                        type: "grid", cols: 2,
+                        type: "grid",
+                        cols: 2,
                         children: [
-                            { type: "metric", label: "Monthly Cost", value: "${{nodes * 50}}", delta: "+12%", trend: "up", sparkline: [10, 20, 18, 32] },
+                            {
+                                type: "metric",
+                                label: "Monthly Cost",
+                                value: "${{nodes * 50}}",
+                                delta: "+12%",
+                                trend: "up",
+                                sparkline: [10, 20, 18, 32],
+                            },
                             { type: "progress", label: "Budget", value: "nodes * 10", max: 100 },
                         ],
                     },
-                    { type: "progress", label: "Breakdown", value: 0, segments: [{ label: "CPU", value: 60, tone: "accent" }, { label: "IO", value: 40, tone: "success" }] },
                     {
-                        type: "tabs", defaultTab: "t1",
+                        type: "progress",
+                        label: "Breakdown",
+                        value: 0,
+                        segments: [
+                            { label: "CPU", value: 60, tone: "accent" },
+                            { label: "IO", value: 40, tone: "success" },
+                        ],
+                    },
+                    {
+                        type: "tabs",
+                        defaultTab: "t1",
                         tabs: [
                             {
-                                id: "t1", label: "Controls",
+                                id: "t1",
+                                label: "Controls",
                                 children: [
-                                    { type: "slider", label: "Node Count", bind: "nodes", min: 1, max: 10, unit: "x" },
-                                    { type: "input", label: "Label", bind: "note", placeholder: "Enter label" },
-                                    { type: "select", label: "Environment", bind: "env", variant: "dropdown", options: [{ value: "dev", label: "Dev" }, { value: "prod", label: "Prod" }] },
-                                    { type: "select", label: "Tier", bind: "tier", variant: "segmented", options: [{ value: "std", label: "Std" }, { value: "pro", label: "Pro" }] },
-                                    { type: "checkbox", label: "Auto-scale", bind: "autoscaling", variant: "toggle" },
-                                    { type: "checkbox", label: "Enable alerts", bind: "enabled", variant: "checkbox" },
+                                    {
+                                        type: "slider",
+                                        label: "Node Count",
+                                        bind: "nodes",
+                                        min: 1,
+                                        max: 10,
+                                        unit: "x",
+                                    },
+                                    {
+                                        type: "input",
+                                        label: "Label",
+                                        bind: "note",
+                                        placeholder: "Enter label",
+                                    },
+                                    {
+                                        type: "select",
+                                        label: "Environment",
+                                        bind: "env",
+                                        variant: "dropdown",
+                                        options: [
+                                            { value: "dev", label: "Dev" },
+                                            { value: "prod", label: "Prod" },
+                                        ],
+                                    },
+                                    {
+                                        type: "select",
+                                        label: "Tier",
+                                        bind: "tier",
+                                        variant: "segmented",
+                                        options: [
+                                            { value: "std", label: "Std" },
+                                            { value: "pro", label: "Pro" },
+                                        ],
+                                    },
+                                    {
+                                        type: "checkbox",
+                                        label: "Auto-scale",
+                                        bind: "autoscaling",
+                                        variant: "toggle",
+                                    },
+                                    {
+                                        type: "checkbox",
+                                        label: "Enable alerts",
+                                        bind: "enabled",
+                                        variant: "checkbox",
+                                    },
                                     { type: "text", text: "Alerts ON", visible: "enabled == true" },
                                 ],
                             },
                             {
-                                id: "t2", label: "Data",
+                                id: "t2",
+                                label: "Data",
                                 children: [
                                     {
-                                        type: "table", searchable: true, sortable: true,
-                                        columns: [{ key: "svc", label: "Service" }, { key: "lat", label: "Latency", align: "right" }, { key: "st", label: "Status", badge: true }],
-                                        rows: [{ svc: "api", lat: 120, st: "ok" }, { svc: "db", lat: 45, st: "ok" }],
+                                        type: "table",
+                                        searchable: true,
+                                        sortable: true,
+                                        columns: [
+                                            { key: "svc", label: "Service" },
+                                            { key: "lat", label: "Latency", align: "right" },
+                                            { key: "st", label: "Status", badge: true },
+                                        ],
+                                        rows: [
+                                            { svc: "api", lat: 120, st: "ok" },
+                                            { svc: "db", lat: 45, st: "ok" },
+                                        ],
                                     },
-                                    { type: "chart", chartType: "bar", title: "Latency Chart", labels: ["api", "db"], series: [{ name: "p95", values: [120, 45] }], unit: "ms" },
-                                    { type: "chart", chartType: "donut", title: "Share", labels: ["A", "B"], series: [{ name: "share", values: [70, 30] }] },
+                                    {
+                                        type: "chart",
+                                        chartType: "bar",
+                                        title: "Latency Chart",
+                                        labels: ["api", "db"],
+                                        series: [{ name: "p95", values: [120, 45] }],
+                                        unit: "ms",
+                                    },
+                                    {
+                                        type: "chart",
+                                        chartType: "donut",
+                                        title: "Share",
+                                        labels: ["A", "B"],
+                                        series: [{ name: "share", values: [70, 30] }],
+                                    },
                                 ],
                             },
                         ],
                     },
                     {
-                        type: "collapsible", title: "Diff & Media", defaultOpen: true,
+                        type: "collapsible",
+                        title: "Diff & Media",
+                        defaultOpen: true,
                         children: [
                             { type: "code", code: "+added line\n-removed line", diff: true },
-                            { type: "image", src: "https://example.com/diagram.png", alt: "Topology", caption: "Region map" },
-                            { type: "svg", title: "Mini SVG", content: "<svg width='20' height='20'><circle cx='10' cy='10' r='8'/></svg>" },
+                            {
+                                type: "image",
+                                src: "https://example.com/diagram.png",
+                                alt: "Topology",
+                                caption: "Region map",
+                            },
+                            {
+                                type: "svg",
+                                title: "Mini SVG",
+                                content:
+                                    "<svg width='20' height='20'><circle cx='10' cy='10' r='8'/></svg>",
+                            },
                         ],
                     },
-                    { type: "box", direction: "row", repeat: { items: ["alpha", "beta"], as: "item" }, children: [{ type: "badge", text: "item:{{item}}" }] },
                     {
-                        type: "box", direction: "row",
+                        type: "box",
+                        direction: "row",
+                        repeat: { items: ["alpha", "beta"], as: "item" },
+                        children: [{ type: "badge", text: "item:{{item}}" }],
+                    },
+                    {
+                        type: "box",
+                        direction: "row",
                         children: [
-                            { type: "button", label: "Double", action: { type: "set", key: "nodes", expr: "nodes * 2" } },
-                            { type: "button", label: "Apply Plan", variant: "primary", action: { type: "send", prompt: "Scale {{env}} to {{nodes}} nodes ({{tier}})" } },
+                            {
+                                type: "button",
+                                label: "Double",
+                                action: { type: "set", key: "nodes", expr: "nodes * 2" },
+                            },
+                            {
+                                type: "button",
+                                label: "Apply Plan",
+                                variant: "primary",
+                                action: {
+                                    type: "send",
+                                    prompt: "Scale {{env}} to {{nodes}} nodes ({{tier}})",
+                                },
+                            },
                             { type: "button", label: "Reset", action: { type: "reset" } },
                         ],
                     },
@@ -163,24 +296,44 @@ describe("Intelligent UI renderer (UiRenderView)", () => {
     it("preserves user-adjusted state across unmount/remount and streaming spec updates", () => {
         const spec: C.UiRenderSpec = {
             state: { count: 2 },
-            root: { type: "box", children: [{ type: "slider", label: "Count", bind: "count", min: 1, max: 10 }, { type: "text", text: "Val={{count}}" }] },
+            root: {
+                type: "box",
+                children: [
+                    { type: "slider", label: "Count", bind: "count", min: 1, max: 10 },
+                    { type: "text", text: "Val={{count}}" },
+                ],
+            },
         };
         const { unmount } = render(<UiRenderView item={makeUiItem(spec, "persist-1")} />);
         typeIn(screen.getByRole("slider", { name: "Count" }), "8");
         expect(screen.getByText("Val=8")).toBeInTheDocument();
         unmount();
 
-        render(<UiRenderView item={makeUiItem({ ...spec, state: { count: 2, extra: "ok" } }, "persist-1")} />);
+        render(
+            <UiRenderView
+                item={makeUiItem({ ...spec, state: { count: 2, extra: "ok" } }, "persist-1")}
+            />,
+        );
         expect(screen.getByText("Val=8")).toBeInTheDocument();
     });
 
     it("isolates malformed nodes without crashing sibling nodes and normalizes model prop aliases", () => {
         const badNode = { type: "unknown_widget" } as unknown as C.UiNode;
         const loose = {
-            type: "box", direction: "column", gap: 12,
+            type: "box",
+            direction: "column",
+            gap: 12,
             children: [
                 badNode,
-                { type: "grid", columns: 3, gap: 8, children: [{ type: "badge", label: "已完成" }, { type: "text", label: "Sibling still rendered" }] },
+                {
+                    type: "grid",
+                    columns: 3,
+                    gap: 8,
+                    children: [
+                        { type: "badge", label: "已完成" },
+                        { type: "text", label: "Sibling still rendered" },
+                    ],
+                },
                 { type: "table", columns: ["能力", "说明"], rows: [["metric", "数值指标卡"]] },
             ],
         } as unknown as C.UiNode;
@@ -193,8 +346,15 @@ describe("Intelligent UI renderer (UiRenderView)", () => {
 describe("ChatComposer enhancements", () => {
     it("converts large pastes (>= 32KB) into pasted-text.txt attachments and supports prompt stash + queue shortcuts", async () => {
         localStorage.clear();
-        const onUploadAttachment = vi.fn(async (i: { name: string; mimeType: string }) => ({ id: "att-1", name: i.name, mimeType: i.mimeType, size: 40_000 }));
-        const onSend = vi.fn(), onCancelQueuedTurn = vi.fn(), onSteerQueuedTurn = vi.fn();
+        const onUploadAttachment = vi.fn(async (i: { name: string; mimeType: string }) => ({
+            id: "att-1",
+            name: i.name,
+            mimeType: i.mimeType,
+            size: 40_000,
+        }));
+        const onSend = vi.fn(),
+            onCancelQueuedTurn = vi.fn(),
+            onSteerQueuedTurn = vi.fn();
         render(
             <ChatComposer
                 {...makeComposerProps({
@@ -213,7 +373,11 @@ describe("ChatComposer enhancements", () => {
 
         const ta = screen.getByLabelText("Message prompt") as HTMLTextAreaElement;
         fireEvent.paste(ta, { clipboardData: { items: [], getData: () => "x".repeat(33_000) } });
-        await waitFor(() => expect(onUploadAttachment).toHaveBeenCalledWith(expect.objectContaining({ name: "pasted-text.txt", mimeType: "text/plain" })));
+        await waitFor(() =>
+            expect(onUploadAttachment).toHaveBeenCalledWith(
+                expect.objectContaining({ name: "pasted-text.txt", mimeType: "text/plain" }),
+            ),
+        );
 
         typeIn(ta, "Draft to stash");
         clickId("composer-stash-btn");
@@ -238,22 +402,43 @@ describe("ChatComposer enhancements", () => {
 
 describe("ChatView turn actions (Edit from here, Fork from here, Load earlier, Auto-resume)", () => {
     it("handles Fork from here, Edit from here (worktree vs non-worktree), Load earlier, and Usage Limit Auto-Resume", () => {
-        const onForkThread = vi.fn(), onEditAndResend = vi.fn(), onLoadOlderItems = vi.fn(), onToggleAutoResume = vi.fn();
-        const thread = makeThread({ usageLimitResetAt: new Date(Date.now() + 120_000).toISOString(), usageLimitAutoResume: false });
+        const onForkThread = vi.fn(),
+            onEditAndResend = vi.fn(),
+            onLoadOlderItems = vi.fn(),
+            onToggleAutoResume = vi.fn();
+        const thread = makeThread({
+            usageLimitResetAt: new Date(Date.now() + 120_000).toISOString(),
+            usageLimitAutoResume: false,
+        });
         render(
             <ChatView
                 {...makeChatViewProps({
                     activeThread: thread,
                     allThreads: [thread],
                     threadDetail: {
-                        seq: 10, eventLogId: "log-1",
+                        seq: 10,
+                        eventLogId: "log-1",
                         turns: [makeTurn({ id: "turn-1", checkpointRef: "chk-1" })],
                         queuedTurns: [],
-                        items: [msgStep("user_message", "u-1", "Original prompt", 1), msgStep("assistant_message", "a-1", "Assistant answer", 2)],
-                        diff: [], diffComments: [], permissionRules: [], availableCommands: [], pendingQuestions: [], triggers: [], channelBindings: [], planSteps: [],
-                        hasMoreItems: true, oldestItemSeq: 1,
+                        items: [
+                            msgStep("user_message", "u-1", "Original prompt", 1),
+                            msgStep("assistant_message", "a-1", "Assistant answer", 2),
+                        ],
+                        diff: [],
+                        diffComments: [],
+                        permissionRules: [],
+                        availableCommands: [],
+                        pendingQuestions: [],
+                        triggers: [],
+                        channelBindings: [],
+                        planSteps: [],
+                        hasMoreItems: true,
+                        oldestItemSeq: 1,
                     },
-                    onForkThread, onEditAndResend, onLoadOlderItems, onToggleAutoResume,
+                    onForkThread,
+                    onEditAndResend,
+                    onLoadOlderItems,
+                    onToggleAutoResume,
                 })}
             />,
         );
@@ -276,7 +461,12 @@ describe("ChatView turn actions (Edit from here, Fork from here, Load earlier, A
         expect(ta.value).toBe("Original prompt");
         typeIn(ta, "Edited prompt");
         keyDown(ta, "Enter");
-        expect(onEditAndResend).toHaveBeenCalledWith({ threadId: "t-main", turnId: "turn-1", message: "Edited prompt", restoreFiles: false });
+        expect(onEditAndResend).toHaveBeenCalledWith({
+            threadId: "t-main",
+            turnId: "turn-1",
+            message: "Edited prompt",
+            restoreFiles: false,
+        });
     });
 });
 
@@ -286,7 +476,11 @@ describe("Sidebar grouping, Settle & Undo Toast", () => {
             makeThread({ id: "t-1", title: "Model A", groupId: "g-1", groupName: "Parallel Run" }),
             makeThread({ id: "t-2", title: "Model B", groupId: "g-1", groupName: "Parallel Run" }),
             makeThread({ id: "t-side", title: "Side Q", parentThreadId: "t-1", isSideChat: true }),
-            makeThread({ id: "t-snz", title: "Later Task", snoozedUntil: new Date(Date.now() + 3_600_000).toISOString() }),
+            makeThread({
+                id: "t-snz",
+                title: "Later Task",
+                snoozedUntil: new Date(Date.now() + 3_600_000).toISOString(),
+            }),
             makeThread({ id: "t-set", title: "Done Task", lifecycle: "settled" }),
             makeThread({ id: "t-arch", title: "Archived Task", lifecycle: "archived" }),
         ];
@@ -380,24 +574,47 @@ describe("DiffPanel AI commit message, Push, Create PR, and Copy file path", () 
     it("invokes generateCommitMessage, pushThreadChanges, createPullRequest, and copies file path", async () => {
         const writeText = mockClipboard();
         const { client } = createMockHarnessClient();
-        vi.spyOn(client, "generateCommitMessage").mockResolvedValue({ message: "feat: add intelligent ui cards" });
-        vi.spyOn(client, "pushThreadChanges").mockResolvedValue({ ok: true, summary: "Pushed to origin/main" });
-        vi.spyOn(client, "createPullRequest").mockResolvedValue({ ok: true, summary: "Opened PR #42", prUrl: "https://example.com/pr/42" });
+        vi.spyOn(client, "generateCommitMessage").mockResolvedValue({
+            message: "feat: add intelligent ui cards",
+        });
+        vi.spyOn(client, "pushThreadChanges").mockResolvedValue({
+            ok: true,
+            summary: "Pushed to origin/main",
+        });
+        vi.spyOn(client, "createPullRequest").mockResolvedValue({
+            ok: true,
+            summary: "Opened PR #42",
+            prUrl: "https://example.com/pr/42",
+        });
 
         render(
             <DiffPanel
                 threadId="t-main"
                 client={client}
-                files={[{ path: "src/App.tsx", status: "modified", additions: 2, deletions: 1, patch: PATCH_TEXT }]}
+                files={[
+                    {
+                        path: "src/App.tsx",
+                        status: "modified",
+                        additions: 2,
+                        deletions: 1,
+                        patch: PATCH_TEXT,
+                    },
+                ]}
                 comments={[]}
                 onRefreshDiff={vi.fn()}
                 onRefreshDiffAndVcs={vi.fn()}
-                onSafe={async (p) => { await p; }}
+                onSafe={async (p) => {
+                    await p;
+                }}
             />,
         );
 
         clickId("diff-ai-commit-btn");
-        await waitFor(() => expect((screen.getByLabelText("Commit message") as HTMLInputElement).value).toBe("feat: add intelligent ui cards"));
+        await waitFor(() =>
+            expect((screen.getByLabelText("Commit message") as HTMLInputElement).value).toBe(
+                "feat: add intelligent ui cards",
+            ),
+        );
         clickId("diff-push-btn");
         await waitFor(() => idHas("diff-vcs-feedback", "Pushed to origin/main"));
         clickId("diff-create-pr-btn");
@@ -407,7 +624,17 @@ describe("DiffPanel AI commit message, Push, Create PR, and Copy file path", () 
     });
 
     it("8. Suggested Next Prompt (Tab accept), Composer Markdown list continuation, and MCP App ui:// inline render", async () => {
-        render(<ChatComposer {...makeComposerProps({ draftKey: "md-sug-test", selectedDriverId: "native-1", approvalProfile: "workspace-auto", leftActionLabel: "New", suggestedPrompt: "Run the test suite to verify" })} />);
+        render(
+            <ChatComposer
+                {...makeComposerProps({
+                    draftKey: "md-sug-test",
+                    selectedDriverId: "native-1",
+                    approvalProfile: "workspace-auto",
+                    leftActionLabel: "New",
+                    suggestedPrompt: "Run the test suite to verify",
+                })}
+            />,
+        );
         const ta = screen.getByLabelText("Message prompt") as HTMLTextAreaElement;
         expect(ta.placeholder).toContain("Run the test suite to verify");
         keyDown(ta, "Tab");
@@ -418,14 +645,27 @@ describe("DiffPanel AI commit message, Push, Create PR, and Copy file path", () 
         keyDown(ta, "Enter", { shiftKey: true });
         expect(ta.value).toBe("- item 1\n- ");
 
-        const mcpItem = toolStep("tc-mcp-ui", "mcp__viz__show", {}, {
-            source: "mcp",
-            output: JSON.stringify({ uri: "ui://viz/dashboard", mimeType: "text/html+mcp", text: "<div>MCP App Widget</div>" }),
-        });
-        const { container } = render(<StepItemView item={mcpItem} onOpenDiffTab={vi.fn()} onJumpToPath={vi.fn()} />);
+        const mcpItem = toolStep(
+            "tc-mcp-ui",
+            "mcp__viz__show",
+            {},
+            {
+                source: "mcp",
+                output: JSON.stringify({
+                    uri: "ui://viz/dashboard",
+                    mimeType: "text/html+mcp",
+                    text: "<div>MCP App Widget</div>",
+                }),
+            },
+        );
+        const { container } = render(
+            <StepItemView item={mcpItem} onOpenDiffTab={vi.fn()} onJumpToPath={vi.fn()} />,
+        );
         click(container.querySelector("button")!);
         await waitFor(() => {
-            const frame = container.querySelector("iframe.uir-sandbox-frame") as HTMLIFrameElement | null;
+            const frame = container.querySelector(
+                "iframe.uir-sandbox-frame",
+            ) as HTMLIFrameElement | null;
             expect(frame?.getAttribute("srcdoc")).toContain("MCP App Widget");
         });
     });

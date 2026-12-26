@@ -235,7 +235,12 @@ function SidebarContextMenu({
     const renderThreadMenu = (t: C.ThreadRecord) => {
         const moveTargets = p.projects.filter((x) => x.id !== t.projectId);
         const isSnoozed = Boolean(t.snoozedUntil && Date.parse(t.snoozedUntil) > Date.now());
-        const tomorrowIso = () => { const d = new Date(); d.setDate(d.getDate() + 1); d.setHours(9, 0, 0, 0); return d.toISOString(); };
+        const tomorrowIso = () => {
+            const d = new Date();
+            d.setDate(d.getDate() + 1);
+            d.setHours(9, 0, 0, 0);
+            return d.toISOString();
+        };
         const alive = t.lifecycle === "alive";
         return (
             <>
@@ -251,23 +256,41 @@ function SidebarContextMenu({
                         () => p.onToggleUnread!(t.id, !t.unread),
                     ],
                     [<Ic.PencilIcon size={13} />, tr("Rename…"), () => onStartRename(t)],
-                    p.onRegenerateTitle && [<Ic.SparklesIcon size={13} />, tr("Regenerate Title"), () => p.onRegenerateTitle!(t.id)],
+                    p.onRegenerateTitle && [
+                        <Ic.SparklesIcon size={13} />,
+                        tr("Regenerate Title"),
+                        () => p.onRegenerateTitle!(t.id),
+                    ],
                     [<Ic.PlusIcon size={13} />, tr("Spawn Subagent"), () => p.onSpawnSubagent(t)],
-                    p.onSettleThread && (t.lifecycle === "settled" || alive) && [
-                        t.lifecycle === "settled" ? <Ic.RotateCcwIcon size={13} /> : <Ic.CheckIcon size={13} />,
-                        t.lifecycle === "settled" ? tr("Reopen") : tr("Settle"),
-                        () => p.onSettleThread!(t.id, t.lifecycle === "settled"),
-                    ],
-                    p.onSnoozeThread && alive && [
-                        <Ic.ClockIcon size={13} />,
-                        isSnoozed ? tr("Wake from Snooze") : tr("Snooze (1h)"),
-                        () => p.onSnoozeThread!(t.id, isSnoozed ? null : new Date(Date.now() + 3_600_000).toISOString()),
-                    ],
-                    p.onSnoozeThread && alive && !isSnoozed && [
-                        <Ic.ClockIcon size={13} />,
-                        tr("Snooze (Tomorrow)"),
-                        () => p.onSnoozeThread!(t.id, tomorrowIso()),
-                    ],
+                    p.onSettleThread &&
+                        (t.lifecycle === "settled" || alive) && [
+                            t.lifecycle === "settled" ? (
+                                <Ic.RotateCcwIcon size={13} />
+                            ) : (
+                                <Ic.CheckIcon size={13} />
+                            ),
+                            t.lifecycle === "settled" ? tr("Reopen") : tr("Settle"),
+                            () => p.onSettleThread!(t.id, t.lifecycle === "settled"),
+                        ],
+                    p.onSnoozeThread &&
+                        alive && [
+                            <Ic.ClockIcon size={13} />,
+                            isSnoozed ? tr("Wake from Snooze") : tr("Snooze (1h)"),
+                            () =>
+                                p.onSnoozeThread!(
+                                    t.id,
+                                    isSnoozed
+                                        ? null
+                                        : new Date(Date.now() + 3_600_000).toISOString(),
+                                ),
+                        ],
+                    p.onSnoozeThread &&
+                        alive &&
+                        !isSnoozed && [
+                            <Ic.ClockIcon size={13} />,
+                            tr("Snooze (Tomorrow)"),
+                            () => p.onSnoozeThread!(t.id, tomorrowIso()),
+                        ],
                 ])}
                 {p.onMoveThreadProject && moveTargets.length > 0 && (
                     <>
@@ -307,7 +330,12 @@ function SidebarContextMenu({
                 )}
                 {renderRows([
                     "div",
-                    [<Ic.CopyIcon size={13} />, tr("Copy Path"), () => p.onCopyPath(t.path), "mono"],
+                    [
+                        <Ic.CopyIcon size={13} />,
+                        tr("Copy Path"),
+                        () => p.onCopyPath(t.path),
+                        "mono",
+                    ],
                     [
                         <Ic.CopyIcon size={13} />,
                         tr("Copy Link"),
@@ -438,7 +466,11 @@ export const Sidebar = memo(function Sidebar(props: SidebarProps) {
         const settledAll: C.ThreadRecord[] = [];
         for (const t of threads) {
             if (t.isSideChat) continue;
-            if (t.lifecycle === "settled" || t.lifecycle === "archived" || t.lifecycle === "terminated") {
+            if (
+                t.lifecycle === "settled" ||
+                t.lifecycle === "archived" ||
+                t.lifecycle === "terminated"
+            ) {
                 settledAll.push(t);
                 continue;
             }
@@ -666,7 +698,9 @@ export const Sidebar = memo(function Sidebar(props: SidebarProps) {
                         <button
                             type="button"
                             className="subagent-tree-toggle"
-                            aria-label={tr(exp ? "Collapse {name}" : "Expand {name}", { name: leaf })}
+                            aria-label={tr(exp ? "Collapse {name}" : "Expand {name}", {
+                                name: leaf,
+                            })}
                             aria-expanded={exp}
                             onClick={(e) => {
                                 e.stopPropagation();
@@ -737,7 +771,9 @@ export const Sidebar = memo(function Sidebar(props: SidebarProps) {
                                     {t.pendingApprovalCount > 0 ? (
                                         <span
                                             className="thread-approval-dot tabular-nums"
-                                            title={tr("{count} pending approval", { count: t.pendingApprovalCount })}
+                                            title={tr("{count} pending approval", {
+                                                count: t.pendingApprovalCount,
+                                            })}
                                         >
                                             {t.pendingApprovalCount}
                                         </span>
@@ -785,7 +821,9 @@ export const Sidebar = memo(function Sidebar(props: SidebarProps) {
             <span className="thread-row-driver" title={label} aria-label={label}>
                 <Ic.ProviderGlyph
                     driver={t.driverKind}
-                    hint={drv ? `${drv.config.name} ${drv.config.command ?? ""}` : t.driverInstanceId}
+                    hint={
+                        drv ? `${drv.config.name} ${drv.config.command ?? ""}` : t.driverInstanceId
+                    }
                     size={13}
                 />
                 {tag ? (
@@ -821,15 +859,28 @@ export const Sidebar = memo(function Sidebar(props: SidebarProps) {
                 <div
                     className={`thread-row-wrap${active ? " thread-row-wrap--active" : ""}${fileDropThreadId === t.id ? " thread-row-wrap--file-drop" : ""}`}
                     draggable={renamingId !== t.id}
-                    onDragStart={(e: DragEvent<HTMLDivElement>) => { e.dataTransfer.setData("application/x-harness-thread-id", t.id); e.dataTransfer.effectAllowed = "move"; setDraggingThreadId(t.id); }}
-                    onDragEnd={() => { setDraggingThreadId(undefined); setSettleDropOver(false); }}
+                    onDragStart={(e: DragEvent<HTMLDivElement>) => {
+                        e.dataTransfer.setData("application/x-harness-thread-id", t.id);
+                        e.dataTransfer.effectAllowed = "move";
+                        setDraggingThreadId(t.id);
+                    }}
+                    onDragEnd={() => {
+                        setDraggingThreadId(undefined);
+                        setSettleDropOver(false);
+                    }}
                     onDragOver={(e: DragEvent<HTMLDivElement>) => {
-                        if (!props.onDropFilesOnThread || !Array.from(e.dataTransfer.types ?? []).includes("Files")) return;
+                        if (
+                            !props.onDropFilesOnThread ||
+                            !Array.from(e.dataTransfer.types ?? []).includes("Files")
+                        )
+                            return;
                         e.preventDefault();
                         e.dataTransfer.dropEffect = "copy";
                         if (fileDropThreadId !== t.id) setFileDropThreadId(t.id);
                     }}
-                    onDragLeave={() => { if (fileDropThreadId === t.id) setFileDropThreadId(undefined); }}
+                    onDragLeave={() => {
+                        if (fileDropThreadId === t.id) setFileDropThreadId(undefined);
+                    }}
                     onDrop={(e: DragEvent<HTMLDivElement>) => {
                         if (!props.onDropFilesOnThread || !e.dataTransfer.files?.length) return;
                         e.preventDefault();
@@ -876,7 +927,9 @@ export const Sidebar = memo(function Sidebar(props: SidebarProps) {
                                                 aria-label={tr("Bot session")}
                                                 title={
                                                     t.botPersona?.name
-                                                        ? tr("Bot: {name}", { name: t.botPersona.name })
+                                                        ? tr("Bot: {name}", {
+                                                              name: t.botPersona.name,
+                                                          })
                                                         : tr("Bot session")
                                                 }
                                                 data-testid={`thread-bot-badge-${t.id}`}
@@ -892,7 +945,9 @@ export const Sidebar = memo(function Sidebar(props: SidebarProps) {
                                         {t.pendingApprovalCount > 0 ? (
                                             <span
                                                 className="thread-approval-dot"
-                                                title={tr("{count} pending approval", { count: t.pendingApprovalCount })}
+                                                title={tr("{count} pending approval", {
+                                                    count: t.pendingApprovalCount,
+                                                })}
                                             >
                                                 {t.pendingApprovalCount}
                                             </span>
@@ -902,7 +957,10 @@ export const Sidebar = memo(function Sidebar(props: SidebarProps) {
                                                 title={t.runState}
                                             />
                                         ) : t.runState === "completed" ? (
-                                            <span className="thread-status-quiet" title={tr("Done")}>
+                                            <span
+                                                className="thread-status-quiet"
+                                                title={tr("Done")}
+                                            >
                                                 <Ic.CheckIcon size={11} />
                                                 <span>{relTime}</span>
                                             </span>
@@ -918,7 +976,9 @@ export const Sidebar = memo(function Sidebar(props: SidebarProps) {
                                     </span>
                                     <span className="thread-row-line2-right">
                                         {renderDriverBadge(t, drv, driverLabel)}
-                                        {hasKids && <span className="thread-children-placeholder" />}
+                                        {hasKids && (
+                                            <span className="thread-children-placeholder" />
+                                        )}
                                     </span>
                                 </div>
                             </div>
@@ -934,7 +994,9 @@ export const Sidebar = memo(function Sidebar(props: SidebarProps) {
                                     : `Expand subagents for ${t.title}`
                             }
                             aria-expanded={exp}
-                            title={tr(childCount === 1 ? "{count} subagent" : "{count} subagents", { count: childCount })}
+                            title={tr(childCount === 1 ? "{count} subagent" : "{count} subagents", {
+                                count: childCount,
+                            })}
                             onClick={(e) => {
                                 e.stopPropagation();
                                 setExpanded(t.id, !exp);
@@ -1060,7 +1122,9 @@ export const Sidebar = memo(function Sidebar(props: SidebarProps) {
                         <button
                             type="button"
                             className="project-chevron-btn"
-                            aria-label={tr(isCol ? "Expand {name}" : "Collapse {name}", { name: p.name })}
+                            aria-label={tr(isCol ? "Expand {name}" : "Collapse {name}", {
+                                name: p.name,
+                            })}
                             onClick={toggleCol}
                         >
                             <Ic.ChevronDownIcon
@@ -1077,23 +1141,59 @@ export const Sidebar = memo(function Sidebar(props: SidebarProps) {
                         ) : (
                             (() => {
                                 const byGid = new Map<string, Fmt.ThreadTreeNode[]>();
-                                for (const n of roots) if (n.thread.groupId) byGid.set(n.thread.groupId, [...(byGid.get(n.thread.groupId) ?? []), n]);
+                                for (const n of roots)
+                                    if (n.thread.groupId)
+                                        byGid.set(n.thread.groupId, [
+                                            ...(byGid.get(n.thread.groupId) ?? []),
+                                            n,
+                                        ]);
                                 const seen = new Set<string>();
                                 return roots.flatMap((n) => {
-                                    const gid = n.thread.groupId, members = gid ? byGid.get(gid) : undefined;
-                                    if (!gid || !members || members.length < 2) return [renderMainThread(n)];
+                                    const gid = n.thread.groupId,
+                                        members = gid ? byGid.get(gid) : undefined;
+                                    if (!gid || !members || members.length < 2)
+                                        return [renderMainThread(n)];
                                     if (seen.has(gid)) return [];
                                     seen.add(gid);
-                                    const col = collapsedGroups.has(gid), st = computeProjStatus(members.map((m) => m.thread));
+                                    const col = collapsedGroups.has(gid),
+                                        st = computeProjStatus(members.map((m) => m.thread));
                                     return [
-                                        <div key={`grp-${gid}`} className="thread-cluster-group" data-testid={`thread-group-${gid}`}>
-                                            <button type="button" className="thread-cluster-header" aria-expanded={!col} onClick={() => setCollapsedGroups((p) => { const nx = new Set(p); if (nx.has(gid)) nx.delete(gid); else nx.add(gid); return nx; })}>
-                                                <Ic.ChevronRightIcon size={11} className={`chevron-rot${!col ? " chevron-rot--open" : ""}`} />
+                                        <div
+                                            key={`grp-${gid}`}
+                                            className="thread-cluster-group"
+                                            data-testid={`thread-group-${gid}`}
+                                        >
+                                            <button
+                                                type="button"
+                                                className="thread-cluster-header"
+                                                aria-expanded={!col}
+                                                onClick={() =>
+                                                    setCollapsedGroups((p) => {
+                                                        const nx = new Set(p);
+                                                        if (nx.has(gid)) nx.delete(gid);
+                                                        else nx.add(gid);
+                                                        return nx;
+                                                    })
+                                                }
+                                            >
+                                                <Ic.ChevronRightIcon
+                                                    size={11}
+                                                    className={`chevron-rot${!col ? " chevron-rot--open" : ""}`}
+                                                />
                                                 {st && <Dot status={st} />}
-                                                <span className="thread-cluster-title">{members.find((m) => m.thread.groupName)?.thread.groupName ?? tr("Model Group")}</span>
-                                                <span className="project-count-pill tabular-nums">{members.length}</span>
+                                                <span className="thread-cluster-title">
+                                                    {members.find((m) => m.thread.groupName)?.thread
+                                                        .groupName ?? tr("Model Group")}
+                                                </span>
+                                                <span className="project-count-pill tabular-nums">
+                                                    {members.length}
+                                                </span>
                                             </button>
-                                            {!col && <div className="thread-cluster-body">{members.map(renderMainThread)}</div>}
+                                            {!col && (
+                                                <div className="thread-cluster-body">
+                                                    {members.map(renderMainThread)}
+                                                </div>
+                                            )}
                                         </div>,
                                     ];
                                 });
@@ -1126,7 +1226,9 @@ export const Sidebar = memo(function Sidebar(props: SidebarProps) {
             <div className="sidebar-confirm-sub">
                 {d.kind === "project"
                     ? tr("This permanently removes the project and its associated session records.")
-                    : tr("This permanently removes conversation history and any isolated worktree.")}
+                    : tr(
+                          "This permanently removes conversation history and any isolated worktree.",
+                      )}
             </div>
             <div className="sidebar-confirm-actions">
                 <Btn onClick={() => setPendingDel(undefined)}>{tr("Cancel")}</Btn>
@@ -1242,7 +1344,13 @@ export const Sidebar = memo(function Sidebar(props: SidebarProps) {
     const sessionsN = botSessionsCount ?? 0;
     const botsBadge =
         sessionsN > 0 && runningBotsCount > 0
-            ? { text: tr("{sessions} · {running} live", { sessions: sessionsN, running: runningBotsCount }), live: true }
+            ? {
+                  text: tr("{sessions} · {running} live", {
+                      sessions: sessionsN,
+                      running: runningBotsCount,
+                  }),
+                  live: true,
+              }
             : runningBotsCount > 0
               ? { text: String(runningBotsCount), live: true }
               : sessionsN > 0
@@ -1398,7 +1506,11 @@ export const Sidebar = memo(function Sidebar(props: SidebarProps) {
                                 variant={filterMode === "all" ? "ghost" : "secondary"}
                                 onClick={() =>
                                     setFilterMode((p) =>
-                                        p === "all" ? "active" : p === "active" ? "approvals" : "all",
+                                        p === "all"
+                                            ? "active"
+                                            : p === "active"
+                                              ? "approvals"
+                                              : "all",
                                     )
                                 }
                             >
@@ -1450,7 +1562,10 @@ export const Sidebar = memo(function Sidebar(props: SidebarProps) {
                             </div>
                         )}
 
-                        <div className="sidebar-projects-header" data-testid="sidebar-projects-header">
+                        <div
+                            className="sidebar-projects-header"
+                            data-testid="sidebar-projects-header"
+                        >
                             <span className="sidebar-projects-title">{tr("PROJECTS")}</span>
                             <button
                                 type="button"
@@ -1488,7 +1603,9 @@ export const Sidebar = memo(function Sidebar(props: SidebarProps) {
                                                 : onOpenNewThread()
                                         }
                                     >
-                                        {projects.length === 0 ? tr("Add project") : tr("New session")}
+                                        {projects.length === 0
+                                            ? tr("Add project")
+                                            : tr("New session")}
                                     </Btn>
                                 </div>
                             ) : (
@@ -1552,7 +1669,8 @@ export const Sidebar = memo(function Sidebar(props: SidebarProps) {
                                         e.dataTransfer.getData("application/x-harness-thread-id") ||
                                         draggingThreadId;
                                     setDraggingThreadId(undefined);
-                                    if (tid && props.onSettleThread) props.onSettleThread(tid, false);
+                                    if (tid && props.onSettleThread)
+                                        props.onSettleThread(tid, false);
                                 }}
                             >
                                 <span className="sidebar-settled-bar-label">
@@ -1591,7 +1709,11 @@ export const Sidebar = memo(function Sidebar(props: SidebarProps) {
                     </IconBtn>
                     <IconBtn
                         label={tr("Toggle theme")}
-                        title={theme === "dark" ? tr("Switch to light theme") : tr("Switch to dark theme")}
+                        title={
+                            theme === "dark"
+                                ? tr("Switch to light theme")
+                                : tr("Switch to dark theme")
+                        }
                         onClick={onToggleTheme}
                     >
                         {theme === "dark" ? <Ic.SunIcon size={16} /> : <Ic.MoonIcon size={16} />}

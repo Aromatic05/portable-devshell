@@ -668,9 +668,43 @@ export function CommandPalette(props: CommandPaletteProps) {
                     closeThen(onOpenShortcuts),
                     "⌘/",
                 ],
-                ...(onCopyPromptLink ? [["act-copy-prompt-link", "Copy Prompt Link", "Copy shareable URL with current draft prefilled", "copy prompt link url share draft", <Ic.LinkIcon size={14} />, closeThen(onCopyPromptLink)] as [string, string, string, string, ReactNode, () => void]] : []),
-                ...(onTriageIssue ? [["act-triage-issue", "Triage an Issue", "Open a scratch thread prefilled with daemon diagnostics", "triage issue bug diagnostics health report", <Ic.ShieldAlertIcon size={14} />, closeThen(onTriageIssue)] as [string, string, string, string, ReactNode, () => void]] : []),
-                ...(onReopenClosedThread && hasClosedThread ? [["act-reopen-closed", "Reopen Closed Thread", "Jump back to the most recently closed or switched-away thread", "reopen closed thread history undo back", <Ic.RotateCcwIcon size={14} />, closeThen(onReopenClosedThread), "⌘⇧T"] as [string, string, string, string, ReactNode, () => void, string]] : []),
+                ...(onCopyPromptLink
+                    ? [
+                          [
+                              "act-copy-prompt-link",
+                              "Copy Prompt Link",
+                              "Copy shareable URL with current draft prefilled",
+                              "copy prompt link url share draft",
+                              <Ic.LinkIcon size={14} />,
+                              closeThen(onCopyPromptLink),
+                          ] as [string, string, string, string, ReactNode, () => void],
+                      ]
+                    : []),
+                ...(onTriageIssue
+                    ? [
+                          [
+                              "act-triage-issue",
+                              "Triage an Issue",
+                              "Open a scratch thread prefilled with daemon diagnostics",
+                              "triage issue bug diagnostics health report",
+                              <Ic.ShieldAlertIcon size={14} />,
+                              closeThen(onTriageIssue),
+                          ] as [string, string, string, string, ReactNode, () => void],
+                      ]
+                    : []),
+                ...(onReopenClosedThread && hasClosedThread
+                    ? [
+                          [
+                              "act-reopen-closed",
+                              "Reopen Closed Thread",
+                              "Jump back to the most recently closed or switched-away thread",
+                              "reopen closed thread history undo back",
+                              <Ic.RotateCcwIcon size={14} />,
+                              closeThen(onReopenClosedThread),
+                              "⌘⇧T",
+                          ] as [string, string, string, string, ReactNode, () => void, string],
+                      ]
+                    : []),
             ];
             const list: Entry[] = quickRows
                 .filter((r) => !r[7] || hasActive)
@@ -722,8 +756,41 @@ export function CommandPalette(props: CommandPaletteProps) {
                         <Ic.GitBranchIcon size={14} />,
                         closeThen(() => onForkThread(activeThread.id)),
                     ],
-                    ...(onSettleThread ? [["settle", activeThread.lifecycle === "settled" ? "Reopen Thread" : "Settle Thread", activeThread.title, "settle reopen finish complete thread", activeThread.lifecycle === "settled" ? <Ic.RotateCcwIcon size={14} /> : <Ic.CheckIcon size={14} />, closeThen(() => onSettleThread(activeThread.id, activeThread.lifecycle === "settled"))] as [string, string, string, string, ReactNode, () => void]] : []),
-                    ...(onRegenerateTitle ? [["regen-title", "Regenerate Title", activeThread.title, "regenerate title auto rename summarize", <Ic.SparklesIcon size={14} />, closeThen(() => onRegenerateTitle(activeThread.id))] as [string, string, string, string, ReactNode, () => void]] : []),
+                    ...(onSettleThread
+                        ? [
+                              [
+                                  "settle",
+                                  activeThread.lifecycle === "settled"
+                                      ? "Reopen Thread"
+                                      : "Settle Thread",
+                                  activeThread.title,
+                                  "settle reopen finish complete thread",
+                                  activeThread.lifecycle === "settled" ? (
+                                      <Ic.RotateCcwIcon size={14} />
+                                  ) : (
+                                      <Ic.CheckIcon size={14} />
+                                  ),
+                                  closeThen(() =>
+                                      onSettleThread(
+                                          activeThread.id,
+                                          activeThread.lifecycle === "settled",
+                                      ),
+                                  ),
+                              ] as [string, string, string, string, ReactNode, () => void],
+                          ]
+                        : []),
+                    ...(onRegenerateTitle
+                        ? [
+                              [
+                                  "regen-title",
+                                  "Regenerate Title",
+                                  activeThread.title,
+                                  "regenerate title auto rename summarize",
+                                  <Ic.SparklesIcon size={14} />,
+                                  closeThen(() => onRegenerateTitle(activeThread.id)),
+                              ] as [string, string, string, string, ReactNode, () => void],
+                          ]
+                        : []),
                     [
                         "clear",
                         "Clear Thread",
@@ -768,7 +835,16 @@ export function CommandPalette(props: CommandPaletteProps) {
                 ];
                 tRows.forEach(([k, l, s, kw, ic, run, ex]) =>
                     list.push(
-                        pe(`thread-act-${k}`, "Active Thread", t(l), t(s), `${kw} ${l}`, ic, run, ex),
+                        pe(
+                            `thread-act-${k}`,
+                            "Active Thread",
+                            t(l),
+                            t(s),
+                            `${kw} ${l}`,
+                            ic,
+                            run,
+                            ex,
+                        ),
                     ),
                 );
             }
@@ -902,7 +978,8 @@ export function CommandPalette(props: CommandPaletteProps) {
                         `inst-${i.name}`,
                         "Instances",
                         i.name,
-                        i.homeDirectory ?? (i.kind === "local" ? t("Local host") : t("Remote DevShell")),
+                        i.homeDirectory ??
+                            (i.kind === "local" ? t("Local host") : t("Remote DevShell")),
                         `${i.name} ${i.kind ?? ""} ${i.homeDirectory ?? ""}`,
                         <span style={{ display: "inline-flex", alignItems: "center", gap: 5 }}>
                             <Dot status={i.ready ? "completed" : "failed"} />
@@ -914,7 +991,10 @@ export function CommandPalette(props: CommandPaletteProps) {
                                 instance: i.name,
                                 homeDirectory: i.homeDirectory,
                             }),
-                        { hint: i.ready ? t("Ready") : t("Offline"), monoSub: Boolean(i.homeDirectory) },
+                        {
+                            hint: i.ready ? t("Ready") : t("Offline"),
+                            monoSub: Boolean(i.homeDirectory),
+                        },
                     ),
                 ),
                 query,
@@ -928,7 +1008,9 @@ export function CommandPalette(props: CommandPaletteProps) {
                         "src-new-git",
                         "Add Project",
                         t("New project"),
-                        t("Create a new Git repository by name on {instance}", { instance: view.instance }),
+                        t("Create a new Git repository by name on {instance}", {
+                            instance: view.instance,
+                        }),
                         "new project create git init repo",
                         <Ic.PlusIcon size={14} />,
                         () => pushView({ kind: "add-project-new-git", ...base }),
@@ -948,7 +1030,9 @@ export function CommandPalette(props: CommandPaletteProps) {
                         "src-clone",
                         "Add Project",
                         t("Git URL"),
-                        t("Clone a remote repository URL onto {instance}", { instance: view.instance }),
+                        t("Clone a remote repository URL onto {instance}", {
+                            instance: view.instance,
+                        }),
                         "git url clone remote github gitlab",
                         <Ic.GlobeIcon size={14} />,
                         () => pushView({ kind: "add-project-clone", ...base }),
@@ -1179,11 +1263,17 @@ export function CommandPalette(props: CommandPaletteProps) {
                 : "";
         const sub = isNew
             ? query.trim()
-                ? t("Creates ~/projects/{name} on {instance}", { name: query.trim(), instance: view.instance })
+                ? t("Creates ~/projects/{name} on {instance}", {
+                      name: query.trim(),
+                      instance: view.instance,
+                  })
                 : t("Initializes inside ~/projects/ on {instance}", { instance: view.instance })
             : isClone
               ? repo
-                  ? t("Clones into ~/projects/{repo} on {instance}", { repo, instance: view.instance })
+                  ? t("Clones into ~/projects/{repo} on {instance}", {
+                        repo,
+                        instance: view.instance,
+                    })
                   : t("Clones into ~/projects/ on {instance}", { instance: view.instance })
               : view.kind === "rename-thread"
                 ? view.thread.path

@@ -361,7 +361,14 @@ function buildDetailLines(
                     pushAll(`${it.id}:exp`, VM.formatExpandedStepLines(it, width), tone, "", sub);
                 }
             } else if (it.kind === "ui_render") {
-                pushAll(`${it.id}:ui`, VM.renderUiSpecLines(it.spec, width), "accent", "", "default", true);
+                pushAll(
+                    `${it.id}:ui`,
+                    VM.renderUiSpecLines(it.spec, width),
+                    "accent",
+                    "",
+                    "default",
+                    true,
+                );
             } else {
                 const f = VM.formatStepLine(it);
                 add(it.id, f.line, f.tone);
@@ -937,28 +944,60 @@ export function HarnessTuiApp({
             run("Compacting context…", p, "Context compacted.", "Compact failed");
         },
         fork_thread: (c) => {
-            const opts = c.fromTurnId ? { fromTurnId: c.fromTurnId } : c.title ? { title: c.title } : undefined;
-            run("Forking thread…", client.forkThread(c.threadId, opts), (res) => {
-                const id = recField(res, "threadId");
-                if (typeof id === "string") client.selectThread(id);
-                return "Thread forked.";
-            }, "Fork failed");
+            const opts = c.fromTurnId
+                ? { fromTurnId: c.fromTurnId }
+                : c.title
+                  ? { title: c.title }
+                  : undefined;
+            run(
+                "Forking thread…",
+                client.forkThread(c.threadId, opts),
+                (res) => {
+                    const id = recField(res, "threadId");
+                    if (typeof id === "string") client.selectThread(id);
+                    return "Thread forked.";
+                },
+                "Fork failed",
+            );
         },
         side_chat: (c) =>
-            run("Starting side chat…", client.forkThread(c.threadId, { sideChat: true }).then(async (res) => {
-                const id = recField(res, "threadId");
-                if (typeof id !== "string") return "Side chat forked.";
-                selectFocus(id);
-                await client.sendMessage({ threadId: id, message: c.question });
-                return "Side chat started.";
-            }), (m) => m, "Side chat failed"),
+            run(
+                "Starting side chat…",
+                client.forkThread(c.threadId, { sideChat: true }).then(async (res) => {
+                    const id = recField(res, "threadId");
+                    if (typeof id !== "string") return "Side chat forked.";
+                    selectFocus(id);
+                    await client.sendMessage({ threadId: id, message: c.question });
+                    return "Side chat started.";
+                }),
+                (m) => m,
+                "Side chat failed",
+            ),
         settle_thread: (c) =>
-            run(c.unsettle ? "Reopening thread…" : "Settling thread…", client.settleThread(c.threadId, c.unsettle), c.unsettle ? "Thread reopened." : "Thread settled.", "Settle failed"),
+            run(
+                c.unsettle ? "Reopening thread…" : "Settling thread…",
+                client.settleThread(c.threadId, c.unsettle),
+                c.unsettle ? "Thread reopened." : "Thread settled.",
+                "Settle failed",
+            ),
         snooze_thread: (c) => {
-            const snoozedUntil = c.minutes ? new Date(Date.now() + c.minutes * 60_000).toISOString() : null;
-            run(c.minutes ? `Snoozing for ${c.minutes}m…` : "Clearing snooze…", client.updateThread({ threadId: c.threadId, snoozedUntil }), c.minutes ? `Snoozed for ${c.minutes}m.` : "Snooze cleared.", "Snooze failed");
+            const snoozedUntil = c.minutes
+                ? new Date(Date.now() + c.minutes * 60_000).toISOString()
+                : null;
+            run(
+                c.minutes ? `Snoozing for ${c.minutes}m…` : "Clearing snooze…",
+                client.updateThread({ threadId: c.threadId, snoozedUntil }),
+                c.minutes ? `Snoozed for ${c.minutes}m.` : "Snooze cleared.",
+                "Snooze failed",
+            );
         },
-        regenerate_title: (c) => run("Regenerating title…", client.regenerateTitle(c.threadId), "Title regenerated.", "Title regeneration failed"),
+        regenerate_title: (c) =>
+            run(
+                "Regenerating title…",
+                client.regenerateTitle(c.threadId),
+                "Title regenerated.",
+                "Title regeneration failed",
+            ),
         clear_thread: (c) => {
             const p = client.clearThread(c.threadId);
             run("Clearing history…", p, "Thread history cleared.", "Clear failed");
@@ -986,7 +1025,11 @@ export function HarnessTuiApp({
         rollback_thread: (c) => {
             const last = detail?.turns[detail.turns.length - 1];
             if (!last) return setNotice("No turns available to roll back.");
-            const p = client.rollbackThread(c.threadId, last.id, c.restoreFiles === false ? { restoreFiles: false } : undefined);
+            const p = client.rollbackThread(
+                c.threadId,
+                last.id,
+                c.restoreFiles === false ? { restoreFiles: false } : undefined,
+            );
             run(`Rolling back turn ${last.id}…`, p, "Rolled back last turn.", "Rollback failed");
         },
     };

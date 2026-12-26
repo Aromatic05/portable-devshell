@@ -346,7 +346,9 @@ function FilesTab({
             {!searching && tree.allDirs.length > 0 && (
                 <div className="sheet-files-toolbar">
                     <span className="tabular-nums">
-                        {t(files.length === 1 ? "{count} file" : "{count} files", { count: files.length })}
+                        {t(files.length === 1 ? "{count} file" : "{count} files", {
+                            count: files.length,
+                        })}
                     </span>
                     <button
                         type="button"
@@ -499,7 +501,9 @@ function SideChatTab({
                     <div className="sidechat-empty">
                         <Ic.MessageSquareIcon size={16} />
                         <span>
-                            {t("Ask a quick side question, test an idea, or inspect code without interrupting your main thread.")}
+                            {t(
+                                "Ask a quick side question, test an idea, or inspect code without interrupting your main thread.",
+                            )}
                         </span>
                     </div>
                 ) : (
@@ -727,7 +731,13 @@ export function WorkspaceSheet(props: WorkspaceSheetProps) {
         </div>
     );
 
-    const renderSubagentRow = ({ thread: th, depth }: { thread: C.ThreadRecord; depth: number }) => {
+    const renderSubagentRow = ({
+        thread: th,
+        depth,
+    }: {
+        thread: C.ThreadRecord;
+        depth: number;
+    }) => {
         const running = isThreadActiveRunState(th.runState);
         const drv = driverById.get(th.driverInstanceId);
         const modelLabel = th.model ?? drv?.config.model;
@@ -784,9 +794,14 @@ export function WorkspaceSheet(props: WorkspaceSheetProps) {
                             <Tag variant="amber" mono>
                                 <span className="context-subagent-approval tabular-nums">
                                     <Ic.ShieldAlertIcon size={10} />
-                                    {t(th.pendingApprovalCount === 1 ? "{count} approval" : "{count} approvals", {
-                                        count: th.pendingApprovalCount,
-                                    })}
+                                    {t(
+                                        th.pendingApprovalCount === 1
+                                            ? "{count} approval"
+                                            : "{count} approvals",
+                                        {
+                                            count: th.pendingApprovalCount,
+                                        },
+                                    )}
                                 </span>
                             </Tag>
                         )}
@@ -819,7 +834,9 @@ export function WorkspaceSheet(props: WorkspaceSheetProps) {
     const renderSubagents = () => (
         <div className="sheet-pane-scroll" data-testid="sheet-subagents-panel">
             <div className="sheet-pane-head">
-                <span className="settings-subhead">{t("Session Tree ({count})", { count: sessionNodes.length })}</span>
+                <span className="settings-subhead">
+                    {t("Session Tree ({count})", { count: sessionNodes.length })}
+                </span>
                 <Btn
                     icon={<Ic.PlusIcon size={12} />}
                     disabled={!activeThread}
@@ -849,7 +866,9 @@ export function WorkspaceSheet(props: WorkspaceSheetProps) {
             </div>
             <div className="settings-list">
                 {!instances.length ? (
-                    <div className="sheet-muted-note">{t("No DevShell worker instances reported.")}</div>
+                    <div className="sheet-muted-note">
+                        {t("No DevShell worker instances reported.")}
+                    </div>
                 ) : (
                     instances.map((i) => (
                         <div key={i.name} className="settings-card">
@@ -989,7 +1008,11 @@ export function WorkspaceSheet(props: WorkspaceSheetProps) {
                 data-testid="workspace-sheet"
             >
                 <div className="sheet-topbar">
-                    <div className="sheet-tabs-strip" role="tablist" aria-label={t("Workspace tabs")}>
+                    <div
+                        className="sheet-tabs-strip"
+                        role="tablist"
+                        aria-label={t("Workspace tabs")}
+                    >
                         <button
                             type="button"
                             className="sheet-add-tab-btn"

@@ -107,7 +107,9 @@ export function InboxPopover({
                 testId="inbox-popover-trigger"
                 label={
                     hasPending
-                        ? t("Approvals and activity inbox ({count} pending)", { count: totalPending })
+                        ? t("Approvals and activity inbox ({count} pending)", {
+                              count: totalPending,
+                          })
                         : t("Approvals and activity inbox")
                 }
                 title={
@@ -151,14 +153,21 @@ export function InboxPopover({
                     <div className="inbox-popover-head">
                         <span className="inbox-popover-title">{t("Inbox")}</span>
                         {hasPending && (
-                            <Tag variant="amber">{t("{count} pending", { count: totalPending })}</Tag>
+                            <Tag variant="amber">
+                                {t("{count} pending", { count: totalPending })}
+                            </Tag>
                         )}
                     </div>
                     <div className="inbox-popover-body">
                         {pendingQuestions.length > 0 && (
                             <>
-                                <section className="inbox-section" aria-label={t("Pending Questions")}>
-                                    <div className="inbox-section-label">{t("Pending Questions")}</div>
+                                <section
+                                    className="inbox-section"
+                                    aria-label={t("Pending Questions")}
+                                >
+                                    <div className="inbox-section-label">
+                                        {t("Pending Questions")}
+                                    </div>
                                     <div className="inbox-list">
                                         {pendingQuestions.map((q) => {
                                             const busy = busyIds.has(`q:${q.id}`);
@@ -354,7 +363,9 @@ export function InboxPopover({
                             className="inbox-section"
                             aria-label={t("Needs Attention & Recent")}
                         >
-                            <div className="inbox-section-label">{t("Needs Attention & Recent")}</div>
+                            <div className="inbox-section-label">
+                                {t("Needs Attention & Recent")}
+                            </div>
                             {!activity.length ? (
                                 <div className="inbox-empty-note">{t("All caught up.")}</div>
                             ) : (

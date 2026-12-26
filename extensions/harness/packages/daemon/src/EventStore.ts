@@ -110,8 +110,15 @@ const toFtsQuery = (q: string): string =>
     [...q.matchAll(/"([^"]+)"|([^\s"]+)/gu)]
         .flatMap(([, phrase, word]) =>
             phrase
-                ? phrase.replace(/"+/gu, " ").trim() ? [`"${phrase.replace(/"+/gu, " ").trim()}"`] : []
-                : (word ?? "").replace(/[^\p{L}\p{N}_]+/gu, " ").trim().split(/\s+/u).filter(Boolean).map((t) => `"${t}"*`),
+                ? phrase.replace(/"+/gu, " ").trim()
+                    ? [`"${phrase.replace(/"+/gu, " ").trim()}"`]
+                    : []
+                : (word ?? "")
+                      .replace(/[^\p{L}\p{N}_]+/gu, " ")
+                      .trim()
+                      .split(/\s+/u)
+                      .filter(Boolean)
+                      .map((t) => `"${t}"*`),
         )
         .join(" AND ");
 function stripDiffSummaryPatch(item: C.StepItem): C.StepItem {
@@ -122,7 +129,8 @@ function stripDiffSummaryPatch(item: C.StepItem): C.StepItem {
     };
 }
 function extractItemIndexText(item: C.StepItem): string {
-    if (item.kind === "tool_call") return `${item.toolName} ${item.output ?? ""} ${item.error ?? ""}`.slice(0, 8_000);
+    if (item.kind === "tool_call")
+        return `${item.toolName} ${item.output ?? ""} ${item.error ?? ""}`.slice(0, 8_000);
     if (item.kind === "agent_event") return `${item.targetPath} ${item.summary}`;
     if (item.kind === "approval") return `${item.toolName} ${item.summary}`;
     if (item.kind === "ui_render") return item.plainText ?? extractUiPlainText(item.spec);
@@ -746,13 +754,23 @@ export class EventStore {
         const limit = Math.min(Math.max(1, filter.limit ?? 50), 200);
         const baseClauses: string[] = [];
         const baseParams: SQLInputValue[] = [];
-        if (filter.projectId !== undefined) { baseClauses.push("t.project_id = ?"); baseParams.push(filter.projectId); }
-        if (filter.sid !== undefined) { baseClauses.push("t.sid = ?"); baseParams.push(filter.sid); }
+        if (filter.projectId !== undefined) {
+            baseClauses.push("t.project_id = ?");
+            baseParams.push(filter.projectId);
+        }
+        if (filter.sid !== undefined) {
+            baseClauses.push("t.sid = ?");
+            baseParams.push(filter.sid);
+        }
         const run = (extra?: string, extraParams: SQLInputValue[] = []) => {
             const all = extra ? [...baseClauses, extra] : baseClauses;
             const where = all.length ? `WHERE ${all.join(" AND ")}` : "";
-            return this.#all(`SELECT t.* FROM threads t ${where} ORDER BY t.updated_at DESC LIMIT ?`, ...baseParams, ...extraParams, limit)
-                .map((r) => decodeEntity<C.ThreadRecord>(r, SCHEMAS.threads));
+            return this.#all(
+                `SELECT t.* FROM threads t ${where} ORDER BY t.updated_at DESC LIMIT ?`,
+                ...baseParams,
+                ...extraParams,
+                limit,
+            ).map((r) => decodeEntity<C.ThreadRecord>(r, SCHEMAS.threads));
         };
         if (!trimmed) return run();
         const like = `%${escapeLike(trimmed)}%`;
@@ -764,7 +782,9 @@ export class EventStore {
                     [like, like, ftsExpr],
                 );
                 if (hits.length) return hits;
-            } catch { /* fall back to LIKE */ }
+            } catch {
+                /* fall back to LIKE */
+            }
         }
         return run(
             "(t.title LIKE ? ESCAPE '\\' OR t.path LIKE ? ESCAPE '\\' OR EXISTS (SELECT 1 FROM items i WHERE i.thread_id = t.id AND i.payload_json LIKE ? ESCAPE '\\'))",
@@ -810,7 +830,9 @@ export class EventStore {
         return { items, hasMore, ...compactObj({ oldestSeq: items[0]?.seq }) };
     }
     runStepRetention(nowMs = Date.now()): { prunedItems: number } {
-        const TWO_DAYS = 2 * 86_400_000, THIRTY_DAYS = 30 * 86_400_000, MAX_BYTES = 8 * 1024;
+        const TWO_DAYS = 2 * 86_400_000,
+            THIRTY_DAYS = 30 * 86_400_000,
+            MAX_BYTES = 8 * 1024;
         let prunedItems = 0;
         this.#tx(() => {
             for (const t of this.listThreads()) {
@@ -824,10 +846,29 @@ export class EventStore {
                     MAX_BYTES,
                 )) {
                     const item = json<C.StepItem>(row.payload_json);
-                    if (item.kind !== "tool_call" || !item.output || Buffer.byteLength(item.output, "utf8") <= MAX_BYTES) continue;
-                    if (!pruneAll && !(num(row.seq) <= compactedUpTo && nowMs - Date.parse(str(row.created_at)) > TWO_DAYS)) continue;
-                    const updated: C.ToolCallStepItem = { ...item, output: "[Output pruned by retention policy]" };
-                    this.#run("UPDATE items SET payload_json = ? WHERE id = ?", JSON.stringify(updated), item.id);
+                    if (
+                        item.kind !== "tool_call" ||
+                        !item.output ||
+                        Buffer.byteLength(item.output, "utf8") <= MAX_BYTES
+                    )
+                        continue;
+                    if (
+                        !pruneAll &&
+                        !(
+                            num(row.seq) <= compactedUpTo &&
+                            nowMs - Date.parse(str(row.created_at)) > TWO_DAYS
+                        )
+                    )
+                        continue;
+                    const updated: C.ToolCallStepItem = {
+                        ...item,
+                        output: "[Output pruned by retention policy]",
+                    };
+                    this.#run(
+                        "UPDATE items SET payload_json = ? WHERE id = ?",
+                        JSON.stringify(updated),
+                        item.id,
+                    );
                     this.#syncItemFts(updated);
                     prunedItems += 1;
                 }
@@ -1299,7 +1340,10 @@ export class EventStore {
                 });
             }
         }
-        const orphanThreads = this.#all(`SELECT * FROM threads WHERE run_state IN (${ph})`, ...ACTIVE_RUN_STATES);
+        const orphanThreads = this.#all(
+            `SELECT * FROM threads WHERE run_state IN (${ph})`,
+            ...ACTIVE_RUN_STATES,
+        );
         const orphanSet = new Set<string>();
         for (const r of orphanThreads) {
             const t = decodeEntity<C.ThreadRecord>(r, SCHEMAS.threads);
@@ -1319,7 +1363,10 @@ export class EventStore {
                         ...t,
                         runState: isOrphan ? "interrupted" : t.runState,
                         pendingApprovalCount: isOrphan ? 0 : t.pendingApprovalCount,
-                        ...compactObj({ restartNote: formatRestartNote(lostByThread.get(tid) ?? []) ?? t.restartNote }),
+                        ...compactObj({
+                            restartNote:
+                                formatRestartNote(lostByThread.get(tid) ?? []) ?? t.restartNote,
+                        }),
                         updatedAt: now,
                     },
                 },
@@ -1449,12 +1496,21 @@ export class EventStore {
         if (!this.#ftsAvailable) return;
         this.#run("DELETE FROM items_fts WHERE item_id = ?", item.id);
         const text = extractItemIndexText(item).trim();
-        if (text) this.#run("INSERT INTO items_fts (item_id, thread_id, text) VALUES (?, ?, ?)", item.id, item.threadId, text);
+        if (text)
+            this.#run(
+                "INSERT INTO items_fts (item_id, thread_id, text) VALUES (?, ?, ?)",
+                item.id,
+                item.threadId,
+                text,
+            );
     }
     #backfillItemsFts(): void {
         if (!this.#ftsAvailable || this.#get("SELECT 1 FROM items_fts LIMIT 1")) return;
         const rows = this.#all("SELECT payload_json FROM items");
-        if (rows.length) this.#tx(() => { for (const r of rows) this.#syncItemFts(json<C.StepItem>(r.payload_json)); });
+        if (rows.length)
+            this.#tx(() => {
+                for (const r of rows) this.#syncItemFts(json<C.StepItem>(r.payload_json));
+            });
     }
     #loadMeta(): void {
         const logRow = this.#get("SELECT value FROM meta WHERE key = 'event_log_id'");
@@ -1589,7 +1645,11 @@ export class EventStore {
         }
         for (const tid of removedTurnIds) {
             if (this.#ftsAvailable)
-                this.#run("DELETE FROM items_fts WHERE item_id IN (SELECT id FROM items WHERE thread_id = ? AND turn_id = ?)", threadId, tid);
+                this.#run(
+                    "DELETE FROM items_fts WHERE item_id IN (SELECT id FROM items WHERE thread_id = ? AND turn_id = ?)",
+                    threadId,
+                    tid,
+                );
             this.#run("DELETE FROM items WHERE thread_id = ? AND turn_id = ?", threadId, tid);
             this.#run("DELETE FROM turns WHERE thread_id = ? AND id = ?", threadId, tid);
             this.#run("DELETE FROM queued_turns WHERE thread_id = ? AND id = ?", threadId, tid);
@@ -1796,8 +1856,17 @@ export class EventStore {
                 const row = this.#get("SELECT payload_json FROM items WHERE id = ?", event.itemId);
                 if (row) {
                     const updated = applyItemDelta(json<C.StepItem>(row.payload_json), event);
-                    this.#run("UPDATE items SET payload_json = ? WHERE id = ?", JSON.stringify(updated), event.itemId);
-                    if (event.streaming === false || event.status !== undefined || event.field === "text" || event.field === "output")
+                    this.#run(
+                        "UPDATE items SET payload_json = ? WHERE id = ?",
+                        JSON.stringify(updated),
+                        event.itemId,
+                    );
+                    if (
+                        event.streaming === false ||
+                        event.status !== undefined ||
+                        event.field === "text" ||
+                        event.field === "output"
+                    )
                         this.#syncItemFts(updated);
                 }
                 return;

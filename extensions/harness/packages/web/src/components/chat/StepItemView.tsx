@@ -27,17 +27,32 @@ const LazySandboxVisual = lazy(() =>
 );
 
 function extractMcpAppHtml(output?: string): { html: string; title?: string } | undefined {
-    if (!output || (!output.includes("text/html+mcp") && !output.includes("ui://"))) return undefined;
+    if (!output || (!output.includes("text/html+mcp") && !output.includes("ui://")))
+        return undefined;
     try {
         const p = JSON.parse(output) as Record<string, unknown>;
         for (const c of Array.isArray(p.contents) ? p.contents : Array.isArray(p) ? p : [p]) {
             if (!c || typeof c !== "object") continue;
             const r = c as Record<string, unknown>;
-            const uri = typeof r.uri === "string" ? r.uri : "", html = typeof r.text === "string" ? r.text : typeof r.html === "string" ? r.html : undefined;
-            if (html && (String(r.mimeType ?? "").toLowerCase().includes("text/html+mcp") || uri.startsWith("ui://")))
+            const uri = typeof r.uri === "string" ? r.uri : "",
+                html =
+                    typeof r.text === "string"
+                        ? r.text
+                        : typeof r.html === "string"
+                          ? r.html
+                          : undefined;
+            if (
+                html &&
+                (String(r.mimeType ?? "")
+                    .toLowerCase()
+                    .includes("text/html+mcp") ||
+                    uri.startsWith("ui://"))
+            )
                 return { html, title: typeof r.title === "string" ? r.title : uri || "MCP App" };
         }
-    } catch { /* non-JSON */ }
+    } catch {
+        /* non-JSON */
+    }
     return undefined;
 }
 
@@ -499,7 +514,9 @@ function SemanticToolCallView({
                             >
                                 {showMore
                                     ? t("Show less")
-                                    : t("Show more ({count} more lines)", { count: cmdLines.length - 4 })}
+                                    : t("Show more ({count} more lines)", {
+                                          count: cmdLines.length - 4,
+                                      })}
                             </button>
                         )}
                     </div>
@@ -578,7 +595,9 @@ function SemanticToolCallView({
                                 >
                                     {showMore
                                         ? t("Show less")
-                                        : t("Show more ({count} more lines)", { count: diff.lines.length - 40 })}
+                                        : t("Show more ({count} more lines)", {
+                                              count: diff.lines.length - 40,
+                                          })}
                                 </button>
                             )}
                         </div>
@@ -927,19 +946,63 @@ export const StepItemView = memo(function StepItemView({
                     </div>
                     <div className="step-user-footer">
                         {onEditFromTurn && (
-                            <button type="button" className="step-user-edit-btn" data-testid="user-edit-from-here-btn" aria-label={t("Edit from here")} title={t("Edit from here")} aria-expanded={editMenuOpen} onClick={() => setEditMenuOpen((p) => !p)}>
+                            <button
+                                type="button"
+                                className="step-user-edit-btn"
+                                data-testid="user-edit-from-here-btn"
+                                aria-label={t("Edit from here")}
+                                title={t("Edit from here")}
+                                aria-expanded={editMenuOpen}
+                                onClick={() => setEditMenuOpen((p) => !p)}
+                            >
                                 <Ic.PencilIcon size={13} />
                             </button>
                         )}
-                        <div className="step-user-meta tabular-nums">{Fmt.formatTimestamp(item.createdAt, timestampFormat)}</div>
+                        <div className="step-user-meta tabular-nums">
+                            {Fmt.formatTimestamp(item.createdAt, timestampFormat)}
+                        </div>
                     </div>
                     {editMenuOpen && onEditFromTurn && (
                         <div className="step-edit-choice" data-testid="edit-from-here-popover">
-                            <span className="step-edit-choice-label">{t("Edit & resend from here:")}</span>
+                            <span className="step-edit-choice-label">
+                                {t("Edit & resend from here:")}
+                            </span>
                             <div className="step-edit-choice-actions">
-                                <Btn size="xs" onClick={() => { setEditMenuOpen(false); onEditFromTurn(item.turnId, item.text, false); }}>{t("Keep files (conversation only)")}</Btn>
-                                <Btn size="xs" disabled={!hasWorktree} title={hasWorktree ? t("Restore worktree files to this turn checkpoint and resend") : t("Restore files is only available in isolated Git worktree threads")} onClick={() => { setEditMenuOpen(false); onEditFromTurn(item.turnId, item.text, true); }}>{t("Restore files too")}</Btn>
-                                <Btn size="xs" variant="ghost" onClick={() => setEditMenuOpen(false)}>{t("Cancel")}</Btn>
+                                <Btn
+                                    size="xs"
+                                    onClick={() => {
+                                        setEditMenuOpen(false);
+                                        onEditFromTurn(item.turnId, item.text, false);
+                                    }}
+                                >
+                                    {t("Keep files (conversation only)")}
+                                </Btn>
+                                <Btn
+                                    size="xs"
+                                    disabled={!hasWorktree}
+                                    title={
+                                        hasWorktree
+                                            ? t(
+                                                  "Restore worktree files to this turn checkpoint and resend",
+                                              )
+                                            : t(
+                                                  "Restore files is only available in isolated Git worktree threads",
+                                              )
+                                    }
+                                    onClick={() => {
+                                        setEditMenuOpen(false);
+                                        onEditFromTurn(item.turnId, item.text, true);
+                                    }}
+                                >
+                                    {t("Restore files too")}
+                                </Btn>
+                                <Btn
+                                    size="xs"
+                                    variant="ghost"
+                                    onClick={() => setEditMenuOpen(false)}
+                                >
+                                    {t("Cancel")}
+                                </Btn>
                             </div>
                         </div>
                     )}
@@ -998,7 +1061,9 @@ export const StepItemView = memo(function StepItemView({
                                     <button
                                         type="button"
                                         className={`step-assistant-action-btn${copiedMd ? " step-assistant-action-btn--copied" : ""}`}
-                                        aria-label={copiedMd ? t("Copied markdown") : t("Copy markdown")}
+                                        aria-label={
+                                            copiedMd ? t("Copied markdown") : t("Copy markdown")
+                                        }
                                         title={copiedMd ? t("Copied markdown") : t("Copy markdown")}
                                         onClick={() => copyMd(item.text)}
                                     >
@@ -1011,8 +1076,15 @@ export const StepItemView = memo(function StepItemView({
                                     </button>
                                 )}
                                 {showTurnFooter && turn && onForkFromTurn && (
-                                    <button type="button" className="step-assistant-action-btn" data-testid="turn-fork-btn" title={t("Fork conversation from this turn")} onClick={() => onForkFromTurn(turn.id)}>
-                                        <Ic.GitBranchIcon size={12} /><span>{t("Fork from here")}</span>
+                                    <button
+                                        type="button"
+                                        className="step-assistant-action-btn"
+                                        data-testid="turn-fork-btn"
+                                        title={t("Fork conversation from this turn")}
+                                        onClick={() => onForkFromTurn(turn.id)}
+                                    >
+                                        <Ic.GitBranchIcon size={12} />
+                                        <span>{t("Fork from here")}</span>
                                     </button>
                                 )}
                                 {showRestore && turn && onRollbackTurn && (
@@ -1022,8 +1094,12 @@ export const StepItemView = memo(function StepItemView({
                                         disabled={!canRollback}
                                         title={
                                             canRollback
-                                                ? t("Restore checkpoint {ref}", { ref: turn.checkpointRef ?? "" })
-                                                : t("Current driver does not support conversation rollback")
+                                                ? t("Restore checkpoint {ref}", {
+                                                      ref: turn.checkpointRef ?? "",
+                                                  })
+                                                : t(
+                                                      "Current driver does not support conversation rollback",
+                                                  )
                                         }
                                         onClick={() => onRollbackTurn(turn.id)}
                                     >
@@ -1112,9 +1188,14 @@ export const StepItemView = memo(function StepItemView({
                         <div className="step-diff-title">
                             <Ic.FileDiffIcon size={13} />
                             <span>
-                                {t(item.files.length === 1 ? "{count} file changed" : "{count} files changed", {
-                                    count: item.files.length,
-                                })}
+                                {t(
+                                    item.files.length === 1
+                                        ? "{count} file changed"
+                                        : "{count} files changed",
+                                    {
+                                        count: item.files.length,
+                                    },
+                                )}
                             </span>
                             <span className="diff-stats tabular-nums">
                                 <span className="diff-add-stat">+{add}</span>

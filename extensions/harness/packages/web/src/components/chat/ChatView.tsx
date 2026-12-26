@@ -76,10 +76,24 @@ export interface ChatViewProps {
     onOpenScratchSession: (instance?: string) => void | Promise<void>;
     onAbortThread: (threadId: string) => void;
     onRollbackTurn: (threadId: string, turnId: string) => void;
-    onEditAndResend?: (input: { threadId: string; turnId: string; message: string; restoreFiles?: boolean; attachments?: readonly C.AttachmentRecord[] }) => void;
+    onEditAndResend?: (input: {
+        threadId: string;
+        turnId: string;
+        message: string;
+        restoreFiles?: boolean;
+        attachments?: readonly C.AttachmentRecord[];
+    }) => void;
     onCompactThread: (threadId: string) => void;
     onClearThread: (threadId: string) => void;
-    onForkThread: (threadId: string, opts?: { fromTurnId?: string; sideChat?: boolean; initialPrompt?: string; prefillDraft?: string }) => void;
+    onForkThread: (
+        threadId: string,
+        opts?: {
+            fromTurnId?: string;
+            sideChat?: boolean;
+            initialPrompt?: string;
+            prefillDraft?: string;
+        },
+    ) => void;
     onSettleThread?: (threadId: string, unsettle?: boolean) => void;
     onSnoozeThread?: (threadId: string, snoozedUntil: string | null) => void;
     onRegenerateTitle?: (threadId: string) => void;
@@ -256,7 +270,11 @@ export function ChatView(p: ChatViewProps) {
     const [isAtBottom, setIsAtBottom] = useState(true);
     const [loadingOlder, setLoadingOlder] = useState(false);
     const [editTarget, setEditTarget] = useState<{ turnId: string; restoreFiles: boolean }>();
-    const [localDraft, setLocalDraft] = useState<{ text: string; mode?: "replace" | "append"; nonce: number }>();
+    const [localDraft, setLocalDraft] = useState<{
+        text: string;
+        mode?: "replace" | "append";
+        nonce: number;
+    }>();
     const [selToolbar, setSelToolbar] = useState<{ text: string; top: number; left: number }>();
     const [nowMs, setNowMs] = useState(() => Date.now());
 
@@ -264,15 +282,25 @@ export function ChatView(p: ChatViewProps) {
     const transcriptRef = useRef<HTMLDivElement | null>(null);
     const innerRef = useRef<HTMLDivElement | null>(null);
     const stickyRef = useRef(true);
-    const prependScrollRef = useRef<{ threadId: string; scrollHeight: number; scrollTop: number } | null>(null);
+    const prependScrollRef = useRef<{
+        threadId: string;
+        scrollHeight: number;
+        scrollTop: number;
+    } | null>(null);
     const touched = useRef({ profile: false, mode: false });
     const draftNonceRef = useRef(1);
 
-    const pushLocalDraft = useStableCallback((text: string, mode: "replace" | "append" = "replace") =>
-        setLocalDraft({ text, mode, nonce: ++draftNonceRef.current }),
+    const pushLocalDraft = useStableCallback(
+        (text: string, mode: "replace" | "append" = "replace") =>
+            setLocalDraft({ text, mode, nonce: ++draftNonceRef.current }),
     );
     const mergedExternalDraft = useMemo(
-        () => (!externalDraft ? localDraft : !localDraft || externalDraft.nonce >= localDraft.nonce ? externalDraft : localDraft),
+        () =>
+            !externalDraft
+                ? localDraft
+                : !localDraft || externalDraft.nonce >= localDraft.nonce
+                  ? externalDraft
+                  : localDraft,
         [externalDraft, localDraft],
     );
 
@@ -385,16 +413,33 @@ export function ChatView(p: ChatViewProps) {
     useEffect(() => {
         if (!activeId) return undefined;
         const updateSel = () => {
-            const sel = window.getSelection?.(), txt = sel?.toString().trim() ?? "";
-            const range = sel && !sel.isCollapsed && txt && sel.rangeCount && stageRef.current ? sel.getRangeAt(0) : undefined;
-            const el = range && (range.commonAncestorContainer.nodeType === 1 ? (range.commonAncestorContainer as Element) : range.commonAncestorContainer.parentElement);
-            if (!range || !el?.closest(".step-assistant, .uir-card")) return setSelToolbar(undefined);
-            const r = range.getBoundingClientRect(), st = stageRef.current!.getBoundingClientRect();
-            setSelToolbar({ text: txt.slice(0, 1200), top: Math.max(8, r.top - st.top - 36), left: Math.max(12, Math.min(st.width - 190, r.left - st.left)) });
+            const sel = window.getSelection?.(),
+                txt = sel?.toString().trim() ?? "";
+            const range =
+                sel && !sel.isCollapsed && txt && sel.rangeCount && stageRef.current
+                    ? sel.getRangeAt(0)
+                    : undefined;
+            const el =
+                range &&
+                (range.commonAncestorContainer.nodeType === 1
+                    ? (range.commonAncestorContainer as Element)
+                    : range.commonAncestorContainer.parentElement);
+            if (!range || !el?.closest(".step-assistant, .uir-card"))
+                return setSelToolbar(undefined);
+            const r = range.getBoundingClientRect(),
+                st = stageRef.current!.getBoundingClientRect();
+            setSelToolbar({
+                text: txt.slice(0, 1200),
+                top: Math.max(8, r.top - st.top - 36),
+                left: Math.max(12, Math.min(st.width - 190, r.left - st.left)),
+            });
         };
         document.addEventListener("mouseup", updateSel);
         document.addEventListener("keyup", updateSel);
-        return () => { document.removeEventListener("mouseup", updateSel); document.removeEventListener("keyup", updateSel); };
+        return () => {
+            document.removeEventListener("mouseup", updateSel);
+            document.removeEventListener("keyup", updateSel);
+        };
     }, [activeId]);
     useEffect(() => {
         if (!findOpen) {
@@ -493,35 +538,59 @@ export function ChatView(p: ChatViewProps) {
         if (next && detailsOpen) (onCloseDetails ?? onToggleDetails)();
     });
 
-    const onSlashAction = useStableCallback((action: NonNullable<TriggerSuggestion["action"]>, arg?: string) => {
-        const id = activeThread?.id;
-        const handlers: Partial<Record<NonNullable<TriggerSuggestion["action"]>, () => void>> = {
-            spawn: onOpenSpawnModal,
-            diff: onOpenDiffSheet,
-            memory: () => onOpenSettings("memory"),
-            usage: () => onOpenSettings("providers"),
-            settings: () => onOpenSettings("general"),
-            ...(id && {
-                compact: () => onCompactThread(id),
-                clear: () => onClearThread(id),
-                fork: () => onForkThread(id),
-                settle: () => onSettleThread?.(id, activeThread.lifecycle === "settled"),
-                title: () => onRegenerateTitle?.(id),
-                snooze: () => onSnoozeThread?.(id, new Date(Date.now() + Math.max(1, Number.parseInt(arg ?? "60", 10) || 60) * 60_000).toISOString()),
-                side: () => onForkThread(id, { sideChat: true, ...(arg ? { initialPrompt: arg } : {}) }),
-                btw: () => onForkThread(id, { sideChat: true, ...(arg ? { initialPrompt: arg } : {}) }),
-                rollback: () => { const cp = [...turns].reverse().find((t) => t.checkpointRef); if (cp) onRollbackTurn(id, cp.id); },
-            }),
-        };
-        handlers[action]?.();
-    });
+    const onSlashAction = useStableCallback(
+        (action: NonNullable<TriggerSuggestion["action"]>, arg?: string) => {
+            const id = activeThread?.id;
+            const handlers: Partial<Record<NonNullable<TriggerSuggestion["action"]>, () => void>> =
+                {
+                    spawn: onOpenSpawnModal,
+                    diff: onOpenDiffSheet,
+                    memory: () => onOpenSettings("memory"),
+                    usage: () => onOpenSettings("providers"),
+                    settings: () => onOpenSettings("general"),
+                    ...(id && {
+                        compact: () => onCompactThread(id),
+                        clear: () => onClearThread(id),
+                        fork: () => onForkThread(id),
+                        settle: () => onSettleThread?.(id, activeThread.lifecycle === "settled"),
+                        title: () => onRegenerateTitle?.(id),
+                        snooze: () =>
+                            onSnoozeThread?.(
+                                id,
+                                new Date(
+                                    Date.now() +
+                                        Math.max(1, Number.parseInt(arg ?? "60", 10) || 60) *
+                                            60_000,
+                                ).toISOString(),
+                            ),
+                        side: () =>
+                            onForkThread(id, {
+                                sideChat: true,
+                                ...(arg ? { initialPrompt: arg } : {}),
+                            }),
+                        btw: () =>
+                            onForkThread(id, {
+                                sideChat: true,
+                                ...(arg ? { initialPrompt: arg } : {}),
+                            }),
+                        rollback: () => {
+                            const cp = [...turns].reverse().find((t) => t.checkpointRef);
+                            if (cp) onRollbackTurn(id, cp.id);
+                        },
+                    }),
+                };
+            handlers[action]?.();
+        },
+    );
 
     const jumpPath = useStableCallback((path: string) => {
         const m = threadByPath.get(path);
         if (m) onSelectThread(m.id);
     });
     const stableOpenDiffSheet = useStableCallback(() => onOpenDiffSheet());
-    const stableOpenFile = useStableCallback((path: string, line?: number) => onOpenFile(path, line));
+    const stableOpenFile = useStableCallback((path: string, line?: number) =>
+        onOpenFile(path, line),
+    );
     const stableRunCommand = useStableCallback((command: string) => onRunCommand(command));
     const handleRollbackTurn = useStableCallback((turnId: string) => {
         if (activeThread) onRollbackTurn(activeThread.id, turnId);
@@ -567,7 +636,11 @@ export function ChatView(p: ChatViewProps) {
 
     const sidebarBtns = (
         <>
-            <IconBtn label={t("Open sidebar")} className="mobile-only" onClick={onToggleMobileSidebar}>
+            <IconBtn
+                label={t("Open sidebar")}
+                className="mobile-only"
+                onClick={onToggleMobileSidebar}
+            >
                 <Ic.MenuIcon size={16} />
             </IconBtn>
             {sidebarCollapsed && (
@@ -623,7 +696,9 @@ export function ChatView(p: ChatViewProps) {
                     <div className="launchpad-container">
                         <h1 className="launchpad-headline">
                             {selProj
-                                ? t("What would you like to build in {name}?", { name: selProj.name })
+                                ? t("What would you like to build in {name}?", {
+                                      name: selProj.name,
+                                  })
                                 : t("What would you like to build?")}
                         </h1>
                         <ComposerBanner
@@ -727,15 +802,34 @@ export function ChatView(p: ChatViewProps) {
     const planSteps = threadDetail?.planSteps?.length
         ? threadDetail.planSteps
         : activeThread.planSteps;
-    const childSideChats = allThreads.filter((t) => t.parentThreadId === activeThread.id && t.isSideChat);
-    const parentThread = activeThread.isSideChat && activeThread.parentThreadId ? allThreads.find((t) => t.id === activeThread.parentThreadId) : undefined;
-    const lastSideAnswer = activeThread.isSideChat ? [...items].reverse().find((i): i is C.AssistantMessageStepItem => i.kind === "assistant_message" && Boolean(i.text.trim())) : undefined;
-    const resetMs = activeThread.usageLimitResetAt ? Date.parse(activeThread.usageLimitResetAt) : Number.NaN;
-    const resetSec = !Number.isNaN(resetMs) ? Math.max(0, Math.ceil((resetMs - nowMs) / 1000)) : undefined;
+    const childSideChats = allThreads.filter(
+        (t) => t.parentThreadId === activeThread.id && t.isSideChat,
+    );
+    const parentThread =
+        activeThread.isSideChat && activeThread.parentThreadId
+            ? allThreads.find((t) => t.id === activeThread.parentThreadId)
+            : undefined;
+    const lastSideAnswer = activeThread.isSideChat
+        ? [...items]
+              .reverse()
+              .find(
+                  (i): i is C.AssistantMessageStepItem =>
+                      i.kind === "assistant_message" && Boolean(i.text.trim()),
+              )
+        : undefined;
+    const resetMs = activeThread.usageLimitResetAt
+        ? Date.parse(activeThread.usageLimitResetAt)
+        : Number.NaN;
+    const resetSec = !Number.isNaN(resetMs)
+        ? Math.max(0, Math.ceil((resetMs - nowMs) / 1000))
+        : undefined;
     const hasWorktree = activeThread.target.worktree !== undefined;
     const useSelQuote = (side: boolean) => {
         if (!selToolbar) return;
-        const quoted = `${selToolbar.text.split("\n").map((l) => `> ${l}`).join("\n")}\n\n`;
+        const quoted = `${selToolbar.text
+            .split("\n")
+            .map((l) => `> ${l}`)
+            .join("\n")}\n\n`;
         if (side) onForkThread(activeThread.id, { sideChat: true, prefillDraft: quoted });
         else pushLocalDraft(quoted, "append");
         window.getSelection?.()?.removeAllRanges();
@@ -873,11 +967,35 @@ export function ChatView(p: ChatViewProps) {
                     <div className="side-chats-bar" data-testid="side-chats-bar">
                         {parentThread ? (
                             <>
-                                <Btn size="xs" variant="ghost" icon={<Ic.ChevronRightIcon size={11} style={{ transform: "rotate(180deg)" }} />} onClick={() => onSelectThread(parentThread.id)}>
+                                <Btn
+                                    size="xs"
+                                    variant="ghost"
+                                    icon={
+                                        <Ic.ChevronRightIcon
+                                            size={11}
+                                            style={{ transform: "rotate(180deg)" }}
+                                        />
+                                    }
+                                    onClick={() => onSelectThread(parentThread.id)}
+                                >
                                     {t("Back to {title}", { title: parentThread.title })}
                                 </Btn>
                                 {lastSideAnswer && (
-                                    <Btn size="xs" variant="primary" testId="side-chat-add-to-parent" icon={<Ic.ArrowUpRightIcon size={11} />} onClick={() => { onSendMessage(parentThread.id, `From side chat (${activeThread.title}):\n\n${lastSideAnswer.text}`, "followUp", parentThread.executionMode); onSelectThread(parentThread.id); }}>
+                                    <Btn
+                                        size="xs"
+                                        variant="primary"
+                                        testId="side-chat-add-to-parent"
+                                        icon={<Ic.ArrowUpRightIcon size={11} />}
+                                        onClick={() => {
+                                            onSendMessage(
+                                                parentThread.id,
+                                                `From side chat (${activeThread.title}):\n\n${lastSideAnswer.text}`,
+                                                "followUp",
+                                                parentThread.executionMode,
+                                            );
+                                            onSelectThread(parentThread.id);
+                                        }}
+                                    >
                                         {t("Add to chat")}
                                     </Btn>
                                 )}
@@ -886,8 +1004,14 @@ export function ChatView(p: ChatViewProps) {
                             <>
                                 <span className="side-chats-label">{t("Side chats:")}</span>
                                 {childSideChats.map((sc) => (
-                                    <button key={sc.id} type="button" className="side-chat-chip" onClick={() => onSelectThread(sc.id)}>
-                                        <Ic.MessageSquareIcon size={11} /><span>{sc.title}</span>
+                                    <button
+                                        key={sc.id}
+                                        type="button"
+                                        className="side-chat-chip"
+                                        onClick={() => onSelectThread(sc.id)}
+                                    >
+                                        <Ic.MessageSquareIcon size={11} />
+                                        <span>{sc.title}</span>
                                     </button>
                                 ))}
                             </>
@@ -895,23 +1019,60 @@ export function ChatView(p: ChatViewProps) {
                     </div>
                 )}
                 {activeThread.usageLimitResetAt && resetSec !== undefined && (
-                    <div className="usage-limit-banner" data-testid="usage-limit-banner" role="status">
+                    <div
+                        className="usage-limit-banner"
+                        data-testid="usage-limit-banner"
+                        role="status"
+                    >
                         <div className="usage-limit-banner-copy">
                             <Ic.ClockIcon size={13} />
-                            <span>{t("Usage limit reached")} · <strong className="tabular-nums">{resetSec > 0 ? t("resets in {min}m {sec}s", { min: Math.floor(resetSec / 60), sec: resetSec % 60 }) : t("reset window reached")}</strong></span>
+                            <span>
+                                {t("Usage limit reached")} ·{" "}
+                                <strong className="tabular-nums">
+                                    {resetSec > 0
+                                        ? t("resets in {min}m {sec}s", {
+                                              min: Math.floor(resetSec / 60),
+                                              sec: resetSec % 60,
+                                          })
+                                        : t("reset window reached")}
+                                </strong>
+                            </span>
                         </div>
                         {onToggleAutoResume && (
                             <label className="usage-limit-toggle">
-                                <input type="checkbox" checked={Boolean(activeThread.usageLimitAutoResume)} onChange={(e) => onToggleAutoResume(activeThread.id, e.target.checked)} />
+                                <input
+                                    type="checkbox"
+                                    checked={Boolean(activeThread.usageLimitAutoResume)}
+                                    onChange={(e) =>
+                                        onToggleAutoResume(activeThread.id, e.target.checked)
+                                    }
+                                />
                                 <span>{t("Auto-resume")}</span>
                             </label>
                         )}
                     </div>
                 )}
                 {selToolbar && (
-                    <div className="selection-toolbar" data-testid="selection-toolbar" style={{ top: selToolbar.top, left: selToolbar.left }} onMouseDown={(e) => e.preventDefault()}>
-                        <button type="button" className="selection-toolbar-btn" onClick={() => useSelQuote(false)}>{t("Cite")}</button>
-                        <button type="button" className="selection-toolbar-btn" onClick={() => useSelQuote(true)}>{t("Ask in side chat")}</button>
+                    <div
+                        className="selection-toolbar"
+                        data-testid="selection-toolbar"
+                        style={{ top: selToolbar.top, left: selToolbar.left }}
+                        onMouseDown={(e) => e.preventDefault()}
+                    >
+                        <button
+                            type="button"
+                            className="selection-toolbar-btn"
+                            onClick={() => useSelQuote(false)}
+                        >
+                            {t("Cite")}
+                        </button>
+                        <button
+                            type="button"
+                            className="selection-toolbar-btn"
+                            onClick={() => useSelQuote(true)}
+                        >
+                            {t("Ask in side chat")}
+                        </button>
                     </div>
                 )}
                 <FindBar
@@ -961,11 +1122,15 @@ export function ChatView(p: ChatViewProps) {
                             toolSurfaceStats={toolSurfaceStats ?? threadDetail?.toolSurfaceStats}
                             preparedCompactionReady={threadDetail?.preparedCompactionReady}
                             executionMode={effExecMode}
-                            enableProgrammaticToolCalling={gs.enableProgrammaticToolCalling === true}
+                            enableProgrammaticToolCalling={
+                                gs.enableProgrammaticToolCalling === true
+                            }
                             onChangeExecutionMode={(m) => onChangeExecutionMode(activeThread.id, m)}
                             onSelectThread={onSelectThread}
                             onRegenerateTitle={
-                                onRegenerateTitle ? () => onRegenerateTitle(activeThread.id) : undefined
+                                onRegenerateTitle
+                                    ? () => onRegenerateTitle(activeThread.id)
+                                    : undefined
                             }
                             onLoadThreadPorts={onLoadThreadPorts}
                         />
@@ -994,7 +1159,8 @@ export function ChatView(p: ChatViewProps) {
                                     testId="load-older-items-btn"
                                     disabled={loadingOlder}
                                     onClick={() => {
-                                        const beforeSeq = threadDetail.oldestItemSeq ?? items[0]?.seq ?? 0;
+                                        const beforeSeq =
+                                            threadDetail.oldestItemSeq ?? items[0]?.seq ?? 0;
                                         if (!beforeSeq || loadingOlder) return;
                                         if (transcriptRef.current) {
                                             stickyRef.current = false;
@@ -1005,7 +1171,9 @@ export function ChatView(p: ChatViewProps) {
                                             };
                                         }
                                         setLoadingOlder(true);
-                                        void Promise.resolve(onLoadOlderItems(activeThread.id, beforeSeq)).finally(() => setLoadingOlder(false));
+                                        void Promise.resolve(
+                                            onLoadOlderItems(activeThread.id, beforeSeq),
+                                        ).finally(() => setLoadingOlder(false));
                                     }}
                                 >
                                     {loadingOlder ? t("Loading...") : t("Load earlier messages")}
@@ -1058,7 +1226,9 @@ export function ChatView(p: ChatViewProps) {
                                         onOpenDiffTab={stableOpenDiffSheet}
                                         onRollbackTurn={handleRollbackTurn}
                                         onForkFromTurn={handleForkFromTurn}
-                                        onEditFromTurn={onEditAndResend ? handleEditFromTurn : undefined}
+                                        onEditFromTurn={
+                                            onEditAndResend ? handleEditFromTurn : undefined
+                                        }
                                         onSendPrompt={handleSendPrompt}
                                         onOpenFile={stableOpenFile}
                                         onRunCommand={stableRunCommand}
@@ -1084,7 +1254,9 @@ export function ChatView(p: ChatViewProps) {
                                     className="step-notice step-notice--error"
                                     role="alert"
                                 >
-                                    <span>{t("Turn failed: {error}", { error: turn.error ?? "" })}</span>
+                                    <span>
+                                        {t("Turn failed: {error}", { error: turn.error ?? "" })}
+                                    </span>
                                 </div>
                             ))}
                     </div>
@@ -1134,8 +1306,16 @@ export function ChatView(p: ChatViewProps) {
                     )}
                     {editTarget && (
                         <div className="composer-edit-banner" data-testid="composer-edit-banner">
-                            <span>{t(editTarget.restoreFiles ? "Editing earlier message (will restore worktree files)" : "Editing earlier message (conversation only)")}</span>
-                            <Btn size="xs" variant="ghost" onClick={() => setEditTarget(undefined)}>{t("Cancel")}</Btn>
+                            <span>
+                                {t(
+                                    editTarget.restoreFiles
+                                        ? "Editing earlier message (will restore worktree files)"
+                                        : "Editing earlier message (conversation only)",
+                                )}
+                            </span>
+                            <Btn size="xs" variant="ghost" onClick={() => setEditTarget(undefined)}>
+                                {t("Cancel")}
+                            </Btn>
                         </div>
                     )}
                     <ChatComposer
@@ -1211,7 +1391,13 @@ export function ChatView(p: ChatViewProps) {
                             if (editTarget && onEditAndResend) {
                                 const { turnId, restoreFiles } = editTarget;
                                 setEditTarget(undefined);
-                                onEditAndResend({ threadId: activeThread.id, turnId, message: msg, restoreFiles, ...(atts?.length ? { attachments: atts } : {}) });
+                                onEditAndResend({
+                                    threadId: activeThread.id,
+                                    turnId,
+                                    message: msg,
+                                    restoreFiles,
+                                    ...(atts?.length ? { attachments: atts } : {}),
+                                });
                                 return;
                             }
                             onSendMessage(activeThread.id, msg, mode, effExecMode, atts);

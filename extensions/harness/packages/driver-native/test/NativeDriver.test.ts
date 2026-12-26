@@ -2109,9 +2109,23 @@ test("NativeDriver: Anthropic promptCacheExpiresAt, generateText, and ui_render 
     ] as const) {
         const before = Date.now();
         const drv = new NativeDriver(
-            mkCh([td("ok"), { type: "usage", inputTokens: 300, outputTokens: 10, cachedTokens: 50, cacheCreationTokens: createTok }, DONE]),
+            mkCh([
+                td("ok"),
+                {
+                    type: "usage",
+                    inputTokens: 300,
+                    outputTokens: 10,
+                    cachedTokens: 50,
+                    cacheCreationTokens: createTok,
+                },
+                DONE,
+            ]),
         );
-        const { res, events } = await runTurn(drv, { thread: mkThread("t-cache"), inputText: "hi" }, { apiProtocol: proto });
+        const { res, events } = await runTurn(
+            drv,
+            { thread: mkThread("t-cache"), inputText: "hi" },
+            { apiProtocol: proto },
+        );
         const uEv = evOf(events, "token_usage")[0];
         ok(uEv);
         eq(uEv.cacheCreationTokens, createTok);
@@ -2126,21 +2140,39 @@ test("NativeDriver: Anthropic promptCacheExpiresAt, generateText, and ui_render 
     const oai = mkInst({ id: "n-gen", apiProtocol: "openai-responses", model: "gpt-5.4" });
     const genDrv = new NativeDriver(mkCh([td("  Concise title \n"), DONE], genReqs));
     eq(await genDrv.generateText(oai, "Summarize", "Be brief"), "Concise title");
-    deq([genReqs[0]?.maxTokens, genReqs[0]?.reasoningEffort, genReqs[0]?.tools.length], [256, "none", 0]);
+    deq(
+        [genReqs[0]?.maxTokens, genReqs[0]?.reasoningEffort, genReqs[0]?.tools.length],
+        [256, "none", 0],
+    );
     eq(await genDrv.generateText({ ...oai, apiProtocol: "mock" }, "Summarize"), undefined);
     eq(await new NativeDriver({ env: {} }).generateText(oai, "Summarize"), undefined);
     const errDrv = new NativeDriver({
-        channelFactory: () => ({ async *stream(): AsyncIterable<ModelStreamChunk> { if (Date.now() < 0) yield DONE; throw new Error("boom"); } }),
+        channelFactory: () => ({
+            async *stream(): AsyncIterable<ModelStreamChunk> {
+                if (Date.now() < 0) yield DONE;
+                throw new Error("boom");
+            },
+        }),
     });
     eq(await errDrv.generateText(oai, "Summarize"), undefined);
 
     const mkUi = (ov: { plainText?: string; summary?: string; title?: string }): StepItem => ({
-        kind: "ui_render", id: "ui-1", ...baseItem(1),
+        kind: "ui_render",
+        id: "ui-1",
+        ...baseItem(1),
         ...(ov.plainText !== undefined ? { plainText: ov.plainText } : {}),
-        spec: { ...(ov.title ? { title: ov.title } : {}), ...(ov.summary ? { summary: ov.summary } : {}), root: { type: "text", text: "x" } },
+        spec: {
+            ...(ov.title ? { title: ov.title } : {}),
+            ...(ov.summary ? { summary: ov.summary } : {}),
+            root: { type: "text", text: "x" },
+        },
     });
     for (const [ov, compactLine, verboseLine] of [
-        [{ plainText: "Revenue up 20%", summary: "Sum", title: "T" }, "- UI: Revenue up 20%", "UI: Revenue up 20%"],
+        [
+            { plainText: "Revenue up 20%", summary: "Sum", title: "T" },
+            "- UI: Revenue up 20%",
+            "UI: Revenue up 20%",
+        ],
         [{ summary: "Latency chart", title: "T" }, "- UI: Latency chart", "UI: Latency chart"],
         [{ title: "Build Status" }, "- UI: Build Status", "UI: Build Status"],
         [{}, "- UI: [UI]", "UI: [UI]"],
@@ -2149,5 +2181,9 @@ test("NativeDriver: Anthropic promptCacheExpiresAt, generateText, and ui_render 
         eq(formatStepItemLine(item, false), compactLine);
         eq(formatStepItemLine(item, true), verboseLine);
     }
-    ok(compileContext([mkUi({ title: "Metrics" })]).messages.some((m) => m.content.includes("[UI] Metrics")));
+    ok(
+        compileContext([mkUi({ title: "Metrics" })]).messages.some((m) =>
+            m.content.includes("[UI] Metrics"),
+        ),
+    );
 });

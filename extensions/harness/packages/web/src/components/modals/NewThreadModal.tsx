@@ -96,15 +96,26 @@ function NewThreadForm({
 
     const parallelChoices = useMemo(() => {
         const seen = new Set<string>();
-        return drivers.filter((e) => e.config.enabled).flatMap((drv) => {
-            const models = drv.models?.length ? drv.models.map((m) => ({ id: m.id, label: m.label || m.id })) : [{ id: drv.config.model ?? "", label: drv.config.model || drv.config.name }];
-            return models.slice(0, 4).flatMap((m) => {
-                const key = `${drv.config.id}::${m.id}`;
-                if (seen.has(key)) return [];
-                seen.add(key);
-                return [{ key, driverInstanceId: drv.config.id, model: m.id || undefined, label: m.id ? `${drv.config.name} · ${m.label}` : drv.config.name }];
+        return drivers
+            .filter((e) => e.config.enabled)
+            .flatMap((drv) => {
+                const models = drv.models?.length
+                    ? drv.models.map((m) => ({ id: m.id, label: m.label || m.id }))
+                    : [{ id: drv.config.model ?? "", label: drv.config.model || drv.config.name }];
+                return models.slice(0, 4).flatMap((m) => {
+                    const key = `${drv.config.id}::${m.id}`;
+                    if (seen.has(key)) return [];
+                    seen.add(key);
+                    return [
+                        {
+                            key,
+                            driverInstanceId: drv.config.id,
+                            model: m.id || undefined,
+                            label: m.id ? `${drv.config.name} · ${m.label}` : drv.config.name,
+                        },
+                    ];
+                });
             });
-        });
     }, [drivers]);
 
     useEffect(() => {
@@ -272,19 +283,41 @@ function NewThreadForm({
                             options: approvalOpts,
                         }),
                     ],
-                    field("worktree", t("Create dedicated Git worktree branch"), { type: "switch", disabled: d.multiModel }),
-                    parallelChoices.length >= 2 && field("multiModel", t("Multi-model parallel launch (isolated worktrees)"), { type: "switch", id: "thread-multi-model" }),
+                    field("worktree", t("Create dedicated Git worktree branch"), {
+                        type: "switch",
+                        disabled: d.multiModel,
+                    }),
+                    parallelChoices.length >= 2 &&
+                        field("multiModel", t("Multi-model parallel launch (isolated worktrees)"), {
+                            type: "switch",
+                            id: "thread-multi-model",
+                        }),
                 ]}
             />
             {d.multiModel && (
                 <div className="parallel-model-picker" data-testid="parallel-model-picker">
-                    <div className="ui-field-hint">{t("Select 2 or more models to launch in parallel under a shared group:")}</div>
+                    <div className="ui-field-hint">
+                        {t("Select 2 or more models to launch in parallel under a shared group:")}
+                    </div>
                     <div className="parallel-model-list">
                         {parallelChoices.map((c) => {
                             const checked = d.selectedKeys.includes(c.key);
                             return (
-                                <label key={c.key} className={`parallel-model-chip${checked ? " parallel-model-chip--active" : ""}`}>
-                                    <input type="checkbox" checked={checked} onChange={() => patch({ selectedKeys: checked ? d.selectedKeys.filter((k) => k !== c.key) : [...d.selectedKeys, c.key] })} />
+                                <label
+                                    key={c.key}
+                                    className={`parallel-model-chip${checked ? " parallel-model-chip--active" : ""}`}
+                                >
+                                    <input
+                                        type="checkbox"
+                                        checked={checked}
+                                        onChange={() =>
+                                            patch({
+                                                selectedKeys: checked
+                                                    ? d.selectedKeys.filter((k) => k !== c.key)
+                                                    : [...d.selectedKeys, c.key],
+                                            })
+                                        }
+                                    />
                                     <span>{c.label}</span>
                                 </label>
                             );
@@ -310,7 +343,11 @@ function NewThreadForm({
                     variant="primary"
                     size="sm"
                     type="submit"
-                    disabled={!projects.length || action.busy || (d.multiModel && d.selectedKeys.length < 2)}
+                    disabled={
+                        !projects.length ||
+                        action.busy ||
+                        (d.multiModel && d.selectedKeys.length < 2)
+                    }
                 >
                     {action.busy
                         ? t("Starting...")

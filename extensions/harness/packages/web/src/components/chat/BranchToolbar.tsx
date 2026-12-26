@@ -495,7 +495,9 @@ export function BranchToolbar({
                             <div className="branch-popover-list" role="listbox">
                                 {!opts.length ? (
                                     <div className="branch-popover-empty">
-                                        {vcsLoading ? t("Loading branches...") : t("No branches found.")}
+                                        {vcsLoading
+                                            ? t("Loading branches...")
+                                            : t("No branches found.")}
                                     </div>
                                 ) : (
                                     <>

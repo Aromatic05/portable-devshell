@@ -59,7 +59,9 @@ export function ShortcutsModal({ open, onClose }: ShortcutsModalProps) {
                             <div className="shortcuts-list">
                                 {group.items.map((item) => (
                                     <div key={item.description} className="shortcuts-row">
-                                        <span className="shortcuts-desc">{t(item.description)}</span>
+                                        <span className="shortcuts-desc">
+                                            {t(item.description)}
+                                        </span>
                                         <span className="shortcuts-keys">
                                             {item.keys.map((key, idx) => (
                                                 <span key={key} className="shortcuts-key-part">

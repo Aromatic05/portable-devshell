@@ -355,8 +355,20 @@ export class HarnessClient {
     abortThread = this.cmdId("thread.abort", "threadId");
     terminateThread = (threadId: string, reason?: string, o?: SendCommandOptions) =>
         this.sendCommand({ type: "thread.terminate", threadId, ...compactObj({ reason }) }, o);
-    rollbackThread = (threadId: string, turnId: string, o?: SendCommandOptions & { restoreFiles?: boolean }) =>
-        this.sendCommand({ type: "thread.rollback", threadId, turnId, ...compactObj({ restoreFiles: o?.restoreFiles }) }, o);
+    rollbackThread = (
+        threadId: string,
+        turnId: string,
+        o?: SendCommandOptions & { restoreFiles?: boolean },
+    ) =>
+        this.sendCommand(
+            {
+                type: "thread.rollback",
+                threadId,
+                turnId,
+                ...compactObj({ restoreFiles: o?.restoreFiles }),
+            },
+            o,
+        );
     editAndResend = this.cmd("thread.edit_and_resend");
     settleThread = (threadId: string, unsettle?: boolean, o?: SendCommandOptions) =>
         this.sendCommand({ type: "thread.settle", threadId, ...compactObj({ unsettle }) }, o);
@@ -379,7 +391,11 @@ export class HarnessClient {
         o?: SendCommandOptions,
     ) =>
         this.sendCommand(
-            { type: "thread.fork", threadId, ...compactObj(typeof opts === "string" ? { title: opts } : (opts ?? {})) },
+            {
+                type: "thread.fork",
+                threadId,
+                ...compactObj(typeof opts === "string" ? { title: opts } : (opts ?? {})),
+            },
             o,
         );
     clearThread = this.cmdId("thread.clear", "threadId");
@@ -630,19 +646,29 @@ export class HarnessClient {
         beforeSeq: number,
         limit = 80,
     ): Promise<{ items: StepItem[]; hasMore: boolean; oldestSeq?: number }> {
-        const data = (await this.fetchJson(buildQueryPath(this.threadPath(threadId, "/items"), { beforeSeq, limit }))) as {
+        const data = (await this.fetchJson(
+            buildQueryPath(this.threadPath(threadId, "/items"), { beforeSeq, limit }),
+        )) as {
             items?: StepItem[];
             hasMore?: boolean;
             oldestSeq?: number;
         };
-        const [items, hasMore] = [Array.isArray(data.items) ? data.items : [], Boolean(data.hasMore)];
+        const [items, hasMore] = [
+            Array.isArray(data.items) ? data.items : [],
+            Boolean(data.hasMore),
+        ];
         if (items.length || !hasMore)
-            this.updateState(prependOlderThreadItems(this.state, threadId, items, hasMore, data.oldestSeq));
+            this.updateState(
+                prependOlderThreadItems(this.state, threadId, items, hasMore, data.oldestSeq),
+            );
         return { items, hasMore, ...compactObj({ oldestSeq: data.oldestSeq }) };
     }
 
     getThreadPorts = async (threadId: string): Promise<ListeningPortEntry[]> =>
-        unwrapList<ListeningPortEntry>(await this.fetchJson(this.threadPath(threadId, "/ports")), "ports");
+        unwrapList<ListeningPortEntry>(
+            await this.fetchJson(this.threadPath(threadId, "/ports")),
+            "ports",
+        );
 
     async getThreadDiff(
         threadId: string,

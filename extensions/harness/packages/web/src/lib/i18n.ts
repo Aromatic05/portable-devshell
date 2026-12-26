@@ -54,7 +54,10 @@ const makeT =
             : raw;
     };
 
-const T_BY_LOCALE: Record<Locale, (key: string, params?: Record<string, string | number>) => string> = {
+const T_BY_LOCALE: Record<
+    Locale,
+    (key: string, params?: Record<string, string | number>) => string
+> = {
     en: makeT("en"),
     "zh-CN": makeT("zh-CN"),
 };
@@ -316,7 +319,8 @@ const ZH: Record<string, string> = {
     "Load earlier messages": "加载更早消息",
     "Turn failed: {error}": "本轮执行失败：{error}",
     "Scroll to bottom": "回到底部",
-    "Editing earlier message (will restore worktree files)": "正在编辑历史消息（将同时恢复 Worktree 文件）",
+    "Editing earlier message (will restore worktree files)":
+        "正在编辑历史消息（将同时恢复 Worktree 文件）",
     "Editing earlier message (conversation only)": "正在编辑历史消息（仅修改对话）",
     "Conversation transcript": "对话记录",
     "Open Project Settings for {name}": "打开 {name} 的项目设置",
@@ -329,7 +333,8 @@ const ZH: Record<string, string> = {
     "This session has ended": "当前会话已结束",
     "{suggestion}  (Tab to accept)": "{suggestion}  (按 Tab 采纳)",
     "Ask anything... (/, $, @)": "输入任何问题… (/, $, @)",
-    "Ask anything... Type / commands, $ skills, or @ files": "输入任何问题… 输入 / 命令、$ 技能或 @ 文件",
+    "Ask anything... Type / commands, $ skills, or @ files":
+        "输入任何问题… 输入 / 命令、$ 技能或 @ 文件",
     "Drop files to attach": "拖放文件以添加附件",
     "Dismiss upload error": "关闭上传错误",
     "Attach file": "添加附件",
@@ -349,7 +354,8 @@ const ZH: Record<string, string> = {
     "{send} to queue": "{send} 加入队列",
     "Local copy": "本地工作副本",
     "Permission and sandbox settings": "权限与沙盒设置",
-    "Custom permissions & DevShell mode (differs from global defaults)": "自定义权限与 DevShell 模式（不同于全局默认）",
+    "Custom permissions & DevShell mode (differs from global defaults)":
+        "自定义权限与 DevShell 模式（不同于全局默认）",
     "Change approval profile & DevShell tools mode": "修改审批策略与 DevShell 工具模式",
     "Failed to upload attachment.": "附件上传失败。",
     "Attach workspace file reference": "附加工作区文件引用",
@@ -404,7 +410,8 @@ const ZH: Record<string, string> = {
     "Add to favorites": "添加到收藏",
     "Thinking Level": "思考强度",
     "Thinking level": "思考强度",
-    "Enable and configure this provider to adjust thinking levels.": "启用并配置此提供方后可调整思考强度。",
+    "Enable and configure this provider to adjust thinking levels.":
+        "启用并配置此提供方后可调整思考强度。",
     "Reasoning effort controls are not exposed by this model.": "当前模型未提供思考强度控制。",
     "Clamped from {from} to {to} for this model.": "当前模型已将思考强度从 {from} 调整为 {to}。",
     "This provider is disabled in Harness settings.": "此提供方已在 Harness 设置中禁用。",
@@ -478,7 +485,8 @@ const ZH: Record<string, string> = {
     "Project-wide rule persisted across future sessions in this project":
         "保存为项目级规则，后续会话自动生效",
     "Edit queued message": "编辑排队消息",
-    "Shift+Enter newline · ⌘/Ctrl+Enter save · Esc cancel": "Shift+Enter 换行 · ⌘/Ctrl+Enter 保存 · Esc 取消",
+    "Shift+Enter newline · ⌘/Ctrl+Enter save · Esc cancel":
+        "Shift+Enter 换行 · ⌘/Ctrl+Enter 保存 · Esc 取消",
     "Send now": "立即发送",
     "Authentication required": "需要身份验证",
     "Reconnecting to daemon...": "正在重新连接守护进程...",
@@ -754,14 +762,16 @@ const ZH: Record<string, string> = {
     "Close terminal drawer": "关闭终端抽屉",
     "Terminal output": "终端输出",
     "Select a session to run workspace commands.": "请选择一个会话以运行工作区命令。",
-    "Interactive shell connected. Type a command below...": "交互式 Shell 已连接，请在下方输入命令...",
+    "Interactive shell connected. Type a command below...":
+        "交互式 Shell 已连接，请在下方输入命令...",
     "Run a shell command in this workspace...": "在当前工作区运行 Shell 命令...",
     running: "运行中",
     "Shell exited.": "Shell 已退出。",
     "Shell exited with code {code}.": "Shell 已退出（退出码 {code}）。",
     "Terminal command": "终端命令",
     "No active workspace": "无活跃工作区",
-    "Send input to shell (↑/↓ history, Ctrl+C interrupt)...": "向 Shell 发送输入（↑/↓ 历史记录，Ctrl+C 中断）...",
+    "Send input to shell (↑/↓ history, Ctrl+C interrupt)...":
+        "向 Shell 发送输入（↑/↓ 历史记录，Ctrl+C 中断）...",
     "Type a command and press Enter...": "输入命令并按回车执行...",
 
     // WorkspaceSheet
@@ -867,7 +877,8 @@ const ZH: Record<string, string> = {
     "Toggle Terminal Drawer": "切换终端抽屉",
     "Open or close bottom workspace terminal": "打开或关闭底部工作区终端",
     "Toggle Workspace Sheet": "切换工作区面板",
-    "Open multi-tab Diff, Files, Subagents, and Tools sheet": "打开包含 Diff、文件、子代理与工具的多标签面板",
+    "Open multi-tab Diff, Files, Subagents, and Tools sheet":
+        "打开包含 Diff、文件、子代理与工具的多标签面板",
     "Toggle Sidebar": "切换侧边栏",
     "Collapse or expand workspace sidebar": "收起或展开工作区侧边栏",
     "Keyboard Shortcuts": "快捷键",
@@ -976,7 +987,8 @@ const ZH: Record<string, string> = {
     // SettingsModal & ProjectSettingsEditor
     Language: "语言 / Language",
     "Interface language": "界面显示语言",
-    "Switch WebUI display language immediately without reloading.": "即时切换 WebUI 显示语言，无需刷新页面。",
+    "Switch WebUI display language immediately without reloading.":
+        "即时切换 WebUI 显示语言，无需刷新页面。",
     General: "通用",
     Providers: "提供方",
     Automation: "自动化",
@@ -1014,7 +1026,8 @@ const ZH: Record<string, string> = {
         "当上下文窗口使用率超过该比例时自动触发压缩。",
     "Compaction, Titles & Power": "压缩、标题与电源管理",
     "Idle Compaction Mode": "空闲自动压缩模式",
-    "Prepare or run context compaction while a session sits idle.": "在会话空闲期间预处理或执行上下文压缩。",
+    "Prepare or run context compaction while a session sits idle.":
+        "在会话空闲期间预处理或执行上下文压缩。",
     "Before cache expiry": "缓存过期前",
     "On return": "返回会话时",
     "Idle Compaction Min Tokens": "空闲压缩最小 Token 数",
@@ -1047,7 +1060,8 @@ const ZH: Record<string, string> = {
     "Keybinding used to submit messages from the composer.": "在输入框中提交消息的快捷键方式。",
     "Send on Enter; Shift+Enter inserts newline": "Enter 发送，Shift+Enter 换行",
     "Ctrl/⌘+Enter for multiline": "多行时使用 Ctrl/⌘+Enter",
-    "Enter sends single line; Ctrl/⌘+Enter sends multiline": "单行按 Enter 发送，多行按 Ctrl/⌘+Enter 发送",
+    "Enter sends single line; Ctrl/⌘+Enter sends multiline":
+        "单行按 Enter 发送，多行按 Ctrl/⌘+Enter 发送",
     "Ctrl/⌘+Enter always": "始终使用 Ctrl/⌘+Enter",
     "Always require Ctrl/⌘+Enter to send": "始终需要按 Ctrl/⌘+Enter 发送",
     "Follow-up while Running": "运行中发送消息行为",
@@ -1067,19 +1081,23 @@ const ZH: Record<string, string> = {
     "Zen mode": "禅模式",
     "Minimal prose-only transcript": "极简模式，仅显示对话正文",
     "Chat Column Width": "对话栏宽度",
-    "Maximum reading width of messages and transcript blocks.": "消息与对话记录区域的最大阅读宽度。",
+    "Maximum reading width of messages and transcript blocks.":
+        "消息与对话记录区域的最大阅读宽度。",
     Comfortable: "适中",
     Wide: "宽屏",
     "Full width": "铺满宽度",
     "Diff Layout": "Diff 默认布局",
-    "Default presentation of code diffs in the workspace inspector.": "工作区代码差异面板的默认展示方式。",
+    "Default presentation of code diffs in the workspace inspector.":
+        "工作区代码差异面板的默认展示方式。",
     "Ignore Whitespace in Diffs": "Diff 忽略空白变更",
     "Hide whitespace-only line changes in diff panes.": "在 Diff 视图中隐藏仅空白字符的变更。",
     "Code Word Wrap": "代码自动换行",
-    "Wrap long lines inside code blocks and diff views.": "在代码块和 Diff 视图中自动折行显示长行。",
+    "Wrap long lines inside code blocks and diff views.":
+        "在代码块和 Diff 视图中自动折行显示长行。",
     "Notifications & Safety": "通知与安全确认",
     Notifications: "通知方式",
-    "Alert when a background run finishes or needs your approval.": "后台运行完成或需要审批时提醒你。",
+    "Alert when a background run finishes or needs your approval.":
+        "后台运行完成或需要审批时提醒你。",
     "No desktop or audio notifications": "不发送桌面通知或提示音",
     Desktop: "桌面通知",
     "System notification banners": "系统桌面通知横幅",
@@ -1094,7 +1112,8 @@ const ZH: Record<string, string> = {
     "Ask for confirmation before permanently deleting a conversation thread.":
         "永久删除会话前弹出确认提示。",
     "Confirm before closing terminal": "关闭终端前确认",
-    "Prompt before terminating an active workspace terminal drawer.": "关闭活跃的工作区终端抽屉前提示确认。",
+    "Prompt before terminating an active workspace terminal drawer.":
+        "关闭活跃的工作区终端抽屉前提示确认。",
     "Timestamp Format": "时间显示格式",
     "Clock display format for message and run timestamps.": "消息与运行记录的时间戳格式。",
     Locale: "跟随系统",
@@ -1167,7 +1186,8 @@ const ZH: Record<string, string> = {
     "Add Variable": "添加变量",
     "Models & Custom Models": "模型与自定义模型",
     "({count} discovered)": "（已发现 {count} 个）",
-    "Click any model to set it as this provider's Default Model.": "点击任意模型即可设为该提供方的默认模型。",
+    "Click any model to set it as this provider's Default Model.":
+        "点击任意模型即可设为该提供方的默认模型。",
     "Refresh Models": "刷新模型",
     "Custom Model IDs": "自定义模型 ID",
     "Add custom model ID...": "添加自定义模型 ID...",
@@ -1212,7 +1232,8 @@ const ZH: Record<string, string> = {
     "Use driver default": "使用驱动默认",
     "Pick discovered model...": "选择已发现的模型...",
     "Default new sessions to isolated Git worktrees": "新建会话默认使用隔离的 Git Worktree",
-    "Automatically create a dedicated worktree branch per session.": "为每个会话自动创建独立的 Worktree 分支。",
+    "Automatically create a dedicated worktree branch per session.":
+        "为每个会话自动创建独立的 Worktree 分支。",
     "Base Branch / Ref": "基准分支 / Ref",
     "Save Project Settings": "保存项目设置",
     "Project settings saved": "项目设置已保存",
@@ -1272,7 +1293,8 @@ const ZH: Record<string, string> = {
     "Leave workspace blank to use the remote instance's default home directory.":
         "工作区留空时将默认使用远程实例的主目录。",
     Attach: "关联",
-    "Select or enter a DevShell instance name to attach.": "请选择或输入要关联的 DevShell 实例名称。",
+    "Select or enter a DevShell instance name to attach.":
+        "请选择或输入要关联的 DevShell 实例名称。",
     "Primary workspace is already attached.": "主工作区已在关联列表中。",
     "That environment is already attached to this project.": "该运行环境已关联到此项目。",
     "Environment attached": "运行环境已关联",
@@ -1321,7 +1343,8 @@ const ZH: Record<string, string> = {
         "在机器人管理视图中配置机器人会话、事件触发器以及 Telegram、飞书、Discord 和 Webhook 通道。",
     "Manage Bots →": "管理机器人 →",
     "Bot Channels": "机器人通道",
-    "Connected IM adapters and outbound webhook channels ({count}).": "已连接的 IM 适配器与出站 Webhook 通道 ({count})。",
+    "Connected IM adapters and outbound webhook channels ({count}).":
+        "已连接的 IM 适配器与出站 Webhook 通道 ({count})。",
     "Open Bots Manager": "打开机器人管理",
     "No IM or webhook channels configured.": "暂未配置 IM 或 Webhook 通道。",
     Idle: "空闲",

@@ -612,7 +612,9 @@ export function ModelPickerPopover({
                             <button
                                 type="button"
                                 className="model-picker-refresh-btn"
-                                aria-label={t("Refresh models for {name}", { name: refTgt.config.name })}
+                                aria-label={t("Refresh models for {name}", {
+                                    name: refTgt.config.name,
+                                })}
                                 title={t("Refresh models for {name}", { name: refTgt.config.name })}
                                 disabled={refreshing}
                                 onClick={() => {
@@ -750,7 +752,9 @@ export function ModelPickerPopover({
                                                         : `Favorite ${descriptor.id}`
                                                 }
                                                 title={
-                                                    isFav ? t("Remove favorite") : t("Add to favorites")
+                                                    isFav
+                                                        ? t("Remove favorite")
+                                                        : t("Add to favorites")
                                                 }
                                                 onClick={(e) => {
                                                     e.stopPropagation();

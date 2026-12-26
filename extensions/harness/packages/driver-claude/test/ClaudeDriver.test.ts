@@ -601,7 +601,12 @@ test("StreamJson parseUsage, stream_usage, parseModelUsageContextWindow, control
         const res = await driver.runTurn(mkInst(), context);
         eq(res.status, "completed");
         const { promptCacheExpiresAt: exp, ...usage } = res.tokenUsage ?? {};
-        deq(usage, { inputTokens: 1950, outputTokens: 340, cachedTokens: 500, cacheCreationTokens: 250 });
+        deq(usage, {
+            inputTokens: 1950,
+            outputTokens: 340,
+            cachedTokens: 500,
+            cacheCreationTokens: 250,
+        });
         ok(exp);
         eq(ofType(events, "driver_metadata_discovered")[0]?.contextWindow, 1_000_000);
         eq(ofType(events, "rate_limit_update")[0]?.limits.windows[0]?.usedPercent, 35);
@@ -877,8 +882,20 @@ test("ClaudeCodeDriver reuses warm persistent process across turns and cleans up
     deq(
         u1.slice(0, 2).map(({ promptCacheExpiresAt: _exp, ...rest }) => rest),
         [
-            { type: "token_usage", inputTokens: 650, outputTokens: 1, cachedTokens: 500, cacheCreationTokens: 50 },
-            { type: "token_usage", inputTokens: 650, outputTokens: 20, cachedTokens: 500, cacheCreationTokens: 50 },
+            {
+                type: "token_usage",
+                inputTokens: 650,
+                outputTokens: 1,
+                cachedTokens: 500,
+                cacheCreationTokens: 50,
+            },
+            {
+                type: "token_usage",
+                inputTokens: 650,
+                outputTokens: 20,
+                cachedTokens: 500,
+                cacheCreationTokens: 50,
+            },
         ],
     );
     ok(u1[0]?.promptCacheExpiresAt && u1[1]?.promptCacheExpiresAt);
@@ -957,8 +974,14 @@ test("ClaudeCodeDriver emits plan_updated from TodoWrite/TaskCreate/TaskUpdate a
 });
 
 test("ClaudeCodeDriver cache TTL inference, rateLimitResetAt, compactConversation, and forkSession", async () => {
-    const onUser = (fn: (p: FakeProc, m: Rec) => void): D.ProcessSpawner => () =>
-        new FakeProc({ onLine: (m, p) => { if (m.type === "user") fn(p, m); } });
+    const onUser =
+        (fn: (p: FakeProc, m: Rec) => void): D.ProcessSpawner =>
+        () =>
+            new FakeProc({
+                onLine: (m, p) => {
+                    if (m.type === "user") fn(p, m);
+                },
+            });
 
     for (const [label, extraEnv, createTok, expectedTtl] of [
         ["api key -> 5m TTL", { ANTHROPIC_API_KEY: "sk-ant" }, 120, 300_000],
@@ -968,7 +991,9 @@ test("ClaudeCodeDriver cache TTL inference, rateLimitResetAt, compactConversatio
         const before = Date.now();
         const drv = mkDriver(
             onUser((p) => {
-                p.raw(`{"type":"result","subtype":"success","session_id":"s-ttl","result":"ok","usage":{"input_tokens":10,"output_tokens":5,"cache_read_input_tokens":90,"cache_creation_input_tokens":${createTok}}}`);
+                p.raw(
+                    `{"type":"result","subtype":"success","session_id":"s-ttl","result":"ok","usage":{"input_tokens":10,"output_tokens":5,"cache_read_input_tokens":90,"cache_creation_input_tokens":${createTok}}}`,
+                );
                 p.finish(0);
             }),
             { baseEnv: { PATH: "/usr/bin", ...extraEnv } },
@@ -977,16 +1002,40 @@ test("ClaudeCodeDriver cache TTL inference, rateLimitResetAt, compactConversatio
         const res = await drv.runTurn(mkInst({ envKeys: Object.keys(extraEnv) }), context);
         const ev = ofType(events, "token_usage")[0];
         eq(ev?.cacheCreationTokens, createTok, label);
-        if (expectedTtl === null) deq([ev?.promptCacheExpiresAt, res.tokenUsage?.promptCacheExpiresAt], [undefined, undefined], label);
-        else { const d = Date.parse(ev?.promptCacheExpiresAt ?? "") - before; ok(d >= expectedTtl - 5_000 && d <= expectedTtl + 10_000, label); }
+        if (expectedTtl === null)
+            deq(
+                [ev?.promptCacheExpiresAt, res.tokenUsage?.promptCacheExpiresAt],
+                [undefined, undefined],
+                label,
+            );
+        else {
+            const d = Date.parse(ev?.promptCacheExpiresAt ?? "") - before;
+            ok(d >= expectedTtl - 5_000 && d <= expectedTtl + 10_000, label);
+        }
         await drv.dispose();
     }
 
     for (const [frames, expectedReset] of [
-        [['{"type":"rate_limit_event","rate_limit_info":{"rateLimitType":"five_hour","utilization":1,"resetsAt":"2026-12-26T18:00:00.000Z","status":"rejected"}}', '{"type":"result","subtype":"error_during_execution","is_error":true,"result":"Rate limit exceeded"}'], "2026-12-26T18:00:00.000Z"],
-        [['{"type":"result","subtype":"error_during_execution","is_error":true,"result":"429 Too Many Requests; resets at 2026-12-26T19:30:00Z"}'], "2026-12-26T19:30:00Z"],
+        [
+            [
+                '{"type":"rate_limit_event","rate_limit_info":{"rateLimitType":"five_hour","utilization":1,"resetsAt":"2026-12-26T18:00:00.000Z","status":"rejected"}}',
+                '{"type":"result","subtype":"error_during_execution","is_error":true,"result":"Rate limit exceeded"}',
+            ],
+            "2026-12-26T18:00:00.000Z",
+        ],
+        [
+            [
+                '{"type":"result","subtype":"error_during_execution","is_error":true,"result":"429 Too Many Requests; resets at 2026-12-26T19:30:00Z"}',
+            ],
+            "2026-12-26T19:30:00Z",
+        ],
     ] as const) {
-        const drv = mkDriver(onUser((p) => { frames.forEach((f) => p.raw(f)); p.finish(1); }));
+        const drv = mkDriver(
+            onUser((p) => {
+                frames.forEach((f) => p.raw(f));
+                p.finish(1);
+            }),
+        );
         const res = await drv.runTurn(mkInst(), mkCtx().context);
         deq([res.status, res.rateLimitResetAt], ["failed", expectedReset]);
         await drv.dispose();
@@ -996,8 +1045,17 @@ test("ClaudeCodeDriver cache TTL inference, rateLimitResetAt, compactConversatio
     const seenMsgs: string[] = [];
     for (const [sid, line, wantOk, wantSummary] of [
         [undefined, null, false],
-        ["sid-1", '{"type":"result","subtype":"success","session_id":"sid-1","result":"Compacted summary"}', true, "Compacted summary"],
-        ["sid-1", '{"type":"result","subtype":"error_during_execution","is_error":true,"result":"failed"}', false],
+        [
+            "sid-1",
+            '{"type":"result","subtype":"success","session_id":"sid-1","result":"Compacted summary"}',
+            true,
+            "Compacted summary",
+        ],
+        [
+            "sid-1",
+            '{"type":"result","subtype":"error_during_execution","is_error":true,"result":"failed"}',
+            false,
+        ],
     ] as ReadonlyArray<[string | undefined, string | null, boolean, string?]>) {
         const drv = mkDriver((_cmd, args) => {
             seenArgs.push(args);
@@ -1010,7 +1068,10 @@ test("ClaudeCodeDriver cache TTL inference, rateLimitResetAt, compactConversatio
                 },
             });
         });
-        deq(await drv.compactConversation(mkInst(), mkThread({ externalSessionId: sid })), wantSummary ? { compacted: wantOk, summary: wantSummary } : { compacted: wantOk });
+        deq(
+            await drv.compactConversation(mkInst(), mkThread({ externalSessionId: sid })),
+            wantSummary ? { compacted: wantOk, summary: wantSummary } : { compacted: wantOk },
+        );
         await drv.dispose();
     }
     ok(seenArgs.some((a) => a.includes("--resume") && a.includes("sid-1")));
@@ -1021,31 +1082,59 @@ test("ClaudeCodeDriver cache TTL inference, rateLimitResetAt, compactConversatio
         ["sid-src", "turn-1", false, { forked: false }],
         ["sid-src", undefined, true, { forked: true, externalSessionId: "sid-fork-1" }],
         ["sid-src", undefined, false, { forked: false }],
-    ] as ReadonlyArray<[string | undefined, string | undefined, boolean, { forked: boolean; externalSessionId?: string }]>) {
-        const drv = mkDriver(() => new FakeProc({
-            onLine: (m, p) => {
-                if (m.type !== "control_request") return;
-                if (succeed) { p.raw('{"type":"system","subtype":"init","session_id":"sid-fork-1"}'); p.finish(0); }
-                else { p.ctrlErr(m.request_id, "unsupported --fork-session"); p.finish(1); }
-            },
-        }));
-        deq(await drv.forkSession(mkInst(), mkThread({ externalSessionId: sid }), mkThread({ id: "thread-fork" }), fromTurn), expected);
+    ] as ReadonlyArray<
+        [
+            string | undefined,
+            string | undefined,
+            boolean,
+            { forked: boolean; externalSessionId?: string },
+        ]
+    >) {
+        const drv = mkDriver(
+            () =>
+                new FakeProc({
+                    onLine: (m, p) => {
+                        if (m.type !== "control_request") return;
+                        if (succeed) {
+                            p.raw('{"type":"system","subtype":"init","session_id":"sid-fork-1"}');
+                            p.finish(0);
+                        } else {
+                            p.ctrlErr(m.request_id, "unsupported --fork-session");
+                            p.finish(1);
+                        }
+                    },
+                }),
+        );
+        deq(
+            await drv.forkSession(
+                mkInst(),
+                mkThread({ externalSessionId: sid }),
+                mkThread({ id: "thread-fork" }),
+                fromTurn,
+            ),
+            expected,
+        );
         await drv.dispose();
     }
 });
 
 test("ClaudeCodeDriver emits thread_title_updated and supports generateText", async () => {
-    const titleDrv = mkDriver(() =>
-        new FakeProc({
-            onLine: (m, p) => {
-                if (m.type !== "user") return;
-                p.raw('{"type":"custom-title","customTitle":"  Refactor auth middleware  "}');
-                p.raw('{"type":"summary","summary":"Auth middleware summary"}');
-                p.raw('{"type":"system","subtype":"session_title","title":"System title update"}');
-                p.raw('{"type":"result","subtype":"success","session_id":"s-title","result":"done"}');
-                p.finish(0);
-            },
-        }),
+    const titleDrv = mkDriver(
+        () =>
+            new FakeProc({
+                onLine: (m, p) => {
+                    if (m.type !== "user") return;
+                    p.raw('{"type":"custom-title","customTitle":"  Refactor auth middleware  "}');
+                    p.raw('{"type":"summary","summary":"Auth middleware summary"}');
+                    p.raw(
+                        '{"type":"system","subtype":"session_title","title":"System title update"}',
+                    );
+                    p.raw(
+                        '{"type":"result","subtype":"success","session_id":"s-title","result":"done"}',
+                    );
+                    p.finish(0);
+                },
+            }),
     );
     const { context, events } = mkCtx();
     eq((await titleDrv.runTurn(mkInst(), context)).status, "completed");
@@ -1064,7 +1153,9 @@ test("ClaudeCodeDriver emits thread_title_updated and supports generateText", as
         seenArgs = args;
         seenEnv = opts.env;
         const p = new FakeProc();
-        p.stdin.on("data", (c: Buffer | string) => { seenStdin += c.toString(); });
+        p.stdin.on("data", (c: Buffer | string) => {
+            seenStdin += c.toString();
+        });
         p.stdin.on("end", () => {
             p.stdout.write("  Concise Thread Title \n");
             p.finish(0);
@@ -1105,7 +1196,14 @@ test("ClaudeCodeDriver emits thread_title_updated and supports generateText", as
 
     let killed = false;
     const ac = new AbortController();
-    const abortDrv = mkDriver(() => new FakeProc({ onKill: () => { killed = true; } }));
+    const abortDrv = mkDriver(
+        () =>
+            new FakeProc({
+                onKill: () => {
+                    killed = true;
+                },
+            }),
+    );
     const pending = abortDrv.generateText(mkInst(), "wait", undefined, ac.signal);
     ac.abort();
     await assert.rejects(() => pending, /Aborted/);

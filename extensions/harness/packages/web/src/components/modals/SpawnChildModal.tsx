@@ -76,7 +76,9 @@ function SpawnChildForm({
         const name = d.name.trim();
         if (!VALID_CHILD.test(name)) {
             action.setError(
-                t("Child name must start with a letter/digit and use only letters, digits, '.', '_', or '-'."),
+                t(
+                    "Child name must start with a letter/digit and use only letters, digits, '.', '_', or '-'.",
+                ),
             );
             return;
         }

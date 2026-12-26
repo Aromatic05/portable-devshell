@@ -266,10 +266,28 @@ export type HarnessCommand =
     | { type: "thread.abort"; threadId: string }
     | { type: "thread.terminate"; threadId: string; reason?: string }
     | { type: "thread.rollback"; threadId: string; turnId: string; restoreFiles?: boolean }
-    | { type: "thread.edit_and_resend"; threadId: string; turnId: string; message: string; restoreFiles?: boolean; attachments?: readonly (AttachmentRecord | AttachmentRef)[] }
+    | {
+          type: "thread.edit_and_resend";
+          threadId: string;
+          turnId: string;
+          message: string;
+          restoreFiles?: boolean;
+          attachments?: readonly (AttachmentRecord | AttachmentRef)[];
+      }
     | { type: "thread.switch_driver"; threadId: string; driverInstanceId: string; model?: string }
     | { type: "thread.move_project"; threadId: string; projectId: string }
-    | { type: "thread.fork"; threadId: string; title?: string; fromTurnId?: string; sideChat?: boolean; worktree?: boolean; driverInstanceId?: string; model?: string; groupId?: string; groupName?: string }
+    | {
+          type: "thread.fork";
+          threadId: string;
+          title?: string;
+          fromTurnId?: string;
+          sideChat?: boolean;
+          worktree?: boolean;
+          driverInstanceId?: string;
+          model?: string;
+          groupId?: string;
+          groupName?: string;
+      }
     | { type: "thread.settle"; threadId: string; unsettle?: boolean }
     | { type: "thread.regenerate_title"; threadId: string }
     | { type: "thread.clear"; threadId: string }

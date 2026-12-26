@@ -748,7 +748,8 @@ interface TurnRunnerConfig {
     warmPool: WarmProcessPool<WarmClaudeProcessHandle>;
 }
 
-const RATE_LIMIT_ERR_RE = /\b429\b|rate[\s_-]?limit|too many requests|overloaded|usage[\s_-]?limit|limit reached/iu;
+const RATE_LIMIT_ERR_RE =
+    /\b429\b|rate[\s_-]?limit|too many requests|overloaded|usage[\s_-]?limit|limit reached/iu;
 const ISO_TS_RE = /\b\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})\b/u;
 
 class ClaudeTurnRunner {
@@ -1006,7 +1007,10 @@ class ClaudeTurnRunner {
         const emit = context.emit;
         const emitUsage = (u: TokenUsage) => {
             const ttl = this.cfg.hasApiKey ? 300_000 : 3_600_000;
-            const exp = (u.cacheCreationTokens ?? 0) > 0 ? new Date(Date.now() + ttl).toISOString() : undefined;
+            const exp =
+                (u.cacheCreationTokens ?? 0) > 0
+                    ? new Date(Date.now() + ttl).toISOString()
+                    : undefined;
             this.tokenUsage = { ...u, ...compactObj({ promptCacheExpiresAt: exp }) };
             emit({ type: "token_usage", ...this.tokenUsage });
         };
@@ -1035,11 +1039,16 @@ class ClaudeTurnRunner {
                     parsed.phase === "message_start"
                         ? u
                         : {
-                              inputTokens: hi ? u.inputTokens : (prev?.inputTokens ?? u.inputTokens),
+                              inputTokens: hi
+                                  ? u.inputTokens
+                                  : (prev?.inputTokens ?? u.inputTokens),
                               outputTokens: u.outputTokens,
                               ...compactObj({
-                                  cachedTokens: (hi ? u.cachedTokens : undefined) ?? prev?.cachedTokens,
-                                  cacheCreationTokens: (hi ? u.cacheCreationTokens : undefined) ?? prev?.cacheCreationTokens,
+                                  cachedTokens:
+                                      (hi ? u.cachedTokens : undefined) ?? prev?.cachedTokens,
+                                  cacheCreationTokens:
+                                      (hi ? u.cacheCreationTokens : undefined) ??
+                                      prev?.cacheCreationTokens,
                               }),
                           };
                 emitUsage(this.stepUsage);
@@ -1136,7 +1145,8 @@ class ClaudeTurnRunner {
                 if (parsed.isError) {
                     this.resultError = parsed.errorMessage ?? "Claude turn failed";
                     if (RATE_LIMIT_ERR_RE.test(this.resultError))
-                        this.rateLimitResetAt ??= ISO_TS_RE.exec(this.resultError)?.[0] ?? this.lastRateLimitResetAt;
+                        this.rateLimitResetAt ??=
+                            ISO_TS_RE.exec(this.resultError)?.[0] ?? this.lastRateLimitResetAt;
                 } else if (!this.assistantText && parsed.resultText)
                     this.emitDelta("assistant", parsed.resultText);
                 if (!this.aborted && this.pendingSteers > 0) {
@@ -1526,48 +1536,109 @@ export class ClaudeCodeDriver implements EngineDriver {
         });
     }
 
-    async compactConversation(instance: DriverInstanceConfig, thread: ThreadRecord, signal?: AbortSignal) {
+    async compactConversation(
+        instance: DriverInstanceConfig,
+        thread: ThreadRecord,
+        signal?: AbortSignal,
+    ) {
         const sid = thread.externalSessionId;
         if (!sid || signal?.aborted) return { compacted: false };
         await this.warmPool.evict(thread.id);
         const model = thread.model ?? instance.model;
         let text = "";
         let streamed = false;
-        const args = [...BASE_STREAM_ARGS, "--resume", sid, ...(model ? ["--model", model] : []), ...(instance.args ?? [])];
+        const args = [
+            ...BASE_STREAM_ARGS,
+            "--resume",
+            sid,
+            ...(model ? ["--model", model] : []),
+            ...(instance.args ?? []),
+        ];
         return this.runResumeCmd<{ readonly compacted: boolean; readonly summary?: string }>(
-            instance, thread, { compacted: false },
-            { args, stdin: formatClaudeUserMessage("/compact"), timeoutMs: this.probeTimeoutMs * 4, signal, model },
+            instance,
+            thread,
+            { compacted: false },
+            {
+                args,
+                stdin: formatClaudeUserMessage("/compact"),
+                timeoutMs: this.probeTimeoutMs * 4,
+                signal,
+                model,
+            },
             (p, done) => {
-                if (p.kind === "stream_delta" && p.deltaType === "text") { streamed = true; text += p.delta; }
-                else if (p.kind === "assistant" && !streamed) text += p.blocks.map((b) => (b.kind === "text" ? b.text : "")).join("");
+                if (p.kind === "stream_delta" && p.deltaType === "text") {
+                    streamed = true;
+                    text += p.delta;
+                } else if (p.kind === "assistant" && !streamed)
+                    text += p.blocks.map((b) => (b.kind === "text" ? b.text : "")).join("");
                 else if (p.kind === "result")
-                    done(p.isError ? { compacted: false } : { compacted: true, ...compactObj({ summary: (text || p.resultText)?.trim() || undefined }) });
+                    done(
+                        p.isError
+                            ? { compacted: false }
+                            : {
+                                  compacted: true,
+                                  ...compactObj({
+                                      summary: (text || p.resultText)?.trim() || undefined,
+                                  }),
+                              },
+                    );
             },
         );
     }
 
-    async forkSession(instance: DriverInstanceConfig, sourceThread: ThreadRecord, _targetThread: ThreadRecord, fromTurnId?: string) {
+    async forkSession(
+        instance: DriverInstanceConfig,
+        sourceThread: ThreadRecord,
+        _targetThread: ThreadRecord,
+        fromTurnId?: string,
+    ) {
         const sid = sourceThread.externalSessionId;
         if (!sid || fromTurnId) return { forked: false };
         const mcp = (await this.hasManagedMcp()) ? [] : ["--strict-mcp-config"];
         return this.runResumeCmd<{ readonly forked: boolean; readonly externalSessionId?: string }>(
-            instance, sourceThread, { forked: false },
-            { args: [...PROBE_ARGS, "--resume", sid, "--fork-session", ...mcp], stdin: formatClaudeControlRequest("fork-init-1", { subtype: "initialize" }), forProbe: true, timeoutMs: this.probeTimeoutMs },
+            instance,
+            sourceThread,
+            { forked: false },
+            {
+                args: [...PROBE_ARGS, "--resume", sid, "--fork-session", ...mcp],
+                stdin: formatClaudeControlRequest("fork-init-1", { subtype: "initialize" }),
+                forProbe: true,
+                timeoutMs: this.probeTimeoutMs,
+            },
             (p, done, child) => {
-                const accept = (next?: string) => { if (!next || next === sid) return false; done({ forked: true, externalSessionId: next }); return true; };
+                const accept = (next?: string) => {
+                    if (!next || next === sid) return false;
+                    done({ forked: true, externalSessionId: next });
+                    return true;
+                };
                 if (p.kind === "init") accept(p.sessionId);
                 else if (p.kind === "control_response" && p.requestId === "fork-init-1") {
                     if (p.subtype === "error") done({ forked: false });
-                    else if (!accept(pickString(p.response, "session_id", "sessionId"))) writableStdin(child)?.end();
-                } else if (p.kind === "result" && (p.isError || !accept(p.sessionId))) done({ forked: false });
+                    else if (!accept(pickString(p.response, "session_id", "sessionId")))
+                        writableStdin(child)?.end();
+                } else if (p.kind === "result" && (p.isError || !accept(p.sessionId)))
+                    done({ forked: false });
             },
         );
     }
 
     private runResumeCmd<T>(
-        instance: DriverInstanceConfig, thread: ThreadRecord, fallback: T,
-        cfg: { args: readonly string[]; stdin: string; forProbe?: boolean; timeoutMs: number; signal?: AbortSignal; model?: string },
-        onEvent: (p: NonNullable<ReturnType<typeof parseClaudeStreamLine>>, done: (r: T) => void, child: ManagedChildProcess) => void,
+        instance: DriverInstanceConfig,
+        thread: ThreadRecord,
+        fallback: T,
+        cfg: {
+            args: readonly string[];
+            stdin: string;
+            forProbe?: boolean;
+            timeoutMs: number;
+            signal?: AbortSignal;
+            model?: string;
+        },
+        onEvent: (
+            p: NonNullable<ReturnType<typeof parseClaudeStreamLine>>,
+            done: (r: T) => void,
+            child: ManagedChildProcess,
+        ) => void,
     ): Promise<T> {
         let child: ManagedChildProcess;
         try {
@@ -1576,7 +1647,9 @@ export class ClaudeCodeDriver implements EngineDriver {
                 env: buildChildEnv(this.baseEnv, instance, cfg.forProbe),
                 stdio: ["pipe", "pipe", "pipe"],
             });
-        } catch { return Promise.resolve(fallback); }
+        } catch {
+            return Promise.resolve(fallback);
+        }
         if (!child.stdin || !child.stdout) {
             terminateChildProcess(child, this.abortGraceMs);
             return Promise.resolve(fallback);
@@ -1597,8 +1670,15 @@ export class ClaudeCodeDriver implements EngineDriver {
             timer.unref?.();
             cfg.signal?.addEventListener("abort", onAbort, { once: true });
             if (cfg.signal?.aborted) return onAbort();
-            handle.attachTurn((line) => { const p = parseClaudeStreamLine(line, cfg.model); if (p) onEvent(p, done, child); }, onAbort);
-            try { writableStdin(child)?.write(cfg.stdin); } catch { onAbort(); }
+            handle.attachTurn((line) => {
+                const p = parseClaudeStreamLine(line, cfg.model);
+                if (p) onEvent(p, done, child);
+            }, onAbort);
+            try {
+                writableStdin(child)?.write(cfg.stdin);
+            } catch {
+                onAbort();
+            }
         });
     }
 

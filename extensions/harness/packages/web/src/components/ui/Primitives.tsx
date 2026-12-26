@@ -175,7 +175,11 @@ export const formatCooldown = (s: number): string =>
 
 export const formatCheckedAgo = (iso?: string, nowMs = Date.now()): string | undefined => {
     const r = Fmt.formatRelativeTime(iso, nowMs);
-    return r ? (r === "now" ? t("Checked just now") : t("Checked {rel} ago", { rel: r })) : undefined;
+    return r
+        ? r === "now"
+            ? t("Checked just now")
+            : t("Checked {rel} ago", { rel: r })
+        : undefined;
 };
 
 export const parseCommaList = (raw: string): string[] =>
@@ -829,7 +833,9 @@ function MemoryCard(p: {
             <div className="memory-card-top">
                 <div className="memory-card-title-row">
                     <span className="memory-card-title">{item.title}</span>
-                    <Tag variant={MEM_VARIANT[item.scope]}>{t(item.scope[0]!.toUpperCase() + item.scope.slice(1))}</Tag>
+                    <Tag variant={MEM_VARIANT[item.scope]}>
+                        {t(item.scope[0]!.toUpperCase() + item.scope.slice(1))}
+                    </Tag>
                 </div>
                 <div className="settings-card-actions">
                     <IconBtn
@@ -934,13 +940,17 @@ export function MemoryManager(p: MemoryManagerProps) {
                 value: "project",
                 label: t("Project"),
                 disabled: !projects.length,
-                description: projects.length ? t("Scoped to selected project") : t("Add a project first"),
+                description: projects.length
+                    ? t("Scoped to selected project")
+                    : t("Add a project first"),
             },
             {
                 value: "thread",
                 label: t("Thread"),
                 disabled: !p.activeThread,
-                description: p.activeThread ? p.activeThread.title : t("Requires an active session"),
+                description: p.activeThread
+                    ? p.activeThread.title
+                    : t("Requires an active session"),
             },
         ],
         [projects.length, p.activeThread, t],
@@ -977,7 +987,9 @@ export function MemoryManager(p: MemoryManagerProps) {
         ],
         [
             fld("key", t("Key"), `${pfx}-key`, "repo.conventions", { required: true }),
-            fld("title", t("Title"), `${pfx}-title`, t("Workspace conventions"), { required: true }),
+            fld("title", t("Title"), `${pfx}-title`, t("Workspace conventions"), {
+                required: true,
+            }),
         ],
         fld("content", t("Content"), `${pfx}-content`, t("Details persisted for agents..."), {
             type: "textarea",
@@ -1074,7 +1086,11 @@ export function MemoryManager(p: MemoryManagerProps) {
                             {fp ? t("Bound to project: {name}", { name: fp.name }) : ""}
                         </span>
                         <Btn variant="primary" type="submit" disabled={action.busy}>
-                            {action.busy ? t("Saving...") : fp ? t("Save Project Memory") : t("Save Memory")}
+                            {action.busy
+                                ? t("Saving...")
+                                : fp
+                                  ? t("Save Project Memory")
+                                  : t("Save Memory")}
                         </Btn>
                     </div>
                 </form>

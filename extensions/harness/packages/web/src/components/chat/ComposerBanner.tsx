@@ -242,7 +242,9 @@ function ApprovalBannerCard({
                 </div>
             </div>
             {suggested.label && (
-                <div className="banner-rule-hint">{t("Rule: {label}", { label: suggested.label })}</div>
+                <div className="banner-rule-hint">
+                    {t("Rule: {label}", { label: suggested.label })}
+                </div>
             )}
             {expanded && payload && (
                 <pre className="payload-pre" dir="ltr" data-testid="approval-input-payload">
@@ -495,7 +497,9 @@ export function ComposerBanner({
                 <div className="banner-card" data-testid="queued-turns-banner">
                     <div className="banner-card-top">
                         <div className="banner-card-meta">
-                            <Tag variant="blue">{t("Queued ({count})", { count: queuedTurns.length })}</Tag>
+                            <Tag variant="blue">
+                                {t("Queued ({count})", { count: queuedTurns.length })}
+                            </Tag>
                         </div>
                     </div>
                     <div className="queued-turn-list">
@@ -521,7 +525,11 @@ export function ComposerBanner({
                                     size={14}
                                     style={{ color: "var(--accent-amber)", flexShrink: 0 }}
                                 />
-                                <span>{t("{count} pending approvals", { count: pendingApprovals.length })}</span>
+                                <span>
+                                    {t("{count} pending approvals", {
+                                        count: pendingApprovals.length,
+                                    })}
+                                </span>
                             </div>
                             <button
                                 type="button"
@@ -537,7 +545,11 @@ export function ComposerBanner({
                                 ) : (
                                     <>
                                         <Ic.ChevronRightIcon size={12} />
-                                        <span>{t("Show all ({count})", { count: pendingApprovals.length })}</span>
+                                        <span>
+                                            {t("Show all ({count})", {
+                                                count: pendingApprovals.length,
+                                            })}
+                                        </span>
                                     </>
                                 )}
                             </button>

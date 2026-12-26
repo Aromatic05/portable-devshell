@@ -223,7 +223,13 @@ export function ChatComposer(p: ChatComposerProps) {
     const [uploadErr, setUploadErr] = useState<string | undefined>();
     const [composing, setComposing] = useState(false);
     const [dragOver, setDragOver] = useState(false);
-    const [hasStash, setHasStash] = useState(() => { try { return Boolean(globalThis.localStorage?.getItem(STASH_KEY)); } catch { return false; } });
+    const [hasStash, setHasStash] = useState(() => {
+        try {
+            return Boolean(globalThis.localStorage?.getItem(STASH_KEY));
+        } catch {
+            return false;
+        }
+    });
     const [narrow, setNarrow] = useState(() =>
         typeof window !== "undefined" ? window.innerWidth <= 520 : false,
     );
@@ -232,7 +238,10 @@ export function ChatComposer(p: ChatComposerProps) {
     const taRef = useRef<HTMLTextAreaElement | null>(null);
     const fileRef = useRef<HTMLInputElement | null>(null);
     const [dismissedSug, setDismissedSug] = useState<string | undefined>();
-    const activeSuggestion = !draft && !disabled && suggestedPrompt && suggestedPrompt !== dismissedSug ? suggestedPrompt : undefined;
+    const activeSuggestion =
+        !draft && !disabled && suggestedPrompt && suggestedPrompt !== dismissedSug
+            ? suggestedPrompt
+            : undefined;
     const shiftHeldRef = useRef(false);
     const extRef = useRef({ draft: 0, files: 0 });
     const dragDepth = useRef(0);
@@ -248,8 +257,14 @@ export function ChatComposer(p: ChatComposerProps) {
     useEffect(() => {
         if (typeof window === "undefined") return undefined;
         const onResize = () => setNarrow(window.innerWidth <= 520);
-        const onKey = (down: boolean) => (e: globalThis.KeyboardEvent) => { if (e.key === "Shift") shiftHeldRef.current = down; };
-        const onDown = onKey(true), onUp = onKey(false), onBlur = () => { shiftHeldRef.current = false; };
+        const onKey = (down: boolean) => (e: globalThis.KeyboardEvent) => {
+            if (e.key === "Shift") shiftHeldRef.current = down;
+        };
+        const onDown = onKey(true),
+            onUp = onKey(false),
+            onBlur = () => {
+                shiftHeldRef.current = false;
+            };
         window.addEventListener("resize", onResize);
         window.addEventListener("keydown", onDown);
         window.addEventListener("keyup", onUp);
@@ -573,7 +588,10 @@ export function ChatComposer(p: ChatComposerProps) {
         if (!externalDraft || externalDraft.nonce === extRef.current.draft) return;
         extRef.current.draft = externalDraft.nonce;
         setDraft((prev) => {
-            const next = externalDraft.mode === "append" && prev.trim() ? `${prev.trimEnd()}\n\n${externalDraft.text}` : externalDraft.text;
+            const next =
+                externalDraft.mode === "append" && prev.trim()
+                    ? `${prev.trimEnd()}\n\n${externalDraft.text}`
+                    : externalDraft.text;
             setCaretPos(next.length);
             flushDraft(draftKey, next);
             return next;
@@ -600,17 +618,24 @@ export function ChatComposer(p: ChatComposerProps) {
                 setDraftAt(stored, stored.length, true);
             }
             taRef.current?.focus();
-        } catch { /* ignore */ }
+        } catch {
+            /* ignore */
+        }
     });
 
     const submit = useStableCallback((mode: C.InteractMode) => {
         const trimmed = draft.trim();
         if ((!trimmed && !atts.length) || disabled) return;
         if (!atts.length) {
-            const mArg = !isLaunchpad ? /^\/(side|btw|snooze)(?:\s+([\s\S]+))?$/iu.exec(trimmed) : null;
+            const mArg = !isLaunchpad
+                ? /^\/(side|btw|snooze)(?:\s+([\s\S]+))?$/iu.exec(trimmed)
+                : null;
             const act = mArg?.[1]?.toLowerCase() as TriggerAction | undefined;
             const arg = mArg?.[2]?.trim();
-            const hitAct = act && (act === "snooze" || arg) ? act : builtIns.find((c) => c.name.toLowerCase() === trimmed.toLowerCase())?.action;
+            const hitAct =
+                act && (act === "snooze" || arg)
+                    ? act
+                    : builtIns.find((c) => c.name.toLowerCase() === trimmed.toLowerCase())?.action;
             if (hitAct) {
                 setDraft("");
                 setCaretPos(0);
@@ -620,7 +645,8 @@ export function ChatComposer(p: ChatComposerProps) {
                 return;
             }
         }
-        const effectiveMode: C.InteractMode = isRunning && QUEUE_ONLY_SLASH_RE.test(trimmed) ? "followUp" : mode;
+        const effectiveMode: C.InteractMode =
+            isRunning && QUEUE_ONLY_SLASH_RE.test(trimmed) ? "followUp" : mode;
         if (trimmed) pushPromptHistory(trimmed, historyScopeKey);
         const curAtts = atts.length ? [...atts] : undefined;
         setDraft("");
@@ -668,18 +694,42 @@ export function ChatComposer(p: ChatComposerProps) {
             e.preventDefault();
             return recallHistory(activeSuggestion);
         }
-        if (activeSuggestion && e.key === "Escape") { e.preventDefault(); return setDismissedSug(activeSuggestion); }
+        if (activeSuggestion && e.key === "Escape") {
+            e.preventDefault();
+            return setDismissedSug(activeSuggestion);
+        }
         if (e.key === "Tab" && !e.ctrlKey && !e.metaKey && !e.altKey && draft) {
             const ls = draft.lastIndexOf("\n", Math.max(0, s - 1)) + 1;
-            if (/^\s*(?:[-*]\s|\d+\.\s|>\s|```)/u.test(draft.slice(ls, end)) || draft.slice(0, s).split("```").length % 2 === 0) {
+            if (
+                /^\s*(?:[-*]\s|\d+\.\s|>\s|```)/u.test(draft.slice(ls, end)) ||
+                draft.slice(0, s).split("```").length % 2 === 0
+            ) {
                 e.preventDefault();
-                const rm = e.shiftKey ? (draft.slice(ls).startsWith("  ") ? 2 : draft.slice(ls).startsWith("\t") ? 1 : 0) : 0;
-                if (e.shiftKey && rm) setDraftAt(draft.slice(0, ls) + draft.slice(ls + rm), Math.max(ls, s - rm));
-                else if (!e.shiftKey) setDraftAt(`${draft.slice(0, ls)}  ${draft.slice(ls)}`, s + 2);
+                const rm = e.shiftKey
+                    ? draft.slice(ls).startsWith("  ")
+                        ? 2
+                        : draft.slice(ls).startsWith("\t")
+                          ? 1
+                          : 0
+                    : 0;
+                if (e.shiftKey && rm)
+                    setDraftAt(draft.slice(0, ls) + draft.slice(ls + rm), Math.max(ls, s - rm));
+                else if (!e.shiftKey)
+                    setDraftAt(`${draft.slice(0, ls)}  ${draft.slice(ls)}`, s + 2);
                 return;
             }
         }
-        if (e.key === "ArrowUp" && e.altKey && !e.shiftKey && !e.ctrlKey && !e.metaKey && s === 0 && end === 0 && queuedTurns.length > 0 && onCancelQueuedTurn) {
+        if (
+            e.key === "ArrowUp" &&
+            e.altKey &&
+            !e.shiftKey &&
+            !e.ctrlKey &&
+            !e.metaKey &&
+            s === 0 &&
+            end === 0 &&
+            queuedTurns.length > 0 &&
+            onCancelQueuedTurn
+        ) {
             e.preventDefault();
             const latest = queuedTurns[queuedTurns.length - 1]!;
             onCancelQueuedTurn(latest.id);
@@ -725,10 +775,18 @@ export function ChatComposer(p: ChatComposerProps) {
             if (!e.repeat) onSteerQueuedTurn(queuedTurns[0]!.id, queuedTurns[0]!.inputText);
             return;
         }
-        const willInsertNewline = gs.sendShortcut === "mod-enter" ? !mod : gs.sendShortcut === "mod-enter-multiline" ? (draft.includes("\n") ? !mod : e.shiftKey) : e.shiftKey;
+        const willInsertNewline =
+            gs.sendShortcut === "mod-enter"
+                ? !mod
+                : gs.sendShortcut === "mod-enter-multiline"
+                  ? draft.includes("\n")
+                      ? !mod
+                      : e.shiftKey
+                  : e.shiftKey;
         if (willInsertNewline) {
             if (s === end) {
-                const ls = draft.lastIndexOf("\n", Math.max(0, s - 1)) + 1, line = draft.slice(ls, s);
+                const ls = draft.lastIndexOf("\n", Math.max(0, s - 1)) + 1,
+                    line = draft.slice(ls, s);
                 const lm = /^(\s*)([-*]\s(?:\[[ xX]\]\s)?|(\d+)\.\s|>\s)(.*)$/u.exec(line);
                 if (lm) {
                     e.preventDefault();
@@ -967,7 +1025,9 @@ export function ChatComposer(p: ChatComposerProps) {
                             const text = e.clipboardData.getData?.("text/plain") ?? "";
                             if (text && new Blob([text]).size >= LARGE_PASTE_BYTES) {
                                 e.preventDefault();
-                                void uploadFiles([new File([text], "pasted-text.txt", { type: "text/plain" })]);
+                                void uploadFiles([
+                                    new File([text], "pasted-text.txt", { type: "text/plain" }),
+                                ]);
                             }
                         }
                     }}
@@ -1014,14 +1074,27 @@ export function ChatComposer(p: ChatComposerProps) {
                                 </button>
                             </>
                         )}
-                        {(draft.trim() || hasStash) && (() => {
-                            const lbl = draft.trim() ? (hasStash ? t("Swap with stashed draft") : t("Stash draft")) : t("Restore stashed draft");
-                            return (
-                                <button type="button" className={`composer-icon-btn${hasStash ? " composer-icon-btn--accent" : ""}`} data-testid="composer-stash-btn" aria-label={lbl} title={lbl} disabled={disabled} onClick={toggleStash}>
-                                    <Ic.ArchiveIcon size={13} />
-                                </button>
-                            );
-                        })()}
+                        {(draft.trim() || hasStash) &&
+                            (() => {
+                                const lbl = draft.trim()
+                                    ? hasStash
+                                        ? t("Swap with stashed draft")
+                                        : t("Stash draft")
+                                    : t("Restore stashed draft");
+                                return (
+                                    <button
+                                        type="button"
+                                        className={`composer-icon-btn${hasStash ? " composer-icon-btn--accent" : ""}`}
+                                        data-testid="composer-stash-btn"
+                                        aria-label={lbl}
+                                        title={lbl}
+                                        disabled={disabled}
+                                        onClick={toggleStash}
+                                    >
+                                        <Ic.ArchiveIcon size={13} />
+                                    </button>
+                                );
+                            })()}
                         <button
                             type="button"
                             className={`composer-model-pill${modelOpen ? " composer-model-pill--open" : ""}`}
@@ -1067,9 +1140,15 @@ export function ChatComposer(p: ChatComposerProps) {
                         {isRunning && draft.trim() && (
                             <span className="composer-steer-hint">
                                 {primaryRunMode === "steer"
-                                    ? t("{send} to steer · {alt} to queue", { send: sendKeyHint, alt: altKeyHint })
+                                    ? t("{send} to steer · {alt} to queue", {
+                                          send: sendKeyHint,
+                                          alt: altKeyHint,
+                                      })
                                     : canSteer
-                                      ? t("{send} to queue · {alt} to steer", { send: sendKeyHint, alt: altKeyHint })
+                                      ? t("{send} to queue · {alt} to steer", {
+                                            send: sendKeyHint,
+                                            alt: altKeyHint,
+                                        })
                                       : t("{send} to queue", { send: sendKeyHint })}
                             </span>
                         )}

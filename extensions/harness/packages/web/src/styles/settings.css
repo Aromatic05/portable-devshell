@@ -514,9 +514,17 @@
     border-radius: 2px;
     background: rgb(128 128 128 / 30%);
 }
-.theme-preview-card { height: 22px; }
-.settings-card.settings-form { gap: 12px; }
-:is(.attached-env-main, .permission-rule-main, .project-settings-hero-copy) { display: flex; flex-direction: column; gap: 3px; }
+.theme-preview-card {
+    height: 22px;
+}
+.settings-card.settings-form {
+    gap: 12px;
+}
+:is(.attached-env-main, .permission-rule-main, .project-settings-hero-copy) {
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+}
 .theme-choice-card--active {
     border-color: var(--accent-blue);
     box-shadow: 0 0 0 1px var(--accent-blue);

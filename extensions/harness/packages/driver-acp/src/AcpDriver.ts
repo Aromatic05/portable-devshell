@@ -1939,13 +1939,22 @@ export class AcpDriver implements EngineDriver {
         return active?.steer ? await active.steer(message) : false;
     }
 
-    async forkSession(_instance: DriverInstanceConfig, sourceThread: ThreadRecord, _targetThread: ThreadRecord, fromTurnId?: string) {
+    async forkSession(
+        _instance: DriverInstanceConfig,
+        sourceThread: ThreadRecord,
+        _targetThread: ThreadRecord,
+        fromTurnId?: string,
+    ) {
         const sid = sourceThread.externalSessionId;
         const fp = sid && !fromTurnId ? this.#warmFp.get(sourceThread.id) : undefined;
         const warm = fp ? this.#warmPool.take(sourceThread.id, fp) : undefined;
         if (!warm) return { forked: false };
         try {
-            const caps = pickRec(warm.agentCapabilities, "sessionCapabilities", "session_capabilities");
+            const caps = pickRec(
+                warm.agentCapabilities,
+                "sessionCapabilities",
+                "session_capabilities",
+            );
             if (!warm.isAlive() || !caps?.fork) return { forked: false };
             const cwd = sourceThread.target.worktree?.path ?? sourceThread.target.path;
             const res = await warm.rpc.request("session/fork", {
@@ -1954,12 +1963,17 @@ export class AcpDriver implements EngineDriver {
                 mcpServers: [],
             });
             const next = isRecord(res) ? pickString(res, "sessionId", "session_id") : undefined;
-            return next && next !== sid ? { forked: true, externalSessionId: next } : { forked: false };
+            return next && next !== sid
+                ? { forked: true, externalSessionId: next }
+                : { forked: false };
         } catch {
             return { forked: false };
         } finally {
             if (warm.isAlive()) this.#warmPool.release(sourceThread.id, fp!, warm);
-            else { this.#warmFp.delete(sourceThread.id); warm.close(); }
+            else {
+                this.#warmFp.delete(sourceThread.id);
+                warm.close();
+            }
         }
     }
 

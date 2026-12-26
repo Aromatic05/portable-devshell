@@ -188,7 +188,12 @@ export function prependOlderThreadItems(
     const seen = new Set(detail.items.map((i) => i.id));
     const unique = olderItems.filter((i) => !seen.has(i.id));
     const items = unique.length ? [...unique, ...detail.items] : detail.items;
-    const next = { ...detail, items, hasMoreItems, ...compactObj({ oldestItemSeq: oldestItemSeq ?? items[0]?.seq }) };
+    const next = {
+        ...detail,
+        items,
+        hasMoreItems,
+        ...compactObj({ oldestItemSeq: oldestItemSeq ?? items[0]?.seq }),
+    };
     return { ...state, threadDetails: { ...state.threadDetails, [threadId]: next } };
 }
 

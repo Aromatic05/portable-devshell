@@ -234,7 +234,12 @@ function PermissionsSection(p: {
             }),
             fld("pattern", t("Pattern (optional)"), "pr-pattern", "pnpm *", { dir: "ltr" }),
         ],
-        fld("label", t("Description / Label (optional)"), "pr-label", t("Allow workspace package tests")),
+        fld(
+            "label",
+            t("Description / Label (optional)"),
+            "pr-label",
+            t("Allow workspace package tests"),
+        ),
     ];
     const envRows: (FieldSpec<typeof ef> | readonly FieldSpec<typeof ef>[])[] = [
         [
@@ -399,7 +404,9 @@ function PermissionsSection(p: {
                             {t("Attached Environments ({count})", { count: attached.length })}
                         </h3>
                         <div className="settings-section-sub">
-                            {t("Attach remote DevShell worker instances and optional preset workspaces.")}
+                            {t(
+                                "Attach remote DevShell worker instances and optional preset workspaces.",
+                            )}
                         </div>
                     </div>
                     {attached.length > 0 && (
@@ -544,7 +551,9 @@ function PermissionsSection(p: {
                             {browseAction.error ? (
                                 <div className="form-error">{browseAction.error}</div>
                             ) : browseAction.busy ? (
-                                <div className="settings-muted">{t("Browsing remote directories…")}</div>
+                                <div className="settings-muted">
+                                    {t("Browsing remote directories…")}
+                                </div>
                             ) : br ? (
                                 <div className="attached-env-browser-list">
                                     {br.entries
@@ -572,7 +581,9 @@ function PermissionsSection(p: {
                     )}
                     <div className="settings-form-actions">
                         <span className="settings-muted">
-                            {t("Leave workspace blank to use the remote instance's default home directory.")}
+                            {t(
+                                "Leave workspace blank to use the remote instance's default home directory.",
+                            )}
                         </span>
                         <Btn
                             variant="primary"
@@ -886,7 +897,9 @@ export function ProjectSettingsEditor(p: ProjectSettingsEditorProps) {
                             checked={gen.gitWorktreeDefault}
                             onChange={(v) => editGen({ gitWorktreeDefault: v })}
                             label={t("Default new sessions to isolated Git worktrees")}
-                            description={t("Automatically create a dedicated worktree branch per session.")}
+                            description={t(
+                                "Automatically create a dedicated worktree branch per session.",
+                            )}
                         />
                         {gen.gitWorktreeDefault && (
                             <FieldRow
@@ -968,7 +981,9 @@ export function ProjectSettingsEditor(p: ProjectSettingsEditorProps) {
                         <Textarea
                             id="ps-instructions"
                             rows={11}
-                            placeholder={t("Repository coding rules, architecture notes, test commands...")}
+                            placeholder={t(
+                                "Repository coding rules, architecture notes, test commands...",
+                            )}
                             value={instructions}
                             onChange={(e) => {
                                 refs.current.instrDirty = true;
@@ -1136,7 +1151,9 @@ export function ProjectSettingsEditor(p: ProjectSettingsEditorProps) {
                         </span>
                         <ConfirmButton
                             label={t("Delete Project")}
-                            confirmLabel={action.busy ? t("Deleting...") : t("Confirm Delete Project")}
+                            confirmLabel={
+                                action.busy ? t("Deleting...") : t("Confirm Delete Project")
+                            }
                             variant="danger"
                             disabled={action.busy}
                             icon={<Ic.TrashIcon size={12} />}

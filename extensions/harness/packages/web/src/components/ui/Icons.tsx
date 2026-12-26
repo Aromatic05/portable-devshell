@@ -146,8 +146,23 @@ export function ProviderGlyph({ driver, hint, accountTag, size = 15 }: ProviderG
     } else if (driver === "native") {
         svg = (
             <svg width={size} height={size} viewBox="0 0 108 108" fill="none" aria-hidden="true">
-                <rect x="2" y="2" width="104" height="104" rx="24" fill="#1A2233" stroke="#2D3B55" strokeWidth="4" />
-                <path d="M29 38L49 54L29 70" stroke="#7AA2F7" strokeWidth="9" strokeLinecap="round" strokeLinejoin="round" />
+                <rect
+                    x="2"
+                    y="2"
+                    width="104"
+                    height="104"
+                    rx="24"
+                    fill="#1A2233"
+                    stroke="#2D3B55"
+                    strokeWidth="4"
+                />
+                <path
+                    d="M29 38L49 54L29 70"
+                    stroke="#7AA2F7"
+                    strokeWidth="9"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                />
                 <path d="M55 70H81" stroke="#9ECE6A" strokeWidth="9" strokeLinecap="round" />
             </svg>
         );

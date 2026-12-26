@@ -535,7 +535,11 @@ export function DiffPanel({
         <div className="diff-panel" data-testid="diff-panel">
             <div className="diff-toolbar diff-toolbar--extended">
                 <div className="diff-toolbar-left">
-                    <div className="segmented-control" role="group" aria-label={t("Diff view mode")}>
+                    <div
+                        className="segmented-control"
+                        role="group"
+                        aria-label={t("Diff view mode")}
+                    >
                         {(["unified", "split"] as const).map((m) => (
                             <button
                                 key={m}
@@ -656,20 +660,54 @@ export function DiffPanel({
                                 if (vcsBusy) return;
                                 setVcsBusy("gen-msg");
                                 setFeedback(undefined);
-                                void client.generateCommitMessage(threadId).then((r) => r?.message?.trim(), () => "").then((msg) => {
-                                    if (!mounted.current) return;
-                                    setCommitMsg(msg || buildCommitDraft(files));
-                                    commitRef.current?.focus();
-                                    setVcsBusy(undefined);
-                                });
+                                void client
+                                    .generateCommitMessage(threadId)
+                                    .then(
+                                        (r) => r?.message?.trim(),
+                                        () => "",
+                                    )
+                                    .then((msg) => {
+                                        if (!mounted.current) return;
+                                        setCommitMsg(msg || buildCommitDraft(files));
+                                        commitRef.current?.focus();
+                                        setVcsBusy(undefined);
+                                    });
                             }}
                         >
                             {vcsBusy === "gen-msg" ? t("Generating...") : t("AI Commit Msg")}
                         </Btn>
-                        <Btn variant="ghost" testId="diff-push-btn" disabled={Boolean(vcsBusy)} onClick={() => void runVcs("push", () => client.pushThreadChanges(threadId), t("Pushed changes to remote."), t("Failed to push changes."))}>
+                        <Btn
+                            variant="ghost"
+                            testId="diff-push-btn"
+                            disabled={Boolean(vcsBusy)}
+                            onClick={() =>
+                                void runVcs(
+                                    "push",
+                                    () => client.pushThreadChanges(threadId),
+                                    t("Pushed changes to remote."),
+                                    t("Failed to push changes."),
+                                )
+                            }
+                        >
                             {vcsBusy === "push" ? t("Pushing...") : t("Push")}
                         </Btn>
-                        <Btn variant="ghost" testId="diff-create-pr-btn" disabled={Boolean(vcsBusy)} onClick={() => void runVcs("pr", () => client.createPullRequest(threadId), t("Pull request created."), t("Failed to create pull request."), (r) => (r.prUrl ? `${r.summary || "PR created"} · ${r.prUrl}` : undefined))}>
+                        <Btn
+                            variant="ghost"
+                            testId="diff-create-pr-btn"
+                            disabled={Boolean(vcsBusy)}
+                            onClick={() =>
+                                void runVcs(
+                                    "pr",
+                                    () => client.createPullRequest(threadId),
+                                    t("Pull request created."),
+                                    t("Failed to create pull request."),
+                                    (r) =>
+                                        r.prUrl
+                                            ? `${r.summary || "PR created"} · ${r.prUrl}`
+                                            : undefined,
+                                )
+                            }
+                        >
                             {vcsBusy === "pr" ? t("Creating PR...") : t("Create PR")}
                         </Btn>
                     </div>
@@ -768,7 +806,13 @@ export function DiffPanel({
                                 </div>
                             </button>
                             <div className="diff-file-row-actions">
-                                <CopyButton text={f.path} label={t("Copy {path}", { path: f.path })} title={t("Copy file path")} iconOnly className="diff-file-copy-btn" />
+                                <CopyButton
+                                    text={f.path}
+                                    label={t("Copy {path}", { path: f.path })}
+                                    title={t("Copy file path")}
+                                    iconOnly
+                                    className="diff-file-copy-btn"
+                                />
                                 <button
                                     type="button"
                                     className="diff-file-action-btn"

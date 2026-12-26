@@ -188,7 +188,14 @@ type TurnState = {
     tools: readonly Core.DriverToolDescriptor[];
     toolMap: Map<string, Core.DriverToolDescriptor>;
     meta: Map<string, AssistantStepReplayMetadata>;
-    usage: { has: boolean; inTok: number; cached?: number; cacheCreate?: number; cacheExp?: string; outTok: number };
+    usage: {
+        has: boolean;
+        inTok: number;
+        cached?: number;
+        cacheCreate?: number;
+        cacheExp?: string;
+        outTok: number;
+    };
     doom: { callSig: string; calls: number; errSig: string; errs: number };
 };
 
@@ -206,7 +213,11 @@ const snapUsage = (u: TurnState["usage"]): C.TokenUsage | undefined =>
         ? {
               inputTokens: u.inTok,
               outputTokens: u.outTok,
-              ...Core.compactObj({ cachedTokens: u.cached, cacheCreationTokens: u.cacheCreate, promptCacheExpiresAt: u.cacheExp }),
+              ...Core.compactObj({
+                  cachedTokens: u.cached,
+                  cacheCreationTokens: u.cacheCreate,
+                  promptCacheExpiresAt: u.cacheExp,
+              }),
           }
         : undefined;
 const addStep = (t: TurnState, item: Record<string, unknown>) =>
@@ -533,13 +544,22 @@ async function streamStep(
                             ? new Date(Date.now() + 300_000).toISOString()
                             : undefined;
                     Object.assign(t.usage, {
-                        has: true, inTok: c.inputTokens, cached: c.cachedTokens,
-                        cacheCreate: c.cacheCreationTokens, outTok: t.usage.outTok + c.outputTokens,
+                        has: true,
+                        inTok: c.inputTokens,
+                        cached: c.cachedTokens,
+                        cacheCreate: c.cacheCreationTokens,
+                        outTok: t.usage.outTok + c.outputTokens,
                         ...(promptCacheExpiresAt ? { cacheExp: promptCacheExpiresAt } : {}),
                     });
                     emit({
-                        type: "token_usage", inputTokens: c.inputTokens, outputTokens: c.outputTokens,
-                        ...Core.compactObj({ cachedTokens: c.cachedTokens, cacheCreationTokens: c.cacheCreationTokens, promptCacheExpiresAt }),
+                        type: "token_usage",
+                        inputTokens: c.inputTokens,
+                        outputTokens: c.outputTokens,
+                        ...Core.compactObj({
+                            cachedTokens: c.cachedTokens,
+                            cacheCreationTokens: c.cacheCreationTokens,
+                            promptCacheExpiresAt,
+                        }),
                     });
                 } else if (c.type === "incomplete") out.incomplete = c.reason;
             }
@@ -977,17 +997,35 @@ export class NativeDriver implements Core.EngineDriver {
         };
     }
 
-    async generateText(instance: C.DriverInstanceConfig, prompt: string, systemPrompt?: string, signal?: AbortSignal) {
+    async generateText(
+        instance: C.DriverInstanceConfig,
+        prompt: string,
+        systemPrompt?: string,
+        signal?: AbortSignal,
+    ) {
         const proto = instance.apiProtocol ?? "openai-responses";
-        if (signal?.aborted || proto === "mock" || (!this.options.channelFactory && !resolveApiKey(instance, this.env) && !instance.apiBaseUrl))
+        if (
+            signal?.aborted ||
+            proto === "mock" ||
+            (!this.options.channelFactory &&
+                !resolveApiKey(instance, this.env) &&
+                !instance.apiBaseUrl)
+        )
             return undefined;
         const sys = systemPrompt?.trim();
-        const messages: CompiledMessage[] = [...(sys ? [{ role: "system" as const, content: sys }] : []), { role: "user", content: prompt }];
+        const messages: CompiledMessage[] = [
+            ...(sys ? [{ role: "system" as const, content: sys }] : []),
+            { role: "user", content: prompt },
+        ];
         try {
             let text = "";
             for await (const c of this.resolveChannel(instance).stream({
-                model: defaultModelForInstance(instance), messages, tools: [],
-                reasoningEffort: "none", maxTokens: 256, signal: signal ?? new AbortController().signal,
+                model: defaultModelForInstance(instance),
+                messages,
+                tools: [],
+                reasoningEffort: "none",
+                maxTokens: 256,
+                signal: signal ?? new AbortController().signal,
             }))
                 if (c.type === "text_delta") text += c.delta;
             return text.trim() || undefined;

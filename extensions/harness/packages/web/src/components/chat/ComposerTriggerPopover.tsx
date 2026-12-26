@@ -106,7 +106,8 @@ export function ComposerTriggerPopover({
     }, [open, anchorRef, onDismiss]);
 
     if (!open) return null;
-    const rawHeader = kind === "/" ? "Commands" : kind === "$" ? "DevShell Skills" : "Workspace Files";
+    const rawHeader =
+        kind === "/" ? "Commands" : kind === "$" ? "DevShell Skills" : "Workspace Files";
     const header = t(rawHeader);
     const active = items[activeIndex];
 
@@ -133,7 +134,9 @@ export function ComposerTriggerPopover({
             <div ref={listRef} className="trigger-popover-list">
                 {!items.length ? (
                     <div className="trigger-popover-empty">
-                        {loading ? t("Searching files...") : t(`No matching ${rawHeader.toLowerCase()}.`)}
+                        {loading
+                            ? t("Searching files...")
+                            : t(`No matching ${rawHeader.toLowerCase()}.`)}
                     </div>
                 ) : (
                     items.map((item, idx) => (
