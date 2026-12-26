@@ -1,5 +1,5 @@
 import stringWidth from "string-width";
-import { DEFAULT_GLOBAL_SETTINGS, parseAgentPath } from "@portable-devshell/harness-contracts";
+import { DEFAULT_GLOBAL_SETTINGS, evalUiExpr, evalUiVisible, interpolateUiText, parseAgentPath } from "@portable-devshell/harness-contracts";
 import type * as K from "@portable-devshell/harness-contracts";
 import * as CR from "@portable-devshell/harness-client-runtime";
 import { splitComposerGraphemes } from "./ComposerState.js";
@@ -44,9 +44,14 @@ export const BUILTIN_TUI_SLASH_COMMANDS: readonly TuiSlashSuggestion[] = (
         ["/approval", "Set approval profile", "[plan|supervised|workspace-auto|full-auto]"],
         ["/new", "Create a new thread in active project", "[title]"],
         ["/compact", "Compact conversation context"],
-        ["/fork", "Fork current thread", "[title]"],
+        ["/fork", "Fork current thread", "[turnId|title]"],
+        ["/side", "Ask a side question in a forked side chat", "<question>"],
+        ["/btw", "Alias for /side (forked side chat)", "<question>"],
+        ["/settle", "Mark current thread settled (or reopen)", "[reopen]"],
+        ["/snooze", "Snooze thread for N minutes or clear", "<mins|off>"],
+        ["/title", "Regenerate title for current thread"],
         ["/clear", "Clear current thread history"],
-        ["/rollback", "Roll back last completed turn checkpoint"],
+        ["/rollback", "Roll back last completed turn checkpoint", "[--keep-files]"],
         ["/diff", "Switch to Diff viewer tab"],
         ["/approvals", "Switch to global Approvals inbox"],
         ["/board", "Switch to Swarm Board, Memories & Hosts"],
@@ -73,8 +78,12 @@ export type TuiSlashCommand =
     | { kind: "set_approval_profile"; threadId: string; approvalProfile: K.ApprovalProfile }
     | (NewThreadDefaults & { kind: "create_thread"; projectId: string; title?: string })
     | { kind: "open_model_picker"; query?: string }
-    | { kind: "compact_thread" | "clear_thread" | "rollback_thread"; threadId: string }
-    | { kind: "fork_thread"; threadId: string; title?: string }
+    | { kind: "compact_thread" | "clear_thread" | "regenerate_title"; threadId: string }
+    | { kind: "rollback_thread"; threadId: string; restoreFiles?: boolean }
+    | { kind: "fork_thread"; threadId: string; title?: string; fromTurnId?: string }
+    | { kind: "side_chat"; threadId: string; question: string }
+    | { kind: "settle_thread"; threadId: string; unsettle: boolean }
+    | { kind: "snooze_thread"; threadId: string; minutes: number | null }
     | { kind: "switch_tab"; tab: DetailTab; notice?: string }
     | { kind: "copy_latest" | "quit" }
     | { kind: "toggle_mouse"; enabled?: boolean }
@@ -120,6 +129,8 @@ export type TreeRow =
           selected: boolean;
           isBot: boolean;
           botPersonaName?: string;
+          isSideChat?: boolean;
+          isSnoozed?: boolean;
           channelBindingCount: number;
           activeTriggerCount: number;
       };
@@ -198,7 +209,7 @@ const RUN_GLYPHS = aliasMap<string>([
     ["○", "idle"],
 ]);
 export const getThreadRunStatusGlyph = (rs: K.RunState, lc: K.ThreadLifecycle, pend: number) =>
-    lc === "terminated" ? "×" : lc === "archived" ? "◌" : pend > 0 ? "!" : (RUN_GLYPHS[rs] ?? "○");
+    lc === "terminated" ? "×" : lc === "archived" ? "◌" : pend > 0 ? "!" : lc === "settled" ? "✓" : (RUN_GLYPHS[rs] ?? "○");
 export const isReadOnlyThread = (t: Pick<TR, "lifecycle">) =>
     t.lifecycle === "terminated" || t.lifecycle === "archived";
 
@@ -540,7 +551,7 @@ export function formatTuiHelpSummary(st: CS): string {
     const mode = CR.formatExecutionModeLabel(gs.defaultExecutionMode, "compact");
     const bots = formatBotsStatusBadge(st.bots);
     return [
-        "Commands: /model /mode /approval /new /compact /fork /diff /approvals /board /copy /bots /triggers /help /quit",
+        "Commands: /model /mode /approval /new /compact /fork /side /settle /snooze /title /diff /approvals /board /copy /bots /triggers /help /quit",
         `Defaults: ${mode}, ${gs.defaultApprovalProfile}, wt:${gs.defaultWorktree ? "on" : "off"}`,
         ...(bots ? [bots] : []),
     ].join(" · ");
@@ -554,10 +565,12 @@ const TAB_CMDS = aliasMap<DetailTab>([
 const WRITABLE_CMDS = {
     "/compact": ["compacting context", "compact_thread"],
     "/clear": ["clearing history", "clear_thread"],
-    "/rollback": ["rolling back", "rollback_thread"],
+    "/title": ["regenerating title", "regenerate_title"],
 } as const;
 const BOOL_ON = new Set(["on", "enable", "true"]);
 const BOOL_OFF = new Set(["off", "disable", "false"]);
+const REOPEN_WORDS = new Set(["reopen", "unsettle", "open"]);
+const SNOOZE_OFF = new Set(["off", "clear", "none", "0"]);
 
 export function parseTuiSlashCommand(raw: string, st: CS): TuiSlashCommand | undefined {
     const trimmed = raw.trim();
@@ -628,11 +641,29 @@ export function parseTuiSlashCommand(raw: string, st: CS): TuiSlashCommand | und
         const [label, kind] = WRITABLE_CMDS[cmd as keyof typeof WRITABLE_CMDS];
         return chk(label) ?? { kind, threadId: act!.id };
     }
-    if (cmd === "/fork")
-        return act
-            ? { kind: "fork_thread", threadId: act.id, ...titleOpt }
-            : err("Select a thread before forking.");
+    if (cmd === "/rollback")
+        return chk("rolling back") ?? { kind: "rollback_thread", threadId: act!.id, ...(arg.split(/\s+/u).includes("--keep-files") ? { restoreFiles: false } : {}) };
+    if (cmd === "/side" || cmd === "/btw")
+        return !act ? err("Select a thread before starting a side chat.") : arg ? { kind: "side_chat", threadId: act.id, question: arg } : err("Usage: /side <question> (or /btw <question>)");
+    if (cmd === "/settle") {
+        const low = arg.toLowerCase();
+        return chk("settling thread") ?? (low && !REOPEN_WORDS.has(low) ? err("Usage: /settle [reopen]") : { kind: "settle_thread", threadId: act!.id, unsettle: REOPEN_WORDS.has(low) });
+    }
+    if (cmd === "/snooze") {
+        const e = chk("snoozing thread");
+        if (e) return e;
+        const low = arg.toLowerCase();
+        if (SNOOZE_OFF.has(low)) return { kind: "snooze_thread", threadId: act!.id, minutes: null };
+        const m = /^(\d+(?:\.\d+)?)\s*(m|min|h|hr)?$/iu.exec(low);
+        const minutes = m ? Math.round(Number(m[1]) * (m[2]?.startsWith("h") ? 60 : 1)) : 0;
+        return minutes > 0 ? { kind: "snooze_thread", threadId: act!.id, minutes } : err("Usage: /snooze <mins> or /snooze off");
+    }
     const det = st.activeThreadId ? st.threadDetails[st.activeThreadId] : undefined;
+    if (cmd === "/fork") {
+        if (!act) return err("Select a thread before forking.");
+        const isTurn = Boolean(arg) && (Boolean(det?.turns.some((t) => t.id === arg)) || /^turn[_-][A-Za-z0-9_-]+$/iu.test(arg));
+        return { kind: "fork_thread", threadId: act.id, ...(isTurn ? { fromTurnId: arg } : titleOpt) };
+    }
     if (!isUnknownSlashCommand(trimmed, det?.availableCommands, st.skills)) return undefined;
     const message = `Unknown slash command "${cmd}". Type /help or / to see available commands.`;
     return { kind: "unknown", command: cmd, message };
@@ -672,6 +703,17 @@ export const formatCacheHitRate = (t?: Pick<TR, "latestInputTokens" | "latestCac
     const pct = CR.computeCacheHitPct(t?.latestInputTokens, t?.latestCachedTokens);
     return pct !== undefined ? `cache ${pct}%` : "";
 };
+export const formatThreadStatusBadges = (
+    t?: Pick<TR, "lifecycle" | "isSideChat" | "snoozedUntil" | "promptCacheExpiresAt">,
+    nowMs = Date.now(),
+): string[] => {
+    if (!t) return [];
+    const due = (iso: string | undefined, lbl: string) => {
+        const ms = iso ? Date.parse(iso) - nowMs : 0;
+        return ms > 0 ? `${lbl} ${fmtDur(ms)}` : "";
+    };
+    return [t.isSideChat && "side", t.lifecycle === "settled" && "settled", due(t.snoozedUntil, "snoozed"), due(t.promptCacheExpiresAt, "cache TTL")].filter((x): x is string => Boolean(x));
+};
 export const formatToolSurfaceSummary = (s?: K.ThreadToolSurfaceStats) =>
     s ? `tools ${s.directCount}c/${s.searchableCount}d` : "";
 export function formatThreadContextSummary(t: TR): string {
@@ -698,12 +740,14 @@ export function formatTelemetryFooter(o: {
     channelBindingCount?: number;
     mouseEnabled?: boolean;
     inlineMode?: boolean;
+    nowMs?: number;
 }): string {
     const [budget, wide] = [Math.max(10, Math.floor(o.columns) - 2), o.columns >= 112];
     const host = o.thread?.target.instance ?? o.project?.target.instance;
     const segs = [
         o.thread && formatThreadContextSummary(o.thread),
         formatCacheHitRate(o.thread),
+        ...formatThreadStatusBadges(o.thread, o.nowMs),
         formatPlanProgressBadge(o.planSteps),
         CR.formatExecutionModeLabel(o.executionMode, wide ? "long" : "compact"),
         o.approvalProfile,
@@ -1033,6 +1077,8 @@ export function buildTreeRows(st: CS, collapsedIds?: ReadonlySet<string>): TreeR
                 selected: st.activeThreadId === t.id,
                 isBot: isBotSessionThread(t),
                 ...(persona ? { botPersonaName: persona } : {}),
+                ...(t.isSideChat ? { isSideChat: true } : {}),
+                ...(t.snoozedUntil && Date.parse(t.snoozedUntil) > Date.now() ? { isSnoozed: true } : {}),
                 channelBindingCount: getChannelBindingsForThread(st, t.id).length,
                 activeTriggerCount: actTrgs(getTriggersForThread(st, t.id)),
             });
@@ -1181,8 +1227,95 @@ export function formatStepLine(item: K.StepItem) {
         const h = `[approval:${item.status}] ${item.source}:${item.toolName}${dec}`;
         return mk("!", h, STEP_TONES[item.status] ?? "error", s, s, " — ");
     }
+    if (item.kind === "ui_render") {
+        const title = item.spec.title?.trim() || item.spec.summary?.trim() || "Interactive UI";
+        const b = item.plainText ? prev(item.plainText, 100) : undefined;
+        return mk("◈", `[ui] ${title}`, "accent", b, b, " — ");
+    }
     const t = STEP_TONES[item.level] ?? "muted";
     return mk("#", `[notice:${item.level}]`, t, item.text, prev(item.text, 120));
+}
+
+const SPARK = "▁▂▃▄▅▆▇█";
+const TREND = { up: "▲", down: "▼", flat: "▸" } as const;
+const spark = (vs: readonly number[]) => {
+    if (!vs.length) return "";
+    const [lo, hi] = [Math.min(...vs), Math.max(...vs)];
+    return vs.map((v) => SPARK[Math.min(7, Math.max(0, Math.round(((v - lo) / (hi - lo || 1)) * 7)))]).join("");
+};
+const bar = (ratio: number, len = 10) => {
+    const k = Math.round(Math.max(0, Math.min(1, Number.isFinite(ratio) ? ratio : 0)) * len);
+    return `[${"█".repeat(k)}${"░".repeat(len - k)}]`;
+};
+
+export function renderUiSpecLines(spec: K.UiRenderSpec, width: number): string[] {
+    const [st, w, out] = [spec.state ?? {}, Math.max(16, Math.floor(width)), [] as string[]];
+    const t = (v?: string | number | boolean | null) => (v == null ? "" : interpolateUiText(String(v), st));
+    const emit = (s: string, d = 0): void => void out.push(truncateToWidth(`${"  ".repeat(d)}${s}`, w));
+    if (spec.title || spec.summary) emit(`◈ ${t(spec.title ?? "UI")}${spec.summary ? ` — ${t(spec.summary)}` : ""}`);
+    const walk = (n: K.UiNode, d: number): void => {
+        if (d > 10 || !evalUiVisible(n.visible, st)) return;
+        const rule = "─".repeat(Math.max(4, Math.min(w - d * 2 - 2, 48)));
+        if (n.type === "box" || n.type === "grid") {
+            const b = n.type === "box" && Boolean(n.border);
+            if (b) emit(`┌${rule}`, d);
+            n.children?.forEach((c) => walk(c, d + (b ? 1 : 0)));
+            return void (b && emit(`└${rule}`, d));
+        }
+        if (n.type === "tabs" || n.type === "collapsible") {
+            const act = n.type === "tabs" ? (n.tabs.find((x) => x.id === n.defaultTab) ?? n.tabs[0]) : undefined;
+            emit(n.type === "tabs" ? n.tabs.map((x) => (x === act ? `[${t(x.label)}]` : t(x.label))).join(" | ") : `${n.defaultOpen ? "▾" : "▸"} ${t(n.title)}`, d);
+            return void (n.type === "tabs" ? act?.children : n.children)?.forEach((c) => walk(c, d + 1));
+        }
+        if (n.type === "text") return void t(n.text).split(/\r?\n/u).forEach((l) => emit(l, d));
+        if (n.type === "code")
+            return void [`\`\`\`${n.language ?? ""}`, ...n.code.split(/\r?\n/u).slice(0, 12).map((l) => `  ${l}`), "```"].forEach((l) => emit(l, d));
+        if (n.type === "table") {
+            const rows = n.rows.slice(0, 20).map((r) => n.columns.map((c) => t(r[c.key] ?? "")));
+            const cw = n.columns.map((c, i) => Math.min(24, Math.max(t(c.label).length, ...rows.map((r) => r[i].length))));
+            const fmt = (cs: string[]) => cs.map((v, i) => v.slice(0, cw[i]).padEnd(cw[i])).join(" | ");
+            return void [fmt(n.columns.map((c) => t(c.label))), cw.map((k) => "─".repeat(k)).join("─┼─"), ...rows.map(fmt)].forEach((l) => emit(l, d));
+        }
+        if (n.type === "chart") {
+            if (n.title) emit(`📊 ${t(n.title)}`, d);
+            const [u, maxV] = [n.unit ?? "", Math.max(1, ...n.series.flatMap((s) => s.values).map(Math.abs))];
+            return n.series.length === 1 && n.labels?.length
+                ? void n.series[0].values.slice(0, 12).forEach((v, i) => emit(`${(n.labels?.[i] ?? `#${i + 1}`).slice(0, 10).padEnd(10)} ${bar(v / maxV, 12)} ${v}${u}`, d + 1))
+                : void n.series.forEach((s) => emit(`${s.name}: ${spark(s.values)} (${s.values.slice(0, 6).map((v) => `${v}${u}`).join(", ")})`, d + 1));
+        }
+        const line = (() => {
+            switch (n.type) {
+                case "heading": return `${"#".repeat(n.level ?? 2)} ${t(n.text)}${n.subtitle ? ` — ${t(n.subtitle)}` : ""}`;
+                case "badge": return `[${t(n.text)}]`;
+                case "callout": return `┃ ${n.title ? `${t(n.title)}: ` : ""}${t(n.text)}`;
+                case "image": return `[image: ${t(n.alt ?? n.caption ?? n.src)}]`;
+                case "divider": return rule;
+                case "checkbox": return `[${st[n.bind] ? "x" : " "}] ${t(n.label)} (${n.bind})`;
+                case "button": return `[btn: ${t(n.label)}]`;
+                case "metric": {
+                    const tr = n.trend ? TREND[n.trend] : "";
+                    const dl = n.delta ? ` (${tr}${t(n.delta)})` : tr ? ` ${tr}` : "";
+                    return `${t(n.label)}: ${t(n.value)}${dl}${n.sparkline?.length ? ` ${spark(n.sparkline)}` : ""}`;
+                }
+                case "progress": {
+                    const rv = typeof n.value === "number" ? n.value : Number(evalUiExpr(n.value.replace(/^\{\{|\}\}$/gu, ""), st)) || 0;
+                    const ratio = rv / (n.max && n.max > 0 ? n.max : 100);
+                    return `${n.label ? `${t(n.label)} ` : ""}${bar(ratio, 10)} ${Math.max(0, Math.min(100, Math.round(ratio * 100)))}%`;
+                }
+                case "slider": case "input": case "select": {
+                    const val = n.type === "slider" ? `${st[n.bind] ?? n.min}${n.unit ?? ""} (${n.min}..${n.max})` : n.type === "input" ? `${st[n.bind] ?? n.placeholder ?? ""}` : ((cur) => n.options.find((o) => o.value === cur)?.label ?? cur)(String(st[n.bind] ?? n.options[0]?.value ?? ""));
+                    return `[${n.type} ${n.bind}] ${n.label ? `${t(n.label)}: ` : ""}${val}`;
+                }
+                default: {
+                    const plain = ws(n.content.replace(/<[^>]+>/gu, " "));
+                    return `[${n.type}${n.title ? `: ${t(n.title)}` : ""}] ${plain ? prev(plain, 64) : "(view in Web UI)"}`;
+                }
+            }
+        })();
+        emit(line, d);
+    };
+    walk(spec.root, 0);
+    return out;
 }
 
 const byCreated = <T extends { createdAt: string; id: string }>(arr: T[]) =>

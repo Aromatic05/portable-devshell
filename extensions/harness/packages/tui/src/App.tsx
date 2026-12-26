@@ -134,7 +134,7 @@ const HELP_LINES: readonly string[] = [
     "APPROVALS, DIFF & CLIPBOARD",
     "  Ctrl+Y/R/S/D    Approve / Suggested Rule / Session / Deny (safe while typing!)",
     "  Alt+S / Alt+Y   Stage All changes (Diff tab) / OSC 52 Copy reply or diff",
-    "  Slash commands  /model /mode /approval /new /compact /fork /clear /rollback /bots /triggers /host /quit",
+    "  Slash commands  /model /mode /approval /new /compact /fork /side /settle /snooze /title /clear /rollback /bots /triggers /host /quit",
 ];
 
 const trunc = VM.truncateToWidth;
@@ -161,7 +161,7 @@ function structChanged(a: HarnessClientState, b: HarnessClientState): boolean {
     if (id !== b.activeThreadId) return true;
     const sig = (s: HarnessClientState) => {
         const t = id ? s.threads[id] : undefined;
-        return `${s.connectionState}|${s.connectionError ?? ""}|${s.shellHydrated}|${s.drivers.length}|${s.instances.length}|${s.bots.length}|${s.triggers.length}|${s.channelBindings.length}|${s.pendingQuestions.length}|${Object.keys(s.pendingApprovals).length}|${Object.keys(s.projects).length}|${Object.keys(s.threads).length}|${t?.runState ?? ""}|${t?.model ?? ""}|${t?.executionMode ?? ""}|${t?.approvalProfile ?? ""}|${t?.pendingApprovalCount ?? 0}|${t?.isBot ?? false}`;
+        return `${s.connectionState}|${s.connectionError ?? ""}|${s.shellHydrated}|${s.drivers.length}|${s.instances.length}|${s.bots.length}|${s.triggers.length}|${s.channelBindings.length}|${s.pendingQuestions.length}|${Object.keys(s.pendingApprovals).length}|${Object.keys(s.projects).length}|${Object.keys(s.threads).length}|${t?.runState ?? ""}|${t?.lifecycle ?? ""}|${t?.model ?? ""}|${t?.executionMode ?? ""}|${t?.approvalProfile ?? ""}|${t?.pendingApprovalCount ?? 0}|${t?.isBot ?? false}|${t?.isSideChat ?? false}|${t?.snoozedUntil ?? ""}|${t?.promptCacheExpiresAt ?? ""}`;
     };
     if (sig(a) !== sig(b)) return true;
     if (!id) return false;
@@ -360,6 +360,8 @@ function buildDetailLines(
                         it.kind === "tool_call" && it.error ? "error" : "muted";
                     pushAll(`${it.id}:exp`, VM.formatExpandedStepLines(it, width), tone, "", sub);
                 }
+            } else if (it.kind === "ui_render") {
+                pushAll(`${it.id}:ui`, VM.renderUiSpecLines(it.spec, width), "accent", "", "default", true);
             } else {
                 const f = VM.formatStepLine(it);
                 add(it.id, f.line, f.tone);
@@ -935,13 +937,28 @@ export function HarnessTuiApp({
             run("Compacting context…", p, "Context compacted.", "Compact failed");
         },
         fork_thread: (c) => {
-            const onOk = (res: unknown) => {
+            const opts = c.fromTurnId ? { fromTurnId: c.fromTurnId } : c.title ? { title: c.title } : undefined;
+            run("Forking thread…", client.forkThread(c.threadId, opts), (res) => {
                 const id = recField(res, "threadId");
                 if (typeof id === "string") client.selectThread(id);
                 return "Thread forked.";
-            };
-            run("Forking thread…", client.forkThread(c.threadId, c.title), onOk, "Fork failed");
+            }, "Fork failed");
         },
+        side_chat: (c) =>
+            run("Starting side chat…", client.forkThread(c.threadId, { sideChat: true }).then(async (res) => {
+                const id = recField(res, "threadId");
+                if (typeof id !== "string") return "Side chat forked.";
+                selectFocus(id);
+                await client.sendMessage({ threadId: id, message: c.question });
+                return "Side chat started.";
+            }), (m) => m, "Side chat failed"),
+        settle_thread: (c) =>
+            run(c.unsettle ? "Reopening thread…" : "Settling thread…", client.settleThread(c.threadId, c.unsettle), c.unsettle ? "Thread reopened." : "Thread settled.", "Settle failed"),
+        snooze_thread: (c) => {
+            const snoozedUntil = c.minutes ? new Date(Date.now() + c.minutes * 60_000).toISOString() : null;
+            run(c.minutes ? `Snoozing for ${c.minutes}m…` : "Clearing snooze…", client.updateThread({ threadId: c.threadId, snoozedUntil }), c.minutes ? `Snoozed for ${c.minutes}m.` : "Snooze cleared.", "Snooze failed");
+        },
+        regenerate_title: (c) => run("Regenerating title…", client.regenerateTitle(c.threadId), "Title regenerated.", "Title regeneration failed"),
         clear_thread: (c) => {
             const p = client.clearThread(c.threadId);
             run("Clearing history…", p, "Thread history cleared.", "Clear failed");
@@ -969,7 +986,7 @@ export function HarnessTuiApp({
         rollback_thread: (c) => {
             const last = detail?.turns[detail.turns.length - 1];
             if (!last) return setNotice("No turns available to roll back.");
-            const p = client.rollbackThread(c.threadId, last.id);
+            const p = client.rollbackThread(c.threadId, last.id, c.restoreFiles === false ? { restoreFiles: false } : undefined);
             run(`Rolling back turn ${last.id}…`, p, "Rolled back last turn.", "Rollback failed");
         },
     };
@@ -1548,13 +1565,16 @@ export function HarnessTuiApp({
             );
         }
         const meta = [
+            r.lifecycle === "settled" && "settled",
+            r.isSnoozed && "snoozed",
             r.channelBindingCount && `ch:${r.channelBindingCount}`,
             r.activeTriggerCount && `trg:${r.activeTriggerCount}`,
         ].filter(Boolean);
         const fold = r.childCount ? ` [${r.collapsed ? "▸" : "▾"}${r.childCount}]` : "";
         const mStr = meta.length ? ` (${meta.join(",")})` : "";
         const mark = inv ? "❯" : r.selected ? "▸" : " ";
-        const raw = `${mark}${"  ".repeat(r.depth)}${r.statusGlyph} ${r.isBot ? "[BOT] " : ""}${r.label}${mStr}${fold}${pend}`;
+        const pfxTag = `${r.isBot ? "[BOT] " : ""}${r.isSideChat ? "[SIDE] " : ""}`;
+        const raw = `${mark}${"  ".repeat(r.depth)}${r.statusGlyph} ${pfxTag}${r.label}${mStr}${fold}${pend}`;
         const color =
             inv || r.selected
                 ? "cyan"
