@@ -39,13 +39,7 @@ const INHERITED_ENV_KEYS = [
     "HTTPS_PROXY",
     "NO_PROXY",
     "SSH_AUTH_SOCK",
-    "AROMATIC_API_KEY",
-    "AROMATIC_BASE_URL",
-    "OPENAI_API_KEY",
-    "OPENAI_BASE_URL",
-    "ANTHROPIC_API_KEY",
-    "ANTHROPIC_BASE_URL",
-    "GEMINI_API_KEY",
+    ...VAULT_SECRET_KEYS,
     "CLAUDE_CONFIG_DIR",
     "CODEX_HOME",
     "GH_TOKEN",
@@ -102,16 +96,10 @@ interface ManagedDaemonInstance {
 }
 
 export class HarnessDaemonSupervisor {
-    readonly #codeDirectory?: string;
-    readonly #daemonEntrypointOverride?: string;
+    readonly #options: HarnessDaemonSupervisorOptions;
     readonly #env: Readonly<Record<string, string | undefined>>;
-    readonly #logger?: ExtensionLogger;
-    readonly #processes: HarnessProcessCapability;
-    readonly #secrets?: HarnessSecretsCapability;
     readonly #startupTimeoutMs: number;
-    readonly #stateDirectory: string;
     readonly #stopGraceMs: number;
-    readonly #webDistDirOverride?: string;
 
     #instance?: ManagedDaemonInstance;
     #lastError?: string;
@@ -122,16 +110,10 @@ export class HarnessDaemonSupervisor {
     #transition: Promise<void> = Promise.resolve();
 
     constructor(options: HarnessDaemonSupervisorOptions) {
-        this.#codeDirectory = options.codeDirectory;
-        this.#daemonEntrypointOverride = options.daemonEntrypoint;
+        this.#options = options;
         this.#env = options.env ?? process.env;
-        this.#logger = options.logger;
-        this.#processes = options.processes;
-        this.#secrets = options.secrets;
         this.#startupTimeoutMs = options.startupTimeoutMs ?? STARTUP_TIMEOUT_MS;
-        this.#stateDirectory = options.stateDirectory;
         this.#stopGraceMs = options.stopGraceMs ?? STOP_GRACE_MS;
-        this.#webDistDirOverride = options.webDistDir;
     }
 
     get upstream(): URL | undefined {
@@ -142,17 +124,17 @@ export class HarnessDaemonSupervisor {
         const active = this.#instance?.alive ? this.#instance : undefined;
         return {
             daemonEntrypoint: this.#resolveDaemonEntrypoint(),
-            ...(this.#lastError === undefined ? {} : { lastError: this.#lastError }),
-            ...(this.#lastExit === undefined ? {} : { lastExit: this.#lastExit }),
-            ...(active === undefined
-                ? {}
-                : {
+            ...(this.#lastError !== undefined ? { lastError: this.#lastError } : {}),
+            ...(this.#lastExit !== undefined ? { lastExit: this.#lastExit } : {}),
+            ...(active
+                ? {
                       port: active.port,
                       startedAt: active.startedAt,
                       upstream: `http://127.0.0.1:${active.port}/`,
-                  }),
+                  }
+                : {}),
             state: this.#state,
-            stateDirectory: this.#stateDirectory,
+            stateDirectory: this.#options.stateDirectory,
             webDistDir: this.#resolveWebDistDir(),
         };
     }
@@ -161,23 +143,15 @@ export class HarnessDaemonSupervisor {
         if (this.#instance?.alive && this.#pendingStart === undefined) {
             return this.#instance.upstream;
         }
-        if (this.#pendingStart !== undefined) {
-            return await this.#pendingStart;
-        }
-        const pending = this.#enqueue(async () => {
-            if (this.#instance?.alive) {
-                return this.#instance.upstream;
-            }
-            const instance = await this.#startDaemon();
-            return instance.upstream;
-        });
+        if (this.#pendingStart !== undefined) return await this.#pendingStart;
+        const pending = this.#enqueue(async () =>
+            this.#instance?.alive ? this.#instance.upstream : (await this.#startDaemon()).upstream,
+        );
         this.#pendingStart = pending;
         try {
             return await pending;
         } finally {
-            if (this.#pendingStart === pending) {
-                this.#pendingStart = undefined;
-            }
+            if (this.#pendingStart === pending) this.#pendingStart = undefined;
         }
     }
 
@@ -185,16 +159,13 @@ export class HarnessDaemonSupervisor {
         this.#startAbort?.abort(new Error("Harness daemon restart requested."));
         return await this.#enqueue(async () => {
             await this.#stopCurrent();
-            const instance = await this.#startDaemon();
-            return instance.upstream;
+            return (await this.#startDaemon()).upstream;
         });
     }
 
     async stop(): Promise<void> {
         this.#startAbort?.abort(new Error("Harness daemon stop requested."));
-        await this.#enqueue(async () => {
-            await this.#stopCurrent();
-        });
+        await this.#enqueue(async () => await this.#stopCurrent());
     }
 
     #enqueue<T>(operation: () => Promise<T>): Promise<T> {
@@ -207,39 +178,35 @@ export class HarnessDaemonSupervisor {
     }
 
     #candidateRoots(): readonly string[] {
-        const here = dirname(fileURLToPath(import.meta.url));
-        const moduleRoot = resolve(here, "..");
+        const moduleRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
         const roots = [moduleRoot];
-        if (this.#codeDirectory !== undefined && this.#codeDirectory.trim().length > 0) {
-            const codeDir = resolve(this.#codeDirectory);
+        if (this.#options.codeDirectory?.trim()) {
+            const codeDir = resolve(this.#options.codeDirectory);
             roots.push(codeDir, resolve(codeDir, ".."));
         }
-        return Array.from(new Set(roots));
+        return [...new Set(roots)];
     }
 
     #resolveDaemonEntrypoint(): string {
         const explicit =
-            this.#daemonEntrypointOverride?.trim() || this.#env[DAEMON_ENTRY_ENV]?.trim();
-        if (explicit !== undefined && explicit.length > 0) {
-            return resolve(explicit);
-        }
+            this.#options.daemonEntrypoint?.trim() || this.#env[DAEMON_ENTRY_ENV]?.trim();
+        if (explicit) return resolve(explicit);
         const roots = this.#candidateRoots();
-        for (const root of roots) {
-            const built = join(root, "packages", "daemon", "dist", "Cli.js");
-            if (existsSync(built)) return built;
-        }
-        for (const root of roots) {
-            const devSource = join(root, "packages", "daemon", "src", "Cli.ts");
-            if (existsSync(devSource)) return devSource;
+        for (const rel of [
+            ["packages", "daemon", "dist", "Cli.js"],
+            ["packages", "daemon", "src", "Cli.ts"],
+        ] as const) {
+            for (const root of roots) {
+                const candidate = join(root, ...rel);
+                if (existsSync(candidate)) return candidate;
+            }
         }
         return join(roots[0]!, "packages", "daemon", "dist", "Cli.js");
     }
 
     #resolveWebDistDir(): string {
-        const explicit = this.#webDistDirOverride?.trim() || this.#env[WEB_DIST_ENV]?.trim();
-        if (explicit !== undefined && explicit.length > 0) {
-            return resolve(explicit);
-        }
+        const explicit = this.#options.webDistDir?.trim() || this.#env[WEB_DIST_ENV]?.trim();
+        if (explicit) return resolve(explicit);
         const roots = this.#candidateRoots();
         for (const root of roots) {
             const candidate = join(root, "packages", "web", "dist");
@@ -249,27 +216,23 @@ export class HarnessDaemonSupervisor {
     }
 
     async #readVaultSecrets(): Promise<Record<string, string>> {
-        if (this.#secrets === undefined) return {};
+        if (!this.#options.secrets) return {};
         const resolved: Record<string, string> = {};
         for (const key of VAULT_SECRET_KEYS) {
             try {
-                const record = await this.#secrets.get(key);
+                const record = await this.#options.secrets.get(key);
                 let value: string | undefined;
                 if (typeof record === "string") {
                     value = record;
                 } else if (typeof record === "object" && record !== null) {
                     const obj = record as { utf8?: unknown; base64?: unknown; value?: unknown };
-                    if (typeof obj.utf8 === "string") {
-                        value = obj.utf8;
-                    } else if (typeof obj.value === "string") {
-                        value = obj.value;
-                    } else if (typeof obj.base64 === "string" && obj.base64.length > 0) {
+                    if (typeof obj.utf8 === "string") value = obj.utf8;
+                    else if (typeof obj.value === "string") value = obj.value;
+                    else if (typeof obj.base64 === "string" && obj.base64.length > 0) {
                         value = Buffer.from(obj.base64, "base64").toString("utf8");
                     }
                 }
-                if (value !== undefined && value.trim().length > 0) {
-                    resolved[key] = value.trim();
-                }
+                if (value?.trim()) resolved[key] = value.trim();
             } catch {
                 // Optional secret slot not configured
             }
@@ -285,29 +248,22 @@ export class HarnessDaemonSupervisor {
         const environment: Record<string, string> = {};
         for (const key of INHERITED_ENV_KEYS) {
             const value = this.#env[key];
-            if (value !== undefined && value.length > 0) {
-                environment[key] = value;
-            }
+            if (value) environment[key] = value;
         }
         for (const [key, value] of Object.entries(vaultSecrets)) {
-            if (value.length > 0) {
-                environment[key] = value;
-            }
+            if (value) environment[key] = value;
         }
-        // B-3: Pass gatewayToken exclusively via environment (never in process argv!)
         environment[GATEWAY_TOKEN_ENV] = gatewayToken;
         if (useTsx) {
             const explicitTsconfig = this.#env.TSX_TSCONFIG_PATH?.trim();
-            if (explicitTsconfig !== undefined && explicitTsconfig.length > 0) {
+            if (explicitTsconfig) {
                 environment.TSX_TSCONFIG_PATH = explicitTsconfig;
             } else {
                 const defaultTsconfig = resolve(
                     this.#candidateRoots()[0]!,
                     "../../tsconfig.test.json",
                 );
-                if (existsSync(defaultTsconfig)) {
-                    environment.TSX_TSCONFIG_PATH = defaultTsconfig;
-                }
+                if (existsSync(defaultTsconfig)) environment.TSX_TSCONFIG_PATH = defaultTsconfig;
             }
         }
         return environment;
@@ -318,9 +274,6 @@ export class HarnessDaemonSupervisor {
         const webDistDir = this.#resolveWebDistDir();
         const gatewayToken = randomBytes(32).toString("hex");
         const useTsx = /\.(?:mts|ts)$/u.test(daemonEntrypoint);
-        // Use --port 0 --json to eliminate port TOCTOU.
-        // Do NOT pass --watch-stdin here: Control's ExtensionProcessCapability spawns with
-        // stdio[0] = "ignore" (/dev/null immediate EOF) and already owns child lifecycle via closeAll().
         const args = [
             ...(useTsx ? ["--import", "tsx"] : []),
             daemonEntrypoint,
@@ -329,7 +282,7 @@ export class HarnessDaemonSupervisor {
             "--port",
             "0",
             "--data-dir",
-            this.#stateDirectory,
+            this.#options.stateDirectory,
             "--web-dist",
             webDistDir,
             "--json",
@@ -346,22 +299,19 @@ export class HarnessDaemonSupervisor {
                 throw new Error("Harness daemon startup cancelled.");
             }
         } catch (error) {
-            if (this.#startAbort === abortController) {
-                this.#startAbort = undefined;
-            }
+            if (this.#startAbort === abortController) this.#startAbort = undefined;
             this.#state = abortController.signal.aborted ? "stopped" : "failed";
             this.#lastError = formatErrorMessage(error);
             throw error;
         }
-        const environment = this.#buildChildEnvironment(useTsx, gatewayToken, vaultSecrets);
 
         let proc: HarnessManagedProcess;
         try {
-            proc = await this.#processes.start({
+            proc = await this.#options.processes.start({
                 args,
                 command: process.execPath,
                 cwd: dirname(daemonEntrypoint),
-                environment,
+                environment: this.#buildChildEnvironment(useTsx, gatewayToken, vaultSecrets),
             });
         } catch (error) {
             this.#startAbort = undefined;
@@ -378,11 +328,11 @@ export class HarnessDaemonSupervisor {
         let stdoutBuffer = "";
         let resolvePort!: (port: number) => void;
         let portResolved = false;
-        const readyPortPromise = new Promise<number>((resolveReadyPort) => {
+        const readyPortPromise = new Promise<number>((res) => {
             resolvePort = (boundPort) => {
                 if (portResolved) return;
                 portResolved = true;
-                resolveReadyPort(boundPort);
+                res(boundPort);
             };
         });
 
@@ -391,17 +341,12 @@ export class HarnessDaemonSupervisor {
             stdoutBuffer += chunk;
             const lines = stdoutBuffer.split(/\r?\n/u);
             stdoutBuffer = lines.pop() ?? "";
-            for (const line of lines) {
+            for (const line of [...lines, stdoutBuffer]) {
                 const parsedPort = parseReadinessPort(line);
                 if (parsedPort !== undefined) {
                     resolvePort(parsedPort);
                     return;
                 }
-            }
-            // Also check single-line buffer in case the chunk didn't end with a newline yet
-            const trailingPort = parseReadinessPort(stdoutBuffer);
-            if (trailingPort !== undefined) {
-                resolvePort(trailingPort);
             }
         });
 
@@ -435,14 +380,13 @@ export class HarnessDaemonSupervisor {
             });
             unsubscribeStdout();
 
-            const probeUrl = new URL(`http://127.0.0.1:${port}/api/health`);
             await waitForHealth({
                 abortSignal: abortController.signal,
                 closed,
                 deadline,
                 gatewayToken,
                 getExit: () => exit,
-                probeUrl,
+                probeUrl: new URL(`http://127.0.0.1:${port}/api/health`),
                 readStderr: () => stderrTail,
                 timeoutMs: this.#startupTimeoutMs,
             });
@@ -471,19 +415,19 @@ export class HarnessDaemonSupervisor {
         this.#instance = instance;
         this.#lastExit = undefined;
         this.#state = "running";
-        this.#logger?.info(`Harness daemon ready on 127.0.0.1:${port}.`);
+        this.#options.logger?.info(`Harness daemon ready on 127.0.0.1:${port}.`);
 
         void closed.then((result) => {
             instance.alive = false;
             if (this.#instance !== instance) return;
             this.#instance = undefined;
             this.#lastExit = result;
-            if (isCleanExit(result)) {
+            if (result.code === 0 || result.signal === "SIGTERM" || result.signal === "SIGINT") {
                 this.#state = "stopped";
             } else {
                 this.#state = "failed";
                 this.#lastError = `Harness daemon exited unexpectedly (${formatExit(result)}).`;
-                this.#logger?.warn(this.#lastError);
+                this.#options.logger?.warn(this.#lastError);
             }
         });
 
@@ -493,16 +437,13 @@ export class HarnessDaemonSupervisor {
     async #stopCurrent(): Promise<void> {
         const current = this.#instance;
         this.#instance = undefined;
-        if (current === undefined) {
-            if (this.#state !== "failed") {
-                this.#state = "stopped";
-            }
+        if (!current) {
+            if (this.#state !== "failed") this.#state = "stopped";
             return;
         }
         try {
-            if (current.alive) {
+            if (current.alive)
                 await terminateProcess(current.proc, current.closed, this.#stopGraceMs);
-            }
         } finally {
             current.alive = false;
             this.#state = "stopped";
@@ -512,14 +453,11 @@ export class HarnessDaemonSupervisor {
 
 function parseReadinessPort(line: string): number | undefined {
     const trimmed = line.trim();
-    if (!trimmed.startsWith("{") || !trimmed.endsWith("}")) {
-        return undefined;
-    }
+    if (!trimmed.startsWith("{") || !trimmed.endsWith("}")) return undefined;
     try {
         const parsed = JSON.parse(trimmed) as unknown;
-        if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+        if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed))
             return undefined;
-        }
         const record = parsed as Record<string, unknown>;
         if (
             record.ready === true &&
@@ -536,90 +474,84 @@ function parseReadinessPort(line: string): number | undefined {
     return undefined;
 }
 
-async function waitForReadyPort(options: {
+interface StartupWaitContext {
     abortSignal: AbortSignal;
     closed: Promise<HarnessProcessExit>;
     deadline: number;
     getExit: () => HarnessProcessExit | undefined;
     readStderr: () => string;
-    readyPortPromise: Promise<number>;
     timeoutMs: number;
-}): Promise<number> {
-    if (options.abortSignal.aborted) {
-        throw new Error("Harness daemon startup cancelled.");
-    }
-    const existingExit = options.getExit();
-    if (existingExit !== undefined) {
-        throw new Error(formatEarlyExitError(existingExit, options.readStderr()));
-    }
+}
 
-    const remaining = Math.max(1, options.deadline - Date.now());
+function assertRunning(ctx: StartupWaitContext): void {
+    if (ctx.abortSignal.aborted) throw new Error("Harness daemon startup cancelled.");
+    const exited = ctx.getExit();
+    if (exited !== undefined) throw new Error(formatEarlyExitError(exited, ctx.readStderr()));
+}
+
+function formatTimeoutError(ctx: StartupWaitContext, detail: string): Error {
+    const exited = ctx.getExit();
+    if (exited !== undefined) return new Error(formatEarlyExitError(exited, ctx.readStderr()));
+    const stderr = ctx.readStderr().trim();
+    return new Error(
+        stderr
+            ? `Harness daemon ${detail} within ${ctx.timeoutMs}ms: ${stderr}`
+            : `Harness daemon ${detail} within ${ctx.timeoutMs}ms.`,
+    );
+}
+
+async function raceWithDeadline<T>(
+    candidates: readonly Promise<T>[],
+    timeoutMs: number,
+    abortSignal?: AbortSignal,
+): Promise<{ kind: "value"; value: T } | { kind: "timeout" | "abort" }> {
+    if (abortSignal?.aborted) return { kind: "abort" };
     let timer: NodeJS.Timeout | undefined;
     let onAbort: (() => void) | undefined;
-
-    type RaceOutcome =
-        | { kind: "port"; port: number }
-        | { kind: "exit"; exit: HarnessProcessExit }
-        | { kind: "abort" }
-        | { kind: "timeout" };
-
     try {
-        const outcome = await Promise.race<RaceOutcome>([
-            options.readyPortPromise.then((port) => ({ kind: "port" as const, port })),
-            options.closed.then((exit) => ({ kind: "exit" as const, exit })),
-            new Promise<RaceOutcome>((resolveRace) => {
-                timer = setTimeout(() => resolveRace({ kind: "timeout" }), remaining);
+        return await Promise.race([
+            ...candidates.map((p) => p.then((value) => ({ kind: "value" as const, value }))),
+            new Promise<{ kind: "timeout" | "abort" }>((res) => {
+                timer = setTimeout(() => res({ kind: "timeout" }), Math.max(1, timeoutMs));
                 timer.unref();
-                onAbort = () => resolveRace({ kind: "abort" });
-                options.abortSignal.addEventListener("abort", onAbort, { once: true });
+                if (abortSignal) {
+                    onAbort = () => res({ kind: "abort" });
+                    abortSignal.addEventListener("abort", onAbort, { once: true });
+                }
             }),
         ]);
-
-        if (outcome.kind === "port") {
-            return outcome.port;
-        }
-        if (outcome.kind === "abort") {
-            throw new Error("Harness daemon startup cancelled.");
-        }
-        if (outcome.kind === "exit") {
-            throw new Error(formatEarlyExitError(outcome.exit, options.readStderr()));
-        }
-        const finalExit = options.getExit();
-        if (finalExit !== undefined) {
-            throw new Error(formatEarlyExitError(finalExit, options.readStderr()));
-        }
-        const stderr = options.readStderr().trim();
-        throw new Error(
-            stderr.length > 0
-                ? `Harness daemon did not emit readiness JSON within ${options.timeoutMs}ms: ${stderr}`
-                : `Harness daemon did not emit readiness JSON within ${options.timeoutMs}ms.`,
-        );
     } finally {
         if (timer !== undefined) clearTimeout(timer);
-        if (onAbort !== undefined) {
-            options.abortSignal.removeEventListener("abort", onAbort);
-        }
+        if (abortSignal && onAbort) abortSignal.removeEventListener("abort", onAbort);
     }
 }
 
-async function waitForHealth(options: {
-    abortSignal: AbortSignal;
-    closed: Promise<HarnessProcessExit>;
-    deadline: number;
-    gatewayToken: string;
-    getExit: () => HarnessProcessExit | undefined;
-    probeUrl: URL;
-    readStderr: () => string;
-    timeoutMs: number;
-}): Promise<void> {
+async function waitForReadyPort(
+    options: StartupWaitContext & { readyPortPromise: Promise<number> },
+): Promise<number> {
+    assertRunning(options);
+    type ReadyEvent = { port: number } | { exit: HarnessProcessExit };
+    const outcome = await raceWithDeadline<ReadyEvent>(
+        [
+            options.readyPortPromise.then((port) => ({ port })),
+            options.closed.then((exit) => ({ exit })),
+        ],
+        options.deadline - Date.now(),
+        options.abortSignal,
+    );
+    if (outcome.kind === "abort") throw new Error("Harness daemon startup cancelled.");
+    if (outcome.kind === "value") {
+        if ("port" in outcome.value) return outcome.value.port;
+        throw new Error(formatEarlyExitError(outcome.value.exit, options.readStderr()));
+    }
+    throw formatTimeoutError(options, "did not emit readiness JSON");
+}
+
+async function waitForHealth(
+    options: StartupWaitContext & { gatewayToken: string; probeUrl: URL },
+): Promise<void> {
     while (Date.now() < options.deadline) {
-        if (options.abortSignal.aborted) {
-            throw new Error("Harness daemon startup cancelled.");
-        }
-        const exited = options.getExit();
-        if (exited !== undefined) {
-            throw new Error(formatEarlyExitError(exited, options.readStderr()));
-        }
+        assertRunning(options);
         try {
             const remaining = Math.max(1, options.deadline - Date.now());
             const response = await fetch(options.probeUrl, {
@@ -631,29 +563,13 @@ async function waitForHealth(options: {
             });
             if (response.ok) return;
         } catch {
-            if (options.abortSignal.aborted) {
-                throw new Error("Harness daemon startup cancelled.");
-            }
+            if (options.abortSignal.aborted) throw new Error("Harness daemon startup cancelled.");
         }
-        const exitedAfterProbe = options.getExit();
-        if (exitedAfterProbe !== undefined) {
-            throw new Error(formatEarlyExitError(exitedAfterProbe, options.readStderr()));
-        }
+        assertRunning(options);
         const delay = Math.min(PROBE_INTERVAL_MS, Math.max(0, options.deadline - Date.now()));
-        if (delay > 0) {
-            await settlesWithin(options.closed, delay, options.abortSignal);
-        }
+        if (delay > 0) await raceWithDeadline([options.closed], delay, options.abortSignal);
     }
-    const finalExit = options.getExit();
-    if (finalExit !== undefined) {
-        throw new Error(formatEarlyExitError(finalExit, options.readStderr()));
-    }
-    const stderr = options.readStderr().trim();
-    throw new Error(
-        stderr.length > 0
-            ? `Harness daemon did not become ready within ${options.timeoutMs}ms: ${stderr}`
-            : `Harness daemon did not become ready within ${options.timeoutMs}ms.`,
-    );
+    throw formatTimeoutError(options, "did not become ready");
 }
 
 async function terminateProcess(
@@ -662,60 +578,28 @@ async function terminateProcess(
     graceMs: number,
 ): Promise<void> {
     const termRequest = proc.terminate("SIGTERM").catch(() => undefined);
-    if (await settlesWithin(closed, graceMs)) {
-        await settlesWithin(termRequest, 100);
+    if ((await raceWithDeadline([closed], graceMs)).kind === "value") {
+        await raceWithDeadline([termRequest], 100);
         return;
     }
     const killRequest = proc.terminate("SIGKILL").catch(() => undefined);
-    await settlesWithin(closed, graceMs);
-    await settlesWithin(killRequest, 100);
+    await raceWithDeadline([closed], graceMs);
+    await raceWithDeadline([killRequest], 100);
 }
 
-async function settlesWithin(
-    promise: Promise<unknown>,
-    timeoutMs: number,
-    abortSignal?: AbortSignal,
-): Promise<boolean> {
-    if (abortSignal?.aborted) return false;
-    let timer: NodeJS.Timeout | undefined;
-    let onAbort: (() => void) | undefined;
-    try {
-        return await Promise.race([
-            promise.then(() => true),
-            new Promise<boolean>((resolveTimeout) => {
-                timer = setTimeout(() => resolveTimeout(false), timeoutMs);
-                timer.unref();
-                if (abortSignal !== undefined) {
-                    onAbort = () => resolveTimeout(false);
-                    abortSignal.addEventListener("abort", onAbort, { once: true });
-                }
-            }),
-        ]);
-    } finally {
-        if (timer !== undefined) clearTimeout(timer);
-        if (abortSignal !== undefined && onAbort !== undefined) {
-            abortSignal.removeEventListener("abort", onAbort);
-        }
-    }
-}
-
-function isCleanExit(exit: HarnessProcessExit): boolean {
-    return exit.code === 0 || exit.signal === "SIGTERM" || exit.signal === "SIGINT";
-}
+const formatExit = (exit: HarnessProcessExit): string =>
+    exit.code !== undefined
+        ? `code ${exit.code}`
+        : exit.signal !== undefined
+          ? `signal ${exit.signal}`
+          : "unknown";
 
 function formatEarlyExitError(exit: HarnessProcessExit, stderr: string): string {
     const trimmed = stderr.trim();
-    return trimmed.length > 0
+    return trimmed
         ? `Harness daemon exited early (${formatExit(exit)}): ${trimmed}`
         : `Harness daemon exited early (${formatExit(exit)}).`;
 }
 
-function formatExit(exit: HarnessProcessExit): string {
-    if (exit.code !== undefined) return `code ${exit.code}`;
-    if (exit.signal !== undefined) return `signal ${exit.signal}`;
-    return "unknown";
-}
-
-function formatErrorMessage(error: unknown): string {
-    return error instanceof Error ? error.message : String(error);
-}
+const formatErrorMessage = (error: unknown): string =>
+    error instanceof Error ? error.message : String(error);

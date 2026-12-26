@@ -1,3 +1,7 @@
+import { timingSafeEqual } from "node:crypto";
+import { chmod, mkdir, rename, unlink, writeFile } from "node:fs/promises";
+import { dirname, join } from "node:path";
+
 export const AMBIENT_CREDENTIAL_ENV_KEYS: readonly string[] = [
     "ANTHROPIC_API_KEY",
     "ANTHROPIC_AUTH_TOKEN",
@@ -47,4 +51,41 @@ export function stripAmbientCredentials(
     }
 
     return sanitized;
+}
+
+export function buildChildEnv(
+    baseEnv: Readonly<Record<string, string | undefined>>,
+    allowedKeys?: Iterable<string>,
+    extraEnv?: Readonly<Record<string, string | undefined>>,
+): Record<string, string> {
+    const env = stripAmbientCredentials(baseEnv, allowedKeys);
+    if (extraEnv) {
+        for (const [key, value] of Object.entries(extraEnv)) {
+            if (value !== undefined) env[key] = value;
+        }
+    }
+    return env;
+}
+
+export function constantTimeEqual(a: string, b: string): boolean {
+    const ba = Buffer.from(a);
+    const bb = Buffer.from(b);
+    return ba.length === bb.length && timingSafeEqual(ba, bb);
+}
+
+export async function writeAtomicFile0600(targetPath: string, content: string): Promise<void> {
+    const dir = dirname(targetPath);
+    await mkdir(dir, { recursive: true, mode: 0o700 });
+    const tmp = join(
+        dir,
+        `.tmp.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2, 8)}`,
+    );
+    try {
+        await writeFile(tmp, content, { encoding: "utf8", mode: 0o600 });
+        await chmod(tmp, 0o600);
+        await rename(tmp, targetPath);
+    } catch (err) {
+        await unlink(tmp).catch(() => undefined);
+        throw err;
+    }
 }

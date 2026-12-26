@@ -1,6 +1,5 @@
 import type {
     ApprovalDecision,
-    JsonObject,
     JsonValue,
     SlashCommandDescriptor,
     TokenUsage,
@@ -9,61 +8,34 @@ import type {
 import {
     asBoolean,
     asNumber,
+    asOptionalString,
     asString,
+    asStringArray,
+    compactObj,
     isApprovalAllowed,
     isRecord,
     isSessionScopeApproval,
+    pickNumber,
+    pickString,
     toJsonValue,
 } from "@portable-devshell/harness-driver-core";
 
 export { asBoolean, asNumber, asString, isRecord, toJsonValue };
 
-export function extractTextContent(content: unknown): string {
-    if (typeof content === "string") {
-        return content;
-    }
-    if (Array.isArray(content)) {
-        const parts: string[] = [];
-        for (const item of content) {
-            if (typeof item === "string") {
-                parts.push(item);
-            } else if (isRecord(item)) {
-                const text = asString(item.text) ?? asString(item.content);
-                if (text !== undefined) {
-                    parts.push(text);
-                } else {
-                    parts.push(JSON.stringify(toJsonValue(item)));
-                }
-            }
-        }
-        return parts.join("\n");
-    }
-    if (content === undefined || content === null) {
-        return "";
-    }
-    return JSON.stringify(toJsonValue(content));
-}
-
-export interface ClaudeInitEvent {
-    kind: "init";
-    sessionId?: string;
-    model?: string;
-    slashCommands?: readonly SlashCommandDescriptor[];
-}
-
-export interface ClaudeStreamDeltaEvent {
-    kind: "stream_delta";
-    deltaType: "text" | "thinking";
-    index: number;
-    delta: string;
-}
-
-export interface ClaudeStreamUsageEvent {
-    kind: "stream_usage";
-    phase: "message_start" | "message_delta";
-    usage: TokenUsage;
-    hasInputTokens: boolean;
-}
+const CACHE_READ_KEYS =
+    "cache_read_input_tokens cacheReadInputTokens cached_tokens cachedTokens".split(" ");
+const ALL_INPUT_KEYS = [
+    "input_tokens",
+    "inputTokens",
+    ...CACHE_READ_KEYS,
+    "cache_creation_input_tokens",
+    "cacheCreationInputTokens",
+];
+const TOOL_ID_KEYS =
+    "tool_use_id toolUseId toolUseID parent_tool_use_id parentToolUseId parentToolUseID call_id callId".split(
+        " ",
+    );
+const PROGRESS_KEYS = "delta chunk output stdout stderr text message".split(" ");
 
 export interface ClaudeAssistantToolUse {
     kind: "tool_use";
@@ -71,52 +43,10 @@ export interface ClaudeAssistantToolUse {
     name: string;
     input: JsonValue;
 }
-
-export interface ClaudeAssistantText {
-    kind: "text";
-    text: string;
-}
-
-export interface ClaudeAssistantThinking {
-    kind: "thinking";
-    thinking: string;
-}
-
 export type ClaudeAssistantBlock =
-    ClaudeAssistantToolUse | ClaudeAssistantText | ClaudeAssistantThinking;
-
-export interface ClaudeAssistantEvent {
-    kind: "assistant";
-    blocks: readonly ClaudeAssistantBlock[];
-}
-
-export interface ClaudeToolResultBlock {
-    toolUseId: string;
-    content: string;
-    isError: boolean;
-}
-
-export interface ClaudeUserEvent {
-    kind: "user";
-    toolResults: readonly ClaudeToolResultBlock[];
-}
-
-export interface ClaudeResultEvent {
-    kind: "result";
-    sessionId?: string;
-    isError: boolean;
-    resultText?: string;
-    errorMessage?: string;
-    usage?: TokenUsage;
-    contextWindow?: number;
-}
-
-export interface ClaudeRateLimitEvent {
-    kind: "rate_limit_event";
-    window: UsageQuotaWindow;
-    status?: string;
-}
-
+    | ClaudeAssistantToolUse
+    | { kind: "text"; text: string }
+    | { kind: "thinking"; thinking: string };
 export interface ClaudeControlRequestEvent {
     kind: "control_request";
     requestId: string;
@@ -126,396 +56,243 @@ export interface ClaudeControlRequestEvent {
     input: JsonValue;
     permissionSuggestions?: readonly JsonValue[];
 }
-
-export interface ClaudeControlResponseEvent {
-    kind: "control_response";
-    requestId: string;
-    subtype: "success" | "error";
-    response?: Record<string, unknown>;
-    error?: string;
-}
-
-export interface ClaudeToolProgressEvent {
-    kind: "tool_progress";
-    toolUseId: string;
-    chunk: string;
-    isCumulative?: boolean;
-}
-
 export type ParsedClaudeEvent =
-    | ClaudeInitEvent
-    | ClaudeStreamDeltaEvent
-    | ClaudeStreamUsageEvent
-    | ClaudeAssistantEvent
-    | ClaudeUserEvent
-    | ClaudeResultEvent
-    | ClaudeRateLimitEvent
+    | {
+          kind: "init";
+          sessionId?: string;
+          model?: string;
+          slashCommands?: readonly SlashCommandDescriptor[];
+      }
+    | { kind: "stream_delta"; deltaType: "text" | "thinking"; index: number; delta: string }
+    | {
+          kind: "stream_usage";
+          phase: "message_start" | "message_delta";
+          usage: TokenUsage;
+          hasInputTokens: boolean;
+      }
+    | { kind: "assistant"; blocks: readonly ClaudeAssistantBlock[] }
+    | {
+          kind: "user";
+          toolResults: readonly { toolUseId: string; content: string; isError: boolean }[];
+      }
+    | {
+          kind: "result";
+          sessionId?: string;
+          isError: boolean;
+          resultText?: string;
+          errorMessage?: string;
+          usage?: TokenUsage;
+          contextWindow?: number;
+      }
+    | { kind: "rate_limit_event"; window: UsageQuotaWindow; status?: string }
     | ClaudeControlRequestEvent
-    | ClaudeControlResponseEvent
-    | ClaudeToolProgressEvent;
-
+    | {
+          kind: "control_response";
+          requestId: string;
+          subtype: "success" | "error";
+          response?: Record<string, unknown>;
+          error?: string;
+      }
+    | { kind: "tool_progress"; toolUseId: string; chunk: string; isCumulative?: boolean };
 export interface ClaudeUserImageBlock {
     readonly mediaType: string;
     readonly data: string;
 }
 
-function normalizeResetTimestamp(raw: unknown): string | undefined {
-    if (typeof raw === "string") {
-        const trimmed = raw.trim();
-        return trimmed.length > 0 ? trimmed : undefined;
+const jsonLine = (v: unknown): string => `${JSON.stringify(v)}\n`;
+const clampPct = (v: number): number => Math.min(100, Math.max(0, Math.round(v * 10) / 10));
+
+function normalizeIsoTimestamp(raw: unknown): string | undefined {
+    const s = asOptionalString(raw);
+    if (s) {
+        const ms = Date.parse(s);
+        return Number.isNaN(ms) ? s : new Date(ms).toISOString();
     }
-    const num = asNumber(raw);
-    if (num === undefined || num <= 0) return undefined;
-    const ms = num < 1_000_000_000_000 ? num * 1000 : num;
-    const date = new Date(ms);
-    return Number.isNaN(date.getTime()) ? undefined : date.toISOString();
+    const n = asNumber(raw);
+    const d = n && n > 0 ? new Date(n < 1e12 ? n * 1000 : n) : undefined;
+    return d && !Number.isNaN(d.getTime()) ? d.toISOString() : undefined;
 }
 
-function classifyRateLimitWindow(rateLimitType: string): {
-    id: string;
-    kind: UsageQuotaWindow["kind"];
-    label: string;
-    windowDurationMins?: number;
-} {
-    const normalized = rateLimitType.trim().toLowerCase();
-    if (
-        normalized === "five_hour" ||
-        normalized === "5h" ||
-        normalized === "session" ||
-        normalized.includes("five_hour")
-    ) {
-        return {
-            id: normalized || "five_hour",
-            kind: "session",
-            label: "5-Hour Session",
-            windowDurationMins: 300,
-        };
-    }
-    if (
-        normalized === "seven_day" ||
-        normalized === "7d" ||
-        normalized === "weekly" ||
-        normalized.startsWith("seven_day")
-    ) {
-        const suffix = normalized.replace(/^seven_day_?/u, "");
-        const label = suffix
-            ? `7-Day Weekly (${suffix.charAt(0).toUpperCase()}${suffix.slice(1)})`
-            : "7-Day Weekly";
-        return {
-            id: normalized || "seven_day",
-            kind: "weekly",
-            label,
-            windowDurationMins: 10_080,
-        };
-    }
-    if (normalized === "monthly" || normalized === "30d") {
-        return {
-            id: normalized,
-            kind: "monthly",
-            label: "Monthly",
-            windowDurationMins: 43_200,
-        };
-    }
+export function buildQuotaWindow(
+    id: string,
+    kind: UsageQuotaWindow["kind"],
+    label: string,
+    rawPct: number,
+    windowDurationMins?: number,
+    rawResetsAt?: unknown,
+): UsageQuotaWindow {
+    const usedPercent = clampPct(rawPct);
     return {
-        id: normalized || "rate_limit",
-        kind: "other",
-        label: rateLimitType.trim() || "Rate Limit",
+        id,
+        kind,
+        label,
+        usedPercent,
+        remainingPercent: clampPct(100 - usedPercent),
+        ...compactObj({ resetsAt: normalizeIsoTimestamp(rawResetsAt), windowDurationMins }),
     };
 }
 
-function extractEntryContextWindow(entry: unknown): number | undefined {
-    if (!isRecord(entry)) return undefined;
-    const cw = asNumber(entry.contextWindow) ?? asNumber(entry.context_window);
-    if (cw !== undefined && cw > 0) {
-        return Math.floor(cw);
-    }
-    return undefined;
+export function extractTextContent(content: unknown): string {
+    if (typeof content === "string") return content;
+    if (content == null) return "";
+    if (!Array.isArray(content)) return JSON.stringify(toJsonValue(content));
+    return content
+        .flatMap((x) =>
+            typeof x === "string"
+                ? [x]
+                : isRecord(x)
+                  ? [asString(x.text) ?? asString(x.content) ?? JSON.stringify(toJsonValue(x))]
+                  : [],
+        )
+        .join("\n");
 }
+
+function classifyRateLimit(rawType: string): [string, UsageQuotaWindow["kind"], string, number?] {
+    const n = rawType.trim().toLowerCase();
+    if (/^(five_hour|5h|session)$|five_hour/u.test(n))
+        return [n || "five_hour", "session", "5-Hour Session", 300];
+    if (/^(seven_day|7d|weekly)$|^seven_day/u.test(n)) {
+        const s = n.replace(/^seven_day_?/u, "");
+        return [
+            n || "seven_day",
+            "weekly",
+            s ? `7-Day Weekly (${s[0].toUpperCase()}${s.slice(1)})` : "7-Day Weekly",
+            10_080,
+        ];
+    }
+    if (n === "monthly" || n === "30d") return [n, "monthly", "Monthly", 43_200];
+    return [n || "rate_limit", "other", rawType.trim() || "Rate Limit"];
+}
+
+const entryCtx = (e: unknown): number | undefined => {
+    const cw = pickNumber(e, "contextWindow", "context_window");
+    return cw && cw > 0 ? Math.floor(cw) : undefined;
+};
 
 export function parseModelUsageContextWindow(
     raw: unknown,
     activeModel?: string,
 ): number | undefined {
     if (!isRecord(raw)) return undefined;
-
-    const trimmedActive = activeModel?.trim();
-    if (trimmedActive) {
-        // 1. Exact key match
-        const exact = extractEntryContextWindow(raw[trimmedActive]);
+    const active = activeModel?.trim();
+    if (active) {
+        const exact = entryCtx(raw[active]);
         if (exact !== undefined) return exact;
-
-        // 2. Case-insensitive / stripped-[1m] / prefix match
-        const activeLower = trimmedActive.toLowerCase();
-        const activeBase = activeLower.replace(/\[\s*1m\s*\]$/u, "");
-        for (const [key, entry] of Object.entries(raw)) {
-            const keyLower = key.trim().toLowerCase();
-            const keyBase = keyLower.replace(/\[\s*1m\s*\]$/u, "");
-            if (
-                keyLower === activeLower ||
-                keyBase === activeBase ||
-                keyLower.startsWith(activeBase) ||
-                activeBase.startsWith(keyBase)
-            ) {
-                const cw = extractEntryContextWindow(entry);
+        const low = active.toLowerCase();
+        const base = low.replace(/\[\s*1m\s*\]$/u, "");
+        for (const [k, e] of Object.entries(raw)) {
+            const kl = k.trim().toLowerCase();
+            const kb = kl.replace(/\[\s*1m\s*\]$/u, "");
+            if (kl === low || kb === base || kl.startsWith(base) || base.startsWith(kb)) {
+                const cw = entryCtx(e);
                 if (cw !== undefined) return cw;
             }
         }
     }
-
-    for (const entry of Object.values(raw)) {
-        const cw = extractEntryContextWindow(entry);
-        if (cw !== undefined) return cw;
-    }
-    return undefined;
-}
-
-function parseModelUsageFallbackTokens(raw: unknown): TokenUsage | undefined {
-    if (!isRecord(raw)) return undefined;
-    let inputTokens = 0;
-    let outputTokens = 0;
-    let cachedTokens = 0;
-    let hasCached = false;
-    let found = false;
-
-    for (const entry of Object.values(raw)) {
-        if (!isRecord(entry)) continue;
-        const parsed = parseUsage(entry);
-        if (!parsed) continue;
-        found = true;
-        inputTokens += parsed.inputTokens;
-        outputTokens += parsed.outputTokens;
-        if (parsed.cachedTokens !== undefined) {
-            hasCached = true;
-            cachedTokens += parsed.cachedTokens;
-        }
-    }
-
-    if (!found) return undefined;
-    return {
-        inputTokens,
-        outputTokens,
-        ...(hasCached ? { cachedTokens } : {}),
-    };
+    return Object.values(raw)
+        .map(entryCtx)
+        .find((cw) => cw !== undefined);
 }
 
 export function parseUsage(raw: unknown): TokenUsage | undefined {
     if (!isRecord(raw)) return undefined;
-    const baseInput = asNumber(raw.input_tokens) ?? asNumber(raw.inputTokens);
-    const outputTokens = asNumber(raw.output_tokens) ?? asNumber(raw.outputTokens);
-    const cacheRead =
-        asNumber(raw.cache_read_input_tokens) ??
-        asNumber(raw.cacheReadInputTokens) ??
-        asNumber(raw.cached_tokens) ??
-        asNumber(raw.cachedTokens);
-    const cacheCreation =
-        asNumber(raw.cache_creation_input_tokens) ?? asNumber(raw.cacheCreationInputTokens);
-
-    if (
-        baseInput === undefined &&
-        outputTokens === undefined &&
-        cacheRead === undefined &&
-        cacheCreation === undefined
-    ) {
+    const base = pickNumber(raw, "input_tokens", "inputTokens");
+    const out = pickNumber(raw, "output_tokens", "outputTokens");
+    const read = pickNumber(raw, ...CACHE_READ_KEYS);
+    const create = pickNumber(raw, "cache_creation_input_tokens", "cacheCreationInputTokens");
+    if (base === undefined && out === undefined && read === undefined && create === undefined)
         return undefined;
-    }
-
-    const cachedTokens = cacheRead !== undefined ? cacheRead : undefined;
-    const totalInputTokens = (baseInput ?? 0) + (cacheRead ?? 0) + (cacheCreation ?? 0);
-
     return {
-        inputTokens: totalInputTokens,
-        outputTokens: outputTokens ?? 0,
-        ...(cachedTokens !== undefined ? { cachedTokens } : {}),
+        inputTokens: (base ?? 0) + (read ?? 0) + (create ?? 0),
+        outputTokens: out ?? 0,
+        ...compactObj({ cachedTokens: read }),
     };
 }
 
-function hasUsageInputFields(raw: unknown): boolean {
-    if (!isRecord(raw)) return false;
-    return (
-        asNumber(raw.input_tokens) !== undefined ||
-        asNumber(raw.inputTokens) !== undefined ||
-        asNumber(raw.cache_read_input_tokens) !== undefined ||
-        asNumber(raw.cacheReadInputTokens) !== undefined ||
-        asNumber(raw.cached_tokens) !== undefined ||
-        asNumber(raw.cachedTokens) !== undefined ||
-        asNumber(raw.cache_creation_input_tokens) !== undefined ||
-        asNumber(raw.cacheCreationInputTokens) !== undefined
-    );
-}
-
-function parseAssistantBlocks(rawContent: unknown): ClaudeAssistantBlock[] {
-    if (!Array.isArray(rawContent)) return [];
-    const blocks: ClaudeAssistantBlock[] = [];
-
-    for (const entry of rawContent) {
-        if (!isRecord(entry)) continue;
-        const blockType = asString(entry.type);
-        if (blockType === "tool_use") {
-            const id = asString(entry.id);
-            const name = asString(entry.name);
-            if (id && name) {
-                blocks.push({
-                    kind: "tool_use",
-                    id,
-                    name,
-                    input: entry.input !== undefined ? toJsonValue(entry.input) : {},
-                });
-            }
-        } else if (blockType === "text") {
-            const text = asString(entry.text);
-            if (text !== undefined) {
-                blocks.push({ kind: "text", text });
-            }
-        } else if (blockType === "thinking") {
-            const thinking = asString(entry.thinking);
-            if (thinking !== undefined) {
-                blocks.push({ kind: "thinking", thinking });
-            }
-        }
-    }
-
-    return blocks;
-}
-
-function parseToolResults(rawContent: unknown): ClaudeToolResultBlock[] {
-    if (!Array.isArray(rawContent)) return [];
-    const results: ClaudeToolResultBlock[] = [];
-
-    for (const entry of rawContent) {
-        if (!isRecord(entry)) continue;
-        if (asString(entry.type) !== "tool_result") continue;
-        const toolUseId = asString(entry.tool_use_id);
-        if (!toolUseId) continue;
-        results.push({
-            toolUseId,
-            content: extractTextContent(entry.content),
-            isError: asBoolean(entry.is_error) ?? false,
-        });
-    }
-
-    return results;
-}
-
-function normalizeArgumentHint(raw: unknown): string | undefined {
-    if (typeof raw === "string") {
-        const trimmed = raw.trim();
-        return trimmed.length > 0 ? trimmed : undefined;
-    }
-    if (Array.isArray(raw)) {
-        const parts = raw
-            .filter((item): item is string => typeof item === "string")
-            .map((item) => item.trim())
-            .filter((item) => item.length > 0);
-        return parts.length > 0 ? parts.join(" ") : undefined;
-    }
-    return undefined;
+function sumModelUsage(raw: unknown): TokenUsage | undefined {
+    if (!isRecord(raw)) return undefined;
+    const list = Object.values(raw)
+        .map(parseUsage)
+        .filter((u): u is TokenUsage => Boolean(u));
+    if (!list.length) return undefined;
+    const cached = list.filter((u) => u.cachedTokens !== undefined);
+    const cachedTokens = cached.length
+        ? cached.reduce((s, u) => s + (u.cachedTokens ?? 0), 0)
+        : undefined;
+    return {
+        inputTokens: list.reduce((s, u) => s + u.inputTokens, 0),
+        outputTokens: list.reduce((s, u) => s + u.outputTokens, 0),
+        ...compactObj({ cachedTokens }),
+    };
 }
 
 export function parseSlashCommands(raw: unknown): readonly SlashCommandDescriptor[] | undefined {
     if (!Array.isArray(raw)) return undefined;
     const seen = new Set<string>();
-    const commands: SlashCommandDescriptor[] = [];
-
-    for (const entry of raw) {
-        if (typeof entry === "string") {
-            const name = entry.trim().replace(/^\/+/u, "");
-            const key = name.toLowerCase();
-            if (!name || seen.has(key)) continue;
-            seen.add(key);
-            commands.push({
-                name,
-                description: `Claude Code /${name}`,
-                source: "provider",
-            });
-        } else if (isRecord(entry)) {
-            const rawName = asString(entry.name) ?? asString(entry.command);
-            const name = rawName?.trim().replace(/^\/+/u, "");
-            const key = name?.toLowerCase();
-            if (!name || !key || seen.has(key)) continue;
-            seen.add(key);
-            const description =
-                asString(entry.menuDescription)?.trim() ||
-                asString(entry.description)?.trim() ||
-                `Claude Code /${name}`;
-            const argumentHint = normalizeArgumentHint(entry.argumentHint ?? entry.argument_hint);
-            commands.push({
-                name,
-                description,
-                source: "provider",
-                ...(argumentHint ? { argumentHint } : {}),
-            });
-        }
+    const out: SlashCommandDescriptor[] = [];
+    for (const e of raw) {
+        const name = (typeof e === "string" ? e : pickString(e, "name", "command"))
+            ?.trim()
+            .replace(/^\/+/u, "");
+        const key = name?.toLowerCase();
+        if (!name || !key || seen.has(key)) continue;
+        seen.add(key);
+        const rec = isRecord(e) ? e : undefined;
+        const rh = rec ? (rec.argumentHint ?? rec.argument_hint) : undefined;
+        const arrHint = Array.isArray(rh) ? rh.map(asOptionalString).filter(Boolean).join(" ") : "";
+        const argumentHint = asOptionalString(rh) ?? (arrHint || undefined);
+        const description =
+            (rec && pickString(rec, "menuDescription", "description")) || `Claude Code /${name}`;
+        out.push({ name, description, source: "provider", ...compactObj({ argumentHint }) });
     }
-
-    return commands.length > 0 ? commands : undefined;
+    return out.length ? out : undefined;
 }
 
-function extractProgressTextFromRecord(
-    record: Record<string, unknown>,
-): { readonly chunk: string; readonly isCumulative: boolean } | undefined {
-    const incremental =
-        asString(record.delta) ??
-        asString(record.chunk) ??
-        asString(record.output) ??
-        asString(record.stdout) ??
-        asString(record.stderr) ??
-        asString(record.text) ??
-        asString(record.message);
-    if (incremental && incremental.length > 0) {
-        return { chunk: incremental, isCumulative: false };
-    }
-    if (record.content !== undefined) {
-        const contentText = extractTextContent(record.content);
-        if (contentText.length > 0) {
-            return { chunk: contentText, isCumulative: false };
-        }
-    }
-    const cumulative = asString(record.fullOutput) ?? asString(record.full_output);
-    if (cumulative && cumulative.length > 0) {
-        return { chunk: cumulative, isCumulative: true };
-    }
-    return undefined;
-}
-
-function parseClaudeToolProgressRecord(
+function parseToolProgress(
     raw: Record<string, unknown>,
-    preferDataFirst: boolean,
-): ClaudeToolProgressEvent | null {
+    dataFirst: boolean,
+): ParsedClaudeEvent | null {
     const data = isRecord(raw.data) ? raw.data : undefined;
-    const toolUseId =
-        asString(raw.tool_use_id) ??
-        asString(raw.toolUseId) ??
-        asString(raw.toolUseID) ??
-        asString(raw.parent_tool_use_id) ??
-        asString(raw.parentToolUseId) ??
-        asString(raw.parentToolUseID) ??
-        asString(raw.call_id) ??
-        asString(raw.callId) ??
-        (data
-            ? (asString(data.tool_use_id) ??
-              asString(data.toolUseId) ??
-              asString(data.toolUseID) ??
-              asString(data.parent_tool_use_id) ??
-              asString(data.parentToolUseId) ??
-              asString(data.parentToolUseID) ??
-              asString(data.call_id) ??
-              asString(data.callId))
-            : undefined);
+    const toolUseId = pickString(raw, ...TOOL_ID_KEYS) ?? pickString(data, ...TOOL_ID_KEYS);
     if (!toolUseId) return null;
+    for (const r of dataFirst ? [data, raw] : [raw, data]) {
+        if (!r) continue;
+        const inc = PROGRESS_KEYS.map((k) => asString(r[k])).find(Boolean);
+        if (inc) return { kind: "tool_progress", toolUseId, chunk: inc, isCumulative: false };
+        const txt = r.content !== undefined ? extractTextContent(r.content) : "";
+        if (txt) return { kind: "tool_progress", toolUseId, chunk: txt, isCumulative: false };
+        const full = asString(r.fullOutput) || asString(r.full_output);
+        if (full) return { kind: "tool_progress", toolUseId, chunk: full, isCumulative: true };
+    }
+    return null;
+}
 
-    const extracted = preferDataFirst
-        ? ((data ? extractProgressTextFromRecord(data) : undefined) ??
-          extractProgressTextFromRecord(raw))
-        : (extractProgressTextFromRecord(raw) ??
-          (data ? extractProgressTextFromRecord(data) : undefined));
-
-    if (!extracted) return null;
-    return {
-        kind: "tool_progress",
-        toolUseId,
-        chunk: extracted.chunk,
-        isCumulative: extracted.isCumulative,
-    };
+function parseStreamEvent(ev: Record<string, unknown>): ParsedClaudeEvent | null {
+    const t = asString(ev.type);
+    if (t === "tool_progress" || t === "tool_result_delta") return parseToolProgress(ev, false);
+    if (t === "content_block_delta" && isRecord(ev.delta)) {
+        const index = asNumber(ev.index) ?? 0;
+        const dt = asString(ev.delta.type);
+        if (dt === "text_delta" && typeof ev.delta.text === "string")
+            return { kind: "stream_delta", deltaType: "text", index, delta: ev.delta.text };
+        if (dt === "thinking_delta" && typeof ev.delta.thinking === "string")
+            return { kind: "stream_delta", deltaType: "thinking", index, delta: ev.delta.thinking };
+    }
+    if (t === "message_start" || t === "message_delta") {
+        const ru =
+            t === "message_start" && isRecord(ev.message)
+                ? (ev.message.usage ?? ev.usage)
+                : ev.usage;
+        const usage = parseUsage(ru);
+        if (usage)
+            return {
+                kind: "stream_usage",
+                phase: t,
+                usage,
+                hasInputTokens: pickNumber(ru, ...ALL_INPUT_KEYS) !== undefined,
+            };
+    }
+    return null;
 }
 
 export function parseClaudeStreamLine(
@@ -524,195 +301,109 @@ export function parseClaudeStreamLine(
 ): ParsedClaudeEvent | null {
     const trimmed = line.trim();
     if (!trimmed) return null;
-
     let raw: unknown;
     try {
         raw = JSON.parse(trimmed);
     } catch {
         return null;
     }
-
     if (!isRecord(raw)) return null;
     const type = asString(raw.type);
+    const content = (isRecord(raw.message) ? raw.message : raw).content;
 
-    if (type === "system") {
-        const subtype = asString(raw.subtype);
-        if (subtype === "init") {
-            const slashCommands = parseSlashCommands(raw.slash_commands);
-            const model = asString(raw.model)?.trim() || undefined;
-            return {
-                kind: "init",
-                sessionId: asString(raw.session_id),
-                ...(model ? { model } : {}),
-                ...(slashCommands ? { slashCommands } : {}),
-            };
-        }
-        if (
-            subtype === "tool_progress" ||
-            subtype === "task_progress" ||
-            subtype === "mcp_progress"
-        ) {
-            return parseClaudeToolProgressRecord(raw, true);
-        }
-        return null;
-    }
-
-    if (type === "tool_progress" || type === "progress") {
-        return parseClaudeToolProgressRecord(raw, type === "progress");
-    }
-
-    if (type === "stream_event") {
-        const event = raw.event;
-        if (!isRecord(event)) return null;
-        const eventType = asString(event.type);
-
-        if (eventType === "tool_progress" || eventType === "tool_result_delta") {
-            return parseClaudeToolProgressRecord(event, false);
-        }
-
-        if (eventType === "content_block_delta") {
-            const delta = event.delta;
-            if (!isRecord(delta)) return null;
-            const index = asNumber(event.index) ?? 0;
-            const deltaType = asString(delta.type);
-
-            if (deltaType === "text_delta") {
-                const text = asString(delta.text);
-                if (text !== undefined) {
-                    return {
-                        kind: "stream_delta",
-                        deltaType: "text",
-                        index,
-                        delta: text,
-                    };
-                }
-            } else if (deltaType === "thinking_delta") {
-                const thinking = asString(delta.thinking);
-                if (thinking !== undefined) {
-                    return {
-                        kind: "stream_delta",
-                        deltaType: "thinking",
-                        index,
-                        delta: thinking,
-                    };
-                }
-            }
-            return null;
-        }
-
-        if (eventType === "message_start") {
-            const message = isRecord(event.message) ? event.message : undefined;
-            const rawUsage = message?.usage ?? event.usage;
-            const usage = parseUsage(rawUsage);
-            if (usage) {
-                return {
-                    kind: "stream_usage",
-                    phase: "message_start",
-                    usage,
-                    hasInputTokens: hasUsageInputFields(rawUsage),
-                };
-            }
-            return null;
-        }
-
-        if (eventType === "message_delta") {
-            const rawUsage = event.usage;
-            const usage = parseUsage(rawUsage);
-            if (usage) {
-                return {
-                    kind: "stream_usage",
-                    phase: "message_delta",
-                    usage,
-                    hasInputTokens: hasUsageInputFields(rawUsage),
-                };
-            }
-            return null;
-        }
-
-        return null;
-    }
-
-    if (type === "assistant") {
-        const message = isRecord(raw.message) ? raw.message : raw;
-        const blocks = parseAssistantBlocks(message.content);
-        if (blocks.length === 0) return null;
+    if (type === "system" && raw.subtype === "init") {
         return {
-            kind: "assistant",
-            blocks,
+            kind: "init",
+            sessionId: asString(raw.session_id),
+            ...compactObj({
+                model: asOptionalString(raw.model),
+                slashCommands: parseSlashCommands(raw.slash_commands),
+            }),
         };
     }
-
-    if (type === "user") {
-        const message = isRecord(raw.message) ? raw.message : raw;
-        const toolResults = parseToolResults(message.content);
-        if (toolResults.length === 0) return null;
-        return {
-            kind: "user",
-            toolResults,
-        };
+    if (
+        type === "tool_progress" ||
+        type === "progress" ||
+        (type === "system" && /^(tool|task|mcp)_progress$/u.test(asString(raw.subtype) ?? ""))
+    ) {
+        return parseToolProgress(raw, type !== "tool_progress");
     }
-
+    if (type === "stream_event") return isRecord(raw.event) ? parseStreamEvent(raw.event) : null;
+    if (type === "assistant" && Array.isArray(content)) {
+        const blocks: ClaudeAssistantBlock[] = [];
+        for (const e of content) {
+            if (!isRecord(e)) continue;
+            const bt = asString(e.type);
+            if (
+                bt === "tool_use" &&
+                typeof e.id === "string" &&
+                typeof e.name === "string" &&
+                e.id &&
+                e.name
+            ) {
+                blocks.push({
+                    kind: "tool_use",
+                    id: e.id,
+                    name: e.name,
+                    input: e.input !== undefined ? toJsonValue(e.input) : {},
+                });
+            } else if (bt === "text" && typeof e.text === "string")
+                blocks.push({ kind: "text", text: e.text });
+            else if (bt === "thinking" && typeof e.thinking === "string")
+                blocks.push({ kind: "thinking", thinking: e.thinking });
+        }
+        return blocks.length ? { kind: "assistant", blocks } : null;
+    }
+    if (type === "user" && Array.isArray(content)) {
+        const toolResults: { toolUseId: string; content: string; isError: boolean }[] = [];
+        for (const e of content) {
+            const id =
+                isRecord(e) && asString(e.type) === "tool_result"
+                    ? asString(e.tool_use_id)
+                    : undefined;
+            if (id)
+                toolResults.push({
+                    toolUseId: id,
+                    content: extractTextContent(e.content),
+                    isError: asBoolean(e.is_error) ?? false,
+                });
+        }
+        return toolResults.length ? { kind: "user", toolResults } : null;
+    }
     if (type === "rate_limit_event") {
-        const info = isRecord(raw.rate_limit_info)
-            ? raw.rate_limit_info
-            : isRecord(raw.rateLimitInfo)
-              ? raw.rateLimitInfo
-              : raw;
-        const rateLimitType =
-            asString(info.rateLimitType) ?? asString(info.rate_limit_type) ?? "rate_limit";
-        const rawUtil = asNumber(info.utilization);
-        const status = asString(info.status);
-        const resetsAt = normalizeResetTimestamp(info.resetsAt ?? info.resets_at);
-
-        let usedPercent: number;
-        if (rawUtil !== undefined) {
-            const pct = rawUtil > 1 ? rawUtil : rawUtil * 100;
-            usedPercent = Math.min(100, Math.max(0, Math.round(pct * 10) / 10));
-        } else if (status === "rejected") {
-            usedPercent = 100;
-        } else {
-            return null;
-        }
-
-        const remainingPercent = Math.max(0, Math.round((100 - usedPercent) * 10) / 10);
-        const meta = classifyRateLimitWindow(rateLimitType);
-
+        const info =
+            (isRecord(raw.rate_limit_info) && raw.rate_limit_info) ||
+            (isRecord(raw.rateLimitInfo) && raw.rateLimitInfo) ||
+            raw;
+        const [util, status] = [asNumber(info.utilization), asString(info.status)];
+        const pct =
+            util !== undefined
+                ? util > 1
+                    ? util
+                    : util * 100
+                : status === "rejected"
+                  ? 100
+                  : undefined;
+        if (pct === undefined) return null;
+        const rlType = pickString(info, "rateLimitType", "rate_limit_type") ?? "rate_limit";
+        const [id, kind, label, mins] = classifyRateLimit(rlType);
         return {
             kind: "rate_limit_event",
-            window: {
-                id: meta.id,
-                kind: meta.kind,
-                label: meta.label,
-                usedPercent,
-                remainingPercent,
-                ...(resetsAt ? { resetsAt } : {}),
-                ...(meta.windowDurationMins !== undefined
-                    ? { windowDurationMins: meta.windowDurationMins }
-                    : {}),
-            },
-            ...(status ? { status } : {}),
+            window: buildQuotaWindow(id, kind, label, pct, mins, info.resetsAt ?? info.resets_at),
+            ...compactObj({ status }),
         };
     }
-
     if (type === "result") {
-        const subtype = asString(raw.subtype);
-        const isError =
-            asBoolean(raw.is_error) === true ||
-            (subtype !== undefined && subtype.startsWith("error"));
+        const sub = asString(raw.subtype);
+        const isError = asBoolean(raw.is_error) === true || Boolean(sub?.startsWith("error"));
         const resultText = asString(raw.result);
-        const errorsList = Array.isArray(raw.errors)
-            ? raw.errors.filter((item): item is string => typeof item === "string")
-            : [];
+        const errs = (asStringArray(raw.errors) ?? []).join("; ") || undefined;
         const errorMessage = isError
-            ? (resultText ??
-              (errorsList.length > 0 ? errorsList.join("; ") : undefined) ??
-              subtype ??
-              "Claude turn failed")
+            ? (resultText ?? errs ?? sub ?? "Claude turn failed")
             : undefined;
-        const rawModelUsage = raw.modelUsage ?? raw.model_usage;
-        const usage = parseUsage(raw.usage) ?? parseModelUsageFallbackTokens(rawModelUsage);
-        const contextWindow = parseModelUsageContextWindow(rawModelUsage, activeModel);
-
+        const mu = raw.modelUsage ?? raw.model_usage;
+        const contextWindow = parseModelUsageContextWindow(mu, activeModel);
+        const usage = parseUsage(raw.usage) ?? sumModelUsage(mu);
         return {
             kind: "result",
             sessionId: asString(raw.session_id),
@@ -720,26 +411,24 @@ export function parseClaudeStreamLine(
             resultText,
             errorMessage,
             usage,
-            ...(contextWindow !== undefined ? { contextWindow } : {}),
+            ...compactObj({ contextWindow }),
         };
     }
-
     if (type === "control_request") {
-        const requestId = asString(raw.request_id) ?? asString(raw.requestId);
+        const requestId = pickString(raw, "request_id", "requestId");
         if (!requestId) return null;
-
-        const reqObj = isRecord(raw.request) ? raw.request : raw;
-        const subtype = asString(reqObj.subtype) ?? "can_use_tool";
-        const toolName = asString(reqObj.tool_name) ?? asString(reqObj.toolName) ?? subtype;
-        const input = reqObj.input !== undefined ? toJsonValue(reqObj.input) : {};
+        const req = isRecord(raw.request) ? raw.request : raw;
+        const subtype = asString(req.subtype) ?? "can_use_tool";
+        const toolName = asString(req.tool_name) ?? asString(req.toolName) ?? subtype;
+        const sugg =
+            Array.isArray(req.permission_suggestions) && req.permission_suggestions.length
+                ? req.permission_suggestions.map(toJsonValue)
+                : undefined;
         const summary =
-            asString(reqObj.description) ??
-            asString(reqObj.summary) ??
+            asString(req.description) ??
+            asString(req.summary) ??
             `Approve Claude tool "${toolName}"`;
-        const permissionSuggestions = Array.isArray(reqObj.permission_suggestions)
-            ? reqObj.permission_suggestions.map((item) => toJsonValue(item))
-            : undefined;
-
+        const input = req.input !== undefined ? toJsonValue(req.input) : {};
         return {
             kind: "control_request",
             requestId,
@@ -747,35 +436,21 @@ export function parseClaudeStreamLine(
             toolName,
             summary,
             input,
-            ...(permissionSuggestions && permissionSuggestions.length > 0
-                ? { permissionSuggestions }
-                : {}),
+            ...compactObj({ permissionSuggestions: sugg }),
         };
     }
-
     if (type === "control_response") {
         const resp = isRecord(raw.response) ? raw.response : undefined;
-        if (!resp) return null;
-        const requestId = asString(resp.request_id) ?? asString(resp.requestId);
-        if (!requestId) return null;
+        const requestId = pickString(resp, "request_id", "requestId");
+        if (!resp || !requestId) return null;
         const subtype = asString(resp.subtype) === "error" ? "error" : "success";
-        const payload = isRecord(resp.response) ? resp.response : undefined;
-        const error =
-            subtype === "error"
-                ? (asString(resp.error) ??
-                  (isRecord(resp.error) ? asString(resp.error.message) : undefined) ??
-                  "Control request failed")
-                : undefined;
-
-        return {
-            kind: "control_response",
-            requestId,
-            subtype,
-            ...(payload ? { response: payload } : {}),
-            ...(error ? { error } : {}),
-        };
+        const errMsg =
+            asString(resp.error) ??
+            (isRecord(resp.error) ? asString(resp.error.message) : undefined);
+        const error = subtype === "error" ? (errMsg ?? "Control request failed") : undefined;
+        const response = isRecord(resp.response) ? resp.response : undefined;
+        return { kind: "control_response", requestId, subtype, ...compactObj({ response, error }) };
     }
-
     return null;
 }
 
@@ -783,53 +458,22 @@ export function formatClaudeUserMessage(
     text: string,
     images?: readonly ClaudeUserImageBlock[],
 ): string {
-    if (!images || images.length === 0) {
-        return `${JSON.stringify({
-            type: "user",
-            message: {
-                role: "user",
-                content: text,
-            },
-        })}\n`;
-    }
-
-    const contentBlocks: JsonObject[] = [];
-    if (text.length > 0) {
-        contentBlocks.push({
-            type: "text",
-            text,
-        });
-    }
-    for (const image of images) {
-        contentBlocks.push({
-            type: "image",
-            source: {
-                type: "base64",
-                media_type: image.mediaType,
-                data: image.data,
-            },
-        });
-    }
-
-    return `${JSON.stringify({
-        type: "user",
-        message: {
-            role: "user",
-            content: contentBlocks,
-        },
-    })}\n`;
+    const content = images?.length
+        ? [
+              ...(text ? [{ type: "text", text }] : []),
+              ...images.map((i) => ({
+                  type: "image",
+                  source: { type: "base64", media_type: i.mediaType, data: i.data },
+              })),
+          ]
+        : text;
+    return jsonLine({ type: "user", message: { role: "user", content } });
 }
 
-export function formatClaudeControlRequest(
+export const formatClaudeControlRequest = (
     requestId: string,
     request: Record<string, unknown>,
-): string {
-    return `${JSON.stringify({
-        type: "control_request",
-        request_id: requestId,
-        request,
-    })}\n`;
-}
+): string => jsonLine({ type: "control_request", request_id: requestId, request });
 
 export function formatClaudeControlResponse(
     requestId: string,
@@ -838,28 +482,20 @@ export function formatClaudeControlResponse(
     permissionSuggestions?: readonly JsonValue[],
     denyMessage?: string,
 ): string {
-    const updatedInput = isRecord(input) ? input : {};
-    const innerResponse: Record<string, unknown> = !isApprovalAllowed(decision)
-        ? {
-              behavior: "deny",
-              message: denyMessage ?? "Denied by user approval policy",
-          }
+    const response: Record<string, unknown> = !isApprovalAllowed(decision)
+        ? { behavior: "deny", message: denyMessage ?? "Denied by user approval policy" }
         : {
               behavior: "allow",
-              updatedInput,
-              ...(isSessionScopeApproval(decision) &&
-              permissionSuggestions &&
-              permissionSuggestions.length > 0
-                  ? { updatedPermissions: permissionSuggestions }
-                  : {}),
+              updatedInput: isRecord(input) ? input : {},
+              ...compactObj({
+                  updatedPermissions:
+                      isSessionScopeApproval(decision) && permissionSuggestions?.length
+                          ? permissionSuggestions
+                          : undefined,
+              }),
           };
-
-    return `${JSON.stringify({
+    return jsonLine({
         type: "control_response",
-        response: {
-            subtype: "success",
-            request_id: requestId,
-            response: innerResponse,
-        },
-    })}\n`;
+        response: { subtype: "success", request_id: requestId, response },
+    });
 }

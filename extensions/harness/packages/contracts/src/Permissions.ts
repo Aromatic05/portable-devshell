@@ -1,9 +1,7 @@
 import type { DriverKind, ExecutionMode, JsonValue } from "./Domain.js";
 
 export type ApprovalProfile = "plan" | "supervised" | "workspace-auto" | "full-auto";
-
 export type WorkspaceScope = "worktree-only" | "project-root" | "unrestricted";
-
 export type PermissionRuleScope = "session" | "project";
 
 export interface PermissionRule {
@@ -53,42 +51,21 @@ export const WORKSPACE_SCOPE_RANK: Readonly<Record<WorkspaceScope, number>> = {
     unrestricted: 2,
 };
 
-function dedupeValues<T>(values: readonly T[]): readonly T[] {
-    const seen = new Set<T>();
-    const result: T[] = [];
-    for (const value of values) {
-        if (!seen.has(value)) {
-            seen.add(value);
-            result.push(value);
-        }
-    }
-    return result;
-}
-
 function attenuateAllowedList<T>(
     parent: readonly T[] | undefined,
     requested: readonly T[] | undefined,
 ): readonly T[] | undefined {
-    if (parent !== undefined) {
-        if (requested === undefined) {
-            return dedupeValues(parent);
-        }
-        const parentSet = new Set(parent);
-        return dedupeValues(requested.filter((item) => parentSet.has(item)));
-    }
-    if (requested !== undefined) {
-        return dedupeValues(requested);
-    }
-    return undefined;
+    if (parent === undefined) return requested ? [...new Set(requested)] : undefined;
+    if (requested === undefined) return [...new Set(parent)];
+    const parentSet = new Set(parent);
+    return [...new Set(requested.filter((item) => parentSet.has(item)))];
 }
 
 export function attenuateApprovalProfile(
     parent: ApprovalProfile,
     requested?: ApprovalProfile,
 ): ApprovalProfile {
-    if (requested === undefined) {
-        return parent;
-    }
+    if (requested === undefined) return parent;
     return APPROVAL_PROFILE_RANK[requested] < APPROVAL_PROFILE_RANK[parent] ? requested : parent;
 }
 
@@ -97,49 +74,39 @@ export function attenuateCapabilityBoundary(
     requested?: Partial<CapabilityBoundary>,
 ): CapabilityBoundary {
     const executionMode: ExecutionMode =
-        parent.executionMode === "devshell-strict"
-            ? "devshell-strict"
-            : parent.executionMode === "devshell-disabled"
-              ? "devshell-disabled"
-              : (requested?.executionMode ?? parent.executionMode);
-
+        parent.executionMode === "devshell-strict" || parent.executionMode === "devshell-disabled"
+            ? parent.executionMode
+            : (requested?.executionMode ?? parent.executionMode);
     const workspaceScope: WorkspaceScope =
         requested?.workspaceScope !== undefined &&
         WORKSPACE_SCOPE_RANK[requested.workspaceScope] < WORKSPACE_SCOPE_RANK[parent.workspaceScope]
             ? requested.workspaceScope
             : parent.workspaceScope;
-
     const allowedInstances = attenuateAllowedList(
         parent.allowedInstances,
         requested?.allowedInstances,
     );
-
-    const canSpawn = parent.canSpawn && (requested?.canSpawn ?? parent.canSpawn);
-
     const allowedDrivers = attenuateAllowedList(parent.allowedDrivers, requested?.allowedDrivers);
-
-    const decrementedDepth = Math.max(0, parent.maxDepth - 1);
     const maxDepth = Math.max(
         0,
-        Math.min(parent.maxDepth - 1, requested?.maxDepth ?? decrementedDepth),
+        Math.min(parent.maxDepth - 1, requested?.maxDepth ?? Math.max(0, parent.maxDepth - 1)),
     );
-
-    let maxAutoWakeups: number | undefined;
-    if (parent.maxAutoWakeups !== undefined && requested?.maxAutoWakeups !== undefined) {
-        maxAutoWakeups = Math.max(0, Math.min(parent.maxAutoWakeups, requested.maxAutoWakeups));
-    } else if (parent.maxAutoWakeups !== undefined) {
-        maxAutoWakeups = Math.max(0, parent.maxAutoWakeups);
-    } else if (requested?.maxAutoWakeups !== undefined) {
-        maxAutoWakeups = Math.max(0, requested.maxAutoWakeups);
-    }
+    const maxAutoWakeups =
+        parent.maxAutoWakeups !== undefined && requested?.maxAutoWakeups !== undefined
+            ? Math.max(0, Math.min(parent.maxAutoWakeups, requested.maxAutoWakeups))
+            : parent.maxAutoWakeups !== undefined
+              ? Math.max(0, parent.maxAutoWakeups)
+              : requested?.maxAutoWakeups !== undefined
+                ? Math.max(0, requested.maxAutoWakeups)
+                : undefined;
 
     return {
         executionMode,
-        ...(allowedInstances !== undefined ? { allowedInstances } : {}),
         workspaceScope,
-        canSpawn,
-        ...(allowedDrivers !== undefined ? { allowedDrivers } : {}),
+        canSpawn: parent.canSpawn && (requested?.canSpawn ?? parent.canSpawn),
         maxDepth,
+        ...(allowedInstances !== undefined ? { allowedInstances } : {}),
+        ...(allowedDrivers !== undefined ? { allowedDrivers } : {}),
         ...(maxAutoWakeups !== undefined ? { maxAutoWakeups } : {}),
     };
 }
@@ -152,32 +119,20 @@ export function attenuatePermissionPolicy(
         readonly extraRules?: readonly PermissionRule[];
     },
 ): EffectivePermissionPolicy {
-    const approvalProfile = attenuateApprovalProfile(
-        parent.approvalProfile,
-        requested?.approvalProfile,
-    );
-    const boundary = attenuateCapabilityBoundary(parent.boundary, requested?.boundary);
-
-    const seenRuleIds = new Set<string>();
+    const seen = new Set<string>();
     const rules: PermissionRule[] = [];
-    for (const rule of parent.rules) {
-        if (!seenRuleIds.has(rule.id)) {
-            seenRuleIds.add(rule.id);
+    for (const rule of [...parent.rules, ...(requested?.extraRules ?? [])]) {
+        if (!seen.has(rule.id)) {
+            seen.add(rule.id);
             rules.push(rule);
         }
     }
-    if (requested?.extraRules !== undefined) {
-        for (const rule of requested.extraRules) {
-            if (!seenRuleIds.has(rule.id)) {
-                seenRuleIds.add(rule.id);
-                rules.push(rule);
-            }
-        }
-    }
-
     return {
-        approvalProfile,
-        boundary,
+        approvalProfile: attenuateApprovalProfile(
+            parent.approvalProfile,
+            requested?.approvalProfile,
+        ),
+        boundary: attenuateCapabilityBoundary(parent.boundary, requested?.boundary),
         rules,
     };
 }
@@ -187,82 +142,46 @@ export function matchesGlobPattern(pattern: string, value: string): boolean {
     let v = 0;
     let starIdx = -1;
     let matchIdx = 0;
-
     while (v < value.length) {
         if (p < pattern.length && (pattern[p] === "?" || pattern[p] === value[v])) {
             p += 1;
             v += 1;
         } else if (p < pattern.length && pattern[p] === "*") {
-            starIdx = p;
+            starIdx = p++;
             matchIdx = v;
-            p += 1;
         } else if (starIdx !== -1) {
             p = starIdx + 1;
-            matchIdx += 1;
-            v = matchIdx;
+            v = ++matchIdx;
         } else {
             return false;
         }
     }
-
-    while (p < pattern.length && pattern[p] === "*") {
-        p += 1;
-    }
-
+    while (p < pattern.length && pattern[p] === "*") p += 1;
     return p === pattern.length;
 }
 
-function asNonEmptyTrimmedString(value: JsonValue | undefined): string | undefined {
-    if (typeof value !== "string") {
-        return undefined;
-    }
-    const trimmed = value.trim();
-    return trimmed.length > 0 ? trimmed : undefined;
-}
+const trimString = (v: JsonValue | undefined): string | undefined =>
+    typeof v === "string" && v.trim().length > 0 ? v.trim() : undefined;
 
 export function extractCommandOrTargetText(input: JsonValue | undefined): string {
-    if (input === undefined || input === null) {
-        return "";
+    if (typeof input === "string") return input.trim();
+    if (!input || typeof input !== "object" || Array.isArray(input)) return "";
+    for (const key of ["command", "cmd", "path", "filePath", "file_path"] as const) {
+        const text = trimString(input[key]);
+        if (text) return text;
     }
-    if (typeof input === "string") {
-        return input.trim();
+    const first = Array.isArray(input.files) ? input.files[0] : undefined;
+    if (first === undefined) return "";
+    const direct = trimString(first);
+    if (direct) return direct;
+    if (first && typeof first === "object" && !Array.isArray(first)) {
+        return (
+            trimString(first.path) ??
+            trimString(first.filePath) ??
+            trimString(first.file_path) ??
+            ""
+        );
     }
-    if (typeof input !== "object" || Array.isArray(input)) {
-        return "";
-    }
-
-    const directCandidates: readonly (JsonValue | undefined)[] = [
-        input.command,
-        input.cmd,
-        input.path,
-        input.filePath,
-        input.file_path,
-    ];
-    for (const candidate of directCandidates) {
-        const text = asNonEmptyTrimmedString(candidate);
-        if (text !== undefined) {
-            return text;
-        }
-    }
-
-    const files = input.files;
-    if (Array.isArray(files) && files.length > 0) {
-        const first = files[0];
-        const directFile = asNonEmptyTrimmedString(first);
-        if (directFile !== undefined) {
-            return directFile;
-        }
-        if (first !== null && typeof first === "object" && !Array.isArray(first)) {
-            const nestedFile =
-                asNonEmptyTrimmedString(first.path) ??
-                asNonEmptyTrimmedString(first.filePath) ??
-                asNonEmptyTrimmedString(first.file_path);
-            if (nestedFile !== undefined) {
-                return nestedFile;
-            }
-        }
-    }
-
     return "";
 }
 
@@ -273,38 +192,20 @@ export function evaluatePermissionRules(
 ): "allow" | "deny" | undefined {
     let targetText: string | undefined;
     let matchedAllow = false;
-
     for (const rule of rules) {
-        if (!matchesGlobPattern(rule.toolName, toolName)) {
-            continue;
+        if (!matchesGlobPattern(rule.toolName, toolName)) continue;
+        if (rule.pattern) {
+            targetText ??= extractCommandOrTargetText(input);
+            if (!matchesGlobPattern(rule.pattern, targetText)) continue;
         }
-        if (rule.pattern !== undefined && rule.pattern.length > 0) {
-            if (targetText === undefined) {
-                targetText = extractCommandOrTargetText(input);
-            }
-            if (!matchesGlobPattern(rule.pattern, targetText)) {
-                continue;
-            }
-        }
-        if (rule.action === "deny") {
-            return "deny";
-        }
+        if (rule.action === "deny") return "deny";
         matchedAllow = true;
     }
-
     return matchedAllow ? "allow" : undefined;
 }
 
-const SHELL_TOOL_NAMES: ReadonlySet<string> = new Set([
-    "ds_bash_run",
-    "bash_run",
-    "bash",
-    "shell",
-    "exec",
-    "run_command",
-]);
-
-const FILE_EDIT_TOOL_NAMES: ReadonlySet<string> = new Set([
+const SHELL_TOOLS = new Set(["ds_bash_run", "bash_run", "bash", "shell", "exec", "run_command"]);
+const FILE_EDIT_TOOLS = new Set([
     "ds_file_edit",
     "file_edit",
     "edit_file",
@@ -314,8 +215,7 @@ const FILE_EDIT_TOOL_NAMES: ReadonlySet<string> = new Set([
     "edit",
     "write",
 ]);
-
-const FILE_READ_TOOL_NAMES: ReadonlySet<string> = new Set([
+const FILE_READ_TOOLS = new Set([
     "ds_file_read",
     "file_read",
     "read_file",
@@ -325,7 +225,6 @@ const FILE_READ_TOOL_NAMES: ReadonlySet<string> = new Set([
     "file_grep",
     "read",
 ]);
-
 const SAFE_COMMAND_TOKEN_PATTERN = /^[A-Za-z0-9._/@:-]+$/u;
 
 export function suggestPermissionRule(
@@ -333,49 +232,22 @@ export function suggestPermissionRule(
     input?: JsonValue,
 ): SuggestedPermissionRule {
     const normalized = toolName.toLowerCase();
-
-    if (FILE_EDIT_TOOL_NAMES.has(normalized)) {
-        return {
-            toolName,
-            label: "Allow workspace file edits",
-        };
-    }
-
-    if (FILE_READ_TOOL_NAMES.has(normalized)) {
-        return {
-            toolName,
-            label: "Allow workspace file reads",
-        };
-    }
+    if (FILE_EDIT_TOOLS.has(normalized)) return { toolName, label: "Allow workspace file edits" };
+    if (FILE_READ_TOOLS.has(normalized)) return { toolName, label: "Allow workspace file reads" };
 
     const hasCommandInput =
         input !== null &&
         typeof input === "object" &&
         !Array.isArray(input) &&
         (typeof input.command === "string" || typeof input.cmd === "string");
-
-    if (SHELL_TOOL_NAMES.has(normalized) || hasCommandInput) {
-        const commandText = extractCommandOrTargetText(input);
-        if (commandText.length > 0) {
-            const tokens = commandText.split(/\s+/u).filter((token) => token.length > 0);
-            const firstToken = tokens[0];
-            if (firstToken !== undefined && SAFE_COMMAND_TOKEN_PATTERN.test(firstToken)) {
-                const pattern = tokens.length > 1 ? `${firstToken} *` : firstToken;
-                return {
-                    toolName,
-                    pattern,
-                    label: `Allow \`${pattern}\` commands`,
-                };
-            }
+    if (SHELL_TOOLS.has(normalized) || hasCommandInput) {
+        const tokens = extractCommandOrTargetText(input).split(/\s+/u).filter(Boolean);
+        const firstToken = tokens[0];
+        if (firstToken && SAFE_COMMAND_TOKEN_PATTERN.test(firstToken)) {
+            const pattern = tokens.length > 1 ? `${firstToken} *` : firstToken;
+            return { toolName, pattern, label: `Allow \`${pattern}\` commands` };
         }
-        return {
-            toolName,
-            label: `Allow \`${toolName}\` commands`,
-        };
+        return { toolName, label: `Allow \`${toolName}\` commands` };
     }
-
-    return {
-        toolName,
-        label: `Allow \`${toolName}\` tool calls`,
-    };
+    return { toolName, label: `Allow \`${toolName}\` tool calls` };
 }

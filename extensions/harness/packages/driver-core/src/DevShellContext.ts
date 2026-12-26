@@ -7,6 +7,9 @@ import type {
     TargetSpec,
 } from "@portable-devshell/harness-contracts";
 
+import type { DriverTurnContext } from "./Driver.js";
+import { compactObj } from "./JsonUtils.js";
+
 export interface BuildDevShellContextOptions {
     readonly executionMode: ExecutionMode;
     readonly exposureMode?: McpToolExposureMode;
@@ -24,86 +27,81 @@ export interface BuildDevShellContextOptions {
     readonly wrapTag?: boolean;
 }
 
+export function collectRemoteAttachedEnvironments(
+    primaryInstance: string,
+    attachedEnvironments?: readonly ProjectAttachedEnvironment[],
+): ProjectAttachedEnvironment[] {
+    const primary = primaryInstance.trim();
+    const seen = new Set<string>();
+    const out: ProjectAttachedEnvironment[] = [];
+    for (const env of attachedEnvironments ?? []) {
+        const instance = env.instance.trim();
+        if (!instance || instance === primary || seen.has(instance)) continue;
+        seen.add(instance);
+        out.push({
+            instance,
+            ...compactObj({
+                workspace: env.workspace?.trim() || undefined,
+                label: env.label?.trim() || undefined,
+            }),
+        });
+    }
+    return out;
+}
+
+export function buildDriverDevShellContext(
+    context: DriverTurnContext,
+    overrides: Partial<BuildDevShellContextOptions> = {},
+): string | undefined {
+    return buildDevShellContextBlock({
+        executionMode: context.capabilityBoundary?.executionMode ?? context.thread.executionMode,
+        exposureMode: context.mcpBridge?.exposureMode,
+        target: context.thread.target,
+        attachedEnvironments: context.attachedEnvironments,
+        availableRemoteInstances: context.availableRemoteInstances,
+        enableProgrammaticToolCalling: context.enableProgrammaticToolCalling,
+        strictKeepWebSearch: context.strictKeepWebSearch,
+        projectInstructions: context.projectInstructions,
+        memorySnippets: context.memorySnippets,
+        ...overrides,
+    });
+}
+
 function formatMemorySection(memorySnippets?: readonly MemoryRecord[]): string | undefined {
-    if (!memorySnippets || memorySnippets.length === 0) return undefined;
+    if (!memorySnippets?.length) return undefined;
     const lines: string[] = [];
     for (const record of memorySnippets) {
         const content = record.content.trim();
         if (!content) continue;
         const title = record.title.trim();
         const tagLine = record.tags.length > 0 ? ` [${record.tags.join(", ")}]` : "";
-        const heading = title ? `${title}${tagLine}: ` : "";
-        lines.push(`- [${record.scope}/${record.key}] ${heading}${content}`);
+        lines.push(
+            `- [${record.scope}/${record.key}] ${title ? `${title}${tagLine}: ` : ""}${content}`,
+        );
     }
-    if (lines.length === 0) return undefined;
-    return `## Relevant Memory\n${lines.join("\n")}`;
-}
-
-function normalizeRemoteAttachedEnvironments(
-    attachedEnvironments: readonly ProjectAttachedEnvironment[] | undefined,
-    primaryInstance: string,
-): readonly ProjectAttachedEnvironment[] {
-    if (!attachedEnvironments || attachedEnvironments.length === 0) return [];
-    const seen = new Set<string>();
-    const remotes: ProjectAttachedEnvironment[] = [];
-    for (const env of attachedEnvironments) {
-        const instance = env.instance.trim();
-        if (!instance || instance === primaryInstance || seen.has(instance)) continue;
-        seen.add(instance);
-        remotes.push({
-            instance,
-            ...(env.workspace?.trim() ? { workspace: env.workspace.trim() } : {}),
-            ...(env.label?.trim() ? { label: env.label.trim() } : {}),
-        });
-    }
-    return remotes;
-}
-
-function normalizeAvailableRemoteInstances(
-    availableRemoteInstances: readonly string[] | undefined,
-    primaryInstance: string,
-): readonly string[] {
-    if (!availableRemoteInstances || availableRemoteInstances.length === 0) return [];
-    const seen = new Set<string>();
-    const remotes: string[] = [];
-    for (const raw of availableRemoteInstances) {
-        const name = raw.trim();
-        if (!name || name === primaryInstance || seen.has(name)) continue;
-        seen.add(name);
-        remotes.push(name);
-    }
-    return remotes;
+    return lines.length > 0 ? `## Relevant Memory\n${lines.join("\n")}` : undefined;
 }
 
 export function buildDevShellContextBlock(
     options: BuildDevShellContextOptions,
 ): string | undefined {
     const outerSections: string[] = [];
-
-    const trimmedInstructions = options.projectInstructions?.trim();
-    if (trimmedInstructions) {
-        outerSections.push(`## Project Instructions\n${trimmedInstructions}`);
+    if (options.projectInstructions?.trim()) {
+        outerSections.push(`## Project Instructions\n${options.projectInstructions.trim()}`);
     }
-
-    const trimmedBotPrompt = options.botSystemPrompt?.trim();
-    if (trimmedBotPrompt) {
-        outerSections.push(`## Bot Session Persona & Instructions\n${trimmedBotPrompt}`);
-    }
-
-    const trimmedBoundChannels = options.boundChannelSummary?.trim();
-    if (trimmedBoundChannels) {
+    if (options.botSystemPrompt?.trim()) {
         outerSections.push(
-            `## Bound Channels & Async Event Tools\n${trimmedBoundChannels}\nUse \`event_wait\` to block on background tasks, subagents, callbacks, or channel events; use \`trigger_upsert\` / \`trigger_list\` / \`trigger_delete\` to schedule timers, cron jobs, or callbacks into this session's message queue; use \`channel_reply\` / \`channel_send\` / \`channel_list\` to message bound channels.`,
+            `## Bot Session Persona & Instructions\n${options.botSystemPrompt.trim()}`,
         );
     }
-
-    const memorySection = formatMemorySection(options.memorySnippets);
-    if (memorySection) {
-        outerSections.push(memorySection);
+    if (options.boundChannelSummary?.trim()) {
+        outerSections.push(
+            `## Bound Channels & Async Event Tools\n${options.boundChannelSummary.trim()}\nUse \`event_wait\` to block on background tasks, subagents, callbacks, or channel events; use \`trigger_upsert\` / \`trigger_list\` / \`trigger_delete\` to schedule timers, cron jobs, or callbacks into this session's message queue; use \`channel_reply\` / \`channel_send\` / \`channel_list\` to message bound channels.`,
+        );
     }
+    const memorySection = formatMemorySection(options.memorySnippets);
+    if (memorySection) outerSections.push(memorySection);
 
-    // In `devshell-disabled`, NEVER emit DevShell routing, attached environments,
-    // `ds_*` tool guidance, tool discovery, or PTC guidance.
     if (options.executionMode === "devshell-disabled") {
         return outerSections.length > 0 ? outerSections.join("\n\n") : undefined;
     }
@@ -114,7 +112,7 @@ export function buildDevShellContextBlock(
     const devshellSections: string[] = [];
 
     if (options.executionMode === "devshell-strict") {
-        const lines: string[] = [
+        const lines = [
             `Primary workspace: ${primaryTargetLabel}.`,
             `Local filesystem and shell built-in tools are intentionally disabled in devshell-strict mode. Use the DevShell MCP tools (\`${p}ds_file_read\`, \`${p}ds_file_edit\`, \`${p}ds_file_glob\`, \`${p}ds_file_grep\`, \`${p}ds_bash_run\`) for ALL workspace reads, file edits, and shell commands.`,
             `Even if the host CLI mentions a read-only local sandbox, DevShell MCP tools (\`${p}ds_file_edit\`, \`${p}ds_bash_run\`) execute through the authorized DevShell bridge and ARE the intended way to edit files and run commands.`,
@@ -129,34 +127,32 @@ export function buildDevShellContextBlock(
         );
     }
 
-    const remoteAttached = normalizeRemoteAttachedEnvironments(
+    const remoteAttached = collectRemoteAttachedEnvironments(
+        primaryInstance,
         options.attachedEnvironments,
-        primaryInstance,
     );
-    const remoteAvailable = normalizeAvailableRemoteInstances(
-        options.availableRemoteInstances,
-        primaryInstance,
-    );
-
-    const routingLines: string[] = [
-        "Omit `instance` for the primary local workspace; NEVER pass a filesystem path as `instance`.",
+    const remoteAvailable = [
+        ...new Set(
+            (options.availableRemoteInstances ?? [])
+                .map((r) => r.trim())
+                .filter((name) => name.length > 0 && name !== primaryInstance),
+        ),
     ];
+
+    const omitRule =
+        "Omit `instance` for the primary local workspace; NEVER pass a filesystem path as `instance`.";
     if (remoteAttached.length > 0) {
-        const envLines = remoteAttached.map((env) => {
-            const labelPart = env.label ? ` (${env.label})` : "";
-            const workspacePart = env.workspace ? `: workspace=${env.workspace}` : "";
-            return `- \`${env.instance}\`${labelPart}${workspacePart}`;
-        });
-        devshellSections.push(
-            `## Attached Environments\n${envLines.join("\n")}\n${routingLines[0]}`,
+        const envLines = remoteAttached.map(
+            (env) =>
+                `- \`${env.instance}\`${env.label ? ` (${env.label})` : ""}${env.workspace ? `: workspace=${env.workspace}` : ""}`,
         );
+        devshellSections.push(`## Attached Environments\n${envLines.join("\n")}\n${omitRule}`);
     } else if (remoteAvailable.length > 0) {
-        routingLines.push(
-            `Available remote DevShell instances (pass as instance=..., or call ${p}ds_instance_list): ${remoteAvailable.join(", ")}`,
+        devshellSections.push(
+            `${omitRule}\nAvailable remote DevShell instances (pass as instance=..., or call ${p}ds_instance_list): ${remoteAvailable.join(", ")}`,
         );
-        devshellSections.push(routingLines.join("\n"));
     } else {
-        devshellSections.push(routingLines[0]);
+        devshellSections.push(omitRule);
     }
 
     const discoveryLines: string[] = [];
@@ -169,23 +165,16 @@ export function buildDevShellContextBlock(
             `DevShell, event_wait, trigger_*, and channel_* MCP tools are exposed under the ${p} prefix and can be loaded on demand with ToolSearch.`,
         );
     }
-
     if (options.enableProgrammaticToolCalling === true) {
         discoveryLines.push(
             `Programmatic Tool Calling (PTC): when performing repetitive multi-file or multi-host inspections, batch them into a single ${p}ds_code_eval call instead of issuing many sequential tool calls.`,
         );
     }
+    if (discoveryLines.length > 0) devshellSections.push(discoveryLines.join("\n"));
 
-    if (discoveryLines.length > 0) {
-        devshellSections.push(discoveryLines.join("\n"));
-    }
-
-    const rawDevShellBlock = devshellSections.join("\n\n");
-    const wrappedDevShellBlock =
-        options.wrapTag === false
-            ? rawDevShellBlock
-            : `<devshell_context>\n${rawDevShellBlock}\n</devshell_context>`;
-
-    outerSections.push(wrappedDevShellBlock);
+    const raw = devshellSections.join("\n\n");
+    outerSections.push(
+        options.wrapTag === false ? raw : `<devshell_context>\n${raw}\n</devshell_context>`,
+    );
     return outerSections.join("\n\n");
 }

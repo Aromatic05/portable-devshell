@@ -5,40 +5,24 @@ import type {
     SuggestedPermissionRule,
 } from "./Permissions.js";
 
-export type JsonPrimitive = string | number | boolean | null;
 export type JsonObject = { [key: string]: JsonValue };
-export type JsonValue = JsonPrimitive | JsonObject | JsonValue[];
+export type JsonValue = string | number | boolean | null | JsonObject | JsonValue[];
 
 export type DriverKind = "native" | "claude" | "codex" | "acp";
-
 export type ApiProtocol = "openai-responses" | "anthropic-messages" | "openai-chat" | "mock";
-
 export type ExecutionMode = "local-hybrid" | "devshell-strict" | "devshell-disabled";
-
 export type ToolDiscoveryMode = "progressive" | "eager";
-
 export type McpToolExposureMode = "eager" | "deferred" | "deferred-proxy";
-
 export type SendShortcutMode = "enter" | "mod-enter-multiline" | "mod-enter";
-
 export type FollowUpBehavior = "steer" | "queue";
-
 export type ToolCallVisibility = "showAll" | "hideSuccessful" | "hideAll" | "zen";
-
 export type NotificationMode = "off" | "notifications" | "sound" | "notifications-and-sound";
-
 export type ChatWidthMode = "comfortable" | "wide" | "full";
-
 export type DiffLayoutMode = "stacked" | "split";
-
 export type TimestampFormatMode = "locale" | "12-hour" | "24-hour";
-
 export type ReasoningEffort = "none" | "low" | "medium" | "high" | "xhigh" | "max";
-
 export type ThreadOrigin = "user" | "agent" | "bot" | "schedule";
-
 export type ThreadLifecycle = "alive" | "terminated" | "archived";
-
 export type RunState =
     | "idle"
     | "queued"
@@ -50,28 +34,17 @@ export type RunState =
     | "failed"
     | "aborted"
     | "interrupted";
-
 export type InteractMode = "followUp" | "steer" | "interrupt";
-
 export type ApprovalSource = "driver" | "bridge";
-
 export type ApprovalDecision =
     "approve" | "approve_session" | "approve_rule" | "approve_project_rule" | "deny";
-
 export type ApprovalStatus = "pending" | "approved" | "denied" | "expired";
-
 export type MemoryScope = "global" | "project" | "thread";
-
 export type ToolCallSource = "builtin" | "bridge" | "mcp";
-
 export type ToolCallStatus = "running" | "completed" | "failed" | "cancelled";
-
 export type AgentEventKind = "spawned" | "completed" | "failed" | "interrupted" | "message";
-
 export type SystemNoticeLevel = "info" | "warning" | "error";
-
 export type DiffFileStatus = "added" | "modified" | "deleted" | "renamed";
-
 export type ChannelKind = "telegram" | "feishu" | "discord" | "qq" | "webhook" | "custom";
 
 export interface ModelDescriptor {
@@ -131,6 +104,16 @@ export interface AttachmentRecord {
     readonly path?: string;
     readonly url?: string;
     readonly previewDataUrl?: string;
+}
+
+export interface AttachmentRef {
+    id?: string;
+    name: string;
+    mimeType?: string;
+    path?: string;
+    url?: string;
+    size?: number;
+    previewDataUrl?: string;
 }
 
 export interface ProjectScriptRecord {
@@ -312,62 +295,37 @@ export interface TurnRecord {
     finishedAt?: string;
 }
 
-export interface AttachmentRef {
-    id?: string;
-    name: string;
-    mimeType?: string;
-    path?: string;
-    url?: string;
-    size?: number;
-    previewDataUrl?: string;
-}
-
-export interface DiffSummaryFile {
-    path: string;
-    additions: number;
-    deletions: number;
-    patch?: string;
-}
-
-export interface UserMessageStepItem {
-    kind: "user_message";
+interface StepItemBase {
     id: string;
     threadId: string;
-    turnId: string;
     seq: number;
+    createdAt: string;
+}
+
+export interface UserMessageStepItem extends StepItemBase {
+    kind: "user_message";
+    turnId: string;
     text: string;
     attachments?: readonly (AttachmentRecord | AttachmentRef)[];
-    createdAt: string;
 }
 
-export interface AssistantMessageStepItem {
+export interface AssistantMessageStepItem extends StepItemBase {
     kind: "assistant_message";
-    id: string;
-    threadId: string;
     turnId: string;
-    seq: number;
     text: string;
     streaming?: boolean;
-    createdAt: string;
 }
 
-export interface ThinkingStepItem {
+export interface ThinkingStepItem extends StepItemBase {
     kind: "thinking";
-    id: string;
-    threadId: string;
     turnId: string;
-    seq: number;
     text: string;
     streaming?: boolean;
-    createdAt: string;
 }
 
-export interface ToolCallStepItem {
+export interface ToolCallStepItem extends StepItemBase {
     kind: "tool_call";
-    id: string;
-    threadId: string;
     turnId: string;
-    seq: number;
     callId: string;
     toolName: string;
     source: ToolCallSource;
@@ -377,38 +335,26 @@ export interface ToolCallStepItem {
     error?: string;
     durationMs?: number;
     readonly exitCode?: number;
-    createdAt: string;
 }
 
-export interface DiffSummaryStepItem {
+export interface DiffSummaryStepItem extends StepItemBase {
     kind: "diff_summary";
-    id: string;
-    threadId: string;
     turnId: string;
-    seq: number;
-    files: DiffSummaryFile[];
+    files: Array<{ path: string; additions: number; deletions: number; patch?: string }>;
     checkpointRef?: string;
-    createdAt: string;
 }
 
-export interface AgentEventStepItem {
+export interface AgentEventStepItem extends StepItemBase {
     kind: "agent_event";
-    id: string;
-    threadId: string;
     turnId: string;
-    seq: number;
     targetPath: string;
     eventKind: AgentEventKind;
     summary: string;
-    createdAt: string;
 }
 
-export interface ApprovalStepItem {
+export interface ApprovalStepItem extends StepItemBase {
     kind: "approval";
-    id: string;
-    threadId: string;
     turnId: string;
-    seq: number;
     approvalId: string;
     source: ApprovalSource;
     toolName: string;
@@ -416,19 +362,14 @@ export interface ApprovalStepItem {
     input?: JsonValue;
     status: ApprovalStatus;
     decision?: ApprovalDecision;
-    createdAt: string;
     resolvedAt?: string;
 }
 
-export interface SystemNoticeStepItem {
+export interface SystemNoticeStepItem extends StepItemBase {
     kind: "system_notice";
-    id: string;
-    threadId: string;
     turnId?: string;
-    seq: number;
     level: SystemNoticeLevel;
     text: string;
-    createdAt: string;
 }
 
 export type StepItem =
@@ -525,20 +466,6 @@ export interface DiffCommentRecord {
     createdAt: string;
 }
 
-export interface ScheduleRecord {
-    id: string;
-    projectId: string;
-    name: string;
-    cronExpr: string;
-    prompt: string;
-    driverInstanceId?: string;
-    reuseThreadId?: string;
-    enabled: boolean;
-    maxSteps?: number;
-    lastRunAt?: string;
-    createdAt: string;
-}
-
 export interface ChannelAdapterStatus {
     id: string;
     kind: ChannelKind;
@@ -613,9 +540,7 @@ export const DEFAULT_GLOBAL_SETTINGS: GlobalSettings = {
     timestampFormat: "locale",
 };
 
-export type BotEventSubscription =
-    "turn.completed" | "approval.requested" | "schedule.triggered" | "turn.failed";
-
+export type BotEventSubscription = "turn.completed" | "approval.requested" | "turn.failed";
 export type BotRuntimeStatus = "running" | "stopped" | "error" | "unconfigured";
 
 export interface BotAdapterConfigField {
@@ -676,11 +601,8 @@ export interface BotStatusEntry {
 }
 
 export type EventMatcherKind = "task" | "agent" | "timer" | "callback" | "channel" | "board";
-
 export type EventWaitMatchMode = "any" | "all";
-
 export type TriggerContextMode = "shared" | "isolated";
-
 export type ChannelReplyMode = "fallback" | "explicit_only";
 
 export interface TaskEventMatcher {

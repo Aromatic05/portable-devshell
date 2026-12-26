@@ -1,6 +1,9 @@
-import { randomUUID } from "node:crypto";
-import { chmod, mkdir, readFile, rename, unlink, writeFile } from "node:fs/promises";
+import { readFile, unlink } from "node:fs/promises";
 import { join } from "node:path";
+
+import { isRecord } from "@portable-devshell/harness-driver-core";
+
+import { writeAtomicJson0600 } from "./UsageQuotaManager.js";
 
 export interface HarnessRuntimeState {
     readonly pid: number;
@@ -13,98 +16,60 @@ export interface HarnessRuntimeState {
     readonly dataDir: string;
     readonly startedAt: string;
 }
-
-export function getRuntimeStatePath(dataDir: string): string {
-    return join(dataDir, "runtime.json");
-}
-
+export const getRuntimeStatePath = (dataDir: string): string => join(dataDir, "runtime.json");
 export function isProcessAlive(pid: number): boolean {
-    if (!Number.isInteger(pid) || pid <= 0) {
-        return false;
-    }
+    if (!Number.isInteger(pid) || pid <= 0) return false;
     try {
         process.kill(pid, 0);
         return true;
-    } catch (error: unknown) {
-        const code = (error as NodeJS.ErrnoException | undefined)?.code;
-        return code === "EPERM";
+    } catch (err) {
+        return (err as NodeJS.ErrnoException | undefined)?.code === "EPERM";
     }
 }
-
 export async function writeRuntimeState(
     dataDir: string,
     state: HarnessRuntimeState,
 ): Promise<string> {
-    await mkdir(dataDir, { recursive: true });
-    const targetPath = getRuntimeStatePath(dataDir);
-    const tempPath = `${targetPath}.${randomUUID()}.tmp`;
-    const payload = `${JSON.stringify(state, null, 2)}\n`;
-    await writeFile(tempPath, payload, { encoding: "utf8", mode: 0o600 });
-    await chmod(tempPath, 0o600);
-    await rename(tempPath, targetPath);
-    await chmod(targetPath, 0o600).catch(() => undefined);
-    return targetPath;
+    const target = getRuntimeStatePath(dataDir);
+    await writeAtomicJson0600(target, state);
+    return target;
 }
-
-function isValidRuntimeState(value: unknown): value is HarnessRuntimeState {
-    if (typeof value !== "object" || value === null || Array.isArray(value)) {
-        return false;
-    }
-    const obj = value as Record<string, unknown>;
-    return (
-        typeof obj.pid === "number" &&
-        Number.isInteger(obj.pid) &&
-        typeof obj.host === "string" &&
-        typeof obj.port === "number" &&
-        Number.isInteger(obj.port) &&
-        typeof obj.url === "string" &&
-        typeof obj.wsUrl === "string" &&
-        typeof obj.rpcUrl === "string" &&
-        typeof obj.startedAt === "string"
-    );
-}
-
+const isValidState = (v: unknown): v is HarnessRuntimeState =>
+    isRecord(v) &&
+    typeof v.pid === "number" &&
+    Number.isInteger(v.pid) &&
+    typeof v.host === "string" &&
+    typeof v.port === "number" &&
+    Number.isInteger(v.port) &&
+    typeof v.url === "string" &&
+    typeof v.wsUrl === "string" &&
+    typeof v.rpcUrl === "string" &&
+    typeof v.startedAt === "string";
 export async function readRuntimeState(dataDir: string): Promise<HarnessRuntimeState | undefined> {
     const filePath = getRuntimeStatePath(dataDir);
-    let raw: string;
-    try {
-        raw = await readFile(filePath, "utf8");
-    } catch {
-        return undefined;
-    }
-
     let parsed: unknown;
     try {
-        parsed = JSON.parse(raw);
-    } catch {
+        parsed = JSON.parse(await readFile(filePath, "utf8"));
+    } catch (err) {
+        if ((err as NodeJS.ErrnoException | undefined)?.code !== "ENOENT") {
+            await unlink(filePath).catch(() => undefined);
+        }
+        return undefined;
+    }
+    if (!isValidState(parsed) || !isProcessAlive(parsed.pid)) {
         await unlink(filePath).catch(() => undefined);
         return undefined;
     }
-
-    if (!isValidRuntimeState(parsed)) {
-        await unlink(filePath).catch(() => undefined);
-        return undefined;
-    }
-
-    if (!isProcessAlive(parsed.pid)) {
-        await unlink(filePath).catch(() => undefined);
-        return undefined;
-    }
-
     return parsed;
 }
-
 export async function removeRuntimeState(dataDir: string, expectedPid?: number): Promise<void> {
     const filePath = getRuntimeStatePath(dataDir);
     if (expectedPid !== undefined) {
         try {
-            const raw = await readFile(filePath, "utf8");
-            const parsed = JSON.parse(raw) as unknown;
-            if (isValidRuntimeState(parsed) && parsed.pid !== expectedPid) {
-                return;
-            }
+            const parsed = JSON.parse(await readFile(filePath, "utf8")) as unknown;
+            if (isValidState(parsed) && parsed.pid !== expectedPid) return;
         } catch {
-            // File missing or corrupt; safe to skip/remove
+            // missing or corrupt
         }
     }
     await unlink(filePath).catch(() => undefined);

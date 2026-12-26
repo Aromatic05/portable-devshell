@@ -1,28 +1,25 @@
 import { lstat, readdir, readFile, realpath } from "node:fs/promises";
 import { homedir } from "node:os";
-import { isAbsolute, join, relative, resolve } from "node:path";
+import { join, resolve } from "node:path";
 
 import type { SlashCommandDescriptor } from "@portable-devshell/harness-contracts";
+import { compactObj, isPathWithinRoot } from "@portable-devshell/harness-driver-core";
 
 export const MAX_SKILL_FILE_BYTES = 64 * 1024;
 export const MAX_SKILL_SCAN_ENTRIES = 500;
 export const MAX_SKILL_INJECT_BYTES = 16 * 1024;
 export const MAX_SKILLS_PER_TURN = 3;
-
 export type SkillScope = "repo" | "project" | "personal" | "system";
-
 export interface SkillFrontmatter {
     readonly name?: string;
     readonly description?: string;
     readonly argumentHint?: string;
     readonly userInvocable: boolean;
 }
-
 export interface SkillScanRoot {
     readonly dir: string;
     readonly scope: SkillScope;
 }
-
 export interface SkillScannerOptions {
     readonly homeDir?: string;
     readonly cacheTtlMs?: number;
@@ -31,221 +28,141 @@ export interface SkillScannerOptions {
     readonly maxInjectBytes?: number;
     readonly maxSkillsPerTurn?: number;
 }
-
 export interface ExpandedSkillMatch {
     readonly skill: SlashCommandDescriptor;
     readonly content: string;
     readonly truncated: boolean;
 }
-
 export interface SkillExpansionResult {
     readonly expandedPrompt: string;
     readonly injectedBlock?: string;
     readonly matchedSkills: readonly ExpandedSkillMatch[];
 }
-
-function unquoteYamlString(raw: string): string {
-    const trimmed = raw.trim();
-    if (trimmed.length >= 2 && trimmed.startsWith('"') && trimmed.endsWith('"')) {
-        return trimmed
+function unquoteYaml(raw: string): string {
+    const t = raw.trim();
+    if (t.length >= 2 && t.startsWith('"') && t.endsWith('"'))
+        return t
             .slice(1, -1)
             .replace(/\\n/gu, "\n")
             .replace(/\\t/gu, "\t")
             .replace(/\\"/gu, '"')
             .replace(/\\\\/gu, "\\");
-    }
-    if (trimmed.length >= 2 && trimmed.startsWith("'") && trimmed.endsWith("'")) {
-        return trimmed.slice(1, -1).replace(/''/gu, "'");
-    }
-    return trimmed;
+    if (t.length >= 2 && t.startsWith("'") && t.endsWith("'"))
+        return t.slice(1, -1).replace(/''/gu, "'");
+    return t;
 }
-
-function parseYamlBoolean(raw: string): boolean | undefined {
-    const normalized = unquoteYamlString(raw).trim().toLowerCase();
-    if (normalized === "true" || normalized === "yes") return true;
-    if (normalized === "false" || normalized === "no") return false;
-    return undefined;
-}
-
-/**
- * Parses YAML frontmatter cleanly from a SKILL.md document.
- * Handles quoted strings, colons inside descriptions, folded/literal multi-line
- * blocks (`>`, `>-`, `|+`, `|`, etc.), and `user-invocable: false`.
- */
 export function parseSkillFrontmatter(content: string): SkillFrontmatter {
     const match = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/u.exec(content);
-    if (!match) {
-        return { userInvocable: true };
-    }
-
+    if (!match) return { userInvocable: true };
     const lines = match[1]!.split(/\r?\n/u);
     const fields = new Map<string, string>();
-
-    let i = 0;
-    while (i < lines.length) {
+    for (let i = 0; i < lines.length;) {
         const line = lines[i]!;
-        const trimmed = line.trim();
-        if (trimmed.length === 0 || trimmed.startsWith("#")) {
+        const colon = line.indexOf(":");
+        if (!line.trim() || line.trim().startsWith("#") || /^\s/u.test(line) || colon <= 0) {
             i += 1;
             continue;
         }
-
-        // Ignore unexpected indented lines outside a block scalar
-        if (/^\s/u.test(line)) {
-            i += 1;
-            continue;
-        }
-
-        const colonIdx = line.indexOf(":");
-        if (colonIdx <= 0) {
-            i += 1;
-            continue;
-        }
-
-        const key = line.slice(0, colonIdx).trim().toLowerCase();
-        const rawRest = line.slice(colonIdx + 1).trim();
-
-        // Multi-line block scalar (`>`, `>-`, `>+`, `|`, `|-`, `|+`)
-        if (/^[>|][+-]?$/u.test(rawRest)) {
-            const isFolded = rawRest.startsWith(">");
-            const blockLines: string[] = [];
+        const key = line.slice(0, colon).trim().toLowerCase();
+        const rest = line.slice(colon + 1).trim();
+        if (/^[>|][+-]?$/u.test(rest)) {
+            const block: string[] = [];
             let baseIndent: number | undefined;
-            i += 1;
-            while (i < lines.length) {
-                const nextLine = lines[i]!;
-                if (nextLine.trim().length === 0) {
-                    blockLines.push("");
-                    i += 1;
+            for (i += 1; i < lines.length; i += 1) {
+                const nl = lines[i]!;
+                if (!nl.trim()) {
+                    block.push("");
                     continue;
                 }
-                const indentMatch = /^(\s+)/u.exec(nextLine);
-                if (!indentMatch) {
-                    break;
-                }
-                const indentLen = indentMatch[1]!.length;
-                if (baseIndent === undefined) {
-                    baseIndent = indentLen;
-                }
-                blockLines.push(nextLine.slice(Math.min(indentLen, baseIndent)));
-                i += 1;
+                const indent = /^(\s+)/u.exec(nl)?.[1]?.length;
+                if (!indent) break;
+                baseIndent ??= indent;
+                block.push(nl.slice(Math.min(indent, baseIndent)));
             }
-
-            // Trim trailing empty lines for block chomping cleanliness
-            while (blockLines.length > 0 && blockLines[blockLines.length - 1] === "") {
-                blockLines.pop();
-            }
-
-            let joined: string;
-            if (isFolded) {
-                const paragraphs: string[] = [];
-                let current: string[] = [];
-                for (const bLine of blockLines) {
-                    if (bLine === "") {
-                        if (current.length > 0) {
-                            paragraphs.push(current.join(" "));
-                            current = [];
-                        }
-                    } else {
-                        current.push(bLine.trim());
-                    }
-                }
-                if (current.length > 0) {
-                    paragraphs.push(current.join(" "));
-                }
-                joined = paragraphs.join("\n");
-            } else {
-                joined = blockLines.join("\n");
-            }
-            fields.set(key, joined.trim());
+            while (block.length && block[block.length - 1] === "") block.pop();
+            fields.set(
+                key,
+                rest.startsWith(">")
+                    ? block
+                          .join("\n")
+                          .split(/\n{2,}/u)
+                          .map((p) =>
+                              p
+                                  .split("\n")
+                                  .map((s) => s.trim())
+                                  .filter(Boolean)
+                                  .join(" "),
+                          )
+                          .join("\n")
+                          .trim()
+                    : block.join("\n").trim(),
+            );
             continue;
         }
-
-        fields.set(key, unquoteYamlString(rawRest));
+        fields.set(key, unquoteYaml(rest));
         i += 1;
     }
-
-    const name = fields.get("name")?.trim() || undefined;
-    const description = fields.get("description")?.trim() || undefined;
-    const argumentHint =
-        fields.get("argument-hint")?.trim() || fields.get("argumenthint")?.trim() || undefined;
-
-    const rawUserInvocable = fields.get("user-invocable") ?? fields.get("user_invocable");
-    const parsedInvocable =
-        rawUserInvocable !== undefined ? parseYamlBoolean(rawUserInvocable) : undefined;
-    const userInvocable = parsedInvocable ?? true;
-
+    const inv = unquoteYaml(fields.get("user-invocable") ?? fields.get("user_invocable") ?? "")
+        .trim()
+        .toLowerCase();
     return {
-        ...(name !== undefined ? { name } : {}),
-        ...(description !== undefined ? { description } : {}),
-        ...(argumentHint !== undefined ? { argumentHint } : {}),
-        userInvocable,
+        userInvocable: inv !== "false" && inv !== "no",
+        ...compactObj({
+            name: fields.get("name")?.trim() || undefined,
+            description: fields.get("description")?.trim() || undefined,
+            argumentHint:
+                fields.get("argument-hint")?.trim() ||
+                fields.get("argumenthint")?.trim() ||
+                undefined,
+        }),
     };
 }
-
-function isPathInsideRoot(rootDir: string, candidatePath: string): boolean {
-    const rel = relative(rootDir, candidatePath);
-    return rel === "" || (!rel.startsWith("..") && !isAbsolute(rel));
-}
-
-/**
- * Extracts explicit `/skill:<skillName>`, `$<skillName>`, or `:<skillName>` tokens from prompt text,
- * supporting both ASCII and CJK punctuation boundaries while ignoring currency (`$100`, `$42.50`),
- * URLs (`https://...`, `file:///...`), and mid-identifier colons (`localhost:8080`, `foo:bar`, `a:hover`).
- */
+const SKILL_TOKEN_RE =
+    /(?<=^|[\s([{,"'，。、！？：；（）【】《》「」『』\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}])(\/skill:|[$:])([A-Za-z][A-Za-z0-9_-]*(?:\.[A-Za-z0-9_-]+)*)(?=$|[\s.,;:!?)\]},"'，。、！？：；（）【】《》「」『』\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}])/gu;
 export function extractSkillTokens(inputText: string): string[] {
     const tokens: string[] = [];
     const seen = new Set<string>();
-
-    // Prefix boundary (zero-width lookbehind so adjacent tokens separated by a single char both match):
-    // start of string, whitespace, ASCII opening/separating punctuation, CJK punctuation, or CJK ideographs/kana/hangul.
-    // Followed by `/skill:`, `$`, or `:` and a skill identifier starting with an ASCII letter.
-    const pattern =
-        /(?<=^|[\s([{,"'，。、！？：；（）【】《》「」『』\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}])(\/skill:|[$:])([A-Za-z][A-Za-z0-9_-]*(?:\.[A-Za-z0-9_-]+)*)(?=$|[\s.,;:!?)\]},"'，。、！？：；（）【】《》「」『』\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}])/gu;
-    let match: RegExpExecArray | null;
-    while ((match = pattern.exec(inputText)) !== null) {
-        const name = match[2]!;
-        const afterIdx = match.index + match[0].length;
-        // Double-check against URLs like `:foo//bar` or `:foo://bar`
-        if (
-            inputText.slice(afterIdx, afterIdx + 2) === "//" ||
-            inputText.slice(afterIdx, afterIdx + 3) === "://"
-        ) {
-            continue;
-        }
-        const key = name.toLowerCase();
-        if (!seen.has(key)) {
-            seen.add(key);
+    for (const m of inputText.matchAll(SKILL_TOKEN_RE)) {
+        const after = inputText.slice(
+            (m.index ?? 0) + m[0].length,
+            (m.index ?? 0) + m[0].length + 3,
+        );
+        if (after.startsWith("//") || after.startsWith("://")) continue;
+        const name = m[2]!;
+        if (!seen.has(name.toLowerCase())) {
+            seen.add(name.toLowerCase());
             tokens.push(name);
         }
     }
     return tokens;
 }
-
 function truncateUtf8Bytes(
     text: string,
     maxBytes: number,
 ): { content: string; truncated: boolean } {
     const buf = Buffer.from(text, "utf8");
-    if (buf.byteLength <= maxBytes) {
-        return { content: text, truncated: false };
-    }
+    if (buf.byteLength <= maxBytes) return { content: text, truncated: false };
     let end = maxBytes;
-    // Walk back past any UTF-8 continuation bytes (10xxxxxx) so we never split a multi-byte char
-    while (end > 0 && (buf[end]! & 0xc0) === 0x80) {
-        end -= 1;
+    while (end > 0 && (buf[end]! & 0xc0) === 0x80) end -= 1;
+    return { content: `${buf.subarray(0, end).toString("utf8")}\n...[truncated]`, truncated: true };
+}
+async function readSafeSkillFile(
+    skillPath: string,
+    allowedRealRoots: readonly string[],
+    maxBytes: number,
+): Promise<string | undefined> {
+    try {
+        const st = await lstat(skillPath);
+        if (st.isSymbolicLink() || !st.isFile() || st.size > maxBytes) return undefined;
+        const real = await realpath(skillPath);
+        return allowedRealRoots.some((root) => isPathWithinRoot(root, real))
+            ? await readFile(real, "utf8")
+            : undefined;
+    } catch {
+        return undefined;
     }
-    return {
-        content: `${buf.subarray(0, end).toString("utf8")}\n...[truncated]`,
-        truncated: true,
-    };
 }
 
-/**
- * Workspace-scoped skill scanner & prompt expander.
- *
- * Scans personal/system roots plus registered local project / active thread workspace
- * roots (NEVER `process.cwd()`). Enforces strict file-size and entry-count bounds.
- */
 export class SkillScanner {
     readonly #homeDir: string;
     readonly #cacheTtlMs: number;
@@ -253,9 +170,7 @@ export class SkillScanner {
     readonly #maxEntries: number;
     readonly #maxInjectBytes: number;
     readonly #maxSkillsPerTurn: number;
-
     readonly #cache = new Map<string, { expiresAt: number; skills: SlashCommandDescriptor[] }>();
-
     constructor(options: SkillScannerOptions = {}) {
         this.#homeDir = options.homeDir ?? homedir();
         this.#cacheTtlMs = options.cacheTtlMs ?? 60_000;
@@ -264,272 +179,146 @@ export class SkillScanner {
         this.#maxInjectBytes = options.maxInjectBytes ?? MAX_SKILL_INJECT_BYTES;
         this.#maxSkillsPerTurn = options.maxSkillsPerTurn ?? MAX_SKILLS_PER_TURN;
     }
-
-    invalidateCache(): void {
+    invalidateCache = (): void => {
         this.#cache.clear();
-    }
-
-    /**
-     * Builds the ordered list of skill scan roots (workspace roots first for higher
-     * precedence, followed by personal and system roots). NEVER uses `process.cwd()`.
-     */
+    };
     buildScanRoots(workspaceRoots: readonly string[] = []): SkillScanRoot[] {
         const roots: SkillScanRoot[] = [];
-        const seenDirs = new Set<string>();
-
-        const addRoot = (dir: string, scope: SkillScope): void => {
-            const normalized = resolve(dir);
-            if (seenDirs.has(normalized)) return;
-            seenDirs.add(normalized);
-            roots.push({ dir: normalized, scope });
+        const seen = new Set<string>();
+        const add = (dir: string, scope: SkillScope): void => {
+            const norm = resolve(dir);
+            if (!seen.has(norm)) {
+                seen.add(norm);
+                roots.push({ dir: norm, scope });
+            }
         };
-
-        // Workspace / project roots take precedence over personal/system skills
-        for (const wsRoot of workspaceRoots) {
-            const trimmed = wsRoot.trim();
-            if (trimmed.length === 0) continue;
-            const resolvedWs = resolve(trimmed);
-            addRoot(join(resolvedWs, ".agents", "skills"), "repo");
-            addRoot(join(resolvedWs, ".agent", "skills"), "repo");
-            addRoot(join(resolvedWs, ".claude", "skills"), "project");
-            addRoot(join(resolvedWs, ".gemini", "skills"), "project");
+        for (const ws of workspaceRoots) {
+            const t = ws.trim();
+            if (!t) continue;
+            const r = resolve(t);
+            for (const [parts, scope] of [
+                [".agents", "repo"],
+                [".agent", "repo"],
+                [".claude", "project"],
+                [".gemini", "project"],
+            ] as const)
+                add(join(r, parts, "skills"), scope);
         }
-
-        // Personal roots
-        addRoot(join(this.#homeDir, ".claude", "skills"), "personal");
-        addRoot(join(this.#homeDir, ".codex", "skills"), "personal");
-        addRoot(join(this.#homeDir, ".gemini", "config", "skills"), "personal");
-        addRoot(join(this.#homeDir, ".gemini", "antigravity-cli", "skills"), "personal");
-
-        // System root
-        addRoot(join(this.#homeDir, ".devshell", "skills"), "system");
-
+        for (const [parts, scope] of [
+            [".claude/skills", "personal"],
+            [".codex/skills", "personal"],
+            [".gemini/config/skills", "personal"],
+            [".gemini/antigravity-cli/skills", "personal"],
+            [".devshell/skills", "system"],
+        ] as const) {
+            add(join(this.#homeDir, ...parts.split("/")), scope);
+        }
         return roots;
     }
-
     async scan(
         workspaceRoots: readonly string[] = [],
         forceRefresh = false,
     ): Promise<SlashCommandDescriptor[]> {
-        const normalizedRoots = [
+        const normRoots = [
             ...new Set(
                 workspaceRoots
-                    .map((item) => item.trim())
-                    .filter((item) => item.length > 0)
-                    .map((item) => resolve(item)),
+                    .map((s) => s.trim())
+                    .filter(Boolean)
+                    .map((s) => resolve(s)),
             ),
         ];
-        const cacheKey = JSON.stringify(normalizedRoots);
-        const now = Date.now();
-        if (!forceRefresh && this.#cacheTtlMs > 0) {
-            const cached = this.#cache.get(cacheKey);
-            if (cached && now < cached.expiresAt) {
-                return cached.skills;
-            }
-        }
-
-        const scanRoots = this.buildScanRoots(normalizedRoots);
+        const key = JSON.stringify(normRoots);
+        const cached = !forceRefresh && this.#cacheTtlMs > 0 ? this.#cache.get(key) : undefined;
+        if (cached && Date.now() < cached.expiresAt) return cached.skills;
         const byName = new Map<string, SlashCommandDescriptor>();
-        let scannedEntries = 0;
-
-        for (const root of scanRoots) {
-            if (scannedEntries >= this.#maxEntries) break;
-            let realRoot: string;
-            try {
-                realRoot = await realpath(root.dir);
-            } catch {
-                continue;
-            }
-            let dirents;
-            try {
-                dirents = await readdir(root.dir, { withFileTypes: true });
-            } catch {
-                continue;
-            }
-            dirents.sort((a, b) => a.name.localeCompare(b.name));
-
-            for (const entry of dirents) {
-                if (scannedEntries >= this.#maxEntries) break;
+        let scanned = 0;
+        for (const root of this.buildScanRoots(normRoots)) {
+            if (scanned >= this.#maxEntries) break;
+            const realRoot = await realpath(root.dir).catch(() => undefined);
+            const dirents = realRoot
+                ? await readdir(root.dir, { withFileTypes: true }).catch(() => undefined)
+                : undefined;
+            if (!realRoot || !dirents) continue;
+            for (const entry of dirents.sort((a, b) => a.name.localeCompare(b.name))) {
+                if (scanned >= this.#maxEntries) break;
                 if (entry.isSymbolicLink() || !entry.isDirectory()) continue;
-                scannedEntries += 1;
-
-                const skillDirPath = join(root.dir, entry.name);
-                let dirRealPath: string;
-                try {
-                    const dirLstat = await lstat(skillDirPath);
-                    if (dirLstat.isSymbolicLink() || !dirLstat.isDirectory()) {
-                        continue;
-                    }
-                    dirRealPath = await realpath(skillDirPath);
-                } catch {
-                    continue;
-                }
-                if (!isPathInsideRoot(realRoot, dirRealPath)) {
-                    continue;
-                }
-
-                const skillPath = join(skillDirPath, "SKILL.md");
-                let fileLstat;
-                let realSkillPath: string;
-                try {
-                    fileLstat = await lstat(skillPath);
-                    if (
-                        fileLstat.isSymbolicLink() ||
-                        !fileLstat.isFile() ||
-                        fileLstat.size > this.#maxFileBytes
-                    ) {
-                        continue;
-                    }
-                    realSkillPath = await realpath(skillPath);
-                } catch {
-                    continue;
-                }
-                if (!isPathInsideRoot(realRoot, realSkillPath)) {
-                    continue;
-                }
-
-                let rawContent: string;
-                try {
-                    rawContent = await readFile(realSkillPath, "utf8");
-                } catch {
-                    continue;
-                }
-
-                const meta = parseSkillFrontmatter(rawContent);
-                if (!meta.userInvocable) {
-                    continue;
-                }
-
+                scanned += 1;
+                const dirPath = join(root.dir, entry.name);
+                const okDir = await lstat(dirPath)
+                    .then(
+                        async (st) =>
+                            !st.isSymbolicLink() &&
+                            st.isDirectory() &&
+                            isPathWithinRoot(realRoot, await realpath(dirPath)),
+                    )
+                    .catch(() => false);
+                if (!okDir) continue;
+                const skillPath = join(dirPath, "SKILL.md");
+                const raw = await readSafeSkillFile(skillPath, [realRoot], this.#maxFileBytes);
+                if (raw === undefined) continue;
+                const meta = parseSkillFrontmatter(raw);
+                if (!meta.userInvocable) continue;
                 const name = meta.name || entry.name;
-                const dedupKey = name.toLowerCase();
-                if (byName.has(dedupKey)) {
-                    continue;
+                if (!byName.has(name.toLowerCase())) {
+                    byName.set(name.toLowerCase(), {
+                        name,
+                        description: meta.description || `Skill ${name}`,
+                        source: "skill",
+                        scope: root.scope,
+                        skillPath,
+                        ...compactObj({ argumentHint: meta.argumentHint }),
+                    });
                 }
-
-                const description = meta.description || `Skill ${name}`;
-                byName.set(dedupKey, {
-                    name,
-                    description,
-                    source: "skill",
-                    scope: root.scope,
-                    skillPath,
-                    ...(meta.argumentHint !== undefined ? { argumentHint: meta.argumentHint } : {}),
-                });
             }
         }
-
         const skills = [...byName.values()];
-        if (this.#cacheTtlMs > 0) {
-            this.#cache.set(cacheKey, {
-                expiresAt: Date.now() + this.#cacheTtlMs,
-                skills,
-            });
-        }
+        if (this.#cacheTtlMs > 0)
+            this.#cache.set(key, { expiresAt: Date.now() + this.#cacheTtlMs, skills });
         return skills;
     }
-
-    /**
-     * Detects explicit `$<skillName>` / `:<skillName>` tokens in `inputText`,
-     * resolves them against skills discovered for `workspaceRoots`, reads each
-     * matched SKILL.md (capped at 16KB per skill, max 3 skills per turn), and
-     * builds a clearly delimited `[Activated Skill: <name>]` prompt prefix.
-     */
     async expandSkillsForPrompt(
         inputText: string,
         workspaceRoots: readonly string[] = [],
     ): Promise<SkillExpansionResult> {
-        const candidateTokens = extractSkillTokens(inputText);
-        if (candidateTokens.length === 0) {
-            return { expandedPrompt: inputText, matchedSkills: [] };
-        }
-
+        const tokens = extractSkillTokens(inputText);
+        if (!tokens.length) return { expandedPrompt: inputText, matchedSkills: [] };
         const discovered = await this.scan(workspaceRoots);
-        if (discovered.length === 0) {
-            return { expandedPrompt: inputText, matchedSkills: [] };
-        }
-
-        const exactMap = new Map<string, SlashCommandDescriptor>();
-        const lowerMap = new Map<string, SlashCommandDescriptor>();
-        for (const skill of discovered) {
-            exactMap.set(skill.name, skill);
-            lowerMap.set(skill.name.toLowerCase(), skill);
-        }
-
+        if (!discovered.length) return { expandedPrompt: inputText, matchedSkills: [] };
+        const exact = new Map(discovered.map((s) => [s.name, s]));
+        const lower = new Map(discovered.map((s) => [s.name.toLowerCase(), s]));
+        const allowedRealRoots = (
+            await Promise.all(
+                this.buildScanRoots(workspaceRoots).map((r) =>
+                    realpath(r.dir).catch(() => undefined),
+                ),
+            )
+        ).filter((r): r is string => r !== undefined);
         const matchedSkills: ExpandedSkillMatch[] = [];
-        const usedPaths = new Set<string>();
-
-        const allowedRealRoots: string[] = [];
-        for (const root of this.buildScanRoots(workspaceRoots)) {
-            const resolvedReal = await realpath(root.dir).catch(() => undefined);
-            if (resolvedReal !== undefined) {
-                allowedRealRoots.push(resolvedReal);
-            }
+        const used = new Set<string>();
+        for (const token of tokens) {
+            if (matchedSkills.length >= this.#maxSkillsPerTurn) break;
+            const skill = exact.get(token) ?? lower.get(token.toLowerCase());
+            if (!skill?.skillPath || used.has(skill.skillPath)) continue;
+            const raw = await readSafeSkillFile(
+                skill.skillPath,
+                allowedRealRoots,
+                this.#maxFileBytes,
+            );
+            if (raw === undefined) continue;
+            used.add(skill.skillPath);
+            matchedSkills.push({ skill, ...truncateUtf8Bytes(raw.trim(), this.#maxInjectBytes) });
         }
-
-        for (const token of candidateTokens) {
-            if (matchedSkills.length >= this.#maxSkillsPerTurn) {
-                break;
-            }
-            const skill = exactMap.get(token) ?? lowerMap.get(token.toLowerCase());
-            if (!skill?.skillPath || usedPaths.has(skill.skillPath)) {
-                continue;
-            }
-
-            let fileLstat;
-            let realSkillPath: string;
-            try {
-                fileLstat = await lstat(skill.skillPath);
-                if (
-                    fileLstat.isSymbolicLink() ||
-                    !fileLstat.isFile() ||
-                    fileLstat.size > this.#maxFileBytes
-                ) {
-                    continue;
-                }
-                realSkillPath = await realpath(skill.skillPath);
-            } catch {
-                continue;
-            }
-            if (!allowedRealRoots.some((root) => isPathInsideRoot(root, realSkillPath))) {
-                continue;
-            }
-
-            let raw: string;
-            try {
-                raw = await readFile(realSkillPath, "utf8");
-            } catch {
-                continue;
-            }
-
-            usedPaths.add(skill.skillPath);
-            const { content, truncated } = truncateUtf8Bytes(raw.trim(), this.#maxInjectBytes);
-            matchedSkills.push({
-                skill,
-                content,
-                truncated,
-            });
-        }
-
-        if (matchedSkills.length === 0) {
-            return { expandedPrompt: inputText, matchedSkills: [] };
-        }
-
-        const sections = matchedSkills.map((match) =>
-            [
-                `[Activated Skill: ${match.skill.name}]`,
-                ...(match.skill.skillPath ? [`Source: ${match.skill.skillPath}`] : []),
-                match.content,
-                `[/Activated Skill: ${match.skill.name}]`,
-            ].join("\n"),
-        );
-
-        const injectedBlock = sections.join("\n\n");
-        const expandedPrompt = `${injectedBlock}\n\n${inputText}`;
-
-        return {
-            expandedPrompt,
-            injectedBlock,
-            matchedSkills,
-        };
+        if (!matchedSkills.length) return { expandedPrompt: inputText, matchedSkills: [] };
+        const injectedBlock = matchedSkills
+            .map((m) =>
+                [
+                    `[Activated Skill: ${m.skill.name}]`,
+                    ...(m.skill.skillPath ? [`Source: ${m.skill.skillPath}`] : []),
+                    m.content,
+                    `[/Activated Skill: ${m.skill.name}]`,
+                ].join("\n"),
+            )
+            .join("\n\n");
+        return { expandedPrompt: `${injectedBlock}\n\n${inputText}`, injectedBlock, matchedSkills };
     }
 }

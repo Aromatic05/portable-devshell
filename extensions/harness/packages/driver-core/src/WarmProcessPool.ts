@@ -1,6 +1,59 @@
+import {
+    createStderrRing,
+    formatChildExit,
+    isChildProcessAlive,
+    terminateChildProcess,
+    type ManagedChildProcess,
+    type StderrRing,
+} from "./Process.js";
+
 export interface WarmProcessHandle {
     isAlive(): boolean;
     close(): Promise<void> | void;
+}
+
+export abstract class BaseWarmCliHandle implements WarmProcessHandle {
+    protected readonly stderrRing: StderrRing;
+    exited = false;
+    closed = false;
+
+    constructor(
+        readonly child: ManagedChildProcess,
+        protected readonly abortGraceMs: number,
+        stderrLimit = 16_384,
+    ) {
+        this.stderrRing = createStderrRing(child.stderr, stderrLimit);
+    }
+
+    get stderrBuffer(): string {
+        return this.stderrRing.text();
+    }
+
+    protected flushStderr(): string {
+        return this.stderrRing.flush();
+    }
+
+    resetStderr(): void {
+        this.stderrRing.reset();
+    }
+
+    protected formatExit(
+        label: string,
+        code: number | null,
+        signal: NodeJS.Signals | null,
+    ): string {
+        return formatChildExit(label, this.flushStderr(), code, signal);
+    }
+
+    isAlive(): boolean {
+        return !this.closed && !this.exited && isChildProcessAlive(this.child);
+    }
+
+    protected terminateIfRunning(): void {
+        if (!this.exited) terminateChildProcess(this.child, this.abortGraceMs);
+    }
+
+    abstract close(): Promise<void> | void;
 }
 
 export interface WarmProcessPoolOptions {

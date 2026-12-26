@@ -10,7 +10,6 @@ import type {
     MemoryRecord,
     ProjectRecord,
     RunState,
-    ScheduleRecord,
     SessionChannelBinding,
     SessionRecord,
     SlashCommandDescriptor,
@@ -30,43 +29,15 @@ export interface ReplayCursor {
     seq: number;
 }
 
-export type ItemDeltaField = "text" | "output" | "status" | "error";
-
 export type HarnessEvent =
-    | {
-          type: "project.upserted";
-          project: ProjectRecord;
-      }
-    | {
-          type: "project.deleted";
-          projectId: string;
-      }
-    | {
-          type: "session.created";
-          session: SessionRecord;
-      }
-    | {
-          type: "session.updated";
-          session: SessionRecord;
-      }
-    | {
-          type: "thread.created";
-          thread: ThreadRecord;
-      }
-    | {
-          type: "thread.updated";
-          thread: ThreadRecord;
-      }
-    | {
-          type: "thread.terminated";
-          threadId: string;
-          path: string;
-          reason?: string;
-      }
-    | {
-          readonly type: "thread.deleted";
-          readonly threadId: string;
-      }
+    | { type: "project.upserted"; project: ProjectRecord }
+    | { type: "project.deleted"; projectId: string }
+    | { type: "session.created"; session: SessionRecord }
+    | { type: "session.updated"; session: SessionRecord }
+    | { type: "thread.created"; thread: ThreadRecord }
+    | { type: "thread.updated"; thread: ThreadRecord }
+    | { type: "thread.terminated"; threadId: string; path: string; reason?: string }
+    | { readonly type: "thread.deleted"; readonly threadId: string }
     | {
           readonly type: "thread.rolled_back";
           readonly threadId: string;
@@ -74,14 +45,8 @@ export type HarnessEvent =
           readonly removedTurnIds: readonly string[];
           readonly removedItemIds: readonly string[];
       }
-    | {
-          type: "turn.started";
-          turn: TurnRecord;
-      }
-    | {
-          readonly type: "turn.queued";
-          readonly turn: TurnRecord;
-      }
+    | { type: "turn.started"; turn: TurnRecord }
+    | { readonly type: "turn.queued"; readonly turn: TurnRecord }
     | {
           readonly type: "turn.dequeued";
           readonly threadId: string;
@@ -96,20 +61,14 @@ export type HarnessEvent =
           state: RunState;
           error?: string;
       }
-    | {
-          type: "turn.completed";
-          turn: TurnRecord;
-      }
-    | {
-          type: "item.appended";
-          item: StepItem;
-      }
+    | { type: "turn.completed"; turn: TurnRecord }
+    | { type: "item.appended"; item: StepItem }
     | {
           type: "item.delta";
           threadId: string;
           turnId: string;
           itemId: string;
-          field: ItemDeltaField;
+          field: "text" | "output" | "status" | "error";
           delta?: string;
           readonly replace?: boolean;
           status?: ToolCallStatus;
@@ -117,49 +76,20 @@ export type HarnessEvent =
           streaming?: boolean;
           durationMs?: number;
       }
-    | {
-          type: "approval.requested";
-          approval: ApprovalRecord;
-      }
-    | {
-          type: "approval.resolved";
-          approval: ApprovalRecord;
-      }
-    | {
-          readonly type: "question.requested";
-          readonly question: UserQuestionRecord;
-      }
-    | {
-          readonly type: "question.resolved";
-          readonly question: UserQuestionRecord;
-      }
-    | {
-          type: "memory.upserted";
-          memory: MemoryRecord;
-      }
-    | {
-          type: "memory.deleted";
-          memoryId: string;
-      }
-    | {
-          type: "board.posted";
-          post: BoardPostRecord;
-      }
-    | {
-          type: "checkpoint.recorded";
-          threadId: string;
-          turnId: string;
-          checkpointRef: string;
-      }
+    | { type: "approval.requested"; approval: ApprovalRecord }
+    | { type: "approval.resolved"; approval: ApprovalRecord }
+    | { readonly type: "question.requested"; readonly question: UserQuestionRecord }
+    | { readonly type: "question.resolved"; readonly question: UserQuestionRecord }
+    | { type: "memory.upserted"; memory: MemoryRecord }
+    | { type: "memory.deleted"; memoryId: string }
+    | { type: "board.posted"; post: BoardPostRecord }
+    | { type: "checkpoint.recorded"; threadId: string; turnId: string; checkpointRef: string }
     | {
           readonly type: "diff.updated";
           readonly threadId: string;
           readonly files: readonly DiffFileRecord[];
       }
-    | {
-          type: "diff.comment_added";
-          comment: DiffCommentRecord;
-      }
+    | { type: "diff.comment_added"; comment: DiffCommentRecord }
     | {
           readonly type: "diff.comment_resolved";
           readonly threadId: string;
@@ -177,14 +107,7 @@ export type HarnessEvent =
           readonly threadId: string;
           readonly commentId: string;
       }
-    | {
-          readonly type: "drivers.updated";
-          readonly drivers: readonly DriverStatusEntry[];
-      }
-    | {
-          readonly type: "schedules.updated";
-          readonly schedules: readonly ScheduleRecord[];
-      }
+    | { readonly type: "drivers.updated"; readonly drivers: readonly DriverStatusEntry[] }
     | {
           readonly type: "permissions.updated";
           readonly projectId?: string;
@@ -194,10 +117,7 @@ export type HarnessEvent =
           readonly boundary?: CapabilityBoundary;
           readonly rules?: readonly PermissionRule[];
       }
-    | {
-          readonly type: "favorites.updated";
-          readonly favoriteModels: readonly FavoriteModelRef[];
-      }
+    | { readonly type: "favorites.updated"; readonly favoriteModels: readonly FavoriteModelRef[] }
     | {
           readonly type: "thread.commands_updated";
           readonly threadId: string;
@@ -217,14 +137,8 @@ export type HarnessEvent =
           readonly latestCachedTokens?: number;
           readonly latestOutputTokens?: number;
       }
-    | {
-          readonly type: "settings.updated";
-          readonly settings: GlobalSettings;
-      }
-    | {
-          readonly type: "bots.updated";
-          readonly bots: readonly BotStatusEntry[];
-      }
+    | { readonly type: "settings.updated"; readonly settings: GlobalSettings }
+    | { readonly type: "bots.updated"; readonly bots: readonly BotStatusEntry[] }
     | {
           readonly type: "triggers.updated";
           readonly threadId?: string;

@@ -27,17 +27,12 @@ import type {
     UserQuestionOption,
 } from "@portable-devshell/harness-contracts";
 
-export function isApprovalAllowed(decision: ApprovalDecision): boolean {
-    return decision !== "deny";
-}
+export const isApprovalAllowed = (decision: ApprovalDecision): boolean => decision !== "deny";
 
-export function isSessionScopeApproval(decision: ApprovalDecision): boolean {
-    return (
-        decision === "approve_session" ||
-        decision === "approve_rule" ||
-        decision === "approve_project_rule"
-    );
-}
+export const isSessionScopeApproval = (decision: ApprovalDecision): boolean =>
+    decision === "approve_session" ||
+    decision === "approve_rule" ||
+    decision === "approve_project_rule";
 
 export interface DriverToolDescriptor {
     name: string;
@@ -106,20 +101,9 @@ export interface DriverMcpInjection {
 }
 
 export type DriverTurnEvent =
-    | {
-          type: "startup_phase";
-          phase: string;
-      }
-    | {
-          type: "thinking_delta";
-          itemId: string;
-          delta: string;
-      }
-    | {
-          type: "assistant_delta";
-          itemId: string;
-          delta: string;
-      }
+    | { type: "startup_phase"; phase: string }
+    | { type: "thinking_delta"; itemId: string; delta: string }
+    | { type: "assistant_delta"; itemId: string; delta: string }
     | {
           type: "tool_start";
           callId: string;
@@ -127,41 +111,13 @@ export type DriverTurnEvent =
           source: ToolCallSource;
           input: JsonValue;
       }
-    | {
-          type: "tool_progress";
-          callId: string;
-          chunk: string;
-      }
-    | {
-          type: "tool_end";
-          callId: string;
-          output?: string;
-          error?: string;
-          durationMs?: number;
-      }
-    | {
-          type: "external_session";
-          externalSessionId: string;
-      }
-    | {
-          type: "token_usage";
-          inputTokens: number;
-          outputTokens: number;
-          cachedTokens?: number;
-      }
-    | {
-          type: "notice";
-          level: SystemNoticeLevel;
-          text: string;
-      }
-    | {
-          type: "available_commands";
-          commands: readonly SlashCommandDescriptor[];
-      }
-    | {
-          type: "rate_limit_update";
-          limits: DriverUsageLimits;
-      }
+    | { type: "tool_progress"; callId: string; chunk: string }
+    | { type: "tool_end"; callId: string; output?: string; error?: string; durationMs?: number }
+    | { type: "external_session"; externalSessionId: string }
+    | { type: "token_usage"; inputTokens: number; outputTokens: number; cachedTokens?: number }
+    | { type: "notice"; level: SystemNoticeLevel; text: string }
+    | { type: "available_commands"; commands: readonly SlashCommandDescriptor[] }
+    | { type: "rate_limit_update"; limits: DriverUsageLimits }
     | {
           type: "driver_metadata_discovered";
           models?: readonly ModelDescriptor[];
@@ -169,15 +125,8 @@ export type DriverTurnEvent =
           commands?: readonly SlashCommandDescriptor[];
           contextWindow?: number;
       }
-    | {
-          type: "compaction_applied";
-          summary: string;
-          compactedUpToSeq?: number;
-      }
-    | {
-          type: "plan_updated";
-          steps: readonly ThreadPlanStep[];
-      };
+    | { type: "compaction_applied"; summary: string; compactedUpToSeq?: number }
+    | { type: "plan_updated"; steps: readonly ThreadPlanStep[] };
 
 export interface DriverTurnContext {
     thread: ThreadRecord;

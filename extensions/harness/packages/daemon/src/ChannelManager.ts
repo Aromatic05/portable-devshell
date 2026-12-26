@@ -1,384 +1,365 @@
-import { timingSafeEqual } from "node:crypto";
-
-import type {
-    ApprovalDecision,
-    ApprovalProfile,
-    BotAdapterDescriptor,
-    BotConfigRecord,
-    BotDeliveryRecord,
-    BotEventSubscription,
-    BotRuntimeStatus,
-    BotStatusEntry,
-    ChannelAdapterStatus,
-    ChannelKind,
-    ChannelSendResult,
-    ExecutionMode,
-    HarnessCommand,
-    InteractMode,
-    JsonValue,
-    ScheduleRecord,
-    StoredEventEnvelope,
-} from "@portable-devshell/harness-contracts";
+import type * as C from "@portable-devshell/harness-contracts";
+import {
+    asString,
+    compactObj,
+    constantTimeEqual,
+    formatErrorMessage,
+    isRecord,
+} from "@portable-devshell/harness-driver-core";
 
 import type { EffectWorker } from "./EffectWorker.js";
 import type { EventStore } from "./EventStore.js";
 
-const OUTBOUND_WEBHOOK_TIMEOUT_MS = 10_000;
+const OUTBOUND_TIMEOUT_MS = 10_000;
 const BOT_TEST_TIMEOUT_MS = 5_000;
 const MAX_RECENT_DELIVERIES = 20;
-const DEFAULT_TELEGRAM_API_BASE_URL = "https://api.telegram.org";
-const DEFAULT_TELEGRAM_POLL_TIMEOUT_SECONDS = 25;
-const TELEGRAM_MIN_BACKOFF_MS = 1_000;
-const TELEGRAM_MAX_BACKOFF_MS = 15_000;
-const TELEGRAM_MAX_MESSAGE_CHARS = 3_800;
-const RAW_TELEGRAM_TOKEN_PATTERN = /^\d+:[A-Za-z0-9_-]{20,}$/u;
-
-export const BUILTIN_BOT_ADAPTERS: readonly BotAdapterDescriptor[] = [
-    {
-        kind: "webhook",
-        label: "Webhook",
-        description: "HTTP inbound & outbound webhook adapter with shared secret verification",
-        implemented: true,
-        supportsInbound: true,
-        supportsOutbound: true,
-        supportsApprovals: true,
-        configFields: [],
-    },
-    {
-        kind: "telegram",
-        label: "Telegram Bot",
-        description: "Telegram Bot API long-polling adapter with inline approval buttons",
-        implemented: true,
-        supportsInbound: true,
-        supportsOutbound: true,
-        supportsApprovals: true,
-        configFields: [
-            {
-                key: "botTokenRef",
-                label: "Bot Token (env var or token)",
-                placeholder: "TELEGRAM_BOT_TOKEN",
-                secret: true,
-                required: true,
-            },
-            {
-                key: "apiBaseUrl",
-                label: "API Base URL (optional)",
-                placeholder: "https://api.telegram.org",
-            },
-        ],
-    },
-    {
-        kind: "discord",
-        label: "Discord Bot",
-        description: "Discord Gateway / interactions adapter slot",
-        implemented: false,
-        supportsInbound: true,
-        supportsOutbound: true,
-        supportsApprovals: true,
-        configFields: [
-            {
-                key: "botTokenRef",
-                label: "Bot Token (env var)",
-                placeholder: "DISCORD_BOT_TOKEN",
-                secret: true,
-                required: true,
-            },
-            {
-                key: "guildId",
-                label: "Guild ID",
-                placeholder: "123456789012345678",
-            },
-        ],
-    },
-    {
-        kind: "feishu",
-        label: "Feishu / Lark Bot",
-        description: "Feishu event callback / card approval adapter slot",
-        implemented: false,
-        supportsInbound: true,
-        supportsOutbound: true,
-        supportsApprovals: true,
-        configFields: [
-            {
-                key: "appId",
-                label: "App ID",
-                placeholder: "cli_xxxxxxxxxxxx",
-                required: true,
-            },
-            {
-                key: "appSecretRef",
-                label: "App Secret (env var)",
-                placeholder: "FEISHU_APP_SECRET",
-                secret: true,
-                required: true,
-            },
-        ],
-    },
-    {
-        kind: "qq",
-        label: "QQ / OneBot v11",
-        description: "OneBot v11 WebSocket / HTTP adapter slot",
-        implemented: false,
-        supportsInbound: true,
-        supportsOutbound: true,
-        supportsApprovals: false,
-        configFields: [
-            {
-                key: "endpointUrl",
-                label: "Endpoint URL",
-                placeholder: "ws://127.0.0.1:3001",
-                required: true,
-            },
-            {
-                key: "accessTokenRef",
-                label: "Access Token (env var)",
-                placeholder: "ONEBOT_ACCESS_TOKEN",
-                secret: true,
-            },
-        ],
-    },
+const DEFAULT_TG_API_BASE = "https://api.telegram.org";
+const DEFAULT_TG_POLL_SECONDS = 25;
+const TG_MIN_BACKOFF_MS = 1_000;
+const TG_MAX_BACKOFF_MS = 15_000;
+const TG_MAX_CHARS = 3_800;
+const RAW_TG_TOKEN_RE = /^\d+:[A-Za-z0-9_-]{20,}$/u;
+const DEFAULT_SUBSCRIPTIONS: readonly C.BotEventSubscription[] = [
+    "turn.completed",
+    "approval.requested",
 ];
-
+type CfgFieldTuple = readonly [string, string, string, boolean?, boolean?];
+const ADAPTER_SPECS: ReadonlyArray<
+    readonly [C.ChannelKind, string, string, boolean, boolean, readonly CfgFieldTuple[]]
+> = [
+    [
+        "webhook",
+        "Webhook",
+        "HTTP inbound & outbound webhook adapter with shared secret verification",
+        true,
+        true,
+        [],
+    ],
+    [
+        "telegram",
+        "Telegram Bot",
+        "Telegram Bot API long-polling adapter with inline approval buttons",
+        true,
+        true,
+        [
+            ["botTokenRef", "Bot Token (env var or token)", "TELEGRAM_BOT_TOKEN", true, true],
+            ["apiBaseUrl", "API Base URL (optional)", "https://api.telegram.org"],
+        ],
+    ],
+    [
+        "discord",
+        "Discord Bot",
+        "Discord Gateway / interactions adapter slot",
+        false,
+        true,
+        [
+            ["botTokenRef", "Bot Token (env var)", "DISCORD_BOT_TOKEN", true, true],
+            ["guildId", "Guild ID", "123456789012345678"],
+        ],
+    ],
+    [
+        "feishu",
+        "Feishu / Lark Bot",
+        "Feishu event callback / card approval adapter slot",
+        false,
+        true,
+        [
+            ["appId", "App ID", "cli_xxxxxxxxxxxx", false, true],
+            ["appSecretRef", "App Secret (env var)", "FEISHU_APP_SECRET", true, true],
+        ],
+    ],
+    [
+        "qq",
+        "QQ / OneBot v11",
+        "OneBot v11 WebSocket / HTTP adapter slot",
+        false,
+        false,
+        [
+            ["endpointUrl", "Endpoint URL", "ws://127.0.0.1:3001", false, true],
+            ["accessTokenRef", "Access Token (env var)", "ONEBOT_ACCESS_TOKEN", true],
+        ],
+    ],
+];
+export const BUILTIN_BOT_ADAPTERS: readonly C.BotAdapterDescriptor[] = ADAPTER_SPECS.map(
+    ([kind, label, description, implemented, supportsApprovals, fields]) => ({
+        kind,
+        label,
+        description,
+        implemented,
+        supportsInbound: true,
+        supportsOutbound: true,
+        supportsApprovals,
+        configFields: fields.map(([key, fl, placeholder, secret, required]) => ({
+            key,
+            label: fl,
+            placeholder,
+            ...(secret ? { secret: true } : {}),
+            ...(required ? { required: true } : {}),
+        })),
+    }),
+);
 export interface ChannelAdapterMetrics {
     readonly messagesIn: number;
     readonly messagesOut: number;
     readonly lastActivityAt?: string;
     readonly lastError?: string;
-    readonly recentDeliveries?: readonly BotDeliveryRecord[];
+    readonly recentDeliveries?: readonly C.BotDeliveryRecord[];
 }
-
 export interface InboundChannelMessageInput {
     readonly channelId: string;
     readonly chatId?: string;
     readonly sender?: string;
     readonly text: string;
-    readonly mode?: InteractMode;
-    readonly rawPayload?: JsonValue;
+    readonly mode?: C.InteractMode;
+    readonly rawPayload?: C.JsonValue;
 }
-
 export interface InboundChannelMessageRouteResult {
     readonly handled: boolean;
     readonly threadId?: string;
     readonly bindingId?: string;
-    readonly result?: JsonValue;
+    readonly result?: C.JsonValue;
 }
-
 export interface AdapterOutboundSendResult {
     readonly ok: boolean;
     readonly targetChatId?: string;
     readonly detail: string;
 }
-
 export interface ChannelAdapterHost {
     readonly store: EventStore;
-    dispatchCommand(command: HarnessCommand): Promise<JsonValue>;
+    dispatchCommand(command: C.HarnessCommand): Promise<C.JsonValue>;
     onInboundChannelMessage?(
         input: InboundChannelMessageInput,
     ): Promise<InboundChannelMessageRouteResult>;
 }
-
 export interface ChannelAdapter {
     readonly id: string;
-    readonly kind: ChannelKind;
+    readonly kind: C.ChannelKind;
     readonly name: string;
     start(host: ChannelAdapterHost): Promise<void>;
     stop(): Promise<void>;
-    onEvent?(envelope: StoredEventEnvelope): void | Promise<void>;
+    onEvent?(envelope: C.StoredEventEnvelope): void | Promise<void>;
     sendMessage?(
         targetChatId: string | undefined,
         text: string,
         parseMode?: "plain" | "markdown",
     ): Promise<AdapterOutboundSendResult>;
-    getStatus(): ChannelAdapterStatus;
-    getRuntimeStatus?(): BotRuntimeStatus;
+    getStatus(): C.ChannelAdapterStatus;
+    getRuntimeStatus?(): C.BotRuntimeStatus;
     getMetrics?(): ChannelAdapterMetrics;
     test?(): Promise<BotTestResult>;
     handleWebhook?(
-        payload: JsonValue,
+        payload: C.JsonValue,
         headers: Readonly<Record<string, string | undefined>>,
-    ): Promise<JsonValue>;
+    ): Promise<C.JsonValue>;
 }
-
-export interface WebhookChannelAdapterOptions {
+interface AdapterDefaults {
+    readonly projectId?: string;
+    readonly driverInstanceId?: string;
+    readonly approvalProfile?: C.ApprovalProfile;
+    readonly executionMode?: C.ExecutionMode;
+}
+interface BaseAdapterOptions {
     readonly id: string;
     readonly name: string;
-    readonly outboundUrl?: string;
-    readonly secret?: string;
     readonly secretRef?: string;
     readonly env?: Readonly<Record<string, string | undefined>>;
     readonly defaultProjectId?: string;
     readonly defaultDriverInstanceId?: string;
-    readonly defaultApprovalProfile?: ApprovalProfile;
-    readonly defaultExecutionMode?: ExecutionMode;
-    readonly eventSubscriptions?: readonly BotEventSubscription[];
+    readonly defaultApprovalProfile?: C.ApprovalProfile;
+    readonly defaultExecutionMode?: C.ExecutionMode;
+    readonly eventSubscriptions?: readonly C.BotEventSubscription[];
     readonly fetch?: typeof fetch;
 }
-
-export type BotAdapterFactory = (config: BotConfigRecord) => ChannelAdapter;
-
+export interface WebhookChannelAdapterOptions extends BaseAdapterOptions {
+    readonly outboundUrl?: string;
+    readonly secret?: string;
+}
+export type BotAdapterFactory = (config: C.BotConfigRecord) => ChannelAdapter;
 export interface BotTestResult {
     readonly ok: boolean;
     readonly detail: string;
-    readonly status: BotRuntimeStatus;
+    readonly status: C.BotRuntimeStatus;
+}
+export interface TelegramChat {
+    readonly id: number | string;
+    readonly type?: string;
+}
+export interface TelegramUser {
+    readonly id: number | string;
+    readonly username?: string;
+    readonly first_name?: string;
+}
+export interface TelegramMessage {
+    readonly message_id?: number;
+    readonly chat?: TelegramChat;
+    readonly from?: TelegramUser;
+    readonly text?: string;
+}
+export interface TelegramCallbackQuery {
+    readonly id: string;
+    readonly from?: TelegramUser;
+    readonly message?: TelegramMessage;
+    readonly data?: string;
+}
+export interface TelegramUpdate {
+    readonly update_id?: number;
+    readonly message?: TelegramMessage;
+    readonly callback_query?: TelegramCallbackQuery;
+}
+export interface TelegramChannelAdapterOptions extends BaseAdapterOptions {
+    readonly botTokenRef?: string;
+    readonly apiBaseUrl?: string;
+    readonly allowedChatIds?: readonly string[];
+    readonly fetchImpl?: typeof fetch;
+    readonly disablePolling?: boolean;
+    readonly pollTimeoutSeconds?: number;
+}
+export interface ChannelManagerOptions {
+    readonly env?: Readonly<Record<string, string | undefined>>;
+    readonly fetch?: typeof fetch;
+    readonly disableTelegramPolling?: boolean;
+    readonly onInboundChannelMessage?: (
+        input: InboundChannelMessageInput,
+    ) => Promise<InboundChannelMessageRouteResult>;
 }
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-    return typeof value === "object" && value !== null && !Array.isArray(value);
+class MetricsTracker {
+    messagesIn = 0;
+    messagesOut = 0;
+    lastActivityAt?: string;
+    lastError?: string;
+    readonly deliveries: C.BotDeliveryRecord[] = [];
+    record(
+        direction: "in" | "out",
+        ok: boolean,
+        summary: string,
+        statusCode?: number,
+        updateActivity = true,
+    ): void {
+        const timestamp = new Date().toISOString();
+        if (updateActivity) this.lastActivityAt = timestamp;
+        if (ok) {
+            if (direction === "in") this.messagesIn += 1;
+            else this.messagesOut += 1;
+            this.lastError = undefined;
+        } else this.lastError = summary;
+        this.deliveries.push({ timestamp, direction, ok, summary, ...compactObj({ statusCode }) });
+        if (this.deliveries.length > MAX_RECENT_DELIVERIES)
+            this.deliveries.splice(0, this.deliveries.length - MAX_RECENT_DELIVERIES);
+    }
+    snapshot(): ChannelAdapterMetrics {
+        return {
+            messagesIn: this.messagesIn,
+            messagesOut: this.messagesOut,
+            recentDeliveries: [...this.deliveries],
+            ...compactObj({ lastActivityAt: this.lastActivityAt, lastError: this.lastError }),
+        };
+    }
 }
-
-function asString(value: unknown): string | undefined {
-    return typeof value === "string" ? value : undefined;
-}
-
-function resolveSecretValue(
+const resolveSecret = (
     secret: string | undefined,
     secretRef: string | undefined,
     env: Readonly<Record<string, string | undefined>>,
-): string | undefined {
-    if (secret && secret.trim().length > 0) {
-        return secret.trim();
-    }
-    const ref = secretRef?.trim();
-    if (!ref) {
-        return undefined;
-    }
-    const fromEnv = env[ref];
-    if (typeof fromEnv === "string" && fromEnv.trim().length > 0) {
-        return fromEnv.trim();
-    }
-    return ref;
-}
-
-function constantTimeSecretMatch(expected: string, provided: string): boolean {
-    const a = Buffer.from(expected, "utf8");
-    const b = Buffer.from(provided, "utf8");
-    if (a.length !== b.length) return false;
-    return timingSafeEqual(a, b);
-}
-
-function formatErrorMessage(error: unknown): string {
-    return error instanceof Error
-        ? error.message
-        : typeof error === "string"
-          ? error
-          : String(error);
-}
-
-function pushDeliveryRecord(ring: BotDeliveryRecord[], record: BotDeliveryRecord): void {
-    ring.push(record);
-    if (ring.length > MAX_RECENT_DELIVERIES) {
-        ring.splice(0, ring.length - MAX_RECENT_DELIVERIES);
-    }
-}
-
-function resolveTelegramToken(
+): string | undefined =>
+    secret?.trim() ||
+    (secretRef?.trim() ? env[secretRef.trim()]?.trim() || secretRef.trim() : undefined);
+const resolveTelegramToken = (
     tokenRef: string | undefined,
     env: Readonly<Record<string, string | undefined>>,
-): string | undefined {
+): string | undefined => {
     const ref = tokenRef?.trim();
-    if (!ref) return undefined;
-    const fromEnv = env[ref];
-    if (typeof fromEnv === "string" && fromEnv.trim().length > 0) {
-        return fromEnv.trim();
-    }
-    if (RAW_TELEGRAM_TOKEN_PATTERN.test(ref)) {
-        return ref;
-    }
-    return undefined;
-}
-
-function normalizeTelegramApiBaseUrl(rawUrl?: string): string {
-    const trimmed = rawUrl?.trim().replace(/\/+$/u, "");
-    return trimmed && trimmed.length > 0 ? trimmed : DEFAULT_TELEGRAM_API_BASE_URL;
-}
-
-function sleepWithAbort(ms: number, signal: AbortSignal): Promise<void> {
-    if (ms <= 0 || signal.aborted) {
-        return Promise.resolve();
-    }
-    return new Promise<void>((resolveSleep) => {
-        const onAbort = (): void => {
-            clearTimeout(timer);
-            resolveSleep();
-        };
-        const timer = setTimeout(() => {
-            signal.removeEventListener("abort", onAbort);
-            resolveSleep();
-        }, ms);
-        timer.unref?.();
-        signal.addEventListener("abort", onAbort, { once: true });
+    return ref ? env[ref]?.trim() || (RAW_TG_TOKEN_RE.test(ref) ? ref : undefined) : undefined;
+};
+const constantTimeMatch = constantTimeEqual;
+async function createFallbackThread(
+    host: ChannelAdapterHost,
+    defaults: AdapterDefaults,
+    projectIdOverride: string | undefined,
+    title: string,
+    label: string,
+): Promise<string> {
+    const projectId = projectIdOverride ?? defaults.projectId ?? host.store.listProjects()[0]?.id;
+    if (!projectId) throw new Error(`No target project available for ${label}.`);
+    const created = await host.dispatchCommand({
+        type: "thread.create",
+        projectId,
+        origin: "bot",
+        title,
+        ...compactObj({
+            driverInstanceId: defaults.driverInstanceId,
+            approvalProfile: defaults.approvalProfile,
+            executionMode: defaults.executionMode,
+        }),
     });
+    const threadId = isRecord(created)
+        ? typeof created.threadId === "string"
+            ? created.threadId
+            : isRecord(created.thread) && typeof created.thread.id === "string"
+              ? created.thread.id
+              : undefined
+        : undefined;
+    if (!threadId) throw new Error(`Failed to create thread for ${label}.`);
+    return threadId;
 }
-
-function extractCreatedThreadId(created: JsonValue): string | undefined {
-    if (isRecord(created) && typeof created.threadId === "string") {
-        return created.threadId;
-    }
-    if (isRecord(created) && isRecord(created.thread) && typeof created.thread.id === "string") {
-        return created.thread.id;
-    }
-    return undefined;
-}
-
-const DEFAULT_WEBHOOK_EVENT_SUBSCRIPTIONS: readonly BotEventSubscription[] = [
-    "turn.completed",
-    "approval.requested",
-];
+const sleepAbortable = (ms: number, signal: AbortSignal): Promise<void> =>
+    ms <= 0 || signal.aborted
+        ? Promise.resolve()
+        : new Promise<void>((res) => {
+              const onAbort = (): void => {
+                  clearTimeout(t);
+                  res();
+              };
+              const t = setTimeout(() => {
+                  signal.removeEventListener("abort", onAbort);
+                  res();
+              }, ms);
+              t.unref?.();
+              signal.addEventListener("abort", onAbort, { once: true });
+          });
+const pickDefaults = (opts: {
+    defaultProjectId?: string;
+    defaultDriverInstanceId?: string;
+    defaultApprovalProfile?: C.ApprovalProfile;
+    defaultExecutionMode?: C.ExecutionMode;
+}): AdapterDefaults =>
+    compactObj({
+        projectId: opts.defaultProjectId,
+        driverInstanceId: opts.defaultDriverInstanceId,
+        approvalProfile: opts.defaultApprovalProfile,
+        executionMode: opts.defaultExecutionMode,
+    });
 
 export class WebhookChannelAdapter implements ChannelAdapter {
     readonly id: string;
-    readonly kind: ChannelKind = "webhook";
+    readonly kind: C.ChannelKind = "webhook";
     readonly name: string;
-
     readonly #outboundUrl?: string;
     readonly #secret?: string;
-    readonly #defaultProjectId?: string;
-    readonly #defaultDriverInstanceId?: string;
-    readonly #defaultApprovalProfile?: ApprovalProfile;
-    readonly #defaultExecutionMode?: ExecutionMode;
-    readonly #eventSubscriptions: ReadonlySet<BotEventSubscription>;
+    readonly #defaults: AdapterDefaults;
+    readonly #subs: ReadonlySet<C.BotEventSubscription>;
     readonly #fetch: typeof fetch;
+    readonly #metrics = new MetricsTracker();
     #host?: ChannelAdapterHost;
     #connected = false;
-    #messagesIn = 0;
-    #messagesOut = 0;
-    #lastActivityAt?: string;
-    #lastError?: string;
-    readonly #recentDeliveries: BotDeliveryRecord[] = [];
-
-    constructor(options: WebhookChannelAdapterOptions) {
-        this.id = options.id;
-        this.name = options.name;
-        this.#outboundUrl =
-            options.outboundUrl && options.outboundUrl.trim().length > 0
-                ? options.outboundUrl.trim()
-                : undefined;
-        this.#secret = resolveSecretValue(
-            options.secret,
-            options.secretRef,
-            options.env ?? process.env,
-        );
-        this.#defaultProjectId = options.defaultProjectId;
-        this.#defaultDriverInstanceId = options.defaultDriverInstanceId;
-        this.#defaultApprovalProfile = options.defaultApprovalProfile;
-        this.#defaultExecutionMode = options.defaultExecutionMode;
-        this.#eventSubscriptions = new Set(
-            options.eventSubscriptions ?? DEFAULT_WEBHOOK_EVENT_SUBSCRIPTIONS,
-        );
-        this.#fetch = options.fetch ?? globalThis.fetch;
+    constructor(opts: WebhookChannelAdapterOptions) {
+        this.id = opts.id;
+        this.name = opts.name;
+        this.#outboundUrl = opts.outboundUrl?.trim() || undefined;
+        this.#secret = resolveSecret(opts.secret, opts.secretRef, opts.env ?? process.env);
+        this.#defaults = pickDefaults(opts);
+        this.#subs = new Set(opts.eventSubscriptions ?? DEFAULT_SUBSCRIPTIONS);
+        this.#fetch = opts.fetch ?? globalThis.fetch;
     }
-
     async start(host: ChannelAdapterHost): Promise<void> {
         this.#host = host;
         this.#connected = true;
     }
-
     async stop(): Promise<void> {
         this.#connected = false;
         this.#host = undefined;
     }
-
-    getStatus(): ChannelAdapterStatus {
+    getMetrics = (): ChannelAdapterMetrics => this.#metrics.snapshot();
+    getStatus(): C.ChannelAdapterStatus {
         return {
             id: this.id,
             kind: this.kind,
@@ -391,172 +372,134 @@ export class WebhookChannelAdapter implements ChannelAdapter {
                   : "Inbound webhook disabled (secret unset)",
         };
     }
-
-    getMetrics(): ChannelAdapterMetrics {
-        return {
-            messagesIn: this.#messagesIn,
-            messagesOut: this.#messagesOut,
-            ...(this.#lastActivityAt !== undefined ? { lastActivityAt: this.#lastActivityAt } : {}),
-            ...(this.#lastError !== undefined ? { lastError: this.#lastError } : {}),
-            recentDeliveries: [...this.#recentDeliveries],
-        };
+    #webhookHeaders = (): Record<string, string> => ({
+        "content-type": "application/json",
+        ...(this.#secret ? { "x-webhook-secret": this.#secret } : {}),
+    });
+    async test(): Promise<BotTestResult> {
+        const st: C.BotRuntimeStatus = this.#connected ? "running" : "stopped";
+        if (this.#outboundUrl) {
+            try {
+                const res = await this.#fetch(this.#outboundUrl, {
+                    method: "POST",
+                    headers: this.#webhookHeaders(),
+                    body: JSON.stringify({
+                        type: "ping",
+                        channelId: this.id,
+                        botName: this.name,
+                        timestamp: new Date().toISOString(),
+                    }),
+                    signal: AbortSignal.timeout(BOT_TEST_TIMEOUT_MS),
+                });
+                return res.ok
+                    ? {
+                          ok: true,
+                          detail: `Outbound webhook ping succeeded (HTTP ${res.status}).`,
+                          status: st,
+                      }
+                    : {
+                          ok: false,
+                          detail: `Outbound webhook returned HTTP ${res.status}.`,
+                          status: "error",
+                      };
+            } catch (error) {
+                return {
+                    ok: false,
+                    detail: `Outbound webhook ping failed: ${formatErrorMessage(error)}`,
+                    status: "error",
+                };
+            }
+        }
+        return this.#secret
+            ? { ok: true, detail: "Inbound webhook ready (secret configured).", status: st }
+            : {
+                  ok: false,
+                  detail: "Webhook requires a secret (secretRef) for inbound requests or an outboundUrl for outbound delivery.",
+                  status: "unconfigured",
+              };
     }
-
     async handleWebhook(
-        payload: JsonValue,
+        payload: C.JsonValue,
         headers: Readonly<Record<string, string | undefined>>,
-    ): Promise<JsonValue> {
+    ): Promise<C.JsonValue> {
         try {
-            if (!this.#host) {
-                throw new Error(`Webhook adapter "${this.id}" is not started.`);
-            }
-            // Fail closed when no secret is configured (B-1: prevents unauthenticated CSRF/RCE)
-            if (!this.#secret) {
+            if (!this.#host) throw new Error(`Webhook adapter "${this.id}" is not started.`);
+            if (!this.#secret)
                 throw new Error("Webhook secret is not configured; inbound requests are disabled.");
-            }
             const provided = headers["x-webhook-secret"] ?? headers["x-harness-webhook-secret"];
-            if (!provided || !constantTimeSecretMatch(this.#secret, provided)) {
+            if (!provided || !constantTimeMatch(this.#secret, provided))
                 throw new Error("Invalid webhook secret.");
-            }
-            if (!isRecord(payload)) {
-                throw new Error("Webhook payload must be a JSON object.");
-            }
-
+            if (!isRecord(payload)) throw new Error("Webhook payload must be a JSON object.");
             const approvalId = asString(payload.approvalId);
-            const decision = asString(payload.decision) as ApprovalDecision | undefined;
+            const decision = asString(payload.decision) as C.ApprovalDecision | undefined;
             if (
                 approvalId &&
-                (decision === "approve" ||
-                    decision === "approve_session" ||
-                    decision === "approve_rule" ||
-                    decision === "approve_project_rule" ||
-                    decision === "deny")
+                [
+                    "approve",
+                    "approve_session",
+                    "approve_rule",
+                    "approve_project_rule",
+                    "deny",
+                ].includes(decision ?? "")
             ) {
                 const res = await this.#host.dispatchCommand({
                     type: "approval.resolve",
                     approvalId,
-                    decision,
-                    ...(asString(payload.reason) !== undefined
-                        ? { reason: asString(payload.reason) }
-                        : {}),
+                    decision: decision!,
+                    ...compactObj({ reason: asString(payload.reason) }),
                 });
-                const timestamp = new Date().toISOString();
-                this.#messagesIn += 1;
-                this.#lastActivityAt = timestamp;
-                this.#lastError = undefined;
-                pushDeliveryRecord(this.#recentDeliveries, {
-                    timestamp,
-                    direction: "in",
-                    ok: true,
-                    summary: `Resolved approval ${approvalId} (${decision})`,
-                });
+                this.#metrics.record("in", true, `Resolved approval ${approvalId} (${decision})`);
                 return res;
             }
-
             const message = asString(payload.message)?.trim();
-            if (!message) {
+            if (!message)
                 throw new Error(
                     "Webhook payload requires 'message' or ('approvalId' + 'decision').",
                 );
-            }
-
             let threadId = asString(payload.threadId);
-            const inboundChatId = asString(payload.chatId)?.trim() || undefined;
-            const inboundSender =
-                asString(payload.from)?.trim() || asString(payload.sender)?.trim() || inboundChatId;
-            const mode = (asString(payload.mode) as InteractMode | undefined) ?? "followUp";
-
-            // Session-first routing: check SessionChannelBindings before legacy fallback
+            const chatId = asString(payload.chatId)?.trim() || undefined;
+            const sender =
+                asString(payload.from)?.trim() || asString(payload.sender)?.trim() || chatId;
+            const mode = (asString(payload.mode) as C.InteractMode | undefined) ?? "followUp";
             if (!threadId && this.#host.onInboundChannelMessage) {
                 const routed = await this.#host.onInboundChannelMessage({
                     channelId: this.id,
-                    ...(inboundChatId !== undefined ? { chatId: inboundChatId } : {}),
-                    ...(inboundSender !== undefined ? { sender: inboundSender } : {}),
                     text: message,
                     mode,
                     rawPayload: payload,
+                    ...compactObj({ chatId, sender }),
                 });
                 if (routed.handled) {
-                    const timestamp = new Date().toISOString();
-                    this.#messagesIn += 1;
-                    this.#lastActivityAt = timestamp;
-                    this.#lastError = undefined;
-                    pushDeliveryRecord(this.#recentDeliveries, {
-                        timestamp,
-                        direction: "in",
-                        ok: true,
-                        summary: `Routed bound message to thread ${routed.threadId ?? "unknown"}`,
-                    });
+                    this.#metrics.record(
+                        "in",
+                        true,
+                        `Routed bound message to thread ${routed.threadId ?? "unknown"}`,
+                    );
                     return routed.result ?? { ok: true, threadId: routed.threadId ?? null };
                 }
             }
-
             if (!threadId) {
-                const projectId =
-                    asString(payload.projectId) ??
-                    this.#defaultProjectId ??
-                    this.#host.store.listProjects()[0]?.id;
-                if (!projectId) {
-                    throw new Error("No target project available for inbound webhook.");
-                }
-                const created = await this.#host.dispatchCommand({
-                    type: "thread.create",
-                    projectId,
-                    origin: "bot",
-                    title: asString(payload.title) ?? `Webhook: ${message.slice(0, 48)}`,
-                    ...(this.#defaultDriverInstanceId !== undefined
-                        ? { driverInstanceId: this.#defaultDriverInstanceId }
-                        : {}),
-                    ...(this.#defaultApprovalProfile !== undefined
-                        ? { approvalProfile: this.#defaultApprovalProfile }
-                        : {}),
-                    ...(this.#defaultExecutionMode !== undefined
-                        ? { executionMode: this.#defaultExecutionMode }
-                        : {}),
-                });
-                if (isRecord(created) && typeof created.threadId === "string") {
-                    threadId = created.threadId;
-                } else if (
-                    isRecord(created) &&
-                    isRecord(created.thread) &&
-                    typeof created.thread.id === "string"
-                ) {
-                    threadId = created.thread.id;
-                } else {
-                    throw new Error("Failed to create thread for inbound webhook.");
-                }
+                threadId = await createFallbackThread(
+                    this.#host,
+                    this.#defaults,
+                    asString(payload.projectId),
+                    asString(payload.title) ?? `Webhook: ${message.slice(0, 48)}`,
+                    "inbound webhook",
+                );
             }
-
             const res = await this.#host.dispatchCommand({
                 type: "thread.send",
                 threadId,
                 message,
                 mode,
             });
-            const timestamp = new Date().toISOString();
-            this.#messagesIn += 1;
-            this.#lastActivityAt = timestamp;
-            this.#lastError = undefined;
-            pushDeliveryRecord(this.#recentDeliveries, {
-                timestamp,
-                direction: "in",
-                ok: true,
-                summary: `Dispatched message to thread ${threadId}`,
-            });
+            this.#metrics.record("in", true, `Dispatched message to thread ${threadId}`);
             return res;
-        } catch (error: unknown) {
-            const errMessage = formatErrorMessage(error);
-            this.#lastError = errMessage;
-            pushDeliveryRecord(this.#recentDeliveries, {
-                timestamp: new Date().toISOString(),
-                direction: "in",
-                ok: false,
-                summary: errMessage,
-            });
+        } catch (error) {
+            this.#metrics.record("in", false, formatErrorMessage(error), undefined, false);
             throw error;
         }
     }
-
     async sendMessage(
         targetChatId: string | undefined,
         text: string,
@@ -565,269 +508,129 @@ export class WebhookChannelAdapter implements ChannelAdapter {
         if (!this.#outboundUrl) {
             return {
                 ok: false,
-                ...(targetChatId !== undefined ? { targetChatId } : {}),
                 detail: `Webhook channel "${this.id}" has no outboundUrl configured.`,
+                ...compactObj({ targetChatId }),
             };
         }
+        return await this.#postOutbound(
+            {
+                type: "channel.message",
+                channelId: this.id,
+                text,
+                timestamp: new Date().toISOString(),
+                ...compactObj({ chatId: targetChatId, parseMode }),
+            },
+            `Sent outbound message${targetChatId ? ` (${targetChatId})` : ""}`,
+            targetChatId,
+        );
+    }
+    async onEvent(envelope: C.StoredEventEnvelope): Promise<void> {
+        if (!this.#connected || !this.#outboundUrl) return;
+        const ev = envelope.event;
+        if (
+            ev.type === "turn.completed" &&
+            this.#host?.store.listChannelBindings({
+                threadId: ev.turn.threadId,
+                channelId: this.id,
+            }).length
+        )
+            return;
+        const matched =
+            (ev.type === "turn.completed" &&
+                (this.#subs.has("turn.completed") ||
+                    (ev.turn.state === "failed" && this.#subs.has("turn.failed")))) ||
+            ((ev.type === "approval.requested" || ev.type === "question.requested") &&
+                this.#subs.has("approval.requested"));
+        if (matched)
+            await this.#postOutbound(
+                { channelId: this.id, seq: envelope.seq, timestamp: envelope.timestamp, event: ev },
+                `Delivered ${ev.type}`,
+            );
+    }
+    async #postOutbound(
+        body: unknown,
+        okSummary: string,
+        targetChatId?: string,
+    ): Promise<AdapterOutboundSendResult> {
         try {
-            const response = await this.#fetch(this.#outboundUrl, {
+            const res = await this.#fetch(this.#outboundUrl!, {
                 method: "POST",
-                headers: {
-                    "content-type": "application/json",
-                    ...(this.#secret ? { "x-webhook-secret": this.#secret } : {}),
-                },
-                body: JSON.stringify({
-                    type: "channel.message",
-                    channelId: this.id,
-                    ...(targetChatId !== undefined ? { chatId: targetChatId } : {}),
-                    text,
-                    ...(parseMode !== undefined ? { parseMode } : {}),
-                    timestamp: new Date().toISOString(),
-                }),
-                signal: AbortSignal.timeout(OUTBOUND_WEBHOOK_TIMEOUT_MS),
+                headers: this.#webhookHeaders(),
+                body: JSON.stringify(body),
+                signal: AbortSignal.timeout(OUTBOUND_TIMEOUT_MS),
             });
-            const timestamp = new Date().toISOString();
-            this.#lastActivityAt = timestamp;
-            if (response.ok) {
-                this.#messagesOut += 1;
-                this.#lastError = undefined;
-                pushDeliveryRecord(this.#recentDeliveries, {
-                    timestamp,
-                    direction: "out",
-                    ok: true,
-                    summary: `Sent outbound message${targetChatId ? ` (${targetChatId})` : ""}`,
-                    statusCode: response.status,
-                });
+            if (res.ok) {
+                this.#metrics.record("out", true, okSummary, res.status);
                 return {
                     ok: true,
-                    ...(targetChatId !== undefined ? { targetChatId } : {}),
-                    detail: `Delivered outbound webhook message (HTTP ${response.status}).`,
+                    detail: `Delivered outbound webhook message (HTTP ${res.status}).`,
+                    ...compactObj({ targetChatId }),
                 };
             }
-            const detail = `Outbound webhook returned HTTP ${response.status}`;
-            this.#lastError = detail;
-            pushDeliveryRecord(this.#recentDeliveries, {
-                timestamp,
-                direction: "out",
-                ok: false,
-                summary: detail,
-                statusCode: response.status,
-            });
-            return {
-                ok: false,
-                ...(targetChatId !== undefined ? { targetChatId } : {}),
-                detail,
-            };
-        } catch (error: unknown) {
-            const errMessage = formatErrorMessage(error);
-            this.#lastError = errMessage;
-            pushDeliveryRecord(this.#recentDeliveries, {
-                timestamp: new Date().toISOString(),
-                direction: "out",
-                ok: false,
-                summary: errMessage,
-            });
-            return {
-                ok: false,
-                ...(targetChatId !== undefined ? { targetChatId } : {}),
-                detail: errMessage,
-            };
+            const detail = `Outbound webhook returned HTTP ${res.status}`;
+            this.#metrics.record("out", false, detail, res.status);
+            return { ok: false, detail, ...compactObj({ targetChatId }) };
+        } catch (error) {
+            const detail = formatErrorMessage(error);
+            this.#metrics.record("out", false, detail, undefined, false);
+            return { ok: false, detail, ...compactObj({ targetChatId }) };
         }
     }
-
-    async onEvent(envelope: StoredEventEnvelope): Promise<void> {
-        if (!this.#connected || !this.#outboundUrl) return;
-        const event = envelope.event;
-        // Session-first bindings own turn.completed reply semantics (avoid duplicate auto-send)
-        if (
-            event.type === "turn.completed" &&
-            this.#host &&
-            this.#host.store.listChannelBindings({
-                threadId: event.turn.threadId,
-                channelId: this.id,
-            }).length > 0
-        ) {
-            return;
-        }
-        const matched =
-            (event.type === "turn.completed" &&
-                (this.#eventSubscriptions.has("turn.completed") ||
-                    (event.turn.state === "failed" &&
-                        this.#eventSubscriptions.has("turn.failed")))) ||
-            ((event.type === "approval.requested" || event.type === "question.requested") &&
-                this.#eventSubscriptions.has("approval.requested")) ||
-            (event.type === "schedules.updated" &&
-                this.#eventSubscriptions.has("schedule.triggered"));
-        if (!matched) {
-            return;
-        }
-        try {
-            const response = await this.#fetch(this.#outboundUrl, {
-                method: "POST",
-                headers: {
-                    "content-type": "application/json",
-                    ...(this.#secret ? { "x-webhook-secret": this.#secret } : {}),
-                },
-                body: JSON.stringify({
-                    channelId: this.id,
-                    seq: envelope.seq,
-                    timestamp: envelope.timestamp,
-                    event,
-                }),
-                signal: AbortSignal.timeout(OUTBOUND_WEBHOOK_TIMEOUT_MS),
-            });
-            const timestamp = new Date().toISOString();
-            this.#lastActivityAt = timestamp;
-            if (response.ok) {
-                this.#messagesOut += 1;
-                this.#lastError = undefined;
-                pushDeliveryRecord(this.#recentDeliveries, {
-                    timestamp,
-                    direction: "out",
-                    ok: true,
-                    summary: `Delivered ${event.type}`,
-                    statusCode: response.status,
-                });
-            } else {
-                const detail = `Outbound webhook returned HTTP ${response.status}`;
-                this.#lastError = detail;
-                pushDeliveryRecord(this.#recentDeliveries, {
-                    timestamp,
-                    direction: "out",
-                    ok: false,
-                    summary: detail,
-                    statusCode: response.status,
-                });
-            }
-        } catch (error: unknown) {
-            // Outbound webhook delivery failures must never crash the daemon.
-            const errMessage = formatErrorMessage(error);
-            this.#lastError = errMessage;
-            pushDeliveryRecord(this.#recentDeliveries, {
-                timestamp: new Date().toISOString(),
-                direction: "out",
-                ok: false,
-                summary: errMessage,
-            });
-        }
-    }
-}
-
-export interface TelegramChat {
-    readonly id: number | string;
-    readonly type?: string;
-}
-
-export interface TelegramUser {
-    readonly id: number | string;
-    readonly username?: string;
-    readonly first_name?: string;
-}
-
-export interface TelegramMessage {
-    readonly message_id?: number;
-    readonly chat?: TelegramChat;
-    readonly from?: TelegramUser;
-    readonly text?: string;
-}
-
-export interface TelegramCallbackQuery {
-    readonly id: string;
-    readonly from?: TelegramUser;
-    readonly message?: TelegramMessage;
-    readonly data?: string;
-}
-
-export interface TelegramUpdate {
-    readonly update_id?: number;
-    readonly message?: TelegramMessage;
-    readonly callback_query?: TelegramCallbackQuery;
-}
-
-export interface TelegramChannelAdapterOptions {
-    readonly id: string;
-    readonly name: string;
-    readonly botTokenRef?: string;
-    readonly secretRef?: string;
-    readonly apiBaseUrl?: string;
-    readonly allowedChatIds?: readonly string[];
-    readonly env?: Readonly<Record<string, string | undefined>>;
-    readonly defaultProjectId?: string;
-    readonly defaultDriverInstanceId?: string;
-    readonly defaultApprovalProfile?: ApprovalProfile;
-    readonly defaultExecutionMode?: ExecutionMode;
-    readonly eventSubscriptions?: readonly BotEventSubscription[];
-    readonly fetchImpl?: typeof fetch;
-    readonly fetch?: typeof fetch;
-    readonly disablePolling?: boolean;
-    readonly pollTimeoutSeconds?: number;
 }
 
 export class TelegramChannelAdapter implements ChannelAdapter {
     readonly id: string;
-    readonly kind: ChannelKind = "telegram";
+    readonly kind: C.ChannelKind = "telegram";
     readonly name: string;
-
     readonly #token?: string;
-    readonly #apiBaseUrl: string;
-    readonly #allowedChatIdList: readonly string[];
-    readonly #allowedChatIds: ReadonlySet<string>;
-    readonly #defaultProjectId?: string;
-    readonly #defaultDriverInstanceId?: string;
-    readonly #defaultApprovalProfile?: ApprovalProfile;
-    readonly #defaultExecutionMode?: ExecutionMode;
-    readonly #eventSubscriptions: ReadonlySet<BotEventSubscription>;
+    readonly #apiBase: string;
+    readonly #allowedList: readonly string[];
+    readonly #allowedSet: ReadonlySet<string>;
+    readonly #defaults: AdapterDefaults;
+    readonly #subs: ReadonlySet<C.BotEventSubscription>;
     readonly #fetch: typeof fetch;
     readonly #disablePolling: boolean;
     readonly #pollTimeoutSeconds: number;
-
     readonly #chatToThread = new Map<string, string>();
     readonly #threadToChat = new Map<string, string>();
-    readonly #recentDeliveries: BotDeliveryRecord[] = [];
-
+    readonly #metrics = new MetricsTracker();
     #host?: ChannelAdapterHost;
     #connected = false;
-    #runtimeStatus: BotRuntimeStatus = "stopped";
+    #runtimeStatus: C.BotRuntimeStatus = "stopped";
     #detail?: string;
-    #abortController?: AbortController;
+    #abortCtrl?: AbortController;
     #pollPromise?: Promise<void>;
-    #updateOffset = 0;
-    #messagesIn = 0;
-    #messagesOut = 0;
-    #lastActivityAt?: string;
-    #lastError?: string;
-
-    constructor(options: TelegramChannelAdapterOptions) {
-        this.id = options.id;
-        this.name = options.name;
-        const env = options.env ?? process.env;
-        this.#token = resolveTelegramToken(options.botTokenRef ?? options.secretRef, env);
-        this.#apiBaseUrl = normalizeTelegramApiBaseUrl(options.apiBaseUrl);
-        this.#allowedChatIdList = (options.allowedChatIds ?? [])
-            .map((id) => id.trim())
-            .filter((id) => id.length > 0);
-        this.#allowedChatIds = new Set(this.#allowedChatIdList);
-        this.#defaultProjectId = options.defaultProjectId;
-        this.#defaultDriverInstanceId = options.defaultDriverInstanceId;
-        this.#defaultApprovalProfile = options.defaultApprovalProfile;
-        this.#defaultExecutionMode = options.defaultExecutionMode;
-        this.#eventSubscriptions = new Set(
-            options.eventSubscriptions ?? DEFAULT_WEBHOOK_EVENT_SUBSCRIPTIONS,
+    #offset = 0;
+    constructor(opts: TelegramChannelAdapterOptions) {
+        this.id = opts.id;
+        this.name = opts.name;
+        this.#token = resolveTelegramToken(
+            opts.botTokenRef ?? opts.secretRef,
+            opts.env ?? process.env,
         );
-        this.#fetch = options.fetchImpl ?? options.fetch ?? globalThis.fetch;
-        this.#disablePolling = options.disablePolling === true;
-        this.#pollTimeoutSeconds =
-            options.pollTimeoutSeconds ?? DEFAULT_TELEGRAM_POLL_TIMEOUT_SECONDS;
+        this.#apiBase = opts.apiBaseUrl?.trim().replace(/\/+$/u, "") || DEFAULT_TG_API_BASE;
+        this.#allowedList = (opts.allowedChatIds ?? []).map((x) => x.trim()).filter(Boolean);
+        this.#allowedSet = new Set(this.#allowedList);
+        this.#defaults = pickDefaults(opts);
+        this.#subs = new Set(opts.eventSubscriptions ?? DEFAULT_SUBSCRIPTIONS);
+        this.#fetch = opts.fetchImpl ?? opts.fetch ?? globalThis.fetch;
+        this.#disablePolling = opts.disablePolling === true;
+        this.#pollTimeoutSeconds = opts.pollTimeoutSeconds ?? DEFAULT_TG_POLL_SECONDS;
         if (!this.#token) {
             this.#runtimeStatus = "unconfigured";
             this.#detail = "Telegram bot token is not configured.";
         }
     }
-
-    getMappedThreadId(chatId: string): string | undefined {
-        return this.#chatToThread.get(chatId);
-    }
-
+    getMappedThreadId = (chatId: string): string | undefined => this.#chatToThread.get(chatId);
+    getRuntimeStatus = (): C.BotRuntimeStatus => this.#runtimeStatus;
+    getMetrics = (): ChannelAdapterMetrics => this.#metrics.snapshot();
+    getStatus = (): C.ChannelAdapterStatus => ({
+        id: this.id,
+        kind: this.kind,
+        name: this.name,
+        connected: this.#connected,
+        ...compactObj({ detail: this.#detail }),
+    });
     async start(host: ChannelAdapterHost): Promise<void> {
         this.#host = host;
         if (!this.#token) {
@@ -842,135 +645,84 @@ export class TelegramChannelAdapter implements ChannelAdapter {
             ? "Telegram adapter ready (polling disabled)"
             : "Telegram long-polling active";
         if (!this.#disablePolling) {
-            this.#abortController?.abort();
-            const controller = new AbortController();
-            this.#abortController = controller;
-            this.#pollPromise = this.#runPollLoop(controller.signal).catch(() => undefined);
+            this.#abortCtrl?.abort();
+            this.#abortCtrl = new AbortController();
+            this.#pollPromise = this.#runPollLoop(this.#abortCtrl.signal).catch(() => undefined);
         }
     }
-
     async stop(): Promise<void> {
         this.#connected = false;
         if (this.#runtimeStatus === "running") {
             this.#runtimeStatus = "stopped";
             this.#detail = "Stopped";
         }
-        this.#abortController?.abort();
-        this.#abortController = undefined;
-        const pending = this.#pollPromise;
+        this.#abortCtrl?.abort();
+        this.#abortCtrl = undefined;
+        await this.#pollPromise?.catch(() => undefined);
         this.#pollPromise = undefined;
-        if (pending) {
-            await pending.catch(() => undefined);
-        }
         this.#host = undefined;
     }
-
-    getStatus(): ChannelAdapterStatus {
-        return {
-            id: this.id,
-            kind: this.kind,
-            name: this.name,
-            connected: this.#connected,
-            ...(this.#detail !== undefined ? { detail: this.#detail } : {}),
-        };
-    }
-
-    getRuntimeStatus(): BotRuntimeStatus {
-        return this.#runtimeStatus;
-    }
-
-    getMetrics(): ChannelAdapterMetrics {
-        return {
-            messagesIn: this.#messagesIn,
-            messagesOut: this.#messagesOut,
-            ...(this.#lastActivityAt !== undefined ? { lastActivityAt: this.#lastActivityAt } : {}),
-            ...(this.#lastError !== undefined ? { lastError: this.#lastError } : {}),
-            recentDeliveries: [...this.#recentDeliveries],
-        };
-    }
-
     async test(): Promise<BotTestResult> {
-        if (!this.#token) {
+        if (!this.#token)
             return {
                 ok: false,
                 detail: "Telegram bot token is not configured (set botTokenRef or env var).",
                 status: "unconfigured",
             };
-        }
         try {
-            const response = await this.#fetch(`${this.#apiBaseUrl}/bot${this.#token}/getMe`, {
+            const res = await this.#fetch(`${this.#apiBase}/bot${this.#token}/getMe`, {
                 method: "GET",
                 signal: AbortSignal.timeout(BOT_TEST_TIMEOUT_MS),
             });
-            const body = (await response.json().catch(() => undefined)) as
+            const body = (await res.json().catch(() => undefined)) as
                 | {
                       ok?: boolean;
                       result?: { username?: string; first_name?: string };
                       description?: string;
                   }
                 | undefined;
-            if (response.ok && body?.ok) {
-                const username = body.result?.username
-                    ? `@${body.result.username}`
-                    : (body.result?.first_name ?? "Telegram Bot");
+            if (res.ok && body?.ok) {
                 return {
                     ok: true,
-                    detail: username,
+                    detail: body.result?.username
+                        ? `@${body.result.username}`
+                        : (body.result?.first_name ?? "Telegram Bot"),
                     status: this.#connected ? "running" : "stopped",
                 };
             }
-            const errText = body?.description ?? `Telegram API returned HTTP ${response.status}`;
             return {
                 ok: false,
-                detail: errText,
+                detail: body?.description ?? `Telegram API returned HTTP ${res.status}`,
                 status: "error",
             };
-        } catch (error: unknown) {
-            return {
-                ok: false,
-                detail: formatErrorMessage(error),
-                status: "error",
-            };
+        } catch (error) {
+            return { ok: false, detail: formatErrorMessage(error), status: "error" };
         }
     }
-
     async handleTelegramUpdate(update: TelegramUpdate): Promise<void> {
-        if (!this.#host) {
-            return;
-        }
-        if (update.callback_query) {
-            await this.#handleCallbackQuery(update.callback_query);
-            return;
-        }
-        if (update.message) {
-            await this.#handleMessage(update.message);
-        }
+        if (!this.#host) return;
+        if (update.callback_query) await this.#handleCallbackQuery(update.callback_query);
+        else if (update.message) await this.#handleMessage(update.message);
     }
-
     async sendMessage(
         targetChatId: string | undefined,
         text: string,
         parseMode?: "plain" | "markdown",
     ): Promise<AdapterOutboundSendResult> {
-        const chatId = targetChatId?.trim() || this.#allowedChatIdList[0];
-        if (!chatId) {
+        const chatId = targetChatId?.trim() || this.#allowedList[0];
+        if (!chatId)
             return {
                 ok: false,
                 detail: `No target chatId available for Telegram channel "${this.id}".`,
             };
-        }
-        if (!this.#token) {
+        if (!this.#token)
             return {
                 ok: false,
                 targetChatId: chatId,
                 detail: "Telegram bot token is not configured.",
             };
-        }
-        const clipped =
-            text.length > TELEGRAM_MAX_MESSAGE_CHARS
-                ? `${text.slice(0, TELEGRAM_MAX_MESSAGE_CHARS)}...`
-                : text;
-        const ok = await this.#sendTelegramMessage(
+        const clipped = text.length > TG_MAX_CHARS ? `${text.slice(0, TG_MAX_CHARS)}...` : text;
+        const ok = await this.#sendTg(
             chatId,
             clipped,
             undefined,
@@ -982,225 +734,140 @@ export class TelegramChannelAdapter implements ChannelAdapter {
             targetChatId: chatId,
             detail: ok
                 ? `Delivered Telegram message to chat ${chatId}.`
-                : (this.#lastError ?? `Failed to send Telegram message to chat ${chatId}.`),
+                : (this.#metrics.lastError ?? `Failed to send Telegram message to chat ${chatId}.`),
         };
     }
-
-    async onEvent(envelope: StoredEventEnvelope): Promise<void> {
+    async onEvent(envelope: C.StoredEventEnvelope): Promise<void> {
         if (!this.#connected || !this.#token) return;
-        const event = envelope.event;
-
-        if (event.type === "turn.completed") {
-            // Session-first bindings own turn.completed reply semantics (avoid duplicate auto-send)
+        const ev = envelope.event;
+        if (ev.type === "turn.completed") {
             if (
-                this.#host &&
-                this.#host.store.listChannelBindings({
-                    threadId: event.turn.threadId,
+                this.#host?.store.listChannelBindings({
+                    threadId: ev.turn.threadId,
                     channelId: this.id,
-                }).length > 0
-            ) {
+                }).length
+            )
                 return;
-            }
-            const isFailed = event.turn.state === "failed";
-            const subscribed = isFailed
-                ? this.#eventSubscriptions.has("turn.failed") ||
-                  this.#eventSubscriptions.has("turn.completed")
-                : this.#eventSubscriptions.has("turn.completed");
-            if (!subscribed) return;
-
-            const threadId = event.turn.threadId;
-            const chatId = this.#resolveOutboundChatId(threadId);
+            const failed = ev.turn.state === "failed";
+            if (
+                !(failed
+                    ? this.#subs.has("turn.failed") || this.#subs.has("turn.completed")
+                    : this.#subs.has("turn.completed"))
+            )
+                return;
+            const chatId = this.#resolveChat(ev.turn.threadId);
             if (!chatId) return;
-
             let text: string;
-            if (isFailed) {
-                text = `Turn failed (${threadId}): ${event.turn.error ?? "unknown error"}`;
-            } else {
-                const items = this.#host?.store.listItems(threadId) ?? [];
-                let replyText: string | undefined;
-                for (let i = items.length - 1; i >= 0; i -= 1) {
-                    const item = items[i];
-                    if (
-                        item.kind === "assistant_message" &&
-                        item.turnId === event.turn.id &&
-                        item.text.trim().length > 0
-                    ) {
-                        replyText = item.text.trim();
-                        break;
-                    }
-                }
-                text = replyText ?? `Turn completed (${threadId})`;
+            if (failed)
+                text = `Turn failed (${ev.turn.threadId}): ${ev.turn.error ?? "unknown error"}`;
+            else {
+                const last = [...(this.#host?.store.listItems(ev.turn.threadId) ?? [])]
+                    .reverse()
+                    .find(
+                        (i) =>
+                            i.kind === "assistant_message" &&
+                            i.turnId === ev.turn.id &&
+                            i.text.trim(),
+                    );
+                text =
+                    last?.kind === "assistant_message"
+                        ? last.text.trim()
+                        : `Turn completed (${ev.turn.threadId})`;
             }
-            if (text.length > TELEGRAM_MAX_MESSAGE_CHARS) {
-                text = `${text.slice(0, TELEGRAM_MAX_MESSAGE_CHARS)}...`;
-            }
-            await this.#sendTelegramMessage(chatId, text, undefined, `Sent ${event.type}`);
-            return;
-        }
-
-        if (event.type === "approval.requested") {
-            if (!this.#eventSubscriptions.has("approval.requested")) return;
-            const approval = event.approval;
-            const chatId = this.#resolveOutboundChatId(approval.threadId);
-            if (!chatId) return;
-
-            const text = [
-                `Approval requested for ${approval.toolName}`,
-                approval.summary,
-                `ID: ${approval.id}`,
-            ].join("\n");
-            const replyMarkup = {
-                inline_keyboard: [
-                    [
-                        { text: "✅ Approve", callback_data: `approve:${approval.id}` },
-                        { text: "✅ Session", callback_data: `approve_session:${approval.id}` },
-                        { text: "❌ Deny", callback_data: `deny:${approval.id}` },
-                    ],
-                ],
-            };
-            await this.#sendTelegramMessage(
+            await this.#sendTg(
                 chatId,
-                text,
-                replyMarkup,
-                `Sent approval request ${approval.id}`,
-            );
-            return;
-        }
-
-        if (event.type === "question.requested") {
-            if (!this.#eventSubscriptions.has("approval.requested")) return;
-            const question = event.question;
-            const chatId = this.#resolveOutboundChatId(question.threadId);
-            if (!chatId) return;
-
-            const optionLines =
-                question.options && question.options.length > 0
-                    ? question.options.map((opt) => `- ${opt.label} (${opt.id})`)
-                    : [];
-            const text = [
-                question.header ? `Question (${question.header})` : "Question from agent",
-                question.prompt,
-                ...optionLines,
-                `ID: ${question.id}`,
-            ].join("\n");
-            await this.#sendTelegramMessage(
-                chatId,
-                text,
+                text.length > TG_MAX_CHARS ? `${text.slice(0, TG_MAX_CHARS)}...` : text,
                 undefined,
-                `Sent question request ${question.id}`,
+                `Sent ${ev.type}`,
             );
-            return;
+        } else if (ev.type === "approval.requested" && this.#subs.has("approval.requested")) {
+            const a = ev.approval;
+            const chatId = this.#resolveChat(a.threadId);
+            if (chatId) {
+                await this.#sendTg(
+                    chatId,
+                    `Approval requested for ${a.toolName}\n${a.summary}\nID: ${a.id}`,
+                    {
+                        inline_keyboard: [
+                            [
+                                { text: "✅ Approve", callback_data: `approve:${a.id}` },
+                                { text: "✅ Session", callback_data: `approve_session:${a.id}` },
+                                { text: "❌ Deny", callback_data: `deny:${a.id}` },
+                            ],
+                        ],
+                    },
+                    `Sent approval request ${a.id}`,
+                );
+            }
+        } else if (ev.type === "question.requested" && this.#subs.has("approval.requested")) {
+            const q = ev.question;
+            const chatId = this.#resolveChat(q.threadId);
+            if (chatId) {
+                await this.#sendTg(
+                    chatId,
+                    [
+                        q.header ? `Question (${q.header})` : "Question from agent",
+                        q.prompt,
+                        ...(q.options ?? []).map((o) => `- ${o.label} (${o.id})`),
+                        `ID: ${q.id}`,
+                    ].join("\n"),
+                    undefined,
+                    `Sent question request ${q.id}`,
+                );
+            }
         }
-
-        if (event.type === "schedules.updated") {
-            if (!this.#eventSubscriptions.has("schedule.triggered")) return;
-            const chatId = this.#allowedChatIdList[0];
-            if (!chatId) return;
-            const recent = [...event.schedules]
-                .filter((s) => s.lastRunAt !== undefined)
-                .sort((a, b) => (b.lastRunAt ?? "").localeCompare(a.lastRunAt ?? ""))[0];
-            const text = recent ? `Schedule triggered: ${recent.name}` : "Schedule triggered";
-            await this.#sendTelegramMessage(chatId, text, undefined, "Sent schedule.triggered");
-        }
     }
-
-    #isChatAllowed(chatId: string): boolean {
-        if (this.#allowedChatIds.size === 0) return true;
-        return this.#allowedChatIds.has(chatId);
-    }
-
-    #resolveOutboundChatId(threadId: string): string | undefined {
-        return this.#threadToChat.get(threadId) ?? this.#allowedChatIdList[0];
-    }
-
+    #isAllowed = (chatId: string): boolean =>
+        this.#allowedSet.size === 0 || this.#allowedSet.has(chatId);
+    #resolveChat = (threadId: string): string | undefined =>
+        this.#threadToChat.get(threadId) ?? this.#allowedList[0];
     async #handleCallbackQuery(cq: TelegramCallbackQuery): Promise<void> {
         if (!this.#host) return;
         const chatId = cq.message?.chat?.id !== undefined ? String(cq.message.chat.id) : undefined;
-        if (chatId !== undefined && !this.#isChatAllowed(chatId)) {
-            const summary = `Rejected callback_query from unauthorized chat ${chatId}`;
-            pushDeliveryRecord(this.#recentDeliveries, {
-                timestamp: new Date().toISOString(),
-                direction: "in",
-                ok: false,
-                summary,
-            });
-            await this.#answerCallbackQuery(cq.id, "Unauthorized chat");
-            return;
+        if (chatId && !this.#isAllowed(chatId)) {
+            this.#metrics.record(
+                "in",
+                false,
+                `Rejected callback_query from unauthorized chat ${chatId}`,
+                undefined,
+                false,
+            );
+            return await this.#answerCallback(cq.id, "Unauthorized chat");
         }
-
-        const data = cq.data?.trim() ?? "";
-        const match = /^(approve|approve_session|deny):(.+)$/u.exec(data);
-        if (!match) {
-            await this.#answerCallbackQuery(cq.id, "Unsupported action");
-            return;
-        }
-        const decision = match[1] as ApprovalDecision;
-        const approvalId = match[2].trim();
-
+        const m = /^(approve|approve_session|deny):(.+)$/u.exec(cq.data?.trim() ?? "");
+        if (!m) return await this.#answerCallback(cq.id, "Unsupported action");
+        const decision = m[1] as C.ApprovalDecision;
+        const approvalId = m[2]!.trim();
         try {
-            await this.#host.dispatchCommand({
-                type: "approval.resolve",
-                approvalId,
-                decision,
-            });
-            const timestamp = new Date().toISOString();
-            this.#messagesIn += 1;
-            this.#lastActivityAt = timestamp;
-            this.#lastError = undefined;
-            pushDeliveryRecord(this.#recentDeliveries, {
-                timestamp,
-                direction: "in",
-                ok: true,
-                summary: `Resolved approval ${approvalId} (${decision})`,
-            });
-            await this.#answerCallbackQuery(cq.id, decision === "deny" ? "Denied" : "Approved");
-        } catch (error: unknown) {
-            const errMessage = formatErrorMessage(error);
-            this.#lastError = errMessage;
-            pushDeliveryRecord(this.#recentDeliveries, {
-                timestamp: new Date().toISOString(),
-                direction: "in",
-                ok: false,
-                summary: errMessage,
-            });
-            await this.#answerCallbackQuery(cq.id, `Failed: ${errMessage.slice(0, 120)}`);
+            await this.#host.dispatchCommand({ type: "approval.resolve", approvalId, decision });
+            this.#metrics.record("in", true, `Resolved approval ${approvalId} (${decision})`);
+            await this.#answerCallback(cq.id, decision === "deny" ? "Denied" : "Approved");
+        } catch (error) {
+            const msg = formatErrorMessage(error);
+            this.#metrics.record("in", false, msg, undefined, false);
+            await this.#answerCallback(cq.id, `Failed: ${msg.slice(0, 120)}`);
         }
     }
-
     async #handleMessage(msg: TelegramMessage): Promise<void> {
         if (!this.#host) return;
         const chatId = msg.chat?.id !== undefined ? String(msg.chat.id) : undefined;
         const text = msg.text?.trim();
         if (!chatId || !text) return;
-
-        if (!this.#isChatAllowed(chatId)) {
-            pushDeliveryRecord(this.#recentDeliveries, {
-                timestamp: new Date().toISOString(),
-                direction: "in",
-                ok: false,
-                summary: `Rejected message from unauthorized chat ${chatId}`,
-            });
-            return;
-        }
-
+        if (!this.#isAllowed(chatId))
+            return this.#metrics.record(
+                "in",
+                false,
+                `Rejected message from unauthorized chat ${chatId}`,
+                undefined,
+                false,
+            );
         try {
             if (/^\/new(?:@\S+)?$/iu.test(text)) {
-                const prevThread = this.#chatToThread.get(chatId);
+                const prev = this.#chatToThread.get(chatId);
                 this.#chatToThread.delete(chatId);
-                if (prevThread) {
-                    this.#threadToChat.delete(prevThread);
-                }
-                const timestamp = new Date().toISOString();
-                this.#messagesIn += 1;
-                this.#lastActivityAt = timestamp;
-                this.#lastError = undefined;
-                pushDeliveryRecord(this.#recentDeliveries, {
-                    timestamp,
-                    direction: "in",
-                    ok: true,
-                    summary: `Reset session for chat ${chatId} (/new)`,
-                });
-                await this.#sendTelegramMessage(
+                if (prev) this.#threadToChat.delete(prev);
+                this.#metrics.record("in", true, `Reset session for chat ${chatId} (/new)`);
+                await this.#sendTg(
                     chatId,
                     "Started a fresh session for this chat.",
                     undefined,
@@ -1208,56 +875,35 @@ export class TelegramChannelAdapter implements ChannelAdapter {
                 );
                 return;
             }
-
             if (/^\/status(?:@\S+)?$/iu.test(text)) {
-                const mappedThreadId = this.#chatToThread.get(chatId);
-                const thread = mappedThreadId
-                    ? this.#host.store.getThread(mappedThreadId)
-                    : undefined;
-                const statusText = thread
-                    ? `Thread: ${thread.id} (${thread.runState})`
-                    : "No active session for this chat. Send a message to start one.";
-                const timestamp = new Date().toISOString();
-                this.#messagesIn += 1;
-                this.#lastActivityAt = timestamp;
-                this.#lastError = undefined;
-                pushDeliveryRecord(this.#recentDeliveries, {
-                    timestamp,
-                    direction: "in",
-                    ok: true,
-                    summary: `Handled /status for chat ${chatId}`,
-                });
-                await this.#sendTelegramMessage(
+                const tid = this.#chatToThread.get(chatId);
+                const th = tid ? this.#host.store.getThread(tid) : undefined;
+                this.#metrics.record("in", true, `Handled /status for chat ${chatId}`);
+                await this.#sendTg(
                     chatId,
-                    statusText,
+                    th
+                        ? `Thread: ${th.id} (${th.runState})`
+                        : "No active session for this chat. Send a message to start one.",
                     undefined,
                     "Replied to /status",
                 );
                 return;
             }
-
-            const approvalCmdMatch = /^\/(approve_session|approve|deny)(?:@\S+)?\s+(\S+)$/iu.exec(
-                text,
-            );
-            if (approvalCmdMatch) {
-                const decision = approvalCmdMatch[1].toLowerCase() as ApprovalDecision;
-                const approvalId = approvalCmdMatch[2].trim();
+            const appr = /^\/(approve_session|approve|deny)(?:@\S+)?\s+(\S+)$/iu.exec(text);
+            if (appr) {
+                const decision = appr[1]!.toLowerCase() as C.ApprovalDecision;
+                const approvalId = appr[2]!.trim();
                 await this.#host.dispatchCommand({
                     type: "approval.resolve",
                     approvalId,
                     decision,
                 });
-                const timestamp = new Date().toISOString();
-                this.#messagesIn += 1;
-                this.#lastActivityAt = timestamp;
-                this.#lastError = undefined;
-                pushDeliveryRecord(this.#recentDeliveries, {
-                    timestamp,
-                    direction: "in",
-                    ok: true,
-                    summary: `Resolved approval ${approvalId} (${decision}) via command`,
-                });
-                await this.#sendTelegramMessage(
+                this.#metrics.record(
+                    "in",
+                    true,
+                    `Resolved approval ${approvalId} (${decision}) via command`,
+                );
+                await this.#sendTg(
                     chatId,
                     `Approval ${approvalId}: ${decision}`,
                     undefined,
@@ -1265,8 +911,6 @@ export class TelegramChannelAdapter implements ChannelAdapter {
                 );
                 return;
             }
-
-            // Session-first routing: check SessionChannelBindings before legacy #chatToThread fallback
             if (this.#host.onInboundChannelMessage) {
                 const sender = msg.from?.username
                     ? `@${msg.from.username}`
@@ -1280,514 +924,138 @@ export class TelegramChannelAdapter implements ChannelAdapter {
                     mode: "followUp",
                 });
                 if (routed.handled) {
-                    const timestamp = new Date().toISOString();
-                    this.#messagesIn += 1;
-                    this.#lastActivityAt = timestamp;
-                    this.#lastError = undefined;
-                    pushDeliveryRecord(this.#recentDeliveries, {
-                        timestamp,
-                        direction: "in",
-                        ok: true,
-                        summary: `Routed message from chat ${chatId} to bound thread ${routed.threadId ?? "unknown"}`,
-                    });
+                    this.#metrics.record(
+                        "in",
+                        true,
+                        `Routed message from chat ${chatId} to bound thread ${routed.threadId ?? "unknown"}`,
+                    );
                     return;
                 }
             }
-
             let threadId = this.#chatToThread.get(chatId);
-            if (threadId) {
-                const existing = this.#host.store.getThread(threadId);
-                if (!existing || existing.lifecycle !== "alive") {
-                    this.#chatToThread.delete(chatId);
-                    this.#threadToChat.delete(threadId);
-                    threadId = undefined;
-                }
+            if (threadId && this.#host.store.getThread(threadId)?.lifecycle !== "alive") {
+                this.#chatToThread.delete(chatId);
+                this.#threadToChat.delete(threadId);
+                threadId = undefined;
             }
-
             if (!threadId) {
-                const projectId = this.#defaultProjectId ?? this.#host.store.listProjects()[0]?.id;
-                if (!projectId) {
-                    throw new Error("No target project available for Telegram bot.");
-                }
-                const created = await this.#host.dispatchCommand({
-                    type: "thread.create",
-                    projectId,
-                    origin: "bot",
-                    title: `Telegram (${chatId}): ${text.slice(0, 48)}`,
-                    ...(this.#defaultDriverInstanceId !== undefined
-                        ? { driverInstanceId: this.#defaultDriverInstanceId }
-                        : {}),
-                    ...(this.#defaultApprovalProfile !== undefined
-                        ? { approvalProfile: this.#defaultApprovalProfile }
-                        : {}),
-                    ...(this.#defaultExecutionMode !== undefined
-                        ? { executionMode: this.#defaultExecutionMode }
-                        : {}),
-                });
-                threadId = extractCreatedThreadId(created);
-                if (!threadId) {
-                    throw new Error("Failed to create thread for Telegram message.");
-                }
+                threadId = await createFallbackThread(
+                    this.#host,
+                    this.#defaults,
+                    undefined,
+                    `Telegram (${chatId}): ${text.slice(0, 48)}`,
+                    "Telegram bot",
+                );
                 this.#chatToThread.set(chatId, threadId);
                 this.#threadToChat.set(threadId, chatId);
             }
-
             await this.#host.dispatchCommand({
                 type: "thread.send",
                 threadId,
                 message: text,
                 mode: "followUp",
             });
-            const timestamp = new Date().toISOString();
-            this.#messagesIn += 1;
-            this.#lastActivityAt = timestamp;
-            this.#lastError = undefined;
-            pushDeliveryRecord(this.#recentDeliveries, {
-                timestamp,
-                direction: "in",
-                ok: true,
-                summary: `Dispatched message from chat ${chatId} to thread ${threadId}`,
-            });
-        } catch (error: unknown) {
-            const errMessage = formatErrorMessage(error);
-            this.#lastError = errMessage;
-            pushDeliveryRecord(this.#recentDeliveries, {
-                timestamp: new Date().toISOString(),
-                direction: "in",
-                ok: false,
-                summary: errMessage,
-            });
+            this.#metrics.record(
+                "in",
+                true,
+                `Dispatched message from chat ${chatId} to thread ${threadId}`,
+            );
+        } catch (error) {
+            this.#metrics.record("in", false, formatErrorMessage(error), undefined, false);
         }
     }
-
-    async #sendTelegramMessage(
+    async #sendTg(
         chatId: string,
         text: string,
         replyMarkup?: Record<string, unknown>,
-        summaryLabel = "Sent Telegram message",
+        label = "Sent Telegram message",
         parseMode?: "plain" | "markdown",
     ): Promise<boolean> {
         if (!this.#token) return false;
+        const clipped = text.length > TG_MAX_CHARS ? `${text.slice(0, TG_MAX_CHARS)}...` : text;
         try {
-            const response = await this.#fetch(
-                `${this.#apiBaseUrl}/bot${this.#token}/sendMessage`,
+            const res = await this.#tgPost(
+                "sendMessage",
                 {
-                    method: "POST",
-                    headers: { "content-type": "application/json" },
-                    body: JSON.stringify({
-                        chat_id: chatId,
-                        text,
-                        ...(parseMode === "markdown" ? { parse_mode: "Markdown" } : {}),
-                        ...(replyMarkup !== undefined ? { reply_markup: replyMarkup } : {}),
-                    }),
-                    signal: AbortSignal.timeout(OUTBOUND_WEBHOOK_TIMEOUT_MS),
+                    chat_id: chatId,
+                    text: clipped,
+                    ...(parseMode === "markdown" ? { parse_mode: "Markdown" } : {}),
+                    ...(replyMarkup ? { reply_markup: replyMarkup } : {}),
                 },
+                OUTBOUND_TIMEOUT_MS,
             );
-            const timestamp = new Date().toISOString();
-            this.#lastActivityAt = timestamp;
-            if (response.ok) {
-                this.#messagesOut += 1;
-                this.#lastError = undefined;
-                pushDeliveryRecord(this.#recentDeliveries, {
-                    timestamp,
-                    direction: "out",
-                    ok: true,
-                    summary: `${summaryLabel} (chat ${chatId})`,
-                    statusCode: response.status,
-                });
-                return true;
-            } else {
-                const detail = `Telegram sendMessage returned HTTP ${response.status}`;
-                this.#lastError = detail;
-                pushDeliveryRecord(this.#recentDeliveries, {
-                    timestamp,
-                    direction: "out",
-                    ok: false,
-                    summary: detail,
-                    statusCode: response.status,
-                });
-                return false;
-            }
-        } catch (error: unknown) {
-            const errMessage = formatErrorMessage(error);
-            this.#lastError = errMessage;
-            pushDeliveryRecord(this.#recentDeliveries, {
-                timestamp: new Date().toISOString(),
-                direction: "out",
-                ok: false,
-                summary: errMessage,
-            });
+            this.#metrics.record(
+                "out",
+                res.ok,
+                res.ok
+                    ? `${label} (chat ${chatId})`
+                    : `Telegram sendMessage returned HTTP ${res.status}`,
+                res.status,
+            );
+            return res.ok;
+        } catch (error) {
+            this.#metrics.record("out", false, formatErrorMessage(error), undefined, false);
             return false;
         }
     }
-
-    async #answerCallbackQuery(callbackQueryId: string, text?: string): Promise<void> {
+    #tgPost = (method: string, body: unknown, timeoutMs: number) =>
+        this.#fetch(`${this.#apiBase}/bot${this.#token}/${method}`, {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify(body),
+            signal: AbortSignal.timeout(timeoutMs),
+        });
+    async #answerCallback(callbackQueryId: string, text?: string): Promise<void> {
         if (!this.#token) return;
-        try {
-            await this.#fetch(`${this.#apiBaseUrl}/bot${this.#token}/answerCallbackQuery`, {
-                method: "POST",
-                headers: { "content-type": "application/json" },
-                body: JSON.stringify({
-                    callback_query_id: callbackQueryId,
-                    ...(text !== undefined ? { text } : {}),
-                }),
-                signal: AbortSignal.timeout(BOT_TEST_TIMEOUT_MS),
-            });
-        } catch {
-            // Best-effort callback query acknowledgement
-        }
+        await this.#tgPost(
+            "answerCallbackQuery",
+            { callback_query_id: callbackQueryId, ...compactObj({ text }) },
+            BOT_TEST_TIMEOUT_MS,
+        ).catch(() => undefined);
     }
-
     async #runPollLoop(signal: AbortSignal): Promise<void> {
-        let backoffMs = TELEGRAM_MIN_BACKOFF_MS;
+        let backoff = TG_MIN_BACKOFF_MS;
         while (!signal.aborted && this.#connected && this.#token) {
             try {
-                const url = `${this.#apiBaseUrl}/bot${this.#token}/getUpdates?timeout=${this.#pollTimeoutSeconds}&offset=${this.#updateOffset}`;
-                const response = await this.#fetch(url, {
-                    method: "GET",
-                    signal,
-                });
+                const res = await this.#fetch(
+                    `${this.#apiBase}/bot${this.#token}/getUpdates?timeout=${this.#pollTimeoutSeconds}&offset=${this.#offset}`,
+                    { method: "GET", signal },
+                );
                 if (signal.aborted) break;
-                if (!response.ok) {
-                    this.#lastError = `Telegram getUpdates returned HTTP ${response.status}`;
-                    await sleepWithAbort(backoffMs, signal);
-                    backoffMs = Math.min(backoffMs * 2, TELEGRAM_MAX_BACKOFF_MS);
+                const payload = res.ok
+                    ? ((await res.json().catch(() => undefined)) as
+                          | { ok?: boolean; result?: TelegramUpdate[]; description?: string }
+                          | undefined)
+                    : undefined;
+                if (!res.ok || !payload?.ok || !Array.isArray(payload.result)) {
+                    this.#metrics.lastError = res.ok
+                        ? (payload?.description ?? "Invalid Telegram getUpdates response")
+                        : `Telegram getUpdates returned HTTP ${res.status}`;
+                    await sleepAbortable(backoff, signal);
+                    backoff = Math.min(backoff * 2, TG_MAX_BACKOFF_MS);
                     continue;
                 }
-                const payload = (await response.json().catch(() => undefined)) as
-                    { ok?: boolean; result?: TelegramUpdate[]; description?: string } | undefined;
-                if (!payload?.ok || !Array.isArray(payload.result)) {
-                    this.#lastError =
-                        payload?.description ?? "Invalid Telegram getUpdates response";
-                    await sleepWithAbort(backoffMs, signal);
-                    backoffMs = Math.min(backoffMs * 2, TELEGRAM_MAX_BACKOFF_MS);
-                    continue;
+                backoff = TG_MIN_BACKOFF_MS;
+                for (const u of payload.result) {
+                    if (typeof u.update_id === "number")
+                        this.#offset = Math.max(this.#offset, u.update_id + 1);
+                    await this.handleTelegramUpdate(u).catch(() => undefined);
                 }
-                backoffMs = TELEGRAM_MIN_BACKOFF_MS;
-                for (const update of payload.result) {
-                    if (typeof update.update_id === "number") {
-                        this.#updateOffset = Math.max(this.#updateOffset, update.update_id + 1);
-                    }
-                    try {
-                        await this.handleTelegramUpdate(update);
-                    } catch {
-                        // Isolate per-update errors
-                    }
-                }
-            } catch (error: unknown) {
+            } catch (error) {
                 if (signal.aborted) break;
-                this.#lastError = formatErrorMessage(error);
-                await sleepWithAbort(backoffMs, signal);
-                backoffMs = Math.min(backoffMs * 2, TELEGRAM_MAX_BACKOFF_MS);
+                this.#metrics.lastError = formatErrorMessage(error);
+                await sleepAbortable(backoff, signal);
+                backoff = Math.min(backoff * 2, TG_MAX_BACKOFF_MS);
             }
         }
     }
-}
-
-export class BotAdapterRegistry {
-    readonly #descriptors = new Map<ChannelKind, BotAdapterDescriptor>();
-    readonly #factories = new Map<ChannelKind, BotAdapterFactory>();
-    readonly #env: Readonly<Record<string, string | undefined>>;
-    readonly #fetch: typeof fetch;
-    readonly #disableTelegramPolling: boolean;
-
-    constructor(
-        options: {
-            readonly env?: Readonly<Record<string, string | undefined>>;
-            readonly fetch?: typeof fetch;
-            readonly disableTelegramPolling?: boolean;
-        } = {},
-    ) {
-        this.#env = options.env ?? process.env;
-        this.#fetch = options.fetch ?? globalThis.fetch;
-        this.#disableTelegramPolling = options.disableTelegramPolling === true;
-
-        for (const descriptor of BUILTIN_BOT_ADAPTERS) {
-            this.#descriptors.set(descriptor.kind, descriptor);
-        }
-
-        const webhookDescriptor = BUILTIN_BOT_ADAPTERS.find((d) => d.kind === "webhook")!;
-        this.register(webhookDescriptor, (config) => {
-            const outboundUrl = config.outboundUrl ?? config.config?.outboundUrl;
-            const secretRef = config.secretRef ?? config.config?.secretRef;
-            return new WebhookChannelAdapter({
-                id: config.id,
-                name: config.name,
-                ...(outboundUrl !== undefined ? { outboundUrl } : {}),
-                ...(secretRef !== undefined ? { secretRef } : {}),
-                env: this.#env,
-                ...(config.defaultProjectId !== undefined
-                    ? { defaultProjectId: config.defaultProjectId }
-                    : {}),
-                ...(config.defaultDriverInstanceId !== undefined
-                    ? { defaultDriverInstanceId: config.defaultDriverInstanceId }
-                    : {}),
-                ...(config.defaultApprovalProfile !== undefined
-                    ? { defaultApprovalProfile: config.defaultApprovalProfile }
-                    : {}),
-                ...(config.defaultExecutionMode !== undefined
-                    ? { defaultExecutionMode: config.defaultExecutionMode }
-                    : {}),
-                eventSubscriptions: config.eventSubscriptions,
-                fetch: this.#fetch,
-            });
-        });
-
-        const telegramDescriptor = BUILTIN_BOT_ADAPTERS.find((d) => d.kind === "telegram")!;
-        this.register(telegramDescriptor, (config) => {
-            const botTokenRef = config.config?.botTokenRef ?? config.secretRef;
-            const apiBaseUrl = config.config?.apiBaseUrl;
-            return new TelegramChannelAdapter({
-                id: config.id,
-                name: config.name,
-                ...(botTokenRef !== undefined ? { botTokenRef } : {}),
-                ...(config.secretRef !== undefined ? { secretRef: config.secretRef } : {}),
-                ...(apiBaseUrl !== undefined ? { apiBaseUrl } : {}),
-                ...(config.allowedChatIds !== undefined
-                    ? { allowedChatIds: config.allowedChatIds }
-                    : {}),
-                env: this.#env,
-                ...(config.defaultProjectId !== undefined
-                    ? { defaultProjectId: config.defaultProjectId }
-                    : {}),
-                ...(config.defaultDriverInstanceId !== undefined
-                    ? { defaultDriverInstanceId: config.defaultDriverInstanceId }
-                    : {}),
-                ...(config.defaultApprovalProfile !== undefined
-                    ? { defaultApprovalProfile: config.defaultApprovalProfile }
-                    : {}),
-                ...(config.defaultExecutionMode !== undefined
-                    ? { defaultExecutionMode: config.defaultExecutionMode }
-                    : {}),
-                eventSubscriptions: config.eventSubscriptions,
-                fetchImpl: this.#fetch,
-                disablePolling: this.#disableTelegramPolling,
-            });
-        });
-    }
-
-    register(descriptor: BotAdapterDescriptor, factory?: BotAdapterFactory): void {
-        this.#descriptors.set(descriptor.kind, descriptor);
-        if (factory) {
-            this.#factories.set(descriptor.kind, factory);
-        } else {
-            this.#factories.delete(descriptor.kind);
-        }
-    }
-
-    getDescriptor(kind: ChannelKind): BotAdapterDescriptor | undefined {
-        return this.#descriptors.get(kind);
-    }
-
-    getFactory(kind: ChannelKind): BotAdapterFactory | undefined {
-        return this.#factories.get(kind);
-    }
-
-    createAdapter(config: BotConfigRecord): ChannelAdapter | undefined {
-        const descriptor = this.#descriptors.get(config.kind);
-        const factory = this.#factories.get(config.kind);
-        if (!descriptor?.implemented || !factory) {
-            return undefined;
-        }
-        return factory(config);
-    }
-
-    listDescriptors(): BotAdapterDescriptor[] {
-        return [...this.#descriptors.values()];
-    }
-}
-
-function matchCronField(expr: string, value: number): boolean {
-    const trimmed = expr.trim();
-    if (trimmed === "*") return true;
-    for (const part of trimmed.split(",")) {
-        const piece = part.trim();
-        if (piece.startsWith("*/")) {
-            const step = Number.parseInt(piece.slice(2), 10);
-            if (Number.isInteger(step) && step > 0 && value % step === 0) {
-                return true;
-            }
-            continue;
-        }
-        const rangeMatch = /^(\d+)-(\d+)$/u.exec(piece);
-        if (rangeMatch) {
-            const start = Number.parseInt(rangeMatch[1], 10);
-            const end = Number.parseInt(rangeMatch[2], 10);
-            if (value >= start && value <= end) return true;
-            continue;
-        }
-        const exact = Number.parseInt(piece, 10);
-        if (Number.isInteger(exact) && exact === value) {
-            return true;
-        }
-    }
-    return false;
-}
-
-export function isScheduleDue(schedule: ScheduleRecord, now: Date): boolean {
-    if (!schedule.enabled) return false;
-    const expr = schedule.cronExpr.trim();
-
-    const intervalMatch = /^@every\s+(\d+)(s|m|h)$/iu.exec(expr);
-    if (intervalMatch) {
-        const amount = Number.parseInt(intervalMatch[1], 10);
-        const unit = intervalMatch[2].toLowerCase();
-        const intervalMs =
-            unit === "s" ? amount * 1000 : unit === "m" ? amount * 60_000 : amount * 3_600_000;
-        if (!schedule.lastRunAt) return true;
-        const lastMs = Date.parse(schedule.lastRunAt);
-        return Number.isNaN(lastMs) || now.getTime() - lastMs >= intervalMs;
-    }
-
-    const parts = expr.split(/\s+/u);
-    if (parts.length !== 5) return false;
-
-    const matches =
-        matchCronField(parts[0], now.getMinutes()) &&
-        matchCronField(parts[1], now.getHours()) &&
-        matchCronField(parts[2], now.getDate()) &&
-        matchCronField(parts[3], now.getMonth() + 1) &&
-        matchCronField(parts[4], now.getDay());
-
-    if (!matches) return false;
-    if (!schedule.lastRunAt) return true;
-    const last = new Date(schedule.lastRunAt);
-    return (
-        last.getFullYear() !== now.getFullYear() ||
-        last.getMonth() !== now.getMonth() ||
-        last.getDate() !== now.getDate() ||
-        last.getHours() !== now.getHours() ||
-        last.getMinutes() !== now.getMinutes()
-    );
-}
-
-export interface ScheduleRunnerOptions {
-    readonly tickIntervalMs?: number;
-    readonly autoStartTimer?: boolean;
-}
-
-export class ScheduleRunner {
-    readonly #store: EventStore;
-    readonly #dispatchCommand: (command: HarnessCommand) => Promise<JsonValue>;
-    readonly #tickIntervalMs: number;
-    readonly #autoStartTimer: boolean;
-    #timer?: ReturnType<typeof setInterval>;
-    #ticking = false;
-
-    constructor(
-        store: EventStore,
-        dispatchCommand: (command: HarnessCommand) => Promise<JsonValue>,
-        options: ScheduleRunnerOptions = {},
-    ) {
-        this.#store = store;
-        this.#dispatchCommand = dispatchCommand;
-        this.#tickIntervalMs = options.tickIntervalMs ?? 30_000;
-        this.#autoStartTimer = options.autoStartTimer ?? true;
-    }
-
-    start(): void {
-        if (!this.#autoStartTimer || this.#timer) return;
-        this.#timer = setInterval(() => {
-            void this.tick(new Date());
-        }, this.#tickIntervalMs);
-        this.#timer.unref();
-    }
-
-    stop(): void {
-        if (this.#timer) {
-            clearInterval(this.#timer);
-            this.#timer = undefined;
-        }
-    }
-
-    async tick(now = new Date()): Promise<string[]> {
-        if (this.#ticking) {
-            return [];
-        }
-        this.#ticking = true;
-        try {
-            const triggered: string[] = [];
-            for (const schedule of this.#store.listSchedules()) {
-                if (isScheduleDue(schedule, now)) {
-                    try {
-                        await this.triggerSchedule(schedule.id);
-                        triggered.push(schedule.id);
-                    } catch {
-                        // Schedule errors are isolated per schedule entry.
-                    }
-                }
-            }
-            return triggered;
-        } finally {
-            this.#ticking = false;
-        }
-    }
-
-    async triggerSchedule(scheduleId: string): Promise<JsonValue> {
-        const schedule = this.#store.getSchedule(scheduleId);
-        if (!schedule) {
-            throw new Error(`Schedule "${scheduleId}" not found.`);
-        }
-
-        let threadId = schedule.reuseThreadId;
-        if (threadId) {
-            const existing = this.#store.getThread(threadId);
-            if (!existing || existing.lifecycle !== "alive") {
-                threadId = undefined;
-            }
-        }
-
-        if (!threadId) {
-            const created = await this.#dispatchCommand({
-                type: "thread.create",
-                projectId: schedule.projectId,
-                origin: "schedule",
-                title: `[Schedule] ${schedule.name}`,
-                ...(schedule.driverInstanceId !== undefined
-                    ? { driverInstanceId: schedule.driverInstanceId }
-                    : {}),
-            });
-            if (isRecord(created) && typeof created.threadId === "string") {
-                threadId = created.threadId;
-            } else {
-                throw new Error(`Failed to create thread for schedule "${scheduleId}".`);
-            }
-        }
-
-        this.#store.updateScheduleLastRun(schedule.id, new Date().toISOString());
-        this.#store.appendEvent({
-            type: "schedules.updated",
-            schedules: this.#store.listSchedules(),
-        });
-        const sendResult = await this.#dispatchCommand({
-            type: "thread.send",
-            threadId,
-            message: schedule.prompt,
-            mode: "followUp",
-        });
-
-        return {
-            scheduleId: schedule.id,
-            threadId,
-            sendResult,
-        };
-    }
-}
-
-export interface ChannelManagerOptions extends ScheduleRunnerOptions {
-    readonly registry?: BotAdapterRegistry;
-    readonly env?: Readonly<Record<string, string | undefined>>;
-    readonly fetch?: typeof fetch;
-    readonly disableTelegramPolling?: boolean;
-    readonly onInboundChannelMessage?: (
-        input: InboundChannelMessageInput,
-    ) => Promise<InboundChannelMessageRouteResult>;
 }
 
 interface ManagedBotRuntime {
-    config: BotConfigRecord;
+    config?: C.BotConfigRecord;
     adapter?: ChannelAdapter;
-    status: BotRuntimeStatus;
+    manual?: boolean;
+    status: C.BotRuntimeStatus;
     detail?: string;
     lastError?: string;
 }
@@ -1795,338 +1063,208 @@ interface ManagedBotRuntime {
 export class ChannelManager {
     readonly #store: EventStore;
     readonly #effects: EffectWorker;
-    readonly #adapters = new Map<string, ChannelAdapter>();
-    readonly #botRuntimes = new Map<string, ManagedBotRuntime>();
-    readonly #registry: BotAdapterRegistry;
-    readonly #env: Readonly<Record<string, string | undefined>>;
-    readonly #fetch: typeof fetch;
-    readonly #scheduleRunner: ScheduleRunner;
+    readonly #runtimes = new Map<string, ManagedBotRuntime>();
+    readonly #descriptors = new Map<C.ChannelKind, C.BotAdapterDescriptor>();
+    readonly #factories = new Map<C.ChannelKind, BotAdapterFactory>();
     #host?: ChannelAdapterHost;
     #unsubscribeStore?: () => void;
-
     constructor(
         store: EventStore,
         effects: EffectWorker,
-        dispatchCommand: (command: HarnessCommand) => Promise<JsonValue>,
+        dispatchCommand: (command: C.HarnessCommand) => Promise<C.JsonValue>,
         options: ChannelManagerOptions = {},
     ) {
         this.#store = store;
         this.#effects = effects;
-        this.#env = options.env ?? process.env;
-        this.#fetch = options.fetch ?? globalThis.fetch;
-        this.#registry =
-            options.registry ??
-            new BotAdapterRegistry({
-                env: this.#env,
-                fetch: this.#fetch,
-                ...(options.disableTelegramPolling !== undefined
-                    ? { disableTelegramPolling: options.disableTelegramPolling }
-                    : {}),
-            });
-        this.#scheduleRunner = new ScheduleRunner(store, dispatchCommand, options);
+        const env = options.env ?? process.env;
+        const fetchImpl = options.fetch ?? globalThis.fetch;
+        const disableTelegramPolling = options.disableTelegramPolling === true;
+        for (const d of BUILTIN_BOT_ADAPTERS) this.#descriptors.set(d.kind, d);
+        const common = (c: C.BotConfigRecord) => ({
+            id: c.id,
+            name: c.name,
+            env,
+            eventSubscriptions: c.eventSubscriptions,
+            ...compactObj({
+                defaultProjectId: c.defaultProjectId,
+                defaultDriverInstanceId: c.defaultDriverInstanceId,
+                defaultApprovalProfile: c.defaultApprovalProfile,
+                defaultExecutionMode: c.defaultExecutionMode,
+            }),
+        });
+        this.#factories.set(
+            "webhook",
+            (c) =>
+                new WebhookChannelAdapter({
+                    ...common(c),
+                    fetch: fetchImpl,
+                    ...compactObj({
+                        outboundUrl: c.outboundUrl ?? c.config?.outboundUrl,
+                        secretRef: c.secretRef ?? c.config?.secretRef,
+                    }),
+                }),
+        );
+        this.#factories.set(
+            "telegram",
+            (c) =>
+                new TelegramChannelAdapter({
+                    ...common(c),
+                    fetchImpl,
+                    disablePolling: disableTelegramPolling,
+                    ...compactObj({
+                        botTokenRef: c.config?.botTokenRef ?? c.secretRef,
+                        secretRef: c.secretRef,
+                        apiBaseUrl: c.config?.apiBaseUrl,
+                        allowedChatIds: c.allowedChatIds,
+                    }),
+                }),
+        );
         this.#host = {
             store,
             dispatchCommand,
-            ...(options.onInboundChannelMessage !== undefined
-                ? { onInboundChannelMessage: options.onInboundChannelMessage }
-                : {}),
+            ...compactObj({ onInboundChannelMessage: options.onInboundChannelMessage }),
         };
     }
-
     setInboundMessageHandler(
         handler: (input: InboundChannelMessageInput) => Promise<InboundChannelMessageRouteResult>,
     ): void {
-        if (this.#host) {
-            this.#host = {
-                ...this.#host,
-                onInboundChannelMessage: handler,
-            };
-        }
+        if (this.#host) this.#host = { ...this.#host, onInboundChannelMessage: handler };
     }
-
+    registerAdapter = (adapter: ChannelAdapter): void => {
+        this.#runtimes.set(adapter.id, { adapter, manual: true, status: "stopped" });
+    };
+    getAdapter = (id: string): ChannelAdapter | undefined => this.#runtimes.get(id)?.adapter;
+    listAdapterDescriptors = (): C.BotAdapterDescriptor[] => [...this.#descriptors.values()];
+    #unimplementedDetail(kind: C.ChannelKind): string {
+        const d = this.#descriptors.get(kind);
+        return d
+            ? `${d.label} adapter is a framework slot and not yet implemented.`
+            : `Adapter kind "${kind}" is not registered.`;
+    }
+    #createAdapter(config: C.BotConfigRecord): ChannelAdapter | undefined {
+        const d = this.#descriptors.get(config.kind);
+        const f = this.#factories.get(config.kind);
+        return d?.implemented && f ? f(config) : undefined;
+    }
     async sendOutboundMessage(
         channelId: string,
         targetChatId: string | undefined,
         text: string,
         parseMode?: "plain" | "markdown",
-    ): Promise<ChannelSendResult> {
+    ): Promise<C.ChannelSendResult> {
         const adapter = this.getAdapter(channelId);
         if (!adapter) {
-            const config = this.#store.getBotConfig(channelId);
+            const cfg = this.#store.getBotConfig(channelId);
             return {
                 ok: false,
                 channelId,
-                ...(targetChatId !== undefined ? { targetChatId } : {}),
-                detail: config
-                    ? `Channel "${channelId}" is not currently running (enabled=${config.enabled}).`
+                detail: cfg
+                    ? `Channel "${channelId}" is not currently running (enabled=${cfg.enabled}).`
                     : `Channel "${channelId}" not found.`,
+                ...compactObj({ targetChatId }),
             };
         }
         if (!adapter.sendMessage) {
             return {
                 ok: false,
                 channelId,
-                ...(targetChatId !== undefined ? { targetChatId } : {}),
                 detail: `Channel "${channelId}" (${adapter.kind}) does not support outbound messages.`,
+                ...compactObj({ targetChatId }),
             };
         }
         const res = await adapter.sendMessage(targetChatId, text, parseMode);
         return {
             ok: res.ok,
             channelId,
-            ...(res.targetChatId !== undefined
-                ? { targetChatId: res.targetChatId }
-                : targetChatId !== undefined
-                  ? { targetChatId }
-                  : {}),
             detail: res.detail,
+            ...compactObj({ targetChatId: res.targetChatId ?? targetChatId }),
         };
     }
-
-    get registry(): BotAdapterRegistry {
-        return this.#registry;
-    }
-
-    registerAdapter(adapter: ChannelAdapter): void {
-        this.#adapters.set(adapter.id, adapter);
-    }
-
-    register(adapter: ChannelAdapter): void {
-        this.registerAdapter(adapter);
-    }
-
-    getAdapter(id: string): ChannelAdapter | undefined {
-        return this.#botRuntimes.get(id)?.adapter ?? this.#adapters.get(id);
-    }
-
     async loadFromStore(host?: ChannelAdapterHost): Promise<void> {
-        if (host) {
-            this.#host = host;
-        }
+        if (host) this.#host = host;
         const configs = this.#store.listBotConfigs();
-        const activeIds = new Set(configs.map((config) => config.id));
-
-        for (const existingId of [...this.#botRuntimes.keys()]) {
-            if (!activeIds.has(existingId)) {
-                await this.removeBot(existingId);
-            }
+        const activeIds = new Set(configs.map((c) => c.id));
+        for (const [id, rt] of [...this.#runtimes.entries()]) {
+            if (!rt.manual && !activeIds.has(id)) await this.removeBot(id);
         }
-
-        for (const config of configs) {
-            await this.syncBot(config);
-        }
+        for (const c of configs) await this.syncBot(c);
     }
-
-    async syncBot(config: BotConfigRecord): Promise<BotStatusEntry> {
-        const previous = this.#botRuntimes.get(config.id);
-        if (previous?.adapter) {
-            await previous.adapter.stop().catch(() => undefined);
-        }
-
-        const descriptor = this.#registry.getDescriptor(config.kind);
-        const factory = this.#registry.getFactory(config.kind);
-
-        if (!descriptor || !descriptor.implemented || !factory) {
-            const detail = descriptor
-                ? `${descriptor.label} adapter is a framework slot and not yet implemented.`
-                : `Adapter kind "${config.kind}" is not registered.`;
-            const runtime: ManagedBotRuntime = {
+    async syncBot(config: C.BotConfigRecord): Promise<C.BotStatusEntry> {
+        await this.#runtimes
+            .get(config.id)
+            ?.adapter?.stop()
+            .catch(() => undefined);
+        const setRt = (rt: ManagedBotRuntime): C.BotStatusEntry => {
+            this.#runtimes.set(config.id, rt);
+            return this.#toEntry(rt, config);
+        };
+        const d = this.#descriptors.get(config.kind);
+        const f = this.#factories.get(config.kind);
+        if (!d?.implemented || !f)
+            return setRt({
                 config,
                 status: "unconfigured",
-                detail,
-            };
-            this.#botRuntimes.set(config.id, runtime);
-            return this.#toBotStatusEntry(runtime);
-        }
-
-        if (!config.enabled) {
-            const runtime: ManagedBotRuntime = {
-                config,
-                status: "stopped",
-                detail: "Disabled",
-            };
-            this.#botRuntimes.set(config.id, runtime);
-            return this.#toBotStatusEntry(runtime);
-        }
-
+                detail: this.#unimplementedDetail(config.kind),
+            });
+        if (!config.enabled) return setRt({ config, status: "stopped", detail: "Disabled" });
         try {
-            const adapter = factory(config);
-            if (this.#host) {
-                await adapter.start(this.#host);
-            }
-            const adapterStatus = adapter.getStatus();
-            const runtimeStatus: BotRuntimeStatus =
-                adapter.getRuntimeStatus?.() ?? (adapterStatus.connected ? "running" : "stopped");
-            const runtime: ManagedBotRuntime = {
+            const adapter = f(config);
+            if (this.#host) await adapter.start(this.#host);
+            const st = adapter.getStatus();
+            return setRt({
                 config,
                 adapter,
-                status: runtimeStatus,
-                detail: adapterStatus.detail,
-            };
-            this.#botRuntimes.set(config.id, runtime);
-            return this.#toBotStatusEntry(runtime);
-        } catch (error: unknown) {
-            const message = formatErrorMessage(error);
-            const runtime: ManagedBotRuntime = {
-                config,
-                status: "error",
-                detail: message,
-                lastError: message,
-            };
-            this.#botRuntimes.set(config.id, runtime);
-            return this.#toBotStatusEntry(runtime);
-        }
-    }
-
-    async removeBot(botId: string): Promise<void> {
-        const existing = this.#botRuntimes.get(botId);
-        if (!existing) return;
-        if (existing.adapter) {
-            await existing.adapter.stop().catch(() => undefined);
-        }
-        this.#botRuntimes.delete(botId);
-    }
-
-    async testBot(botId: string): Promise<BotTestResult> {
-        const config = this.#store.getBotConfig(botId) ?? this.#botRuntimes.get(botId)?.config;
-        if (!config) {
-            return {
-                ok: false,
-                detail: `Bot "${botId}" not found.`,
-                status: "error",
-            };
-        }
-
-        const descriptor = this.#registry.getDescriptor(config.kind);
-        if (!descriptor || !descriptor.implemented) {
-            return {
-                ok: false,
-                detail: descriptor
-                    ? `${descriptor.label} adapter is a framework slot and not yet implemented.`
-                    : `Adapter kind "${config.kind}" is not registered.`,
-                status: "unconfigured",
-            };
-        }
-
-        const runtime = this.#botRuntimes.get(botId);
-        if (config.kind === "webhook") {
-            const outboundUrl = (config.outboundUrl ?? config.config?.outboundUrl)?.trim();
-            const secret = resolveSecretValue(
-                undefined,
-                config.secretRef ?? config.config?.secretRef,
-                this.#env,
-            );
-
-            if (outboundUrl && outboundUrl.length > 0) {
-                try {
-                    const response = await this.#fetch(outboundUrl, {
-                        method: "POST",
-                        headers: {
-                            "content-type": "application/json",
-                            ...(secret ? { "x-webhook-secret": secret } : {}),
-                        },
-                        body: JSON.stringify({
-                            type: "ping",
-                            channelId: config.id,
-                            botName: config.name,
-                            timestamp: new Date().toISOString(),
-                        }),
-                        signal: AbortSignal.timeout(BOT_TEST_TIMEOUT_MS),
-                    });
-                    const baseStatus: BotRuntimeStatus =
-                        runtime?.status ?? (config.enabled ? "running" : "stopped");
-                    if (response.ok) {
-                        return {
-                            ok: true,
-                            detail: `Outbound webhook ping succeeded (HTTP ${response.status}).`,
-                            status: baseStatus,
-                        };
-                    }
-                    return {
-                        ok: false,
-                        detail: `Outbound webhook returned HTTP ${response.status}.`,
-                        status: "error",
-                    };
-                } catch (error: unknown) {
-                    return {
-                        ok: false,
-                        detail: `Outbound webhook ping failed: ${formatErrorMessage(error)}`,
-                        status: "error",
-                    };
-                }
-            }
-
-            if (secret) {
-                return {
-                    ok: true,
-                    detail: "Inbound webhook ready (secret configured).",
-                    status: runtime?.status ?? (config.enabled ? "running" : "stopped"),
-                };
-            }
-
-            return {
-                ok: false,
-                detail: "Webhook requires a secret (secretRef) for inbound requests or an outboundUrl for outbound delivery.",
-                status: "unconfigured",
-            };
-        }
-
-        if (runtime?.adapter?.test) {
-            return await runtime.adapter.test();
-        }
-
-        if (config.kind === "telegram") {
-            const tempAdapter = new TelegramChannelAdapter({
-                id: config.id,
-                name: config.name,
-                ...(config.config?.botTokenRef !== undefined
-                    ? { botTokenRef: config.config.botTokenRef }
-                    : {}),
-                ...(config.secretRef !== undefined ? { secretRef: config.secretRef } : {}),
-                ...(config.config?.apiBaseUrl !== undefined
-                    ? { apiBaseUrl: config.config.apiBaseUrl }
-                    : {}),
-                env: this.#env,
-                fetchImpl: this.#fetch,
-                disablePolling: true,
+                status: adapter.getRuntimeStatus?.() ?? (st.connected ? "running" : "stopped"),
+                ...compactObj({ detail: st.detail }),
             });
-            return await tempAdapter.test();
+        } catch (error) {
+            const msg = formatErrorMessage(error);
+            return setRt({ config, status: "error", detail: msg, lastError: msg });
         }
-
-        if (runtime?.adapter) {
-            const adapterStatus = runtime.adapter.getStatus();
+    }
+    async removeBot(botId: string): Promise<void> {
+        const rt = this.#runtimes.get(botId);
+        if (!rt || rt.manual) return;
+        await rt.adapter?.stop().catch(() => undefined);
+        this.#runtimes.delete(botId);
+    }
+    async testBot(botId: string): Promise<BotTestResult> {
+        const cfg = this.#store.getBotConfig(botId) ?? this.#runtimes.get(botId)?.config;
+        if (!cfg) return { ok: false, detail: `Bot "${botId}" not found.`, status: "error" };
+        if (!this.#descriptors.get(cfg.kind)?.implemented)
             return {
-                ok: adapterStatus.connected,
-                detail: adapterStatus.detail ?? (adapterStatus.connected ? "Connected" : "Stopped"),
-                status: adapterStatus.connected ? "running" : runtime.status,
+                ok: false,
+                detail: this.#unimplementedDetail(cfg.kind),
+                status: "unconfigured",
+            };
+        const rt = this.#runtimes.get(botId);
+        const adapter = rt?.adapter ?? this.#createAdapter(cfg);
+        if (adapter?.test) return await adapter.test();
+        if (rt?.adapter) {
+            const st = rt.adapter.getStatus();
+            return {
+                ok: st.connected,
+                detail: st.detail ?? (st.connected ? "Connected" : "Stopped"),
+                status: st.connected ? "running" : rt.status,
             };
         }
-
         return {
             ok: false,
-            detail: runtime?.lastError ?? runtime?.detail ?? "Bot is not running.",
-            status: runtime?.status ?? (config.enabled ? "stopped" : "stopped"),
+            detail: rt?.lastError ?? rt?.detail ?? "Bot is not running.",
+            status: rt?.status ?? "stopped",
         };
     }
-
-    listBotStatuses(): BotStatusEntry[] {
-        const configs = this.#store.listBotConfigs();
-        return configs.map((config) => {
-            const runtime = this.#botRuntimes.get(config.id);
-            if (runtime) {
-                return this.#toBotStatusEntry({ ...runtime, config });
-            }
-            const descriptor = this.#registry.getDescriptor(config.kind);
-            if (!descriptor || !descriptor.implemented) {
+    listBotStatuses(): C.BotStatusEntry[] {
+        return this.#store.listBotConfigs().map((config) => {
+            const rt = this.#runtimes.get(config.id);
+            if (rt && !rt.manual) return this.#toEntry(rt, config);
+            if (!this.#descriptors.get(config.kind)?.implemented)
                 return {
                     config,
                     status: "unconfigured",
                     connected: false,
-                    detail: descriptor
-                        ? `${descriptor.label} adapter is a framework slot and not yet implemented.`
-                        : `Adapter kind "${config.kind}" is not registered.`,
+                    detail: this.#unimplementedDetail(config.kind),
                 };
-            }
             return {
                 config,
                 status: "stopped",
@@ -2135,144 +1273,86 @@ export class ChannelManager {
             };
         });
     }
-
-    listAdapterDescriptors(): BotAdapterDescriptor[] {
-        return this.#registry.listDescriptors();
-    }
-
-    onEvent(envelope: StoredEventEnvelope): void {
-        // Avoid flooding the channel lane with high-frequency streaming item deltas (B-10)
-        if (envelope.event.type === "item.delta") {
-            return;
-        }
-        const seenIds = new Set<string>();
-        const dispatchTo = (adapter: ChannelAdapter): void => {
-            if (seenIds.has(adapter.id) || !adapter.onEvent) return;
-            seenIds.add(adapter.id);
-            const listener = adapter.onEvent.bind(adapter);
+    onEvent(envelope: C.StoredEventEnvelope): void {
+        if (envelope.event.type === "item.delta") return;
+        for (const rt of this.#runtimes.values()) {
+            const adapter = rt.adapter;
+            if (!adapter?.onEvent) continue;
+            const fn = adapter.onEvent.bind(adapter);
             void this.#effects
-                .enqueue("channel", adapter.id, async () => {
-                    await listener(envelope);
-                })
+                .enqueue("channel", adapter.id, async () => fn(envelope))
                 .catch(() => undefined);
-        };
-
-        for (const runtime of this.#botRuntimes.values()) {
-            if (runtime.adapter) {
-                dispatchTo(runtime.adapter);
-            }
-        }
-        for (const adapter of this.#adapters.values()) {
-            dispatchTo(adapter);
         }
     }
-
     async start(): Promise<void> {
         if (!this.#host) return;
-        for (const adapter of this.#adapters.values()) {
-            await adapter.start(this.#host);
+        for (const rt of this.#runtimes.values()) {
+            if (rt.manual && rt.adapter) await rt.adapter.start(this.#host);
         }
         await this.loadFromStore(this.#host);
         this.#unsubscribeStore?.();
-        this.#unsubscribeStore = this.#store.subscribe((envelope) => {
-            this.onEvent(envelope);
-        });
-        this.#scheduleRunner.start();
+        this.#unsubscribeStore = this.#store.subscribe((env) => this.onEvent(env));
     }
-
-    async startAll(): Promise<void> {
-        await this.start();
-    }
-
     async stop(): Promise<void> {
-        this.#scheduleRunner.stop();
         this.#unsubscribeStore?.();
         this.#unsubscribeStore = undefined;
-        const stopPromises: Promise<unknown>[] = [
-            ...[...this.#adapters.values()].map(async (adapter) => adapter.stop()),
-            ...[...this.#botRuntimes.values()]
-                .filter((runtime) => runtime.adapter !== undefined)
-                .map(async (runtime) => {
-                    await runtime.adapter!.stop();
-                    runtime.status = "stopped";
+        await Promise.allSettled(
+            [...this.#runtimes.values()]
+                .filter((rt) => rt.adapter)
+                .map(async (rt) => {
+                    await rt.adapter!.stop();
+                    rt.status = "stopped";
                 }),
-        ];
-        await Promise.allSettled(stopPromises);
+        );
     }
-
-    async stopAll(): Promise<void> {
-        await this.stop();
-    }
-
-    listStatuses(): ChannelAdapterStatus[] {
-        const statuses = new Map<string, ChannelAdapterStatus>();
-        for (const adapter of this.#adapters.values()) {
-            statuses.set(adapter.id, adapter.getStatus());
+    listStatuses(): C.ChannelAdapterStatus[] {
+        const map = new Map<string, C.ChannelAdapterStatus>();
+        for (const rt of this.#runtimes.values()) {
+            if (rt.manual && rt.adapter) map.set(rt.adapter.id, rt.adapter.getStatus());
         }
-        for (const entry of this.listBotStatuses()) {
-            statuses.set(entry.config.id, {
-                id: entry.config.id,
-                kind: entry.config.kind,
-                name: entry.config.name,
-                connected: entry.connected,
-                ...(entry.detail !== undefined ? { detail: entry.detail } : {}),
+        for (const e of this.listBotStatuses()) {
+            map.set(e.config.id, {
+                id: e.config.id,
+                kind: e.config.kind,
+                name: e.config.name,
+                connected: e.connected,
+                ...compactObj({ detail: e.detail }),
             });
         }
-        return [...statuses.values()];
+        return [...map.values()];
     }
-
     async handleInboundWebhook(
         channelId: string,
-        payload: JsonValue,
+        payload: C.JsonValue,
         headers: Readonly<Record<string, string | undefined>>,
-    ): Promise<JsonValue> {
+    ): Promise<C.JsonValue> {
         const adapter = this.getAdapter(channelId);
-        if (!adapter || !adapter.handleWebhook) {
-            throw new Error(`Webhook channel "${channelId}" not found.`);
-        }
+        if (!adapter?.handleWebhook) throw new Error(`Webhook channel "${channelId}" not found.`);
         return await adapter.handleWebhook(payload, headers);
     }
-
-    async handleWebhook(
-        channelId: string,
-        payload: JsonValue,
-        headers: Readonly<Record<string, string | undefined>>,
-    ): Promise<JsonValue> {
-        return await this.handleInboundWebhook(channelId, payload, headers);
-    }
-
-    async triggerSchedule(scheduleId: string): Promise<JsonValue> {
-        return await this.#scheduleRunner.triggerSchedule(scheduleId);
-    }
-
-    #toBotStatusEntry(runtime: ManagedBotRuntime): BotStatusEntry {
-        const adapterStatus = runtime.adapter?.getStatus();
-        const adapterRuntimeStatus = runtime.adapter?.getRuntimeStatus?.();
-        const metrics = runtime.adapter?.getMetrics?.();
-        const connected = adapterStatus?.connected ?? false;
-        const status: BotRuntimeStatus =
-            adapterRuntimeStatus ??
-            (runtime.status === "unconfigured" || runtime.status === "error"
-                ? runtime.status
+    #toEntry(rt: ManagedBotRuntime, config: C.BotConfigRecord): C.BotStatusEntry {
+        const st = rt.adapter?.getStatus();
+        const metrics = rt.adapter?.getMetrics?.();
+        const connected = st?.connected ?? false;
+        const status: C.BotRuntimeStatus =
+            rt.adapter?.getRuntimeStatus?.() ??
+            (rt.status === "unconfigured" || rt.status === "error"
+                ? rt.status
                 : connected
                   ? "running"
                   : "stopped");
-        const detail = adapterStatus?.detail ?? runtime.detail;
-        const lastError = metrics?.lastError ?? runtime.lastError;
         return {
-            config: runtime.config,
+            config,
             status,
             connected,
-            ...(detail !== undefined ? { detail } : {}),
-            ...(lastError !== undefined ? { lastError } : {}),
-            ...(metrics?.lastActivityAt !== undefined
-                ? { lastActivityAt: metrics.lastActivityAt }
-                : {}),
-            ...(metrics !== undefined ? { messagesIn: metrics.messagesIn } : {}),
-            ...(metrics !== undefined ? { messagesOut: metrics.messagesOut } : {}),
-            ...(metrics?.recentDeliveries !== undefined
-                ? { recentDeliveries: metrics.recentDeliveries }
-                : {}),
+            ...compactObj({
+                detail: st?.detail ?? rt.detail,
+                lastError: metrics?.lastError ?? rt.lastError,
+                lastActivityAt: metrics?.lastActivityAt,
+                messagesIn: metrics?.messagesIn,
+                messagesOut: metrics?.messagesOut,
+                recentDeliveries: metrics?.recentDeliveries,
+            }),
         };
     }
 }

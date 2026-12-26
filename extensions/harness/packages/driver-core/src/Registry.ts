@@ -3,7 +3,6 @@ import type { DriverCapabilities, DriverKind } from "@portable-devshell/harness-
 import type { EngineDriver } from "./Driver.js";
 
 export type DriverCapabilityKey = keyof DriverCapabilities;
-
 export type RequiredDriverCapabilities =
     readonly DriverCapabilityKey[] | Partial<DriverCapabilities>;
 
@@ -21,24 +20,17 @@ export class DriverCapabilityError extends Error {
     }
 }
 
-function isCapabilityList(
-    value: RequiredDriverCapabilities,
-): value is readonly DriverCapabilityKey[] {
-    return Array.isArray(value);
-}
-
 export function assertCapabilities(
     driver: EngineDriver,
     required: RequiredDriverCapabilities,
 ): void {
-    const requiredKeys: DriverCapabilityKey[] = isCapabilityList(required)
+    const keys: DriverCapabilityKey[] = Array.isArray(required)
         ? [...required]
-        : (Object.keys(required) as DriverCapabilityKey[]).filter((key) => required[key] === true);
-
-    const missing = requiredKeys.filter((key) => !driver.capabilities[key]);
-    if (missing.length > 0) {
-        throw new DriverCapabilityError(driver.kind, missing);
-    }
+        : (Object.keys(required) as DriverCapabilityKey[]).filter(
+              (k) => (required as Partial<DriverCapabilities>)[k] === true,
+          );
+    const missing = keys.filter((k) => !driver.capabilities[k]);
+    if (missing.length > 0) throw new DriverCapabilityError(driver.kind, missing);
 }
 
 export class DriverRegistry {
@@ -63,9 +55,7 @@ export class DriverRegistry {
 
     require(kind: DriverKind): EngineDriver {
         const driver = this.drivers.get(kind);
-        if (!driver) {
-            throw new Error(`No engine driver registered for kind "${kind}"`);
-        }
+        if (!driver) throw new Error(`No engine driver registered for kind "${kind}"`);
         return driver;
     }
 

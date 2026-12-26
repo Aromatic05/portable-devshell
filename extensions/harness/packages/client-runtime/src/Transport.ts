@@ -69,11 +69,10 @@ export class HarnessCommandError extends Error {
     }
 }
 
-export interface ConnectionSupervisorOptions {
+export interface BaseTransportOptions {
     url: string | (() => string);
     clientKind?: WsClientKind;
     clientId?: string;
-    webSocketFactory?: WebSocketFactory;
     backoffBaseMs?: number;
     backoffMaxMs?: number;
     healthyResetMs?: number;
@@ -89,6 +88,10 @@ export interface ConnectionSupervisorOptions {
     onMessage?: (message: WsServerMessage) => void;
 }
 
+export interface ConnectionSupervisorOptions extends BaseTransportOptions {
+    webSocketFactory?: WebSocketFactory;
+}
+
 type TimerHandle = ReturnType<typeof setTimeout>;
 
 interface PendingCommand {
@@ -97,19 +100,32 @@ interface PendingCommand {
     timer: TimerHandle;
 }
 
-interface ActiveProbe {
+interface ActiveWsProbe {
     promise: Promise<boolean>;
     resolve: (healthy: boolean) => void;
     timer: TimerHandle;
     sentTs: number;
 }
 
-interface GlobalWithWebSocket {
-    WebSocket?: new (url: string) => WebSocketLike;
+export function isRecord(value: unknown): value is Record<string, unknown> {
+    return typeof value === "object" && value !== null;
+}
+
+export function compactObj<T extends Record<string, unknown>>(obj: T): Partial<T> {
+    const out: Partial<T> = {};
+    for (const key of Object.keys(obj) as Array<keyof T>) {
+        if (obj[key] !== undefined) out[key] = obj[key];
+    }
+    return out;
+}
+
+export function isAuthFailureCloseCode(code?: number, reason?: string): boolean {
+    if (code === 4001 || code === 4401 || code === 4403) return true;
+    return code === 1008 && reason !== undefined && /auth|unauth|forbid|token/iu.test(reason);
 }
 
 export function createDefaultWebSocket(url: string): WebSocketLike {
-    const ctor = (globalThis as GlobalWithWebSocket).WebSocket;
+    const ctor = (globalThis as { WebSocket?: new (url: string) => WebSocketLike }).WebSocket;
     if (typeof ctor !== "function") {
         throw new Error(
             "Global WebSocket is not available in this runtime; provide a custom webSocketFactory.",
@@ -127,117 +143,36 @@ export function computeReconnectDelayMs(
     const safeAttempt = Math.max(1, Math.floor(attempt));
     const exponential = Math.min(maxMs, baseMs * Math.pow(2, safeAttempt - 1));
     const sample = Math.min(1, Math.max(0, random()));
-    // Equal jitter in [0.5 * exponential, exponential] to prevent thundering herds
-    // while avoiding zero-millisecond tight retry loops.
     return Math.min(maxMs, Math.max(1, Math.round(exponential * (0.5 + 0.5 * sample))));
 }
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-    return typeof value === "object" && value !== null;
-}
+export abstract class BaseHarnessTransport<
+    TOptions extends BaseTransportOptions,
+> implements HarnessTransportLike {
+    protected readonly options: TOptions;
+    protected readonly backoffBaseMs: number;
+    protected readonly backoffMaxMs: number;
+    protected readonly healthyResetMs: number;
+    protected readonly handshakeTimeoutMs: number;
+    protected readonly probeTimeoutMs: number;
+    protected readonly commandTimeoutMs: number;
+    protected readonly random: () => number;
+    protected readonly now: () => number;
 
-function extractMessageData(event: unknown): string | undefined {
-    const raw = isRecord(event) && "data" in event ? event.data : event;
-    if (typeof raw === "string") {
-        return raw;
-    }
-    if (raw instanceof ArrayBuffer) {
-        return new TextDecoder().decode(new Uint8Array(raw));
-    }
-    if (ArrayBuffer.isView(raw)) {
-        return new TextDecoder().decode(new Uint8Array(raw.buffer, raw.byteOffset, raw.byteLength));
-    }
-    return undefined;
-}
+    protected state: ConnectionState = "disconnected";
+    protected lastError?: string;
+    protected desiredConnected = false;
+    protected attempt = 0;
+    protected generation = 0;
+    protected requestCounter = 0;
+    protected handshakeComplete = false;
 
-function extractCloseInfo(event: unknown): { code?: number; reason?: string } {
-    if (!isRecord(event)) {
-        return {};
-    }
-    const code = typeof event.code === "number" ? event.code : undefined;
-    const reason =
-        typeof event.reason === "string" && event.reason.length > 0 ? event.reason : undefined;
-    return { code, reason };
-}
+    protected reconnectTimer?: TimerHandle;
+    protected healthyTimer?: TimerHandle;
+    protected handshakeTimer?: TimerHandle;
 
-function extractErrorMessage(event: unknown): string | undefined {
-    if (event instanceof Error) {
-        return event.message;
-    }
-    if (!isRecord(event)) {
-        return undefined;
-    }
-    if (typeof event.message === "string" && event.message.length > 0) {
-        return event.message;
-    }
-    if (event.error instanceof Error && event.error.message.length > 0) {
-        return event.error.message;
-    }
-    return undefined;
-}
-
-function isAuthFailureClose(code?: number, reason?: string): boolean {
-    if (code === 4001 || code === 4401 || code === 4403) {
-        return true;
-    }
-    if (code === 1008 && reason !== undefined && /auth|unauth|forbid|token/iu.test(reason)) {
-        return true;
-    }
-    return false;
-}
-
-function isWsServerMessage(value: unknown): value is WsServerMessage {
-    if (!isRecord(value) || typeof value.type !== "string") {
-        return false;
-    }
-    switch (value.type) {
-        case "hello_ok":
-        case "shell_snapshot":
-        case "thread_snapshot":
-        case "event_delta":
-        case "command_ack":
-        case "command_error":
-        case "pong":
-            return true;
-        default:
-            return false;
-    }
-}
-
-export class ConnectionSupervisor implements HarnessTransportLike {
-    private readonly options: ConnectionSupervisorOptions;
-    private readonly webSocketFactory: WebSocketFactory;
-    private readonly backoffBaseMs: number;
-    private readonly backoffMaxMs: number;
-    private readonly healthyResetMs: number;
-    private readonly handshakeTimeoutMs: number;
-    private readonly probeTimeoutMs: number;
-    private readonly commandTimeoutMs: number;
-    private readonly random: () => number;
-    private readonly now: () => number;
-
-    private state: ConnectionState = "disconnected";
-    private lastError?: string;
-    private desiredConnected = false;
-    private attempt = 0;
-    private generation = 0;
-    private requestCounter = 0;
-
-    private socket?: WebSocketLike;
-    private detachSocket?: () => void;
-    private handshakeComplete = false;
-    private pendingSocketError?: string;
-
-    private reconnectTimer?: TimerHandle;
-    private healthyTimer?: TimerHandle;
-    private handshakeTimer?: TimerHandle;
-
-    private readonly pendingCommands = new Map<string, PendingCommand>();
-    private activeProbe?: ActiveProbe;
-
-    constructor(options: ConnectionSupervisorOptions) {
+    constructor(options: TOptions) {
         this.options = options;
-        this.webSocketFactory = options.webSocketFactory ?? createDefaultWebSocket;
         this.backoffBaseMs = options.backoffBaseMs ?? DEFAULT_BACKOFF_BASE_MS;
         this.backoffMaxMs = options.backoffMaxMs ?? DEFAULT_BACKOFF_MAX_MS;
         this.healthyResetMs = options.healthyResetMs ?? DEFAULT_HEALTHY_RESET_MS;
@@ -251,13 +186,129 @@ export class ConnectionSupervisor implements HarnessTransportLike {
     getState(): ConnectionState {
         return this.state;
     }
-
     getLastError(): string | undefined {
         return this.lastError;
     }
-
     getAttempt(): number {
         return this.attempt;
+    }
+
+    abstract connect(): void;
+    abstract disconnect(code?: number, reason?: string): void;
+    abstract probe(): Promise<boolean>;
+    abstract resubscribeShell(cursor?: ReplayCursor): boolean;
+    abstract subscribeThread(threadId: string, cursor?: ReplayCursor): boolean;
+    abstract unsubscribeThread(threadId: string): boolean;
+    abstract sendCommand(command: HarnessCommand, options?: SendCommandOptions): Promise<JsonValue>;
+    protected abstract reconnectNow(): void;
+
+    protected resolveUrl(): string {
+        return typeof this.options.url === "function" ? this.options.url() : this.options.url;
+    }
+
+    protected nextRequestId(prefix: string): string {
+        this.requestCounter += 1;
+        return `${prefix}_${this.requestCounter}_${Math.floor(this.random() * 1_000_000)
+            .toString(36)
+            .padStart(4, "0")}`;
+    }
+
+    protected sendInitialSubscriptions(): void {
+        this.resubscribeShell(this.options.getShellCursor?.());
+        const activeThread = this.options.getActiveThreadSubscription?.();
+        if (activeThread !== undefined) {
+            this.subscribeThread(activeThread.threadId, activeThread.cursor);
+        }
+    }
+
+    protected scheduleReconnect(reason: string): void {
+        this.clearTimer("reconnectTimer");
+        this.attempt += 1;
+        const delayMs = computeReconnectDelayMs(
+            this.attempt,
+            this.backoffBaseMs,
+            this.backoffMaxMs,
+            this.random,
+        );
+        this.transition("reconnecting", reason);
+        this.reconnectTimer = setTimeout(() => {
+            this.reconnectTimer = undefined;
+            if (this.desiredConnected) this.reconnectNow();
+        }, delayMs);
+    }
+
+    protected scheduleHealthyReset(): void {
+        this.clearTimer("healthyTimer");
+        const generation = this.generation;
+        this.healthyTimer = setTimeout(() => {
+            this.healthyTimer = undefined;
+            if (generation === this.generation && this.state === "connected") {
+                this.attempt = 0;
+            }
+        }, this.healthyResetMs);
+    }
+
+    protected clearTimer(key: "reconnectTimer" | "healthyTimer" | "handshakeTimer"): void {
+        const handle = this[key];
+        if (handle !== undefined) {
+            clearTimeout(handle);
+            this[key] = undefined;
+        }
+    }
+
+    protected clearAllTimers(): void {
+        this.clearTimer("reconnectTimer");
+        this.clearTimer("healthyTimer");
+        this.clearTimer("handshakeTimer");
+    }
+
+    protected transition(nextState: ConnectionState, error?: string): void {
+        if (this.state === nextState && this.lastError === error) return;
+        this.state = nextState;
+        this.lastError = error;
+        this.options.onStateChange?.(nextState, error);
+    }
+}
+
+const WS_SERVER_MESSAGE_TYPES = new Set([
+    "hello_ok",
+    "shell_snapshot",
+    "thread_snapshot",
+    "event_delta",
+    "command_ack",
+    "command_error",
+    "pong",
+]);
+
+function extractMessageData(event: unknown): string | undefined {
+    const raw = isRecord(event) && "data" in event ? event.data : event;
+    if (typeof raw === "string") return raw;
+    if (raw instanceof ArrayBuffer) return new TextDecoder().decode(new Uint8Array(raw));
+    if (ArrayBuffer.isView(raw)) {
+        return new TextDecoder().decode(new Uint8Array(raw.buffer, raw.byteOffset, raw.byteLength));
+    }
+    return undefined;
+}
+
+function extractWsErrorMessage(event: unknown): string | undefined {
+    if (event instanceof Error) return event.message;
+    if (!isRecord(event)) return undefined;
+    if (typeof event.message === "string" && event.message.length > 0) return event.message;
+    if (event.error instanceof Error && event.error.message.length > 0) return event.error.message;
+    return undefined;
+}
+
+export class ConnectionSupervisor extends BaseHarnessTransport<ConnectionSupervisorOptions> {
+    private readonly webSocketFactory: WebSocketFactory;
+    private socket?: WebSocketLike;
+    private detachSocket?: () => void;
+    private pendingSocketError?: string;
+    private readonly pendingCommands = new Map<string, PendingCommand>();
+    private activeProbe?: ActiveWsProbe;
+
+    constructor(options: ConnectionSupervisorOptions) {
+        super(options);
+        this.webSocketFactory = options.webSocketFactory ?? createDefaultWebSocket;
     }
 
     connect(): void {
@@ -265,7 +316,7 @@ export class ConnectionSupervisor implements HarnessTransportLike {
             return;
         }
         this.desiredConnected = true;
-        this.clearReconnectTimer();
+        this.clearTimer("reconnectTimer");
         this.openSocket();
     }
 
@@ -280,66 +331,44 @@ export class ConnectionSupervisor implements HarnessTransportLike {
     }
 
     probe(): Promise<boolean> {
-        if (!this.desiredConnected) {
-            return Promise.resolve(false);
-        }
-
+        if (!this.desiredConnected) return Promise.resolve(false);
         if (this.state === "reconnecting" && this.reconnectTimer !== undefined) {
-            // Foreground/network recovery while waiting on backoff: retry immediately.
-            this.clearReconnectTimer();
+            this.clearTimer("reconnectTimer");
             this.openSocket();
             return Promise.resolve(false);
         }
-
         if (
             this.state !== "connected" ||
             !this.handshakeComplete ||
-            this.socket === undefined ||
-            this.socket.readyState !== WS_READY_STATE_OPEN
+            this.socket?.readyState !== WS_READY_STATE_OPEN
         ) {
             return Promise.resolve(false);
         }
-
-        if (this.activeProbe !== undefined) {
-            return this.activeProbe.promise;
-        }
+        if (this.activeProbe !== undefined) return this.activeProbe.promise;
 
         const sentTs = this.now();
         let resolveProbe!: (healthy: boolean) => void;
         const promise = new Promise<boolean>((resolve) => {
             resolveProbe = resolve;
         });
-
         const probeGeneration = this.generation;
         const timer = setTimeout(() => {
-            if (this.activeProbe === undefined || this.generation !== probeGeneration) {
-                return;
-            }
+            if (this.activeProbe === undefined || this.generation !== probeGeneration) return;
             this.resolveProbe(false);
             this.replaceDeadSocket("Connection probe timed out.");
         }, this.probeTimeoutMs);
 
-        this.activeProbe = {
-            promise,
-            resolve: resolveProbe,
-            timer,
-            sentTs,
-        };
-
-        const sent = this.sendMessage({ type: "ping", ts: sentTs });
-        if (!sent) {
+        this.activeProbe = { promise, resolve: resolveProbe, timer, sentTs };
+        if (!this.sendMessage({ type: "ping", ts: sentTs })) {
             this.resolveProbe(false);
             this.replaceDeadSocket("Failed to send connection probe.");
             return Promise.resolve(false);
         }
-
         return promise;
     }
 
     sendMessage(message: WsClientMessage): boolean {
-        if (this.socket === undefined || this.socket.readyState !== WS_READY_STATE_OPEN) {
-            return false;
-        }
+        if (this.socket?.readyState !== WS_READY_STATE_OPEN) return false;
         try {
             this.socket.send(JSON.stringify(message));
             return true;
@@ -349,31 +378,17 @@ export class ConnectionSupervisor implements HarnessTransportLike {
     }
 
     resubscribeShell(cursor?: ReplayCursor): boolean {
-        if (this.state !== "connected" || !this.handshakeComplete) {
-            return false;
-        }
-        return this.sendMessage(
-            cursor === undefined
-                ? { type: "subscribe_shell" }
-                : { type: "subscribe_shell", cursor },
-        );
+        if (this.state !== "connected" || !this.handshakeComplete) return false;
+        return this.sendMessage({ type: "subscribe_shell", ...compactObj({ cursor }) });
     }
 
     subscribeThread(threadId: string, cursor?: ReplayCursor): boolean {
-        if (this.state !== "connected" || !this.handshakeComplete) {
-            return false;
-        }
-        return this.sendMessage(
-            cursor === undefined
-                ? { type: "subscribe_thread", threadId }
-                : { type: "subscribe_thread", threadId, cursor },
-        );
+        if (this.state !== "connected" || !this.handshakeComplete) return false;
+        return this.sendMessage({ type: "subscribe_thread", threadId, ...compactObj({ cursor }) });
     }
 
     unsubscribeThread(threadId: string): boolean {
-        if (this.state !== "connected" || !this.handshakeComplete) {
-            return false;
-        }
+        if (this.state !== "connected" || !this.handshakeComplete) return false;
         return this.sendMessage({ type: "unsubscribe_thread", threadId });
     }
 
@@ -381,8 +396,7 @@ export class ConnectionSupervisor implements HarnessTransportLike {
         if (
             this.state !== "connected" ||
             !this.handshakeComplete ||
-            this.socket === undefined ||
-            this.socket.readyState !== WS_READY_STATE_OPEN
+            this.socket?.readyState !== WS_READY_STATE_OPEN
         ) {
             return Promise.reject(
                 new Error(
@@ -390,11 +404,7 @@ export class ConnectionSupervisor implements HarnessTransportLike {
                 ),
             );
         }
-
-        this.requestCounter += 1;
-        const requestId = `cmd_${this.requestCounter}_${Math.floor(this.random() * 1_000_000)
-            .toString(36)
-            .padStart(4, "0")}`;
+        const requestId = this.nextRequestId("cmd");
         const timeoutMs = options?.timeoutMs ?? this.commandTimeoutMs;
 
         return new Promise<JsonValue>((resolve, reject) => {
@@ -409,13 +419,7 @@ export class ConnectionSupervisor implements HarnessTransportLike {
             }, timeoutMs);
 
             this.pendingCommands.set(requestId, { resolve, reject, timer });
-
-            const sent = this.sendMessage({
-                type: "command",
-                requestId,
-                command,
-            });
-            if (!sent) {
+            if (!this.sendMessage({ type: "command", requestId, command })) {
                 clearTimeout(timer);
                 this.pendingCommands.delete(requestId);
                 reject(new Error(`Failed to send command "${command.type}" (${requestId}).`));
@@ -423,14 +427,14 @@ export class ConnectionSupervisor implements HarnessTransportLike {
         });
     }
 
-    private resolveUrl(): string {
-        return typeof this.options.url === "function" ? this.options.url() : this.options.url;
+    protected reconnectNow(): void {
+        this.openSocket();
     }
 
     private openSocket(): void {
         this.teardownSocket(true, 1000, "Replacing socket");
-        this.clearHandshakeTimer();
-        this.clearHealthyTimer();
+        this.clearTimer("handshakeTimer");
+        this.clearTimer("healthyTimer");
         this.resolveProbe(false);
 
         const generation = ++this.generation;
@@ -442,18 +446,14 @@ export class ConnectionSupervisor implements HarnessTransportLike {
         try {
             socket = this.webSocketFactory(this.resolveUrl());
         } catch (error) {
-            const message = error instanceof Error ? error.message : String(error);
-            this.scheduleReconnect(message);
+            this.scheduleReconnect(error instanceof Error ? error.message : String(error));
             return;
         }
 
         this.socket = socket;
         let helloSent = false;
-
         const sendHello = (): void => {
-            if (generation !== this.generation || helloSent) {
-                return;
-            }
+            if (generation !== this.generation || helloSent) return;
             helloSent = true;
             const sent = this.sendMessage({
                 type: "hello",
@@ -461,44 +461,34 @@ export class ConnectionSupervisor implements HarnessTransportLike {
                 clientKind: this.options.clientKind ?? "web",
                 clientId: this.options.clientId,
             });
-            if (!sent) {
-                this.handleSocketLoss(generation, "Failed to send hello handshake.");
-            }
+            if (!sent) this.handleSocketLoss(generation, "Failed to send hello handshake.");
         };
 
-        const onOpen = (): void => {
-            sendHello();
-        };
-
+        const onOpen = (): void => sendHello();
         const onMessage = (event: unknown): void => {
-            if (generation !== this.generation) {
-                return;
-            }
-            this.handleRawMessage(event);
+            if (generation === this.generation) this.handleRawMessage(event);
         };
-
         const onError = (event: unknown): void => {
-            if (generation !== this.generation) {
-                return;
-            }
-            this.pendingSocketError = extractErrorMessage(event) ?? "WebSocket transport error.";
+            if (generation !== this.generation) return;
+            this.pendingSocketError = extractWsErrorMessage(event) ?? "WebSocket transport error.";
             if (socket.readyState === WS_READY_STATE_CLOSED) {
                 this.handleSocketClose(generation, { reason: this.pendingSocketError });
             }
         };
-
         const onClose = (event: unknown): void => {
-            if (generation !== this.generation) {
-                return;
-            }
-            this.handleSocketClose(generation, extractCloseInfo(event));
+            if (generation !== this.generation) return;
+            const code = isRecord(event) && typeof event.code === "number" ? event.code : undefined;
+            const reason =
+                isRecord(event) && typeof event.reason === "string" && event.reason.length > 0
+                    ? event.reason
+                    : undefined;
+            this.handleSocketClose(generation, { code, reason });
         };
 
         socket.addEventListener("open", onOpen);
         socket.addEventListener("message", onMessage);
         socket.addEventListener("error", onError);
         socket.addEventListener("close", onClose);
-
         this.detachSocket = () => {
             socket.removeEventListener("open", onOpen);
             socket.removeEventListener("message", onMessage);
@@ -507,196 +497,132 @@ export class ConnectionSupervisor implements HarnessTransportLike {
         };
 
         this.handshakeTimer = setTimeout(() => {
-            if (generation !== this.generation || this.handshakeComplete) {
-                return;
-            }
+            if (generation !== this.generation || this.handshakeComplete) return;
             this.handleSocketLoss(
                 generation,
                 `Handshake timed out after ${this.handshakeTimeoutMs}ms.`,
             );
         }, this.handshakeTimeoutMs);
 
-        if (socket.readyState === WS_READY_STATE_OPEN) {
-            sendHello();
-        }
+        if (socket.readyState === WS_READY_STATE_OPEN) sendHello();
     }
 
     private handleRawMessage(event: unknown): void {
         const text = extractMessageData(event);
-        if (text === undefined) {
-            return;
-        }
+        if (text === undefined) return;
         let parsed: unknown;
         try {
             parsed = JSON.parse(text);
         } catch {
             return;
         }
-        if (!isWsServerMessage(parsed)) {
+        if (
+            !isRecord(parsed) ||
+            typeof parsed.type !== "string" ||
+            !WS_SERVER_MESSAGE_TYPES.has(parsed.type)
+        ) {
             return;
         }
-
-        switch (parsed.type) {
-            case "hello_ok": {
-                this.clearHandshakeTimer();
+        const msg = parsed as WsServerMessage;
+        switch (msg.type) {
+            case "hello_ok":
+                this.clearTimer("handshakeTimer");
                 this.handshakeComplete = true;
                 this.transition("connected", undefined);
                 this.scheduleHealthyReset();
-                this.options.onHelloOk?.(parsed);
-                this.options.onMessage?.(parsed);
+                this.options.onHelloOk?.(msg);
+                this.options.onMessage?.(msg);
                 this.sendInitialSubscriptions();
                 return;
-            }
-            case "pong": {
+            case "pong":
                 if (
                     this.activeProbe !== undefined &&
-                    (parsed.ts === undefined || parsed.ts === this.activeProbe.sentTs)
+                    (msg.ts === undefined || msg.ts === this.activeProbe.sentTs)
                 ) {
                     this.resolveProbe(true);
                 }
-                this.options.onMessage?.(parsed);
+                this.options.onMessage?.(msg);
                 return;
-            }
-            case "command_ack": {
-                const pending = this.pendingCommands.get(parsed.requestId);
-                if (pending !== undefined) {
-                    clearTimeout(pending.timer);
-                    this.pendingCommands.delete(parsed.requestId);
-                    pending.resolve(parsed.result ?? null);
-                }
-                this.options.onMessage?.(parsed);
-                return;
-            }
+            case "command_ack":
             case "command_error": {
-                const pending = this.pendingCommands.get(parsed.requestId);
-                if (pending !== undefined) {
+                const pending = this.pendingCommands.get(msg.requestId);
+                if (pending) {
                     clearTimeout(pending.timer);
-                    this.pendingCommands.delete(parsed.requestId);
-                    pending.reject(
-                        new HarnessCommandError(
-                            parsed.code,
-                            parsed.message,
-                            parsed.requestId,
-                            parsed.detail,
-                        ),
-                    );
+                    this.pendingCommands.delete(msg.requestId);
+                    if (msg.type === "command_ack") pending.resolve(msg.result ?? null);
+                    else
+                        pending.reject(
+                            new HarnessCommandError(
+                                msg.code,
+                                msg.message,
+                                msg.requestId,
+                                msg.detail,
+                            ),
+                        );
                 }
-                this.options.onMessage?.(parsed);
+                this.options.onMessage?.(msg);
                 return;
             }
-            default: {
-                this.options.onMessage?.(parsed);
-                return;
-            }
-        }
-    }
-
-    private sendInitialSubscriptions(): void {
-        const shellCursor = this.options.getShellCursor?.();
-        this.resubscribeShell(shellCursor);
-
-        const activeThread = this.options.getActiveThreadSubscription?.();
-        if (activeThread !== undefined) {
-            this.subscribeThread(activeThread.threadId, activeThread.cursor);
+            default:
+                this.options.onMessage?.(msg);
         }
     }
 
     private handleSocketLoss(generation: number, reason: string): void {
-        if (generation !== this.generation) {
-            return;
-        }
+        if (generation !== this.generation) return;
         this.teardownSocket(true, 4000, reason);
         this.handleSocketClose(generation, { reason });
     }
 
-    private handleSocketClose(generation: number, info: { code?: number; reason?: string }): void {
-        if (generation !== this.generation) {
-            return;
-        }
-        this.clearHandshakeTimer();
-        this.clearHealthyTimer();
-        this.teardownSocket(false);
+    private resetActiveSocket(shouldClose: boolean, closeReason: string, rejectMsg: string): void {
+        this.clearTimer("handshakeTimer");
+        this.clearTimer("healthyTimer");
+        this.teardownSocket(
+            shouldClose,
+            shouldClose ? 4000 : undefined,
+            shouldClose ? closeReason : undefined,
+        );
         this.handshakeComplete = false;
         this.resolveProbe(false);
+        this.rejectAllPendingCommands(new Error(rejectMsg));
+    }
 
+    private handleSocketClose(generation: number, info: { code?: number; reason?: string }): void {
+        if (generation !== this.generation) return;
         const reason =
             info.reason ??
             this.pendingSocketError ??
             (info.code !== undefined ? `Socket closed (code ${info.code}).` : "Socket closed.");
         this.pendingSocketError = undefined;
+        this.resetActiveSocket(false, reason, `Connection lost before command ack: ${reason}`);
 
-        this.rejectAllPendingCommands(new Error(`Connection lost before command ack: ${reason}`));
-
-        if (isAuthFailureClose(info.code, info.reason)) {
+        if (isAuthFailureCloseCode(info.code, info.reason)) {
             this.desiredConnected = false;
-            this.clearReconnectTimer();
+            this.clearTimer("reconnectTimer");
             this.transition("auth_failed", reason);
             return;
         }
-
         if (!this.desiredConnected) {
             this.transition("disconnected", undefined);
             return;
         }
-
         this.scheduleReconnect(reason);
     }
 
     private replaceDeadSocket(reason: string): void {
-        this.clearHandshakeTimer();
-        this.clearHealthyTimer();
-        this.resolveProbe(false);
-        this.teardownSocket(true, 4000, reason);
-        this.handshakeComplete = false;
-        this.rejectAllPendingCommands(
-            new Error(`Connection replaced after probe failure: ${reason}`),
-        );
-
+        this.resetActiveSocket(true, reason, `Connection replaced after probe failure: ${reason}`);
         if (!this.desiredConnected) {
             this.transition("disconnected", undefined);
             return;
         }
-
         this.attempt += 1;
         this.lastError = reason;
-        this.clearReconnectTimer();
+        this.clearTimer("reconnectTimer");
         this.openSocket();
     }
 
-    private scheduleReconnect(reason: string): void {
-        this.clearReconnectTimer();
-        this.attempt += 1;
-        const delayMs = computeReconnectDelayMs(
-            this.attempt,
-            this.backoffBaseMs,
-            this.backoffMaxMs,
-            this.random,
-        );
-        this.transition("reconnecting", reason);
-        this.reconnectTimer = setTimeout(() => {
-            this.reconnectTimer = undefined;
-            if (!this.desiredConnected) {
-                return;
-            }
-            this.openSocket();
-        }, delayMs);
-    }
-
-    private scheduleHealthyReset(): void {
-        this.clearHealthyTimer();
-        const generation = this.generation;
-        this.healthyTimer = setTimeout(() => {
-            this.healthyTimer = undefined;
-            if (generation === this.generation && this.state === "connected") {
-                this.attempt = 0;
-            }
-        }, this.healthyResetMs);
-    }
-
     private resolveProbe(healthy: boolean): void {
-        if (this.activeProbe === undefined) {
-            return;
-        }
+        if (!this.activeProbe) return;
         const probe = this.activeProbe;
         this.activeProbe = undefined;
         clearTimeout(probe.timer);
@@ -704,10 +630,8 @@ export class ConnectionSupervisor implements HarnessTransportLike {
     }
 
     private rejectAllPendingCommands(error: Error): void {
-        if (this.pendingCommands.size === 0) {
-            return;
-        }
-        const entries = Array.from(this.pendingCommands.values());
+        if (this.pendingCommands.size === 0) return;
+        const entries = [...this.pendingCommands.values()];
         this.pendingCommands.clear();
         for (const entry of entries) {
             clearTimeout(entry.timer);
@@ -733,41 +657,5 @@ export class ConnectionSupervisor implements HarnessTransportLike {
                 // Ignore close failures on already-broken sockets.
             }
         }
-    }
-
-    private clearReconnectTimer(): void {
-        if (this.reconnectTimer !== undefined) {
-            clearTimeout(this.reconnectTimer);
-            this.reconnectTimer = undefined;
-        }
-    }
-
-    private clearHealthyTimer(): void {
-        if (this.healthyTimer !== undefined) {
-            clearTimeout(this.healthyTimer);
-            this.healthyTimer = undefined;
-        }
-    }
-
-    private clearHandshakeTimer(): void {
-        if (this.handshakeTimer !== undefined) {
-            clearTimeout(this.handshakeTimer);
-            this.handshakeTimer = undefined;
-        }
-    }
-
-    private clearAllTimers(): void {
-        this.clearReconnectTimer();
-        this.clearHealthyTimer();
-        this.clearHandshakeTimer();
-    }
-
-    private transition(nextState: ConnectionState, error?: string): void {
-        if (this.state === nextState && this.lastError === error) {
-            return;
-        }
-        this.state = nextState;
-        this.lastError = error;
-        this.options.onStateChange?.(nextState, error);
     }
 }

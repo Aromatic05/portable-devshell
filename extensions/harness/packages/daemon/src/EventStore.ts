@@ -3,397 +3,335 @@ import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 import { DatabaseSync, type SQLInputValue } from "node:sqlite";
 
-import {
-    DEFAULT_GLOBAL_SETTINGS,
-    type ApprovalProfile,
-    type ApprovalRecord,
-    type ApprovalStatus,
-    type BoardPostRecord,
-    type BotAdapterDescriptor,
-    type BotConfigRecord,
-    type BotPersona,
-    type BotStatusEntry,
-    type CapabilityBoundary,
-    type ChannelAdapterStatus,
-    type ChannelReplyMode,
-    type DiffCommentRecord,
-    type DiffFileRecord,
-    type DriverInstanceConfig,
-    type DriverKind,
-    type DriverStatusEntry,
-    type EventMatcher,
-    type EventWaitMatchMode,
-    type ExecutionMode,
-    type FavoriteModelRef,
-    type GlobalSettings,
-    type GlobalSettingsPatch,
-    type HarnessEvent,
-    type InstanceStatusEntry,
-    type InteractMode,
-    type JsonValue,
-    type MemoryRecord,
-    type MemoryScope,
-    type PermissionRule,
-    type PermissionRuleScope,
-    type ProjectAttachedEnvironment,
-    type ProjectRecord,
-    type ProjectScriptRecord,
-    type ReasoningEffort,
-    type RunState,
-    type ScheduleRecord,
-    type SessionChannelBinding,
-    type SessionRecord,
-    type ShellSnapshot,
-    type SlashCommandDescriptor,
-    type StepItem,
-    type StoredEventEnvelope,
-    type SuggestedPermissionRule,
-    type TargetSpec,
-    type ThreadDetailSnapshot,
-    type ThreadLifecycle,
-    type ThreadOrigin,
-    type ThreadPlanStep,
-    type ThreadRecord,
-    type TokenUsage,
-    type TriggerContextMode,
-    type TriggerRecord,
-    type TurnRecord,
-    type UserQuestionOption,
-    type UserQuestionRecord,
-    type UserQuestionStatus,
-} from "@portable-devshell/harness-contracts";
+import { DEFAULT_GLOBAL_SETTINGS } from "@portable-devshell/harness-contracts";
+import type * as C from "@portable-devshell/harness-contracts";
+import { compactObj } from "@portable-devshell/harness-driver-core";
 
 export interface EventStoreOptions {
     dbPath?: string;
     maxEvents?: number;
     env?: Readonly<Record<string, string | undefined>>;
 }
-
 export interface EventScope {
     projectId?: string;
     sid?: string;
     threadId?: string;
 }
-
 export interface ListEventsFilter {
     threadId?: string;
     sid?: string;
     projectId?: string;
     limit?: number;
 }
-
 export interface ListEventsResult {
     valid: boolean;
-    events: StoredEventEnvelope[];
+    events: C.StoredEventEnvelope[];
 }
-
 export interface ListPollEventsResult {
     valid: boolean;
-    events: StoredEventEnvelope[];
+    events: C.StoredEventEnvelope[];
     highestScannedSeq: number;
 }
-
 export interface SearchMemoriesQuery {
-    scope?: MemoryScope;
+    scope?: C.MemoryScope;
     projectId?: string;
     threadId?: string;
     query?: string;
     limit?: number;
+    includeInherited?: boolean;
 }
-
 export interface SearchThreadsFilter {
     projectId?: string;
     sid?: string;
     limit?: number;
 }
-
 export interface ShellRuntimeInfo {
-    drivers: DriverStatusEntry[];
-    instances: InstanceStatusEntry[];
-    channels: ChannelAdapterStatus[];
+    drivers: C.DriverStatusEntry[];
+    instances: C.InstanceStatusEntry[];
+    channels: C.ChannelAdapterStatus[];
     controlConnected: boolean;
-    skills?: readonly SlashCommandDescriptor[];
-    bots?: readonly BotStatusEntry[];
-    botAdapters?: readonly BotAdapterDescriptor[];
+    skills?: readonly C.SlashCommandDescriptor[];
+    bots?: readonly C.BotStatusEntry[];
+    botAdapters?: readonly C.BotAdapterDescriptor[];
 }
-
 export interface ThreadDetailExtras {
-    availableCommands?: readonly SlashCommandDescriptor[];
+    availableCommands?: readonly C.SlashCommandDescriptor[];
 }
-
-export type EventStoreListener = (envelope: StoredEventEnvelope) => void;
-
+export type EventStoreListener = (envelope: C.StoredEventEnvelope) => void;
 type DbRow = Record<string, unknown>;
-
-const ACTIVE_RUN_STATES: readonly RunState[] = [
+type ColKind = "s" | "s?" | "sr?" | "n" | "n?" | "b" | "b1" | "b?" | "bt" | "j" | "j?";
+type ParsedField = readonly [string, ColKind, string, string | undefined];
+interface EntitySchema {
+    readonly pk: string;
+    readonly skip: readonly string[];
+    readonly custom?: Readonly<Record<string, string>>;
+    readonly fields: readonly ParsedField[];
+}
+const ACTIVE_RUN_STATES: readonly C.RunState[] = [
     "queued",
     "starting",
     "running",
     "waiting_approval",
     "settling",
 ];
-
-const POLL_RELEVANT_EVENT_TYPES = ["thread.created", "turn.completed", "item.appended"] as const;
-
-const BUILTIN_DRIVER_IDS: ReadonlySet<string> = new Set([
+const POLL_RELEVANT_TYPES = ["thread.created", "turn.completed", "item.appended"] as const;
+const BUILTIN_DRIVER_IDS = new Set([
     "native-default",
     "claude-cli",
     "codex-cli",
     "agy-acp",
     "acp-generic",
 ]);
-
 const GLOBAL_SETTINGS_ROW_ID = "default";
 const MIGRATION_DRIVER_GLOBAL_DEFAULTS_V1 = "migrated_driver_global_defaults_v1";
 export const MAX_TOOL_CALL_OUTPUT_BYTES = 512 * 1024;
 const TOOL_OUTPUT_HEAD_BYTES = 64 * 1024;
 const TOOL_OUTPUT_TRUNCATION_MARKER =
     "\n... [tool output truncated to stay within 512KB cap] ...\n";
-
-function sliceUtf8Start(buf: Buffer, maxBytes: number): string {
-    if (buf.byteLength <= maxBytes) return buf.toString("utf8");
-    let end = maxBytes;
-    while (end > 0 && (buf[end]! & 0xc0) === 0x80) {
-        end -= 1;
-    }
-    return buf.subarray(0, end).toString("utf8");
+const str = (v: unknown): string => (typeof v === "string" ? v : "");
+const optStr = (v: unknown): string | undefined =>
+    typeof v === "string" && v.length > 0 ? v : undefined;
+const num = (v: unknown, fb = 0): number =>
+    typeof v === "number" && Number.isFinite(v) ? v : typeof v === "bigint" ? Number(v) : fb;
+const optNum = (v: unknown): number | undefined =>
+    typeof v === "number" && Number.isFinite(v) ? v : typeof v === "bigint" ? Number(v) : undefined;
+const json = <T>(v: unknown): T => JSON.parse(str(v)) as T;
+const optJson = <T>(v: unknown): T | undefined =>
+    typeof v === "string" && v.length > 0 ? (JSON.parse(v) as T) : undefined;
+const toJsonCol = (v: unknown): string | null => (v !== undefined ? JSON.stringify(v) : null);
+const escapeLike = (v: string): string => v.replace(/[\\%_]/gu, (ch) => `\\${ch}`);
+const snake = (k: string): string => k.replace(/[A-Z]/gu, (c) => `_${c.toLowerCase()}`);
+const toFtsQuery = (q: string): string =>
+    q
+        .replace(/[^\p{L}\p{N}_]+/gu, " ")
+        .trim()
+        .split(/\s+/u)
+        .filter(Boolean)
+        .map((t) => `"${t}"*`)
+        .join(" AND ");
+function buildSchema(
+    pk: string,
+    skipCsv: string,
+    spec: string,
+    custom?: Readonly<Record<string, string>>,
+): EntitySchema {
+    const fields: ParsedField[] = spec.split(/\s+/u).map((tok) => {
+        const [k, kind, colOverride, fb] = tok.split(":") as [string, ColKind, string?, string?];
+        const base = snake(k);
+        const col = colOverride || (kind === "j" || kind === "j?" ? `${base}_json` : base);
+        return [k, kind, col, fb];
+    });
+    return { pk, skip: skipCsv ? skipCsv.split(",") : [], fields, ...(custom ? { custom } : {}) };
 }
-
-function sliceUtf8End(buf: Buffer, maxBytes: number): string {
-    if (buf.byteLength <= maxBytes) return buf.toString("utf8");
-    let start = buf.byteLength - maxBytes;
-    while (start < buf.byteLength && (buf[start]! & 0xc0) === 0x80) {
-        start += 1;
+function encodeEntity(obj: object, schema: EntitySchema): Record<string, SQLInputValue> {
+    const src = obj as Record<string, unknown>;
+    const cols: Record<string, SQLInputValue> = {};
+    for (const [k, kind, col] of schema.fields) {
+        const v = src[k];
+        if (kind === "j" || kind === "j?") cols[col] = v !== undefined ? JSON.stringify(v) : null;
+        else if (kind === "b" || kind === "b1" || kind === "bt") cols[col] = v ? 1 : 0;
+        else if (kind === "b?") cols[col] = v === undefined ? null : v ? 1 : 0;
+        else cols[col] = (v as SQLInputValue | undefined) ?? null;
     }
+    return cols;
+}
+const DECODERS: Record<ColKind, (v: unknown, fb?: string) => unknown> = {
+    s: (v, fb) => (fb !== undefined ? (optStr(v) ?? fb) : str(v)),
+    "s?": optStr,
+    "sr?": (v) => (typeof v === "string" ? v : undefined),
+    n: (v) => num(v, 0),
+    "n?": optNum,
+    b: (v) => num(v, 0) !== 0,
+    b1: (v) => num(v, 1) !== 0,
+    "b?": (v) => (v !== null && v !== undefined ? num(v) !== 0 : undefined),
+    bt: (v) => (num(v, 0) !== 0 ? true : undefined),
+    j: json,
+    "j?": optJson,
+};
+function decodeEntity<T>(row: DbRow, schema: EntitySchema): T {
+    const out: Record<string, unknown> = {};
+    for (const [k, kind, col, fb] of schema.fields) {
+        const val = DECODERS[kind](row[col], fb);
+        if (val !== undefined) out[k] = val;
+    }
+    return out as T;
+}
+// Entity schema DSL (`field:kind[:colOverride[:fallback]]`):
+//   s   = required string (optional `:fallback`)    n  = number (default 0)
+//   s?  = optional non-empty string                 n? = optional finite number
+//   sr? = optional raw string (preserves "")        b  = boolean (default false)
+//   b1  = boolean (default true)                    b? = optional nullable boolean
+//   bt  = boolean omitted unless true               j  = required JSON column (`*_json`)
+//   j?  = optional JSON column (`*_json`)
+const SCHEMAS = {
+    projects: buildSchema(
+        "id",
+        "created_at",
+        "id:s name:s target:j defaultDriverInstanceId:s? gitWorktreeDefault:b? instructions:s? isScratch:bt defaultModel:s? defaultExecutionMode:s? defaultApprovalProfile:s? defaultReasoningEffort:s? allowedInstances:j? attachedEnvironments:j? worktreeBaseRef:s? approvalRules:j? scripts:j? createdAt:s updatedAt:s",
+    ),
+    sessions: buildSchema(
+        "sid",
+        "project_id,created_at",
+        "sid:s projectId:s title:s createdAt:s updatedAt:s archived:b",
+    ),
+    threads: buildSchema(
+        "id",
+        "sid,path,parent_thread_id,parent_path,origin,created_at",
+        "id:s sid:s projectId:s path:s parentThreadId:s? parentPath:s? origin:s lifecycle:s runState:s driverInstanceId:s driverKind:s model:s? executionMode:s target:j title:s externalSessionId:s? lastTurnId:s? pendingApprovalCount:n lastActivity:s? pinned:bt unread:bt reasoningEffort:s? approvalProfile:s? capabilityBoundary:j? contextWindow:n? totalTokens:n? latestInputTokens:n? latestCachedTokens:n? latestOutputTokens:n? compactionSummary:s? compactedUpToSeq:n? isBot:bt botPersona:j? planSteps:j? createdAt:s updatedAt:s",
+        { plan_steps_json: "COALESCE(excluded.plan_steps_json, threads.plan_steps_json)" },
+    ),
+    turns: buildSchema(
+        "id",
+        "thread_id,input_text,mode,started_at",
+        "id:s threadId:s state:s inputText:s mode:s reasoningEffort:s? approvalProfile:s? checkpointRef:s? error:s? tokenUsage:j? startedAt:s finishedAt:s?",
+    ),
+    queued_turns: buildSchema(
+        "id",
+        "thread_id,started_at",
+        "id:s threadId:s state:s inputText:s mode:s reasoningEffort:s? approvalProfile:s? startedAt:s",
+    ),
+    approvals: buildSchema(
+        "id",
+        "thread_id,thread_path,turn_id,source,tool_name,summary,input_json,suggested_rule_json,created_at",
+        "id:s threadId:s threadPath:s turnId:s? source:s toolName:s summary:s input:j? suggestedRule:j? status:s decision:s? reason:s? createdAt:s resolvedAt:s?",
+    ),
+    questions: buildSchema(
+        "id",
+        "thread_id,turn_id,source,prompt,header,options_json,multi_select,allow_free_text,created_at",
+        "id:s threadId:s turnId:s source:s prompt:s header:s? options:j? multiSelect:b? allowFreeText:b? status:s selectedOptionIds:j? answer:sr? createdAt:s resolvedAt:s?",
+    ),
+    permission_rules: buildSchema(
+        "id",
+        "created_at",
+        "id:s scope:s projectId:s? threadId:s? toolName:s pattern:s? action:s label:s? createdAt:s",
+    ),
+    memories: buildSchema(
+        "id",
+        "created_at",
+        "id:s scope:s projectId:s? threadId:s? key:s:mem_key title:s content:s tags:j sourceThreadPath:s? createdAt:s updatedAt:s",
+    ),
+    diff_comments: buildSchema(
+        "id",
+        "thread_id,file_path,line,created_at",
+        "id:s threadId:s filePath:s line:n body:s resolved:b createdAt:s",
+    ),
+    board_posts: buildSchema("id", "", "id:s sid:s authorPath:s title:s content:s createdAt:s"),
+    triggers: buildSchema(
+        "id",
+        "created_at",
+        "id:s threadId:s label:s enabled:b1 once:b match:s:match_mode:any matchers:j deliveryMode:s:delivery_mode:followUp contextMode:s:context_mode:shared prompt:s? callbackId:s? callbackSecret:s? nextFireAt:s? lastTriggeredAt:s? triggerCount:n lastError:s? createdAt:s updatedAt:s",
+    ),
+    channel_bindings: buildSchema(
+        "id",
+        "created_at",
+        "id:s threadId:s channelId:s label:s? targetChatId:s? allowedChatIds:j? inboundEnabled:b1 outboundEnabled:b1 replyMode:s:reply_mode:fallback createdAt:s updatedAt:s",
+    ),
+} as const satisfies Record<string, EntitySchema>;
+type SchemaTable = keyof typeof SCHEMAS;
+function sliceUtf8(buf: Buffer, maxBytes: number, fromEnd: boolean): string {
+    if (buf.byteLength <= maxBytes) return buf.toString("utf8");
+    if (!fromEnd) {
+        let end = maxBytes;
+        while (end > 0 && (buf[end]! & 0xc0) === 0x80) end -= 1;
+        return buf.subarray(0, end).toString("utf8");
+    }
+    let start = buf.byteLength - maxBytes;
+    while (start < buf.byteLength && (buf[start]! & 0xc0) === 0x80) start += 1;
     return buf.subarray(start).toString("utf8");
 }
-
 function capToolCallOutput(text: string): string {
     const buf = Buffer.from(text, "utf8");
-    if (buf.byteLength <= MAX_TOOL_CALL_OUTPUT_BYTES) {
-        return text;
-    }
+    if (buf.byteLength <= MAX_TOOL_CALL_OUTPUT_BYTES) return text;
     const markerBytes = Buffer.byteLength(TOOL_OUTPUT_TRUNCATION_MARKER, "utf8");
-    const headBudget = Math.min(TOOL_OUTPUT_HEAD_BYTES, MAX_TOOL_CALL_OUTPUT_BYTES - markerBytes);
-    const tailBudget = Math.max(0, MAX_TOOL_CALL_OUTPUT_BYTES - headBudget - markerBytes);
-    const head = sliceUtf8Start(buf, headBudget);
-    const tail = sliceUtf8End(buf, tailBudget);
-    return `${head}${TOOL_OUTPUT_TRUNCATION_MARKER}${tail}`;
+    const head = Math.min(TOOL_OUTPUT_HEAD_BYTES, MAX_TOOL_CALL_OUTPUT_BYTES - markerBytes);
+    const tail = Math.max(0, MAX_TOOL_CALL_OUTPUT_BYTES - head - markerBytes);
+    return `${sliceUtf8(buf, head, false)}${TOOL_OUTPUT_TRUNCATION_MARKER}${sliceUtf8(buf, tail, true)}`;
 }
-
 function mergeGlobalSettings(
-    raw: Partial<GlobalSettings> | undefined,
+    raw: Partial<C.GlobalSettings> | undefined,
     updatedAt?: string,
-): GlobalSettings {
-    const merged: GlobalSettings = {
-        ...DEFAULT_GLOBAL_SETTINGS,
-        ...(raw?.defaultApprovalProfile !== undefined
-            ? { defaultApprovalProfile: raw.defaultApprovalProfile }
-            : {}),
-        ...(raw?.defaultExecutionMode !== undefined
-            ? { defaultExecutionMode: raw.defaultExecutionMode }
-            : {}),
-        ...(raw?.toolDiscoveryMode !== undefined
-            ? { toolDiscoveryMode: raw.toolDiscoveryMode }
-            : {}),
-        ...(raw?.strictKeepWebSearch !== undefined
-            ? { strictKeepWebSearch: raw.strictKeepWebSearch }
-            : {}),
-        ...(raw?.enableProgrammaticToolCalling !== undefined
-            ? { enableProgrammaticToolCalling: raw.enableProgrammaticToolCalling }
-            : {}),
-        ...(raw?.defaultWorktree !== undefined ? { defaultWorktree: raw.defaultWorktree } : {}),
-        ...(raw?.autoCompactThresholdPct !== undefined
-            ? { autoCompactThresholdPct: raw.autoCompactThresholdPct }
-            : {}),
-        ...(raw?.sendShortcut !== undefined ? { sendShortcut: raw.sendShortcut } : {}),
-        ...(raw?.followUpBehavior !== undefined ? { followUpBehavior: raw.followUpBehavior } : {}),
-        ...(raw?.toolCallVisibility !== undefined
-            ? { toolCallVisibility: raw.toolCallVisibility }
-            : {}),
-        ...(raw?.notificationMode !== undefined ? { notificationMode: raw.notificationMode } : {}),
-        ...(raw?.notificationsOnlyWhenNeeded !== undefined
-            ? { notificationsOnlyWhenNeeded: raw.notificationsOnlyWhenNeeded }
-            : {}),
-        ...(raw?.confirmThreadDelete !== undefined
-            ? { confirmThreadDelete: raw.confirmThreadDelete }
-            : {}),
-        ...(raw?.confirmTerminalClose !== undefined
-            ? { confirmTerminalClose: raw.confirmTerminalClose }
-            : {}),
-        ...(raw?.chatWidth !== undefined ? { chatWidth: raw.chatWidth } : {}),
-        ...(raw?.diffLayout !== undefined ? { diffLayout: raw.diffLayout } : {}),
-        ...(raw?.diffIgnoreWhitespace !== undefined
-            ? { diffIgnoreWhitespace: raw.diffIgnoreWhitespace }
-            : {}),
-        ...(raw?.wordWrap !== undefined ? { wordWrap: raw.wordWrap } : {}),
-        ...(raw?.timestampFormat !== undefined ? { timestampFormat: raw.timestampFormat } : {}),
-        ...(updatedAt !== undefined
-            ? { updatedAt }
-            : raw?.updatedAt !== undefined
-              ? { updatedAt: raw.updatedAt }
-              : {}),
-    };
-    return merged;
-}
-
-function asString(value: unknown): string {
-    return typeof value === "string" ? value : "";
-}
-
-function asOptionalString(value: unknown): string | undefined {
-    return typeof value === "string" && value.length > 0 ? value : undefined;
-}
-
-function asNumber(value: unknown, fallback = 0): number {
-    if (typeof value === "number" && Number.isFinite(value)) return value;
-    if (typeof value === "bigint") return Number(value);
-    return fallback;
-}
-
-function asOptionalNumber(value: unknown): number | undefined {
-    if (typeof value === "number" && Number.isFinite(value)) return value;
-    if (typeof value === "bigint") return Number(value);
-    return undefined;
-}
-
-function parseJson<T>(raw: unknown): T {
-    return JSON.parse(asString(raw)) as T;
-}
-
-function parseOptionalJson<T>(raw: unknown): T | undefined {
-    if (typeof raw !== "string" || raw.length === 0) return undefined;
-    return JSON.parse(raw) as T;
-}
-
-function escapeLikePattern(value: string): string {
-    return value.replace(/[\\%_]/gu, (ch) => `\\${ch}`);
-}
-
-function toFtsQuery(query: string): string {
-    const normalized = query.replace(/[^\p{L}\p{N}_]+/gu, " ").trim();
-    if (normalized.length === 0) return "";
-    const tokens = normalized.split(/\s+/u).filter((token) => token.length > 0);
-    if (tokens.length === 0) return "";
-    return tokens.map((token) => `"${token}"*`).join(" AND ");
-}
-
-function applyItemDelta(
-    item: StepItem,
-    event: Extract<HarnessEvent, { type: "item.delta" }>,
-): StepItem {
-    switch (item.kind) {
-        case "assistant_message":
-        case "thinking":
-            return {
-                ...item,
-                text:
-                    event.field === "text" && event.delta !== undefined
-                        ? `${item.text}${event.delta}`
-                        : item.text,
-                ...(event.streaming !== undefined ? { streaming: event.streaming } : {}),
-            };
-        case "user_message":
-        case "system_notice":
-            return event.field === "text" && event.delta !== undefined
-                ? { ...item, text: `${item.text}${event.delta}` }
-                : item;
-        case "tool_call":
-            return {
-                ...item,
-                output:
-                    (event.field === "output" || event.field === "text") &&
-                    event.delta !== undefined
-                        ? capToolCallOutput(
-                              event.replace === true
-                                  ? event.delta
-                                  : `${item.output ?? ""}${event.delta}`,
-                          )
-                        : item.output,
-                status: event.status ?? item.status,
-                error:
-                    event.error !== undefined
-                        ? event.error
-                        : event.field === "error" && event.delta !== undefined
-                          ? `${item.error ?? ""}${event.delta}`
-                          : item.error,
-                durationMs: event.durationMs ?? item.durationMs,
-            };
-        default:
-            return item;
-    }
-}
-
-function getDriverCanonicalRank(config: DriverInstanceConfig): number {
-    switch (config.driver) {
-        case "native":
-            return 0;
-        case "codex":
-            return 1;
-        case "claude":
-            return 2;
-        case "acp": {
-            const lowerId = config.id.toLowerCase();
-            const lowerName = config.name.toLowerCase();
-            const lowerCmd = (config.command ?? "").toLowerCase();
-            if (
-                lowerId.includes("agy") ||
-                lowerCmd === "agy" ||
-                lowerName.includes("agy") ||
-                lowerName.includes("antigravity")
-            ) {
-                return 3;
-            }
-            return 4;
+): C.GlobalSettings {
+    const out: Record<string, unknown> = { ...DEFAULT_GLOBAL_SETTINGS };
+    if (raw) {
+        for (const key of Object.keys(DEFAULT_GLOBAL_SETTINGS) as Array<keyof C.GlobalSettings>) {
+            if (raw[key] !== undefined) out[key] = raw[key];
         }
-        default:
-            return 5;
     }
+    const ts = updatedAt ?? raw?.updatedAt;
+    if (ts !== undefined) out.updatedAt = ts;
+    return out as unknown as C.GlobalSettings;
 }
-
-export function compareDriverConfigs(a: DriverInstanceConfig, b: DriverInstanceConfig): number {
-    if (a.enabled !== b.enabled) {
-        return a.enabled ? -1 : 1;
+function applyItemDelta(
+    item: C.StepItem,
+    ev: Extract<C.HarnessEvent, { type: "item.delta" }>,
+): C.StepItem {
+    if (item.kind === "assistant_message" || item.kind === "thinking") {
+        return {
+            ...item,
+            text:
+                ev.field === "text" && ev.delta !== undefined
+                    ? `${item.text}${ev.delta}`
+                    : item.text,
+            ...compactObj({ streaming: ev.streaming }),
+        };
     }
-    const rankDiff = getDriverCanonicalRank(a) - getDriverCanonicalRank(b);
-    if (rankDiff !== 0) {
-        return rankDiff;
+    if (item.kind === "user_message" || item.kind === "system_notice") {
+        return ev.field === "text" && ev.delta !== undefined
+            ? { ...item, text: `${item.text}${ev.delta}` }
+            : item;
     }
-    const nameDiff = a.name.localeCompare(b.name);
-    if (nameDiff !== 0) {
-        return nameDiff;
+    if (item.kind === "tool_call") {
+        return {
+            ...item,
+            output:
+                (ev.field === "output" || ev.field === "text") && ev.delta !== undefined
+                    ? capToolCallOutput(ev.replace ? ev.delta : `${item.output ?? ""}${ev.delta}`)
+                    : item.output,
+            status: ev.status ?? item.status,
+            error:
+                ev.error !== undefined
+                    ? ev.error
+                    : ev.field === "error" && ev.delta !== undefined
+                      ? `${item.error ?? ""}${ev.delta}`
+                      : item.error,
+            durationMs: ev.durationMs ?? item.durationMs,
+        };
     }
-    return a.id.localeCompare(b.id);
+    return item;
 }
-
-export function orderDriverConfigs(
-    configs: readonly DriverInstanceConfig[],
-): DriverInstanceConfig[] {
-    return [...configs].sort(compareDriverConfigs);
+function driverRank(c: C.DriverInstanceConfig): number {
+    if (c.driver === "native") return 0;
+    if (c.driver === "codex") return 1;
+    if (c.driver === "claude") return 2;
+    if (c.driver === "acp") {
+        const s = `${c.id} ${c.name} ${c.command ?? ""}`.toLowerCase();
+        return s.includes("agy") || s.includes("antigravity") ? 3 : 4;
+    }
+    return 5;
 }
-
-export function orderDriverStatuses(entries: readonly DriverStatusEntry[]): DriverStatusEntry[] {
-    return [...entries].sort((a, b) => compareDriverConfigs(a.config, b.config));
-}
-
+export const compareDriverConfigs = (
+    a: C.DriverInstanceConfig,
+    b: C.DriverInstanceConfig,
+): number =>
+    a.enabled !== b.enabled
+        ? a.enabled
+            ? -1
+            : 1
+        : driverRank(a) - driverRank(b) || a.name.localeCompare(b.name) || a.id.localeCompare(b.id);
+export const orderDriverConfigs = (
+    configs: readonly C.DriverInstanceConfig[],
+): C.DriverInstanceConfig[] => [...configs].sort(compareDriverConfigs);
+export const orderDriverStatuses = (
+    entries: readonly C.DriverStatusEntry[],
+): C.DriverStatusEntry[] => [...entries].sort((a, b) => compareDriverConfigs(a.config, b.config));
 export function buildDefaultDriverConfigs(
     env: Readonly<Record<string, string | undefined>>,
-): DriverInstanceConfig[] {
-    const hasAromaticKey = Boolean(env.AROMATIC_API_KEY && env.AROMATIC_API_KEY.trim().length > 0);
-    const hasOpenAiKey = Boolean(env.OPENAI_API_KEY && env.OPENAI_API_KEY.trim().length > 0);
-    const hasAnthropicKey = Boolean(
-        env.ANTHROPIC_API_KEY && env.ANTHROPIC_API_KEY.trim().length > 0,
-    );
-    const aromaticBaseUrl = env.AROMATIC_BASE_URL?.trim() || undefined;
-    const openAiBaseUrl = env.OPENAI_BASE_URL?.trim() || undefined;
-    const anthropicBaseUrl = env.ANTHROPIC_BASE_URL?.trim() || undefined;
-    const nativeDefault: DriverInstanceConfig = hasAromaticKey
+): C.DriverInstanceConfig[] {
+    const base = { id: "native-default", driver: "native" as const, enabled: true };
+    const native: C.DriverInstanceConfig = env.AROMATIC_API_KEY?.trim()
         ? {
-              id: "native-default",
+              ...base,
               name: "Native (Aromatic)",
-              driver: "native",
-              enabled: true,
-              ...(aromaticBaseUrl !== undefined ? { apiBaseUrl: aromaticBaseUrl } : {}),
               apiProtocol: "openai-responses",
               envKeys: ["AROMATIC_API_KEY", "OPENAI_API_KEY"],
               accountTag: "AR",
@@ -406,40 +344,37 @@ export function buildDefaultDriverConfigs(
                   "k3.1-pro",
                   "qwen4-max-preview",
               ],
+              ...compactObj({ apiBaseUrl: env.AROMATIC_BASE_URL?.trim() || undefined }),
           }
-        : hasOpenAiKey
-          ? {
-                id: "native-default",
+        : env.OPENAI_API_KEY?.trim() || env.ANTHROPIC_API_KEY?.trim()
+          ? (() => {
+                const oa = Boolean(env.OPENAI_API_KEY?.trim());
+                return {
+                    ...base,
+                    name: "Native Agent (Default)",
+                    apiProtocol: oa
+                        ? ("openai-responses" as const)
+                        : ("anthropic-messages" as const),
+                    model: oa ? "gpt-5.4" : "claude-sonnet-4-6",
+                    models: oa
+                        ? ["gpt-5.4", "claude-sonnet-4-6", "native-mock"]
+                        : ["claude-sonnet-4-6", "gpt-5.4", "native-mock"],
+                    ...compactObj({
+                        apiBaseUrl:
+                            (oa ? env.OPENAI_BASE_URL : env.ANTHROPIC_BASE_URL)?.trim() ||
+                            undefined,
+                    }),
+                };
+            })()
+          : {
+                ...base,
                 name: "Native Agent (Default)",
-                driver: "native",
-                enabled: true,
-                ...(openAiBaseUrl !== undefined ? { apiBaseUrl: openAiBaseUrl } : {}),
-                apiProtocol: "openai-responses",
-                model: "gpt-5.4",
-                models: ["gpt-5.4", "claude-sonnet-4-6", "native-mock"],
-            }
-          : hasAnthropicKey
-            ? {
-                  id: "native-default",
-                  name: "Native Agent (Default)",
-                  driver: "native",
-                  enabled: true,
-                  ...(anthropicBaseUrl !== undefined ? { apiBaseUrl: anthropicBaseUrl } : {}),
-                  apiProtocol: "anthropic-messages",
-                  model: "claude-sonnet-4-6",
-                  models: ["claude-sonnet-4-6", "gpt-5.4", "native-mock"],
-              }
-            : {
-                  id: "native-default",
-                  name: "Native Agent (Default)",
-                  driver: "native",
-                  enabled: true,
-                  apiProtocol: "mock",
-                  model: "native-mock",
-                  models: ["native-mock", "gpt-5.4", "claude-sonnet-4-6"],
-              };
+                apiProtocol: "mock",
+                model: "native-mock",
+                models: ["native-mock", "gpt-5.4", "claude-sonnet-4-6"],
+            };
     return [
-        nativeDefault,
+        native,
         {
             id: "claude-cli",
             name: "Claude Code CLI",
@@ -447,13 +382,7 @@ export function buildDefaultDriverConfigs(
             enabled: true,
             command: "claude",
         },
-        {
-            id: "codex-cli",
-            name: "Codex CLI",
-            driver: "codex",
-            enabled: true,
-            command: "codex",
-        },
+        { id: "codex-cli", name: "Codex CLI", driver: "codex", enabled: true, command: "codex" },
         {
             id: "agy-acp",
             name: "Antigravity (agy)",
@@ -473,6 +402,56 @@ export function buildDefaultDriverConfigs(
         },
     ];
 }
+const COLUMN_MIGRATIONS =
+    "projects:is_scratch:INTEGER NOT NULL DEFAULT 0|projects:default_model:TEXT|projects:default_execution_mode:TEXT|projects:default_approval_profile:TEXT|projects:default_reasoning_effort:TEXT|projects:allowed_instances_json:TEXT|projects:attached_environments_json:TEXT|projects:worktree_base_ref:TEXT|projects:approval_rules_json:TEXT|projects:scripts_json:TEXT|threads:pinned:INTEGER NOT NULL DEFAULT 0|threads:unread:INTEGER NOT NULL DEFAULT 0|threads:reasoning_effort:TEXT|threads:approval_profile:TEXT|threads:capability_boundary_json:TEXT|threads:context_window:INTEGER|threads:total_tokens:INTEGER|threads:latest_input_tokens:INTEGER|threads:latest_cached_tokens:INTEGER|threads:latest_output_tokens:INTEGER|threads:available_commands_json:TEXT|threads:compaction_summary:TEXT|threads:compacted_up_to_seq:INTEGER|threads:is_bot:INTEGER NOT NULL DEFAULT 0|threads:bot_persona_json:TEXT|threads:plan_steps_json:TEXT|turns:reasoning_effort:TEXT|turns:approval_profile:TEXT|approvals:suggested_rule_json:TEXT"
+        .split("|")
+        .map((s) => s.split(":") as [string, string, string]);
+const SCHEMA_DDL = `
+CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS events (seq INTEGER PRIMARY KEY, event_log_id TEXT NOT NULL, timestamp TEXT NOT NULL, project_id TEXT, sid TEXT, thread_id TEXT, event_type TEXT NOT NULL, payload TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS idx_events_thread_seq ON events(thread_id, seq);
+CREATE INDEX IF NOT EXISTS idx_events_sid_seq ON events(sid, seq);
+CREATE INDEX IF NOT EXISTS idx_events_thread_type_seq ON events(thread_id, event_type, seq);
+CREATE TABLE IF NOT EXISTS projects (id TEXT PRIMARY KEY, name TEXT NOT NULL, target_json TEXT NOT NULL, default_driver_instance_id TEXT, git_worktree_default INTEGER, instructions TEXT, is_scratch INTEGER NOT NULL DEFAULT 0, default_model TEXT, default_execution_mode TEXT, default_approval_profile TEXT, default_reasoning_effort TEXT, allowed_instances_json TEXT, attached_environments_json TEXT, worktree_base_ref TEXT, approval_rules_json TEXT, scripts_json TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS sessions (sid TEXT PRIMARY KEY, project_id TEXT NOT NULL, title TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL, archived INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS threads (id TEXT PRIMARY KEY, sid TEXT NOT NULL, project_id TEXT NOT NULL, path TEXT NOT NULL, parent_thread_id TEXT, parent_path TEXT, origin TEXT NOT NULL, lifecycle TEXT NOT NULL, run_state TEXT NOT NULL, driver_instance_id TEXT NOT NULL, driver_kind TEXT NOT NULL, model TEXT, execution_mode TEXT NOT NULL, target_json TEXT NOT NULL, title TEXT NOT NULL, external_session_id TEXT, last_turn_id TEXT, pending_approval_count INTEGER NOT NULL DEFAULT 0, last_activity TEXT, pinned INTEGER NOT NULL DEFAULT 0, unread INTEGER NOT NULL DEFAULT 0, reasoning_effort TEXT, approval_profile TEXT, capability_boundary_json TEXT, context_window INTEGER, total_tokens INTEGER, latest_input_tokens INTEGER, latest_cached_tokens INTEGER, latest_output_tokens INTEGER, available_commands_json TEXT, compaction_summary TEXT, compacted_up_to_seq INTEGER, is_bot INTEGER NOT NULL DEFAULT 0, bot_persona_json TEXT, plan_steps_json TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS idx_threads_sid_path ON threads(sid, path);
+CREATE INDEX IF NOT EXISTS idx_threads_parent ON threads(parent_thread_id);
+CREATE INDEX IF NOT EXISTS idx_threads_project ON threads(project_id);
+CREATE TABLE IF NOT EXISTS turns (id TEXT PRIMARY KEY, thread_id TEXT NOT NULL, state TEXT NOT NULL, input_text TEXT NOT NULL, mode TEXT NOT NULL, reasoning_effort TEXT, approval_profile TEXT, checkpoint_ref TEXT, error TEXT, token_usage_json TEXT, started_at TEXT NOT NULL, finished_at TEXT);
+CREATE INDEX IF NOT EXISTS idx_turns_thread ON turns(thread_id, started_at);
+CREATE TABLE IF NOT EXISTS queued_turns (id TEXT PRIMARY KEY, thread_id TEXT NOT NULL, state TEXT NOT NULL, input_text TEXT NOT NULL, mode TEXT NOT NULL, reasoning_effort TEXT, approval_profile TEXT, started_at TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS idx_queued_turns_thread ON queued_turns(thread_id, started_at);
+CREATE TABLE IF NOT EXISTS items (id TEXT PRIMARY KEY, thread_id TEXT NOT NULL, turn_id TEXT, seq INTEGER NOT NULL, kind TEXT NOT NULL, payload_json TEXT NOT NULL, created_at TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS idx_items_thread_seq ON items(thread_id, seq);
+CREATE TABLE IF NOT EXISTS approvals (id TEXT PRIMARY KEY, thread_id TEXT NOT NULL, thread_path TEXT NOT NULL, turn_id TEXT, source TEXT NOT NULL, tool_name TEXT NOT NULL, summary TEXT NOT NULL, input_json TEXT, suggested_rule_json TEXT, status TEXT NOT NULL, decision TEXT, reason TEXT, created_at TEXT NOT NULL, resolved_at TEXT);
+CREATE INDEX IF NOT EXISTS idx_approvals_status ON approvals(status);
+CREATE INDEX IF NOT EXISTS idx_approvals_thread ON approvals(thread_id, status);
+CREATE TABLE IF NOT EXISTS questions (id TEXT PRIMARY KEY, thread_id TEXT NOT NULL, turn_id TEXT NOT NULL, source TEXT NOT NULL, prompt TEXT NOT NULL, header TEXT, options_json TEXT, multi_select INTEGER, allow_free_text INTEGER, status TEXT NOT NULL, selected_option_ids_json TEXT, answer TEXT, created_at TEXT NOT NULL, resolved_at TEXT);
+CREATE INDEX IF NOT EXISTS idx_questions_status ON questions(status);
+CREATE INDEX IF NOT EXISTS idx_questions_thread ON questions(thread_id, status);
+CREATE TABLE IF NOT EXISTS permission_rules (id TEXT PRIMARY KEY, scope TEXT NOT NULL, project_id TEXT, thread_id TEXT, tool_name TEXT NOT NULL, pattern TEXT, action TEXT NOT NULL, label TEXT, created_at TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS idx_permission_rules_scope ON permission_rules(scope, project_id, thread_id);
+CREATE TABLE IF NOT EXISTS favorite_models (driver_instance_id TEXT NOT NULL, model TEXT NOT NULL, created_at TEXT NOT NULL, PRIMARY KEY (driver_instance_id, model));
+CREATE TABLE IF NOT EXISTS memories (id TEXT PRIMARY KEY, scope TEXT NOT NULL, project_id TEXT, thread_id TEXT, mem_key TEXT NOT NULL, title TEXT NOT NULL, content TEXT NOT NULL, tags_json TEXT NOT NULL, source_thread_path TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS idx_memories_scope ON memories(scope, project_id, thread_id);
+CREATE INDEX IF NOT EXISTS idx_memories_key ON memories(scope, mem_key);
+CREATE TABLE IF NOT EXISTS board_posts (id TEXT PRIMARY KEY, sid TEXT NOT NULL, author_path TEXT NOT NULL, title TEXT NOT NULL, content TEXT NOT NULL, created_at TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS idx_board_posts_sid ON board_posts(sid, created_at);
+CREATE TABLE IF NOT EXISTS diff_comments (id TEXT PRIMARY KEY, thread_id TEXT NOT NULL, file_path TEXT NOT NULL, line INTEGER NOT NULL, body TEXT NOT NULL, resolved INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS idx_diff_comments_thread ON diff_comments(thread_id, created_at);
+CREATE TABLE IF NOT EXISTS drivers (id TEXT PRIMARY KEY, config_json TEXT NOT NULL, updated_at TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS idempotency_keys (key TEXT PRIMARY KEY, result_json TEXT NOT NULL, created_at TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS global_settings (id TEXT PRIMARY KEY, settings_json TEXT NOT NULL, updated_at TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS bots (id TEXT PRIMARY KEY, config_json TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS triggers (id TEXT PRIMARY KEY, thread_id TEXT NOT NULL, label TEXT NOT NULL, enabled INTEGER NOT NULL DEFAULT 1, once INTEGER NOT NULL DEFAULT 0, match_mode TEXT NOT NULL DEFAULT 'any', matchers_json TEXT NOT NULL, delivery_mode TEXT NOT NULL DEFAULT 'followUp', context_mode TEXT NOT NULL DEFAULT 'shared', prompt TEXT, callback_id TEXT, callback_secret TEXT, next_fire_at TEXT, last_triggered_at TEXT, trigger_count INTEGER NOT NULL DEFAULT 0, last_error TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS idx_triggers_thread ON triggers(thread_id);
+CREATE INDEX IF NOT EXISTS idx_triggers_callback ON triggers(callback_id);
+CREATE INDEX IF NOT EXISTS idx_triggers_enabled ON triggers(enabled, next_fire_at);
+CREATE TABLE IF NOT EXISTS channel_bindings (id TEXT PRIMARY KEY, thread_id TEXT NOT NULL, channel_id TEXT NOT NULL, label TEXT, target_chat_id TEXT, allowed_chat_ids_json TEXT, inbound_enabled INTEGER NOT NULL DEFAULT 1, outbound_enabled INTEGER NOT NULL DEFAULT 1, reply_mode TEXT NOT NULL DEFAULT 'fallback', created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS idx_channel_bindings_thread ON channel_bindings(thread_id);
+CREATE INDEX IF NOT EXISTS idx_channel_bindings_channel ON channel_bindings(channel_id);
+`;
 
 export class EventStore {
     readonly #db: DatabaseSync;
@@ -482,264 +461,166 @@ export class EventStore {
     #seq = 0;
     #ftsAvailable = false;
     #closed = false;
-
     constructor(options: EventStoreOptions = {}) {
         const dbPath = options.dbPath ?? ":memory:";
-        if (dbPath !== ":memory:") {
-            mkdirSync(dirname(dbPath), { recursive: true });
-        }
+        if (dbPath !== ":memory:") mkdirSync(dirname(dbPath), { recursive: true });
         this.#maxEvents = options.maxEvents ?? 50_000;
         this.#db = new DatabaseSync(dbPath);
-        this.#db.exec("PRAGMA busy_timeout = 5000;");
-        this.#db.exec("PRAGMA journal_mode = WAL;");
-        this.#db.exec("PRAGMA synchronous = NORMAL;");
-        this.#db.exec("PRAGMA foreign_keys = ON;");
+        this.#db.exec(
+            "PRAGMA busy_timeout = 5000; PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA foreign_keys = ON;",
+        );
         this.#initSchema();
         this.#loadMeta();
         this.#seedDefaultDrivers(options.env ?? process.env);
         this.#migrateBuiltinDriverGlobalDefaults();
     }
-
     get eventLogId(): string {
         return this.#eventLogId;
     }
-
     get latestSeq(): number {
         return this.#seq;
     }
-
     subscribe(listener: EventStoreListener): () => void {
         this.#listeners.add(listener);
-        return () => {
-            this.#listeners.delete(listener);
-        };
+        return () => this.#listeners.delete(listener);
     }
-
     getOldestAvailableSeq(): number | undefined {
-        const row = this.#db.prepare("SELECT MIN(seq) AS min_seq FROM events").get() as
-            DbRow | undefined;
-        if (!row || row.min_seq === null || row.min_seq === undefined) {
-            return undefined;
-        }
-        return asNumber(row.min_seq);
+        const row = this.#get("SELECT MIN(seq) AS min_seq FROM events");
+        return row?.min_seq !== null && row?.min_seq !== undefined ? num(row.min_seq) : undefined;
     }
-
-    appendEvent(event: HarnessEvent, scope: EventScope = {}): StoredEventEnvelope {
+    appendEvent(event: C.HarnessEvent, scope: EventScope = {}): C.StoredEventEnvelope {
         const timestamp = new Date().toISOString();
-        const derivedScope = this.#deriveScope(event, scope);
-
-        this.#db.exec("BEGIN IMMEDIATE");
-        let envelope: StoredEventEnvelope;
-        try {
+        const derived = this.#deriveScope(event, scope);
+        let envelope!: C.StoredEventEnvelope;
+        this.#tx(() => {
             const nextSeq = this.#seq + 1;
             envelope = {
                 seq: nextSeq,
                 eventLogId: this.#eventLogId,
                 timestamp,
-                ...(derivedScope.projectId !== undefined
-                    ? { projectId: derivedScope.projectId }
-                    : {}),
-                ...(derivedScope.sid !== undefined ? { sid: derivedScope.sid } : {}),
-                ...(derivedScope.threadId !== undefined ? { threadId: derivedScope.threadId } : {}),
+                ...compactObj({
+                    projectId: derived.projectId,
+                    sid: derived.sid,
+                    threadId: derived.threadId,
+                }),
                 event,
             };
-
-            this.#db
-                .prepare(
-                    `INSERT INTO events (seq, event_log_id, timestamp, project_id, sid, thread_id, event_type, payload)
-                     VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-                )
-                .run(
-                    envelope.seq,
-                    envelope.eventLogId,
-                    envelope.timestamp,
-                    envelope.projectId ?? null,
-                    envelope.sid ?? null,
-                    envelope.threadId ?? null,
-                    event.type,
-                    JSON.stringify(event),
-                );
-
-            this.#db
-                .prepare(
-                    `INSERT INTO meta (key, value) VALUES ('last_seq', ?)
-                     ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
-                )
-                .run(String(nextSeq));
-
+            this.#run(
+                "INSERT INTO events (seq, event_log_id, timestamp, project_id, sid, thread_id, event_type, payload) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                envelope.seq,
+                envelope.eventLogId,
+                envelope.timestamp,
+                envelope.projectId ?? null,
+                envelope.sid ?? null,
+                envelope.threadId ?? null,
+                event.type,
+                JSON.stringify(event),
+            );
+            this.#setMeta("last_seq", String(nextSeq));
             this.#applyProjection(event, envelope);
-
-            this.#db.exec("COMMIT");
             this.#seq = nextSeq;
-        } catch (error) {
-            try {
-                this.#db.exec("ROLLBACK");
-            } catch {
-                // Ignore rollback failure when transaction already aborted.
-            }
-            throw error;
-        }
-
+        });
         if (this.#maxEvents > 0 && this.#seq % 1000 === 0) {
             this.pruneOldEvents(this.#maxEvents);
             this.pruneOldIdempotencyKeys(2_000);
         }
-
         for (const listener of this.#listeners) {
             try {
                 listener(envelope);
             } catch {
-                // Listener exceptions must never break committed store notifications.
+                // isolate listener errors
             }
         }
-
         return envelope;
     }
-
     pruneOldEvents(maxKeep: number): number {
-        if (maxKeep < 0) return 0;
-        const cutoffSeq = this.#seq - maxKeep;
-        if (cutoffSeq <= 0) return 0;
-        const result = this.#db.prepare("DELETE FROM events WHERE seq <= ?").run(cutoffSeq);
-        return asNumber(result.changes);
+        const cutoff = this.#seq - maxKeep;
+        return maxKeep < 0 || cutoff <= 0
+            ? 0
+            : num(this.#run("DELETE FROM events WHERE seq <= ?", cutoff).changes);
     }
-
     pruneOldIdempotencyKeys(maxKeep = 2_000): number {
-        if (maxKeep < 0) return 0;
-        const result = this.#db
-            .prepare(
-                `DELETE FROM idempotency_keys
-                 WHERE key NOT IN (
-                     SELECT key FROM idempotency_keys
-                     ORDER BY created_at DESC, rowid DESC
-                     LIMIT ?
-                 )`,
-            )
-            .run(maxKeep);
-        return asNumber(result.changes);
+        return maxKeep < 0
+            ? 0
+            : num(
+                  this.#run(
+                      "DELETE FROM idempotency_keys WHERE key NOT IN (SELECT key FROM idempotency_keys ORDER BY created_at DESC, rowid DESC LIMIT ?)",
+                      maxKeep,
+                  ).changes,
+              );
     }
-
+    #validateCursor(eventLogId: string, seq: number): boolean {
+        if (eventLogId !== this.#eventLogId || !Number.isInteger(seq) || seq < 0 || seq > this.#seq)
+            return false;
+        if (seq < this.#seq) {
+            const oldest = this.getOldestAvailableSeq();
+            if (oldest !== undefined && seq < oldest - 1) return false;
+        }
+        return true;
+    }
     listEventsAfter(
         eventLogId: string,
         seq: number,
         filter: ListEventsFilter = {},
     ): ListEventsResult {
-        if (eventLogId !== this.#eventLogId) {
-            return { valid: false, events: [] };
-        }
-        if (!Number.isInteger(seq) || seq < 0 || seq > this.#seq) {
-            return { valid: false, events: [] };
-        }
-        if (seq < this.#seq) {
-            const oldest = this.getOldestAvailableSeq();
-            if (oldest !== undefined && seq < oldest - 1) {
-                return { valid: false, events: [] };
+        if (!this.#validateCursor(eventLogId, seq)) return { valid: false, events: [] };
+        const clauses = ["seq > ?"];
+        const params: SQLInputValue[] = [seq];
+        for (const [col, val] of [
+            ["thread_id", filter.threadId],
+            ["sid", filter.sid],
+            ["project_id", filter.projectId],
+        ] as const) {
+            if (val !== undefined) {
+                clauses.push(`${col} = ?`);
+                params.push(val);
             }
         }
-
-        const clauses: string[] = ["seq > ?"];
-        const params: SQLInputValue[] = [seq];
-
-        if (filter.threadId !== undefined) {
-            clauses.push("thread_id = ?");
-            params.push(filter.threadId);
-        }
-        if (filter.sid !== undefined) {
-            clauses.push("sid = ?");
-            params.push(filter.sid);
-        }
-        if (filter.projectId !== undefined) {
-            clauses.push("project_id = ?");
-            params.push(filter.projectId);
-        }
-
-        let sql = `SELECT seq, event_log_id, timestamp, project_id, sid, thread_id, payload
-                   FROM events
-                   WHERE ${clauses.join(" AND ")}
-                   ORDER BY seq ASC`;
-        if (filter.limit !== undefined && filter.limit > 0) {
+        let sql = `SELECT seq, event_log_id, timestamp, project_id, sid, thread_id, payload FROM events WHERE ${clauses.join(" AND ")} ORDER BY seq ASC`;
+        if (filter.limit && filter.limit > 0) {
             sql += " LIMIT ?";
             params.push(filter.limit);
         }
-
-        const rows = this.#db.prepare(sql).all(...params) as DbRow[];
         return {
             valid: true,
-            events: rows.map((row) => this.#rowToEnvelope(row)),
+            events: this.#all(sql, ...params).map((r) => this.#rowToEnvelope(r)),
         };
     }
-
-    /**
-     * Targeted SQL query for `agent_poll` (B-6): filters directly by `thread_id IN (...)`
-     * and non-delta poll-relevant event types so high-frequency `item.delta` bursts never
-     * crowd out child completions or caller messages, and `highestScannedSeq` never skips
-     * over unreturned matching events when `limit` is reached.
-     */
     listPollEventsAfter(
         eventLogId: string,
         afterSeq: number,
         targetThreadIds: readonly string[],
         limit = 200,
     ): ListPollEventsResult {
-        if (eventLogId !== this.#eventLogId) {
+        if (!this.#validateCursor(eventLogId, afterSeq)) {
             return { valid: false, events: [], highestScannedSeq: afterSeq };
         }
-        if (!Number.isInteger(afterSeq) || afterSeq < 0 || afterSeq > this.#seq) {
-            return { valid: false, events: [], highestScannedSeq: afterSeq };
-        }
-        if (afterSeq < this.#seq) {
-            const oldest = this.getOldestAvailableSeq();
-            if (oldest !== undefined && afterSeq < oldest - 1) {
-                return { valid: false, events: [], highestScannedSeq: afterSeq };
-            }
-        }
-
-        const clampedLimit = Math.min(Math.max(1, limit), 1000);
-        const currentLatestSeq = this.#seq;
+        const clamped = Math.min(Math.max(1, limit), 1000);
+        const latest = this.#seq;
         if (targetThreadIds.length === 0) {
-            return {
-                valid: true,
-                events: [],
-                highestScannedSeq: Math.max(afterSeq, currentLatestSeq),
-            };
+            return { valid: true, events: [], highestScannedSeq: Math.max(afterSeq, latest) };
         }
-
-        const threadPlaceholders = targetThreadIds.map(() => "?").join(", ");
-        const typePlaceholders = POLL_RELEVANT_EVENT_TYPES.map(() => "?").join(", ");
-        const params: SQLInputValue[] = [
+        const rows = this.#all(
+            `SELECT seq, event_log_id, timestamp, project_id, sid, thread_id, payload FROM events
+             WHERE seq > ? AND thread_id IN (${targetThreadIds.map(() => "?").join(", ")})
+               AND event_type IN (${POLL_RELEVANT_TYPES.map(() => "?").join(", ")})
+             ORDER BY seq ASC LIMIT ?`,
             afterSeq,
             ...targetThreadIds,
-            ...POLL_RELEVANT_EVENT_TYPES,
-            clampedLimit + 1,
-        ];
-
-        const rows = this.#db
-            .prepare(
-                `SELECT seq, event_log_id, timestamp, project_id, sid, thread_id, payload
-                 FROM events
-                 WHERE seq > ?
-                   AND thread_id IN (${threadPlaceholders})
-                   AND event_type IN (${typePlaceholders})
-                 ORDER BY seq ASC
-                 LIMIT ?`,
-            )
-            .all(...params) as DbRow[];
-
-        const hasMore = rows.length > clampedLimit;
-        const pageRows = hasMore ? rows.slice(0, clampedLimit) : rows;
-        const events = pageRows.map((row) => this.#rowToEnvelope(row));
-        const highestScannedSeq = hasMore
-            ? events[events.length - 1]!.seq
-            : Math.max(afterSeq, currentLatestSeq);
-
+            ...POLL_RELEVANT_TYPES,
+            clamped + 1,
+        );
+        const hasMore = rows.length > clamped;
+        const events = (hasMore ? rows.slice(0, clamped) : rows).map((r) => this.#rowToEnvelope(r));
         return {
             valid: true,
             events,
-            highestScannedSeq,
+            highestScannedSeq: hasMore
+                ? events[events.length - 1]!.seq
+                : Math.max(afterSeq, latest),
         };
     }
-
-    getShellSnapshot(runtime: ShellRuntimeInfo): ShellSnapshot {
+    getShellSnapshot(runtime: ShellRuntimeInfo): C.ShellSnapshot {
         return {
             eventLogId: this.#eventLogId,
             seq: this.#seq,
@@ -752,22 +633,19 @@ export class EventStore {
             instances: runtime.instances,
             channels: runtime.channels,
             controlConnected: runtime.controlConnected,
-            schedules: this.listSchedules(),
             favoriteModels: this.listFavoriteModels(),
             skills: runtime.skills ?? [],
             globalSettings: this.getGlobalSettings(),
-            ...(runtime.bots !== undefined ? { bots: runtime.bots } : {}),
-            ...(runtime.botAdapters !== undefined ? { botAdapters: runtime.botAdapters } : {}),
             triggers: this.listTriggers(),
             channelBindings: this.listChannelBindings(),
+            ...compactObj({ bots: runtime.bots, botAdapters: runtime.botAdapters }),
         };
     }
-
     getThreadDetail(
         threadId: string,
-        diff: DiffFileRecord[] = [],
+        diff: C.DiffFileRecord[] = [],
         extras: ThreadDetailExtras = {},
-    ): ThreadDetailSnapshot | undefined {
+    ): C.ThreadDetailSnapshot | undefined {
         const thread = this.getThread(threadId);
         if (!thread) return undefined;
         return {
@@ -787,105 +665,49 @@ export class EventStore {
                 extras.availableCommands ?? this.getThreadAvailableCommands(threadId),
             triggers: this.listTriggers({ threadId }),
             channelBindings: this.listChannelBindings({ threadId }),
-            ...(thread.planSteps !== undefined ? { planSteps: thread.planSteps } : {}),
+            ...compactObj({ planSteps: thread.planSteps }),
         };
     }
-
-    getThreadAvailableCommands(threadId: string): SlashCommandDescriptor[] {
-        const row = this.#db
-            .prepare("SELECT available_commands_json FROM threads WHERE id = ?")
-            .get(threadId) as DbRow | undefined;
-        return parseOptionalJson<SlashCommandDescriptor[]>(row?.available_commands_json) ?? [];
+    getThreadAvailableCommands(threadId: string): C.SlashCommandDescriptor[] {
+        const row = this.#get("SELECT available_commands_json FROM threads WHERE id = ?", threadId);
+        return optJson<C.SlashCommandDescriptor[]>(row?.available_commands_json) ?? [];
     }
 
-    // ---- Projects ----
+    // ---- Entity CRUD Accessors ----
 
-    getProject(projectId: string): ProjectRecord | undefined {
-        const row = this.#db.prepare("SELECT * FROM projects WHERE id = ?").get(projectId) as
-            DbRow | undefined;
-        return row ? this.#rowToProject(row) : undefined;
+    getProject = (id: string) => this.#getEntity<C.ProjectRecord>("projects", id);
+    listProjects = () => this.#listEntities<C.ProjectRecord>("projects", [], "created_at ASC");
+    getSession = (sid: string) => this.#getEntity<C.SessionRecord>("sessions", sid);
+    listSessions = () => this.#listEntities<C.SessionRecord>("sessions", [], "updated_at DESC");
+    getThread = (id: string) => this.#getEntity<C.ThreadRecord>("threads", id);
+    listThreads = (filter?: { projectId?: string; sid?: string }) =>
+        this.#listEntities<C.ThreadRecord>(
+            "threads",
+            [
+                ["project_id", filter?.projectId],
+                ["sid", filter?.sid],
+            ],
+            "created_at ASC",
+        );
+    listChildThreads = (parentThreadId: string) =>
+        this.#listEntities<C.ThreadRecord>(
+            "threads",
+            [["parent_thread_id", parentThreadId]],
+            "created_at ASC",
+        );
+    listSessionThreads = (sid: string) => this.listThreads({ sid });
+    resolveActiveThreadByPath(path: string): C.ThreadRecord | undefined {
+        const r = this.#get(
+            "SELECT * FROM threads WHERE path = ? AND lifecycle = 'alive' ORDER BY created_at DESC LIMIT 1",
+            path,
+        );
+        return r ? decodeEntity<C.ThreadRecord>(r, SCHEMAS.threads) : undefined;
     }
-
-    listProjects(): ProjectRecord[] {
-        const rows = this.#db
-            .prepare("SELECT * FROM projects ORDER BY created_at ASC")
-            .all() as DbRow[];
-        return rows.map((row) => this.#rowToProject(row));
-    }
-
-    // ---- Sessions ----
-
-    getSession(sid: string): SessionRecord | undefined {
-        const row = this.#db.prepare("SELECT * FROM sessions WHERE sid = ?").get(sid) as
-            DbRow | undefined;
-        return row ? this.#rowToSession(row) : undefined;
-    }
-
-    listSessions(): SessionRecord[] {
-        const rows = this.#db
-            .prepare("SELECT * FROM sessions ORDER BY updated_at DESC")
-            .all() as DbRow[];
-        return rows.map((row) => this.#rowToSession(row));
-    }
-
-    // ---- Threads ----
-
-    getThread(threadId: string): ThreadRecord | undefined {
-        const row = this.#db.prepare("SELECT * FROM threads WHERE id = ?").get(threadId) as
-            DbRow | undefined;
-        return row ? this.#rowToThread(row) : undefined;
-    }
-
-    listThreads(filter?: { projectId?: string; sid?: string }): ThreadRecord[] {
-        const clauses: string[] = [];
-        const params: SQLInputValue[] = [];
-        if (filter?.projectId !== undefined) {
-            clauses.push("project_id = ?");
-            params.push(filter.projectId);
-        }
-        if (filter?.sid !== undefined) {
-            clauses.push("sid = ?");
-            params.push(filter.sid);
-        }
-        const where = clauses.length > 0 ? `WHERE ${clauses.join(" AND ")}` : "";
-        const rows = this.#db
-            .prepare(`SELECT * FROM threads ${where} ORDER BY created_at ASC`)
-            .all(...params) as DbRow[];
-        return rows.map((row) => this.#rowToThread(row));
-    }
-
-    listChildThreads(parentThreadId: string): ThreadRecord[] {
-        const rows = this.#db
-            .prepare("SELECT * FROM threads WHERE parent_thread_id = ? ORDER BY created_at ASC")
-            .all(parentThreadId) as DbRow[];
-        return rows.map((row) => this.#rowToThread(row));
-    }
-
-    listSessionThreads(sid: string): ThreadRecord[] {
-        const rows = this.#db
-            .prepare("SELECT * FROM threads WHERE sid = ? ORDER BY created_at ASC")
-            .all(sid) as DbRow[];
-        return rows.map((row) => this.#rowToThread(row));
-    }
-
-    resolveActiveThreadByPath(path: string): ThreadRecord | undefined {
-        const row = this.#db
-            .prepare(
-                `SELECT * FROM threads
-                 WHERE path = ? AND lifecycle = 'alive'
-                 ORDER BY created_at DESC
-                 LIMIT 1`,
-            )
-            .get(path) as DbRow | undefined;
-        return row ? this.#rowToThread(row) : undefined;
-    }
-
-    searchThreads(query: string, filter: SearchThreadsFilter = {}): ThreadRecord[] {
+    searchThreads(query: string, filter: SearchThreadsFilter = {}): C.ThreadRecord[] {
         const trimmed = query.trim();
         const limit = Math.min(Math.max(1, filter.limit ?? 50), 200);
         const clauses: string[] = [];
         const params: SQLInputValue[] = [];
-
         if (filter.projectId !== undefined) {
             clauses.push("t.project_id = ?");
             params.push(filter.projectId);
@@ -894,696 +716,359 @@ export class EventStore {
             clauses.push("t.sid = ?");
             params.push(filter.sid);
         }
-        if (trimmed.length > 0) {
-            const like = `%${escapeLikePattern(trimmed)}%`;
+        if (trimmed) {
+            const like = `%${escapeLike(trimmed)}%`;
             clauses.push(
-                `(t.title LIKE ? ESCAPE '\\' OR t.path LIKE ? ESCAPE '\\' OR EXISTS (
-                    SELECT 1 FROM items i WHERE i.thread_id = t.id AND i.payload_json LIKE ? ESCAPE '\\'
-                ))`,
+                "(t.title LIKE ? ESCAPE '\\' OR t.path LIKE ? ESCAPE '\\' OR EXISTS (SELECT 1 FROM items i WHERE i.thread_id = t.id AND i.payload_json LIKE ? ESCAPE '\\'))",
             );
             params.push(like, like, like);
         }
-
-        const where = clauses.length > 0 ? `WHERE ${clauses.join(" AND ")}` : "";
-        params.push(limit);
-        const rows = this.#db
-            .prepare(
-                `SELECT t.* FROM threads t
-                 ${where}
-                 ORDER BY t.updated_at DESC
-                 LIMIT ?`,
-            )
-            .all(...params) as DbRow[];
-        return rows.map((row) => this.#rowToThread(row));
+        const where = clauses.length ? `WHERE ${clauses.join(" AND ")}` : "";
+        return this.#all(
+            `SELECT t.* FROM threads t ${where} ORDER BY t.updated_at DESC LIMIT ?`,
+            ...params,
+            limit,
+        ).map((r) => decodeEntity<C.ThreadRecord>(r, SCHEMAS.threads));
     }
-
-    // ---- Turns, Queued Turns & Items ----
-
-    getTurn(turnId: string): TurnRecord | undefined {
-        const row = this.#db.prepare("SELECT * FROM turns WHERE id = ?").get(turnId) as
-            DbRow | undefined;
-        return row ? this.#rowToTurn(row) : undefined;
-    }
-
-    listTurns(threadId: string): TurnRecord[] {
-        const rows = this.#db
-            .prepare("SELECT * FROM turns WHERE thread_id = ? ORDER BY started_at ASC, rowid ASC")
-            .all(threadId) as DbRow[];
-        return rows.map((row) => this.#rowToTurn(row));
-    }
-
-    listQueuedTurns(threadId: string): TurnRecord[] {
-        const rows = this.#db
-            .prepare(
-                "SELECT * FROM queued_turns WHERE thread_id = ? ORDER BY started_at ASC, rowid ASC",
-            )
-            .all(threadId) as DbRow[];
-        return rows.map((row) => this.#rowToQueuedTurn(row));
-    }
-
-    getItem(itemId: string): StepItem | undefined {
-        const row = this.#db.prepare("SELECT payload_json FROM items WHERE id = ?").get(itemId) as
-            DbRow | undefined;
-        return row ? parseJson<StepItem>(row.payload_json) : undefined;
-    }
-
-    listItems(threadId: string): StepItem[] {
-        const rows = this.#db
-            .prepare(
-                "SELECT payload_json FROM items WHERE thread_id = ? ORDER BY seq ASC, rowid ASC",
-            )
-            .all(threadId) as DbRow[];
-        return rows.map((row) => parseJson<StepItem>(row.payload_json));
-    }
-
-    nextItemSeq(threadId: string): number {
-        const row = this.#db
-            .prepare("SELECT COALESCE(MAX(seq), 0) AS max_seq FROM items WHERE thread_id = ?")
-            .get(threadId) as DbRow | undefined;
-        return asNumber(row?.max_seq, 0) + 1;
-    }
-
+    getTurn = (id: string) => this.#getEntity<C.TurnRecord>("turns", id);
+    listTurns = (threadId: string) =>
+        this.#listEntities<C.TurnRecord>(
+            "turns",
+            [["thread_id", threadId]],
+            "started_at ASC, rowid ASC",
+        );
+    listQueuedTurns = (threadId: string) =>
+        this.#listEntities<C.TurnRecord>(
+            "queued_turns",
+            [["thread_id", threadId]],
+            "started_at ASC, rowid ASC",
+        );
+    getItem = (id: string): C.StepItem | undefined => {
+        const r = this.#get("SELECT payload_json FROM items WHERE id = ?", id);
+        return r ? json<C.StepItem>(r.payload_json) : undefined;
+    };
+    listItems = (threadId: string): C.StepItem[] =>
+        this.#all(
+            "SELECT payload_json FROM items WHERE thread_id = ? ORDER BY seq ASC, rowid ASC",
+            threadId,
+        ).map((r) => json<C.StepItem>(r.payload_json));
+    nextItemSeq = (threadId: string): number =>
+        num(
+            this.#get(
+                "SELECT COALESCE(MAX(seq), 0) AS max_seq FROM items WHERE thread_id = ?",
+                threadId,
+            )?.max_seq,
+        ) + 1;
     computeRollbackDelta(
         threadId: string,
         targetTurnId: string,
     ): { removedTurnIds: string[]; removedItemIds: string[] } {
         const turns = this.listTurns(threadId);
-        const targetIndex = turns.findIndex((turn) => turn.id === targetTurnId);
-        if (targetIndex === -1) {
+        const idx = turns.findIndex((t) => t.id === targetTurnId);
+        if (idx === -1)
             throw new Error(`Turn "${targetTurnId}" not found on thread "${threadId}".`);
-        }
         const removedTurnIds = [
-            ...turns.slice(targetIndex + 1).map((turn) => turn.id),
-            ...this.listQueuedTurns(threadId).map((turn) => turn.id),
+            ...turns.slice(idx + 1).map((t) => t.id),
+            ...this.listQueuedTurns(threadId).map((t) => t.id),
         ];
-        const removedItemIds: string[] = [];
-        if (removedTurnIds.length > 0) {
-            const placeholders = removedTurnIds.map(() => "?").join(", ");
-            const itemRows = this.#db
-                .prepare(
-                    `SELECT id FROM items WHERE thread_id = ? AND turn_id IN (${placeholders})`,
-                )
-                .all(threadId, ...removedTurnIds) as DbRow[];
-            for (const row of itemRows) {
-                removedItemIds.push(asString(row.id));
-            }
-        }
+        const removedItemIds = removedTurnIds.length
+            ? this.#all(
+                  `SELECT id FROM items WHERE thread_id = ? AND turn_id IN (${removedTurnIds.map(() => "?").join(", ")})`,
+                  threadId,
+                  ...removedTurnIds,
+              ).map((r) => str(r.id))
+            : [];
         return { removedTurnIds, removedItemIds };
     }
-
-    rollbackThreadProjection(
-        threadId: string,
-        targetTurnId: string,
-    ): { removedTurnIds: string[]; removedItemIds: string[] } {
-        const delta = this.computeRollbackDelta(threadId, targetTurnId);
-        this.#db.exec("BEGIN IMMEDIATE");
-        try {
-            this.#applyRollbackDeletion(
-                threadId,
-                targetTurnId,
-                delta.removedTurnIds,
-                delta.removedItemIds,
-                new Date().toISOString(),
-            );
-            this.#db.exec("COMMIT");
-        } catch (error) {
-            try {
-                this.#db.exec("ROLLBACK");
-            } catch {
-                // ignore
-            }
-            throw error;
-        }
-        return delta;
-    }
-
-    // ---- Approvals ----
-
-    getApproval(approvalId: string): ApprovalRecord | undefined {
-        const row = this.#db.prepare("SELECT * FROM approvals WHERE id = ?").get(approvalId) as
-            DbRow | undefined;
-        return row ? this.#rowToApproval(row) : undefined;
-    }
-
-    listPendingApprovals(threadId?: string): ApprovalRecord[] {
-        const rows =
-            threadId !== undefined
-                ? (this.#db
-                      .prepare(
-                          "SELECT * FROM approvals WHERE status = 'pending' AND thread_id = ? ORDER BY created_at ASC",
-                      )
-                      .all(threadId) as DbRow[])
-                : (this.#db
-                      .prepare(
-                          "SELECT * FROM approvals WHERE status = 'pending' ORDER BY created_at ASC",
-                      )
-                      .all() as DbRow[]);
-        return rows.map((row) => this.#rowToApproval(row));
-    }
-
-    // ---- Questions ----
-
-    getQuestion(questionId: string): UserQuestionRecord | undefined {
-        const row = this.#db.prepare("SELECT * FROM questions WHERE id = ?").get(questionId) as
-            DbRow | undefined;
-        return row ? this.#rowToQuestion(row) : undefined;
-    }
-
-    listPendingQuestions(threadId?: string): UserQuestionRecord[] {
-        const rows =
-            threadId !== undefined
-                ? (this.#db
-                      .prepare(
-                          "SELECT * FROM questions WHERE status = 'pending' AND thread_id = ? ORDER BY created_at ASC",
-                      )
-                      .all(threadId) as DbRow[])
-                : (this.#db
-                      .prepare(
-                          "SELECT * FROM questions WHERE status = 'pending' ORDER BY created_at ASC",
-                      )
-                      .all() as DbRow[]);
-        return rows.map((row) => this.#rowToQuestion(row));
-    }
-
-    // ---- Permission Rules ----
-
-    getPermissionRule(ruleId: string): PermissionRule | undefined {
-        const row = this.#db.prepare("SELECT * FROM permission_rules WHERE id = ?").get(ruleId) as
-            DbRow | undefined;
-        return row ? this.#rowToPermissionRule(row) : undefined;
-    }
-
-    listPermissionRules(filter?: {
-        scope?: PermissionRuleScope;
+    getApproval = (id: string) => this.#getEntity<C.ApprovalRecord>("approvals", id);
+    listPendingApprovals = (threadId?: string) =>
+        this.#listEntities<C.ApprovalRecord>(
+            "approvals",
+            [
+                ["status", "pending"],
+                ["thread_id", threadId],
+            ],
+            "created_at ASC",
+        );
+    getQuestion = (id: string) => this.#getEntity<C.UserQuestionRecord>("questions", id);
+    listPendingQuestions = (threadId?: string) =>
+        this.#listEntities<C.UserQuestionRecord>(
+            "questions",
+            [
+                ["status", "pending"],
+                ["thread_id", threadId],
+            ],
+            "created_at ASC",
+        );
+    getPermissionRule = (id: string) => this.#getEntity<C.PermissionRule>("permission_rules", id);
+    listPermissionRules = (filter?: {
+        scope?: C.PermissionRuleScope;
         projectId?: string;
         threadId?: string;
-    }): PermissionRule[] {
-        const clauses: string[] = [];
-        const params: SQLInputValue[] = [];
-        if (filter?.scope !== undefined) {
-            clauses.push("scope = ?");
-            params.push(filter.scope);
-        }
-        if (filter?.projectId !== undefined) {
-            clauses.push("project_id = ?");
-            params.push(filter.projectId);
-        }
-        if (filter?.threadId !== undefined) {
-            clauses.push("thread_id = ?");
-            params.push(filter.threadId);
-        }
-        const where = clauses.length > 0 ? `WHERE ${clauses.join(" AND ")}` : "";
-        const rows = this.#db
-            .prepare(`SELECT * FROM permission_rules ${where} ORDER BY created_at ASC, rowid ASC`)
-            .all(...params) as DbRow[];
-        return rows.map((row) => this.#rowToPermissionRule(row));
-    }
-
-    listEffectivePermissionRules(projectId: string, threadId: string): PermissionRule[] {
-        const project = this.getProject(projectId);
-        const projectEmbedded = project?.approvalRules ?? [];
-        const dbRules = this.#db
-            .prepare(
-                `SELECT * FROM permission_rules
-                 WHERE (scope = 'project' AND project_id = ?)
-                    OR (scope = 'session' AND thread_id = ?)
-                 ORDER BY created_at ASC, rowid ASC`,
-            )
-            .all(projectId, threadId) as DbRow[];
-
-        const merged = new Map<string, PermissionRule>();
-        for (const rule of projectEmbedded) {
-            merged.set(rule.id, rule);
-        }
-        for (const row of dbRules) {
-            const rule = this.#rowToPermissionRule(row);
+    }) =>
+        this.#listEntities<C.PermissionRule>(
+            "permission_rules",
+            [
+                ["scope", filter?.scope],
+                ["project_id", filter?.projectId],
+                ["thread_id", filter?.threadId],
+            ],
+            "created_at ASC, rowid ASC",
+        );
+    listEffectivePermissionRules(projectId: string, threadId: string): C.PermissionRule[] {
+        const merged = new Map<string, C.PermissionRule>();
+        for (const r of this.getProject(projectId)?.approvalRules ?? []) merged.set(r.id, r);
+        for (const row of this.#all(
+            "SELECT * FROM permission_rules WHERE (scope = 'project' AND project_id = ?) OR (scope = 'session' AND thread_id = ?) ORDER BY created_at ASC, rowid ASC",
+            projectId,
+            threadId,
+        )) {
+            const rule = decodeEntity<C.PermissionRule>(row, SCHEMAS.permission_rules);
             merged.set(rule.id, rule);
         }
         return [...merged.values()];
     }
-
-    upsertPermissionRule(rule: PermissionRule): PermissionRule {
-        this.#db
-            .prepare(
-                `INSERT INTO permission_rules (
-                    id, scope, project_id, thread_id, tool_name, pattern, action, label, created_at
-                 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-                 ON CONFLICT(id) DO UPDATE SET
-                    scope = excluded.scope,
-                    project_id = excluded.project_id,
-                    thread_id = excluded.thread_id,
-                    tool_name = excluded.tool_name,
-                    pattern = excluded.pattern,
-                    action = excluded.action,
-                    label = excluded.label`,
-            )
-            .run(
-                rule.id,
-                rule.scope,
-                rule.projectId ?? null,
-                rule.threadId ?? null,
-                rule.toolName,
-                rule.pattern ?? null,
-                rule.action,
-                rule.label ?? null,
-                rule.createdAt,
-            );
+    upsertPermissionRule(rule: C.PermissionRule): C.PermissionRule {
+        this.#upsertEntity("permission_rules", rule);
         return rule;
     }
-
-    deletePermissionRule(ruleId: string): boolean {
-        const result = this.#db.prepare("DELETE FROM permission_rules WHERE id = ?").run(ruleId);
-        return asNumber(result.changes) > 0;
-    }
-
-    clearThreadPermissionRules(threadId: string): void {
-        this.#db
-            .prepare("DELETE FROM permission_rules WHERE scope = 'session' AND thread_id = ?")
-            .run(threadId);
-    }
-
-    // ---- Favorite Models ----
-
-    listFavoriteModels(): FavoriteModelRef[] {
-        const rows = this.#db
-            .prepare(
-                "SELECT driver_instance_id, model FROM favorite_models ORDER BY created_at ASC, rowid ASC",
-            )
-            .all() as DbRow[];
-        return rows.map((row) => ({
-            driverInstanceId: asString(row.driver_instance_id),
-            model: asString(row.model),
-        }));
-    }
-
+    deletePermissionRule = (id: string) => this.#deleteBy("permission_rules", "id", id);
+    listFavoriteModels = (): C.FavoriteModelRef[] =>
+        this.#all(
+            "SELECT driver_instance_id, model FROM favorite_models ORDER BY created_at ASC, rowid ASC",
+        ).map((r) => ({ driverInstanceId: str(r.driver_instance_id), model: str(r.model) }));
     toggleFavoriteModel(
         driverInstanceId: string,
         model: string,
-    ): { added: boolean; favoriteModels: FavoriteModelRef[] } {
-        const existing = this.#db
-            .prepare(
-                "SELECT 1 FROM favorite_models WHERE driver_instance_id = ? AND model = ? LIMIT 1",
-            )
-            .get(driverInstanceId, model) as DbRow | undefined;
-        let added: boolean;
-        if (existing) {
-            this.#db
-                .prepare("DELETE FROM favorite_models WHERE driver_instance_id = ? AND model = ?")
-                .run(driverInstanceId, model);
-            added = false;
+    ): { added: boolean; favoriteModels: C.FavoriteModelRef[] } {
+        const exists = this.#get(
+            "SELECT 1 FROM favorite_models WHERE driver_instance_id = ? AND model = ? LIMIT 1",
+            driverInstanceId,
+            model,
+        );
+        if (exists) {
+            this.#run(
+                "DELETE FROM favorite_models WHERE driver_instance_id = ? AND model = ?",
+                driverInstanceId,
+                model,
+            );
         } else {
-            this.#db
-                .prepare(
-                    "INSERT INTO favorite_models (driver_instance_id, model, created_at) VALUES (?, ?, ?)",
-                )
-                .run(driverInstanceId, model, new Date().toISOString());
-            added = true;
+            this.#run(
+                "INSERT INTO favorite_models (driver_instance_id, model, created_at) VALUES (?, ?, ?)",
+                driverInstanceId,
+                model,
+                new Date().toISOString(),
+            );
         }
-        return { added, favoriteModels: this.listFavoriteModels() };
+        return { added: !exists, favoriteModels: this.listFavoriteModels() };
     }
-
-    // ---- Memories (FTS5 + escaped LIKE fallback) ----
-
-    getMemory(memoryId: string): MemoryRecord | undefined {
-        const row = this.#db.prepare("SELECT * FROM memories WHERE id = ?").get(memoryId) as
-            DbRow | undefined;
-        return row ? this.#rowToMemory(row) : undefined;
-    }
-
+    getMemory = (id: string) => this.#getEntity<C.MemoryRecord>("memories", id);
     findMemoryByKey(
-        scope: MemoryScope,
+        scope: C.MemoryScope,
         key: string,
         projectId?: string,
         threadId?: string,
-    ): MemoryRecord | undefined {
+    ): C.MemoryRecord | undefined {
         const clauses = ["scope = ?", "mem_key = ?"];
         const params: SQLInputValue[] = [scope, key];
-        if (projectId !== undefined) {
-            clauses.push("project_id = ?");
-            params.push(projectId);
-        } else {
-            clauses.push("project_id IS NULL");
+        for (const [col, val] of [
+            ["project_id", projectId],
+            ["thread_id", threadId],
+        ] as const) {
+            if (val !== undefined) {
+                clauses.push(`${col} = ?`);
+                params.push(val);
+            } else clauses.push(`${col} IS NULL`);
         }
-        if (threadId !== undefined) {
-            clauses.push("thread_id = ?");
-            params.push(threadId);
-        } else {
-            clauses.push("thread_id IS NULL");
-        }
-        const row = this.#db
-            .prepare(`SELECT * FROM memories WHERE ${clauses.join(" AND ")} LIMIT 1`)
-            .get(...params) as DbRow | undefined;
-        return row ? this.#rowToMemory(row) : undefined;
+        const r = this.#get(
+            `SELECT * FROM memories WHERE ${clauses.join(" AND ")} LIMIT 1`,
+            ...params,
+        );
+        return r ? decodeEntity<C.MemoryRecord>(r, SCHEMAS.memories) : undefined;
     }
-
-    searchMemories(query: SearchMemoriesQuery = {}): MemoryRecord[] {
+    searchMemories(query: SearchMemoriesQuery = {}): C.MemoryRecord[] {
+        if (query.includeInherited && !query.scope && (query.projectId || query.threadId)) {
+            const base = compactObj({ query: query.query, limit: query.limit });
+            const byId = new Map<string, C.MemoryRecord>();
+            const add = (items: readonly C.MemoryRecord[]) => {
+                for (const item of items) byId.set(item.id, item);
+            };
+            add(this.searchMemories({ scope: "global", ...base }));
+            if (query.projectId) {
+                add(this.searchMemories({ scope: "project", projectId: query.projectId, ...base }));
+                if (!query.threadId) {
+                    for (const t of this.listThreads({ projectId: query.projectId })) {
+                        add(this.searchMemories({ scope: "thread", threadId: t.id, ...base }));
+                    }
+                }
+            }
+            if (query.threadId) {
+                add(this.searchMemories({ scope: "thread", threadId: query.threadId, ...base }));
+            }
+            const sorted = [...byId.values()].sort((a, b) =>
+                b.updatedAt.localeCompare(a.updatedAt),
+            );
+            return query.limit !== undefined ? sorted.slice(0, query.limit) : sorted;
+        }
         const limit = Math.min(Math.max(1, query.limit ?? 50), 200);
         const clauses: string[] = [];
         const params: SQLInputValue[] = [];
-
-        if (query.scope !== undefined) {
-            clauses.push("m.scope = ?");
-            params.push(query.scope);
+        for (const [col, val] of [
+            ["m.scope", query.scope],
+            ["m.project_id", query.projectId],
+            ["m.thread_id", query.threadId],
+        ] as const) {
+            if (val !== undefined) {
+                clauses.push(`${col} = ?`);
+                params.push(val);
+            }
         }
-        if (query.projectId !== undefined) {
-            clauses.push("m.project_id = ?");
-            params.push(query.projectId);
-        }
-        if (query.threadId !== undefined) {
-            clauses.push("m.thread_id = ?");
-            params.push(query.threadId);
-        }
-
         const searchText = query.query?.trim() ?? "";
-        if (searchText.length > 0) {
+        if (searchText) {
             const ftsExpr = toFtsQuery(searchText);
-            if (this.#ftsAvailable && ftsExpr.length > 0) {
+            if (this.#ftsAvailable && ftsExpr) {
                 try {
-                    const ftsClauses = ["memories_fts MATCH ?", ...clauses];
-                    const ftsParams: SQLInputValue[] = [ftsExpr, ...params, limit];
-                    const rows = this.#db
-                        .prepare(
-                            `SELECT m.* FROM memories m
-                             INNER JOIN memories_fts ON memories_fts.memory_id = m.id
-                             WHERE ${ftsClauses.join(" AND ")}
-                             ORDER BY bm25(memories_fts), m.updated_at DESC
-                             LIMIT ?`,
-                        )
-                        .all(...ftsParams) as DbRow[];
-                    if (rows.length > 0) {
-                        return rows.map((row) => this.#rowToMemory(row));
-                    }
+                    const rows = this.#all(
+                        `SELECT m.* FROM memories m INNER JOIN memories_fts ON memories_fts.memory_id = m.id
+                         WHERE ${["memories_fts MATCH ?", ...clauses].join(" AND ")}
+                         ORDER BY bm25(memories_fts), m.updated_at DESC LIMIT ?`,
+                        ftsExpr,
+                        ...params,
+                        limit,
+                    );
+                    if (rows.length > 0)
+                        return rows.map((r) => decodeEntity<C.MemoryRecord>(r, SCHEMAS.memories));
                 } catch {
-                    // Fall through to escaped LIKE search if FTS query expression fails.
+                    // fall back to LIKE
                 }
             }
-
-            // Escaped LIKE fallback handles symbol queries such as `node:sqlite` or `c++`
-            const like = `%${escapeLikePattern(searchText)}%`;
+            const like = `%${escapeLike(searchText)}%`;
             clauses.push(
-                `(m.mem_key LIKE ? ESCAPE '\\' OR m.title LIKE ? ESCAPE '\\' OR m.content LIKE ? ESCAPE '\\' OR m.tags_json LIKE ? ESCAPE '\\')`,
+                "(m.mem_key LIKE ? ESCAPE '\\' OR m.title LIKE ? ESCAPE '\\' OR m.content LIKE ? ESCAPE '\\' OR m.tags_json LIKE ? ESCAPE '\\')",
             );
             params.push(like, like, like, like);
         }
-
-        const where = clauses.length > 0 ? `WHERE ${clauses.join(" AND ")}` : "";
-        params.push(limit);
-        const rows = this.#db
-            .prepare(
-                `SELECT m.* FROM memories m
-                 ${where}
-                 ORDER BY m.updated_at DESC
-                 LIMIT ?`,
-            )
-            .all(...params) as DbRow[];
-        return rows.map((row) => this.#rowToMemory(row));
+        const where = clauses.length ? `WHERE ${clauses.join(" AND ")}` : "";
+        return this.#all(
+            `SELECT m.* FROM memories m ${where} ORDER BY m.updated_at DESC LIMIT ?`,
+            ...params,
+            limit,
+        ).map((r) => decodeEntity<C.MemoryRecord>(r, SCHEMAS.memories));
     }
-
-    // ---- Board Posts & Diff Comments ----
-
-    listBoardPosts(sid: string, limit = 50): BoardPostRecord[] {
-        const clamped = Math.min(Math.max(1, limit), 200);
-        const rows = this.#db
-            .prepare(
-                `SELECT * FROM board_posts
-                 WHERE sid = ?
-                 ORDER BY created_at DESC, rowid DESC
-                 LIMIT ?`,
-            )
-            .all(sid, clamped) as DbRow[];
-        return rows.map((row) => ({
-            id: asString(row.id),
-            sid: asString(row.sid),
-            authorPath: asString(row.author_path),
-            title: asString(row.title),
-            content: asString(row.content),
-            createdAt: asString(row.created_at),
-        }));
-    }
-
-    listDiffComments(threadId: string): DiffCommentRecord[] {
-        const rows = this.#db
-            .prepare(
-                `SELECT * FROM diff_comments
-                 WHERE thread_id = ?
-                 ORDER BY created_at ASC, rowid ASC`,
-            )
-            .all(threadId) as DbRow[];
-        return rows.map((row) => ({
-            id: asString(row.id),
-            threadId: asString(row.thread_id),
-            filePath: asString(row.file_path),
-            line: asNumber(row.line),
-            body: asString(row.body),
-            resolved: asNumber(row.resolved) !== 0,
-            createdAt: asString(row.created_at),
-        }));
-    }
-
-    // ---- Drivers ----
-
-    listDriverConfigs(): DriverInstanceConfig[] {
-        const rows = this.#db
-            .prepare("SELECT config_json FROM drivers ORDER BY id ASC")
-            .all() as DbRow[];
-        return orderDriverConfigs(
-            rows.map((row) => parseJson<DriverInstanceConfig>(row.config_json)),
+    listBoardPosts = (sid: string, limit = 50): C.BoardPostRecord[] =>
+        this.#all(
+            "SELECT * FROM board_posts WHERE sid = ? ORDER BY created_at DESC, rowid DESC LIMIT ?",
+            sid,
+            Math.min(Math.max(1, limit), 200),
+        ).map((r) => decodeEntity<C.BoardPostRecord>(r, SCHEMAS.board_posts));
+    listDiffComments = (threadId: string) =>
+        this.#listEntities<C.DiffCommentRecord>(
+            "diff_comments",
+            [["thread_id", threadId]],
+            "created_at ASC, rowid ASC",
         );
-    }
-
-    getDriverConfig(driverInstanceId: string): DriverInstanceConfig | undefined {
-        const row = this.#db
-            .prepare("SELECT config_json FROM drivers WHERE id = ?")
-            .get(driverInstanceId) as DbRow | undefined;
-        return row ? parseJson<DriverInstanceConfig>(row.config_json) : undefined;
-    }
-
-    upsertDriverConfig(config: DriverInstanceConfig): DriverInstanceConfig {
-        const now = new Date().toISOString();
-        this.#db
-            .prepare(
-                `INSERT INTO drivers (id, config_json, updated_at) VALUES (?, ?, ?)
-                 ON CONFLICT(id) DO UPDATE SET config_json = excluded.config_json, updated_at = excluded.updated_at`,
-            )
-            .run(config.id, JSON.stringify(config), now);
+    listDriverConfigs = (): C.DriverInstanceConfig[] =>
+        orderDriverConfigs(
+            this.#all("SELECT config_json FROM drivers ORDER BY id ASC").map((r) =>
+                json<C.DriverInstanceConfig>(r.config_json),
+            ),
+        );
+    getDriverConfig = (id: string): C.DriverInstanceConfig | undefined => {
+        const r = this.#get("SELECT config_json FROM drivers WHERE id = ?", id);
+        return r ? json<C.DriverInstanceConfig>(r.config_json) : undefined;
+    };
+    upsertDriverConfig(config: C.DriverInstanceConfig): C.DriverInstanceConfig {
+        this.#upsert("drivers", "id", {
+            id: config.id,
+            config_json: JSON.stringify(config),
+            updated_at: new Date().toISOString(),
+        });
         if (BUILTIN_DRIVER_IDS.has(config.id)) {
-            const deleted = this.#getDeletedBuiltinDrivers();
-            if (deleted.has(config.id)) {
-                deleted.delete(config.id);
-                this.#saveDeletedBuiltinDrivers(deleted);
-            }
+            const del = this.#getDeletedBuiltins();
+            if (del.delete(config.id))
+                this.#setMeta("deleted_builtin_drivers", JSON.stringify([...del]));
         }
         return config;
     }
-
-    deleteDriverConfig(driverInstanceId: string): boolean {
-        const result = this.#db.prepare("DELETE FROM drivers WHERE id = ?").run(driverInstanceId);
-        const deleted = asNumber(result.changes) > 0;
-        if (deleted && BUILTIN_DRIVER_IDS.has(driverInstanceId)) {
-            const deletedSet = this.#getDeletedBuiltinDrivers();
-            deletedSet.add(driverInstanceId);
-            this.#saveDeletedBuiltinDrivers(deletedSet);
+    deleteDriverConfig(id: string): boolean {
+        const deleted = this.#deleteBy("drivers", "id", id);
+        if (deleted && BUILTIN_DRIVER_IDS.has(id)) {
+            const del = this.#getDeletedBuiltins();
+            del.add(id);
+            this.#setMeta("deleted_builtin_drivers", JSON.stringify([...del]));
         }
         return deleted;
     }
-
-    // ---- Global Settings ----
-
-    getGlobalSettings(): GlobalSettings {
-        const row = this.#db
-            .prepare("SELECT settings_json, updated_at FROM global_settings WHERE id = ?")
-            .get(GLOBAL_SETTINGS_ROW_ID) as DbRow | undefined;
-        if (!row) {
-            return { ...DEFAULT_GLOBAL_SETTINGS };
-        }
+    getGlobalSettings(): C.GlobalSettings {
+        const row = this.#get(
+            "SELECT settings_json, updated_at FROM global_settings WHERE id = ?",
+            GLOBAL_SETTINGS_ROW_ID,
+        );
+        if (!row) return { ...DEFAULT_GLOBAL_SETTINGS };
         try {
-            const parsed = JSON.parse(asString(row.settings_json)) as Partial<GlobalSettings>;
+            const parsed = JSON.parse(str(row.settings_json)) as Partial<C.GlobalSettings>;
             return mergeGlobalSettings(
                 parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : undefined,
-                asOptionalString(row.updated_at),
+                optStr(row.updated_at),
             );
         } catch {
-            return {
-                ...DEFAULT_GLOBAL_SETTINGS,
-                ...(asOptionalString(row.updated_at) !== undefined
-                    ? { updatedAt: asOptionalString(row.updated_at) }
-                    : {}),
-            };
+            return mergeGlobalSettings(undefined, optStr(row.updated_at));
         }
     }
-
-    updateGlobalSettings(patch: GlobalSettingsPatch): GlobalSettings {
-        const current = this.getGlobalSettings();
+    #saveGlobalSettings(raw: Partial<C.GlobalSettings>): C.GlobalSettings {
         const updatedAt = new Date().toISOString();
-        const next = mergeGlobalSettings(
-            {
-                ...current,
-                ...patch,
-            },
-            updatedAt,
-        );
-        this.#db
-            .prepare(
-                `INSERT INTO global_settings (id, settings_json, updated_at) VALUES (?, ?, ?)
-                 ON CONFLICT(id) DO UPDATE SET
-                    settings_json = excluded.settings_json,
-                    updated_at = excluded.updated_at`,
-            )
-            .run(GLOBAL_SETTINGS_ROW_ID, JSON.stringify(next), updatedAt);
+        const next = mergeGlobalSettings(raw, updatedAt);
+        this.#upsert("global_settings", "id", {
+            id: GLOBAL_SETTINGS_ROW_ID,
+            settings_json: JSON.stringify(next),
+            updated_at: updatedAt,
+        });
         return next;
     }
-
-    resetGlobalSettings(): GlobalSettings {
-        const updatedAt = new Date().toISOString();
-        const reset: GlobalSettings = {
-            ...DEFAULT_GLOBAL_SETTINGS,
-            updatedAt,
-        };
-        this.#db
-            .prepare(
-                `INSERT INTO global_settings (id, settings_json, updated_at) VALUES (?, ?, ?)
-                 ON CONFLICT(id) DO UPDATE SET
-                    settings_json = excluded.settings_json,
-                    updated_at = excluded.updated_at`,
-            )
-            .run(GLOBAL_SETTINGS_ROW_ID, JSON.stringify(reset), updatedAt);
-        return reset;
-    }
-
-    // ---- Bot Configs ----
-
-    listBotConfigs(): BotConfigRecord[] {
-        const rows = this.#db
-            .prepare("SELECT config_json FROM bots ORDER BY created_at ASC, id ASC")
-            .all() as DbRow[];
-        return rows.map((row) => parseJson<BotConfigRecord>(row.config_json));
-    }
-
-    getBotConfig(id: string): BotConfigRecord | undefined {
-        const row = this.#db.prepare("SELECT config_json FROM bots WHERE id = ?").get(id) as
-            DbRow | undefined;
-        return row ? parseJson<BotConfigRecord>(row.config_json) : undefined;
-    }
-
-    upsertBotConfig(config: BotConfigRecord): BotConfigRecord {
-        this.#db
-            .prepare(
-                `INSERT INTO bots (id, config_json, created_at, updated_at) VALUES (?, ?, ?, ?)
-                 ON CONFLICT(id) DO UPDATE SET
-                    config_json = excluded.config_json,
-                    updated_at = excluded.updated_at`,
-            )
-            .run(config.id, JSON.stringify(config), config.createdAt, config.updatedAt);
+    updateGlobalSettings = (patch: C.GlobalSettingsPatch): C.GlobalSettings =>
+        this.#saveGlobalSettings({ ...this.getGlobalSettings(), ...patch });
+    resetGlobalSettings = (): C.GlobalSettings => this.#saveGlobalSettings(DEFAULT_GLOBAL_SETTINGS);
+    listBotConfigs = (): C.BotConfigRecord[] =>
+        this.#all("SELECT config_json FROM bots ORDER BY created_at ASC, id ASC").map((r) =>
+            json<C.BotConfigRecord>(r.config_json),
+        );
+    getBotConfig = (id: string): C.BotConfigRecord | undefined => {
+        const r = this.#get("SELECT config_json FROM bots WHERE id = ?", id);
+        return r ? json<C.BotConfigRecord>(r.config_json) : undefined;
+    };
+    upsertBotConfig(config: C.BotConfigRecord): C.BotConfigRecord {
+        this.#upsert(
+            "bots",
+            "id",
+            {
+                id: config.id,
+                config_json: JSON.stringify(config),
+                created_at: config.createdAt,
+                updated_at: config.updatedAt,
+            },
+            ["created_at"],
+        );
         return config;
     }
-
-    deleteBotConfig(id: string): boolean {
-        const result = this.#db.prepare("DELETE FROM bots WHERE id = ?").run(id);
-        return asNumber(result.changes) > 0;
+    deleteBotConfig = (id: string) => this.#deleteBy("bots", "id", id);
+    listTriggers = (filter?: { threadId?: string; enabled?: boolean; callbackId?: string }) =>
+        this.#listEntities<C.TriggerRecord>(
+            "triggers",
+            [
+                ["thread_id", filter?.threadId],
+                ["enabled", filter?.enabled !== undefined ? (filter.enabled ? 1 : 0) : undefined],
+                ["callback_id", filter?.callbackId],
+            ],
+            "created_at ASC, id ASC",
+        );
+    getTrigger = (id: string) => this.#getEntity<C.TriggerRecord>("triggers", id);
+    findTriggersByCallbackId = (callbackId: string) =>
+        this.listTriggers({ callbackId, enabled: true });
+    upsertTrigger(r: C.TriggerRecord): C.TriggerRecord {
+        this.#upsertEntity("triggers", r);
+        return r;
     }
-
-    // ---- Persistent Async Triggers ----
-
-    listTriggers(filter?: {
-        threadId?: string;
-        enabled?: boolean;
-        callbackId?: string;
-    }): TriggerRecord[] {
-        const clauses: string[] = [];
-        const params: SQLInputValue[] = [];
-        if (filter?.threadId !== undefined) {
-            clauses.push("thread_id = ?");
-            params.push(filter.threadId);
-        }
-        if (filter?.enabled !== undefined) {
-            clauses.push("enabled = ?");
-            params.push(filter.enabled ? 1 : 0);
-        }
-        if (filter?.callbackId !== undefined) {
-            clauses.push("callback_id = ?");
-            params.push(filter.callbackId);
-        }
-        const where = clauses.length > 0 ? `WHERE ${clauses.join(" AND ")}` : "";
-        const rows = this.#db
-            .prepare(`SELECT * FROM triggers ${where} ORDER BY created_at ASC, id ASC`)
-            .all(...params) as DbRow[];
-        return rows.map((row) => this.#rowToTrigger(row));
-    }
-
-    getTrigger(id: string): TriggerRecord | undefined {
-        const row = this.#db.prepare("SELECT * FROM triggers WHERE id = ?").get(id) as
-            DbRow | undefined;
-        return row ? this.#rowToTrigger(row) : undefined;
-    }
-
-    findTriggersByCallbackId(callbackId: string): TriggerRecord[] {
-        const rows = this.#db
-            .prepare(
-                "SELECT * FROM triggers WHERE callback_id = ? AND enabled = 1 ORDER BY created_at ASC, id ASC",
-            )
-            .all(callbackId) as DbRow[];
-        return rows.map((row) => this.#rowToTrigger(row));
-    }
-
-    upsertTrigger(record: TriggerRecord): TriggerRecord {
-        this.#db
-            .prepare(
-                `INSERT INTO triggers (
-                    id, thread_id, label, enabled, once, match_mode, matchers_json,
-                    delivery_mode, context_mode, prompt, callback_id, callback_secret,
-                    next_fire_at, last_triggered_at, trigger_count, last_error,
-                    created_at, updated_at
-                 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                 ON CONFLICT(id) DO UPDATE SET
-                    thread_id = excluded.thread_id,
-                    label = excluded.label,
-                    enabled = excluded.enabled,
-                    once = excluded.once,
-                    match_mode = excluded.match_mode,
-                    matchers_json = excluded.matchers_json,
-                    delivery_mode = excluded.delivery_mode,
-                    context_mode = excluded.context_mode,
-                    prompt = excluded.prompt,
-                    callback_id = excluded.callback_id,
-                    callback_secret = excluded.callback_secret,
-                    next_fire_at = excluded.next_fire_at,
-                    last_triggered_at = excluded.last_triggered_at,
-                    trigger_count = excluded.trigger_count,
-                    last_error = excluded.last_error,
-                    updated_at = excluded.updated_at`,
-            )
-            .run(
-                record.id,
-                record.threadId,
-                record.label,
-                record.enabled ? 1 : 0,
-                record.once ? 1 : 0,
-                record.match,
-                JSON.stringify(record.matchers),
-                record.deliveryMode,
-                record.contextMode,
-                record.prompt ?? null,
-                record.callbackId ?? null,
-                record.callbackSecret ?? null,
-                record.nextFireAt ?? null,
-                record.lastTriggeredAt ?? null,
-                record.triggerCount,
-                record.lastError ?? null,
-                record.createdAt,
-                record.updatedAt,
-            );
-        return record;
-    }
-
-    deleteTrigger(id: string): boolean {
-        const result = this.#db.prepare("DELETE FROM triggers WHERE id = ?").run(id);
-        return asNumber(result.changes) > 0;
-    }
-
-    /**
-     * Atomically marks a trigger as fired, increments `trigger_count`, updates `next_fire_at`,
-     * and atomically disables `once=1` triggers so concurrent events can never double-fire them.
-     */
+    deleteTrigger = (id: string) => this.#deleteBy("triggers", "id", id);
     markTriggerFired(
         id: string,
         opts: {
@@ -1592,391 +1077,164 @@ export class EventStore {
             readonly disableOnce?: boolean;
             readonly forceWhenDisabled?: boolean;
         },
-    ): TriggerRecord | undefined {
-        const now = opts.triggeredAt;
-        const result = opts.forceWhenDisabled
-            ? this.#db
-                  .prepare(
-                      `UPDATE triggers
-                       SET enabled = CASE WHEN once = 1 AND ? = 1 THEN 0 ELSE enabled END,
-                           last_triggered_at = ?,
-                           next_fire_at = ?,
-                           trigger_count = trigger_count + 1,
-                           last_error = NULL,
-                           updated_at = ?
-                       WHERE id = ?`,
-                  )
-                  .run(opts.disableOnce === false ? 0 : 1, now, opts.nextFireAt ?? null, now, id)
-            : this.#db
-                  .prepare(
-                      `UPDATE triggers
-                       SET enabled = CASE WHEN once = 1 AND ? = 1 THEN 0 ELSE enabled END,
-                           last_triggered_at = ?,
-                           next_fire_at = ?,
-                           trigger_count = trigger_count + 1,
-                           last_error = NULL,
-                           updated_at = ?
-                       WHERE id = ? AND enabled = 1`,
-                  )
-                  .run(opts.disableOnce === false ? 0 : 1, now, opts.nextFireAt ?? null, now, id);
-        if (asNumber(result.changes) === 0) {
-            return undefined;
-        }
-        return this.getTrigger(id);
+    ): C.TriggerRecord | undefined {
+        const where = opts.forceWhenDisabled ? "id = ?" : "id = ? AND enabled = 1";
+        const res = this.#run(
+            `UPDATE triggers SET enabled = CASE WHEN once = 1 AND ? = 1 THEN 0 ELSE enabled END,
+             last_triggered_at = ?, next_fire_at = ?, trigger_count = trigger_count + 1,
+             last_error = NULL, updated_at = ? WHERE ${where}`,
+            opts.disableOnce === false ? 0 : 1,
+            opts.triggeredAt,
+            opts.nextFireAt ?? null,
+            opts.triggeredAt,
+            id,
+        );
+        return num(res.changes) > 0 ? this.getTrigger(id) : undefined;
     }
-
-    updateTriggerNextFireAt(id: string, nextFireAt: string | null): TriggerRecord | undefined {
-        const now = new Date().toISOString();
-        const result = this.#db
-            .prepare("UPDATE triggers SET next_fire_at = ?, updated_at = ? WHERE id = ?")
-            .run(nextFireAt, now, id);
-        return asNumber(result.changes) > 0 ? this.getTrigger(id) : undefined;
+    #updateTriggerCol(id: string, col: string, val: string | null): C.TriggerRecord | undefined {
+        const res = this.#run(
+            `UPDATE triggers SET ${col} = ?, updated_at = ? WHERE id = ?`,
+            val,
+            new Date().toISOString(),
+            id,
+        );
+        return num(res.changes) > 0 ? this.getTrigger(id) : undefined;
     }
-
-    updateTriggerError(id: string, lastError: string | null): TriggerRecord | undefined {
-        const now = new Date().toISOString();
-        const result = this.#db
-            .prepare("UPDATE triggers SET last_error = ?, updated_at = ? WHERE id = ?")
-            .run(lastError, now, id);
-        return asNumber(result.changes) > 0 ? this.getTrigger(id) : undefined;
+    updateTriggerNextFireAt = (id: string, nextFireAt: string | null) =>
+        this.#updateTriggerCol(id, "next_fire_at", nextFireAt);
+    updateTriggerError = (id: string, lastError: string | null) =>
+        this.#updateTriggerCol(id, "last_error", lastError);
+    listChannelBindings = (filter?: { threadId?: string; channelId?: string }) =>
+        this.#listEntities<C.SessionChannelBinding>(
+            "channel_bindings",
+            [
+                ["thread_id", filter?.threadId],
+                ["channel_id", filter?.channelId],
+            ],
+            "created_at ASC, id ASC",
+        );
+    getChannelBinding = (id: string) =>
+        this.#getEntity<C.SessionChannelBinding>("channel_bindings", id);
+    upsertChannelBinding(r: C.SessionChannelBinding): C.SessionChannelBinding {
+        this.#upsertEntity("channel_bindings", r);
+        return r;
     }
-
-    // ---- Session Channel Bindings ----
-
-    listChannelBindings(filter?: {
-        threadId?: string;
-        channelId?: string;
-    }): SessionChannelBinding[] {
-        const clauses: string[] = [];
-        const params: SQLInputValue[] = [];
-        if (filter?.threadId !== undefined) {
-            clauses.push("thread_id = ?");
-            params.push(filter.threadId);
-        }
-        if (filter?.channelId !== undefined) {
-            clauses.push("channel_id = ?");
-            params.push(filter.channelId);
-        }
-        const where = clauses.length > 0 ? `WHERE ${clauses.join(" AND ")}` : "";
-        const rows = this.#db
-            .prepare(`SELECT * FROM channel_bindings ${where} ORDER BY created_at ASC, id ASC`)
-            .all(...params) as DbRow[];
-        return rows.map((row) => this.#rowToChannelBinding(row));
+    deleteChannelBinding = (id: string) => this.#deleteBy("channel_bindings", "id", id);
+    deleteChannelBindingsByChannel = (channelId: string) =>
+        num(this.#run("DELETE FROM channel_bindings WHERE channel_id = ?", channelId).changes);
+    getIdempotentResult = (key: string): C.JsonValue | undefined => {
+        const r = this.#get("SELECT result_json FROM idempotency_keys WHERE key = ?", key);
+        return r ? json<C.JsonValue>(r.result_json) : undefined;
+    };
+    setIdempotentResult(key: string, result: C.JsonValue): void {
+        this.#run(
+            "INSERT INTO idempotency_keys (key, result_json, created_at) VALUES (?, ?, ?) ON CONFLICT(key) DO NOTHING",
+            key,
+            JSON.stringify(result),
+            new Date().toISOString(),
+        );
     }
-
-    getChannelBinding(id: string): SessionChannelBinding | undefined {
-        const row = this.#db.prepare("SELECT * FROM channel_bindings WHERE id = ?").get(id) as
-            DbRow | undefined;
-        return row ? this.#rowToChannelBinding(row) : undefined;
-    }
-
-    upsertChannelBinding(record: SessionChannelBinding): SessionChannelBinding {
-        this.#db
-            .prepare(
-                `INSERT INTO channel_bindings (
-                    id, thread_id, channel_id, label, target_chat_id, allowed_chat_ids_json,
-                    inbound_enabled, outbound_enabled, reply_mode, created_at, updated_at
-                 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                 ON CONFLICT(id) DO UPDATE SET
-                    thread_id = excluded.thread_id,
-                    channel_id = excluded.channel_id,
-                    label = excluded.label,
-                    target_chat_id = excluded.target_chat_id,
-                    allowed_chat_ids_json = excluded.allowed_chat_ids_json,
-                    inbound_enabled = excluded.inbound_enabled,
-                    outbound_enabled = excluded.outbound_enabled,
-                    reply_mode = excluded.reply_mode,
-                    updated_at = excluded.updated_at`,
-            )
-            .run(
-                record.id,
-                record.threadId,
-                record.channelId,
-                record.label ?? null,
-                record.targetChatId ?? null,
-                record.allowedChatIds !== undefined ? JSON.stringify(record.allowedChatIds) : null,
-                record.inboundEnabled ? 1 : 0,
-                record.outboundEnabled ? 1 : 0,
-                record.replyMode,
-                record.createdAt,
-                record.updatedAt,
-            );
-        return record;
-    }
-
-    deleteChannelBinding(id: string): boolean {
-        const result = this.#db.prepare("DELETE FROM channel_bindings WHERE id = ?").run(id);
-        return asNumber(result.changes) > 0;
-    }
-
-    deleteChannelBindingsByChannel(channelId: string): number {
-        const result = this.#db
-            .prepare("DELETE FROM channel_bindings WHERE channel_id = ?")
-            .run(channelId);
-        return asNumber(result.changes);
-    }
-
-    // ---- Schedules ----
-
-    listSchedules(): ScheduleRecord[] {
-        const rows = this.#db
-            .prepare("SELECT * FROM schedules ORDER BY created_at ASC")
-            .all() as DbRow[];
-        return rows.map((row) => this.#rowToSchedule(row));
-    }
-
-    getSchedule(scheduleId: string): ScheduleRecord | undefined {
-        const row = this.#db.prepare("SELECT * FROM schedules WHERE id = ?").get(scheduleId) as
-            DbRow | undefined;
-        return row ? this.#rowToSchedule(row) : undefined;
-    }
-
-    upsertSchedule(record: ScheduleRecord): ScheduleRecord {
-        this.#db
-            .prepare(
-                `INSERT INTO schedules (
-                    id, project_id, name, cron_expr, prompt,
-                    driver_instance_id, reuse_thread_id, enabled, max_steps, last_run_at, created_at
-                 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                 ON CONFLICT(id) DO UPDATE SET
-                    project_id = excluded.project_id,
-                    name = excluded.name,
-                    cron_expr = excluded.cron_expr,
-                    prompt = excluded.prompt,
-                    driver_instance_id = excluded.driver_instance_id,
-                    reuse_thread_id = excluded.reuse_thread_id,
-                    enabled = excluded.enabled,
-                    max_steps = excluded.max_steps,
-                    last_run_at = excluded.last_run_at`,
-            )
-            .run(
-                record.id,
-                record.projectId,
-                record.name,
-                record.cronExpr,
-                record.prompt,
-                record.driverInstanceId ?? null,
-                record.reuseThreadId ?? null,
-                record.enabled ? 1 : 0,
-                record.maxSteps ?? null,
-                record.lastRunAt ?? null,
-                record.createdAt,
-            );
-        return record;
-    }
-
-    deleteSchedule(scheduleId: string): boolean {
-        const result = this.#db.prepare("DELETE FROM schedules WHERE id = ?").run(scheduleId);
-        return asNumber(result.changes) > 0;
-    }
-
-    updateScheduleLastRun(scheduleId: string, lastRunAt: string): void {
-        this.#db
-            .prepare("UPDATE schedules SET last_run_at = ? WHERE id = ?")
-            .run(lastRunAt, scheduleId);
-    }
-
-    // ---- Idempotency ----
-
-    getIdempotentResult(key: string): JsonValue | undefined {
-        const row = this.#db
-            .prepare("SELECT result_json FROM idempotency_keys WHERE key = ?")
-            .get(key) as DbRow | undefined;
-        return row ? parseJson<JsonValue>(row.result_json) : undefined;
-    }
-
-    setIdempotentResult(key: string, result: JsonValue): void {
-        this.#db
-            .prepare(
-                `INSERT INTO idempotency_keys (key, result_json, created_at) VALUES (?, ?, ?)
-                 ON CONFLICT(key) DO NOTHING`,
-            )
-            .run(key, JSON.stringify(result), new Date().toISOString());
-    }
-
-    // ---- Crash / Restart Recovery ----
-
     recoverInterruptedRuns(): { recoveredTurns: number; recoveredThreads: number } {
-        const placeholders = ACTIVE_RUN_STATES.map(() => "?").join(", ");
-        const orphanTurns = this.#db
-            .prepare(`SELECT * FROM turns WHERE state IN (${placeholders})`)
-            .all(...ACTIVE_RUN_STATES) as DbRow[];
-
-        const orphanQueued = this.#db
-            .prepare("SELECT * FROM queued_turns ORDER BY rowid ASC")
-            .all() as DbRow[];
-
-        const orphanApprovals = this.#db
-            .prepare("SELECT * FROM approvals WHERE status = 'pending'")
-            .all() as DbRow[];
-
-        const orphanQuestions = this.#db
-            .prepare("SELECT * FROM questions WHERE status = 'pending'")
-            .all() as DbRow[];
-
-        const recoveredTurnIds = new Set<string>();
-        const touchedThreadIds = new Set<string>();
+        const ph = ACTIVE_RUN_STATES.map(() => "?").join(", ");
         const now = new Date().toISOString();
-
-        for (const row of orphanApprovals) {
-            const approval = this.#rowToApproval(row);
-            const expired: ApprovalRecord = {
-                ...approval,
-                status: "expired",
-                reason: "Daemon restarted before approval was resolved",
-                resolvedAt: now,
-            };
-            const thread = this.getThread(approval.threadId);
-            this.appendEvent(
-                { type: "approval.resolved", approval: expired },
-                {
-                    projectId: thread?.projectId,
-                    sid: thread?.sid,
-                    threadId: approval.threadId,
+        const emitFor = (threadId: string, ev: C.HarnessEvent) => {
+            const t = this.getThread(threadId);
+            this.appendEvent(ev, { projectId: t?.projectId, sid: t?.sid, threadId });
+        };
+        for (const a of this.listPendingApprovals())
+            emitFor(a.threadId, {
+                type: "approval.resolved",
+                approval: {
+                    ...a,
+                    status: "expired",
+                    reason: "Daemon restarted before approval was resolved",
+                    resolvedAt: now,
                 },
-            );
+            });
+        for (const q of this.listPendingQuestions())
+            emitFor(q.threadId, {
+                type: "question.resolved",
+                question: { ...q, status: "cancelled", resolvedAt: now },
+            });
+        for (const r of this.#all("SELECT * FROM queued_turns ORDER BY rowid ASC")) {
+            const qt = decodeEntity<C.TurnRecord>(r, SCHEMAS.queued_turns);
+            emitFor(qt.threadId, {
+                type: "turn.dequeued",
+                threadId: qt.threadId,
+                turnId: qt.id,
+                reason: "cancelled",
+            });
         }
-
-        for (const row of orphanQuestions) {
-            const question = this.#rowToQuestion(row);
-            const cancelled: UserQuestionRecord = {
-                ...question,
-                status: "cancelled",
-                resolvedAt: now,
-            };
-            const thread = this.getThread(question.threadId);
-            this.appendEvent(
-                { type: "question.resolved", question: cancelled },
-                {
-                    projectId: thread?.projectId,
-                    sid: thread?.sid,
-                    threadId: question.threadId,
-                },
-            );
+        const recoveredTurns = new Set<string>();
+        const touched = new Set<string>();
+        for (const r of this.#all(
+            `SELECT * FROM turns WHERE state IN (${ph})`,
+            ...ACTIVE_RUN_STATES,
+        )) {
+            const t = decodeEntity<C.TurnRecord>(r, SCHEMAS.turns);
+            recoveredTurns.add(t.id);
+            touched.add(t.threadId);
+            emitFor(t.threadId, {
+                type: "turn.state_changed",
+                threadId: t.threadId,
+                turnId: t.id,
+                state: "interrupted",
+                error: "Daemon restarted while turn was active",
+            });
         }
-
-        for (const row of orphanQueued) {
-            const qTurn = this.#rowToQueuedTurn(row);
-            const thread = this.getThread(qTurn.threadId);
-            this.appendEvent(
-                {
-                    type: "turn.dequeued",
-                    threadId: qTurn.threadId,
-                    turnId: qTurn.id,
-                    reason: "cancelled",
-                },
-                {
-                    projectId: thread?.projectId,
-                    sid: thread?.sid,
-                    threadId: qTurn.threadId,
-                },
-            );
-        }
-
-        for (const row of orphanTurns) {
-            const turn = this.#rowToTurn(row);
-            recoveredTurnIds.add(turn.id);
-            touchedThreadIds.add(turn.threadId);
-            const thread = this.getThread(turn.threadId);
-            this.appendEvent(
-                {
-                    type: "turn.state_changed",
-                    threadId: turn.threadId,
-                    turnId: turn.id,
-                    state: "interrupted",
-                    error: "Daemon restarted while turn was active",
-                },
-                {
-                    projectId: thread?.projectId,
-                    sid: thread?.sid,
-                    threadId: turn.threadId,
-                },
-            );
-        }
-
-        const orphanThreads = this.#db
-            .prepare(`SELECT * FROM threads WHERE run_state IN (${placeholders})`)
-            .all(...ACTIVE_RUN_STATES) as DbRow[];
-
-        const candidateItems = this.#db
-            .prepare(
-                `SELECT payload_json FROM items
-                 WHERE kind IN ('assistant_message', 'thinking', 'tool_call')
-                   AND (payload_json LIKE '%"streaming":true%' OR payload_json LIKE '%"status":"running"%')`,
-            )
-            .all() as DbRow[];
-
-        for (const row of candidateItems) {
-            const item = parseJson<StepItem>(row.payload_json);
-            const thread = this.getThread(item.threadId);
-            if (
-                (item.kind === "assistant_message" || item.kind === "thinking") &&
-                item.streaming === true
-            ) {
-                touchedThreadIds.add(item.threadId);
-                this.appendEvent(
-                    {
-                        type: "item.delta",
-                        threadId: item.threadId,
-                        turnId: item.turnId ?? thread?.lastTurnId ?? "recovery",
-                        itemId: item.id,
-                        field: "text",
-                        streaming: false,
-                    },
-                    {
-                        projectId: thread?.projectId,
-                        sid: thread?.sid,
-                        threadId: item.threadId,
-                    },
-                );
+        for (const r of this.#all(
+            "SELECT payload_json FROM items WHERE kind IN ('assistant_message', 'thinking', 'tool_call') AND (payload_json LIKE '%\"streaming\":true%' OR payload_json LIKE '%\"status\":\"running\"%')",
+        )) {
+            const item = json<C.StepItem>(r.payload_json);
+            const turnId = item.turnId ?? this.getThread(item.threadId)?.lastTurnId ?? "recovery";
+            if ((item.kind === "assistant_message" || item.kind === "thinking") && item.streaming) {
+                touched.add(item.threadId);
+                emitFor(item.threadId, {
+                    type: "item.delta",
+                    threadId: item.threadId,
+                    turnId,
+                    itemId: item.id,
+                    field: "text",
+                    streaming: false,
+                });
             } else if (item.kind === "tool_call" && item.status === "running") {
-                touchedThreadIds.add(item.threadId);
-                this.appendEvent(
-                    {
-                        type: "item.delta",
-                        threadId: item.threadId,
-                        turnId: item.turnId ?? thread?.lastTurnId ?? "recovery",
-                        itemId: item.id,
-                        field: "output",
-                        status: "cancelled",
-                        error: "Daemon restarted while tool was running",
-                    },
-                    {
-                        projectId: thread?.projectId,
-                        sid: thread?.sid,
-                        threadId: item.threadId,
-                    },
-                );
+                touched.add(item.threadId);
+                emitFor(item.threadId, {
+                    type: "item.delta",
+                    threadId: item.threadId,
+                    turnId,
+                    itemId: item.id,
+                    field: "output",
+                    status: "cancelled",
+                    error: "Daemon restarted while tool was running",
+                });
             }
         }
-
-        let recoveredThreads = 0;
-        for (const row of orphanThreads) {
-            const thread = this.#rowToThread(row);
-            touchedThreadIds.add(thread.id);
-            const updated: ThreadRecord = {
-                ...thread,
-                runState: "interrupted",
-                pendingApprovalCount: 0,
-                updatedAt: now,
-            };
+        const orphanThreads = this.#all(
+            `SELECT * FROM threads WHERE run_state IN (${ph})`,
+            ...ACTIVE_RUN_STATES,
+        );
+        for (const r of orphanThreads) {
+            const t = decodeEntity<C.ThreadRecord>(r, SCHEMAS.threads);
+            touched.add(t.id);
             this.appendEvent(
-                { type: "thread.updated", thread: updated },
                 {
-                    projectId: updated.projectId,
-                    sid: updated.sid,
-                    threadId: updated.id,
+                    type: "thread.updated",
+                    thread: {
+                        ...t,
+                        runState: "interrupted",
+                        pendingApprovalCount: 0,
+                        updatedAt: now,
+                    },
                 },
+                { projectId: t.projectId, sid: t.sid, threadId: t.id },
             );
-            recoveredThreads += 1;
         }
-
         return {
-            recoveredTurns: recoveredTurnIds.size,
-            recoveredThreads: Math.max(recoveredThreads, touchedThreadIds.size),
+            recoveredTurns: recoveredTurns.size,
+            recoveredThreads: Math.max(orphanThreads.length, touched.size),
         };
     }
-
     close(): void {
         if (this.#closed) return;
         this.#closed = true;
@@ -1984,1801 +1242,609 @@ export class EventStore {
         this.#db.close();
     }
 
-    // ---- Internal Schema & Projection Helpers ----
+    // ---- Low-level SQLite Helpers ----
 
-    #ensureColumn(table: string, column: string, definition: string): void {
-        const rows = this.#db.prepare(`PRAGMA table_info(${table})`).all() as DbRow[];
-        if (rows.some((row) => asString(row.name) === column)) {
-            return;
+    #run(sql: string, ...params: SQLInputValue[]) {
+        return this.#db.prepare(sql).run(...params);
+    }
+    #get(sql: string, ...params: SQLInputValue[]): DbRow | undefined {
+        return this.#db.prepare(sql).get(...params) as DbRow | undefined;
+    }
+    #all(sql: string, ...params: SQLInputValue[]): DbRow[] {
+        return this.#db.prepare(sql).all(...params) as DbRow[];
+    }
+    #deleteBy(table: string, col: string, val: SQLInputValue): boolean {
+        return num(this.#run(`DELETE FROM ${table} WHERE ${col} = ?`, val).changes) > 0;
+    }
+    #setMeta(key: string, value: string): void {
+        this.#run(
+            "INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            key,
+            value,
+        );
+    }
+    #tx(fn: () => void): void {
+        this.#db.exec("BEGIN IMMEDIATE");
+        try {
+            fn();
+            this.#db.exec("COMMIT");
+        } catch (err) {
+            try {
+                this.#db.exec("ROLLBACK");
+            } catch {
+                // ignore
+            }
+            throw err;
         }
-        this.#db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition};`);
+    }
+    #upsert(
+        table: string,
+        pk: string,
+        cols: Record<string, SQLInputValue>,
+        skipUpdate: readonly string[] = [],
+        customUpdate: Readonly<Record<string, string>> = {},
+    ): void {
+        const names = Object.keys(cols);
+        const skip = new Set([pk, ...skipUpdate]);
+        const updates = names
+            .filter((n) => !skip.has(n))
+            .map((n) => `${n} = ${customUpdate[n] ?? `excluded.${n}`}`);
+        this.#run(
+            `INSERT INTO ${table} (${names.join(", ")}) VALUES (${names.map(() => "?").join(", ")}) ON CONFLICT(${pk}) DO UPDATE SET ${updates.join(", ")}`,
+            ...names.map((n) => cols[n]!),
+        );
+    }
+    #upsertEntity(table: SchemaTable, entity: object): void {
+        const schema: EntitySchema = SCHEMAS[table];
+        this.#upsert(table, schema.pk, encodeEntity(entity, schema), schema.skip, schema.custom);
+    }
+    #getEntity<T>(table: SchemaTable, id: string): T | undefined {
+        const schema: EntitySchema = SCHEMAS[table];
+        const r = this.#get(`SELECT * FROM ${table} WHERE ${schema.pk} = ?`, id);
+        return r ? decodeEntity<T>(r, schema) : undefined;
+    }
+    #listEntities<T>(
+        table: SchemaTable,
+        filters: ReadonlyArray<[string, SQLInputValue | undefined]>,
+        orderBy: string,
+    ): T[] {
+        const clauses: string[] = [];
+        const params: SQLInputValue[] = [];
+        for (const [col, val] of filters) {
+            if (val !== undefined) {
+                clauses.push(`${col} = ?`);
+                params.push(val);
+            }
+        }
+        const where = clauses.length ? `WHERE ${clauses.join(" AND ")}` : "";
+        const schema: EntitySchema = SCHEMAS[table];
+        return this.#all(`SELECT * FROM ${table} ${where} ORDER BY ${orderBy}`, ...params).map(
+            (r) => decodeEntity<T>(r, schema),
+        );
     }
 
+    // ---- Schema, Meta & Migrations ----
+
     #initSchema(): void {
-        this.#db.exec(`
-            CREATE TABLE IF NOT EXISTS meta (
-                key TEXT PRIMARY KEY,
-                value TEXT NOT NULL
-            );
-
-            CREATE TABLE IF NOT EXISTS events (
-                seq INTEGER PRIMARY KEY,
-                event_log_id TEXT NOT NULL,
-                timestamp TEXT NOT NULL,
-                project_id TEXT,
-                sid TEXT,
-                thread_id TEXT,
-                event_type TEXT NOT NULL,
-                payload TEXT NOT NULL
-            );
-            CREATE INDEX IF NOT EXISTS idx_events_thread_seq ON events(thread_id, seq);
-            CREATE INDEX IF NOT EXISTS idx_events_sid_seq ON events(sid, seq);
-            CREATE INDEX IF NOT EXISTS idx_events_thread_type_seq ON events(thread_id, event_type, seq);
-
-            CREATE TABLE IF NOT EXISTS projects (
-                id TEXT PRIMARY KEY,
-                name TEXT NOT NULL,
-                target_json TEXT NOT NULL,
-                default_driver_instance_id TEXT,
-                git_worktree_default INTEGER,
-                instructions TEXT,
-                is_scratch INTEGER NOT NULL DEFAULT 0,
-                default_model TEXT,
-                default_execution_mode TEXT,
-                default_approval_profile TEXT,
-                default_reasoning_effort TEXT,
-                allowed_instances_json TEXT,
-                attached_environments_json TEXT,
-                worktree_base_ref TEXT,
-                approval_rules_json TEXT,
-                scripts_json TEXT,
-                created_at TEXT NOT NULL,
-                updated_at TEXT NOT NULL
-            );
-
-            CREATE TABLE IF NOT EXISTS sessions (
-                sid TEXT PRIMARY KEY,
-                project_id TEXT NOT NULL,
-                title TEXT NOT NULL,
-                created_at TEXT NOT NULL,
-                updated_at TEXT NOT NULL,
-                archived INTEGER NOT NULL DEFAULT 0
-            );
-
-            CREATE TABLE IF NOT EXISTS threads (
-                id TEXT PRIMARY KEY,
-                sid TEXT NOT NULL,
-                project_id TEXT NOT NULL,
-                path TEXT NOT NULL,
-                parent_thread_id TEXT,
-                parent_path TEXT,
-                origin TEXT NOT NULL,
-                lifecycle TEXT NOT NULL,
-                run_state TEXT NOT NULL,
-                driver_instance_id TEXT NOT NULL,
-                driver_kind TEXT NOT NULL,
-                model TEXT,
-                execution_mode TEXT NOT NULL,
-                target_json TEXT NOT NULL,
-                title TEXT NOT NULL,
-                external_session_id TEXT,
-                last_turn_id TEXT,
-                pending_approval_count INTEGER NOT NULL DEFAULT 0,
-                last_activity TEXT,
-                pinned INTEGER NOT NULL DEFAULT 0,
-                unread INTEGER NOT NULL DEFAULT 0,
-                reasoning_effort TEXT,
-                approval_profile TEXT,
-                capability_boundary_json TEXT,
-                context_window INTEGER,
-                total_tokens INTEGER,
-                latest_input_tokens INTEGER,
-                latest_cached_tokens INTEGER,
-                latest_output_tokens INTEGER,
-                available_commands_json TEXT,
-                compaction_summary TEXT,
-                compacted_up_to_seq INTEGER,
-                is_bot INTEGER NOT NULL DEFAULT 0,
-                bot_persona_json TEXT,
-                plan_steps_json TEXT,
-                created_at TEXT NOT NULL,
-                updated_at TEXT NOT NULL
-            );
-            CREATE INDEX IF NOT EXISTS idx_threads_sid_path ON threads(sid, path);
-            CREATE INDEX IF NOT EXISTS idx_threads_parent ON threads(parent_thread_id);
-            CREATE INDEX IF NOT EXISTS idx_threads_project ON threads(project_id);
-
-            CREATE TABLE IF NOT EXISTS turns (
-                id TEXT PRIMARY KEY,
-                thread_id TEXT NOT NULL,
-                state TEXT NOT NULL,
-                input_text TEXT NOT NULL,
-                mode TEXT NOT NULL,
-                reasoning_effort TEXT,
-                approval_profile TEXT,
-                checkpoint_ref TEXT,
-                error TEXT,
-                token_usage_json TEXT,
-                started_at TEXT NOT NULL,
-                finished_at TEXT
-            );
-            CREATE INDEX IF NOT EXISTS idx_turns_thread ON turns(thread_id, started_at);
-
-            CREATE TABLE IF NOT EXISTS queued_turns (
-                id TEXT PRIMARY KEY,
-                thread_id TEXT NOT NULL,
-                state TEXT NOT NULL,
-                input_text TEXT NOT NULL,
-                mode TEXT NOT NULL,
-                reasoning_effort TEXT,
-                approval_profile TEXT,
-                started_at TEXT NOT NULL
-            );
-            CREATE INDEX IF NOT EXISTS idx_queued_turns_thread ON queued_turns(thread_id, started_at);
-
-            CREATE TABLE IF NOT EXISTS items (
-                id TEXT PRIMARY KEY,
-                thread_id TEXT NOT NULL,
-                turn_id TEXT,
-                seq INTEGER NOT NULL,
-                kind TEXT NOT NULL,
-                payload_json TEXT NOT NULL,
-                created_at TEXT NOT NULL
-            );
-            CREATE INDEX IF NOT EXISTS idx_items_thread_seq ON items(thread_id, seq);
-
-            CREATE TABLE IF NOT EXISTS approvals (
-                id TEXT PRIMARY KEY,
-                thread_id TEXT NOT NULL,
-                thread_path TEXT NOT NULL,
-                turn_id TEXT,
-                source TEXT NOT NULL,
-                tool_name TEXT NOT NULL,
-                summary TEXT NOT NULL,
-                input_json TEXT,
-                suggested_rule_json TEXT,
-                status TEXT NOT NULL,
-                decision TEXT,
-                reason TEXT,
-                created_at TEXT NOT NULL,
-                resolved_at TEXT
-            );
-            CREATE INDEX IF NOT EXISTS idx_approvals_status ON approvals(status);
-            CREATE INDEX IF NOT EXISTS idx_approvals_thread ON approvals(thread_id, status);
-
-            CREATE TABLE IF NOT EXISTS questions (
-                id TEXT PRIMARY KEY,
-                thread_id TEXT NOT NULL,
-                turn_id TEXT NOT NULL,
-                source TEXT NOT NULL,
-                prompt TEXT NOT NULL,
-                header TEXT,
-                options_json TEXT,
-                multi_select INTEGER,
-                allow_free_text INTEGER,
-                status TEXT NOT NULL,
-                selected_option_ids_json TEXT,
-                answer TEXT,
-                created_at TEXT NOT NULL,
-                resolved_at TEXT
-            );
-            CREATE INDEX IF NOT EXISTS idx_questions_status ON questions(status);
-            CREATE INDEX IF NOT EXISTS idx_questions_thread ON questions(thread_id, status);
-
-            CREATE TABLE IF NOT EXISTS permission_rules (
-                id TEXT PRIMARY KEY,
-                scope TEXT NOT NULL,
-                project_id TEXT,
-                thread_id TEXT,
-                tool_name TEXT NOT NULL,
-                pattern TEXT,
-                action TEXT NOT NULL,
-                label TEXT,
-                created_at TEXT NOT NULL
-            );
-            CREATE INDEX IF NOT EXISTS idx_permission_rules_scope ON permission_rules(scope, project_id, thread_id);
-
-            CREATE TABLE IF NOT EXISTS favorite_models (
-                driver_instance_id TEXT NOT NULL,
-                model TEXT NOT NULL,
-                created_at TEXT NOT NULL,
-                PRIMARY KEY (driver_instance_id, model)
-            );
-
-            CREATE TABLE IF NOT EXISTS memories (
-                id TEXT PRIMARY KEY,
-                scope TEXT NOT NULL,
-                project_id TEXT,
-                thread_id TEXT,
-                mem_key TEXT NOT NULL,
-                title TEXT NOT NULL,
-                content TEXT NOT NULL,
-                tags_json TEXT NOT NULL,
-                source_thread_path TEXT,
-                created_at TEXT NOT NULL,
-                updated_at TEXT NOT NULL
-            );
-            CREATE INDEX IF NOT EXISTS idx_memories_scope ON memories(scope, project_id, thread_id);
-            CREATE INDEX IF NOT EXISTS idx_memories_key ON memories(scope, mem_key);
-
-            CREATE TABLE IF NOT EXISTS board_posts (
-                id TEXT PRIMARY KEY,
-                sid TEXT NOT NULL,
-                author_path TEXT NOT NULL,
-                title TEXT NOT NULL,
-                content TEXT NOT NULL,
-                created_at TEXT NOT NULL
-            );
-            CREATE INDEX IF NOT EXISTS idx_board_posts_sid ON board_posts(sid, created_at);
-
-            CREATE TABLE IF NOT EXISTS diff_comments (
-                id TEXT PRIMARY KEY,
-                thread_id TEXT NOT NULL,
-                file_path TEXT NOT NULL,
-                line INTEGER NOT NULL,
-                body TEXT NOT NULL,
-                resolved INTEGER NOT NULL DEFAULT 0,
-                created_at TEXT NOT NULL
-            );
-            CREATE INDEX IF NOT EXISTS idx_diff_comments_thread ON diff_comments(thread_id, created_at);
-
-            CREATE TABLE IF NOT EXISTS drivers (
-                id TEXT PRIMARY KEY,
-                config_json TEXT NOT NULL,
-                updated_at TEXT NOT NULL
-            );
-
-            CREATE TABLE IF NOT EXISTS schedules (
-                id TEXT PRIMARY KEY,
-                project_id TEXT NOT NULL,
-                name TEXT NOT NULL,
-                cron_expr TEXT NOT NULL,
-                prompt TEXT NOT NULL,
-                driver_instance_id TEXT,
-                reuse_thread_id TEXT,
-                enabled INTEGER NOT NULL DEFAULT 1,
-                max_steps INTEGER,
-                last_run_at TEXT,
-                created_at TEXT NOT NULL
-            );
-
-            CREATE TABLE IF NOT EXISTS idempotency_keys (
-                key TEXT PRIMARY KEY,
-                result_json TEXT NOT NULL,
-                created_at TEXT NOT NULL
-            );
-
-            CREATE TABLE IF NOT EXISTS global_settings (
-                id TEXT PRIMARY KEY,
-                settings_json TEXT NOT NULL,
-                updated_at TEXT NOT NULL
-            );
-
-            CREATE TABLE IF NOT EXISTS bots (
-                id TEXT PRIMARY KEY,
-                config_json TEXT NOT NULL,
-                created_at TEXT NOT NULL,
-                updated_at TEXT NOT NULL
-            );
-
-            CREATE TABLE IF NOT EXISTS triggers (
-                id TEXT PRIMARY KEY,
-                thread_id TEXT NOT NULL,
-                label TEXT NOT NULL,
-                enabled INTEGER NOT NULL DEFAULT 1,
-                once INTEGER NOT NULL DEFAULT 0,
-                match_mode TEXT NOT NULL DEFAULT 'any',
-                matchers_json TEXT NOT NULL,
-                delivery_mode TEXT NOT NULL DEFAULT 'followUp',
-                context_mode TEXT NOT NULL DEFAULT 'shared',
-                prompt TEXT,
-                callback_id TEXT,
-                callback_secret TEXT,
-                next_fire_at TEXT,
-                last_triggered_at TEXT,
-                trigger_count INTEGER NOT NULL DEFAULT 0,
-                last_error TEXT,
-                created_at TEXT NOT NULL,
-                updated_at TEXT NOT NULL
-            );
-            CREATE INDEX IF NOT EXISTS idx_triggers_thread ON triggers(thread_id);
-            CREATE INDEX IF NOT EXISTS idx_triggers_callback ON triggers(callback_id);
-            CREATE INDEX IF NOT EXISTS idx_triggers_enabled ON triggers(enabled, next_fire_at);
-
-            CREATE TABLE IF NOT EXISTS channel_bindings (
-                id TEXT PRIMARY KEY,
-                thread_id TEXT NOT NULL,
-                channel_id TEXT NOT NULL,
-                label TEXT,
-                target_chat_id TEXT,
-                allowed_chat_ids_json TEXT,
-                inbound_enabled INTEGER NOT NULL DEFAULT 1,
-                outbound_enabled INTEGER NOT NULL DEFAULT 1,
-                reply_mode TEXT NOT NULL DEFAULT 'fallback',
-                created_at TEXT NOT NULL,
-                updated_at TEXT NOT NULL
-            );
-            CREATE INDEX IF NOT EXISTS idx_channel_bindings_thread ON channel_bindings(thread_id);
-            CREATE INDEX IF NOT EXISTS idx_channel_bindings_channel ON channel_bindings(channel_id);
-        `);
-
-        // Additive migrations for databases created by earlier versions
-        this.#ensureColumn("projects", "is_scratch", "INTEGER NOT NULL DEFAULT 0");
-        this.#ensureColumn("projects", "default_model", "TEXT");
-        this.#ensureColumn("projects", "default_execution_mode", "TEXT");
-        this.#ensureColumn("projects", "default_approval_profile", "TEXT");
-        this.#ensureColumn("projects", "default_reasoning_effort", "TEXT");
-        this.#ensureColumn("projects", "allowed_instances_json", "TEXT");
-        this.#ensureColumn("projects", "attached_environments_json", "TEXT");
-        this.#ensureColumn("projects", "worktree_base_ref", "TEXT");
-        this.#ensureColumn("projects", "approval_rules_json", "TEXT");
-        this.#ensureColumn("projects", "scripts_json", "TEXT");
-
-        this.#ensureColumn("threads", "pinned", "INTEGER NOT NULL DEFAULT 0");
-        this.#ensureColumn("threads", "unread", "INTEGER NOT NULL DEFAULT 0");
-        this.#ensureColumn("threads", "reasoning_effort", "TEXT");
-        this.#ensureColumn("threads", "approval_profile", "TEXT");
-        this.#ensureColumn("threads", "capability_boundary_json", "TEXT");
-        this.#ensureColumn("threads", "context_window", "INTEGER");
-        this.#ensureColumn("threads", "total_tokens", "INTEGER");
-        this.#ensureColumn("threads", "latest_input_tokens", "INTEGER");
-        this.#ensureColumn("threads", "latest_cached_tokens", "INTEGER");
-        this.#ensureColumn("threads", "latest_output_tokens", "INTEGER");
-        this.#ensureColumn("threads", "available_commands_json", "TEXT");
-        this.#ensureColumn("threads", "compaction_summary", "TEXT");
-        this.#ensureColumn("threads", "compacted_up_to_seq", "INTEGER");
-        this.#ensureColumn("threads", "is_bot", "INTEGER NOT NULL DEFAULT 0");
-        this.#ensureColumn("threads", "bot_persona_json", "TEXT");
-        this.#ensureColumn("threads", "plan_steps_json", "TEXT");
-
-        this.#ensureColumn("turns", "reasoning_effort", "TEXT");
-        this.#ensureColumn("turns", "approval_profile", "TEXT");
-
-        this.#ensureColumn("approvals", "suggested_rule_json", "TEXT");
-
+        this.#db.exec(SCHEMA_DDL);
+        const colsByTable = new Map<string, Set<string>>();
+        for (const [table, col, def] of COLUMN_MIGRATIONS) {
+            let cols = colsByTable.get(table);
+            if (!cols) {
+                cols = new Set(this.#all(`PRAGMA table_info(${table})`).map((r) => str(r.name)));
+                colsByTable.set(table, cols);
+            }
+            if (!cols.has(col)) {
+                this.#db.exec(`ALTER TABLE ${table} ADD COLUMN ${col} ${def};`);
+                cols.add(col);
+            }
+        }
         try {
-            this.#db.exec(`
-                CREATE VIRTUAL TABLE IF NOT EXISTS memories_fts USING fts5(
-                    memory_id UNINDEXED,
-                    mem_key,
-                    title,
-                    content,
-                    tags
-                );
-            `);
+            this.#db.exec(
+                "CREATE VIRTUAL TABLE IF NOT EXISTS memories_fts USING fts5(memory_id UNINDEXED, mem_key, title, content, tags);",
+            );
             this.#ftsAvailable = true;
         } catch {
             this.#ftsAvailable = false;
         }
     }
-
     #loadMeta(): void {
-        const logIdRow = this.#db
-            .prepare("SELECT value FROM meta WHERE key = 'event_log_id'")
-            .get() as DbRow | undefined;
-        if (logIdRow && typeof logIdRow.value === "string" && logIdRow.value.length > 0) {
-            this.#eventLogId = logIdRow.value;
-        } else {
-            this.#eventLogId = randomUUID();
-            this.#db
-                .prepare("INSERT INTO meta (key, value) VALUES ('event_log_id', ?)")
-                .run(this.#eventLogId);
-        }
-
-        const seqMetaRow = this.#db
-            .prepare("SELECT value FROM meta WHERE key = 'last_seq'")
-            .get() as DbRow | undefined;
-        const maxEventRow = this.#db
-            .prepare("SELECT COALESCE(MAX(seq), 0) AS max_seq FROM events")
-            .get() as DbRow | undefined;
-
-        const metaSeq = seqMetaRow ? Number.parseInt(asString(seqMetaRow.value), 10) || 0 : 0;
-        const maxSeq = asNumber(maxEventRow?.max_seq, 0);
+        const logRow = this.#get("SELECT value FROM meta WHERE key = 'event_log_id'");
+        this.#eventLogId = optStr(logRow?.value) ?? randomUUID();
+        if (!optStr(logRow?.value)) this.#setMeta("event_log_id", this.#eventLogId);
+        const metaSeq =
+            Number.parseInt(
+                str(this.#get("SELECT value FROM meta WHERE key = 'last_seq'")?.value),
+                10,
+            ) || 0;
+        const maxSeq = num(
+            this.#get("SELECT COALESCE(MAX(seq), 0) AS max_seq FROM events")?.max_seq,
+        );
         this.#seq = Math.max(metaSeq, maxSeq);
     }
-
-    #getDeletedBuiltinDrivers(): Set<string> {
-        const row = this.#db
-            .prepare("SELECT value FROM meta WHERE key = 'deleted_builtin_drivers'")
-            .get() as DbRow | undefined;
-        if (!row || typeof row.value !== "string") {
-            return new Set();
-        }
-        try {
-            const parsed = JSON.parse(row.value) as unknown;
-            if (Array.isArray(parsed)) {
-                return new Set(parsed.filter((item): item is string => typeof item === "string"));
-            }
-        } catch {
-            // ignore corrupt meta
-        }
-        return new Set();
-    }
-
-    #saveDeletedBuiltinDrivers(deleted: ReadonlySet<string>): void {
-        this.#db
-            .prepare(
-                `INSERT INTO meta (key, value) VALUES ('deleted_builtin_drivers', ?)
-                 ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
-            )
-            .run(JSON.stringify([...deleted]));
-    }
-
-    #seedDefaultDrivers(env: Readonly<Record<string, string | undefined>>): void {
-        const defaults = buildDefaultDriverConfigs(env);
-        const existingIds = new Set(
-            (this.#db.prepare("SELECT id FROM drivers").all() as DbRow[]).map((row) =>
-                asString(row.id),
-            ),
+    #getDeletedBuiltins(): Set<string> {
+        const parsed = optJson<unknown>(
+            this.#get("SELECT value FROM meta WHERE key = 'deleted_builtin_drivers'")?.value,
         );
-        const deletedBuiltins = this.#getDeletedBuiltinDrivers();
+        return new Set(
+            Array.isArray(parsed) ? parsed.filter((x): x is string => typeof x === "string") : [],
+        );
+    }
+    #seedDefaultDrivers(env: Readonly<Record<string, string | undefined>>): void {
+        const existing = new Set(this.#all("SELECT id FROM drivers").map((r) => str(r.id)));
+        const deleted = this.#getDeletedBuiltins();
         const now = new Date().toISOString();
-
-        for (const config of defaults) {
-            if (deletedBuiltins.has(config.id)) {
-                continue;
-            }
-            if (existingIds.has(config.id)) {
-                if (config.id === "native-default" && config.apiProtocol !== "mock") {
+        for (const cfg of buildDefaultDriverConfigs(env)) {
+            if (deleted.has(cfg.id)) continue;
+            if (existing.has(cfg.id)) {
+                if (cfg.id === "native-default" && cfg.apiProtocol !== "mock") {
                     const stored = this.getDriverConfig("native-default");
                     if (
-                        stored !== undefined &&
-                        stored.apiProtocol === "mock" &&
+                        stored?.apiProtocol === "mock" &&
                         !stored.apiBaseUrl &&
                         (stored.model === "native-mock" || !stored.model) &&
                         stored.name === "Native Agent (Default)"
                     ) {
-                        this.#db
-                            .prepare(
-                                "UPDATE drivers SET config_json = ?, updated_at = ? WHERE id = ?",
-                            )
-                            .run(JSON.stringify(config), now, config.id);
+                        this.#run(
+                            "UPDATE drivers SET config_json = ?, updated_at = ? WHERE id = ?",
+                            JSON.stringify(cfg),
+                            now,
+                            cfg.id,
+                        );
                     }
                 }
                 continue;
             }
-            this.#db
-                .prepare(
-                    `INSERT INTO drivers (id, config_json, updated_at) VALUES (?, ?, ?)
-                     ON CONFLICT(id) DO NOTHING`,
-                )
-                .run(config.id, JSON.stringify(config), now);
+            this.#run(
+                "INSERT INTO drivers (id, config_json, updated_at) VALUES (?, ?, ?) ON CONFLICT(id) DO NOTHING",
+                cfg.id,
+                JSON.stringify(cfg),
+                now,
+            );
         }
     }
-
     #migrateBuiltinDriverGlobalDefaults(): void {
-        const marker = this.#db
-            .prepare("SELECT value FROM meta WHERE key = ?")
-            .get(MIGRATION_DRIVER_GLOBAL_DEFAULTS_V1) as DbRow | undefined;
-        if (marker) {
+        if (this.#get("SELECT value FROM meta WHERE key = ?", MIGRATION_DRIVER_GLOBAL_DEFAULTS_V1))
             return;
-        }
-
         const now = new Date().toISOString();
-        this.#db.exec("BEGIN IMMEDIATE");
-        try {
-            for (const driverId of BUILTIN_DRIVER_IDS) {
-                const stored = this.getDriverConfig(driverId);
-                if (!stored) continue;
-                const stripApproval = stored.defaultApprovalProfile === "workspace-auto";
-                const stripExecMode = stored.defaultExecutionMode === "local-hybrid";
-                if (!stripApproval && !stripExecMode) {
-                    continue;
-                }
-                const {
-                    defaultApprovalProfile: _prevApproval,
-                    defaultExecutionMode: _prevExecMode,
-                    ...rest
-                } = stored;
-                const updated: DriverInstanceConfig = {
+        this.#tx(() => {
+            for (const id of BUILTIN_DRIVER_IDS) {
+                const s = this.getDriverConfig(id);
+                if (!s) continue;
+                const stripA = s.defaultApprovalProfile === "workspace-auto";
+                const stripE = s.defaultExecutionMode === "local-hybrid";
+                if (!stripA && !stripE) continue;
+                const { defaultApprovalProfile: _a, defaultExecutionMode: _e, ...rest } = s;
+                const next: C.DriverInstanceConfig = {
                     ...rest,
-                    ...(!stripApproval && stored.defaultApprovalProfile !== undefined
-                        ? { defaultApprovalProfile: stored.defaultApprovalProfile }
-                        : {}),
-                    ...(!stripExecMode && stored.defaultExecutionMode !== undefined
-                        ? { defaultExecutionMode: stored.defaultExecutionMode }
-                        : {}),
+                    ...compactObj({
+                        defaultApprovalProfile: stripA ? undefined : s.defaultApprovalProfile,
+                        defaultExecutionMode: stripE ? undefined : s.defaultExecutionMode,
+                    }),
                 };
-                this.#db
-                    .prepare("UPDATE drivers SET config_json = ?, updated_at = ? WHERE id = ?")
-                    .run(JSON.stringify(updated), now, driverId);
+                this.#run(
+                    "UPDATE drivers SET config_json = ?, updated_at = ? WHERE id = ?",
+                    JSON.stringify(next),
+                    now,
+                    id,
+                );
             }
-            this.#db
-                .prepare(
-                    `INSERT INTO meta (key, value) VALUES (?, '1')
-                     ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
-                )
-                .run(MIGRATION_DRIVER_GLOBAL_DEFAULTS_V1);
-            this.#db.exec("COMMIT");
-        } catch (error) {
-            try {
-                this.#db.exec("ROLLBACK");
-            } catch {
-                // Ignore rollback failure when transaction already aborted.
-            }
-            throw error;
-        }
+            this.#setMeta(MIGRATION_DRIVER_GLOBAL_DEFAULTS_V1, "1");
+        });
     }
-
-    #deriveScope(event: HarnessEvent, explicit: EventScope): EventScope {
+    #deriveScope(ev: C.HarnessEvent, explicit: EventScope): EventScope {
         let { projectId, sid, threadId } = explicit;
-        switch (event.type) {
-            case "project.upserted":
-                projectId ??= event.project.id;
-                break;
-            case "project.deleted":
-                projectId ??= event.projectId;
-                break;
-            case "session.created":
-            case "session.updated":
-                projectId ??= event.session.projectId;
-                sid ??= event.session.sid;
-                break;
-            case "thread.created":
-            case "thread.updated":
-                projectId ??= event.thread.projectId;
-                sid ??= event.thread.sid;
-                threadId ??= event.thread.id;
-                break;
-            case "thread.terminated":
-            case "thread.deleted":
-            case "thread.rolled_back":
-            case "thread.commands_updated":
-            case "thread.usage_updated":
-            case "thread.plan_updated":
-                threadId ??= event.threadId;
-                break;
-            case "triggers.updated":
-            case "channel_bindings.updated":
-                threadId ??= event.threadId;
-                break;
-            case "turn.started":
-            case "turn.queued":
-            case "turn.completed":
-                threadId ??= event.turn.threadId;
-                break;
-            case "turn.dequeued":
-            case "turn.state_changed":
-            case "item.delta":
-            case "checkpoint.recorded":
-            case "diff.updated":
-            case "diff.comment_resolved":
-            case "diff.comment_updated":
-            case "diff.comment_deleted":
-                threadId ??= event.threadId;
-                break;
-            case "item.appended":
-                threadId ??= event.item.threadId;
-                break;
-            case "approval.requested":
-            case "approval.resolved":
-                threadId ??= event.approval.threadId;
-                break;
-            case "question.requested":
-            case "question.resolved":
-                threadId ??= event.question.threadId;
-                break;
-            case "memory.upserted":
-                projectId ??= event.memory.projectId;
-                threadId ??= event.memory.threadId;
-                break;
-            case "board.posted":
-                sid ??= event.post.sid;
-                break;
-            case "diff.comment_added":
-                threadId ??= event.comment.threadId;
-                break;
-            case "permissions.updated":
-                projectId ??= event.projectId;
-                sid ??= event.sid;
-                threadId ??= event.threadId;
-                break;
-            case "memory.deleted":
-            case "drivers.updated":
-            case "schedules.updated":
-            case "favorites.updated":
-            case "instances.updated":
-            case "settings.updated":
-            case "bots.updated":
-                break;
-        }
+        const r = ev as unknown as Record<
+            string,
+            Record<string, string | undefined> | string | undefined
+        >;
+        const nested = (k: string) =>
+            typeof r[k] === "object" && r[k] !== null
+                ? (r[k] as Record<string, string | undefined>)
+                : undefined;
+        const obj =
+            nested("session") ??
+            nested("thread") ??
+            nested("memory") ??
+            nested("turn") ??
+            nested("item") ??
+            nested("approval") ??
+            nested("question") ??
+            nested("post") ??
+            nested("comment");
+        if (ev.type === "project.upserted") projectId ??= ev.project.id;
+        else if (ev.type === "project.deleted") projectId ??= ev.projectId;
+        else if (ev.type === "permissions.updated") {
+            projectId ??= ev.projectId;
+            sid ??= ev.sid;
+            threadId ??= ev.threadId;
+        } else if (obj) {
+            projectId ??= obj.projectId;
+            sid ??= obj.sid;
+            threadId ??=
+                ev.type === "thread.created" || ev.type === "thread.updated"
+                    ? obj.id
+                    : obj.threadId;
+        } else if (typeof r.threadId === "string") threadId ??= r.threadId;
         return { projectId, sid, threadId };
     }
-
     #applyRollbackDeletion(
         threadId: string,
         targetTurnId: string,
         removedTurnIds: readonly string[],
         removedItemIds: readonly string[],
-        timestamp: string,
+        ts: string,
     ): void {
-        for (const dropItemId of removedItemIds) {
-            this.#db
-                .prepare("DELETE FROM items WHERE thread_id = ? AND id = ?")
-                .run(threadId, dropItemId);
+        for (const id of removedItemIds)
+            this.#run("DELETE FROM items WHERE thread_id = ? AND id = ?", threadId, id);
+        for (const tid of removedTurnIds) {
+            this.#run("DELETE FROM items WHERE thread_id = ? AND turn_id = ?", threadId, tid);
+            this.#run("DELETE FROM turns WHERE thread_id = ? AND id = ?", threadId, tid);
+            this.#run("DELETE FROM queued_turns WHERE thread_id = ? AND id = ?", threadId, tid);
         }
-        for (const dropTurnId of removedTurnIds) {
-            this.#db
-                .prepare("DELETE FROM items WHERE thread_id = ? AND turn_id = ?")
-                .run(threadId, dropTurnId);
-            this.#db
-                .prepare("DELETE FROM turns WHERE thread_id = ? AND id = ?")
-                .run(threadId, dropTurnId);
-            this.#db
-                .prepare("DELETE FROM queued_turns WHERE thread_id = ? AND id = ?")
-                .run(threadId, dropTurnId);
-        }
-        this.#db
-            .prepare(
-                "UPDATE threads SET last_turn_id = ?, run_state = 'idle', updated_at = ? WHERE id = ?",
-            )
-            .run(targetTurnId.length > 0 ? targetTurnId : null, timestamp, threadId);
+        this.#run(
+            "UPDATE threads SET last_turn_id = ?, run_state = 'idle', updated_at = ? WHERE id = ?",
+            targetTurnId || null,
+            ts,
+            threadId,
+        );
     }
-
     #deleteThreadCascade(threadId: string): void {
         if (this.#ftsAvailable) {
-            const memRows = this.#db
-                .prepare("SELECT id FROM memories WHERE thread_id = ?")
-                .all(threadId) as DbRow[];
-            for (const row of memRows) {
-                this.#db
-                    .prepare("DELETE FROM memories_fts WHERE memory_id = ?")
-                    .run(asString(row.id));
+            for (const r of this.#all("SELECT id FROM memories WHERE thread_id = ?", threadId)) {
+                this.#run("DELETE FROM memories_fts WHERE memory_id = ?", str(r.id));
             }
         }
-        this.#db.prepare("DELETE FROM items WHERE thread_id = ?").run(threadId);
-        this.#db.prepare("DELETE FROM turns WHERE thread_id = ?").run(threadId);
-        this.#db.prepare("DELETE FROM queued_turns WHERE thread_id = ?").run(threadId);
-        this.#db.prepare("DELETE FROM approvals WHERE thread_id = ?").run(threadId);
-        this.#db.prepare("DELETE FROM questions WHERE thread_id = ?").run(threadId);
-        this.#db.prepare("DELETE FROM diff_comments WHERE thread_id = ?").run(threadId);
-        this.#db.prepare("DELETE FROM permission_rules WHERE thread_id = ?").run(threadId);
-        this.#db.prepare("DELETE FROM memories WHERE thread_id = ?").run(threadId);
-        this.#db.prepare("DELETE FROM triggers WHERE thread_id = ?").run(threadId);
-        this.#db.prepare("DELETE FROM channel_bindings WHERE thread_id = ?").run(threadId);
-        this.#db.prepare("DELETE FROM threads WHERE id = ?").run(threadId);
+        for (const table of [
+            "items",
+            "turns",
+            "queued_turns",
+            "approvals",
+            "questions",
+            "diff_comments",
+            "permission_rules",
+            "memories",
+            "triggers",
+            "channel_bindings",
+        ]) {
+            this.#run(`DELETE FROM ${table} WHERE thread_id = ?`, threadId);
+        }
+        this.#run("DELETE FROM threads WHERE id = ?", threadId);
     }
-
-    #applyProjection(event: HarnessEvent, envelope: StoredEventEnvelope): void {
+    #applyProjection(event: C.HarnessEvent, env: C.StoredEventEnvelope): void {
         switch (event.type) {
-            case "project.upserted": {
-                const p = event.project;
-                this.#db
-                    .prepare(
-                        `INSERT INTO projects (
-                            id, name, target_json, default_driver_instance_id,
-                            git_worktree_default, instructions, is_scratch,
-                            default_model, default_execution_mode, default_approval_profile,
-                            default_reasoning_effort, allowed_instances_json,
-                            attached_environments_json, worktree_base_ref,
-                            approval_rules_json, scripts_json,
-                            created_at, updated_at
-                         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                         ON CONFLICT(id) DO UPDATE SET
-                            name = excluded.name,
-                            target_json = excluded.target_json,
-                            default_driver_instance_id = excluded.default_driver_instance_id,
-                            git_worktree_default = excluded.git_worktree_default,
-                            instructions = excluded.instructions,
-                            is_scratch = excluded.is_scratch,
-                            default_model = excluded.default_model,
-                            default_execution_mode = excluded.default_execution_mode,
-                            default_approval_profile = excluded.default_approval_profile,
-                            default_reasoning_effort = excluded.default_reasoning_effort,
-                            allowed_instances_json = excluded.allowed_instances_json,
-                            attached_environments_json = excluded.attached_environments_json,
-                            worktree_base_ref = excluded.worktree_base_ref,
-                            approval_rules_json = excluded.approval_rules_json,
-                            scripts_json = excluded.scripts_json,
-                            updated_at = excluded.updated_at`,
-                    )
-                    .run(
-                        p.id,
-                        p.name,
-                        JSON.stringify(p.target),
-                        p.defaultDriverInstanceId ?? null,
-                        p.gitWorktreeDefault === undefined ? null : p.gitWorktreeDefault ? 1 : 0,
-                        p.instructions ?? null,
-                        p.isScratch ? 1 : 0,
-                        p.defaultModel ?? null,
-                        p.defaultExecutionMode ?? null,
-                        p.defaultApprovalProfile ?? null,
-                        p.defaultReasoningEffort ?? null,
-                        p.allowedInstances !== undefined
-                            ? JSON.stringify(p.allowedInstances)
-                            : null,
-                        p.attachedEnvironments !== undefined
-                            ? JSON.stringify(p.attachedEnvironments)
-                            : null,
-                        p.worktreeBaseRef ?? null,
-                        p.approvalRules !== undefined ? JSON.stringify(p.approvalRules) : null,
-                        p.scripts !== undefined ? JSON.stringify(p.scripts) : null,
-                        p.createdAt,
-                        p.updatedAt,
-                    );
+            case "project.upserted":
+                this.#upsertEntity("projects", event.project);
                 return;
-            }
-
-            case "project.deleted": {
-                const threadRows = this.#db
-                    .prepare("SELECT id FROM threads WHERE project_id = ?")
-                    .all(event.projectId) as DbRow[];
-                for (const row of threadRows) {
-                    this.#deleteThreadCascade(asString(row.id));
-                }
-
-                const sessionRows = this.#db
-                    .prepare("SELECT sid FROM sessions WHERE project_id = ?")
-                    .all(event.projectId) as DbRow[];
-                for (const row of sessionRows) {
-                    this.#db
-                        .prepare("DELETE FROM board_posts WHERE sid = ?")
-                        .run(asString(row.sid));
-                }
-                this.#db.prepare("DELETE FROM sessions WHERE project_id = ?").run(event.projectId);
-
+            case "project.deleted":
+                for (const r of this.#all(
+                    "SELECT id FROM threads WHERE project_id = ?",
+                    event.projectId,
+                ))
+                    this.#deleteThreadCascade(str(r.id));
+                for (const r of this.#all(
+                    "SELECT sid FROM sessions WHERE project_id = ?",
+                    event.projectId,
+                ))
+                    this.#run("DELETE FROM board_posts WHERE sid = ?", str(r.sid));
                 if (this.#ftsAvailable) {
-                    const memRows = this.#db
-                        .prepare("SELECT id FROM memories WHERE project_id = ?")
-                        .all(event.projectId) as DbRow[];
-                    for (const row of memRows) {
-                        this.#db
-                            .prepare("DELETE FROM memories_fts WHERE memory_id = ?")
-                            .run(asString(row.id));
-                    }
+                    for (const r of this.#all(
+                        "SELECT id FROM memories WHERE project_id = ?",
+                        event.projectId,
+                    ))
+                        this.#run("DELETE FROM memories_fts WHERE memory_id = ?", str(r.id));
                 }
-                this.#db.prepare("DELETE FROM memories WHERE project_id = ?").run(event.projectId);
-                this.#db
-                    .prepare("DELETE FROM permission_rules WHERE project_id = ?")
-                    .run(event.projectId);
-                this.#db.prepare("DELETE FROM schedules WHERE project_id = ?").run(event.projectId);
-                this.#db.prepare("DELETE FROM projects WHERE id = ?").run(event.projectId);
+                for (const t of ["sessions", "memories", "permission_rules"]) {
+                    this.#run(`DELETE FROM ${t} WHERE project_id = ?`, event.projectId);
+                }
+                this.#run("DELETE FROM projects WHERE id = ?", event.projectId);
                 return;
-            }
-
             case "session.created":
-            case "session.updated": {
-                const s = event.session;
-                this.#db
-                    .prepare(
-                        `INSERT INTO sessions (sid, project_id, title, created_at, updated_at, archived)
-                         VALUES (?, ?, ?, ?, ?, ?)
-                         ON CONFLICT(sid) DO UPDATE SET
-                            title = excluded.title,
-                            updated_at = excluded.updated_at,
-                            archived = excluded.archived`,
-                    )
-                    .run(s.sid, s.projectId, s.title, s.createdAt, s.updatedAt, s.archived ? 1 : 0);
+            case "session.updated":
+                this.#upsertEntity("sessions", event.session);
                 return;
-            }
-
             case "thread.created":
-            case "thread.updated": {
-                const t = event.thread;
-                this.#db
-                    .prepare(
-                        `INSERT INTO threads (
-                            id, sid, project_id, path, parent_thread_id, parent_path,
-                            origin, lifecycle, run_state, driver_instance_id, driver_kind,
-                            model, execution_mode, target_json, title, external_session_id,
-                            last_turn_id, pending_approval_count, last_activity,
-                            pinned, unread, reasoning_effort, approval_profile,
-                            capability_boundary_json, context_window, total_tokens,
-                            latest_input_tokens, latest_cached_tokens, latest_output_tokens,
-                            compaction_summary, compacted_up_to_seq,
-                            is_bot, bot_persona_json, plan_steps_json,
-                            created_at, updated_at
-                         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                         ON CONFLICT(id) DO UPDATE SET
-                            project_id = excluded.project_id,
-                            lifecycle = excluded.lifecycle,
-                            run_state = excluded.run_state,
-                            driver_instance_id = excluded.driver_instance_id,
-                            driver_kind = excluded.driver_kind,
-                            model = excluded.model,
-                            execution_mode = excluded.execution_mode,
-                            target_json = excluded.target_json,
-                            title = excluded.title,
-                            external_session_id = excluded.external_session_id,
-                            last_turn_id = excluded.last_turn_id,
-                            pending_approval_count = excluded.pending_approval_count,
-                            last_activity = excluded.last_activity,
-                            pinned = excluded.pinned,
-                            unread = excluded.unread,
-                            reasoning_effort = excluded.reasoning_effort,
-                            approval_profile = excluded.approval_profile,
-                            capability_boundary_json = excluded.capability_boundary_json,
-                            context_window = excluded.context_window,
-                            total_tokens = excluded.total_tokens,
-                            latest_input_tokens = excluded.latest_input_tokens,
-                            latest_cached_tokens = excluded.latest_cached_tokens,
-                            latest_output_tokens = excluded.latest_output_tokens,
-                            compaction_summary = excluded.compaction_summary,
-                            compacted_up_to_seq = excluded.compacted_up_to_seq,
-                            is_bot = excluded.is_bot,
-                            bot_persona_json = excluded.bot_persona_json,
-                            plan_steps_json = COALESCE(excluded.plan_steps_json, threads.plan_steps_json),
-                            updated_at = excluded.updated_at`,
-                    )
-                    .run(
-                        t.id,
-                        t.sid,
-                        t.projectId,
-                        t.path,
-                        t.parentThreadId ?? null,
-                        t.parentPath ?? null,
-                        t.origin,
-                        t.lifecycle,
-                        t.runState,
-                        t.driverInstanceId,
-                        t.driverKind,
-                        t.model ?? null,
-                        t.executionMode,
-                        JSON.stringify(t.target),
-                        t.title,
-                        t.externalSessionId ?? null,
-                        t.lastTurnId ?? null,
-                        t.pendingApprovalCount,
-                        t.lastActivity ?? null,
-                        t.pinned ? 1 : 0,
-                        t.unread ? 1 : 0,
-                        t.reasoningEffort ?? null,
-                        t.approvalProfile ?? null,
-                        t.capabilityBoundary !== undefined
-                            ? JSON.stringify(t.capabilityBoundary)
-                            : null,
-                        t.contextWindow ?? null,
-                        t.totalTokens ?? null,
-                        t.latestInputTokens ?? null,
-                        t.latestCachedTokens ?? null,
-                        t.latestOutputTokens ?? null,
-                        t.compactionSummary ?? null,
-                        t.compactedUpToSeq ?? null,
-                        t.isBot ? 1 : 0,
-                        t.botPersona !== undefined ? JSON.stringify(t.botPersona) : null,
-                        t.planSteps !== undefined ? JSON.stringify(t.planSteps) : null,
-                        t.createdAt,
-                        t.updatedAt,
-                    );
+            case "thread.updated":
+                this.#upsertEntity("threads", event.thread);
                 return;
-            }
-
-            case "thread.terminated": {
-                this.#db
-                    .prepare(
-                        `UPDATE threads
-                         SET lifecycle = 'terminated',
-                             run_state = CASE
-                                WHEN run_state IN ('queued', 'starting', 'running', 'waiting_approval', 'settling')
-                                THEN 'aborted'
-                                ELSE run_state
-                             END,
-                             updated_at = ?
-                         WHERE id = ?`,
-                    )
-                    .run(envelope.timestamp, event.threadId);
-                this.#db
-                    .prepare("DELETE FROM queued_turns WHERE thread_id = ?")
-                    .run(event.threadId);
+            case "thread.terminated":
+                this.#run(
+                    "UPDATE threads SET lifecycle = 'terminated', run_state = CASE WHEN run_state IN ('queued','starting','running','waiting_approval','settling') THEN 'aborted' ELSE run_state END, updated_at = ? WHERE id = ?",
+                    env.timestamp,
+                    event.threadId,
+                );
+                this.#run("DELETE FROM queued_turns WHERE thread_id = ?", event.threadId);
                 return;
-            }
-
-            case "thread.deleted": {
+            case "thread.deleted":
                 this.#deleteThreadCascade(event.threadId);
                 return;
-            }
-
-            case "thread.rolled_back": {
+            case "thread.rolled_back":
                 this.#applyRollbackDeletion(
                     event.threadId,
                     event.targetTurnId,
                     event.removedTurnIds,
                     event.removedItemIds,
-                    envelope.timestamp,
+                    env.timestamp,
+                );
+                return;
+            case "turn.queued":
+                this.#upsertEntity("queued_turns", event.turn);
+                return;
+            case "turn.dequeued":
+                if (event.reason === "edited" && event.newInputText !== undefined) {
+                    this.#run(
+                        "UPDATE queued_turns SET input_text = ? WHERE id = ? AND thread_id = ?",
+                        event.newInputText,
+                        event.turnId,
+                        event.threadId,
+                    );
+                } else {
+                    this.#run(
+                        "DELETE FROM queued_turns WHERE id = ? AND thread_id = ?",
+                        event.turnId,
+                        event.threadId,
+                    );
+                }
+                return;
+            case "turn.started":
+                this.#run(
+                    "DELETE FROM queued_turns WHERE id = ? AND thread_id = ?",
+                    event.turn.id,
+                    event.turn.threadId,
+                );
+                this.#upsertEntity("turns", event.turn);
+                this.#run(
+                    "UPDATE threads SET run_state = ?, last_turn_id = ?, last_activity = ?, updated_at = ? WHERE id = ?",
+                    event.turn.state,
+                    event.turn.id,
+                    event.turn.startedAt,
+                    env.timestamp,
+                    event.turn.threadId,
+                );
+                return;
+            case "turn.state_changed": {
+                const done = ["completed", "failed", "aborted", "interrupted"].includes(
+                    event.state,
+                );
+                this.#run(
+                    "UPDATE turns SET state = ?, error = COALESCE(?, error), finished_at = COALESCE(?, finished_at) WHERE id = ?",
+                    event.state,
+                    event.error ?? null,
+                    done ? env.timestamp : null,
+                    event.turnId,
+                );
+                this.#run(
+                    "UPDATE threads SET run_state = ?, last_turn_id = ?, updated_at = ? WHERE id = ?",
+                    event.state,
+                    event.turnId,
+                    env.timestamp,
+                    event.threadId,
                 );
                 return;
             }
-
-            case "turn.queued": {
-                // Deliberately does NOT overwrite threads.run_state or threads.last_turn_id (B-4)
-                const turn = event.turn;
-                this.#db
-                    .prepare(
-                        `INSERT INTO queued_turns (
-                            id, thread_id, state, input_text, mode,
-                            reasoning_effort, approval_profile, started_at
-                         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-                         ON CONFLICT(id) DO UPDATE SET
-                            state = excluded.state,
-                            input_text = excluded.input_text,
-                            mode = excluded.mode,
-                            reasoning_effort = excluded.reasoning_effort,
-                            approval_profile = excluded.approval_profile`,
-                    )
-                    .run(
-                        turn.id,
-                        turn.threadId,
-                        turn.state,
-                        turn.inputText,
-                        turn.mode,
-                        turn.reasoningEffort ?? null,
-                        turn.approvalProfile ?? null,
-                        turn.startedAt,
-                    );
+            case "turn.completed": {
+                const t = event.turn;
+                this.#run(
+                    "UPDATE turns SET state = ?, checkpoint_ref = COALESCE(?, checkpoint_ref), error = ?, token_usage_json = COALESCE(?, token_usage_json), finished_at = ? WHERE id = ?",
+                    t.state,
+                    t.checkpointRef ?? null,
+                    t.error ?? null,
+                    toJsonCol(t.tokenUsage),
+                    t.finishedAt ?? env.timestamp,
+                    t.id,
+                );
+                // All drivers (including Claude StreamJson & Anthropic ModelChannel) already
+                // include cached tokens inside `inputTokens`, so do not add `cachedTokens` twice.
+                const delta = t.tokenUsage
+                    ? t.tokenUsage.inputTokens + t.tokenUsage.outputTokens
+                    : 0;
+                this.#run(
+                    `UPDATE threads SET run_state = ?, last_turn_id = ?, last_activity = ?,
+                     total_tokens = CASE WHEN ? > 0 THEN COALESCE(total_tokens, 0) + ? ELSE total_tokens END,
+                     latest_input_tokens = COALESCE(?, latest_input_tokens),
+                     latest_cached_tokens = COALESCE(?, latest_cached_tokens),
+                     latest_output_tokens = COALESCE(?, latest_output_tokens),
+                     updated_at = ? WHERE id = ?`,
+                    t.state,
+                    t.id,
+                    t.finishedAt ?? env.timestamp,
+                    delta,
+                    delta,
+                    t.tokenUsage?.inputTokens ?? null,
+                    t.tokenUsage?.cachedTokens ?? null,
+                    t.tokenUsage?.outputTokens ?? null,
+                    env.timestamp,
+                    t.threadId,
+                );
                 return;
             }
-
-            case "turn.dequeued": {
-                if (event.reason === "edited" && event.newInputText !== undefined) {
-                    this.#db
-                        .prepare(
-                            "UPDATE queued_turns SET input_text = ? WHERE id = ? AND thread_id = ?",
-                        )
-                        .run(event.newInputText, event.turnId, event.threadId);
-                } else {
-                    this.#db
-                        .prepare("DELETE FROM queued_turns WHERE id = ? AND thread_id = ?")
-                        .run(event.turnId, event.threadId);
+            case "item.appended":
+                this.#run(
+                    "INSERT INTO items (id, thread_id, turn_id, seq, kind, payload_json, created_at) VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET payload_json = excluded.payload_json",
+                    event.item.id,
+                    event.item.threadId,
+                    event.item.turnId ?? null,
+                    event.item.seq,
+                    event.item.kind,
+                    JSON.stringify(event.item),
+                    event.item.createdAt,
+                );
+                this.#run(
+                    "UPDATE threads SET last_activity = ?, updated_at = ? WHERE id = ?",
+                    env.timestamp,
+                    env.timestamp,
+                    event.item.threadId,
+                );
+                return;
+            case "item.delta": {
+                const row = this.#get("SELECT payload_json FROM items WHERE id = ?", event.itemId);
+                if (row) {
+                    this.#run(
+                        "UPDATE items SET payload_json = ? WHERE id = ?",
+                        JSON.stringify(applyItemDelta(json<C.StepItem>(row.payload_json), event)),
+                        event.itemId,
+                    );
                 }
                 return;
             }
-
-            case "turn.started": {
-                const turn = event.turn;
-                this.#db
-                    .prepare("DELETE FROM queued_turns WHERE id = ? AND thread_id = ?")
-                    .run(turn.id, turn.threadId);
-                this.#db
-                    .prepare(
-                        `INSERT INTO turns (
-                            id, thread_id, state, input_text, mode,
-                            reasoning_effort, approval_profile,
-                            checkpoint_ref, error, token_usage_json, started_at, finished_at
-                         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                         ON CONFLICT(id) DO UPDATE SET
-                            state = excluded.state,
-                            reasoning_effort = excluded.reasoning_effort,
-                            approval_profile = excluded.approval_profile,
-                            checkpoint_ref = excluded.checkpoint_ref,
-                            error = excluded.error,
-                            token_usage_json = excluded.token_usage_json,
-                            finished_at = excluded.finished_at`,
-                    )
-                    .run(
-                        turn.id,
-                        turn.threadId,
-                        turn.state,
-                        turn.inputText,
-                        turn.mode,
-                        turn.reasoningEffort ?? null,
-                        turn.approvalProfile ?? null,
-                        turn.checkpointRef ?? null,
-                        turn.error ?? null,
-                        turn.tokenUsage ? JSON.stringify(turn.tokenUsage) : null,
-                        turn.startedAt,
-                        turn.finishedAt ?? null,
-                    );
-                this.#db
-                    .prepare(
-                        `UPDATE threads
-                         SET run_state = ?, last_turn_id = ?, last_activity = ?, updated_at = ?
-                         WHERE id = ?`,
-                    )
-                    .run(turn.state, turn.id, turn.startedAt, envelope.timestamp, turn.threadId);
+            case "approval.requested":
+                this.#upsertEntity("approvals", event.approval);
+                this.#syncPendingApprovalCount(event.approval.threadId, env.timestamp);
                 return;
-            }
-
-            case "turn.state_changed": {
-                const finishedAt =
-                    event.state === "completed" ||
-                    event.state === "failed" ||
-                    event.state === "aborted" ||
-                    event.state === "interrupted"
-                        ? envelope.timestamp
-                        : null;
-                this.#db
-                    .prepare(
-                        `UPDATE turns
-                         SET state = ?,
-                             error = COALESCE(?, error),
-                             finished_at = COALESCE(?, finished_at)
-                         WHERE id = ?`,
-                    )
-                    .run(event.state, event.error ?? null, finishedAt, event.turnId);
-                this.#db
-                    .prepare(
-                        `UPDATE threads
-                         SET run_state = ?, last_turn_id = ?, updated_at = ?
-                         WHERE id = ?`,
-                    )
-                    .run(event.state, event.turnId, envelope.timestamp, event.threadId);
-                return;
-            }
-
-            case "turn.completed": {
-                const turn = event.turn;
-                this.#db
-                    .prepare(
-                        `UPDATE turns
-                         SET state = ?,
-                             checkpoint_ref = COALESCE(?, checkpoint_ref),
-                             error = ?,
-                             token_usage_json = COALESCE(?, token_usage_json),
-                             finished_at = ?
-                         WHERE id = ?`,
-                    )
-                    .run(
-                        turn.state,
-                        turn.checkpointRef ?? null,
-                        turn.error ?? null,
-                        turn.tokenUsage ? JSON.stringify(turn.tokenUsage) : null,
-                        turn.finishedAt ?? envelope.timestamp,
-                        turn.id,
-                    );
-                const threadForUsage = this.getThread(turn.threadId);
-                const driverCfgForUsage =
-                    threadForUsage?.driverKind === "native"
-                        ? this.getDriverConfig(threadForUsage.driverInstanceId)
-                        : undefined;
-                const cachedTokensSeparate =
-                    threadForUsage?.driverKind === "claude" ||
-                    (threadForUsage?.driverKind === "native" &&
-                        driverCfgForUsage?.apiProtocol === "anthropic-messages");
-                const turnTokenDelta = turn.tokenUsage
-                    ? turn.tokenUsage.inputTokens +
-                      turn.tokenUsage.outputTokens +
-                      (cachedTokensSeparate ? (turn.tokenUsage.cachedTokens ?? 0) : 0)
-                    : 0;
-                this.#db
-                    .prepare(
-                        `UPDATE threads
-                         SET run_state = ?,
-                             last_turn_id = ?,
-                             last_activity = ?,
-                             total_tokens = CASE
-                                 WHEN ? > 0 THEN COALESCE(total_tokens, 0) + ?
-                                 ELSE total_tokens
-                             END,
-                             latest_input_tokens = COALESCE(?, latest_input_tokens),
-                             latest_cached_tokens = COALESCE(?, latest_cached_tokens),
-                             latest_output_tokens = COALESCE(?, latest_output_tokens),
-                             updated_at = ?
-                         WHERE id = ?`,
-                    )
-                    .run(
-                        turn.state,
-                        turn.id,
-                        turn.finishedAt ?? envelope.timestamp,
-                        turnTokenDelta,
-                        turnTokenDelta,
-                        turn.tokenUsage?.inputTokens ?? null,
-                        turn.tokenUsage?.cachedTokens ?? null,
-                        turn.tokenUsage?.outputTokens ?? null,
-                        envelope.timestamp,
-                        turn.threadId,
-                    );
-                return;
-            }
-
-            case "item.appended": {
-                const item = event.item;
-                this.#db
-                    .prepare(
-                        `INSERT INTO items (id, thread_id, turn_id, seq, kind, payload_json, created_at)
-                         VALUES (?, ?, ?, ?, ?, ?, ?)
-                         ON CONFLICT(id) DO UPDATE SET payload_json = excluded.payload_json`,
-                    )
-                    .run(
-                        item.id,
-                        item.threadId,
-                        item.turnId ?? null,
-                        item.seq,
-                        item.kind,
-                        JSON.stringify(item),
-                        item.createdAt,
-                    );
-                this.#db
-                    .prepare("UPDATE threads SET last_activity = ?, updated_at = ? WHERE id = ?")
-                    .run(envelope.timestamp, envelope.timestamp, item.threadId);
-                return;
-            }
-
-            case "item.delta": {
-                const row = this.#db
-                    .prepare("SELECT payload_json FROM items WHERE id = ?")
-                    .get(event.itemId) as DbRow | undefined;
-                if (!row) return;
-                const current = parseJson<StepItem>(row.payload_json);
-                const updated = applyItemDelta(current, event);
-                this.#db
-                    .prepare("UPDATE items SET payload_json = ? WHERE id = ?")
-                    .run(JSON.stringify(updated), event.itemId);
-                return;
-            }
-
-            case "approval.requested": {
-                const a = event.approval;
-                this.#db
-                    .prepare(
-                        `INSERT INTO approvals (
-                            id, thread_id, thread_path, turn_id, source, tool_name,
-                            summary, input_json, suggested_rule_json, status, decision, reason,
-                            created_at, resolved_at
-                         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                         ON CONFLICT(id) DO UPDATE SET
-                            status = excluded.status,
-                            decision = excluded.decision,
-                            reason = excluded.reason,
-                            resolved_at = excluded.resolved_at`,
-                    )
-                    .run(
-                        a.id,
-                        a.threadId,
-                        a.threadPath,
-                        a.turnId ?? null,
-                        a.source,
-                        a.toolName,
-                        a.summary,
-                        a.input !== undefined ? JSON.stringify(a.input) : null,
-                        a.suggestedRule !== undefined ? JSON.stringify(a.suggestedRule) : null,
-                        a.status,
-                        a.decision ?? null,
-                        a.reason ?? null,
-                        a.createdAt,
-                        a.resolvedAt ?? null,
-                    );
-                this.#syncPendingApprovalCount(a.threadId, envelope.timestamp);
-                return;
-            }
-
             case "approval.resolved": {
                 const a = event.approval;
-                this.#db
-                    .prepare(
-                        `UPDATE approvals
-                         SET status = ?, decision = ?, reason = ?, resolved_at = ?
-                         WHERE id = ?`,
-                    )
-                    .run(
-                        a.status,
-                        a.decision ?? null,
-                        a.reason ?? null,
-                        a.resolvedAt ?? envelope.timestamp,
-                        a.id,
-                    );
-                this.#syncPendingApprovalCount(a.threadId, envelope.timestamp);
-                const itemRows = this.#db
-                    .prepare(
-                        "SELECT id, payload_json FROM items WHERE thread_id = ? AND kind = 'approval'",
-                    )
-                    .all(a.threadId) as DbRow[];
-                for (const itemRow of itemRows) {
-                    const stepItem = parseJson<StepItem>(itemRow.payload_json);
-                    if (stepItem.kind === "approval" && stepItem.approvalId === a.id) {
-                        const nextItem: StepItem = {
-                            ...stepItem,
-                            status: a.status,
-                            ...(a.decision !== undefined ? { decision: a.decision } : {}),
-                            resolvedAt: a.resolvedAt ?? envelope.timestamp,
-                        };
-                        this.#db
-                            .prepare("UPDATE items SET payload_json = ? WHERE id = ?")
-                            .run(JSON.stringify(nextItem), stepItem.id);
+                const resolvedAt = a.resolvedAt ?? env.timestamp;
+                this.#run(
+                    "UPDATE approvals SET status = ?, decision = ?, reason = ?, resolved_at = ? WHERE id = ?",
+                    a.status,
+                    a.decision ?? null,
+                    a.reason ?? null,
+                    resolvedAt,
+                    a.id,
+                );
+                this.#syncPendingApprovalCount(a.threadId, env.timestamp);
+                for (const r of this.#all(
+                    "SELECT id, payload_json FROM items WHERE thread_id = ? AND kind = 'approval'",
+                    a.threadId,
+                )) {
+                    const item = json<C.StepItem>(r.payload_json);
+                    if (item.kind === "approval" && item.approvalId === a.id) {
+                        this.#run(
+                            "UPDATE items SET payload_json = ? WHERE id = ?",
+                            JSON.stringify({
+                                ...item,
+                                status: a.status,
+                                ...compactObj({ decision: a.decision }),
+                                resolvedAt,
+                            }),
+                            item.id,
+                        );
                     }
                 }
                 return;
             }
-
-            case "question.requested": {
-                const q = event.question;
-                this.#db
-                    .prepare(
-                        `INSERT INTO questions (
-                            id, thread_id, turn_id, source, prompt, header,
-                            options_json, multi_select, allow_free_text,
-                            status, selected_option_ids_json, answer, created_at, resolved_at
-                         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                         ON CONFLICT(id) DO UPDATE SET
-                            status = excluded.status,
-                            selected_option_ids_json = excluded.selected_option_ids_json,
-                            answer = excluded.answer,
-                            resolved_at = excluded.resolved_at`,
-                    )
-                    .run(
-                        q.id,
-                        q.threadId,
-                        q.turnId,
-                        q.source,
-                        q.prompt,
-                        q.header ?? null,
-                        q.options !== undefined ? JSON.stringify(q.options) : null,
-                        q.multiSelect !== undefined ? (q.multiSelect ? 1 : 0) : null,
-                        q.allowFreeText !== undefined ? (q.allowFreeText ? 1 : 0) : null,
-                        q.status,
-                        q.selectedOptionIds !== undefined
-                            ? JSON.stringify(q.selectedOptionIds)
-                            : null,
-                        q.answer ?? null,
-                        q.createdAt,
-                        q.resolvedAt ?? null,
-                    );
+            case "question.requested":
+                return this.#upsertEntity("questions", event.question);
+            case "question.resolved":
+                this.#run(
+                    "UPDATE questions SET status = ?, selected_option_ids_json = ?, answer = ?, resolved_at = ? WHERE id = ?",
+                    event.question.status,
+                    toJsonCol(event.question.selectedOptionIds),
+                    event.question.answer ?? null,
+                    event.question.resolvedAt ?? env.timestamp,
+                    event.question.id,
+                );
                 return;
-            }
-
-            case "question.resolved": {
-                const q = event.question;
-                this.#db
-                    .prepare(
-                        `UPDATE questions
-                         SET status = ?, selected_option_ids_json = ?, answer = ?, resolved_at = ?
-                         WHERE id = ?`,
-                    )
-                    .run(
-                        q.status,
-                        q.selectedOptionIds !== undefined
-                            ? JSON.stringify(q.selectedOptionIds)
-                            : null,
-                        q.answer ?? null,
-                        q.resolvedAt ?? envelope.timestamp,
-                        q.id,
-                    );
-                return;
-            }
-
-            case "memory.upserted": {
-                const m = event.memory;
-                this.#db
-                    .prepare(
-                        `INSERT INTO memories (
-                            id, scope, project_id, thread_id, mem_key, title, content,
-                            tags_json, source_thread_path, created_at, updated_at
-                         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                         ON CONFLICT(id) DO UPDATE SET
-                            scope = excluded.scope,
-                            project_id = excluded.project_id,
-                            thread_id = excluded.thread_id,
-                            mem_key = excluded.mem_key,
-                            title = excluded.title,
-                            content = excluded.content,
-                            tags_json = excluded.tags_json,
-                            source_thread_path = excluded.source_thread_path,
-                            updated_at = excluded.updated_at`,
-                    )
-                    .run(
-                        m.id,
-                        m.scope,
-                        m.projectId ?? null,
-                        m.threadId ?? null,
-                        m.key,
-                        m.title,
-                        m.content,
-                        JSON.stringify(m.tags),
-                        m.sourceThreadPath ?? null,
-                        m.createdAt,
-                        m.updatedAt,
-                    );
+            case "memory.upserted":
+                this.#upsertEntity("memories", event.memory);
                 if (this.#ftsAvailable) {
-                    this.#db.prepare("DELETE FROM memories_fts WHERE memory_id = ?").run(m.id);
-                    this.#db
-                        .prepare(
-                            `INSERT INTO memories_fts (memory_id, mem_key, title, content, tags)
-                             VALUES (?, ?, ?, ?, ?)`,
-                        )
-                        .run(m.id, m.key, m.title, m.content, m.tags.join(" "));
+                    this.#run("DELETE FROM memories_fts WHERE memory_id = ?", event.memory.id);
+                    this.#run(
+                        "INSERT INTO memories_fts (memory_id, mem_key, title, content, tags) VALUES (?, ?, ?, ?, ?)",
+                        event.memory.id,
+                        event.memory.key,
+                        event.memory.title,
+                        event.memory.content,
+                        event.memory.tags.join(" "),
+                    );
                 }
                 return;
-            }
-
-            case "memory.deleted": {
-                this.#db.prepare("DELETE FROM memories WHERE id = ?").run(event.memoryId);
-                if (this.#ftsAvailable) {
-                    this.#db
-                        .prepare("DELETE FROM memories_fts WHERE memory_id = ?")
-                        .run(event.memoryId);
-                }
+            case "memory.deleted":
+                this.#run("DELETE FROM memories WHERE id = ?", event.memoryId);
+                if (this.#ftsAvailable)
+                    this.#run("DELETE FROM memories_fts WHERE memory_id = ?", event.memoryId);
                 return;
-            }
-
-            case "board.posted": {
-                const p = event.post;
-                this.#db
-                    .prepare(
-                        `INSERT INTO board_posts (id, sid, author_path, title, content, created_at)
-                         VALUES (?, ?, ?, ?, ?, ?)
-                         ON CONFLICT(id) DO NOTHING`,
-                    )
-                    .run(p.id, p.sid, p.authorPath, p.title, p.content, p.createdAt);
+            case "board.posted":
+                return this.#upsertEntity("board_posts", event.post);
+            case "checkpoint.recorded":
+                this.#run(
+                    "UPDATE turns SET checkpoint_ref = ? WHERE id = ?",
+                    event.checkpointRef,
+                    event.turnId,
+                );
                 return;
-            }
-
-            case "checkpoint.recorded": {
-                this.#db
-                    .prepare("UPDATE turns SET checkpoint_ref = ? WHERE id = ?")
-                    .run(event.checkpointRef, event.turnId);
+            case "diff.comment_added":
+                return this.#upsertEntity("diff_comments", event.comment);
+            case "diff.comment_resolved":
+            case "diff.comment_updated":
+                this.#run(
+                    `UPDATE diff_comments SET ${event.type === "diff.comment_resolved" ? "resolved" : "body"} = ? WHERE id = ? AND thread_id = ?`,
+                    event.type === "diff.comment_resolved" ? (event.resolved ? 1 : 0) : event.body,
+                    event.commentId,
+                    event.threadId,
+                );
                 return;
-            }
-
-            case "diff.comment_added": {
-                const c = event.comment;
-                this.#db
-                    .prepare(
-                        `INSERT INTO diff_comments (id, thread_id, file_path, line, body, resolved, created_at)
-                         VALUES (?, ?, ?, ?, ?, ?, ?)
-                         ON CONFLICT(id) DO UPDATE SET
-                            body = excluded.body,
-                            resolved = excluded.resolved`,
-                    )
-                    .run(
-                        c.id,
-                        c.threadId,
-                        c.filePath,
-                        c.line,
-                        c.body,
-                        c.resolved ? 1 : 0,
-                        c.createdAt,
-                    );
+            case "diff.comment_deleted":
+                this.#run(
+                    "DELETE FROM diff_comments WHERE id = ? AND thread_id = ?",
+                    event.commentId,
+                    event.threadId,
+                );
                 return;
-            }
-
-            case "diff.comment_resolved": {
-                this.#db
-                    .prepare("UPDATE diff_comments SET resolved = ? WHERE id = ? AND thread_id = ?")
-                    .run(event.resolved ? 1 : 0, event.commentId, event.threadId);
-                return;
-            }
-
-            case "diff.comment_updated": {
-                this.#db
-                    .prepare("UPDATE diff_comments SET body = ? WHERE id = ? AND thread_id = ?")
-                    .run(event.body, event.commentId, event.threadId);
-                return;
-            }
-
-            case "diff.comment_deleted": {
-                this.#db
-                    .prepare("DELETE FROM diff_comments WHERE id = ? AND thread_id = ?")
-                    .run(event.commentId, event.threadId);
-                return;
-            }
-
-            case "permissions.updated": {
+            case "permissions.updated":
                 if (
-                    event.threadId !== undefined &&
+                    event.threadId &&
                     (event.approvalProfile !== undefined || event.boundary !== undefined)
                 ) {
-                    const current = this.getThread(event.threadId);
-                    if (current) {
-                        this.#db
-                            .prepare(
-                                `UPDATE threads
-                                 SET approval_profile = COALESCE(?, approval_profile),
-                                     capability_boundary_json = COALESCE(?, capability_boundary_json),
-                                     updated_at = ?
-                                 WHERE id = ?`,
-                            )
-                            .run(
-                                event.approvalProfile ?? null,
-                                event.boundary !== undefined
-                                    ? JSON.stringify(event.boundary)
-                                    : null,
-                                envelope.timestamp,
-                                event.threadId,
-                            );
-                    }
-                }
-                return;
-            }
-
-            case "thread.commands_updated": {
-                this.#db
-                    .prepare(
-                        `UPDATE threads
-                         SET available_commands_json = ?, updated_at = ?
-                         WHERE id = ?`,
-                    )
-                    .run(JSON.stringify(event.commands), envelope.timestamp, event.threadId);
-                return;
-            }
-
-            case "thread.usage_updated": {
-                this.#db
-                    .prepare(
-                        `UPDATE threads
-                         SET context_window = COALESCE(?, context_window),
-                             total_tokens = COALESCE(?, total_tokens),
-                             latest_input_tokens = COALESCE(?, latest_input_tokens),
-                             latest_cached_tokens = COALESCE(?, latest_cached_tokens),
-                             latest_output_tokens = COALESCE(?, latest_output_tokens),
-                             updated_at = ?
-                         WHERE id = ?`,
-                    )
-                    .run(
-                        event.contextWindow ?? null,
-                        event.totalTokens ?? null,
-                        event.latestInputTokens ?? null,
-                        event.latestCachedTokens ?? null,
-                        event.latestOutputTokens ?? null,
-                        envelope.timestamp,
+                    this.#run(
+                        "UPDATE threads SET approval_profile = COALESCE(?, approval_profile), capability_boundary_json = COALESCE(?, capability_boundary_json), updated_at = ? WHERE id = ?",
+                        event.approvalProfile ?? null,
+                        toJsonCol(event.boundary),
+                        env.timestamp,
                         event.threadId,
                     );
+                }
                 return;
-            }
-
-            case "thread.plan_updated": {
-                this.#db
-                    .prepare(
-                        `UPDATE threads
-                         SET plan_steps_json = ?, updated_at = ?
-                         WHERE id = ?`,
-                    )
-                    .run(JSON.stringify(event.steps), envelope.timestamp, event.threadId);
+            case "thread.commands_updated":
+            case "thread.plan_updated":
+                this.#run(
+                    `UPDATE threads SET ${event.type === "thread.commands_updated" ? "available_commands_json" : "plan_steps_json"} = ?, updated_at = ? WHERE id = ?`,
+                    JSON.stringify(
+                        event.type === "thread.commands_updated" ? event.commands : event.steps,
+                    ),
+                    env.timestamp,
+                    event.threadId,
+                );
                 return;
-            }
-
-            case "diff.updated":
-            case "drivers.updated":
-            case "schedules.updated":
-            case "favorites.updated":
-            case "instances.updated":
-            case "settings.updated":
-            case "bots.updated":
-            case "triggers.updated":
-            case "channel_bindings.updated":
+            case "thread.usage_updated":
+                this.#run(
+                    "UPDATE threads SET context_window = COALESCE(?, context_window), total_tokens = COALESCE(?, total_tokens), latest_input_tokens = COALESCE(?, latest_input_tokens), latest_cached_tokens = COALESCE(?, latest_cached_tokens), latest_output_tokens = COALESCE(?, latest_output_tokens), updated_at = ? WHERE id = ?",
+                    event.contextWindow ?? null,
+                    event.totalTokens ?? null,
+                    event.latestInputTokens ?? null,
+                    event.latestCachedTokens ?? null,
+                    event.latestOutputTokens ?? null,
+                    env.timestamp,
+                    event.threadId,
+                );
+                return;
+            default:
                 return;
         }
     }
-
-    #syncPendingApprovalCount(threadId: string, timestamp: string): void {
-        const countRow = this.#db
-            .prepare(
+    #syncPendingApprovalCount(threadId: string, ts: string): void {
+        const cnt = num(
+            this.#get(
                 "SELECT COUNT(*) AS cnt FROM approvals WHERE thread_id = ? AND status = 'pending'",
-            )
-            .get(threadId) as DbRow | undefined;
-        const count = asNumber(countRow?.cnt, 0);
-        this.#db
-            .prepare("UPDATE threads SET pending_approval_count = ?, updated_at = ? WHERE id = ?")
-            .run(count, timestamp, threadId);
-    }
-
-    #rowToEnvelope(row: DbRow): StoredEventEnvelope {
-        const projectId = asOptionalString(row.project_id);
-        const sid = asOptionalString(row.sid);
-        const threadId = asOptionalString(row.thread_id);
-        return {
-            seq: asNumber(row.seq),
-            eventLogId: asString(row.event_log_id),
-            timestamp: asString(row.timestamp),
-            ...(projectId !== undefined ? { projectId } : {}),
-            ...(sid !== undefined ? { sid } : {}),
-            ...(threadId !== undefined ? { threadId } : {}),
-            event: parseJson<HarnessEvent>(row.payload),
-        };
-    }
-
-    #rowToProject(row: DbRow): ProjectRecord {
-        const defaultDriverInstanceId = asOptionalString(row.default_driver_instance_id);
-        const instructions = asOptionalString(row.instructions);
-        const gitWorktreeRaw = row.git_worktree_default;
-        const defaultModel = asOptionalString(row.default_model);
-        const defaultExecutionMode = asOptionalString(row.default_execution_mode) as
-            ExecutionMode | undefined;
-        const defaultApprovalProfile = asOptionalString(row.default_approval_profile) as
-            ApprovalProfile | undefined;
-        const defaultReasoningEffort = asOptionalString(row.default_reasoning_effort) as
-            ReasoningEffort | undefined;
-        const allowedInstances = parseOptionalJson<string[]>(row.allowed_instances_json);
-        const attachedEnvironments = parseOptionalJson<ProjectAttachedEnvironment[]>(
-            row.attached_environments_json,
+                threadId,
+            )?.cnt,
         );
-        const worktreeBaseRef = asOptionalString(row.worktree_base_ref);
-        const approvalRules = parseOptionalJson<PermissionRule[]>(row.approval_rules_json);
-        const scripts = parseOptionalJson<ProjectScriptRecord[]>(row.scripts_json);
-
-        const isScratch = asNumber(row.is_scratch, 0) !== 0;
-
-        return {
-            id: asString(row.id),
-            name: asString(row.name),
-            target: parseJson<TargetSpec>(row.target_json),
-            ...(defaultDriverInstanceId !== undefined ? { defaultDriverInstanceId } : {}),
-            ...(gitWorktreeRaw !== null && gitWorktreeRaw !== undefined
-                ? { gitWorktreeDefault: asNumber(gitWorktreeRaw) !== 0 }
-                : {}),
-            ...(instructions !== undefined ? { instructions } : {}),
-            ...(isScratch ? { isScratch: true } : {}),
-            ...(defaultModel !== undefined ? { defaultModel } : {}),
-            ...(defaultExecutionMode !== undefined ? { defaultExecutionMode } : {}),
-            ...(defaultApprovalProfile !== undefined ? { defaultApprovalProfile } : {}),
-            ...(defaultReasoningEffort !== undefined ? { defaultReasoningEffort } : {}),
-            ...(allowedInstances !== undefined ? { allowedInstances } : {}),
-            ...(attachedEnvironments !== undefined ? { attachedEnvironments } : {}),
-            ...(worktreeBaseRef !== undefined ? { worktreeBaseRef } : {}),
-            ...(approvalRules !== undefined ? { approvalRules } : {}),
-            ...(scripts !== undefined ? { scripts } : {}),
-            createdAt: asString(row.created_at),
-            updatedAt: asString(row.updated_at),
-        };
-    }
-
-    #rowToSession(row: DbRow): SessionRecord {
-        return {
-            sid: asString(row.sid),
-            projectId: asString(row.project_id),
-            title: asString(row.title),
-            createdAt: asString(row.created_at),
-            updatedAt: asString(row.updated_at),
-            archived: asNumber(row.archived) !== 0,
-        };
-    }
-
-    #rowToThread(row: DbRow): ThreadRecord {
-        const parentThreadId = asOptionalString(row.parent_thread_id);
-        const parentPath = asOptionalString(row.parent_path);
-        const model = asOptionalString(row.model);
-        const externalSessionId = asOptionalString(row.external_session_id);
-        const lastTurnId = asOptionalString(row.last_turn_id);
-        const lastActivity = asOptionalString(row.last_activity);
-        const pinned = asNumber(row.pinned, 0) !== 0;
-        const unread = asNumber(row.unread, 0) !== 0;
-        const reasoningEffort = asOptionalString(row.reasoning_effort) as
-            ReasoningEffort | undefined;
-        const approvalProfile = asOptionalString(row.approval_profile) as
-            ApprovalProfile | undefined;
-        const capabilityBoundary = parseOptionalJson<CapabilityBoundary>(
-            row.capability_boundary_json,
+        this.#run(
+            "UPDATE threads SET pending_approval_count = ?, updated_at = ? WHERE id = ?",
+            cnt,
+            ts,
+            threadId,
         );
-        const contextWindow = asOptionalNumber(row.context_window);
-        const totalTokens = asOptionalNumber(row.total_tokens);
-        const latestInputTokens = asOptionalNumber(row.latest_input_tokens);
-        const latestCachedTokens = asOptionalNumber(row.latest_cached_tokens);
-        const latestOutputTokens = asOptionalNumber(row.latest_output_tokens);
-        const compactionSummary = asOptionalString(row.compaction_summary);
-        const compactedUpToSeq = asOptionalNumber(row.compacted_up_to_seq);
-        const isBot = asNumber(row.is_bot, 0) !== 0;
-        const botPersona = parseOptionalJson<BotPersona>(row.bot_persona_json);
-        const planSteps = parseOptionalJson<ThreadPlanStep[]>(row.plan_steps_json);
-
-        return {
-            id: asString(row.id),
-            sid: asString(row.sid),
-            projectId: asString(row.project_id),
-            path: asString(row.path),
-            ...(parentThreadId !== undefined ? { parentThreadId } : {}),
-            ...(parentPath !== undefined ? { parentPath } : {}),
-            origin: asString(row.origin) as ThreadOrigin,
-            lifecycle: asString(row.lifecycle) as ThreadLifecycle,
-            runState: asString(row.run_state) as RunState,
-            driverInstanceId: asString(row.driver_instance_id),
-            driverKind: asString(row.driver_kind) as DriverKind,
-            ...(model !== undefined ? { model } : {}),
-            executionMode: asString(row.execution_mode) as ExecutionMode,
-            target: parseJson<TargetSpec>(row.target_json),
-            title: asString(row.title),
-            ...(externalSessionId !== undefined ? { externalSessionId } : {}),
-            ...(lastTurnId !== undefined ? { lastTurnId } : {}),
-            pendingApprovalCount: asNumber(row.pending_approval_count),
-            ...(lastActivity !== undefined ? { lastActivity } : {}),
-            ...(pinned ? { pinned: true } : {}),
-            ...(unread ? { unread: true } : {}),
-            ...(reasoningEffort !== undefined ? { reasoningEffort } : {}),
-            ...(approvalProfile !== undefined ? { approvalProfile } : {}),
-            ...(capabilityBoundary !== undefined ? { capabilityBoundary } : {}),
-            ...(contextWindow !== undefined ? { contextWindow } : {}),
-            ...(totalTokens !== undefined ? { totalTokens } : {}),
-            ...(latestInputTokens !== undefined ? { latestInputTokens } : {}),
-            ...(latestCachedTokens !== undefined ? { latestCachedTokens } : {}),
-            ...(latestOutputTokens !== undefined ? { latestOutputTokens } : {}),
-            ...(compactionSummary !== undefined ? { compactionSummary } : {}),
-            ...(compactedUpToSeq !== undefined ? { compactedUpToSeq } : {}),
-            ...(isBot ? { isBot: true } : {}),
-            ...(botPersona !== undefined ? { botPersona } : {}),
-            ...(planSteps !== undefined ? { planSteps } : {}),
-            createdAt: asString(row.created_at),
-            updatedAt: asString(row.updated_at),
-        };
     }
-
-    #rowToTurn(row: DbRow): TurnRecord {
-        const reasoningEffort = asOptionalString(row.reasoning_effort) as
-            ReasoningEffort | undefined;
-        const approvalProfile = asOptionalString(row.approval_profile) as
-            ApprovalProfile | undefined;
-        const checkpointRef = asOptionalString(row.checkpoint_ref);
-        const error = asOptionalString(row.error);
-        const tokenUsage = parseOptionalJson<TokenUsage>(row.token_usage_json);
-        const finishedAt = asOptionalString(row.finished_at);
-        return {
-            id: asString(row.id),
-            threadId: asString(row.thread_id),
-            state: asString(row.state) as RunState,
-            inputText: asString(row.input_text),
-            mode: asString(row.mode) as InteractMode,
-            ...(reasoningEffort !== undefined ? { reasoningEffort } : {}),
-            ...(approvalProfile !== undefined ? { approvalProfile } : {}),
-            ...(checkpointRef !== undefined ? { checkpointRef } : {}),
-            ...(error !== undefined ? { error } : {}),
-            ...(tokenUsage !== undefined ? { tokenUsage } : {}),
-            startedAt: asString(row.started_at),
-            ...(finishedAt !== undefined ? { finishedAt } : {}),
-        };
-    }
-
-    #rowToQueuedTurn(row: DbRow): TurnRecord {
-        const reasoningEffort = asOptionalString(row.reasoning_effort) as
-            ReasoningEffort | undefined;
-        const approvalProfile = asOptionalString(row.approval_profile) as
-            ApprovalProfile | undefined;
-        return {
-            id: asString(row.id),
-            threadId: asString(row.thread_id),
-            state: asString(row.state) as RunState,
-            inputText: asString(row.input_text),
-            mode: asString(row.mode) as InteractMode,
-            ...(reasoningEffort !== undefined ? { reasoningEffort } : {}),
-            ...(approvalProfile !== undefined ? { approvalProfile } : {}),
-            startedAt: asString(row.started_at),
-        };
-    }
-
-    #rowToApproval(row: DbRow): ApprovalRecord {
-        const turnId = asOptionalString(row.turn_id);
-        const input = parseOptionalJson<JsonValue>(row.input_json);
-        const suggestedRule = parseOptionalJson<SuggestedPermissionRule>(row.suggested_rule_json);
-        const decision = asOptionalString(row.decision) as ApprovalRecord["decision"];
-        const reason = asOptionalString(row.reason);
-        const resolvedAt = asOptionalString(row.resolved_at);
-        return {
-            id: asString(row.id),
-            threadId: asString(row.thread_id),
-            threadPath: asString(row.thread_path),
-            ...(turnId !== undefined ? { turnId } : {}),
-            source: asString(row.source) as ApprovalRecord["source"],
-            toolName: asString(row.tool_name),
-            summary: asString(row.summary),
-            ...(input !== undefined ? { input } : {}),
-            ...(suggestedRule !== undefined ? { suggestedRule } : {}),
-            status: asString(row.status) as ApprovalStatus,
-            ...(decision !== undefined ? { decision } : {}),
-            ...(reason !== undefined ? { reason } : {}),
-            createdAt: asString(row.created_at),
-            ...(resolvedAt !== undefined ? { resolvedAt } : {}),
-        };
-    }
-
-    #rowToQuestion(row: DbRow): UserQuestionRecord {
-        const header = asOptionalString(row.header);
-        const options = parseOptionalJson<UserQuestionOption[]>(row.options_json);
-        const multiSelect =
-            row.multi_select !== null && row.multi_select !== undefined
-                ? asNumber(row.multi_select) !== 0
-                : undefined;
-        const allowFreeText =
-            row.allow_free_text !== null && row.allow_free_text !== undefined
-                ? asNumber(row.allow_free_text) !== 0
-                : undefined;
-        const selectedOptionIds = parseOptionalJson<string[]>(row.selected_option_ids_json);
-        const answer = typeof row.answer === "string" ? row.answer : undefined;
-        const resolvedAt = asOptionalString(row.resolved_at);
-        return {
-            id: asString(row.id),
-            threadId: asString(row.thread_id),
-            turnId: asString(row.turn_id),
-            source: asString(row.source) as UserQuestionRecord["source"],
-            prompt: asString(row.prompt),
-            ...(header !== undefined ? { header } : {}),
-            ...(options !== undefined ? { options } : {}),
-            ...(multiSelect !== undefined ? { multiSelect } : {}),
-            ...(allowFreeText !== undefined ? { allowFreeText } : {}),
-            status: asString(row.status) as UserQuestionStatus,
-            ...(selectedOptionIds !== undefined ? { selectedOptionIds } : {}),
-            ...(answer !== undefined ? { answer } : {}),
-            createdAt: asString(row.created_at),
-            ...(resolvedAt !== undefined ? { resolvedAt } : {}),
-        };
-    }
-
-    #rowToPermissionRule(row: DbRow): PermissionRule {
-        const projectId = asOptionalString(row.project_id);
-        const threadId = asOptionalString(row.thread_id);
-        const pattern = asOptionalString(row.pattern);
-        const label = asOptionalString(row.label);
-        return {
-            id: asString(row.id),
-            scope: asString(row.scope) as PermissionRuleScope,
-            ...(projectId !== undefined ? { projectId } : {}),
-            ...(threadId !== undefined ? { threadId } : {}),
-            toolName: asString(row.tool_name),
-            ...(pattern !== undefined ? { pattern } : {}),
-            action: asString(row.action) as "allow" | "deny",
-            ...(label !== undefined ? { label } : {}),
-            createdAt: asString(row.created_at),
-        };
-    }
-
-    #rowToMemory(row: DbRow): MemoryRecord {
-        const projectId = asOptionalString(row.project_id);
-        const threadId = asOptionalString(row.thread_id);
-        const sourceThreadPath = asOptionalString(row.source_thread_path);
-        return {
-            id: asString(row.id),
-            scope: asString(row.scope) as MemoryScope,
-            ...(projectId !== undefined ? { projectId } : {}),
-            ...(threadId !== undefined ? { threadId } : {}),
-            key: asString(row.mem_key),
-            title: asString(row.title),
-            content: asString(row.content),
-            tags: parseJson<string[]>(row.tags_json),
-            ...(sourceThreadPath !== undefined ? { sourceThreadPath } : {}),
-            createdAt: asString(row.created_at),
-            updatedAt: asString(row.updated_at),
-        };
-    }
-
-    #rowToSchedule(row: DbRow): ScheduleRecord {
-        const driverInstanceId = asOptionalString(row.driver_instance_id);
-        const reuseThreadId = asOptionalString(row.reuse_thread_id);
-        const maxSteps = asOptionalNumber(row.max_steps);
-        const lastRunAt = asOptionalString(row.last_run_at);
-        return {
-            id: asString(row.id),
-            projectId: asString(row.project_id),
-            name: asString(row.name),
-            cronExpr: asString(row.cron_expr),
-            prompt: asString(row.prompt),
-            ...(driverInstanceId !== undefined ? { driverInstanceId } : {}),
-            ...(reuseThreadId !== undefined ? { reuseThreadId } : {}),
-            enabled: asNumber(row.enabled) !== 0,
-            ...(maxSteps !== undefined ? { maxSteps } : {}),
-            ...(lastRunAt !== undefined ? { lastRunAt } : {}),
-            createdAt: asString(row.created_at),
-        };
-    }
-
-    #rowToTrigger(row: DbRow): TriggerRecord {
-        const prompt = asOptionalString(row.prompt);
-        const callbackId = asOptionalString(row.callback_id);
-        const callbackSecret = asOptionalString(row.callback_secret);
-        const nextFireAt = asOptionalString(row.next_fire_at);
-        const lastTriggeredAt = asOptionalString(row.last_triggered_at);
-        const lastError = asOptionalString(row.last_error);
-        return {
-            id: asString(row.id),
-            threadId: asString(row.thread_id),
-            label: asString(row.label),
-            enabled: asNumber(row.enabled, 1) !== 0,
-            once: asNumber(row.once, 0) !== 0,
-            match: (asOptionalString(row.match_mode) ?? "any") as EventWaitMatchMode,
-            matchers: parseJson<EventMatcher[]>(row.matchers_json),
-            deliveryMode: (asOptionalString(row.delivery_mode) ?? "followUp") as InteractMode,
-            contextMode: (asOptionalString(row.context_mode) ?? "shared") as TriggerContextMode,
-            ...(prompt !== undefined ? { prompt } : {}),
-            ...(callbackId !== undefined ? { callbackId } : {}),
-            ...(callbackSecret !== undefined ? { callbackSecret } : {}),
-            ...(nextFireAt !== undefined ? { nextFireAt } : {}),
-            ...(lastTriggeredAt !== undefined ? { lastTriggeredAt } : {}),
-            triggerCount: asNumber(row.trigger_count, 0),
-            ...(lastError !== undefined ? { lastError } : {}),
-            createdAt: asString(row.created_at),
-            updatedAt: asString(row.updated_at),
-        };
-    }
-
-    #rowToChannelBinding(row: DbRow): SessionChannelBinding {
-        const label = asOptionalString(row.label);
-        const targetChatId = asOptionalString(row.target_chat_id);
-        const allowedChatIds = parseOptionalJson<string[]>(row.allowed_chat_ids_json);
-        return {
-            id: asString(row.id),
-            threadId: asString(row.thread_id),
-            channelId: asString(row.channel_id),
-            ...(label !== undefined ? { label } : {}),
-            ...(targetChatId !== undefined ? { targetChatId } : {}),
-            ...(allowedChatIds !== undefined ? { allowedChatIds } : {}),
-            inboundEnabled: asNumber(row.inbound_enabled, 1) !== 0,
-            outboundEnabled: asNumber(row.outbound_enabled, 1) !== 0,
-            replyMode: (asOptionalString(row.reply_mode) ?? "fallback") as ChannelReplyMode,
-            createdAt: asString(row.created_at),
-            updatedAt: asString(row.updated_at),
-        };
-    }
+    #rowToEnvelope = (r: DbRow): C.StoredEventEnvelope => ({
+        seq: num(r.seq),
+        eventLogId: str(r.event_log_id),
+        timestamp: str(r.timestamp),
+        event: json<C.HarnessEvent>(r.payload),
+        ...compactObj({
+            projectId: optStr(r.project_id),
+            sid: optStr(r.sid),
+            threadId: optStr(r.thread_id),
+        }),
+    });
 }

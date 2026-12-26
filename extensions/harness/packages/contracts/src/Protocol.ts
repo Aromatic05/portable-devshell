@@ -30,7 +30,6 @@ import type {
     ProjectScriptRecord,
     ReasoningEffort,
     RunState,
-    ScheduleRecord,
     SessionChannelBinding,
     SessionRecord,
     SlashCommandDescriptor,
@@ -106,7 +105,6 @@ export interface ShellSnapshot {
     instances: InstanceStatusEntry[];
     channels: ChannelAdapterStatus[];
     controlConnected: boolean;
-    readonly schedules?: readonly ScheduleRecord[];
     readonly favoriteModels?: readonly FavoriteModelRef[];
     readonly skills?: readonly SlashCommandDescriptor[];
     readonly globalSettings?: GlobalSettings;
@@ -172,20 +170,9 @@ export type HarnessCommand =
           approvalRules?: readonly PermissionRule[] | null;
           scripts?: readonly ProjectScriptRecord[] | null;
       }
-    | {
-          type: "project.delete";
-          projectId: string;
-      }
-    | {
-          type: "project.open_scratch";
-          instance?: string;
-      }
-    | {
-          type: "project.init_git";
-          name: string;
-          instance?: string;
-          parentDir?: string;
-      }
+    | { type: "project.delete"; projectId: string }
+    | { type: "project.open_scratch"; instance?: string }
+    | { type: "project.init_git"; name: string; instance?: string; parentDir?: string }
     | {
           type: "project.clone_git";
           url: string;
@@ -227,10 +214,7 @@ export type HarnessCommand =
           isBot?: boolean;
           botPersona?: BotPersona | null;
       }
-    | {
-          type: "thread.delete";
-          threadId: string;
-      }
+    | { type: "thread.delete"; threadId: string }
     | {
           type: "thread.send";
           threadId: string;
@@ -244,55 +228,16 @@ export type HarnessCommand =
           attachments?: readonly (AttachmentRecord | AttachmentRef)[];
           idempotencyKey?: string;
       }
-    | {
-          type: "thread.cancel_queued_turn";
-          threadId: string;
-          turnId: string;
-      }
-    | {
-          type: "thread.edit_queued_turn";
-          threadId: string;
-          turnId: string;
-          message: string;
-      }
-    | {
-          type: "thread.compact";
-          threadId: string;
-      }
-    | {
-          type: "thread.abort";
-          threadId: string;
-      }
-    | {
-          type: "thread.terminate";
-          threadId: string;
-          reason?: string;
-      }
-    | {
-          type: "thread.rollback";
-          threadId: string;
-          turnId: string;
-      }
-    | {
-          type: "thread.switch_driver";
-          threadId: string;
-          driverInstanceId: string;
-          model?: string;
-      }
-    | {
-          type: "thread.move_project";
-          threadId: string;
-          projectId: string;
-      }
-    | {
-          type: "thread.fork";
-          threadId: string;
-          title?: string;
-      }
-    | {
-          type: "thread.clear";
-          threadId: string;
-      }
+    | { type: "thread.cancel_queued_turn"; threadId: string; turnId: string }
+    | { type: "thread.edit_queued_turn"; threadId: string; turnId: string; message: string }
+    | { type: "thread.compact"; threadId: string }
+    | { type: "thread.abort"; threadId: string }
+    | { type: "thread.terminate"; threadId: string; reason?: string }
+    | { type: "thread.rollback"; threadId: string; turnId: string }
+    | { type: "thread.switch_driver"; threadId: string; driverInstanceId: string; model?: string }
+    | { type: "thread.move_project"; threadId: string; projectId: string }
+    | { type: "thread.fork"; threadId: string; title?: string }
+    | { type: "thread.clear"; threadId: string }
     | {
           type: "vcs.switch_branch";
           threadId: string;
@@ -327,14 +272,8 @@ export type HarnessCommand =
           tags?: readonly string[];
           sourceThreadPath?: string;
       }
-    | {
-          type: "memory.delete";
-          memoryId: string;
-      }
-    | {
-          type: "diff.refresh";
-          threadId: string;
-      }
+    | { type: "memory.delete"; memoryId: string }
+    | { type: "diff.refresh"; threadId: string }
     | {
           type: "diff.add_comment";
           threadId: string;
@@ -343,102 +282,29 @@ export type HarnessCommand =
           body: string;
           sendToAgent?: boolean;
       }
-    | {
-          type: "diff.resolve_comment";
-          threadId: string;
-          commentId: string;
-          resolved: boolean;
-      }
-    | {
-          type: "diff.edit_comment";
-          threadId: string;
-          commentId: string;
-          body: string;
-      }
-    | {
-          type: "diff.delete_comment";
-          threadId: string;
-          commentId: string;
-      }
-    | {
-          type: "driver.upsert";
-          config: DriverInstanceConfig;
-      }
-    | {
-          type: "driver.delete";
-          driverInstanceId: string;
-      }
-    | {
-          type: "driver.probe";
-          driverInstanceId?: string;
-      }
-    | {
-          type: "driver.refresh_usage";
-          driverInstanceId: string;
-      }
-    | {
-          type: "driver.refresh_models";
-          driverInstanceId: string;
-      }
-    | {
-          type: "favorites.toggle";
-          driverInstanceId: string;
-          model: string;
-      }
+    | { type: "diff.resolve_comment"; threadId: string; commentId: string; resolved: boolean }
+    | { type: "diff.edit_comment"; threadId: string; commentId: string; body: string }
+    | { type: "diff.delete_comment"; threadId: string; commentId: string }
+    | { type: "driver.upsert"; config: DriverInstanceConfig }
+    | { type: "driver.delete"; driverInstanceId: string }
+    | { type: "driver.probe"; driverInstanceId?: string }
+    | { type: "driver.refresh_usage"; driverInstanceId: string }
+    | { type: "driver.refresh_models"; driverInstanceId: string }
+    | { type: "favorites.toggle"; driverInstanceId: string; model: string }
     | {
           type: "permission.upsert_rule";
           rule: Omit<PermissionRule, "id" | "createdAt"> & { readonly id?: string };
       }
-    | {
-          type: "permission.delete_rule";
-          ruleId: string;
-          projectId?: string;
-          threadId?: string;
-      }
-    | {
-          type: "schedule.upsert";
-          id?: string;
-          projectId: string;
-          name: string;
-          cronExpr: string;
-          prompt: string;
-          driverInstanceId?: string;
-          reuseThreadId?: string;
-          enabled: boolean;
-          maxSteps?: number;
-      }
-    | {
-          type: "schedule.delete";
-          scheduleId: string;
-      }
-    | {
-          type: "schedule.trigger";
-          scheduleId: string;
-      }
-    | {
-          type: "settings.update";
-          patch: GlobalSettingsPatch;
-      }
-    | {
-          type: "settings.reset";
-      }
+    | { type: "permission.delete_rule"; ruleId: string; projectId?: string; threadId?: string }
+    | { type: "settings.update"; patch: GlobalSettingsPatch }
+    | { type: "settings.reset" }
     | {
           type: "bot.upsert";
           bot: Omit<BotConfigRecord, "id" | "createdAt" | "updatedAt"> & { readonly id?: string };
       }
-    | {
-          type: "bot.delete";
-          botId: string;
-      }
-    | {
-          type: "bot.set_enabled";
-          botId: string;
-          enabled: boolean;
-      }
-    | {
-          type: "bot.test";
-          botId: string;
-      }
+    | { type: "bot.delete"; botId: string }
+    | { type: "bot.set_enabled"; botId: string; enabled: boolean }
+    | { type: "bot.test"; botId: string }
     | {
           type: "trigger.upsert";
           id?: string;
@@ -454,20 +320,9 @@ export type HarnessCommand =
           callbackId?: string;
           callbackSecret?: string;
       }
-    | {
-          type: "trigger.delete";
-          triggerId: string;
-      }
-    | {
-          type: "trigger.set_enabled";
-          triggerId: string;
-          enabled: boolean;
-      }
-    | {
-          type: "trigger.fire";
-          triggerId: string;
-          payload?: JsonValue;
-      }
+    | { type: "trigger.delete"; triggerId: string }
+    | { type: "trigger.set_enabled"; triggerId: string; enabled: boolean }
+    | { type: "trigger.fire"; triggerId: string; payload?: JsonValue }
     | {
           type: "channel_binding.upsert";
           id?: string;
@@ -480,42 +335,17 @@ export type HarnessCommand =
           outboundEnabled?: boolean;
           replyMode?: ChannelReplyMode;
       }
-    | {
-          type: "channel_binding.delete";
-          bindingId: string;
-      };
+    | { type: "channel_binding.delete"; bindingId: string };
 
 export type WsClientKind = "web" | "tui" | "bot" | "cli";
 
 export type WsClientMessage =
-    | {
-          type: "hello";
-          protocolVersion: string;
-          clientKind?: WsClientKind;
-          clientId?: string;
-      }
-    | {
-          type: "subscribe_shell";
-          cursor?: ReplayCursor;
-      }
-    | {
-          type: "subscribe_thread";
-          threadId: string;
-          cursor?: ReplayCursor;
-      }
-    | {
-          type: "unsubscribe_thread";
-          threadId: string;
-      }
-    | {
-          type: "ping";
-          ts?: number;
-      }
-    | {
-          type: "command";
-          requestId: string;
-          command: HarnessCommand;
-      };
+    | { type: "hello"; protocolVersion: string; clientKind?: WsClientKind; clientId?: string }
+    | { type: "subscribe_shell"; cursor?: ReplayCursor }
+    | { type: "subscribe_thread"; threadId: string; cursor?: ReplayCursor }
+    | { type: "unsubscribe_thread"; threadId: string }
+    | { type: "ping"; ts?: number }
+    | { type: "command"; requestId: string; command: HarnessCommand };
 
 export type WsServerMessage =
     | {
@@ -525,23 +355,10 @@ export type WsServerMessage =
           eventLogId: string;
           latestSeq: number;
       }
-    | {
-          type: "shell_snapshot";
-          snapshot: ShellSnapshot;
-      }
-    | {
-          type: "thread_snapshot";
-          snapshot: ThreadDetailSnapshot;
-      }
-    | {
-          type: "event_delta";
-          events: StoredEventEnvelope[];
-      }
-    | {
-          type: "command_ack";
-          requestId: string;
-          result?: JsonValue;
-      }
+    | { type: "shell_snapshot"; snapshot: ShellSnapshot }
+    | { type: "thread_snapshot"; snapshot: ThreadDetailSnapshot }
+    | { type: "event_delta"; events: StoredEventEnvelope[] }
+    | { type: "command_ack"; requestId: string; result?: JsonValue }
     | {
           type: "command_error";
           requestId: string;
@@ -549,11 +366,7 @@ export type WsServerMessage =
           message: string;
           detail?: JsonValue;
       }
-    | {
-          type: "pong";
-          ts?: number;
-          serverTs: number;
-      };
+    | { type: "pong"; ts?: number; serverTs: number };
 
 export interface AgentSpawnInput {
     name: string;
@@ -575,12 +388,6 @@ export interface AgentSpawnResult {
     self: string;
     status: RunState;
     driver: DriverKind;
-}
-
-export interface AgentPollInput {
-    agents?: string[];
-    cursor?: number;
-    timeoutMs?: number;
 }
 
 export interface AgentPollEvent {
@@ -673,23 +480,4 @@ export interface ChannelSendResult {
     readonly bindingId?: string;
     readonly targetChatId?: string;
     readonly detail: string;
-}
-
-export interface BridgeCollabContracts {
-    spawn: {
-        input: AgentSpawnInput;
-        result: AgentSpawnResult;
-    };
-    poll: {
-        input: AgentPollInput;
-        result: AgentPollResult;
-    };
-    interact: {
-        input: AgentInteractInput;
-        result: AgentInteractResult;
-    };
-    manage: {
-        input: AgentManageInput;
-        result: AgentManageResult;
-    };
 }

@@ -1,21 +1,10 @@
-import type {
-    ApprovalDecision,
-    ApprovalProfile,
-    AttachmentRecord,
-    DriverInstanceConfig,
-    JsonValue,
-    MemoryRecord,
-    ReasoningEffort,
-    StepItem,
-    ThreadRecord,
-} from "@portable-devshell/harness-contracts";
-import type {
-    DriverToolDescriptor,
-    DriverToolExecutionResult,
-    DriverToolExecutor,
-    DriverTurnContext,
-    DriverTurnEvent,
-    DriverTurnResult,
+import type * as C from "@portable-devshell/harness-contracts";
+import {
+    compactObj,
+    type DriverToolDescriptor,
+    type DriverToolExecutionResult,
+    type DriverTurnEvent,
+    type DriverTurnResult,
 } from "@portable-devshell/harness-driver-core";
 
 import {
@@ -32,54 +21,48 @@ export interface ReplayToolContext {
     steer: (message: string) => Promise<boolean>;
     abort: () => Promise<void>;
 }
-
 export type ReplayToolHandler = (
-    input: JsonValue,
+    input: C.JsonValue,
     context: ReplayToolContext,
 ) => Promise<DriverToolExecutionResult> | DriverToolExecutionResult;
-
 export interface ReplayToolSpec {
     descriptor: DriverToolDescriptor;
     handler: ReplayToolHandler;
 }
-
 export interface ReplaySteerTrigger {
     afterToolCall: number;
     message: string;
 }
-
 export interface ReplayScenario {
     name?: string;
     inputText: string;
-    history?: readonly StepItem[];
-    memorySnippets?: readonly MemoryRecord[];
+    history?: readonly C.StepItem[];
+    memorySnippets?: readonly C.MemoryRecord[];
     projectInstructions?: string;
     scriptedTurns: readonly (readonly ModelStreamChunk[])[];
     tools?: readonly ReplayToolSpec[];
     steers?: readonly ReplaySteerTrigger[];
-    approvalDecision?: ApprovalDecision;
-    approvalProfile?: ApprovalProfile;
-    reasoningEffort?: ReasoningEffort;
-    attachments?: readonly AttachmentRecord[];
-    onApprovalRequest?: (toolName: string, input?: JsonValue) => ApprovalDecision | void;
+    approvalDecision?: C.ApprovalDecision;
+    approvalProfile?: C.ApprovalProfile;
+    reasoningEffort?: C.ReasoningEffort;
+    attachments?: readonly C.AttachmentRecord[];
+    onApprovalRequest?: (toolName: string, input?: C.JsonValue) => C.ApprovalDecision | void;
     requireApprovalForTools?: readonly string[];
     maxSteps?: number;
     maxCharBudget?: number;
     chunkDelayMs?: number;
-    thread?: Partial<ThreadRecord>;
-    instance?: Partial<DriverInstanceConfig>;
+    thread?: Partial<C.ThreadRecord>;
+    instance?: Partial<C.DriverInstanceConfig>;
     signal?: AbortSignal;
 }
-
 export interface RecordedToolInvocation {
     callIndex: number;
     name: string;
-    input: JsonValue;
+    input: C.JsonValue;
     output?: string;
     isError?: boolean;
     durationMs: number;
 }
-
 export interface ReplayResult {
     result: DriverTurnResult;
     events: DriverTurnEvent[];
@@ -87,11 +70,10 @@ export interface ReplayResult {
     modelRequests: ModelStreamRequest[];
 }
 
-export async function runReplayScenario(scenario: ReplayScenario): Promise<ReplayResult> {
+export async function runReplayScenario(s: ReplayScenario): Promise<ReplayResult> {
     const now = "2026-01-01T00:00:00.000Z";
-    const threadId = scenario.thread?.id ?? "thread-replay-1";
-    const thread: ThreadRecord = {
-        id: threadId,
+    const thread: C.ThreadRecord = {
+        id: "thread-replay-1",
         sid: "rep001",
         projectId: "proj-replay",
         path: "/rep001/main",
@@ -102,147 +84,83 @@ export async function runReplayScenario(scenario: ReplayScenario): Promise<Repla
         driverKind: "native",
         model: "replay-model",
         executionMode: "devshell-strict",
-        target: {
-            instance: "local",
-            path: "/workspace",
-        },
-        title: scenario.name ?? "Replay Thread",
+        target: { instance: "local", path: "/workspace" },
+        title: s.name ?? "Replay Thread",
         pendingApprovalCount: 0,
         createdAt: now,
         updatedAt: now,
-        ...scenario.thread,
+        ...s.thread,
     };
-
-    const instance: DriverInstanceConfig = {
+    const instance: C.DriverInstanceConfig = {
         id: thread.driverInstanceId,
         name: "Replay Native Driver",
         driver: "native",
         enabled: true,
         model: thread.model ?? "replay-model",
         apiProtocol: "mock",
-        ...scenario.instance,
+        ...s.instance,
     };
-
     const mockChannel = new MockModelChannel({
-        turns: scenario.scriptedTurns,
-        chunkDelayMs: scenario.chunkDelayMs,
+        turns: s.scriptedTurns,
+        chunkDelayMs: s.chunkDelayMs,
     });
-
     const driver = new NativeDriver({
         channelFactory: () => mockChannel,
-        maxSteps: scenario.maxSteps,
-        maxCharBudget: scenario.maxCharBudget,
-        requireApprovalForTools: scenario.requireApprovalForTools,
+        maxSteps: s.maxSteps,
+        maxCharBudget: s.maxCharBudget,
+        requireApprovalForTools: s.requireApprovalForTools,
     });
-
     const events: DriverTurnEvent[] = [];
     const toolInvocations: RecordedToolInvocation[] = [];
-    const toolSpecs = new Map<string, ReplayToolSpec>(
-        (scenario.tools ?? []).map((spec) => [spec.descriptor.name, spec]),
-    );
-    const triggersByCall = new Map<number, string[]>();
-    for (const trigger of scenario.steers ?? []) {
-        const list = triggersByCall.get(trigger.afterToolCall) ?? [];
-        list.push(trigger.message);
-        triggersByCall.set(trigger.afterToolCall, list);
-    }
-
+    const tools = s.tools ?? [];
     let callCounter = 0;
 
-    const toolExecutor: DriverToolExecutor = {
-        async listTools(): Promise<readonly DriverToolDescriptor[]> {
-            return (scenario.tools ?? []).map((spec) => spec.descriptor);
-        },
-        async callTool(
-            name: string,
-            input: JsonValue,
-            signal: AbortSignal,
-            onProgress?: (chunk: string) => void,
-        ): Promise<DriverToolExecutionResult> {
-            const callIndex = ++callCounter;
-            const startedAt = Date.now();
-            const spec = toolSpecs.get(name);
-            if (!spec) {
-                const durationMs = Date.now() - startedAt;
-                const missingResult: DriverToolExecutionResult = {
-                    output: `Unknown replay tool "${name}"`,
-                    isError: true,
-                };
+    const result = await driver.runTurn(instance, {
+        thread,
+        turnId: "turn-replay-1",
+        inputText: s.inputText,
+        mode: "followUp",
+        history: s.history ?? [],
+        ...compactObj({
+            approvalProfile: s.approvalProfile,
+            reasoningEffort: s.reasoningEffort,
+            attachments: s.attachments,
+            memorySnippets: s.memorySnippets,
+            projectInstructions: s.projectInstructions,
+        }),
+        toolExecutor: {
+            listTools: async () => tools.map((t) => t.descriptor),
+            async callTool(name, input, signal, onProgress) {
+                const callIndex = ++callCounter;
+                const t0 = Date.now();
+                const spec = tools.find((t) => t.descriptor.name === name);
+                const res = spec
+                    ? await spec.handler(input, {
+                          callIndex,
+                          signal,
+                          ...compactObj({ onProgress }),
+                          steer: (msg) => driver.steer(thread.id, msg),
+                          abort: () => driver.abort(thread.id),
+                      })
+                    : { output: `Unknown replay tool "${name}"`, isError: true };
                 toolInvocations.push({
                     callIndex,
                     name,
                     input,
-                    output: missingResult.output,
-                    isError: true,
-                    durationMs,
+                    output: res.output,
+                    isError: res.isError,
+                    durationMs: Date.now() - t0,
                 });
-                return missingResult;
-            }
-
-            const result = await spec.handler(input, {
-                callIndex,
-                signal,
-                ...(onProgress !== undefined ? { onProgress } : {}),
-                steer: (message) => driver.steer(thread.id, message),
-                abort: () => driver.abort(thread.id),
-            });
-            const durationMs = Date.now() - startedAt;
-
-            toolInvocations.push({
-                callIndex,
-                name,
-                input,
-                output: result.output,
-                isError: result.isError,
-                durationMs,
-            });
-
-            const steers = triggersByCall.get(callIndex);
-            if (steers) {
-                for (const message of steers) {
-                    await driver.steer(thread.id, message);
-                }
-            }
-
-            return result;
+                for (const st of spec ? (s.steers ?? []) : [])
+                    if (st.afterToolCall === callIndex) await driver.steer(thread.id, st.message);
+                return res;
+            },
         },
-    };
+        requestApproval: async (req) =>
+            s.onApprovalRequest?.(req.toolName, req.input) ?? s.approvalDecision ?? "approve",
+        emit: (ev) => events.push(ev),
+        signal: s.signal ?? new AbortController().signal,
+    });
 
-    const controller = new AbortController();
-    const signal = scenario.signal ?? controller.signal;
-
-    const context: DriverTurnContext = {
-        thread,
-        turnId: "turn-replay-1",
-        inputText: scenario.inputText,
-        mode: "followUp",
-        ...(scenario.approvalProfile !== undefined
-            ? { approvalProfile: scenario.approvalProfile }
-            : {}),
-        ...(scenario.reasoningEffort !== undefined
-            ? { reasoningEffort: scenario.reasoningEffort }
-            : {}),
-        ...(scenario.attachments !== undefined ? { attachments: scenario.attachments } : {}),
-        history: scenario.history ?? [],
-        memorySnippets: scenario.memorySnippets,
-        projectInstructions: scenario.projectInstructions,
-        toolExecutor,
-        requestApproval: async (req) => {
-            const customDecision = scenario.onApprovalRequest?.(req.toolName, req.input);
-            return customDecision ?? scenario.approvalDecision ?? "approve";
-        },
-        emit: (event) => {
-            events.push(event);
-        },
-        signal,
-    };
-
-    const result = await driver.runTurn(instance, context);
-
-    return {
-        result,
-        events,
-        toolInvocations,
-        modelRequests: mockChannel.recordedRequests,
-    };
+    return { result, events, toolInvocations, modelRequests: mockChannel.recordedRequests };
 }

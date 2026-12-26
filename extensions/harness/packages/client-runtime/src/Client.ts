@@ -3,8 +3,6 @@ import type {
     AttachmentRecord,
     DiffFileRecord,
     DirectoryBrowseResponse,
-    DriverInstanceConfig,
-    GlobalSettingsPatch,
     HarnessCommand,
     JsonValue,
     MemoryRecord,
@@ -15,9 +13,9 @@ import type {
     ThreadSearchHit,
     VcsMutationResult,
     VcsStatusResponse,
-    WsClientKind,
     WsServerMessage,
 } from "@portable-devshell/harness-contracts";
+import { DevShellTransport, type RpcWebSocketFactory } from "./DevShellTransport.js";
 import {
     applyConnectionState,
     applyEventEnvelopes,
@@ -30,10 +28,12 @@ import {
     setActiveThread,
     type HarnessClientState,
 } from "./Projection.js";
-import { DevShellTransport, type RpcWebSocketFactory } from "./DevShellTransport.js";
 import {
     ConnectionSupervisor,
+    compactObj,
+    isRecord,
     type ActiveThreadSubscription,
+    type BaseTransportOptions,
     type ConnectionState,
     type HarnessTransportLike,
     type SendCommandOptions,
@@ -41,39 +41,31 @@ import {
 } from "./Transport.js";
 
 export type HarnessTransportMode = "devshell-rpc" | "ws";
-
 export const DEFAULT_THREAD_CACHE_TTL_MS = 60_000;
 export const DEFAULT_MAX_CACHED_THREADS = 12;
 
 export type StateListener = (state: HarnessClientState) => void;
 
-export interface FetchResponseLike {
+export type FetchLike = (
+    input: string,
+    init?: { method?: string; headers?: Record<string, string>; body?: string },
+) => Promise<{
     readonly ok: boolean;
     readonly status: number;
     readonly statusText: string;
     json(): Promise<unknown>;
     text(): Promise<string>;
-}
-
-export interface FetchRequestInitLike {
-    method?: string;
-    headers?: Record<string, string>;
-    body?: string;
-}
-
-export type FetchLike = (input: string, init?: FetchRequestInitLike) => Promise<FetchResponseLike>;
+}>;
 
 export class HarnessHttpError extends Error {
-    readonly status: number;
-    readonly url: string;
-    readonly body?: string;
-
-    constructor(status: number, url: string, message: string, body?: string) {
+    constructor(
+        readonly status: number,
+        readonly url: string,
+        message: string,
+        readonly body?: string,
+    ) {
         super(message);
         this.name = "HarnessHttpError";
-        this.status = status;
-        this.url = url;
-        this.body = body;
     }
 }
 
@@ -140,7 +132,19 @@ export interface TerminalExecResponse {
     exitCode: number;
 }
 
-export interface HarnessClientOptions {
+export interface HarnessClientOptions extends Pick<
+    BaseTransportOptions,
+    | "clientKind"
+    | "clientId"
+    | "backoffBaseMs"
+    | "backoffMaxMs"
+    | "healthyResetMs"
+    | "handshakeTimeoutMs"
+    | "probeTimeoutMs"
+    | "commandTimeoutMs"
+    | "random"
+    | "now"
+> {
     baseUrl: string;
     getBaseUrl?: () => string;
     wsUrl?: string;
@@ -149,21 +153,11 @@ export interface HarnessClientOptions {
     token?: string;
     getToken?: () => string | undefined;
     headers?: Record<string, string>;
-    clientKind?: WsClientKind;
-    clientId?: string;
     webSocketFactory?: WebSocketFactory;
     rpcWebSocketFactory?: RpcWebSocketFactory;
     fetch?: FetchLike;
-    backoffBaseMs?: number;
-    backoffMaxMs?: number;
-    healthyResetMs?: number;
-    handshakeTimeoutMs?: number;
-    probeTimeoutMs?: number;
-    commandTimeoutMs?: number;
     threadCacheTtlMs?: number;
     maxCachedThreads?: number;
-    random?: () => number;
-    now?: () => number;
 }
 
 type CommandPayload<T extends HarnessCommand["type"]> = Omit<
@@ -171,67 +165,51 @@ type CommandPayload<T extends HarnessCommand["type"]> = Omit<
     "type"
 >;
 
-type TimerHandle = ReturnType<typeof setTimeout>;
-
-function unrefTimer(timer: TimerHandle): void {
-    if (
-        typeof timer === "object" &&
-        timer !== null &&
-        "unref" in timer &&
-        typeof (timer as { unref?: unknown }).unref === "function"
-    ) {
-        (timer as { unref: () => void }).unref();
-    }
-}
-
-function stripTrailingSlash(url: string): string {
-    return url.replace(/\/+$/u, "");
-}
+const stripTrailingSlash = (url: string): string => url.replace(/\/+$/u, "");
 
 function deriveEndpointWsUrl(baseUrl: string, suffix: string, token?: string): string {
     const parsed = new URL(stripTrailingSlash(baseUrl));
-    if (parsed.protocol === "http:") {
-        parsed.protocol = "ws:";
-    } else if (parsed.protocol === "https:") {
-        parsed.protocol = "wss:";
-    }
-    const basePath = parsed.pathname.replace(/\/+$/u, "");
-    parsed.pathname = `${basePath}${suffix}`;
-    if (token !== undefined && token.length > 0 && !parsed.searchParams.has("token")) {
-        parsed.searchParams.set("token", token);
-    }
-    return parsed.toString();
+    if (parsed.protocol === "http:") parsed.protocol = "ws:";
+    else if (parsed.protocol === "https:") parsed.protocol = "wss:";
+    parsed.pathname = `${parsed.pathname.replace(/\/+$/u, "")}${suffix}`;
+    return appendTokenToWsUrl(parsed.toString(), token);
 }
 
-export function deriveWebSocketUrl(baseUrl: string, token?: string): string {
-    return deriveEndpointWsUrl(baseUrl, "/ws", token);
-}
+export const deriveWebSocketUrl = (baseUrl: string, token?: string): string =>
+    deriveEndpointWsUrl(baseUrl, "/ws", token);
 
-export function deriveRpcUrl(baseUrl: string, token?: string): string {
-    return deriveEndpointWsUrl(baseUrl, "/rpc", token);
-}
+export const deriveRpcUrl = (baseUrl: string, token?: string): string =>
+    deriveEndpointWsUrl(baseUrl, "/rpc", token);
 
 export function deriveTerminalUrl(baseUrl: string, threadId?: string, token?: string): string {
     const parsed = new URL(deriveEndpointWsUrl(baseUrl, "/terminal", token));
-    if (threadId !== undefined && threadId.length > 0) {
-        parsed.searchParams.set("threadId", threadId);
-    }
+    if (threadId) parsed.searchParams.set("threadId", threadId);
     return parsed.toString();
 }
 
 function appendTokenToWsUrl(wsUrl: string, token?: string): string {
-    if (token === undefined || token.length === 0) {
-        return wsUrl;
-    }
+    if (!token) return wsUrl;
     const parsed = new URL(wsUrl);
-    if (!parsed.searchParams.has("token")) {
-        parsed.searchParams.set("token", token);
-    }
+    if (!parsed.searchParams.has("token")) parsed.searchParams.set("token", token);
     return parsed.toString();
 }
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-    return typeof value === "object" && value !== null;
+function buildQueryPath(
+    basePath: string,
+    entries: Record<string, string | number | boolean | undefined>,
+): string {
+    const params = new URLSearchParams();
+    for (const [k, v] of Object.entries(entries)) {
+        if (v !== undefined && v !== "") params.set(k, String(v));
+    }
+    const qs = params.toString();
+    return qs ? `${basePath}?${qs}` : basePath;
+}
+
+function unwrapList<T>(data: unknown, key: string): T[] {
+    if (Array.isArray(data)) return data as T[];
+    if (isRecord(data) && Array.isArray(data[key])) return data[key] as T[];
+    return [];
 }
 
 function createDefaultFetch(): FetchLike {
@@ -244,8 +222,6 @@ function createDefaultFetch(): FetchLike {
 
 export class HarnessClient {
     private readonly baseUrl: string;
-    private readonly explicitWsUrl?: string;
-    private readonly explicitRpcUrl?: string;
     private readonly options: HarnessClientOptions;
     private readonly fetchFn: FetchLike;
     private readonly threadCacheTtlMs: number;
@@ -254,7 +230,7 @@ export class HarnessClient {
 
     private state: HarnessClientState = createInitialHarnessClientState();
     private readonly listeners = new Set<StateListener>();
-    private readonly threadCacheEvictionTimers = new Map<string, TimerHandle>();
+    private readonly threadCacheEvictionTimers = new Map<string, ReturnType<typeof setTimeout>>();
     private readonly threadCacheOrder: string[] = [];
     private resyncRequested = false;
     private refreshMemoriesSeq = 0;
@@ -262,67 +238,37 @@ export class HarnessClient {
     constructor(options: HarnessClientOptions) {
         this.options = options;
         this.baseUrl = stripTrailingSlash(options.baseUrl);
-        this.explicitWsUrl = options.wsUrl;
-        this.explicitRpcUrl = options.rpcUrl;
         this.fetchFn = options.fetch ?? createDefaultFetch();
         this.threadCacheTtlMs = options.threadCacheTtlMs ?? DEFAULT_THREAD_CACHE_TTL_MS;
         this.maxCachedThreads = options.maxCachedThreads ?? DEFAULT_MAX_CACHED_THREADS;
 
-        const transportMode: HarnessTransportMode = options.transportMode ?? "ws";
+        const sharedTransportOptions = {
+            ...options,
+            getShellCursor: () => this.getShellCursor(),
+            getActiveThreadSubscription: () => this.getActiveThreadSubscription(),
+            onStateChange: (nextState: ConnectionState, error?: string) =>
+                this.handleConnectionStateChange(nextState, error),
+            onHelloOk: (message: Extract<WsServerMessage, { type: "hello_ok" }>) =>
+                this.handleHelloOk(message),
+            onMessage: (message: WsServerMessage) => this.handleServerMessage(message),
+        };
+
         this.supervisor =
-            transportMode === "devshell-rpc"
+            (options.transportMode ?? "ws") === "devshell-rpc"
                 ? new DevShellTransport({
-                      url: () => this.resolveRpcUrl(),
-                      clientKind: options.clientKind,
-                      clientId: options.clientId,
+                      ...sharedTransportOptions,
+                      url: () => this.resolveEndpointUrl(this.options.rpcUrl, deriveRpcUrl),
                       webSocketFactory: options.rpcWebSocketFactory,
-                      backoffBaseMs: options.backoffBaseMs,
-                      backoffMaxMs: options.backoffMaxMs,
-                      healthyResetMs: options.healthyResetMs,
-                      handshakeTimeoutMs: options.handshakeTimeoutMs,
-                      probeTimeoutMs: options.probeTimeoutMs,
-                      commandTimeoutMs: options.commandTimeoutMs,
-                      random: options.random,
-                      now: options.now,
-                      getShellCursor: () => this.getShellCursor(),
-                      getActiveThreadSubscription: () => this.getActiveThreadSubscription(),
-                      onStateChange: (nextState, error) =>
-                          this.handleConnectionStateChange(nextState, error),
-                      onHelloOk: (message) => this.handleHelloOk(message),
-                      onMessage: (message) => this.handleServerMessage(message),
                   })
                 : new ConnectionSupervisor({
-                      url: () => this.resolveWebSocketUrl(),
-                      clientKind: options.clientKind,
-                      clientId: options.clientId,
+                      ...sharedTransportOptions,
+                      url: () => this.resolveEndpointUrl(this.options.wsUrl, deriveWebSocketUrl),
                       webSocketFactory: options.webSocketFactory,
-                      backoffBaseMs: options.backoffBaseMs,
-                      backoffMaxMs: options.backoffMaxMs,
-                      healthyResetMs: options.healthyResetMs,
-                      handshakeTimeoutMs: options.handshakeTimeoutMs,
-                      probeTimeoutMs: options.probeTimeoutMs,
-                      commandTimeoutMs: options.commandTimeoutMs,
-                      random: options.random,
-                      now: options.now,
-                      getShellCursor: () => this.getShellCursor(),
-                      getActiveThreadSubscription: () => this.getActiveThreadSubscription(),
-                      onStateChange: (nextState, error) =>
-                          this.handleConnectionStateChange(nextState, error),
-                      onHelloOk: (message) => this.handleHelloOk(message),
-                      onMessage: (message) => this.handleServerMessage(message),
                   });
     }
 
-    /**
-     * React `useSyncExternalStore`-compatible snapshot getter (bound arrow property).
-     */
-    readonly getSnapshot = (): HarnessClientState => {
-        return this.state;
-    };
+    readonly getSnapshot = (): HarnessClientState => this.state;
 
-    /**
-     * React `useSyncExternalStore`-compatible subscription function (bound arrow property).
-     */
     readonly subscribe = (listener: StateListener): (() => void) => {
         this.listeners.add(listener);
         return () => {
@@ -330,9 +276,10 @@ export class HarnessClient {
         };
     };
 
-    connect(): void {
-        this.supervisor.connect();
-    }
+    connect = (): void => this.supervisor.connect();
+    probeConnection = (): Promise<boolean> => this.supervisor.probe();
+    sendCommand = (command: HarnessCommand, options?: SendCommandOptions): Promise<JsonValue> =>
+        this.supervisor.sendCommand(command, options);
 
     disconnect(): void {
         this.clearAllThreadCacheTimers();
@@ -340,14 +287,8 @@ export class HarnessClient {
         this.supervisor.disconnect();
     }
 
-    probeConnection(): Promise<boolean> {
-        return this.supervisor.probe();
-    }
-
     resync(): void {
-        if (this.state.connectionState !== "connected") {
-            return;
-        }
+        if (this.state.connectionState !== "connected") return;
         this.resyncRequested = true;
         this.updateState(markNeedsResync(this.state));
         this.supervisor.resubscribeShell(undefined);
@@ -358,202 +299,90 @@ export class HarnessClient {
 
     selectThread(threadId: string | undefined): void {
         const previousThreadId = this.state.activeThreadId;
-        if (previousThreadId === threadId) {
-            return;
-        }
-
+        if (previousThreadId === threadId) return;
         if (previousThreadId !== undefined) {
             this.supervisor.unsubscribeThread(previousThreadId);
             this.scheduleThreadCacheEviction(previousThreadId);
         }
-
         if (threadId !== undefined) {
             this.cancelThreadCacheEviction(threadId);
             this.touchThreadCacheOrder(threadId);
         }
-
         this.updateState(setActiveThread(this.state, threadId));
-
         if (threadId !== undefined && this.state.connectionState === "connected") {
             const sub = this.getActiveThreadSubscription();
-            if (sub !== undefined && sub.threadId === threadId) {
+            if (sub?.threadId === threadId)
                 this.supervisor.subscribeThread(sub.threadId, sub.cursor);
-            }
         }
     }
 
-    // ---- Generic & Convenience Commands ----
+    // ---- Commands ----
 
-    sendCommand(command: HarnessCommand, options?: SendCommandOptions): Promise<JsonValue> {
-        return this.supervisor.sendCommand(command, options);
+    private cmd<T extends HarnessCommand["type"]>(
+        type: T,
+    ): (input: CommandPayload<T>, options?: SendCommandOptions) => Promise<JsonValue> {
+        return (input, options) => this.sendCommand({ type, ...input } as HarnessCommand, options);
     }
 
-    createProject(
-        input: CommandPayload<"project.create">,
-        options?: SendCommandOptions,
-    ): Promise<JsonValue> {
-        return this.sendCommand({ type: "project.create", ...input }, options);
+    private cmdId<T extends HarnessCommand["type"], K extends keyof CommandPayload<T>>(
+        type: T,
+        key: K,
+    ): (id: CommandPayload<T>[K], options?: SendCommandOptions) => Promise<JsonValue> {
+        return (id, options) =>
+            this.sendCommand({ type, [key]: id } as unknown as HarnessCommand, options);
     }
 
-    updateProject(
-        input: CommandPayload<"project.update">,
-        options?: SendCommandOptions,
-    ): Promise<JsonValue> {
-        return this.sendCommand({ type: "project.update", ...input }, options);
-    }
+    createProject = this.cmd("project.create");
+    updateProject = this.cmd("project.update");
+    deleteProject = this.cmdId("project.delete", "projectId");
+    openScratchProject = (instance?: string, o?: SendCommandOptions) =>
+        this.sendCommand({ type: "project.open_scratch", ...compactObj({ instance }) }, o);
+    initGitProject = this.cmd("project.init_git");
+    cloneGitProject = this.cmd("project.clone_git");
 
-    deleteProject(projectId: string, options?: SendCommandOptions): Promise<JsonValue> {
-        return this.sendCommand({ type: "project.delete", projectId }, options);
-    }
-
-    openScratchProject(instance?: string, options?: SendCommandOptions): Promise<JsonValue> {
-        return this.sendCommand(
-            instance === undefined
-                ? { type: "project.open_scratch" }
-                : { type: "project.open_scratch", instance },
-            options,
-        );
-    }
-
-    initGitProject(
-        input: CommandPayload<"project.init_git">,
-        options?: SendCommandOptions,
-    ): Promise<JsonValue> {
-        return this.sendCommand({ type: "project.init_git", ...input }, options);
-    }
-
-    cloneGitProject(
-        input: CommandPayload<"project.clone_git">,
-        options?: SendCommandOptions,
-    ): Promise<JsonValue> {
-        return this.sendCommand({ type: "project.clone_git", ...input }, options);
-    }
-
-    createThread(
-        input: CommandPayload<"thread.create">,
-        options?: SendCommandOptions,
-    ): Promise<JsonValue> {
-        return this.sendCommand({ type: "thread.create", ...input }, options);
-    }
-
-    updateThread(
-        input: CommandPayload<"thread.update">,
-        options?: SendCommandOptions,
-    ): Promise<JsonValue> {
-        return this.sendCommand({ type: "thread.update", ...input }, options);
-    }
-
-    deleteThread(threadId: string, options?: SendCommandOptions): Promise<JsonValue> {
-        return this.sendCommand({ type: "thread.delete", threadId }, options);
-    }
-
-    sendMessage(
-        input: CommandPayload<"thread.send">,
-        options?: SendCommandOptions,
-    ): Promise<JsonValue> {
-        return this.sendCommand({ type: "thread.send", ...input }, options);
-    }
-
-    cancelQueuedTurn(
-        threadId: string,
-        turnId: string,
-        options?: SendCommandOptions,
-    ): Promise<JsonValue> {
-        return this.sendCommand({ type: "thread.cancel_queued_turn", threadId, turnId }, options);
-    }
-
-    editQueuedTurn(
-        threadId: string,
-        turnId: string,
-        message: string,
-        options?: SendCommandOptions,
-    ): Promise<JsonValue> {
-        return this.sendCommand(
-            { type: "thread.edit_queued_turn", threadId, turnId, message },
-            options,
-        );
-    }
-
-    compactThread(threadId: string, options?: SendCommandOptions): Promise<JsonValue> {
-        return this.sendCommand({ type: "thread.compact", threadId }, options);
-    }
-
-    abortThread(threadId: string, options?: SendCommandOptions): Promise<JsonValue> {
-        return this.sendCommand({ type: "thread.abort", threadId }, options);
-    }
-
-    terminateThread(
-        threadId: string,
-        reason?: string,
-        options?: SendCommandOptions,
-    ): Promise<JsonValue> {
-        return this.sendCommand(
-            reason === undefined
-                ? { type: "thread.terminate", threadId }
-                : { type: "thread.terminate", threadId, reason },
-            options,
-        );
-    }
-
-    rollbackThread(
-        threadId: string,
-        turnId: string,
-        options?: SendCommandOptions,
-    ): Promise<JsonValue> {
-        return this.sendCommand({ type: "thread.rollback", threadId, turnId }, options);
-    }
-
-    switchDriver(
+    createThread = this.cmd("thread.create");
+    updateThread = this.cmd("thread.update");
+    deleteThread = this.cmdId("thread.delete", "threadId");
+    sendMessage = this.cmd("thread.send");
+    cancelQueuedTurn = (threadId: string, turnId: string, o?: SendCommandOptions) =>
+        this.sendCommand({ type: "thread.cancel_queued_turn", threadId, turnId }, o);
+    editQueuedTurn = (threadId: string, turnId: string, message: string, o?: SendCommandOptions) =>
+        this.sendCommand({ type: "thread.edit_queued_turn", threadId, turnId, message }, o);
+    compactThread = this.cmdId("thread.compact", "threadId");
+    abortThread = this.cmdId("thread.abort", "threadId");
+    terminateThread = (threadId: string, reason?: string, o?: SendCommandOptions) =>
+        this.sendCommand({ type: "thread.terminate", threadId, ...compactObj({ reason }) }, o);
+    rollbackThread = (threadId: string, turnId: string, o?: SendCommandOptions) =>
+        this.sendCommand({ type: "thread.rollback", threadId, turnId }, o);
+    switchDriver = (
         threadId: string,
         driverInstanceId: string,
         model?: string,
-        options?: SendCommandOptions,
-    ): Promise<JsonValue> {
-        return this.sendCommand(
-            model === undefined
-                ? { type: "thread.switch_driver", threadId, driverInstanceId }
-                : { type: "thread.switch_driver", threadId, driverInstanceId, model },
-            options,
+        o?: SendCommandOptions,
+    ) =>
+        this.sendCommand(
+            { type: "thread.switch_driver", threadId, driverInstanceId, ...compactObj({ model }) },
+            o,
         );
-    }
-
-    moveThreadProject(
-        threadId: string,
-        projectId: string,
-        options?: SendCommandOptions,
-    ): Promise<JsonValue> {
-        return this.sendCommand({ type: "thread.move_project", threadId, projectId }, options);
-    }
-
-    forkThread(threadId: string, title?: string, options?: SendCommandOptions): Promise<JsonValue> {
-        return this.sendCommand(
-            title === undefined
-                ? { type: "thread.fork", threadId }
-                : { type: "thread.fork", threadId, title },
-            options,
-        );
-    }
-
-    clearThread(threadId: string, options?: SendCommandOptions): Promise<JsonValue> {
-        return this.sendCommand({ type: "thread.clear", threadId }, options);
-    }
+    moveThreadProject = (threadId: string, projectId: string, o?: SendCommandOptions) =>
+        this.sendCommand({ type: "thread.move_project", threadId, projectId }, o);
+    forkThread = (threadId: string, title?: string, o?: SendCommandOptions) =>
+        this.sendCommand({ type: "thread.fork", threadId, ...compactObj({ title }) }, o);
+    clearThread = this.cmdId("thread.clear", "threadId");
 
     switchBranch(
         threadId: string,
         branch: string,
         options?: SwitchBranchOptions,
     ): Promise<JsonValue> {
-        const commandOptions: SendCommandOptions | undefined =
-            options?.timeoutMs !== undefined ? { timeoutMs: options.timeoutMs } : undefined;
         return this.sendCommand(
             {
                 type: "vcs.switch_branch",
                 threadId,
                 branch,
-                ...(options?.create !== undefined ? { create: options.create } : {}),
-                ...(options?.baseRef !== undefined ? { baseRef: options.baseRef } : {}),
+                ...compactObj({ create: options?.create, baseRef: options?.baseRef }),
             },
-            commandOptions,
+            options?.timeoutMs !== undefined ? { timeoutMs: options.timeoutMs } : undefined,
         );
     }
 
@@ -579,249 +408,93 @@ export class HarnessClient {
                 decisionOrOptions as SendCommandOptions | undefined,
             );
         }
-        const decision = decisionOrOptions as ApprovalDecision;
-        const commandOptions: SendCommandOptions | undefined =
-            options?.timeoutMs !== undefined ? { timeoutMs: options.timeoutMs } : undefined;
         return this.sendCommand(
             {
                 type: "approval.resolve",
                 approvalId: approvalIdOrInput,
-                decision,
-                ...(reason !== undefined ? { reason } : {}),
-                ...(options?.rulePattern !== undefined ? { rulePattern: options.rulePattern } : {}),
-                ...(options?.ruleLabel !== undefined ? { ruleLabel: options.ruleLabel } : {}),
+                decision: decisionOrOptions as ApprovalDecision,
+                ...compactObj({
+                    reason,
+                    rulePattern: options?.rulePattern,
+                    ruleLabel: options?.ruleLabel,
+                }),
             },
-            commandOptions,
+            options?.timeoutMs !== undefined ? { timeoutMs: options.timeoutMs } : undefined,
         );
     }
 
     answerQuestion(
         questionId: string,
-        response: {
-            selectedOptionIds?: readonly string[];
-            answer?: string;
-            cancelled?: boolean;
-        },
+        response: { selectedOptionIds?: readonly string[]; answer?: string; cancelled?: boolean },
         options?: SendCommandOptions,
     ): Promise<JsonValue> {
         return this.sendCommand(
-            {
-                type: "question.answer",
-                questionId,
-                ...(response.selectedOptionIds !== undefined
-                    ? { selectedOptionIds: response.selectedOptionIds }
-                    : {}),
-                ...(response.answer !== undefined ? { answer: response.answer } : {}),
-                ...(response.cancelled !== undefined ? { cancelled: response.cancelled } : {}),
-            },
+            { type: "question.answer", questionId, ...compactObj(response) },
             options,
         );
     }
 
-    upsertMemory(
-        input: CommandPayload<"memory.upsert">,
-        options?: SendCommandOptions,
-    ): Promise<JsonValue> {
-        return this.sendCommand({ type: "memory.upsert", ...input }, options);
-    }
+    upsertMemory = this.cmd("memory.upsert");
+    deleteMemory = this.cmdId("memory.delete", "memoryId");
 
-    deleteMemory(memoryId: string, options?: SendCommandOptions): Promise<JsonValue> {
-        return this.sendCommand({ type: "memory.delete", memoryId }, options);
-    }
-
-    refreshDiff(threadId: string, options?: SendCommandOptions): Promise<JsonValue> {
-        return this.sendCommand({ type: "diff.refresh", threadId }, options);
-    }
-
-    addDiffComment(
-        input: CommandPayload<"diff.add_comment">,
-        options?: SendCommandOptions,
-    ): Promise<JsonValue> {
-        return this.sendCommand({ type: "diff.add_comment", ...input }, options);
-    }
-
-    resolveDiffComment(
+    refreshDiff = this.cmdId("diff.refresh", "threadId");
+    addDiffComment = this.cmd("diff.add_comment");
+    resolveDiffComment = (
         threadId: string,
         commentId: string,
         resolved: boolean,
-        options?: SendCommandOptions,
-    ): Promise<JsonValue> {
-        return this.sendCommand(
-            { type: "diff.resolve_comment", threadId, commentId, resolved },
-            options,
-        );
-    }
+        o?: SendCommandOptions,
+    ) => this.sendCommand({ type: "diff.resolve_comment", threadId, commentId, resolved }, o);
+    editDiffComment = (threadId: string, commentId: string, body: string, o?: SendCommandOptions) =>
+        this.sendCommand({ type: "diff.edit_comment", threadId, commentId, body }, o);
+    deleteDiffComment = (threadId: string, commentId: string, o?: SendCommandOptions) =>
+        this.sendCommand({ type: "diff.delete_comment", threadId, commentId }, o);
 
-    editDiffComment(
-        threadId: string,
-        commentId: string,
-        body: string,
-        options?: SendCommandOptions,
-    ): Promise<JsonValue> {
-        return this.sendCommand({ type: "diff.edit_comment", threadId, commentId, body }, options);
-    }
+    upsertDriver = this.cmdId("driver.upsert", "config");
+    deleteDriver = this.cmdId("driver.delete", "driverInstanceId");
+    probeDrivers = (driverInstanceId?: string, o?: SendCommandOptions) =>
+        this.sendCommand({ type: "driver.probe", ...compactObj({ driverInstanceId }) }, o);
+    refreshDriverUsage = this.cmdId("driver.refresh_usage", "driverInstanceId");
+    refreshDriverModels = this.cmdId("driver.refresh_models", "driverInstanceId");
+    toggleFavoriteModel = (driverInstanceId: string, model: string, o?: SendCommandOptions) =>
+        this.sendCommand({ type: "favorites.toggle", driverInstanceId, model }, o);
 
-    deleteDiffComment(
-        threadId: string,
-        commentId: string,
-        options?: SendCommandOptions,
-    ): Promise<JsonValue> {
-        return this.sendCommand({ type: "diff.delete_comment", threadId, commentId }, options);
-    }
+    upsertPermissionRule = this.cmdId("permission.upsert_rule", "rule");
+    deletePermissionRule = this.cmd("permission.delete_rule");
 
-    upsertDriver(config: DriverInstanceConfig, options?: SendCommandOptions): Promise<JsonValue> {
-        return this.sendCommand({ type: "driver.upsert", config }, options);
-    }
+    updateGlobalSettings = this.cmdId("settings.update", "patch");
+    resetGlobalSettings = (o?: SendCommandOptions) =>
+        this.sendCommand({ type: "settings.reset" }, o);
 
-    deleteDriver(driverInstanceId: string, options?: SendCommandOptions): Promise<JsonValue> {
-        return this.sendCommand({ type: "driver.delete", driverInstanceId }, options);
-    }
+    upsertBot = this.cmdId("bot.upsert", "bot");
+    deleteBot = this.cmdId("bot.delete", "botId");
+    setBotEnabled = (botId: string, enabled: boolean, o?: SendCommandOptions) =>
+        this.sendCommand({ type: "bot.set_enabled", botId, enabled }, o);
+    testBot = this.cmdId("bot.test", "botId");
 
-    probeDrivers(driverInstanceId?: string, options?: SendCommandOptions): Promise<JsonValue> {
-        return this.sendCommand(
-            driverInstanceId === undefined
-                ? { type: "driver.probe" }
-                : { type: "driver.probe", driverInstanceId },
-            options,
-        );
-    }
+    upsertTrigger = this.cmd("trigger.upsert");
+    deleteTrigger = this.cmdId("trigger.delete", "triggerId");
+    setTriggerEnabled = (triggerId: string, enabled: boolean, o?: SendCommandOptions) =>
+        this.sendCommand({ type: "trigger.set_enabled", triggerId, enabled }, o);
+    fireTrigger = (triggerId: string, payload?: JsonValue, o?: SendCommandOptions) =>
+        this.sendCommand({ type: "trigger.fire", triggerId, ...compactObj({ payload }) }, o);
 
-    refreshDriverUsage(driverInstanceId: string, options?: SendCommandOptions): Promise<JsonValue> {
-        return this.sendCommand({ type: "driver.refresh_usage", driverInstanceId }, options);
-    }
-
-    refreshDriverModels(
-        driverInstanceId: string,
-        options?: SendCommandOptions,
-    ): Promise<JsonValue> {
-        return this.sendCommand({ type: "driver.refresh_models", driverInstanceId }, options);
-    }
-
-    toggleFavoriteModel(
-        driverInstanceId: string,
-        model: string,
-        options?: SendCommandOptions,
-    ): Promise<JsonValue> {
-        return this.sendCommand({ type: "favorites.toggle", driverInstanceId, model }, options);
-    }
-
-    upsertPermissionRule(
-        rule: Extract<HarnessCommand, { type: "permission.upsert_rule" }>["rule"],
-        options?: SendCommandOptions,
-    ): Promise<JsonValue> {
-        return this.sendCommand({ type: "permission.upsert_rule", rule }, options);
-    }
-
-    deletePermissionRule(
-        input: CommandPayload<"permission.delete_rule">,
-        options?: SendCommandOptions,
-    ): Promise<JsonValue> {
-        return this.sendCommand({ type: "permission.delete_rule", ...input }, options);
-    }
-
-    upsertSchedule(
-        input: CommandPayload<"schedule.upsert">,
-        options?: SendCommandOptions,
-    ): Promise<JsonValue> {
-        return this.sendCommand({ type: "schedule.upsert", ...input }, options);
-    }
-
-    deleteSchedule(scheduleId: string, options?: SendCommandOptions): Promise<JsonValue> {
-        return this.sendCommand({ type: "schedule.delete", scheduleId }, options);
-    }
-
-    triggerSchedule(scheduleId: string, options?: SendCommandOptions): Promise<JsonValue> {
-        return this.sendCommand({ type: "schedule.trigger", scheduleId }, options);
-    }
-
-    updateGlobalSettings(
-        patch: GlobalSettingsPatch,
-        options?: SendCommandOptions,
-    ): Promise<JsonValue> {
-        return this.sendCommand({ type: "settings.update", patch }, options);
-    }
-
-    resetGlobalSettings(options?: SendCommandOptions): Promise<JsonValue> {
-        return this.sendCommand({ type: "settings.reset" }, options);
-    }
-
-    upsertBot(
-        bot: Extract<HarnessCommand, { type: "bot.upsert" }>["bot"],
-        options?: SendCommandOptions,
-    ): Promise<JsonValue> {
-        return this.sendCommand({ type: "bot.upsert", bot }, options);
-    }
-
-    deleteBot(botId: string, options?: SendCommandOptions): Promise<JsonValue> {
-        return this.sendCommand({ type: "bot.delete", botId }, options);
-    }
-
-    setBotEnabled(
-        botId: string,
-        enabled: boolean,
-        options?: SendCommandOptions,
-    ): Promise<JsonValue> {
-        return this.sendCommand({ type: "bot.set_enabled", botId, enabled }, options);
-    }
-
-    testBot(botId: string, options?: SendCommandOptions): Promise<JsonValue> {
-        return this.sendCommand({ type: "bot.test", botId }, options);
-    }
-
-    upsertTrigger(
-        input: CommandPayload<"trigger.upsert">,
-        options?: SendCommandOptions,
-    ): Promise<JsonValue> {
-        return this.sendCommand({ type: "trigger.upsert", ...input }, options);
-    }
-
-    deleteTrigger(triggerId: string, options?: SendCommandOptions): Promise<JsonValue> {
-        return this.sendCommand({ type: "trigger.delete", triggerId }, options);
-    }
-
-    setTriggerEnabled(
-        triggerId: string,
-        enabled: boolean,
-        options?: SendCommandOptions,
-    ): Promise<JsonValue> {
-        return this.sendCommand({ type: "trigger.set_enabled", triggerId, enabled }, options);
-    }
-
-    fireTrigger(
-        triggerId: string,
-        payload?: JsonValue,
-        options?: SendCommandOptions,
-    ): Promise<JsonValue> {
-        return this.sendCommand(
-            payload === undefined
-                ? { type: "trigger.fire", triggerId }
-                : { type: "trigger.fire", triggerId, payload },
-            options,
-        );
-    }
-
-    upsertChannelBinding(
-        input: CommandPayload<"channel_binding.upsert">,
-        options?: SendCommandOptions,
-    ): Promise<JsonValue> {
-        return this.sendCommand({ type: "channel_binding.upsert", ...input }, options);
-    }
-
-    deleteChannelBinding(bindingId: string, options?: SendCommandOptions): Promise<JsonValue> {
-        return this.sendCommand({ type: "channel_binding.delete", bindingId }, options);
-    }
+    upsertChannelBinding = this.cmd("channel_binding.upsert");
+    deleteChannelBinding = this.cmdId("channel_binding.delete", "bindingId");
 
     // ---- HTTP Helpers ----
 
-    async getHealth(): Promise<HarnessHealthResponse> {
-        return (await this.fetchJson("/api/health")) as HarnessHealthResponse;
-    }
+    private threadPath = (threadId: string, suffix = ""): string =>
+        `/api/threads/${encodeURIComponent(threadId)}${suffix}`;
 
-    async getThreadDetail(threadId: string): Promise<ThreadDetailSnapshot> {
-        return (await this.fetchJson(
-            `/api/threads/${encodeURIComponent(threadId)}`,
-        )) as ThreadDetailSnapshot;
-    }
+    private postThread = <T>(threadId: string, suffix: string, body?: unknown): Promise<T> =>
+        this.fetchJson(this.threadPath(threadId, suffix), { method: "POST", body }) as Promise<T>;
+
+    getHealth = (): Promise<HarnessHealthResponse> =>
+        this.fetchJson("/api/health") as Promise<HarnessHealthResponse>;
+
+    getThreadDetail = (threadId: string): Promise<ThreadDetailSnapshot> =>
+        this.fetchJson(this.threadPath(threadId)) as Promise<ThreadDetailSnapshot>;
 
     hydrateMemories(memories: readonly MemoryRecord[]): void {
         this.updateState(applyMemoriesSnapshot(this.state, memories));
@@ -830,60 +503,37 @@ export class HarnessClient {
     async refreshMemories(query?: ListMemoriesQuery): Promise<MemoryRecord[]> {
         const seq = ++this.refreshMemoriesSeq;
         const memories = await this.listMemories(query);
-        if (seq === this.refreshMemoriesSeq) {
-            this.hydrateMemories(memories);
-        }
+        if (seq === this.refreshMemoriesSeq) this.hydrateMemories(memories);
         return memories;
     }
 
     async listMemories(query?: ListMemoriesQuery): Promise<MemoryRecord[]> {
-        const params = new URLSearchParams();
-        if (query?.scope !== undefined) {
-            params.set("scope", query.scope);
-        }
-        if (query?.projectId !== undefined) {
-            params.set("projectId", query.projectId);
-        }
-        if (query?.threadId !== undefined) {
-            params.set("threadId", query.threadId);
-        }
-        if (query?.query !== undefined && query.query.length > 0) {
-            params.set("q", query.query);
-        }
-        if (query?.limit !== undefined) {
-            params.set("limit", String(query.limit));
-        }
-        const qs = params.toString();
-        const data = await this.fetchJson(qs.length > 0 ? `/api/memories?${qs}` : "/api/memories");
-        if (Array.isArray(data)) {
-            return data as MemoryRecord[];
-        }
-        if (isRecord(data) && Array.isArray(data.memories)) {
-            return data.memories as MemoryRecord[];
-        }
-        return [];
+        return unwrapList<MemoryRecord>(
+            await this.fetchJson(
+                buildQueryPath("/api/memories", {
+                    scope: query?.scope,
+                    projectId: query?.projectId,
+                    threadId: query?.threadId,
+                    q: query?.query,
+                    limit: query?.limit,
+                }),
+            ),
+            "memories",
+        );
     }
 
     async searchThreads(query: SearchThreadsQuery): Promise<ThreadSearchHit[]> {
-        const params = new URLSearchParams();
-        params.set("q", query.query);
-        if (query.projectId !== undefined) {
-            params.set("projectId", query.projectId);
-        }
-        if (query.sid !== undefined) {
-            params.set("sid", query.sid);
-        }
-        if (query.limit !== undefined) {
-            params.set("limit", String(query.limit));
-        }
-        const data = await this.fetchJson(`/api/threads/search?${params.toString()}`);
-        if (Array.isArray(data)) {
-            return data as ThreadSearchHit[];
-        }
-        if (isRecord(data) && Array.isArray(data.threads)) {
-            return data.threads as ThreadSearchHit[];
-        }
-        return [];
+        return unwrapList<ThreadSearchHit>(
+            await this.fetchJson(
+                buildQueryPath("/api/threads/search", {
+                    q: query.query,
+                    projectId: query.projectId,
+                    sid: query.sid,
+                    limit: query.limit,
+                }),
+            ),
+            "threads",
+        );
     }
 
     async listWorkspaceFiles(
@@ -892,277 +542,160 @@ export class HarnessClient {
         limit?: number,
         options?: { includeDirs?: boolean },
     ): Promise<WorkspaceFileListResponse> {
-        const params = new URLSearchParams();
-        if (query !== undefined && query.length > 0) {
-            params.set("q", query);
-        }
-        if (limit !== undefined) {
-            params.set("limit", String(limit));
-        }
-        if (options?.includeDirs === true) {
-            params.set("includeDirs", "true");
-        }
-        const qs = params.toString();
-        const basePath = `/api/threads/${encodeURIComponent(threadId)}/files`;
-        const data = await this.fetchJson(qs.length > 0 ? `${basePath}?${qs}` : basePath);
-        if (isRecord(data) && Array.isArray(data.files)) {
-            return { files: data.files as string[] };
-        }
-        if (Array.isArray(data)) {
-            return { files: data as string[] };
-        }
-        return { files: [] };
+        const data = await this.fetchJson(
+            buildQueryPath(this.threadPath(threadId, "/files"), {
+                q: query,
+                limit,
+                includeDirs: options?.includeDirs === true ? "true" : undefined,
+            }),
+        );
+        return { files: unwrapList<string>(data, "files") };
     }
 
-    async readWorkspaceFile(threadId: string, path: string): Promise<WorkspaceFileContentResponse> {
-        const params = new URLSearchParams();
-        params.set("path", path);
-        return (await this.fetchJson(
-            `/api/threads/${encodeURIComponent(threadId)}/file?${params.toString()}`,
-        )) as WorkspaceFileContentResponse;
-    }
+    readWorkspaceFile = (threadId: string, path: string): Promise<WorkspaceFileContentResponse> =>
+        this.fetchJson(
+            buildQueryPath(this.threadPath(threadId, "/file"), { path }),
+        ) as Promise<WorkspaceFileContentResponse>;
 
     async uploadAttachment(input: UploadAttachmentInput): Promise<AttachmentRecord> {
-        const data = await this.fetchJson("/api/attachments", {
-            method: "POST",
-            body: input,
-        });
-        const record: unknown = isRecord(data) && "attachment" in data ? data.attachment : data;
-        return record as AttachmentRecord;
+        const data = await this.fetchJson("/api/attachments", { method: "POST", body: input });
+        return (
+            isRecord(data) && "attachment" in data ? data.attachment : data
+        ) as AttachmentRecord;
     }
 
-    async runTerminalCommand(threadId: string, command: string): Promise<TerminalExecResponse> {
-        return (await this.fetchJson(`/api/threads/${encodeURIComponent(threadId)}/exec`, {
-            method: "POST",
-            body: { command },
-        })) as TerminalExecResponse;
-    }
+    runTerminalCommand = (threadId: string, command: string): Promise<TerminalExecResponse> =>
+        this.postThread(threadId, "/exec", { command });
 
-    async browseDirectory(input: BrowseDirectoryQuery = {}): Promise<DirectoryBrowseResponse> {
-        const params = new URLSearchParams();
-        if (input.instance !== undefined && input.instance.length > 0) {
-            params.set("instance", input.instance);
-        }
-        if (input.path !== undefined && input.path.length > 0) {
-            params.set("path", input.path);
-        }
-        if (input.includeHidden !== undefined) {
-            params.set("includeHidden", String(input.includeHidden));
-        }
-        const qs = params.toString();
-        return (await this.fetchJson(
-            qs.length > 0 ? `/api/fs/dirs?${qs}` : "/api/fs/dirs",
-        )) as DirectoryBrowseResponse;
-    }
+    browseDirectory = (input: BrowseDirectoryQuery = {}): Promise<DirectoryBrowseResponse> =>
+        this.fetchJson(
+            buildQueryPath("/api/fs/dirs", {
+                instance: input.instance,
+                path: input.path,
+                includeHidden: input.includeHidden,
+            }),
+        ) as Promise<DirectoryBrowseResponse>;
 
-    async getVcsStatus(threadId: string): Promise<VcsStatusResponse> {
-        return (await this.fetchJson(
-            `/api/threads/${encodeURIComponent(threadId)}/vcs`,
-        )) as VcsStatusResponse;
-    }
+    getVcsStatus = (threadId: string): Promise<VcsStatusResponse> =>
+        this.fetchJson(this.threadPath(threadId, "/vcs")) as Promise<VcsStatusResponse>;
 
-    async stageThreadChanges(
+    stageThreadChanges = (
         threadId: string,
         paths?: readonly string[],
-    ): Promise<VcsMutationResult> {
-        return (await this.fetchJson(`/api/threads/${encodeURIComponent(threadId)}/vcs/stage`, {
-            method: "POST",
-            body: paths !== undefined ? { paths } : {},
-        })) as VcsMutationResult;
-    }
+    ): Promise<VcsMutationResult> => this.postThread(threadId, "/vcs/stage", compactObj({ paths }));
 
-    async unstageThreadChanges(
+    unstageThreadChanges = (
         threadId: string,
         paths?: readonly string[],
-    ): Promise<VcsMutationResult> {
-        return (await this.fetchJson(`/api/threads/${encodeURIComponent(threadId)}/vcs/unstage`, {
-            method: "POST",
-            body: paths !== undefined ? { paths } : {},
-        })) as VcsMutationResult;
-    }
+    ): Promise<VcsMutationResult> =>
+        this.postThread(threadId, "/vcs/unstage", compactObj({ paths }));
 
-    async discardThreadChanges(
+    discardThreadChanges = (
         threadId: string,
         paths: readonly string[],
-    ): Promise<VcsMutationResult> {
-        return (await this.fetchJson(`/api/threads/${encodeURIComponent(threadId)}/vcs/discard`, {
-            method: "POST",
-            body: { paths },
-        })) as VcsMutationResult;
-    }
+    ): Promise<VcsMutationResult> => this.postThread(threadId, "/vcs/discard", { paths });
 
-    async commitThreadChanges(
+    commitThreadChanges = (
         threadId: string,
         message: string,
         stageAll?: boolean,
-    ): Promise<VcsMutationResult> {
-        return (await this.fetchJson(`/api/threads/${encodeURIComponent(threadId)}/vcs/commit`, {
-            method: "POST",
-            body: {
-                message,
-                ...(stageAll !== undefined ? { stageAll } : {}),
-            },
-        })) as VcsMutationResult;
-    }
+    ): Promise<VcsMutationResult> =>
+        this.postThread(threadId, "/vcs/commit", { message, ...compactObj({ stageAll }) });
 
     async getThreadDiff(
         threadId: string,
         baseRefOrOptions?: string | ThreadDiffQueryOptions,
     ): Promise<{ files: DiffFileRecord[] }> {
-        const params = new URLSearchParams();
         const baseRef =
             typeof baseRefOrOptions === "string" ? baseRefOrOptions : baseRefOrOptions?.baseRef;
         const ignoreWhitespace =
-            typeof baseRefOrOptions === "object" && baseRefOrOptions !== null
-                ? baseRefOrOptions.ignoreWhitespace === true
-                : false;
-        if (baseRef !== undefined && baseRef.length > 0) {
-            params.set("baseRef", baseRef);
-        }
-        if (ignoreWhitespace) {
-            params.set("ignoreWhitespace", "1");
-        }
-        const qs = params.toString();
-        const basePath = `/api/threads/${encodeURIComponent(threadId)}/diff`;
-        const data = await this.fetchJson(qs.length > 0 ? `${basePath}?${qs}` : basePath);
-        if (isRecord(data) && Array.isArray(data.files)) {
-            return { files: data.files as DiffFileRecord[] };
-        }
-        if (Array.isArray(data)) {
-            return { files: data as DiffFileRecord[] };
-        }
-        return { files: [] };
+            typeof baseRefOrOptions === "object" && baseRefOrOptions?.ignoreWhitespace === true
+                ? "1"
+                : undefined;
+        const data = await this.fetchJson(
+            buildQueryPath(this.threadPath(threadId, "/diff"), { baseRef, ignoreWhitespace }),
+        );
+        return { files: unwrapList<DiffFileRecord>(data, "files") };
     }
 
-    deriveTerminalUrl(threadId?: string): string {
-        return deriveTerminalUrl(this.resolveBaseUrl(), threadId, this.resolveToken());
-    }
+    deriveTerminalUrl = (threadId?: string): string =>
+        deriveTerminalUrl(this.resolveBaseUrl(), threadId, this.resolveToken());
 
-    // ---- Internal Transport & Projection Wiring ----
+    // ---- Internal Wiring ----
 
-    private resolveBaseUrl(): string {
-        const dynamic = this.options.getBaseUrl?.();
-        if (dynamic !== undefined && dynamic.trim().length > 0) {
-            return stripTrailingSlash(dynamic.trim());
-        }
-        return this.baseUrl;
-    }
+    private resolveBaseUrl = (): string => {
+        const dynamic = this.options.getBaseUrl?.()?.trim();
+        return dynamic ? stripTrailingSlash(dynamic) : this.baseUrl;
+    };
 
-    private resolveToken(): string | undefined {
-        return this.options.getToken?.() ?? this.options.token;
-    }
+    private resolveToken = (): string | undefined =>
+        this.options.getToken?.() ?? this.options.token;
 
-    private resolveWebSocketUrl(): string {
+    private resolveEndpointUrl(
+        override: string | undefined,
+        derive: (b: string, t?: string) => string,
+    ): string {
         const token = this.resolveToken();
-        if (this.explicitWsUrl !== undefined) {
-            return appendTokenToWsUrl(this.explicitWsUrl, token);
-        }
-        return deriveWebSocketUrl(this.resolveBaseUrl(), token);
-    }
-
-    private resolveRpcUrl(): string {
-        const token = this.resolveToken();
-        if (this.explicitRpcUrl !== undefined) {
-            return appendTokenToWsUrl(this.explicitRpcUrl, token);
-        }
-        return deriveRpcUrl(this.resolveBaseUrl(), token);
+        return override
+            ? appendTokenToWsUrl(override, token)
+            : derive(this.resolveBaseUrl(), token);
     }
 
     private getShellCursor(): ReplayCursor | undefined {
-        if (
-            !this.state.shellHydrated ||
-            this.state.needsResync ||
-            this.state.eventLogId === undefined
-        ) {
+        if (!this.state.shellHydrated || this.state.needsResync || !this.state.eventLogId)
             return undefined;
-        }
-        return {
-            eventLogId: this.state.eventLogId,
-            seq: this.state.shellSeq,
-        };
+        return { eventLogId: this.state.eventLogId, seq: this.state.shellSeq };
     }
 
     private getActiveThreadSubscription(): ActiveThreadSubscription | undefined {
         const threadId = this.state.activeThreadId;
-        if (threadId === undefined) {
-            return undefined;
-        }
+        if (threadId === undefined) return undefined;
         const cached = this.state.threadDetails[threadId];
         if (
-            cached === undefined ||
+            !cached ||
             this.state.needsResync ||
-            this.state.eventLogId === undefined ||
+            !this.state.eventLogId ||
             cached.eventLogId !== this.state.eventLogId
         ) {
             return { threadId };
         }
-        return {
-            threadId,
-            cursor: {
-                eventLogId: cached.eventLogId,
-                seq: cached.seq,
-            },
-        };
+        return { threadId, cursor: { eventLogId: cached.eventLogId, seq: cached.seq } };
     }
 
     private handleConnectionStateChange(nextState: ConnectionState, error?: string): void {
-        if (nextState !== "connected") {
-            this.resyncRequested = false;
-        }
+        if (nextState !== "connected") this.resyncRequested = false;
         this.updateState(applyConnectionState(this.state, nextState, error));
     }
 
     private handleHelloOk(message: Extract<WsServerMessage, { type: "hello_ok" }>): void {
-        if (this.state.eventLogId !== undefined && message.eventLogId !== this.state.eventLogId) {
-            // Event log rotated/reset while disconnected: mark needsResync BEFORE
-            // ConnectionSupervisor sends subscribe_shell so it requests fresh snapshots.
+        if (this.state.eventLogId !== undefined && message.eventLogId !== this.state.eventLogId)
             this.updateState(markNeedsResync(this.state));
-        }
     }
 
     private handleServerMessage(message: WsServerMessage): void {
-        switch (message.type) {
-            case "shell_snapshot": {
-                this.resyncRequested = false;
-                this.updateState(applyShellSnapshot(this.state, message.snapshot));
-                return;
-            }
-            case "thread_snapshot": {
-                const next = applyThreadSnapshot(this.state, message.snapshot);
-                this.touchThreadCacheOrder(message.snapshot.thread.id);
-                this.enforceThreadCacheBound();
-                this.updateState(next);
-                this.maybeTriggerResync();
-                return;
-            }
-            case "event_delta": {
-                if (message.events.length === 0) {
-                    return;
+        if (message.type === "shell_snapshot") {
+            this.resyncRequested = false;
+            this.updateState(applyShellSnapshot(this.state, message.snapshot));
+        } else if (message.type === "thread_snapshot") {
+            const next = applyThreadSnapshot(this.state, message.snapshot);
+            this.touchThreadCacheOrder(message.snapshot.thread.id);
+            this.enforceThreadCacheBound();
+            this.updateState(next);
+            this.maybeTriggerResync();
+        } else if (message.type === "event_delta" && message.events.length > 0) {
+            for (const envelope of message.events) {
+                if (envelope.event.type === "thread.deleted") {
+                    this.cancelThreadCacheEviction(envelope.event.threadId);
+                    this.removeThreadCacheOrder(envelope.event.threadId);
                 }
-                for (const envelope of message.events) {
-                    if (envelope.event.type === "thread.deleted") {
-                        this.cancelThreadCacheEviction(envelope.event.threadId);
-                        const idx = this.threadCacheOrder.indexOf(envelope.event.threadId);
-                        if (idx !== -1) {
-                            this.threadCacheOrder.splice(idx, 1);
-                        }
-                    }
-                }
-                const next = applyEventEnvelopes(this.state, message.events);
-                this.updateState(next);
-                this.maybeTriggerResync();
-                return;
             }
-            default:
-                return;
+            this.updateState(applyEventEnvelopes(this.state, message.events));
+            this.maybeTriggerResync();
         }
     }
 
     private maybeTriggerResync(): void {
-        if (!this.state.needsResync || this.resyncRequested) {
-            return;
-        }
-        this.resync();
+        if (this.state.needsResync && !this.resyncRequested) this.resync();
     }
 
     private async fetchJson(
@@ -1174,38 +707,21 @@ export class HarnessClient {
             accept: "application/json",
             ...this.options.headers,
         };
+        const hasHdr = (name: string) => Object.keys(headers).some((k) => k.toLowerCase() === name);
         const token = this.resolveToken();
-        const hasAuthorizationHeader = Object.keys(headers).some(
-            (key) => key.toLowerCase() === "authorization",
-        );
-        if (token !== undefined && token.length > 0 && !hasAuthorizationHeader) {
-            headers.authorization = `Bearer ${token}`;
-        }
-
-        const method = init?.method ?? "GET";
+        if (token && !hasHdr("authorization")) headers.authorization = `Bearer ${token}`;
         let body: string | undefined;
         if (init?.body !== undefined) {
-            const hasContentType = Object.keys(headers).some(
-                (key) => key.toLowerCase() === "content-type",
-            );
-            if (!hasContentType) {
-                headers["content-type"] = "application/json";
-            }
+            if (!hasHdr("content-type")) headers["content-type"] = "application/json";
             body = JSON.stringify(init.body);
         }
-
         const response = await this.fetchFn(url, {
-            method,
+            method: init?.method ?? "GET",
             headers,
-            ...(body !== undefined ? { body } : {}),
+            ...compactObj({ body }),
         });
         if (!response.ok) {
-            let responseBody: string | undefined;
-            try {
-                responseBody = await response.text();
-            } catch {
-                responseBody = undefined;
-            }
+            const responseBody = await response.text().catch(() => undefined);
             throw new HarnessHttpError(
                 response.status,
                 url,
@@ -1224,11 +740,9 @@ export class HarnessClient {
         }
         const timer = setTimeout(() => {
             this.threadCacheEvictionTimers.delete(threadId);
-            if (this.state.activeThreadId !== threadId) {
-                this.evictThreadDetail(threadId);
-            }
+            if (this.state.activeThreadId !== threadId) this.evictThreadDetail(threadId);
         }, this.threadCacheTtlMs);
-        unrefTimer(timer);
+        if (isRecord(timer) && typeof timer.unref === "function") (timer.unref as () => void)();
         this.threadCacheEvictionTimers.set(threadId, timer);
     }
 
@@ -1241,46 +755,37 @@ export class HarnessClient {
     }
 
     private clearAllThreadCacheTimers(): void {
-        for (const timer of this.threadCacheEvictionTimers.values()) {
-            clearTimeout(timer);
-        }
+        for (const timer of this.threadCacheEvictionTimers.values()) clearTimeout(timer);
         this.threadCacheEvictionTimers.clear();
     }
 
+    private removeThreadCacheOrder(threadId: string): void {
+        const idx = this.threadCacheOrder.indexOf(threadId);
+        if (idx !== -1) this.threadCacheOrder.splice(idx, 1);
+    }
+
     private touchThreadCacheOrder(threadId: string): void {
-        const existingIndex = this.threadCacheOrder.indexOf(threadId);
-        if (existingIndex !== -1) {
-            this.threadCacheOrder.splice(existingIndex, 1);
-        }
+        this.removeThreadCacheOrder(threadId);
         this.threadCacheOrder.push(threadId);
     }
 
     private enforceThreadCacheBound(): void {
         while (this.threadCacheOrder.length > this.maxCachedThreads) {
             const candidate = this.threadCacheOrder.find((id) => id !== this.state.activeThreadId);
-            if (candidate === undefined) {
-                break;
-            }
+            if (candidate === undefined) break;
             this.evictThreadDetail(candidate);
         }
     }
 
     private evictThreadDetail(threadId: string): void {
         this.cancelThreadCacheEviction(threadId);
-        const index = this.threadCacheOrder.indexOf(threadId);
-        if (index !== -1) {
-            this.threadCacheOrder.splice(index, 1);
-        }
+        this.removeThreadCacheOrder(threadId);
         this.updateState(removeThreadDetail(this.state, threadId));
     }
 
     private updateState(nextState: HarnessClientState): void {
-        if (nextState === this.state) {
-            return;
-        }
+        if (nextState === this.state) return;
         this.state = nextState;
-        for (const listener of this.listeners) {
-            listener(this.state);
-        }
+        for (const listener of this.listeners) listener(this.state);
     }
 }

@@ -6,7 +6,6 @@ import {
     type ShellSnapshot,
     type StoredEventEnvelope,
     type ThreadDetailSnapshot,
-    type WsClientKind,
     type WsServerMessage,
 } from "@portable-devshell/harness-contracts";
 import {
@@ -18,17 +17,12 @@ import {
     type WebSocketClientLike,
 } from "@portable-devshell/shared";
 import {
-    DEFAULT_BACKOFF_BASE_MS,
-    DEFAULT_BACKOFF_MAX_MS,
-    DEFAULT_COMMAND_TIMEOUT_MS,
-    DEFAULT_HANDSHAKE_TIMEOUT_MS,
-    DEFAULT_HEALTHY_RESET_MS,
-    DEFAULT_PROBE_TIMEOUT_MS,
+    BaseHarnessTransport,
     HarnessCommandError,
-    computeReconnectDelayMs,
-    type ActiveThreadSubscription,
-    type ConnectionState,
-    type HarnessTransportLike,
+    compactObj,
+    isAuthFailureCloseCode,
+    isRecord,
+    type BaseTransportOptions,
     type SendCommandOptions,
 } from "./Transport.js";
 
@@ -36,101 +30,34 @@ export const HARNESS_DEVSHELL_RPC_SUBPROTOCOL = "portable-devshell-harness-v1" a
 export const HARNESS_RPC_PORT = "harness" as const;
 export const HARNESS_RPC_SERVER_HOST = "harness-daemon" as const;
 
-export interface HarnessRpcHelloResult {
-    protocolVersion: string;
-    eventLogId: string;
-    serverVersion: string;
-    latestSeq?: number;
-}
-
-export interface HarnessRpcSubscribeShellResult {
-    snapshot?: ShellSnapshot;
-    events?: StoredEventEnvelope[];
-}
-
-export interface HarnessRpcSubscribeThreadResult {
-    snapshot?: ThreadDetailSnapshot;
-    events?: StoredEventEnvelope[];
-}
-
-export interface HarnessRpcCommandResult {
-    result?: JsonValue;
-}
-
-export interface HarnessRpcPingResult {
-    ts: number;
-}
-
 export type RpcWebSocketFactory = (url: string, protocols: string[]) => WebSocketClientLike;
 
-export interface DevShellTransportOptions {
-    url: string | (() => string);
-    clientKind?: WsClientKind;
-    clientId?: string;
+export interface DevShellTransportOptions extends BaseTransportOptions {
     webSocketFactory?: RpcWebSocketFactory;
-    backoffBaseMs?: number;
-    backoffMaxMs?: number;
-    healthyResetMs?: number;
-    handshakeTimeoutMs?: number;
-    probeTimeoutMs?: number;
-    commandTimeoutMs?: number;
-    random?: () => number;
-    now?: () => number;
-    getShellCursor?: () => ReplayCursor | undefined;
-    getActiveThreadSubscription?: () => ActiveThreadSubscription | undefined;
-    onStateChange?: (state: ConnectionState, error?: string) => void;
-    onHelloOk?: (message: Extract<WsServerMessage, { type: "hello_ok" }>) => void;
-    onMessage?: (message: WsServerMessage) => void;
 }
 
-type TimerHandle = ReturnType<typeof setTimeout>;
-
-interface ActiveProbe {
+interface ActiveRpcProbe {
     promise: Promise<boolean>;
     resolve: (healthy: boolean) => void;
-    timer: TimerHandle;
+    timer: ReturnType<typeof setTimeout>;
     controller: AbortController;
 }
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-    return typeof value === "object" && value !== null;
-}
-
-function isEventDeltaPayload(value: unknown): value is { events: StoredEventEnvelope[] } {
-    return isRecord(value) && Array.isArray(value.events);
-}
-
 function extractErrorMessage(error: unknown): string {
-    if (error instanceof Error && error.message.length > 0) {
-        return error.message;
-    }
-    if (typeof error === "string" && error.length > 0) {
-        return error;
-    }
+    if (error instanceof Error && error.message.length > 0) return error.message;
+    if (typeof error === "string" && error.length > 0) return error;
     return "DevShell RPC transport error.";
 }
 
 function isAuthFailureError(error: unknown, depth = 0): boolean {
-    if (error === undefined || error === null || depth > 5) {
-        return false;
-    }
+    if (error === undefined || error === null || depth > 5) return false;
     const message = extractErrorMessage(error);
     const match = /WebSocket closed(?: during connect)?: (\d{4})\b/u.exec(message);
-    if (match !== null) {
-        const code = Number.parseInt(match[1], 10);
-        if (code === 4001 || code === 4401 || code === 4403) {
-            return true;
-        }
-        if (code === 1008 && /auth|unauth|forbid|token/iu.test(message)) {
-            return true;
-        }
+    if (match !== null && isAuthFailureCloseCode(Number.parseInt(match[1], 10), message)) {
+        return true;
     }
     if (isRecord(error)) {
-        if (typeof error.code === "string") {
-            if (error.code === "unauthorized" || error.code === "auth_failed") {
-                return true;
-            }
-        }
+        if (error.code === "unauthorized" || error.code === "auth_failed") return true;
         if ("cause" in error && error.cause !== undefined) {
             return isAuthFailureError(error.cause, depth + 1);
         }
@@ -138,66 +65,20 @@ function isAuthFailureError(error: unknown, depth = 0): boolean {
     return false;
 }
 
-export class DevShellTransport implements HarnessTransportLike {
-    private readonly options: DevShellTransportOptions;
-    private readonly backoffBaseMs: number;
-    private readonly backoffMaxMs: number;
-    private readonly healthyResetMs: number;
-    private readonly handshakeTimeoutMs: number;
-    private readonly probeTimeoutMs: number;
-    private readonly commandTimeoutMs: number;
-    private readonly random: () => number;
-    private readonly now: () => number;
-
-    private state: ConnectionState = "disconnected";
-    private lastError?: string;
-    private desiredConnected = false;
-    private attempt = 0;
-    private generation = 0;
-    private requestCounter = 0;
-    private handshakeComplete = false;
-
+export class DevShellTransport extends BaseHarnessTransport<DevShellTransportOptions> {
     private endpoint?: Endpoint;
     private rpc?: Rpc;
     private eventReceiver?: Event;
     private offTransportClose?: () => void;
     private handshakeController?: AbortController;
-
-    private reconnectTimer?: TimerHandle;
-    private healthyTimer?: TimerHandle;
-    private handshakeTimer?: TimerHandle;
-    private activeProbe?: ActiveProbe;
-
-    constructor(options: DevShellTransportOptions) {
-        this.options = options;
-        this.backoffBaseMs = options.backoffBaseMs ?? DEFAULT_BACKOFF_BASE_MS;
-        this.backoffMaxMs = options.backoffMaxMs ?? DEFAULT_BACKOFF_MAX_MS;
-        this.healthyResetMs = options.healthyResetMs ?? DEFAULT_HEALTHY_RESET_MS;
-        this.handshakeTimeoutMs = options.handshakeTimeoutMs ?? DEFAULT_HANDSHAKE_TIMEOUT_MS;
-        this.probeTimeoutMs = options.probeTimeoutMs ?? DEFAULT_PROBE_TIMEOUT_MS;
-        this.commandTimeoutMs = options.commandTimeoutMs ?? DEFAULT_COMMAND_TIMEOUT_MS;
-        this.random = options.random ?? Math.random;
-        this.now = options.now ?? Date.now;
-    }
-
-    getState(): ConnectionState {
-        return this.state;
-    }
-
-    getLastError(): string | undefined {
-        return this.lastError;
-    }
-
-    getAttempt(): number {
-        return this.attempt;
-    }
+    private activeProbe?: ActiveRpcProbe;
 
     connect(): void {
         if (this.desiredConnected && (this.state === "connecting" || this.state === "connected")) {
             return;
         }
         this.desiredConnected = true;
-        this.clearReconnectTimer();
+        this.clearTimer("reconnectTimer");
         void this.openSession();
     }
 
@@ -213,23 +94,16 @@ export class DevShellTransport implements HarnessTransportLike {
     }
 
     probe(): Promise<boolean> {
-        if (!this.desiredConnected) {
-            return Promise.resolve(false);
-        }
-
+        if (!this.desiredConnected) return Promise.resolve(false);
         if (this.state === "reconnecting" && this.reconnectTimer !== undefined) {
-            this.clearReconnectTimer();
+            this.clearTimer("reconnectTimer");
             void this.openSession();
             return Promise.resolve(false);
         }
-
         if (this.state !== "connected" || !this.handshakeComplete || this.rpc === undefined) {
             return Promise.resolve(false);
         }
-
-        if (this.activeProbe !== undefined) {
-            return this.activeProbe.promise;
-        }
+        if (this.activeProbe !== undefined) return this.activeProbe.promise;
 
         const generation = this.generation;
         const rpc = this.rpc;
@@ -238,29 +112,18 @@ export class DevShellTransport implements HarnessTransportLike {
         const promise = new Promise<boolean>((resolve) => {
             resolveProbe = resolve;
         });
-
         const timer = setTimeout(() => {
-            if (this.activeProbe === undefined || this.generation !== generation) {
-                return;
-            }
+            if (this.activeProbe === undefined || this.generation !== generation) return;
             controller.abort(new Error("Connection probe timed out."));
             this.resolveProbe(false);
             this.replaceDeadSession("Connection probe timed out.");
         }, this.probeTimeoutMs);
 
-        this.activeProbe = {
-            promise,
-            resolve: resolveProbe,
-            timer,
-            controller,
-        };
-
+        this.activeProbe = { promise, resolve: resolveProbe, timer, controller };
         const sentTs = this.now();
-        void rpc.request<HarnessRpcPingResult>("ping", { ts: sentTs }, controller.signal).then(
+        void rpc.request<{ ts: number }>("ping", { ts: sentTs }, controller.signal).then(
             (reply) => {
-                if (this.generation !== generation) {
-                    return;
-                }
+                if (this.generation !== generation) return;
                 this.resolveProbe(true);
                 this.options.onMessage?.({
                     type: "pong",
@@ -269,14 +132,11 @@ export class DevShellTransport implements HarnessTransportLike {
                 });
             },
             (error: unknown) => {
-                if (this.generation !== generation || this.activeProbe === undefined) {
-                    return;
-                }
+                if (this.generation !== generation || this.activeProbe === undefined) return;
                 this.resolveProbe(false);
                 this.replaceDeadSession(extractErrorMessage(error));
             },
         );
-
         return promise;
     }
 
@@ -285,38 +145,19 @@ export class DevShellTransport implements HarnessTransportLike {
             return false;
         }
         const generation = this.generation;
-        const payload = cursor === undefined ? {} : { cursor };
         void this.rpc
-            .request<HarnessRpcSubscribeShellResult>("subscribeShell", payload)
+            .request<{ snapshot?: ShellSnapshot; events?: StoredEventEnvelope[] }>(
+                "subscribeShell",
+                compactObj({ cursor }),
+            )
             .then((result) => {
-                if (this.generation !== generation) {
-                    return;
-                }
-                const snapshot = result?.snapshot;
-                if (snapshot !== undefined) {
-                    this.options.onMessage?.({
-                        type: "shell_snapshot",
-                        snapshot,
-                    });
-                }
-                if (result?.events !== undefined && result.events.length > 0) {
-                    const events =
-                        snapshot !== undefined
-                            ? result.events.filter((event) => event.seq > snapshot.seq)
-                            : result.events;
-                    if (events.length > 0) {
-                        this.options.onMessage?.({
-                            type: "event_delta",
-                            events,
-                        });
-                    }
-                }
+                if (this.generation !== generation) return;
+                this.emitSnapshotAndEvents("shell_snapshot", result?.snapshot, result?.events);
             })
             .catch((error: unknown) => {
-                if (this.generation !== generation || !this.desiredConnected) {
-                    return;
+                if (this.generation === generation && this.desiredConnected) {
+                    this.handleTransportLoss(generation, error);
                 }
-                this.handleTransportLoss(generation, error);
             });
         return true;
     }
@@ -326,37 +167,17 @@ export class DevShellTransport implements HarnessTransportLike {
             return false;
         }
         const generation = this.generation;
-        const payload = cursor === undefined ? { threadId } : { threadId, cursor };
         void this.rpc
-            .request<HarnessRpcSubscribeThreadResult>("subscribeThread", payload)
+            .request<{ snapshot?: ThreadDetailSnapshot; events?: StoredEventEnvelope[] }>(
+                "subscribeThread",
+                { threadId, ...compactObj({ cursor }) },
+            )
             .then((result) => {
-                if (this.generation !== generation) {
-                    return;
-                }
-                const snapshot = result?.snapshot;
-                if (snapshot !== undefined) {
-                    this.options.onMessage?.({
-                        type: "thread_snapshot",
-                        snapshot,
-                    });
-                }
-                if (result?.events !== undefined && result.events.length > 0) {
-                    const events =
-                        snapshot !== undefined
-                            ? result.events.filter((event) => event.seq > snapshot.seq)
-                            : result.events;
-                    if (events.length > 0) {
-                        this.options.onMessage?.({
-                            type: "event_delta",
-                            events,
-                        });
-                    }
-                }
+                if (this.generation !== generation) return;
+                this.emitSnapshotAndEvents("thread_snapshot", result?.snapshot, result?.events);
             })
             .catch((error: unknown) => {
-                if (this.generation !== generation || !this.desiredConnected) {
-                    return;
-                }
+                if (this.generation !== generation || !this.desiredConnected) return;
                 if (isRecord(error) && error.code === TRANSPORT_RPC_RESULT_UNCERTAIN_CODE) {
                     this.handleTransportLoss(generation, error);
                     return;
@@ -380,15 +201,10 @@ export class DevShellTransport implements HarnessTransportLike {
                 `Cannot send command "${command.type}" while connection is ${this.state}.`,
             );
         }
-
-        this.requestCounter += 1;
-        const requestId = `rpc_${this.requestCounter}_${Math.floor(this.random() * 1_000_000)
-            .toString(36)
-            .padStart(4, "0")}`;
+        const requestId = this.nextRequestId("rpc");
         const timeoutMs = options?.timeoutMs ?? this.commandTimeoutMs;
         const controller = new AbortController();
         let timedOut = false;
-
         const timer = setTimeout(() => {
             timedOut = true;
             controller.abort(
@@ -399,7 +215,7 @@ export class DevShellTransport implements HarnessTransportLike {
         }, timeoutMs);
 
         try {
-            const response = await this.rpc.request<HarnessRpcCommandResult>(
+            const response = await this.rpc.request<{ result?: JsonValue }>(
                 "command",
                 { command },
                 controller.signal,
@@ -432,14 +248,34 @@ export class DevShellTransport implements HarnessTransportLike {
         }
     }
 
-    private resolveUrl(): string {
-        return typeof this.options.url === "function" ? this.options.url() : this.options.url;
+    protected reconnectNow(): void {
+        void this.openSession();
+    }
+
+    private emitSnapshotAndEvents(
+        kind: "shell_snapshot" | "thread_snapshot",
+        snapshot: ShellSnapshot | ThreadDetailSnapshot | undefined,
+        events: StoredEventEnvelope[] | undefined,
+    ): void {
+        if (snapshot !== undefined) {
+            this.options.onMessage?.(
+                kind === "shell_snapshot"
+                    ? { type: "shell_snapshot", snapshot: snapshot as ShellSnapshot }
+                    : { type: "thread_snapshot", snapshot: snapshot as ThreadDetailSnapshot },
+            );
+        }
+        if (events && events.length > 0) {
+            const filtered = snapshot ? events.filter((event) => event.seq > snapshot.seq) : events;
+            if (filtered.length > 0) {
+                this.options.onMessage?.({ type: "event_delta", events: filtered });
+            }
+        }
     }
 
     private async openSession(): Promise<void> {
         this.teardownSession();
-        this.clearHandshakeTimer();
-        this.clearHealthyTimer();
+        this.clearTimer("handshakeTimer");
+        this.clearTimer("healthyTimer");
         this.resolveProbe(false);
 
         const generation = ++this.generation;
@@ -449,11 +285,8 @@ export class DevShellTransport implements HarnessTransportLike {
         const handshakeController = new AbortController();
         this.handshakeController = handshakeController;
         let timedOut = false;
-
         this.handshakeTimer = setTimeout(() => {
-            if (generation !== this.generation || this.handshakeComplete) {
-                return;
-            }
+            if (generation !== this.generation || this.handshakeComplete) return;
             timedOut = true;
             handshakeController.abort(
                 new Error(`Handshake timed out after ${this.handshakeTimeoutMs}ms.`),
@@ -464,29 +297,24 @@ export class DevShellTransport implements HarnessTransportLike {
         let channelCloseError: Error | undefined;
         const endpoint = new Endpoint({
             connectChannel: async (signal) => {
-                // Enforce single retry owner: allow only one channel open per DevShellTransport attempt.
                 if (connectAttempted) {
                     throw new Error("DevShell RPC channel connection already attempted.");
                 }
                 connectAttempted = true;
-                const combined =
-                    signal !== undefined
-                        ? AbortSignal.any([signal, handshakeController.signal])
-                        : handshakeController.signal;
+                const combined = signal
+                    ? AbortSignal.any([signal, handshakeController.signal])
+                    : handshakeController.signal;
                 const channel = await WebChannel.connect(
                     {
                         url: this.resolveUrl(),
                         protocols: [HARNESS_DEVSHELL_RPC_SUBPROTOCOL],
-                        ...(this.options.webSocketFactory !== undefined
-                            ? { webSocketFactory: this.options.webSocketFactory }
-                            : {}),
+                        ...compactObj({ webSocketFactory: this.options.webSocketFactory }),
                     },
                     combined,
                 );
                 channel.onClose((err) => {
-                    if (err !== undefined && channelCloseError === undefined) {
+                    if (err !== undefined && channelCloseError === undefined)
                         channelCloseError = err;
-                    }
                 });
                 return channel;
             },
@@ -497,22 +325,23 @@ export class DevShellTransport implements HarnessTransportLike {
         const eventReceiver = new Event(port);
         this.eventReceiver = eventReceiver;
         eventReceiver.onEvent((name, message) => {
-            if (generation !== this.generation) {
-                return;
-            }
-            if (name === "event_delta" && isEventDeltaPayload(message)) {
+            if (
+                generation === this.generation &&
+                name === "event_delta" &&
+                isRecord(message) &&
+                Array.isArray(message.events)
+            ) {
                 this.options.onMessage?.({
                     type: "event_delta",
-                    events: message.events,
+                    events: message.events as StoredEventEnvelope[],
                 });
             }
         });
 
         this.offTransportClose = endpoint.onTransportClose((error) => {
-            if (generation !== this.generation || !this.handshakeComplete) {
-                return;
+            if (generation === this.generation && this.handshakeComplete) {
+                this.handleTransportLoss(generation, error ?? channelCloseError);
             }
-            this.handleTransportLoss(generation, error ?? channelCloseError);
         });
 
         try {
@@ -521,30 +350,27 @@ export class DevShellTransport implements HarnessTransportLike {
                 HARNESS_RPC_PORT,
                 handshakeController.signal,
             );
-            if (generation !== this.generation) {
-                return;
-            }
+            if (generation !== this.generation) return;
 
             const rpc = new Rpc(connection);
             this.rpc = rpc;
-
-            const hello = await rpc.request<HarnessRpcHelloResult>(
+            const hello = await rpc.request<{
+                protocolVersion: string;
+                eventLogId: string;
+                serverVersion: string;
+                latestSeq?: number;
+            }>(
                 "hello",
                 {
                     protocolVersion: HARNESS_PROTOCOL_VERSION,
                     clientKind: this.options.clientKind ?? "web",
-                    ...(this.options.clientId !== undefined
-                        ? { clientId: this.options.clientId }
-                        : {}),
+                    ...compactObj({ clientId: this.options.clientId }),
                 },
                 handshakeController.signal,
             );
+            if (generation !== this.generation) return;
 
-            if (generation !== this.generation) {
-                return;
-            }
-
-            this.clearHandshakeTimer();
+            this.clearTimer("handshakeTimer");
             this.handshakeController = undefined;
             this.handshakeComplete = true;
             this.transition("connected", undefined);
@@ -561,9 +387,7 @@ export class DevShellTransport implements HarnessTransportLike {
             this.options.onMessage?.(helloOk);
             this.sendInitialSubscriptions();
         } catch (error: unknown) {
-            if (generation !== this.generation) {
-                return;
-            }
+            if (generation !== this.generation) return;
             const failure = timedOut
                 ? new Error(`Handshake timed out after ${this.handshakeTimeoutMs}ms.`)
                 : isAuthFailureError(channelCloseError)
@@ -573,172 +397,70 @@ export class DevShellTransport implements HarnessTransportLike {
         }
     }
 
-    private sendInitialSubscriptions(): void {
-        const shellCursor = this.options.getShellCursor?.();
-        this.resubscribeShell(shellCursor);
-
-        const activeThread = this.options.getActiveThreadSubscription?.();
-        if (activeThread !== undefined) {
-            this.subscribeThread(activeThread.threadId, activeThread.cursor);
-        }
-    }
-
-    private handleTransportLoss(generation: number, error?: unknown): void {
-        if (generation !== this.generation) {
-            return;
-        }
+    private resetActiveSession(): void {
         this.generation += 1;
-        this.clearHandshakeTimer();
-        this.clearHealthyTimer();
+        this.clearTimer("handshakeTimer");
+        this.clearTimer("healthyTimer");
         this.handshakeComplete = false;
         this.resolveProbe(false);
         this.teardownSession();
+    }
+
+    private handleTransportLoss(generation: number, error?: unknown): void {
+        if (generation !== this.generation) return;
+        this.resetActiveSession();
 
         const reason = extractErrorMessage(error);
         if (isAuthFailureError(error)) {
             this.desiredConnected = false;
-            this.clearReconnectTimer();
+            this.clearTimer("reconnectTimer");
             this.transition("auth_failed", reason);
             return;
         }
-
         if (!this.desiredConnected) {
             this.transition("disconnected", undefined);
             return;
         }
-
         this.scheduleReconnect(reason);
     }
 
     private replaceDeadSession(reason: string): void {
-        this.generation += 1;
-        this.clearHandshakeTimer();
-        this.clearHealthyTimer();
-        this.resolveProbe(false);
-        this.handshakeComplete = false;
-        this.teardownSession();
-
+        this.resetActiveSession();
         if (!this.desiredConnected) {
             this.transition("disconnected", undefined);
             return;
         }
-
         this.attempt += 1;
         this.lastError = reason;
-        this.clearReconnectTimer();
+        this.clearTimer("reconnectTimer");
         void this.openSession();
     }
 
-    private scheduleReconnect(reason: string): void {
-        this.clearReconnectTimer();
-        this.attempt += 1;
-        const delayMs = computeReconnectDelayMs(
-            this.attempt,
-            this.backoffBaseMs,
-            this.backoffMaxMs,
-            this.random,
-        );
-        this.transition("reconnecting", reason);
-        this.reconnectTimer = setTimeout(() => {
-            this.reconnectTimer = undefined;
-            if (!this.desiredConnected) {
-                return;
-            }
-            void this.openSession();
-        }, delayMs);
-    }
-
-    private scheduleHealthyReset(): void {
-        this.clearHealthyTimer();
-        const generation = this.generation;
-        this.healthyTimer = setTimeout(() => {
-            this.healthyTimer = undefined;
-            if (generation === this.generation && this.state === "connected") {
-                this.attempt = 0;
-            }
-        }, this.healthyResetMs);
-    }
-
     private resolveProbe(healthy: boolean): void {
-        if (this.activeProbe === undefined) {
-            return;
-        }
+        if (!this.activeProbe) return;
         const probe = this.activeProbe;
         this.activeProbe = undefined;
         clearTimeout(probe.timer);
-        if (!healthy && !probe.controller.signal.aborted) {
-            probe.controller.abort();
-        }
+        if (!healthy && !probe.controller.signal.aborted) probe.controller.abort();
         probe.resolve(healthy);
     }
 
     private teardownSession(): void {
-        const controller = this.handshakeController;
-        const offClose = this.offTransportClose;
-        const eventReceiver = this.eventReceiver;
-        const rpc = this.rpc;
-        const endpoint = this.endpoint;
-
+        const { handshakeController, offTransportClose, eventReceiver, rpc, endpoint } = this;
         this.handshakeController = undefined;
         this.offTransportClose = undefined;
         this.eventReceiver = undefined;
         this.rpc = undefined;
         this.endpoint = undefined;
 
-        offClose?.();
-        if (controller !== undefined && !controller.signal.aborted) {
-            controller.abort();
+        offTransportClose?.();
+        if (handshakeController && !handshakeController.signal.aborted) handshakeController.abort();
+        for (const closeable of [eventReceiver, rpc, endpoint]) {
+            try {
+                closeable?.close();
+            } catch {
+                // Ignore cleanup errors.
+            }
         }
-        try {
-            eventReceiver?.close();
-        } catch {
-            // Ignore cleanup errors.
-        }
-        try {
-            rpc?.close();
-        } catch {
-            // Ignore cleanup errors.
-        }
-        try {
-            endpoint?.close();
-        } catch {
-            // Ignore cleanup errors.
-        }
-    }
-
-    private clearReconnectTimer(): void {
-        if (this.reconnectTimer !== undefined) {
-            clearTimeout(this.reconnectTimer);
-            this.reconnectTimer = undefined;
-        }
-    }
-
-    private clearHealthyTimer(): void {
-        if (this.healthyTimer !== undefined) {
-            clearTimeout(this.healthyTimer);
-            this.healthyTimer = undefined;
-        }
-    }
-
-    private clearHandshakeTimer(): void {
-        if (this.handshakeTimer !== undefined) {
-            clearTimeout(this.handshakeTimer);
-            this.handshakeTimer = undefined;
-        }
-    }
-
-    private clearAllTimers(): void {
-        this.clearReconnectTimer();
-        this.clearHealthyTimer();
-        this.clearHandshakeTimer();
-    }
-
-    private transition(nextState: ConnectionState, error?: string): void {
-        if (this.state === nextState && this.lastError === error) {
-            return;
-        }
-        this.state = nextState;
-        this.lastError = error;
-        this.options.onStateChange?.(nextState, error);
     }
 }
