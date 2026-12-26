@@ -165,6 +165,55 @@ export interface DriverCapabilities {
     readonly vision?: boolean;
 }
 
+export interface PromptSectionToggles {
+    readonly globalPrompt?: boolean;
+    readonly projectInstructions?: boolean;
+    readonly workspaceFiles?: boolean;
+    readonly devshellContext?: boolean;
+    readonly memory?: boolean;
+    readonly skills?: boolean;
+}
+
+export interface DriverPromptConfig {
+    readonly basePrompt?: string;
+    readonly appendix?: string;
+    readonly sections?: PromptSectionToggles;
+}
+
+export interface PromptPreviewPart {
+    readonly id: string;
+    readonly source:
+        | "base"
+        | "global"
+        | "agent"
+        | "project"
+        | "workspace"
+        | "devshell"
+        | "memory"
+        | "skills"
+        | "bot";
+    readonly label: string;
+    readonly content: string;
+    readonly enabled: boolean;
+    readonly chars: number;
+    readonly estimatedTokens: number;
+}
+
+export interface PromptPreviewResponse {
+    readonly driverId: string;
+    readonly driverKind: DriverKind;
+    readonly mode: "full" | "append";
+    readonly parts: readonly PromptPreviewPart[];
+    readonly combined: string;
+    readonly totalChars: number;
+    readonly totalEstimatedTokens: number;
+    readonly workspaceFiles?: readonly {
+        readonly filename: string;
+        readonly chars: number;
+        readonly preview: string;
+    }[];
+}
+
 export interface DriverInstanceConfig {
     id: string;
     name: string;
@@ -182,6 +231,7 @@ export interface DriverInstanceConfig {
     readonly defaultApprovalProfile?: ApprovalProfile;
     readonly defaultReasoningEffort?: ReasoningEffort;
     readonly extraEnv?: Readonly<Record<string, string>>;
+    readonly promptConfig?: DriverPromptConfig;
 }
 
 export interface DriverStatusEntry {
@@ -680,6 +730,7 @@ export interface GlobalSettings {
     readonly autoTitleEnabled: boolean;
     readonly suggestedNextPromptEnabled?: boolean;
     readonly titleInstructions?: string;
+    readonly globalPrompt?: string;
     readonly textGenDriverInstanceId?: string;
     readonly textGenModel?: string;
     readonly sendShortcut: SendShortcutMode;

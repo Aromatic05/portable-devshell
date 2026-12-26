@@ -97,6 +97,39 @@ export interface ListeningPortEntry {
     readonly url: string;
 }
 
+export type ThreadBackgroundKind =
+    | "subagent"
+    | "task"
+    | "wait"
+    | "schedule"
+    | "workflow"
+    | "port"
+    | "terminal"
+    | "approval"
+    | "question"
+    | "queue";
+
+export type ThreadBackgroundStatus = "running" | "waiting" | "queued" | "done" | "failed";
+
+export interface ThreadBackgroundItem {
+    readonly id: string;
+    readonly kind: ThreadBackgroundKind;
+    readonly status: ThreadBackgroundStatus;
+    readonly label: string;
+    readonly detail?: string;
+    readonly startedAt?: string;
+    readonly conversationId?: string;
+    readonly threadId?: string;
+    readonly url?: string;
+}
+
+export interface ThreadActivitySnapshot {
+    readonly subagents: readonly ThreadBackgroundItem[];
+    readonly backgroundTasks: readonly ThreadBackgroundItem[];
+    readonly ports: readonly ListeningPortEntry[];
+    readonly totalToolCalls: number;
+}
+
 export interface VcsMutationResult {
     readonly ok: boolean;
     readonly summary: string;

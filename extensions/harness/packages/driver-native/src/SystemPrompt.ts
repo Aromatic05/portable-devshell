@@ -2,14 +2,18 @@ import { readdir, readFile, stat } from "node:fs/promises";
 import { join } from "node:path";
 
 import type {
+    DriverPromptConfig,
     ProjectAttachedEnvironment,
     ThreadRecord,
 } from "@portable-devshell/harness-contracts";
 import {
     collectRemoteAttachedEnvironments,
     compactObj,
+    discoverWorkspaceInstructions,
+    formatWorkspaceInstructionsSection,
     setBoundedMapEntry,
     type DriverToolDescriptor,
+    type WorkspaceInstructionDoc,
 } from "@portable-devshell/harness-driver-core";
 
 export { setBoundedMapEntry };
@@ -18,7 +22,7 @@ const FILE_READ_TOOLS = ["ds_file_read", "ds_file_glob", "ds_file_grep"] as cons
 
 type WorkspaceCtx = {
     readonly checkedAtMs: number;
-    readonly instructions: readonly { readonly filename: string; readonly content: string }[];
+    readonly instructions: readonly WorkspaceInstructionDoc[];
     readonly skills: readonly {
         readonly name: string;
         readonly description: string;
@@ -35,17 +39,20 @@ export function clearWorkspacePromptCache(): void {
     fileMtimeCache.clear();
 }
 
-async function readBoundedFile(path: string, maxChars: number): Promise<string | undefined> {
+async function readCachedFile(path: string, maxChars?: number): Promise<string | undefined> {
     try {
         const st = await stat(path);
         if (!st.isFile() || st.size <= 0) return undefined;
-        const hit = fileMtimeCache.get(path);
+        const cacheKey = maxChars === undefined ? path : `${path}#${maxChars}`;
+        const hit = fileMtimeCache.get(cacheKey);
         if (hit?.mtimeMs === st.mtimeMs) return hit.content;
         const trimmed = (await readFile(path, "utf8")).trim();
         if (!trimmed) return undefined;
         const content =
-            trimmed.length > maxChars ? `${trimmed.slice(0, maxChars)}\n... [truncated]` : trimmed;
-        setBoundedMapEntry(fileMtimeCache, path, { mtimeMs: st.mtimeMs, content }, 128);
+            maxChars !== undefined && trimmed.length > maxChars
+                ? `${trimmed.slice(0, maxChars)}\n... [truncated]`
+                : trimmed;
+        setBoundedMapEntry(fileMtimeCache, cacheKey, { mtimeMs: st.mtimeMs, content }, 128);
         return content;
     } catch {
         return undefined;
@@ -90,15 +97,9 @@ async function discoverWorkspaceContext(cwd: string): Promise<WorkspaceCtx> {
     const cached = workspaceCache.get(cwd);
     if (cached && now - cached.checkedAtMs < 30_000) return cached;
 
-    const instructions: Array<{ filename: string; content: string }> = [];
-    const seen = new Set<string>();
-    for (const filename of ["AGENTS.md", "CLAUDE.md"]) {
-        const content = await readBoundedFile(join(cwd, filename), 16_384);
-        if (content && !seen.has(content)) {
-            seen.add(content);
-            instructions.push({ filename, content });
-        }
-    }
+    const instructions = await discoverWorkspaceInstructions(cwd, {
+        readText: (fullPath) => readCachedFile(fullPath),
+    });
 
     const skillsMap = new Map<string, { name: string; description: string; path: string }>();
     const [gitBranch] = await Promise.all([
@@ -108,7 +109,7 @@ async function discoverWorkspaceContext(cwd: string): Promise<WorkspaceCtx> {
                 for (const entry of [...(await readdir(root).catch(() => [] as string[]))].sort()) {
                     if (skillsMap.size >= 24) break;
                     const path = join(root, entry, "SKILL.md");
-                    const raw = await readBoundedFile(path, 2_048);
+                    const raw = await readCachedFile(path, 2_048);
                     if (!raw) continue;
                     const p = parseFrontmatter(raw, entry);
                     if (!skillsMap.has(p.name)) skillsMap.set(p.name, { ...p, path });
@@ -240,6 +241,7 @@ export interface BuildNativeSystemPromptOptions {
     primaryInstance?: string;
     discoverWorkspaceFiles?: boolean;
     enableProgrammaticToolCalling?: boolean;
+    driverPromptConfig?: DriverPromptConfig;
 }
 
 export async function buildNativeSystemPrompt(
@@ -247,6 +249,9 @@ export async function buildNativeSystemPrompt(
 ): Promise<string> {
     if (opts.baseSystemPrompt !== undefined) return opts.baseSystemPrompt;
     const { thread, tools } = opts;
+    const sections = opts.driverPromptConfig?.sections;
+    const includeWorkspaceFiles = sections?.workspaceFiles !== false;
+    const includeSkills = sections?.skills !== false;
     const cwd = thread.target.worktree?.path ?? thread.target.path;
     const ctx =
         opts.discoverWorkspaceFiles !== false && thread.target.instance === "local" && cwd
@@ -254,6 +259,8 @@ export async function buildNativeSystemPrompt(
             : undefined;
     const names = new Set(tools.map((t) => t.name));
     const disabled = thread.executionMode === "devshell-disabled";
+    const includeDevShell = !disabled && sections?.devshellContext !== false;
+    const customBase = opts.driverPromptConfig?.basePrompt?.trim();
     const wt = thread.target.worktree;
     const envLines = [
         `- Working Directory (cwd): ${cwd}`,
@@ -266,22 +273,22 @@ export async function buildNativeSystemPrompt(
     ].filter(Boolean);
 
     return [
-        buildCoreGuidelines(names),
+        customBase || buildCoreGuidelines(names),
         buildToolGuidance(names),
-        !disabled &&
+        includeDevShell &&
             opts.enableProgrammaticToolCalling === true &&
             "## Batch / Programmatic Tool Calling (PTC)\nWhen performing repetitive multi-file reads, broad searches, or cross-environment inspections, batch the exploration into a single `ds_code_eval` script (when available) or a single bounded shell script call instead of issuing many sequential one-by-one tool calls. Filter and summarize results in code so only concise, high-signal output enters context.",
         `## Workspace & Runtime Context\n${envLines.join("\n")}`,
-        !disabled &&
+        includeDevShell &&
             buildAttachedEnvs(
                 opts.primaryInstance ?? thread.target.instance,
                 cwd,
                 opts.attachedEnvironments,
                 opts.availableRemoteInstances,
             ),
-        ctx?.instructions.length &&
-            `## Workspace Instructions\n${ctx.instructions.map((d) => `<workspace_instructions file="${d.filename}">\n${d.content}\n</workspace_instructions>`).join("\n\n")}`,
-        ctx?.skills.length &&
+        includeWorkspaceFiles && formatWorkspaceInstructionsSection(ctx?.instructions ?? []),
+        includeSkills &&
+            ctx?.skills.length &&
             `## Available Workspace Skills\nInvoke or reference relevant skills when matching tasks arise:\n${ctx.skills.map((s) => (s.description ? `- \`$${s.name}\`: ${s.description}` : `- \`$${s.name}\` (${s.path})`)).join("\n")}`,
     ]
         .filter((s): s is string => Boolean(s))

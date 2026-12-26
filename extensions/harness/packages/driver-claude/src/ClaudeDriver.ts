@@ -1005,14 +1005,14 @@ class ClaudeTurnRunner {
         const parsed = parseClaudeStreamLine(line, handle.activeModel);
         if (!parsed) return;
         const emit = context.emit;
-        const emitUsage = (u: TokenUsage) => {
+        const emitUsage = (u: TokenUsage, emitStep = true) => {
             const ttl = this.cfg.hasApiKey ? 300_000 : 3_600_000;
             const exp =
                 (u.cacheCreationTokens ?? 0) > 0
                     ? new Date(Date.now() + ttl).toISOString()
                     : undefined;
             this.tokenUsage = { ...u, ...compactObj({ promptCacheExpiresAt: exp }) };
-            emit({ type: "token_usage", ...this.tokenUsage });
+            if (emitStep) emit({ type: "token_usage", ...this.tokenUsage });
         };
         const resetMsg = () => {
             this.streamed = { assistant: false, thinking: false };
@@ -1141,7 +1141,7 @@ class ClaudeTurnRunner {
                         type: "driver_metadata_discovered",
                         contextWindow: parsed.contextWindow,
                     });
-                if (parsed.usage) emitUsage(parsed.usage);
+                if (parsed.usage) emitUsage(parsed.usage, !this.stepUsage);
                 if (parsed.isError) {
                     this.resultError = parsed.errorMessage ?? "Claude turn failed";
                     if (RATE_LIMIT_ERR_RE.test(this.resultError))

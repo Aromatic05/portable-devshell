@@ -1,3 +1,4 @@
+export * from "./Activity.js";
 export * from "./Address.js";
 export * from "./Domain.js";
 export * from "./Events.js";

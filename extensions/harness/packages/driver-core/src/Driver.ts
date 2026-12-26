@@ -8,6 +8,7 @@ import type {
     DriverCapabilities,
     DriverInstanceConfig,
     DriverKind,
+    DriverPromptConfig,
     DriverUsageLimits,
     InteractMode,
     JsonValue,
@@ -154,6 +155,8 @@ export interface DriverTurnContext {
     history: readonly StepItem[];
     memorySnippets?: readonly MemoryRecord[];
     projectInstructions?: string;
+    readonly globalPrompt?: string;
+    readonly driverPromptConfig?: DriverPromptConfig;
     mcpBridge?: DriverMcpInjection;
     toolExecutor?: DriverToolExecutor;
     requestApproval: DriverApprovalRequester;

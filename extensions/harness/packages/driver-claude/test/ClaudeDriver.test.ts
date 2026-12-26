@@ -878,9 +878,9 @@ test("ClaudeCodeDriver reuses warm persistent process across turns and cleans up
     ok(mcpPath);
     await access(mcpPath);
     const u1 = ofType(c1.events, "token_usage");
-    eq(u1.length, 3);
+    eq(u1.length, 2);
     deq(
-        u1.slice(0, 2).map(({ promptCacheExpiresAt: _exp, ...rest }) => rest),
+        u1.map(({ promptCacheExpiresAt: _exp, ...rest }) => rest),
         [
             {
                 type: "token_usage",

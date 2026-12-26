@@ -458,6 +458,117 @@ test("buildDevShellContextBlock covers disabled, strict, local-hybrid, and empty
     );
 });
 
+test("Layered prompt sections, buildDriverDevShellContext, and composePromptPreviewParts", () => {
+    const mem = j<K.MemoryRecord[]>(
+        `[{"id":"m1","scope":"project","projectId":"p1","key":"k","title":"Rule","content":"Use strict mode.","tags":[],"createdAt":"${NOW}","updatedAt":"${NOW}"}]`,
+    );
+    const thread = j<K.ThreadRecord>(
+        `{"id":"t1","sid":"s1","projectId":"p1","path":"/root","origin":"user","lifecycle":"alive","runState":"running","driverInstanceId":"claude-1","driverKind":"claude","executionMode":"local-hybrid","target":{"instance":"local","path":"/repo"},"title":"T","pendingApprovalCount":0,"createdAt":"${NOW}","updatedAt":"${NOW}"}`,
+    );
+
+    const ctx: C.DriverTurnContext = {
+        thread,
+        turnId: "turn-1",
+        inputText: "hi",
+        mode: "followUp",
+        history: [],
+        globalPrompt: "Always answer concisely.",
+        projectInstructions: "Follow repo style.",
+        memorySnippets: mem,
+        driverPromptConfig: {
+            appendix: "Prefer minimal diffs.",
+            sections: { projectInstructions: false, memory: false },
+        },
+        requestApproval: async () => "approve",
+        emit: () => undefined,
+        signal: new AbortController().signal,
+    };
+
+    const fromDriver = C.buildDriverDevShellContext(ctx);
+    ok(fromDriver);
+    ok(fromDriver.includes("## Global Instructions\nAlways answer concisely."));
+    ok(fromDriver.includes("## Agent Instructions\nPrefer minimal diffs."));
+    ok(fromDriver.includes("<devshell_context>"));
+    ok(!fromDriver.includes("## Project Instructions"));
+    ok(!fromDriver.includes("## Relevant Memory"));
+
+    // Toggle globalPrompt and devshellContext off -> only appendix remains
+    const onlyAppendix = C.buildDevShellContextBlock({
+        executionMode: "local-hybrid",
+        target: thread.target,
+        globalPrompt: "Global text",
+        driverPromptAppendix: "Agent appendix",
+        projectInstructions: "Project text",
+        memorySnippets: mem,
+        promptSections: {
+            globalPrompt: false,
+            projectInstructions: false,
+            memory: false,
+            devshellContext: false,
+        },
+    });
+    eq(onlyAppendix, "## Agent Instructions\nAgent appendix");
+
+    // All sections disabled with no appendix -> undefined
+    eq(
+        C.buildDevShellContextBlock({
+            executionMode: "local-hybrid",
+            target: thread.target,
+            globalPrompt: "Global text",
+            promptSections: { globalPrompt: false, devshellContext: false },
+        }),
+        undefined,
+    );
+
+    // composePromptPreviewParts returns per-part stats & matches buildDevShellContextBlock
+    const preview = C.composePromptPreviewParts({
+        executionMode: "local-hybrid",
+        target: thread.target,
+        baseContent: "Base system prompt",
+        globalPrompt: "Global rule",
+        driverPromptAppendix: "Agent rule",
+        projectInstructions: "Project rule",
+        workspaceContent: "## Workspace Instructions\nAGENTS content",
+        skillsContent: "## Available Workspace Skills\n- $demo",
+        memorySnippets: mem,
+        promptSections: {
+            projectInstructions: false,
+            workspaceFiles: false,
+            skills: true,
+            memory: true,
+            devshellContext: false,
+        },
+    });
+
+    deq(
+        preview.parts.map((p) => [p.id, p.source, p.enabled]),
+        [
+            ["base", "base", true],
+            ["global", "global", true],
+            ["agent", "agent", true],
+            ["project", "project", false],
+            ["workspace", "workspace", false],
+            ["skills", "skills", true],
+            ["memory", "memory", true],
+            ["devshell", "devshell", false],
+        ],
+    );
+    for (const part of preview.parts) {
+        eq(part.chars, part.content.length);
+        eq(part.estimatedTokens, Math.ceil(part.chars / 4));
+    }
+    eq(preview.totalChars, preview.combined.length);
+    eq(preview.totalEstimatedTokens, Math.ceil(preview.totalChars / 4));
+    ok(preview.combined.includes("Base system prompt"));
+    ok(preview.combined.includes("## Global Instructions\nGlobal rule"));
+    ok(preview.combined.includes("## Agent Instructions\nAgent rule"));
+    ok(preview.combined.includes("Available Workspace Skills"));
+    ok(preview.combined.includes("Use strict mode."));
+    ok(!preview.combined.includes("Project rule"));
+    ok(!preview.combined.includes("AGENTS content"));
+    ok(!preview.combined.includes("<devshell_context>"));
+});
+
 test("WorkspacePolicy guards lexical, symlink escape, and dangling symlinks", async () => {
     const base = mkdtempSync(join(tmpdir(), "harness-ws-policy-"));
     try {

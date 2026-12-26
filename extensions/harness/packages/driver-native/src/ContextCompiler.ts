@@ -40,6 +40,9 @@ export interface DynamicBudgetOptions {
 }
 export interface ContextCompilerOptions extends DynamicBudgetOptions {
     systemPrompt?: string;
+    globalPrompt?: string;
+    driverPromptAppendix?: string;
+    promptSections?: C.PromptSectionToggles;
     projectInstructions?: string;
     approvalProfile?: C.ApprovalProfile;
     memorySnippets?: readonly C.MemoryRecord[];
@@ -404,17 +407,25 @@ export function compileContext(
     const maxSum =
         opts.maxSummaryChars ??
         Math.min(DEFAULT_MAX_SUMMARY_CHARS, Math.max(256, Math.floor(budget * 0.4)));
+    const sections = opts.promptSections;
     const sysContent = [
         (opts.systemPrompt ?? DEFAULT_NATIVE_SYSTEM_PROMPT).trim(),
-        opts.projectInstructions?.trim() &&
+        sections?.globalPrompt !== false &&
+            opts.globalPrompt?.trim() &&
+            `## Global Instructions\n${opts.globalPrompt.trim()}`,
+        opts.driverPromptAppendix?.trim() &&
+            `## Agent Instructions\n${opts.driverPromptAppendix.trim()}`,
+        sections?.projectInstructions !== false &&
+            opts.projectInstructions?.trim() &&
             `## Project Instructions\n${opts.projectInstructions.trim()}`,
         opts.approvalProfile === "plan" && PLAN_MODE_SYSTEM_INSTRUCTION,
     ]
         .filter(Boolean)
         .join("\n\n");
-    const memMsg = opts.memorySnippets
-        ? formatMemoryMessage(opts.memorySnippets, opts.maxInlineMemoryChars)
-        : undefined;
+    const memMsg =
+        sections?.memory !== false && opts.memorySnippets
+            ? formatMemoryMessage(opts.memorySnippets, opts.maxInlineMemoryChars)
+            : undefined;
     const prefix: CompiledMessage[] = [
         { role: "system", content: sysContent },
         ...(memMsg ? [memMsg] : []),

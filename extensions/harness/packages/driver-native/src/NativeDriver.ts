@@ -1139,6 +1139,7 @@ export class NativeDriver implements Core.EngineDriver {
             if (t.signal.aborted) return { status: "aborted" };
             ctx.emit({ type: "startup_phase", phase: "initializing" });
             await loadTools();
+            const driverPromptConfig = ctx.driverPromptConfig ?? instance.promptConfig;
             const systemPrompt = await buildNativeSystemPrompt({
                 baseSystemPrompt: this.options.systemPrompt,
                 thread: ctx.thread,
@@ -1150,6 +1151,7 @@ export class NativeDriver implements Core.EngineDriver {
                     ctx.enableProgrammaticToolCalling ??
                     this.options.enableProgrammaticToolCalling ??
                     false,
+                driverPromptConfig,
             });
             const stored = this.threadCompactions.get(ctx.thread.id);
             const thSeq = ctx.thread.compactedUpToSeq ?? 0;
@@ -1189,6 +1191,9 @@ export class NativeDriver implements Core.EngineDriver {
                     prefixIdx > 0 ? t.history.slice(prefixIdx) : t.history,
                     {
                         systemPrompt,
+                        globalPrompt: ctx.globalPrompt,
+                        driverPromptAppendix: driverPromptConfig?.appendix,
+                        promptSections: driverPromptConfig?.sections,
                         projectInstructions: ctx.projectInstructions,
                         approvalProfile: profile,
                         memorySnippets: ctx.memorySnippets,
