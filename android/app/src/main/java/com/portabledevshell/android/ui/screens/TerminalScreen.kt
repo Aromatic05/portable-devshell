@@ -84,6 +84,7 @@ import androidx.compose.ui.viewinterop.AndroidView
 import com.portabledevshell.android.terminal.ManagedTerminalTab
 import com.portabledevshell.android.terminal.TerminalTabKind
 import com.portabledevshell.android.terminal.TerminalTabStatus
+import com.portabledevshell.android.ui.AppDestination
 import com.portabledevshell.android.ui.AppViewModel
 import com.portabledevshell.android.ui.components.ExtraKeysBar
 import com.portabledevshell.android.ui.components.StatusPill
@@ -334,7 +335,11 @@ fun TerminalScreen(
                             Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
                                 FilledTonalButton(
                                     onClick = {
-                                        if (archState.containerStatus.running) viewModel.openLocalArchTerminal() else viewModel.selectDestination(2)
+                                        if (archState.containerStatus.running) {
+                                            viewModel.openLocalArchTerminal()
+                                        } else {
+                                            viewModel.selectDestination(AppDestination.ARCH)
+                                        }
                                     },
                                     shape = RoundedCornerShape(14.dp),
                                     modifier = Modifier.weight(1f),
@@ -350,7 +355,7 @@ fun TerminalScreen(
                                 ) { Text("Android Shell") }
                             }
                             if (savedControlUrl.isBlank()) {
-                                TextButton(onClick = { viewModel.selectDestination(1) }) {
+                                TextButton(onClick = { viewModel.selectDestination(AppDestination.CONTROL) }) {
                                     Icon(Icons.Default.Cloud, contentDescription = null, modifier = Modifier.size(16.dp))
                                     Spacer(Modifier.width(6.dp))
                                     Text("Bind Control Server")

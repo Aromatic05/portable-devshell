@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Cloud
 import androidx.compose.material.icons.filled.Memory
 import androidx.compose.material.icons.filled.Terminal
@@ -35,14 +36,19 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
+import com.portabledevshell.android.ui.AppDestination
 import com.portabledevshell.android.ui.AppViewModel
 import com.portabledevshell.android.ui.screens.ArchScreen
 import com.portabledevshell.android.ui.screens.ControlScreen
+import com.portabledevshell.android.ui.screens.HarnessScreen
 import com.portabledevshell.android.ui.screens.TerminalScreen
 import com.portabledevshell.android.ui.theme.DevShellTheme
 
@@ -62,10 +68,16 @@ class MainActivity : ComponentActivity() {
             val selected by vm.selectedDestination.collectAsState()
             val pendingPair by vm.pendingPairConfirmation.collectAsState()
             val savedControlUrl by vm.savedControlUrl.collectAsState()
-            val hideBottomBar = selected == 0 && WindowInsets.isImeVisible
+            val hideBottomBar =
+                (selected == AppDestination.TERMINAL || selected == AppDestination.HARNESS) &&
+                    WindowInsets.isImeVisible
+            var harnessMounted by remember { mutableStateOf(selected == AppDestination.HARNESS) }
+            if (selected == AppDestination.HARNESS && !harnessMounted) {
+                harnessMounted = true
+            }
 
-            BackHandler(enabled = selected != 1) {
-                vm.selectDestination(1)
+            BackHandler(enabled = selected != AppDestination.CONTROL) {
+                vm.selectDestination(AppDestination.CONTROL)
             }
 
             DevShellTheme(style = themeStyle) {
@@ -77,9 +89,10 @@ class MainActivity : ComponentActivity() {
                     unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 val destinations = listOf(
-                    "Terminal" to Icons.Default.Terminal,
-                    "Control" to Icons.Default.Cloud,
-                    "Arch" to Icons.Default.Memory,
+                    Triple(AppDestination.TERMINAL, "Terminal", Icons.Default.Terminal),
+                    Triple(AppDestination.CONTROL, "Control", Icons.Default.Cloud),
+                    Triple(AppDestination.HARNESS, "Harness", Icons.Default.AutoAwesome),
+                    Triple(AppDestination.ARCH, "Arch", Icons.Default.Memory),
                 )
 
                 Scaffold(
@@ -98,15 +111,15 @@ class MainActivity : ComponentActivity() {
                                     containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
                                     tonalElevation = 0.dp,
                                 ) {
-                                    destinations.forEachIndexed { index, (label, icon) ->
+                                    destinations.forEach { (destination, label, icon) ->
                                         NavigationBarItem(
-                                            selected = selected == index,
-                                            onClick = { vm.selectDestination(index) },
+                                            selected = selected == destination,
+                                            onClick = { vm.selectDestination(destination) },
                                             icon = { Icon(icon, contentDescription = null) },
                                             label = {
                                                 Text(
                                                     label,
-                                                    fontWeight = if (selected == index) FontWeight.Bold else FontWeight.Medium,
+                                                    fontWeight = if (selected == destination) FontWeight.Bold else FontWeight.Medium,
                                                 )
                                             },
                                             colors = navItemColors,
@@ -123,26 +136,36 @@ class MainActivity : ComponentActivity() {
                             .padding(padding)
                             .consumeWindowInsets(padding),
                     ) {
-                        // Both ControlScreen and TerminalScreen stay permanently mounted so
-                        // WebDomainSession (WebRTC/instances) and TerminalView (scrollback/focus)
+                        // ControlScreen, TerminalScreen, and HarnessScreen (lazy-mounted on first visit)
+                        // stay permanently mounted so WebDomainSession, TerminalView, and Harness live streams
                         // survive tab switches with zero reload or view recreation.
                         Box(
                             modifier = Modifier
                                 .fillMaxSize()
-                                .zIndex(if (selected == 1) 2f else 0f)
-                                .alpha(if (selected == 1) 1f else 0f),
+                                .zIndex(if (selected == AppDestination.CONTROL) 2f else 0f)
+                                .alpha(if (selected == AppDestination.CONTROL) 1f else 0f),
                         ) {
-                            ControlScreen(vm, visible = selected == 1)
+                            ControlScreen(vm, visible = selected == AppDestination.CONTROL)
                         }
                         Box(
                             modifier = Modifier
                                 .fillMaxSize()
-                                .zIndex(if (selected == 0) 2f else 0f)
-                                .alpha(if (selected == 0) 1f else 0f),
+                                .zIndex(if (selected == AppDestination.TERMINAL) 2f else 0f)
+                                .alpha(if (selected == AppDestination.TERMINAL) 1f else 0f),
                         ) {
-                            TerminalScreen(vm, visible = selected == 0)
+                            TerminalScreen(vm, visible = selected == AppDestination.TERMINAL)
                         }
-                        if (selected == 2) {
+                        if (harnessMounted) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .zIndex(if (selected == AppDestination.HARNESS) 2f else 0f)
+                                    .alpha(if (selected == AppDestination.HARNESS) 1f else 0f),
+                            ) {
+                                HarnessScreen(vm, visible = selected == AppDestination.HARNESS)
+                            }
+                        }
+                        if (selected == AppDestination.ARCH) {
                             Box(
                                 modifier = Modifier
                                     .fillMaxSize()

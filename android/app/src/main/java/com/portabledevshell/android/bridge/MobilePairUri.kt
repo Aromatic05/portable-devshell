@@ -99,6 +99,25 @@ object MobilePairUri {
         return "$scheme://$host$port$cleanPath"
     }
 
+    fun harnessWebUrl(controlWebUrl: String?): String? {
+        if (controlWebUrl.isNullOrBlank()) return null
+        return normalizeControlWebUrl(controlWebUrl)?.let { "${it}extensions/harness/" }
+    }
+
+    fun isHarnessExtensionUrl(targetUrl: String?, boundWebUrl: String?): Boolean {
+        if (targetUrl.isNullOrBlank() || boundWebUrl.isNullOrBlank()) return false
+        val normalizedBound = normalizeControlWebUrl(boundWebUrl) ?: return false
+        val expectedOrigin = extractOrigin(normalizedBound) ?: return false
+        val actualOrigin = extractOrigin(targetUrl) ?: return false
+        if (expectedOrigin != actualOrigin) return false
+        val boundUri = runCatching { URI(normalizedBound) }.getOrNull() ?: return false
+        val targetUri = runCatching { URI(targetUrl.trim()) }.getOrNull() ?: return false
+        val boundWebPath = boundUri.normalize().path.orEmpty().let { if (it.endsWith("/")) it else "$it/" }
+        val harnessPrefix = "${boundWebPath}extensions/harness"
+        val targetPath = targetUri.normalize().path.orEmpty()
+        return targetPath == harnessPrefix || targetPath.startsWith("$harnessPrefix/")
+    }
+
     /**
      * Returns true for HTTPS URLs, or for plaintext HTTP URLs strictly targeting
      * loopback, RFC1918 private LAN, link-local, CGNAT/Tailscale, or `.local` hosts.

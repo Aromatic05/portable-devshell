@@ -51,6 +51,13 @@ import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import kotlin.math.roundToInt
 
+enum class AppDestination(val index: Int) {
+    TERMINAL(0),
+    CONTROL(1),
+    HARNESS(2),
+    ARCH(3),
+}
+
 @Serializable
 private data class PersistedRemoteTab(
     val instance: String,
@@ -116,8 +123,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     private val dnsMonitor: DnsMonitor = appInstance.dnsMonitor
     private val apkUpdater = ApkUpdater(application)
 
-    private val _selectedDestination = MutableStateFlow(1)
-    val selectedDestination: StateFlow<Int> = _selectedDestination.asStateFlow()
+    private val _selectedDestination = MutableStateFlow(AppDestination.CONTROL)
+    val selectedDestination: StateFlow<AppDestination> = _selectedDestination.asStateFlow()
 
     private val _themeStyle = MutableStateFlow(
         AppThemeStyle.entries.find { it.name == prefs.getString("theme_style", null) }
@@ -202,6 +209,13 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     private val _webReloadNonce = MutableStateFlow(0L)
     val webReloadNonce: StateFlow<Long> = _webReloadNonce.asStateFlow()
 
+    // Dedicated reload nonce & deep-link target for the isolated Harness tab WebView.
+    private val _harnessReloadNonce = MutableStateFlow(0L)
+    val harnessReloadNonce: StateFlow<Long> = _harnessReloadNonce.asStateFlow()
+
+    private val _harnessPendingUrl = MutableStateFlow<String?>(null)
+    val harnessPendingUrl: StateFlow<String?> = _harnessPendingUrl.asStateFlow()
+
     val currentDns: StateFlow<List<String>> = dnsMonitor.currentDns
 
     @Volatile
@@ -271,11 +285,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             unbindControl(clearCookies = true)
         },
         onRequestRescan = {
-            _selectedDestination.value = 1
-            _showQrScanner.value = true
+            openQrScanner()
         },
         onOpenLocalArch = {
-            selectDestination(2)
+            selectDestination(AppDestination.ARCH)
         },
         onBridgeReady = { generation ->
             handleWebBridgeReady(generation)
@@ -427,24 +440,45 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     }
                     if (synced.isSuccess) {
                         _webReloadNonce.value += 1
+                        _harnessReloadNonce.value += 1
                     }
                 }
             }
         }
     }
 
-    fun selectDestination(index: Int) {
-        _selectedDestination.value = index
-        if (index != 1) {
+    fun selectDestination(destination: AppDestination) {
+        _selectedDestination.value = destination
+        if (destination != AppDestination.CONTROL) {
             _showQrScanner.value = false
         }
-        if (index == 2) {
+        if (destination == AppDestination.ARCH) {
             refreshArchEnvironment()
         }
     }
 
+    fun openHarness(targetUrl: String? = null) {
+        if (!targetUrl.isNullOrBlank()) {
+            _harnessPendingUrl.value = targetUrl
+        }
+        selectDestination(AppDestination.HARNESS)
+    }
+
+    fun consumeHarnessPendingUrl(): String? {
+        val pending = _harnessPendingUrl.value
+        if (pending != null) {
+            _harnessPendingUrl.value = null
+        }
+        return pending
+    }
+
+    fun reloadHarness() {
+        _harnessReloadNonce.value += 1
+    }
+
     fun openQrScanner() {
         _controlError.value = null
+        _selectedDestination.value = AppDestination.CONTROL
         _showQrScanner.value = true
     }
 
@@ -551,8 +585,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 _savedControlUrl.value = parsed.webUrl
                 _savedControlToken.value = ""
                 webBridge.setBoundWebUrl(parsed.webUrl)
+                _harnessPendingUrl.value = null
                 _webReloadNonce.value += 1
-                _selectedDestination.value = 1
+                _harnessReloadNonce.value += 1
+                _selectedDestination.value = AppDestination.CONTROL
                 updateForegroundServiceState()
             } finally {
                 if (pairGeneration.get() == gen) {
@@ -610,8 +646,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 _savedControlUrl.value = webUrl
                 _savedControlToken.value = token
                 webBridge.setBoundWebUrl(webUrl)
+                _harnessPendingUrl.value = null
                 _webReloadNonce.value += 1
-                _selectedDestination.value = 1
+                _harnessReloadNonce.value += 1
+                _selectedDestination.value = AppDestination.CONTROL
                 updateForegroundServiceState()
             } finally {
                 if (pairGeneration.get() == gen) {
@@ -630,6 +668,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         credentialStore.clearBinding()
         _savedControlUrl.value = ""
         _savedControlToken.value = ""
+        _harnessPendingUrl.value = null
         updateForegroundServiceState()
         if (clearCookies) {
             viewModelScope.launch {
@@ -646,6 +685,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     fun reloadWebConsole() {
         _controlError.value = null
         _webReloadNonce.value += 1
+        _harnessReloadNonce.value += 1
     }
 
     fun openRemoteInstanceTerminal(instance: RemoteInstanceSummary) {
@@ -666,7 +706,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         _tabs.value = nextTabs
         persistRemoteTabsSnapshot(nextTabs)
         _activeTabId.value = tab.id
-        _selectedDestination.value = 0
+        _selectedDestination.value = AppDestination.TERMINAL
         updateForegroundServiceState()
     }
 
@@ -756,7 +796,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             }
             _tabs.value = _tabs.value + tab
             _activeTabId.value = tab.id
-            _selectedDestination.value = 0
+            _selectedDestination.value = AppDestination.TERMINAL
         }
     }
 
@@ -771,7 +811,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         )
         _tabs.value = _tabs.value + tab
         _activeTabId.value = tab.id
-        _selectedDestination.value = 0
+        _selectedDestination.value = AppDestination.TERMINAL
     }
 
     fun selectTab(tabId: String) {

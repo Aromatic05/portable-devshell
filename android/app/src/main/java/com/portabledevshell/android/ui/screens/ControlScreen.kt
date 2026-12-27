@@ -299,6 +299,12 @@ fun ControlScreen(
                                     viewModel.pairFromUri(target, requireConfirmation = true)
                                     return true
                                 }
+                                if (request?.isForMainFrame == true &&
+                                    MobilePairUri.isHarnessExtensionUrl(target, viewModel.savedControlUrl.value)
+                                ) {
+                                    viewModel.openHarness(target)
+                                    return true
+                                }
                                 if (viewModel.webBridge.isAllowedOrigin(target)) {
                                     val path = request?.url?.path.orEmpty()
                                     if (path.endsWith("/oauth/start")) {

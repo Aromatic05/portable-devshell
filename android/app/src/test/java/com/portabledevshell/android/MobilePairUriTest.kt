@@ -122,4 +122,69 @@ class MobilePairUriTest {
             MobilePairUri.parse("devshell://pair?v=1&url=https%3A%2F%2Fdev.example.com")?.webUrl,
         )
     }
+
+    @Test
+    fun derivesHarnessWebUrlForRootAndReverseProxySubpaths() {
+        assertEquals(
+            "https://dev.example.com/web/extensions/harness/",
+            MobilePairUri.harnessWebUrl("https://dev.example.com/web/"),
+        )
+        assertEquals(
+            "https://dev.example.com/web/extensions/harness/",
+            MobilePairUri.harnessWebUrl("https://dev.example.com"),
+        )
+        assertEquals(
+            "https://dev.example.com/prefix/web/extensions/harness/",
+            MobilePairUri.harnessWebUrl("https://dev.example.com/prefix/web/"),
+        )
+        assertEquals(
+            "http://192.168.1.10:43110/web/extensions/harness/",
+            MobilePairUri.harnessWebUrl("http://192.168.1.10:43110/web"),
+        )
+        assertNull(MobilePairUri.harnessWebUrl(null))
+        assertNull(MobilePairUri.harnessWebUrl("   "))
+        assertNull(MobilePairUri.harnessWebUrl("javascript:alert(1)"))
+    }
+
+    @Test
+    fun matchesSameOriginHarnessExtensionUrlsAndRejectsOthers() {
+        val rootBound = "https://dev.example.com/web/"
+        assertTrue(MobilePairUri.isHarnessExtensionUrl("https://dev.example.com/web/extensions/harness", rootBound))
+        assertTrue(MobilePairUri.isHarnessExtensionUrl("https://dev.example.com/web/extensions/harness/", rootBound))
+        assertTrue(MobilePairUri.isHarnessExtensionUrl("https://dev.example.com:443/web/extensions/harness/", rootBound))
+        assertTrue(
+            MobilePairUri.isHarnessExtensionUrl(
+                "https://dev.example.com/web/extensions/harness/sessions/abc?tab=chat#latest",
+                rootBound,
+            ),
+        )
+        assertTrue(
+            MobilePairUri.isHarnessExtensionUrl(
+                "https://dev.example.com/web/extensions/harness?session=1#top",
+                rootBound,
+            ),
+        )
+
+        // Reverse-proxy subpath bound URL
+        val proxyBound = "https://dev.example.com/prefix/web/"
+        assertTrue(MobilePairUri.isHarnessExtensionUrl("https://dev.example.com/prefix/web/extensions/harness", proxyBound))
+        assertTrue(MobilePairUri.isHarnessExtensionUrl("https://dev.example.com/prefix/web/extensions/harness/", proxyBound))
+        assertTrue(
+            MobilePairUri.isHarnessExtensionUrl(
+                "https://dev.example.com/prefix/web/extensions/harness/runs/42?follow=1#bottom",
+                proxyBound,
+            ),
+        )
+        assertFalse(MobilePairUri.isHarnessExtensionUrl("https://dev.example.com/web/extensions/harness/", proxyBound))
+
+        // Reject sibling paths, traversal, Control root, and cross-origin URLs
+        assertFalse(MobilePairUri.isHarnessExtensionUrl("https://dev.example.com/web/extensions/harness-v2/", rootBound))
+        assertFalse(MobilePairUri.isHarnessExtensionUrl("https://dev.example.com/web/extensions/harness/../other", rootBound))
+        assertFalse(MobilePairUri.isHarnessExtensionUrl("https://dev.example.com/web/", rootBound))
+        assertFalse(MobilePairUri.isHarnessExtensionUrl("https://evil.example.com/web/extensions/harness/", rootBound))
+        assertFalse(MobilePairUri.isHarnessExtensionUrl("http://dev.example.com/web/extensions/harness/", rootBound))
+        assertFalse(MobilePairUri.isHarnessExtensionUrl("https://dev.example.com:8443/web/extensions/harness/", rootBound))
+        assertFalse(MobilePairUri.isHarnessExtensionUrl(null, rootBound))
+        assertFalse(MobilePairUri.isHarnessExtensionUrl("https://dev.example.com/web/extensions/harness/", null))
+    }
 }
