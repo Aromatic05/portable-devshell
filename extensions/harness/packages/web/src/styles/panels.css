@@ -217,10 +217,10 @@
     position: absolute;
     top: 12px;
     right: 12px;
-    width: 280px;
+    width: 256px;
     max-height: calc(100% - 24px);
     gap: 10px;
-    padding: 14px;
+    padding: 12px;
     z-index: 25;
     border-radius: 12px;
     background: var(--bg-elevated);
