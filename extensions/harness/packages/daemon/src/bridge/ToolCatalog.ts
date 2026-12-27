@@ -245,6 +245,7 @@ function parseSchemaProp(tok: string, desc?: string): [string, C.JsonValue] {
 }
 const MATCHER_SCHEMA: C.JsonObject = {
     type: "object",
+    additionalProperties: false,
     required: ["kind"],
     properties: Object.fromEntries(
         "kind:e(task|agent|timer|callback|channel|board) taskId:s instance:s on:s pattern:s agent:s threadId:s afterMs:n at:s cron:s callbackId:s channelId:s bindingId:s from:s topic:s"
@@ -271,7 +272,12 @@ function defTool(
         name,
         description,
         source: "bridge",
-        inputSchema: { type: "object", ...(req?.length ? { required: req } : {}), properties },
+        inputSchema: {
+            type: "object",
+            additionalProperties: false,
+            ...(req?.length ? { required: req } : {}),
+            properties,
+        },
     };
 }
 export const UI_RENDER_TOOL = defTool(
@@ -351,6 +357,12 @@ export const TOOL_CALL_DESCRIPTOR = defTool(
     "name:s arguments:o",
     "name",
 );
+export const HARNESS_CORE_DS_DIRECT_TOOLS: ReadonlySet<string> = new Set([
+    ...DEVSHELL_CORE_DIRECT_TOOLS,
+    "ds_task_manage",
+    "ds_task_input",
+    "ds_instance_list",
+]);
 export function partitionTools(
     scope: BridgeScopeGrant,
     all: readonly DriverToolDescriptor[],
@@ -358,14 +370,16 @@ export function partitionTools(
 ): { readonly direct: DriverToolDescriptor[]; readonly deferred: DriverToolDescriptor[] } {
     const coreDs =
         scope.executionMode !== "devshell-disabled" &&
-        (scope.driverKind === "native" || scope.executionMode === "devshell-strict");
+        (scope.driverKind === "native" ||
+            scope.driverKind === "acp" ||
+            scope.executionMode === "devshell-strict");
     const ptc =
         options?.enableProgrammaticToolCalling ?? scope.enableProgrammaticToolCalling ?? false;
     const direct: DriverToolDescriptor[] = [];
     const deferred: DriverToolDescriptor[] = [];
     for (const t of all) {
         const isDirect =
-            (coreDs && DEVSHELL_CORE_DIRECT_TOOLS.has(t.name)) ||
+            (coreDs && HARNESS_CORE_DS_DIRECT_TOOLS.has(t.name)) ||
             (ptc && scope.executionMode !== "devshell-disabled" && t.name === "ds_code_eval") ||
             t.name === AGENT_INSPECT_TOOL.name ||
             t.name === AGENT_INTERACT_TOOL.name ||
@@ -413,23 +427,51 @@ export function buildToolSearchDescriptor(
         "query",
     );
 }
+function summarizeTopLevelParams(schema: C.JsonValue): string | undefined {
+    if (typeof schema !== "object" || schema === null || Array.isArray(schema)) return undefined;
+    const props = schema.properties;
+    if (typeof props !== "object" || props === null || Array.isArray(props)) return undefined;
+    const keys = Object.keys(props);
+    if (!keys.length) return undefined;
+    const req = new Set(
+        Array.isArray(schema.required)
+            ? schema.required.filter((k): k is string => typeof k === "string")
+            : [],
+    );
+    const ordered = [
+        ...keys.filter((k) => req.has(k)),
+        ...keys.filter((k) => !req.has(k)).map((k) => `${k}?`),
+    ];
+    return ordered.join(", ");
+}
 export function packToolSearch(params: {
     query: string;
     candidates: readonly DriverToolDescriptor[];
     totalMatches: number;
     includeSchemas: boolean;
     maxBytes?: number;
+    schemaOmittedNotice?: string;
 }): DriverToolExecutionResult {
     const maxBytes = params.maxBytes ?? MAX_TOOL_SEARCH_SCHEMA_BYTES;
-    const tools: Array<{ name: string; description: string; inputSchema?: C.JsonValue }> = [];
+    const tools: Array<{
+        name: string;
+        description: string;
+        params?: string;
+        inputSchema?: C.JsonValue;
+    }> = [];
     let omittedSchemas = 0;
     let omittedMatches = Math.max(0, params.totalMatches - params.candidates.length);
+    const defaultOmittedNotice =
+        'inputSchema omitted from catalog listing; call tool_search("<exact_tool_name>") to inspect full inputSchema before calling tool_call.';
     const make = (entries: typeof tools, os: number, om: number): C.JsonObject => ({
         query: params.query,
         tools: entries as unknown as C.JsonValue[],
         ...compactObj({
             notice:
                 [
+                    ...(!params.includeSchemas && entries.length > 0
+                        ? [params.schemaOmittedNotice ?? defaultOmittedNotice]
+                        : []),
                     ...(os > 0
                         ? [
                               `${os} tool(s) omitted inputSchema to stay within the ${maxBytes}-byte budget; query by exact tool name for full schema.`,
@@ -451,6 +493,16 @@ export function packToolSearch(params: {
                 continue;
             }
             omittedSchemas += 1;
+        }
+        const paramHint = !params.includeSchemas
+            ? summarizeTopLevelParams(t.inputSchema)
+            : undefined;
+        if (paramHint) {
+            const withHint = { name: t.name, description: t.description, params: paramHint };
+            if (fits([...tools, withHint], omittedSchemas, omittedMatches + rem)) {
+                tools.push(withHint);
+                continue;
+            }
         }
         const noS = { name: t.name, description: t.description };
         if (fits([...tools, noS], omittedSchemas, omittedMatches + rem)) {

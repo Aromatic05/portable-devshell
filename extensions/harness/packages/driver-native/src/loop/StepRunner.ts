@@ -14,6 +14,7 @@ import {
 } from "../context/ContextCompiler.js";
 import { ASK_USER_TOOL_NAME, runAskUser } from "./AskUserTool.js";
 import { validateAndCoerceToolArgs } from "./SchemaValidator.js";
+import { stripStrictNullOptionals } from "./StrictSchema.js";
 const PARALLEL_SAFE_LIST =
     "tool_search ds_file_read ds_file_glob ds_file_grep ds_task_inspect ds_environ_info ds_instance_list agent_inspect".split(
         " ",
@@ -389,6 +390,7 @@ async function runTool(t: TurnState, call: PendingCall): Promise<ToolOutcome> {
         });
     }
     if (desc?.inputSchema) {
+        call.arguments = stripStrictNullOptionals(call.arguments, desc.inputSchema);
         const validated = validateAndCoerceToolArgs(desc.inputSchema, call.arguments);
         if (!validated.ok) {
             return done("failed", {

@@ -28,6 +28,7 @@ export {
     NATIVE_REASONING_LEVELS,
 } from "./loop/ModelCatalog.js";
 export * from "./loop/SchemaValidator.js";
+export * from "./loop/StrictSchema.js";
 export {
     PARALLEL_SAFE_READ_ONLY_TOOLS,
     PLAN_MODE_READ_ONLY_TOOLS,

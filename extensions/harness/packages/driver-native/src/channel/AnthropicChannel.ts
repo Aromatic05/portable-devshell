@@ -4,6 +4,14 @@ import * as Core from "@portable-devshell/harness-driver-core";
 
 import * as E from "../ModelErrors.js";
 import {
+    isExplicitStrictSchemaError,
+    isStrictFallbackCandidateError,
+    isStrictModeDisabled,
+    makeStrictFallbackKey,
+    markStrictModeDisabled,
+    toStrictToolSchema,
+} from "../loop/StrictSchema.js";
+import {
     ABORT_MSG,
     blkChunk,
     DONE_CHUNK,
@@ -66,7 +74,8 @@ function buildAnthropicPayload(
     defaultMax: number,
     defaultBudget?: number,
     defaultCacheTtl?: "5m" | "1h",
-): C.JsonObject {
+    opts: { useStrictTools?: boolean } = {},
+): { body: C.JsonObject; usedStrictTools: boolean } {
     const sys: C.JsonObject[] = [];
     const messages: Array<{ role: "user" | "assistant"; content: C.JsonObject[] }> = [];
     const push = (role: "user" | "assistant", blocks: C.JsonObject[]) => {
@@ -163,36 +172,49 @@ function buildAnthropicPayload(
             }
         }
     }
+    let usedStrictTools = false;
+    const allowStrict = opts.useStrictTools !== false;
     const tools: C.JsonObject[] | undefined = req.tools.length
-        ? req.tools.map((t, i) => ({
-              name: t.name,
-              description: t.description,
-              input_schema: t.inputSchema,
-              ...(i === req.tools.length - 1 ? { cache_control: cc } : {}),
-          }))
+        ? req.tools.map((t, i) => {
+              const strictSchema = allowStrict ? toStrictToolSchema(t.inputSchema) : undefined;
+              if (strictSchema) usedStrictTools = true;
+              return {
+                  name: t.name,
+                  description: t.description,
+                  ...(strictSchema
+                      ? { strict: true, input_schema: strictSchema }
+                      : { input_schema: t.inputSchema }),
+                  ...(i === req.tools.length - 1 ? { cache_control: cc } : {}),
+              };
+          })
         : undefined;
     return {
-        model: req.model,
-        max_tokens: maxTokens,
-        stream: true,
-        ...compactObj({
-            thinking,
-            output_config: outputConfig,
-            system: sys.length ? sys : undefined,
-            tools,
-        }),
-        messages,
+        body: {
+            model: req.model,
+            max_tokens: maxTokens,
+            stream: true,
+            ...compactObj({
+                thinking,
+                output_config: outputConfig,
+                system: sys.length ? sys : undefined,
+                tools,
+            }),
+            messages,
+        },
+        usedStrictTools,
     };
 }
 
 export class AnthropicMessagesChannel implements ModelChannel {
     readonly promptCacheTtl?: "5m" | "1h";
     private readonly cfg: AnthropicMessagesChannelOptions;
+    private readonly baseUrl: string;
     private readonly client: Anthropic;
     private readonly maxRetries: number;
 
     constructor(options: AnthropicMessagesChannelOptions = {}) {
         this.cfg = options;
+        this.baseUrl = normalizeAnthropicBaseUrl(options.baseUrl);
         this.promptCacheTtl = options.promptCacheTtl;
         this.maxRetries = Math.max(0, options.maxRetries ?? E.DEFAULT_MAX_RETRIES);
         const defaultHeaders: Record<string, string> = {
@@ -201,7 +223,7 @@ export class AnthropicMessagesChannel implements ModelChannel {
         };
         this.client = new Anthropic({
             apiKey: options.apiKey || "not-set",
-            baseURL: normalizeAnthropicBaseUrl(options.baseUrl),
+            baseURL: this.baseUrl,
             ...(Object.keys(defaultHeaders).length ? { defaultHeaders } : {}),
             maxRetries: this.maxRetries,
             fetch: E.createChannelFetch(options.fetchImpl, {
@@ -212,134 +234,156 @@ export class AnthropicMessagesChannel implements ModelChannel {
 
     async *stream(req: ModelStreamRequest): AsyncIterable<ModelStreamChunk> {
         if (req.signal.aborted) throw E.createAbortError(req.signal, ABORT_MSG);
-        const payload = buildAnthropicPayload(
-            req,
-            this.cfg.maxTokens ?? DEFAULT_ANTHROPIC_MAX_TOKENS,
-            this.cfg.thinkingBudgetTokens,
-            this.cfg.promptCacheTtl,
-        );
-        let streamStarted = false;
-        try {
-            const sdkStream = await this.client.messages.create(
-                payload as unknown as Anthropic.Messages.MessageCreateParamsStreaming,
-                { signal: req.signal },
+        const strictKey = makeStrictFallbackKey("anthropic", this.baseUrl, req.model);
+        let disableStrict = isStrictModeDisabled(strictKey);
+        let strictFallbackAttempted = false;
+        for (let recovery = 0; recovery < 2; recovery += 1) {
+            const { body: payload, usedStrictTools } = buildAnthropicPayload(
+                req,
+                this.cfg.maxTokens ?? DEFAULT_ANTHROPIC_MAX_TOKENS,
+                this.cfg.thinkingBudgetTokens,
+                this.cfg.promptCacheTtl,
+                { useStrictTools: !disableStrict },
             );
-            streamStarted = true;
-            const blocks = new Map<number, AnthropicBlock>();
-            let rawIn = 0;
-            let outTok = 0;
-            let cacheRead: number | undefined;
-            let cacheCreate: number | undefined;
-            let usageEmitted = false;
-            let sawStop = false;
-            const updUsage = (u: Record<string, unknown>) => {
-                rawIn = asNumber(u.input_tokens) ?? rawIn;
-                outTok = asNumber(u.output_tokens) ?? outTok;
-                cacheRead = asNumber(u.cache_read_input_tokens) ?? cacheRead;
-                cacheCreate = asNumber(u.cache_creation_input_tokens) ?? cacheCreate;
-            };
-            const emitUsage = () =>
-                usageChunk(
-                    rawIn + (cacheRead ?? 0) + (cacheCreate ?? 0),
-                    outTok,
-                    cacheRead,
-                    cacheCreate,
+            let streamStarted = false;
+            try {
+                const sdkStream = await this.client.messages.create(
+                    payload as unknown as Anthropic.Messages.MessageCreateParamsStreaming,
+                    { signal: req.signal },
                 );
-            for await (const raw of sdkStream) {
-                const p = raw as unknown as Record<string, unknown>;
-                const ev = asString(p.type) ?? "";
-                const idx = asNumber(p.index) ?? 0;
-                if (ev === "message_start") {
-                    const u = asRecord(asRecord(p.message)?.usage);
-                    if (u) updUsage(u);
-                } else if (ev === "content_block_start") {
-                    const blk = asRecord(p.content_block);
-                    const t = asString(blk?.type);
-                    if (blk && t === "tool_use")
-                        blocks.set(idx, {
-                            kind: "tool_use",
-                            id: asString(blk.id) ?? `tool_${idx}`,
-                            name: asString(blk.name) ?? "",
-                            partialJson: "",
-                            fallbackInput:
-                                blk.input !== undefined ? toJsonValue(blk.input) : undefined,
-                        });
-                    else if (blk && t === "thinking") {
-                        const thinking = asString(blk.thinking) ?? "";
-                        blocks.set(idx, {
-                            kind: "thinking",
-                            thinking,
-                            signature: asString(blk.signature) ?? "",
-                        });
-                        if (thinking) yield thkChunk(thinking);
-                    } else if (blk && t === "redacted_thinking") {
-                        blocks.set(idx, {
-                            kind: "redacted_thinking",
-                            data: asString(blk.data) ?? "",
-                        });
+                streamStarted = true;
+                if (strictFallbackAttempted) markStrictModeDisabled(strictKey);
+                const blocks = new Map<number, AnthropicBlock>();
+                let rawIn = 0;
+                let outTok = 0;
+                let cacheRead: number | undefined;
+                let cacheCreate: number | undefined;
+                let usageEmitted = false;
+                let sawStop = false;
+                const updUsage = (u: Record<string, unknown>) => {
+                    rawIn = asNumber(u.input_tokens) ?? rawIn;
+                    outTok = asNumber(u.output_tokens) ?? outTok;
+                    cacheRead = asNumber(u.cache_read_input_tokens) ?? cacheRead;
+                    cacheCreate = asNumber(u.cache_creation_input_tokens) ?? cacheCreate;
+                };
+                const emitUsage = () =>
+                    usageChunk(
+                        rawIn + (cacheRead ?? 0) + (cacheCreate ?? 0),
+                        outTok,
+                        cacheRead,
+                        cacheCreate,
+                    );
+                for await (const raw of sdkStream) {
+                    const p = raw as unknown as Record<string, unknown>;
+                    const ev = asString(p.type) ?? "";
+                    const idx = asNumber(p.index) ?? 0;
+                    if (ev === "message_start") {
+                        const u = asRecord(asRecord(p.message)?.usage);
+                        if (u) updUsage(u);
+                    } else if (ev === "content_block_start") {
+                        const blk = asRecord(p.content_block);
+                        const t = asString(blk?.type);
+                        if (blk && t === "tool_use")
+                            blocks.set(idx, {
+                                kind: "tool_use",
+                                id: asString(blk.id) ?? `tool_${idx}`,
+                                name: asString(blk.name) ?? "",
+                                partialJson: "",
+                                fallbackInput:
+                                    blk.input !== undefined ? toJsonValue(blk.input) : undefined,
+                            });
+                        else if (blk && t === "thinking") {
+                            const thinking = asString(blk.thinking) ?? "";
+                            blocks.set(idx, {
+                                kind: "thinking",
+                                thinking,
+                                signature: asString(blk.signature) ?? "",
+                            });
+                            if (thinking) yield thkChunk(thinking);
+                        } else if (blk && t === "redacted_thinking") {
+                            blocks.set(idx, {
+                                kind: "redacted_thinking",
+                                data: asString(blk.data) ?? "",
+                            });
+                        }
+                    } else if (ev === "content_block_delta") {
+                        const d = asRecord(p.delta);
+                        const active = blocks.get(idx);
+                        const dt = asString(d?.type);
+                        if (dt === "text_delta" && asString(d?.text))
+                            yield txtChunk(asString(d?.text)!);
+                        else if (dt === "thinking_delta" && asString(d?.thinking)) {
+                            const th = asString(d?.thinking)!;
+                            if (active?.kind === "thinking") active.thinking += th;
+                            yield thkChunk(th);
+                        } else if (dt === "signature_delta" && active?.kind === "thinking") {
+                            active.signature += asString(d?.signature) ?? "";
+                        } else if (dt === "input_json_delta" && active?.kind === "tool_use") {
+                            active.partialJson += asString(d?.partial_json) ?? "";
+                        }
+                    } else if (ev === "content_block_stop") {
+                        const active = blocks.get(idx);
+                        if (!active) continue;
+                        blocks.delete(idx);
+                        if (active.kind === "tool_use")
+                            yield makeToolCallChunk(active.id, active.name, active.partialJson, {
+                                fallbackInput: active.fallbackInput ?? {},
+                            });
+                        else if (active.kind === "thinking")
+                            yield blkChunk({
+                                type: "thinking",
+                                thinking: active.thinking,
+                                ...compactObj({ signature: active.signature || undefined }),
+                                providerData: { kind: "anthropic_thinking" },
+                            });
+                        else yield blkChunk({ type: "redacted_thinking", data: active.data });
+                    } else if (ev === "message_delta") {
+                        if (asString(asRecord(p.delta)?.stop_reason) === "max_tokens")
+                            yield incChunk("max_tokens");
+                        const u = asRecord(p.usage);
+                        if (u) {
+                            updUsage(u);
+                            usageEmitted = true;
+                            yield emitUsage();
+                        }
+                    } else if (ev === "message_stop") {
+                        sawStop = true;
+                        if (
+                            !usageEmitted &&
+                            rawIn + outTok + (cacheRead ?? 0) + (cacheCreate ?? 0) > 0
+                        ) {
+                            usageEmitted = true;
+                            yield emitUsage();
+                        }
+                        yield DONE_CHUNK;
                     }
-                } else if (ev === "content_block_delta") {
-                    const d = asRecord(p.delta);
-                    const active = blocks.get(idx);
-                    const dt = asString(d?.type);
-                    if (dt === "text_delta" && asString(d?.text))
-                        yield txtChunk(asString(d?.text)!);
-                    else if (dt === "thinking_delta" && asString(d?.thinking)) {
-                        const th = asString(d?.thinking)!;
-                        if (active?.kind === "thinking") active.thinking += th;
-                        yield thkChunk(th);
-                    } else if (dt === "signature_delta" && active?.kind === "thinking") {
-                        active.signature += asString(d?.signature) ?? "";
-                    } else if (dt === "input_json_delta" && active?.kind === "tool_use") {
-                        active.partialJson += asString(d?.partial_json) ?? "";
-                    }
-                } else if (ev === "content_block_stop") {
-                    const active = blocks.get(idx);
-                    if (!active) continue;
-                    blocks.delete(idx);
-                    if (active.kind === "tool_use")
-                        yield makeToolCallChunk(active.id, active.name, active.partialJson, {
-                            fallbackInput: active.fallbackInput ?? {},
-                        });
-                    else if (active.kind === "thinking")
-                        yield blkChunk({
-                            type: "thinking",
-                            thinking: active.thinking,
-                            ...compactObj({ signature: active.signature || undefined }),
-                            providerData: { kind: "anthropic_thinking" },
-                        });
-                    else yield blkChunk({ type: "redacted_thinking", data: active.data });
-                } else if (ev === "message_delta") {
-                    if (asString(asRecord(p.delta)?.stop_reason) === "max_tokens")
-                        yield incChunk("max_tokens");
-                    const u = asRecord(p.usage);
-                    if (u) {
-                        updUsage(u);
-                        usageEmitted = true;
-                        yield emitUsage();
-                    }
-                } else if (ev === "message_stop") {
-                    sawStop = true;
-                    if (
-                        !usageEmitted &&
-                        rawIn + outTok + (cacheRead ?? 0) + (cacheCreate ?? 0) > 0
-                    ) {
-                        usageEmitted = true;
-                        yield emitUsage();
-                    }
-                    yield DONE_CHUNK;
                 }
+                if (!sawStop)
+                    throw new E.StreamInterruptedError(
+                        "Anthropic Messages stream ended before message_stop",
+                    );
+                return;
+            } catch (err: unknown) {
+                const classified = E.classifySdkError("Anthropic Messages API", err, {
+                    signal: req.signal,
+                    streamStarted,
+                    retriesExhausted: this.maxRetries > 0,
+                });
+                if (
+                    !streamStarted &&
+                    !disableStrict &&
+                    usedStrictTools &&
+                    isStrictFallbackCandidateError(classified)
+                ) {
+                    disableStrict = true;
+                    strictFallbackAttempted = true;
+                    if (isExplicitStrictSchemaError(classified)) {
+                        markStrictModeDisabled(strictKey);
+                    }
+                    continue;
+                }
+                throw classified;
             }
-            if (!sawStop)
-                throw new E.StreamInterruptedError(
-                    "Anthropic Messages stream ended before message_stop",
-                );
-        } catch (err: unknown) {
-            throw E.classifySdkError("Anthropic Messages API", err, {
-                signal: req.signal,
-                streamStarted,
-                retriesExhausted: this.maxRetries > 0,
-            });
         }
     }
 }

@@ -5,6 +5,7 @@ import {
     AgentTaskHandleRegistry,
     compactModelInputSchema,
     normalizeModelInputSchema,
+    projectAgentModelTools,
     summarizeFileEditOperations,
     toolSupportsRemoteInstance,
     toolSupportsTaskHandles,
@@ -59,7 +60,7 @@ test("compactModelInputSchema strips metadata, collapses scalar enums, inlines s
 
     assert.equal(compacted.$schema, undefined);
     assert.equal(compacted.title, undefined);
-    assert.equal(compacted.additionalProperties, undefined);
+    assert.equal(compacted.additionalProperties, false);
     assert.deepEqual(compacted.required, ["command"]);
 
     const props = compacted.properties as Record<string, Record<string, unknown>>;
@@ -136,7 +137,7 @@ test("compactModelInputSchema inlines single-use object $defs and oneOf enums wh
     assert.equal(files.minItems, undefined);
     const item = files.items as Record<string, unknown>;
     assert.equal(item.type, "object");
-    assert.equal(item.additionalProperties, undefined);
+    assert.equal(item.additionalProperties, false);
     const itemProps = item.properties as Record<string, Record<string, unknown>>;
     assert.deepEqual(itemProps.view, {
         enum: ["auto", "content", "metadata", "outline", "raw"],
@@ -349,4 +350,67 @@ test("summarizeFileEditOperations counts applied, failed, and camelCase notExecu
     assert.equal(toolSupportsTaskHandles("task_input"), true);
     assert.equal(toolSupportsTaskHandles("devshell_task_manage"), true);
     assert.equal(toolSupportsTaskHandles("bash_run"), false);
+});
+
+test("projectAgentModelTools names the command discriminator on task_manage and preserves additionalProperties: false", () => {
+    const projected = projectAgentModelTools([
+        {
+            name: "task_manage",
+            description: "Raw task manage description",
+            inputSchema: {
+                $schema: "https://json-schema.org/draft/2020-12/schema",
+                type: "object",
+                additionalProperties: false,
+                required: ["command"],
+                properties: {
+                    command: { enum: ["list", "create", "close"], type: "string" },
+                    cwd: { minLength: 1, type: ["string", "null"] },
+                    name: { minLength: 1, type: ["string", "null"] },
+                    state: { enum: ["running", "exited"], type: ["string", "null"] },
+                    task: { minLength: 1, type: ["string", "null"] },
+                },
+            },
+        },
+        {
+            name: "file_read",
+            description: "Raw file read description",
+            inputSchema: {
+                $schema: "https://json-schema.org/draft/2020-12/schema",
+                type: "object",
+                additionalProperties: false,
+                properties: {
+                    path: { minLength: 1, type: "string" },
+                    files: {
+                        type: "array",
+                        minItems: 1,
+                        items: {
+                            type: "object",
+                            additionalProperties: false,
+                            required: ["path"],
+                            properties: {
+                                path: { minLength: 1, type: "string" },
+                            },
+                        },
+                    },
+                },
+            },
+        },
+    ]);
+
+    const taskManage = projected.find((t) => t.name === "task_manage");
+    assert.ok(taskManage);
+    assert.match(taskManage.description, /command="list"/u);
+    assert.match(taskManage.description, /command="create"/u);
+    assert.match(taskManage.description, /command="close"/u);
+    const taskManageSchema = taskManage.inputSchema as Record<string, unknown>;
+    assert.equal(taskManageSchema.additionalProperties, false);
+
+    const fileRead = projected.find((t) => t.name === "file_read");
+    assert.ok(fileRead);
+    const fileReadSchema = fileRead.inputSchema as {
+        additionalProperties?: unknown;
+        properties?: { files?: { items?: { additionalProperties?: unknown } } };
+    };
+    assert.equal(fileReadSchema.additionalProperties, false);
+    assert.equal(fileReadSchema.properties?.files?.items?.additionalProperties, false);
 });

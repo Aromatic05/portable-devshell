@@ -4,6 +4,14 @@ import OpenAI from "openai";
 
 import * as E from "../ModelErrors.js";
 import {
+    isExplicitStrictSchemaError,
+    isStrictFallbackCandidateError,
+    isStrictModeDisabled,
+    makeStrictFallbackKey,
+    markStrictModeDisabled,
+    toStrictToolSchema,
+} from "../loop/StrictSchema.js";
+import {
     ABORT_MSG,
     blkChunk,
     DONE_CHUNK,
@@ -45,8 +53,9 @@ function buildResponsesPayload(
     opts: {
         stripEncryptedContent?: boolean;
         promptCacheRetention?: "in_memory" | "24h" | false;
+        useStrictTools?: boolean;
     } = {},
-): C.JsonObject {
+): { body: C.JsonObject; usedStrictTools: boolean } {
     const sys: string[] = [];
     const input: C.JsonValue[] = [];
     for (const m of req.messages) {
@@ -91,13 +100,28 @@ function buildResponsesPayload(
         }
     }
     const effort = mapOpenAiEffort(req.reasoningEffort);
-    const tools = req.tools.length
-        ? req.tools.map((t) => ({
-              type: "function",
-              name: t.name,
-              description: t.description,
-              parameters: t.inputSchema,
-          }))
+    let usedStrictTools = false;
+    const allowStrict = opts.useStrictTools !== false;
+    const tools: C.JsonObject[] | undefined = req.tools.length
+        ? req.tools.map((t): C.JsonObject => {
+              const strictSchema = allowStrict ? toStrictToolSchema(t.inputSchema) : undefined;
+              if (strictSchema) {
+                  usedStrictTools = true;
+                  return {
+                      type: "function",
+                      name: t.name,
+                      description: t.description,
+                      strict: true,
+                      parameters: strictSchema,
+                  };
+              }
+              return {
+                  type: "function",
+                  name: t.name,
+                  description: t.description,
+                  parameters: t.inputSchema,
+              };
+          })
         : undefined;
     const retention =
         opts.promptCacheRetention === false
@@ -106,23 +130,29 @@ function buildResponsesPayload(
               ? (opts.promptCacheRetention ?? "24h")
               : undefined;
     return {
-        model: req.model,
-        store: false,
-        stream: true,
-        include: ["reasoning.encrypted_content"],
-        ...compactObj({
-            prompt_cache_key: req.threadId || undefined,
-            prompt_cache_retention: retention,
-            reasoning: effort ? { effort } : undefined,
-            max_output_tokens: posNum(req.maxTokens),
-            instructions: sys.length ? sys.join("\n\n") : undefined,
-            tools,
-        }),
-        input,
+        body: {
+            model: req.model,
+            store: false,
+            stream: true,
+            include: ["reasoning.encrypted_content"],
+            ...compactObj({
+                prompt_cache_key: req.threadId || undefined,
+                prompt_cache_retention: retention,
+                reasoning: effort ? { effort } : undefined,
+                max_output_tokens: posNum(req.maxTokens),
+                instructions: sys.length ? sys.join("\n\n") : undefined,
+                tools,
+            }),
+            input,
+        },
+        usedStrictTools,
     };
 }
 
-function buildChatPayload(req: ModelStreamRequest): C.JsonObject {
+function buildChatPayload(
+    req: ModelStreamRequest,
+    opts: { useStrictTools?: boolean } = {},
+): { body: C.JsonObject; usedStrictTools: boolean } {
     const messages: C.JsonValue[] = req.messages.map((m): C.JsonObject => {
         if (m.role === "assistant") {
             const calls = m.toolCalls?.length
@@ -151,22 +181,46 @@ function buildChatPayload(req: ModelStreamRequest): C.JsonObject {
             };
         return { role: m.role, content: m.content };
     });
-    const tools = req.tools.length
-        ? req.tools.map((t) => ({
-              type: "function",
-              function: { name: t.name, description: t.description, parameters: t.inputSchema },
-          }))
+    let usedStrictTools = false;
+    const allowStrict = opts.useStrictTools !== false;
+    const tools: C.JsonObject[] | undefined = req.tools.length
+        ? req.tools.map((t): C.JsonObject => {
+              const strictSchema = allowStrict ? toStrictToolSchema(t.inputSchema) : undefined;
+              if (strictSchema) {
+                  usedStrictTools = true;
+                  return {
+                      type: "function",
+                      function: {
+                          name: t.name,
+                          description: t.description,
+                          strict: true,
+                          parameters: strictSchema,
+                      },
+                  };
+              }
+              return {
+                  type: "function",
+                  function: {
+                      name: t.name,
+                      description: t.description,
+                      parameters: t.inputSchema,
+                  },
+              };
+          })
         : undefined;
     return {
-        model: req.model,
-        stream: true,
-        stream_options: { include_usage: true },
-        ...compactObj({
-            reasoning_effort: mapOpenAiEffort(req.reasoningEffort),
-            max_tokens: posNum(req.maxTokens),
-            tools,
-        }),
-        messages,
+        body: {
+            model: req.model,
+            stream: true,
+            stream_options: { include_usage: true },
+            ...compactObj({
+                reasoning_effort: mapOpenAiEffort(req.reasoningEffort),
+                max_tokens: posNum(req.maxTokens),
+                tools,
+            }),
+            messages,
+        },
+        usedStrictTools,
     };
 }
 
@@ -178,19 +232,21 @@ export interface OpenAiResponsesChannelOptions extends HttpChannelConfig {
 
 export class OpenAiResponsesChannel implements ModelChannel {
     private readonly cfg: OpenAiResponsesChannelOptions;
+    private readonly baseUrl: string;
     private readonly client: OpenAI;
     private readonly maxRetries: number;
     private disableCacheRetention = false;
 
     constructor(options: OpenAiResponsesChannelOptions = {}) {
         this.cfg = options;
+        this.baseUrl = normalizeOpenAiBaseUrl(options.baseUrl);
         this.maxRetries = Math.max(0, options.maxRetries ?? E.DEFAULT_MAX_RETRIES);
         const hasAuthHeader = Boolean(
             options.headers?.authorization || options.headers?.Authorization,
         );
         this.client = new OpenAI({
             apiKey: options.apiKey || "not-set",
-            baseURL: normalizeOpenAiBaseUrl(options.baseUrl),
+            baseURL: this.baseUrl,
             defaultHeaders: options.headers,
             maxRetries: this.maxRetries,
             fetch: E.createChannelFetch(options.fetchImpl, {
@@ -210,14 +266,18 @@ export class OpenAiResponsesChannel implements ModelChannel {
     async *stream(req: ModelStreamRequest): AsyncIterable<ModelStreamChunk> {
         if (req.signal.aborted) throw E.createAbortError(req.signal, ABORT_MSG);
         if (this.cfg.mode === "chat") return yield* this.streamChat(req);
+        const strictKey = makeStrictFallbackKey("openai-responses", this.baseUrl, req.model);
         let fallback = false;
         let stripEncryptedContent = false;
         let disableRetention =
             this.disableCacheRetention || this.cfg.promptCacheRetention === false;
-        for (let recovery = 0; recovery < 3; recovery += 1) {
-            const body = buildResponsesPayload(req, {
+        let disableStrict = isStrictModeDisabled(strictKey);
+        let strictFallbackAttempted = false;
+        for (let recovery = 0; recovery < 4; recovery += 1) {
+            const { body, usedStrictTools } = buildResponsesPayload(req, {
                 stripEncryptedContent,
                 promptCacheRetention: disableRetention ? false : this.cfg.promptCacheRetention,
+                useStrictTools: !disableStrict,
             });
             let streamStarted = false;
             try {
@@ -226,6 +286,7 @@ export class OpenAiResponsesChannel implements ModelChannel {
                     { signal: req.signal },
                 );
                 streamStarted = true;
+                if (strictFallbackAttempted) markStrictModeDisabled(strictKey);
                 yield* this.consumeResponsesStream(sdkStream);
                 break;
             } catch (err: unknown) {
@@ -272,6 +333,18 @@ export class OpenAiResponsesChannel implements ModelChannel {
                     ) {
                         disableRetention = true;
                         this.disableCacheRetention = true;
+                        continue;
+                    }
+                    if (
+                        !disableStrict &&
+                        usedStrictTools &&
+                        isStrictFallbackCandidateError(classified)
+                    ) {
+                        disableStrict = true;
+                        strictFallbackAttempted = true;
+                        if (isExplicitStrictSchemaError(classified)) {
+                            markStrictModeDisabled(strictKey);
+                        }
                         continue;
                     }
                 }
@@ -408,110 +481,133 @@ export class OpenAiResponsesChannel implements ModelChannel {
     }
 
     private async *streamChat(req: ModelStreamRequest): AsyncIterable<ModelStreamChunk> {
-        let streamStarted = false;
-        try {
-            const sdkStream = await this.client.chat.completions.create(
-                buildChatPayload(
-                    req,
-                ) as unknown as OpenAI.Chat.Completions.ChatCompletionCreateParamsStreaming,
-                { signal: req.signal },
-            );
-            streamStarted = true;
-            const pending = new Map<number, { id: string; name: string; args: string }>();
-            const idxById = new Map<string, number>();
-            const emitted = new Set<number>();
-            let nextIdx = 0;
-            let lastIdx = -1;
-            let sawAnyChunk = false;
-            let sawTerminal = false;
-            let truncated = false;
-            const flush = (): ModelStreamChunk[] =>
-                [...pending.keys()]
-                    .sort((a, b) => a - b)
-                    .flatMap((idx) => {
-                        const e = pending.get(idx);
-                        if (emitted.has(idx) || !e?.name) return [];
-                        emitted.add(idx);
-                        const parseError = truncated
-                            ? "Tool call truncated due to max output tokens (finish_reason=length)"
-                            : undefined;
-                        return [
-                            makeToolCallChunk(e.id || `call_${idx}`, e.name, e.args, {
-                                parseError,
-                            }),
-                        ];
-                    });
-            for await (const raw of sdkStream) {
-                sawAnyChunk = true;
-                const p = raw as unknown as Record<string, unknown>;
-                const choice = Array.isArray(p.choices) ? asRecord(p.choices[0]) : undefined;
-                const d = asRecord(choice?.delta);
-                if (d) {
-                    const reasoning = pickString(d, "reasoning_content", "reasoning");
-                    if (reasoning) yield thkChunk(reasoning);
-                    const content = asString(d.content);
-                    if (content) yield txtChunk(content);
-                    for (const tcRaw of Array.isArray(d.tool_calls) ? d.tool_calls : []) {
-                        const tc = asRecord(tcRaw);
-                        if (!tc) continue;
-                        const explicit = asNumber(tc.index);
-                        const id = asString(tc.id);
-                        const idx =
-                            explicit ??
-                            (id
-                                ? (idxById.get(id) ?? nextIdx++)
-                                : lastIdx >= 0
-                                  ? lastIdx
-                                  : nextIdx++);
-                        if (explicit !== undefined && idx >= nextIdx) nextIdx = idx + 1;
-                        lastIdx = idx;
-                        const cur = pending.get(idx) ?? { id: "", name: "", args: "" };
-                        if (id) {
-                            cur.id = id;
-                            idxById.set(id, idx);
-                        }
-                        const fn = asRecord(tc.function);
-                        const name = asString(fn?.name);
-                        if (name && name !== cur.name) cur.name = cur.name ? cur.name + name : name;
-                        const args = asString(fn?.arguments);
-                        if (args) cur.args += args;
-                        pending.set(idx, cur);
-                    }
-                }
-                const finish = asString(choice?.finish_reason);
-                if (finish) {
-                    if (finish === "error")
-                        throw new E.ModelProviderError("Provider finish_reason: error", {
-                            retryable: true,
-                        });
-                    sawTerminal = true;
-                    if (finish === "length") {
-                        truncated = true;
-                        yield* flush();
-                        yield incChunk("max_output_tokens");
-                    } else if (finish === "content_filter") yield incChunk("content_filter");
-                    else if (finish === "tool_calls" || finish === "stop") yield* flush();
-                }
-                const u = asRecord(p.usage);
-                if (u)
-                    yield usageChunk(
-                        asNumber(u.prompt_tokens) ?? 0,
-                        asNumber(u.completion_tokens) ?? 0,
-                        asNumber(asRecord(u.prompt_tokens_details)?.cached_tokens),
-                    );
-            }
-            if (sawAnyChunk && !sawTerminal)
-                throw new E.StreamInterruptedError(
-                    "OpenAI Chat Completions stream ended before finish_reason or [DONE]",
-                );
-            yield* flush();
-            yield DONE_CHUNK;
-        } catch (err: unknown) {
-            throw E.classifySdkError("OpenAI Chat Completions API", err, {
-                signal: req.signal,
-                streamStarted,
-                retriesExhausted: this.maxRetries > 0,
+        const strictKey = makeStrictFallbackKey("openai-chat", this.baseUrl, req.model);
+        let disableStrict = isStrictModeDisabled(strictKey);
+        let strictFallbackAttempted = false;
+        for (let recovery = 0; recovery < 2; recovery += 1) {
+            const { body, usedStrictTools } = buildChatPayload(req, {
+                useStrictTools: !disableStrict,
             });
+            let streamStarted = false;
+            try {
+                const sdkStream = await this.client.chat.completions.create(
+                    body as unknown as OpenAI.Chat.Completions.ChatCompletionCreateParamsStreaming,
+                    { signal: req.signal },
+                );
+                streamStarted = true;
+                if (strictFallbackAttempted) markStrictModeDisabled(strictKey);
+                const pending = new Map<number, { id: string; name: string; args: string }>();
+                const idxById = new Map<string, number>();
+                const emitted = new Set<number>();
+                let nextIdx = 0;
+                let lastIdx = -1;
+                let sawAnyChunk = false;
+                let sawTerminal = false;
+                let truncated = false;
+                const flush = (): ModelStreamChunk[] =>
+                    [...pending.keys()]
+                        .sort((a, b) => a - b)
+                        .flatMap((idx) => {
+                            const e = pending.get(idx);
+                            if (emitted.has(idx) || !e?.name) return [];
+                            emitted.add(idx);
+                            const parseError = truncated
+                                ? "Tool call truncated due to max output tokens (finish_reason=length)"
+                                : undefined;
+                            return [
+                                makeToolCallChunk(e.id || `call_${idx}`, e.name, e.args, {
+                                    parseError,
+                                }),
+                            ];
+                        });
+                for await (const raw of sdkStream) {
+                    sawAnyChunk = true;
+                    const p = raw as unknown as Record<string, unknown>;
+                    const choice = Array.isArray(p.choices) ? asRecord(p.choices[0]) : undefined;
+                    const d = asRecord(choice?.delta);
+                    if (d) {
+                        const reasoning = pickString(d, "reasoning_content", "reasoning");
+                        if (reasoning) yield thkChunk(reasoning);
+                        const content = asString(d.content);
+                        if (content) yield txtChunk(content);
+                        for (const tcRaw of Array.isArray(d.tool_calls) ? d.tool_calls : []) {
+                            const tc = asRecord(tcRaw);
+                            if (!tc) continue;
+                            const explicit = asNumber(tc.index);
+                            const id = asString(tc.id);
+                            const idx =
+                                explicit ??
+                                (id
+                                    ? (idxById.get(id) ?? nextIdx++)
+                                    : lastIdx >= 0
+                                      ? lastIdx
+                                      : nextIdx++);
+                            if (explicit !== undefined && idx >= nextIdx) nextIdx = idx + 1;
+                            lastIdx = idx;
+                            const cur = pending.get(idx) ?? { id: "", name: "", args: "" };
+                            if (id) {
+                                cur.id = id;
+                                idxById.set(id, idx);
+                            }
+                            const fn = asRecord(tc.function);
+                            const name = asString(fn?.name);
+                            if (name && name !== cur.name)
+                                cur.name = cur.name ? cur.name + name : name;
+                            const args = asString(fn?.arguments);
+                            if (args) cur.args += args;
+                            pending.set(idx, cur);
+                        }
+                    }
+                    const finish = asString(choice?.finish_reason);
+                    if (finish) {
+                        if (finish === "error")
+                            throw new E.ModelProviderError("Provider finish_reason: error", {
+                                retryable: true,
+                            });
+                        sawTerminal = true;
+                        if (finish === "length") {
+                            truncated = true;
+                            yield* flush();
+                            yield incChunk("max_output_tokens");
+                        } else if (finish === "content_filter") yield incChunk("content_filter");
+                        else if (finish === "tool_calls" || finish === "stop") yield* flush();
+                    }
+                    const u = asRecord(p.usage);
+                    if (u)
+                        yield usageChunk(
+                            asNumber(u.prompt_tokens) ?? 0,
+                            asNumber(u.completion_tokens) ?? 0,
+                            asNumber(asRecord(u.prompt_tokens_details)?.cached_tokens),
+                        );
+                }
+                if (sawAnyChunk && !sawTerminal)
+                    throw new E.StreamInterruptedError(
+                        "OpenAI Chat Completions stream ended before finish_reason or [DONE]",
+                    );
+                yield* flush();
+                yield DONE_CHUNK;
+                return;
+            } catch (err: unknown) {
+                const classified = E.classifySdkError("OpenAI Chat Completions API", err, {
+                    signal: req.signal,
+                    streamStarted,
+                    retriesExhausted: this.maxRetries > 0,
+                });
+                if (
+                    !streamStarted &&
+                    !disableStrict &&
+                    usedStrictTools &&
+                    isStrictFallbackCandidateError(classified)
+                ) {
+                    disableStrict = true;
+                    strictFallbackAttempted = true;
+                    if (isExplicitStrictSchemaError(classified)) {
+                        markStrictModeDisabled(strictKey);
+                    }
+                    continue;
+                }
+                throw classified;
+            }
         }
     }
 }

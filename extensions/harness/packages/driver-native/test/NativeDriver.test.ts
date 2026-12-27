@@ -19,6 +19,7 @@ import {
     AnthropicMessagesChannel,
     ASK_USER_TOOL_NAME,
     buildNativeSystemPrompt,
+    clearStrictFallbackCache,
     clearWorkspacePromptCache,
     compileContext,
     computeDynamicCharBudget,
@@ -38,7 +39,9 @@ import {
     PLAN_MODE_READ_ONLY_TOOLS,
     serializeReplayMetadata,
     StreamInterruptedError,
+    stripStrictNullOptionals,
     summarizeForCompaction,
+    toStrictToolSchema,
     validateAndCoerceToolArgs,
     WORKSPACE_AUTO_ALLOWED_TOOLS,
     type FetchLike,
@@ -2828,4 +2831,404 @@ test("Hardening R4: Gemini 429 quota short-circuit + transient retry, keyless lo
         gemModelParts.filter((p) => p.thought === true).map((p) => p.thoughtSignature),
         ["gem_sig_opaque"],
     );
+});
+
+test("StrictSchema: toStrictToolSchema normalizes closed schemas, opts out open schemas, and stripStrictNullOptionals preserves genuine nullables", async () => {
+    const originalSchema: JsonObject = {
+        $schema: "https://json-schema.org/draft/2020-12/schema",
+        type: "object",
+        required: ["command"],
+        properties: {
+            command: {
+                type: "string",
+                enum: ["list", "create", "close"],
+                minLength: 1,
+                description: "Operation.",
+            },
+            cwd: {
+                type: "string",
+                minLength: 1,
+                maxLength: 256,
+                default: ".",
+                pattern: "^[^\\0]+$",
+            },
+            limit: {
+                type: "integer",
+                minimum: 1,
+                maximum: 500,
+            },
+            mode: {
+                type: "string",
+                enum: ["fast", "safe"],
+                description: "Optional mode.",
+            },
+            nullableNote: {
+                type: ["string", "null"],
+                description: "Explicitly nullable.",
+            },
+            tags: {
+                type: "array",
+                minItems: 1,
+                maxItems: 10,
+                items: {
+                    type: "object",
+                    required: ["key"],
+                    properties: {
+                        key: { type: "string", format: "hostname" },
+                        val: { type: "string" },
+                    },
+                },
+            },
+        },
+    };
+    const origSnap = JSON.stringify(originalSchema);
+    const strict = toStrictToolSchema(originalSchema);
+    ok(strict);
+    // Original schema is never mutated
+    eq(JSON.stringify(originalSchema), origSnap);
+    eq(strict.$schema, undefined);
+    eq(strict.additionalProperties, false);
+    deq(strict.required, ["command", "cwd", "limit", "mode", "nullableNote", "tags"]);
+
+    const props = strict.properties as Record<string, JsonObject>;
+    deq(props.command, {
+        type: "string",
+        enum: ["list", "create", "close"],
+        description: "Operation.",
+    });
+    deq(props.cwd, { type: ["string", "null"] });
+    deq(props.limit, { type: ["integer", "null"] });
+    deq(props.mode, {
+        description: "Optional mode.",
+        anyOf: [{ type: "string", enum: ["fast", "safe"] }, { type: "null" }],
+    });
+    deq(props.nullableNote, { type: ["string", "null"], description: "Explicitly nullable." });
+    const tagsItems = (props.tags as { items: JsonObject }).items;
+    eq(tagsItems.additionalProperties, false);
+    deq(tagsItems.required, ["key", "val"]);
+    deq((tagsItems.properties as Record<string, JsonObject>).key, { type: "string" });
+    deq((tagsItems.properties as Record<string, JsonObject>).val, { type: ["string", "null"] });
+
+    // Open-ended objects & dynamic maps cleanly opt out (return undefined)
+    eq(
+        toStrictToolSchema({
+            type: "object",
+            additionalProperties: false,
+            required: ["name"],
+            properties: { name: { type: "string" }, arguments: { type: "object" } },
+        }),
+        undefined,
+    );
+    eq(
+        toStrictToolSchema({
+            type: "object",
+            additionalProperties: false,
+            required: ["root"],
+            properties: { state: { type: "object" }, root: { type: "object" } },
+        }),
+        undefined,
+    );
+    eq(
+        toStrictToolSchema({
+            type: "object",
+            required: ["command"],
+            properties: {
+                command: { type: "string" },
+                env: { type: "object", additionalProperties: { type: ["string", "null"] } },
+            },
+        }),
+        undefined,
+    );
+    eq(
+        toStrictToolSchema({
+            type: "object",
+            additionalProperties: true,
+            properties: { x: { type: "string" } },
+        }),
+        undefined,
+    );
+
+    // stripStrictNullOptionals strips null ONLY on optional non-nullable fields
+    const stripped = stripStrictNullOptionals(
+        {
+            command: "list",
+            cwd: null,
+            limit: null,
+            mode: null,
+            nullableNote: null,
+            tags: [{ key: "env", val: null }],
+        },
+        originalSchema,
+    );
+    deq(stripped, {
+        command: "list",
+        nullableNote: null,
+        tags: [{ key: "env" }],
+    });
+
+    // Preserves null inside additionalProperties maps (like env: { FOO: null })
+    const envSchema: JsonObject = {
+        type: "object",
+        required: ["command"],
+        properties: {
+            command: { type: "string" },
+            cwd: { type: "string" },
+            env: { type: "object", additionalProperties: { type: ["string", "null"] } },
+        },
+    };
+    deq(
+        stripStrictNullOptionals(
+            { command: "echo hi", cwd: null, env: { FOO: null, BAR: "1" } },
+            envSchema,
+        ),
+        { command: "echo hi", env: { FOO: null, BAR: "1" } },
+    );
+
+    // End-to-end StepRunner integration: strict-mode null padding passes Ajv and reaches tool executor cleanly
+    const receivedArgs: unknown[] = [];
+    const strictClosedTool: DriverToolDescriptor = {
+        name: "ds_task_manage",
+        description: "Manage tasks",
+        source: "bridge",
+        inputSchema: {
+            type: "object",
+            additionalProperties: false,
+            required: ["command"],
+            properties: {
+                command: { type: "string", enum: ["list", "create", "close"] },
+                cwd: { type: "string" },
+                task: { type: "string" },
+            },
+        },
+    };
+    const turn = await runTurn(
+        scripted([
+            () => [tc("s1", "ds_task_manage", { command: "list", cwd: null, task: null }), DONE],
+            () => [td("Listed tasks."), DONE],
+        ]),
+        {
+            toolExecutor: mkExec([strictClosedTool], async (_name, args) => {
+                receivedArgs.push(args);
+                return { output: "[]" };
+            }),
+        },
+    );
+    eq(turn.res.status, "completed");
+    deq(receivedArgs, [{ command: "list" }]);
+});
+
+test("Channels: OpenAI (Responses + Chat) and Anthropic send strict: true with 400 fallback caching; Gemini preserves additionalProperties: false", async () => {
+    clearStrictFallbackCache();
+
+    const closedTool: DriverToolDescriptor = {
+        name: "ds_task_manage",
+        description: "Manage tasks",
+        source: "bridge",
+        inputSchema: {
+            type: "object",
+            additionalProperties: false,
+            required: ["command"],
+            properties: {
+                command: { type: "string", enum: ["list", "create", "close"] },
+                cwd: { type: "string", minLength: 1 },
+            },
+        },
+    };
+    const openTool: DriverToolDescriptor = {
+        name: "tool_call",
+        description: "Call deferred tool",
+        source: "bridge",
+        inputSchema: {
+            type: "object",
+            additionalProperties: false,
+            required: ["name"],
+            properties: {
+                name: { type: "string" },
+                arguments: { type: "object" },
+            },
+        },
+    };
+    const nestedClosedTool: DriverToolDescriptor = {
+        name: "ds_file_read",
+        description: "Read files",
+        source: "bridge",
+        inputSchema: {
+            type: "object",
+            additionalProperties: false,
+            properties: {
+                files: {
+                    type: "array",
+                    items: {
+                        type: "object",
+                        additionalProperties: false,
+                        required: ["path"],
+                        properties: { path: { type: "string" } },
+                    },
+                },
+            },
+        },
+    };
+
+    // 1. OpenAI Responses API: sends strict: true for closed tool, omits for open tool, falls back on 400 and caches
+    const oaiRespBodies: JsonObject[] = [];
+    const chOaiResp = mkOai(
+        seqFetch(
+            [
+                () =>
+                    new Response(
+                        JSON.stringify({
+                            error: {
+                                message: "Unknown parameter: 'tools[0].strict'",
+                                type: "invalid_request_error",
+                            },
+                        }),
+                        { status: 400, headers: { "content-type": "application/json" } },
+                    ),
+                () => oaiTextSse("Fallback ok 1"),
+                () => oaiTextSse("Cached non-strict ok 2"),
+            ],
+            oaiRespBodies,
+        ),
+        { baseUrl: "https://proxy-resp.example.test/v1", maxRetries: 0 },
+    );
+    deq(
+        await drain(chOaiResp, {
+            model: "proxy-model-1",
+            tools: [closedTool, openTool],
+        }),
+        [td("Fallback ok 1"), DONE],
+    );
+    eq(oaiRespBodies.length, 2);
+    const respToolsAttempt1 = oaiRespBodies[0]!.tools as Array<Record<string, unknown>>;
+    eq(respToolsAttempt1[0]?.strict, true);
+    deq((respToolsAttempt1[0]?.parameters as JsonObject).required, ["command", "cwd"]);
+    eq(respToolsAttempt1[1]?.strict, undefined);
+    const respToolsAttempt2 = oaiRespBodies[1]!.tools as Array<Record<string, unknown>>;
+    eq(respToolsAttempt2[0]?.strict, undefined);
+    deq(respToolsAttempt2[0]?.parameters, closedTool.inputSchema);
+
+    // Second request to same (baseUrl, model) skips strict immediately (zero extra 400)
+    deq(
+        await drain(chOaiResp, {
+            model: "proxy-model-1",
+            tools: [closedTool, openTool],
+        }),
+        [td("Cached non-strict ok 2"), DONE],
+    );
+    eq(oaiRespBodies.length, 3);
+    eq((oaiRespBodies[2]!.tools as Array<Record<string, unknown>>)[0]?.strict, undefined);
+
+    // 2. OpenAI Chat Completions API: strict inside function + 400 fallback + caching
+    const oaiChatBodies: JsonObject[] = [];
+    const chOaiChat = mkOai(
+        seqFetch(
+            [
+                () =>
+                    new Response(
+                        JSON.stringify({
+                            error: {
+                                message: "strict mode is not supported by this gateway",
+                            },
+                        }),
+                        { status: 400, headers: { "content-type": "application/json" } },
+                    ),
+                () => sseRes([chatD({ content: "Chat fallback 1" }, "stop"), chatSse("[DONE]")]),
+                () => sseRes([chatD({ content: "Chat cached 2" }, "stop"), chatSse("[DONE]")]),
+            ],
+            oaiChatBodies,
+        ),
+        { mode: "chat", baseUrl: "https://proxy-chat.example.test/v1", maxRetries: 0 },
+    );
+    deq(
+        await drain(chOaiChat, {
+            model: "deepseek-chat",
+            tools: [closedTool, openTool],
+        }),
+        [td("Chat fallback 1"), DONE],
+    );
+    eq(oaiChatBodies.length, 2);
+    const chatTools1 = oaiChatBodies[0]!.tools as Array<{ function: Record<string, unknown> }>;
+    eq(chatTools1[0]?.function.strict, true);
+    eq(chatTools1[1]?.function.strict, undefined);
+    const chatTools2 = oaiChatBodies[1]!.tools as Array<{ function: Record<string, unknown> }>;
+    eq(chatTools2[0]?.function.strict, undefined);
+    deq(chatTools2[0]?.function.parameters, closedTool.inputSchema);
+
+    deq(
+        await drain(chOaiChat, {
+            model: "deepseek-chat",
+            tools: [closedTool, openTool],
+        }),
+        [td("Chat cached 2"), DONE],
+    );
+    eq(oaiChatBodies.length, 3);
+    eq(
+        (oaiChatBodies[2]!.tools as Array<{ function: Record<string, unknown> }>)[0]?.function
+            .strict,
+        undefined,
+    );
+
+    // 3. Anthropic Messages API: sends strict: true + strict input_schema, falls back on 400 and caches
+    const antBodies: JsonObject[] = [];
+    const chAnt = mkAnt(
+        seqFetch(
+            [
+                () =>
+                    new Response(
+                        JSON.stringify({
+                            type: "error",
+                            error: {
+                                type: "invalid_request_error",
+                                message: "tools.0.strict: Extra inputs are not permitted",
+                            },
+                        }),
+                        { status: 400, headers: { "content-type": "application/json" } },
+                    ),
+                () => antTextSse("Ant fallback 1"),
+                () => antTextSse("Ant cached 2"),
+            ],
+            antBodies,
+        ),
+        { baseUrl: "https://proxy-ant.example.test", maxRetries: 0 },
+    );
+    const antChunks1 = await drain(chAnt, {
+        model: "claude-proxy-model",
+        tools: [closedTool, openTool],
+    });
+    ok(antChunks1.some((c) => c.type === "text_delta" && c.delta === "Ant fallback 1"));
+    eq(antBodies.length, 2);
+    const antTools1 = antBodies[0]!.tools as Array<Record<string, unknown>>;
+    eq(antTools1[0]?.strict, true);
+    deq((antTools1[0]?.input_schema as JsonObject).required, ["command", "cwd"]);
+    eq(antTools1[1]?.strict, undefined);
+    const antTools2 = antBodies[1]!.tools as Array<Record<string, unknown>>;
+    eq(antTools2[0]?.strict, undefined);
+    deq(antTools2[0]?.input_schema, closedTool.inputSchema);
+
+    const antChunks2 = await drain(chAnt, {
+        model: "claude-proxy-model",
+        tools: [closedTool, openTool],
+    });
+    ok(antChunks2.some((c) => c.type === "text_delta" && c.delta === "Ant cached 2"));
+    eq(antBodies.length, 3);
+    eq((antBodies[2]!.tools as Array<Record<string, unknown>>)[0]?.strict, undefined);
+
+    // 4. Google Gemini API: preserves additionalProperties: false in parametersJsonSchema
+    const gemBodies: JsonObject[] = [];
+    const chGem = mkGem(seqFetch([() => gemTextSse("Gem schema ok")], gemBodies));
+    deq(
+        await drain(chGem, {
+            model: "gemini-2.5-pro",
+            tools: [nestedClosedTool],
+        }),
+        [td("Gem schema ok"), DONE],
+    );
+    const gemDecl = (
+        gemBodies[0]!.tools as Array<{
+            functionDeclarations: Array<{ parametersJsonSchema?: JsonObject }>;
+        }>
+    )[0]!.functionDeclarations[0]!.parametersJsonSchema;
+    eq(gemDecl?.additionalProperties, false);
+    const gemNested = (gemDecl?.properties as Record<string, { items?: JsonObject }>).files?.items;
+    eq(gemNested?.additionalProperties, false);
 });

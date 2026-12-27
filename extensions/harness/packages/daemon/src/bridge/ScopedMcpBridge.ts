@@ -12,6 +12,19 @@ import * as P from "./PolicyGuard.js";
 import * as T from "./ToolCatalog.js";
 const { asString, compactObj, formatErrorMessage, isRecord, setBoundedMapEntry } = Core;
 const MAX_DEFERRED_SESSIONS = 256;
+const MAX_APPENDED_SCHEMA_CHARS = 4_000;
+const INVALID_ARGS_ERR_RE =
+    /tool\.invalidArguments|invalid\s+(?:arguments?|input|params?|parameters?|field|value|memory\s+scope|action|command)|(?:missing|unknown|unexpected)\s+(?:required\s+)?(?:field|property|parameter|argument)|\brequires\s+(?:a\s+|an\s+|non-empty\s+|action\b|view\b|scope\b|"|')|\bmust\s+(?:be|equal|match)\b|failed\s+schema\s+validation|expected\s+"[^"]+"/iu;
+const NON_VALIDATION_ERR_RE =
+    /permission\s+denied|plan\s+mode\s+is\s+read-only|denied\s+by\s+(?:approval|permission)|escapes\s+the\s+permitted|unknown\s+or\s+unavailable\s+instance/iu;
+function isInvalidArgumentsResult(res: Core.DriverToolExecutionResult): boolean {
+    if (!res.isError) return false;
+    if (isRecord(res.raw)) {
+        if (res.raw.code === "tool.invalidArguments") return true;
+        if (isRecord(res.raw.error) && res.raw.error.code === "tool.invalidArguments") return true;
+    }
+    return INVALID_ARGS_ERR_RE.test(res.output) && !NON_VALIDATION_ERR_RE.test(res.output);
+}
 export class ScopedMcpBridge {
     readonly #host: T.ScopedBridgeHost;
     readonly #scopesByToken = new Map<string, T.BridgeScopeGrant>();
@@ -281,6 +294,10 @@ export class ScopedMcpBridge {
                 candidates: cat,
                 totalMatches: cat.length,
                 includeSchemas: false,
+                schemaOmittedNotice:
+                    mode === "deferred"
+                        ? 'inputSchema omitted from catalog listing; call tool_search("<exact_tool_name>") to load matching tools before calling them.'
+                        : 'inputSchema omitted from catalog listing; call tool_search("<exact_tool_name>") to inspect full inputSchema before calling tool_call.',
             });
         }
         const { top, totalMatches } = T.scoreToolsForQuery(all, trimmed);
@@ -296,6 +313,12 @@ export class ScopedMcpBridge {
             candidates: top,
             totalMatches,
             includeSchemas: mode !== "deferred",
+            ...(mode === "deferred"
+                ? {
+                      schemaOmittedNotice:
+                          "Matched tools have been loaded into your active tool list; invoke them directly.",
+                  }
+                : {}),
         });
     }
     async #handleToolCall(
@@ -309,9 +332,9 @@ export class ScopedMcpBridge {
         if (!name) return T.errRes('tool_call requires a non-empty string "name".');
         if (name === T.TOOL_SEARCH_NAME || name === T.TOOL_CALL_NAME)
             return T.errRes(`Recursive invocation of "${name}" via tool_call is not permitted.`);
-        if (!this.listAllAvailableTools(scope).some((t) => t.name === name))
-            return T.errRes(`Unknown or unavailable bridge tool: ${name}`);
-        return this.callToolForScope(
+        const target = this.listAllAvailableTools(scope).find((t) => t.name === name);
+        if (!target) return T.errRes(`Unknown or unavailable bridge tool: ${name}`);
+        const res = await this.callToolForScope(
             scope,
             name,
             (input.arguments ?? {}) as C.JsonValue,
@@ -319,5 +342,21 @@ export class ScopedMcpBridge {
             onProgress,
             options,
         );
+        if (
+            isInvalidArgumentsResult(res) &&
+            isRecord(target.inputSchema) &&
+            !res.output.includes("Expected inputSchema")
+        ) {
+            const schemaJson = JSON.stringify(target.inputSchema);
+            const snippet =
+                schemaJson.length <= MAX_APPENDED_SCHEMA_CHARS
+                    ? schemaJson
+                    : `${schemaJson.slice(0, MAX_APPENDED_SCHEMA_CHARS)}... [truncated]`;
+            return {
+                ...res,
+                output: `${res.output}\n\nExpected inputSchema for "${name}":\n${snippet}`,
+            };
+        }
+        return res;
     }
 }

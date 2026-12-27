@@ -13,6 +13,7 @@ export const ASK_USER_TOOL_DESCRIPTOR: Core.DriverToolDescriptor = {
     description: "Ask the user a clarifying question (optionally with structured choices).",
     inputSchema: {
         type: "object",
+        additionalProperties: false,
         properties: {
             prompt: strProp(),
             header: strProp(),
@@ -20,6 +21,7 @@ export const ASK_USER_TOOL_DESCRIPTOR: Core.DriverToolDescriptor = {
                 type: "array",
                 items: {
                     type: "object",
+                    additionalProperties: false,
                     properties: { id: strProp(), label: strProp(), description: strProp() },
                     required: ["id", "label"],
                 },

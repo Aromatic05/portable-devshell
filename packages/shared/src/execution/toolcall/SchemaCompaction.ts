@@ -2,7 +2,7 @@ import { Input } from "../../util/Input.js";
 import type { JsonValue } from "../../types/Json.js";
 
 export interface CompactModelInputSchemaOptions {
-    /** Strip `additionalProperties: false`, `minLength: 1`, and `minItems: 1`. */
+    /** Strip `minLength: 1` and `minItems: 1` while preserving `additionalProperties: false`. */
     readonly dropRedundantConstraints?: boolean;
     /**
      * Flatten optional `["T", "null"]` unions (and optional nullable `anyOf`) to
@@ -363,7 +363,6 @@ function compactSchemaNodes(
         if (key === "$schema" || key === "title") continue;
         if (stripDefaults && key === "default") continue;
         if (dropRedundant) {
-            if (key === "additionalProperties" && entry === false) continue;
             if (key === "minLength" && entry === 1) continue;
             if (key === "minItems" && entry === 1) continue;
         }
