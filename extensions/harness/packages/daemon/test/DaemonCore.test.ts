@@ -1058,7 +1058,12 @@ describe("Daemon Core: Store, Turns, Streaming, Compaction, Questions & Transpor
         });
         const { threadId: wtId } = await ackOf<{ threadId: string }>("rt");
         sendWs({ type: "subscribe_thread", threadId: wtId });
-        await waitFor(() => rx.some((m) => m.type === "thread_snapshot"));
+        await waitFor(() => rx.some((m) => m.type === "thread_subscribed" && m.threadId === wtId));
+        const snapIdx = rx.findIndex((m) => m.type === "thread_snapshot");
+        const subAckIdx = rx.findIndex(
+            (m) => m.type === "thread_subscribed" && m.threadId === wtId,
+        );
+        ok(snapIdx >= 0 && subAckIdx > snapIdx);
         sendWs({
             type: "command",
             requestId: "rs",
@@ -1082,6 +1087,24 @@ describe("Daemon Core: Store, Turns, Streaming, Compaction, Questions & Transpor
                     ),
             ),
         );
+        // Re-subscribing with latest cursor (0 missed events) must still emit explicit thread_subscribed ack
+        const helloOk = rx.find((m) => m.type === "hello_ok") as Extract<
+            WsServerMessage,
+            { type: "hello_ok" }
+        >;
+        const rxBeforeResub = rx.length;
+        sendWs({ type: "unsubscribe_thread", threadId: wtId });
+        sendWs({
+            type: "subscribe_thread",
+            threadId: wtId,
+            cursor: { eventLogId: helloOk.eventLogId, seq: orch.store.latestSeq },
+        });
+        await waitFor(() =>
+            rx
+                .slice(rxBeforeResub)
+                .some((m) => m.type === "thread_subscribed" && m.threadId === wtId),
+        );
+        ok(!rx.slice(rxBeforeResub).some((m) => m.type === "thread_snapshot"));
         ws.close();
         const badCli = new HarnessClient({
             baseUrl: st.url,

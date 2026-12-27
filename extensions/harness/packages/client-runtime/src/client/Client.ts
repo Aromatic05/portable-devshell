@@ -21,7 +21,6 @@ import {
     applyThreadSnapshot,
     prependOlderThreadItems,
     removeThreadDetail,
-    resolveEventThreadId,
 } from "../state/ThreadReducer.js";
 import {
     createInitialHarnessClientState,
@@ -577,27 +576,10 @@ export class HarnessClient extends HarnessRestClient {
             }
             this.updateState(next);
             if (this.state.needsResync && !this.resyncRequested) this.resync();
+        } else if (message.type === "thread_subscribed") {
+            this.updateState(markThreadSubscribed(this.state, message.threadId));
         } else if (message.type === "event_delta" && message.events.length > 0) {
-            let baseState = this.state;
-            if (this.transportMode !== "devshell-rpc") {
-                const activeId = baseState.activeThreadId;
-                const activeDetail =
-                    activeId !== undefined ? baseState.threadDetails[activeId] : undefined;
-                if (activeId !== undefined && activeDetail?.unsubscribed === true) {
-                    const isThreadReplay = message.events.some((e) => {
-                        if (resolveEventThreadId(e) !== activeId) return false;
-                        return (
-                            e.event.type === "item.appended" ||
-                            e.event.type === "item.delta" ||
-                            (baseState.shellHydrated && e.seq <= baseState.shellSeq)
-                        );
-                    });
-                    if (isThreadReplay) {
-                        baseState = markThreadSubscribed(baseState, activeId);
-                    }
-                }
-            }
-            const next = applyEventEnvelopes(baseState, message.events);
+            const next = applyEventEnvelopes(this.state, message.events);
             for (const envelope of message.events) {
                 if (envelope.event.type === "thread.deleted") {
                     this.dropThreadCache(envelope.event.threadId);

@@ -22,6 +22,7 @@ export type WsServerMessage =
       }
     | { type: "shell_snapshot"; snapshot: ShellSnapshot }
     | { type: "thread_snapshot"; snapshot: ThreadDetailSnapshot }
+    | { readonly type: "thread_subscribed"; readonly threadId: string }
     | { type: "event_delta"; events: StoredEventEnvelope[] }
     | { type: "command_ack"; requestId: string; result?: JsonValue }
     | {

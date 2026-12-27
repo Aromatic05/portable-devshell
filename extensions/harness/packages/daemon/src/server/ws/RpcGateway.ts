@@ -86,7 +86,10 @@ async function handleWsMessage(
     } else if (msg.type === "subscribe_thread" && reqHello()) {
         const sub = await hub.resolveThreadSub(msg.threadId, msg.cursor);
         if (sub.snapshot) hub.sendWs(s, { type: "thread_snapshot", snapshot: sub.snapshot });
-        if (sub.snapshot || sub.events) s.subscribedThreads.add(msg.threadId);
+        if (sub.snapshot || sub.events) {
+            s.subscribedThreads.add(msg.threadId);
+            hub.sendWs(s, { type: "thread_subscribed", threadId: msg.threadId });
+        }
         if (sub.events?.length) hub.sendWsChunked(s, sub.events);
     } else if (msg.type === "unsubscribe_thread" && reqHello()) {
         s.subscribedThreads.delete(msg.threadId);

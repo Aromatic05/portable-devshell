@@ -333,7 +333,9 @@ export abstract class BaseHarnessTransport<
 }
 
 const WS_SERVER_TYPES = new Set(
-    "hello_ok shell_snapshot thread_snapshot event_delta command_ack command_error pong".split(" "),
+    "hello_ok shell_snapshot thread_snapshot thread_subscribed event_delta command_ack command_error pong".split(
+        " ",
+    ),
 );
 
 function extractMessageData(event: unknown): string | undefined {
@@ -518,6 +520,13 @@ export class ConnectionSupervisor extends BaseHarnessTransport<ConnectionSupervi
             return;
         const msg = parsed as WsServerMessage;
         if (msg.type === "hello_ok") return this.completeHelloOk(msg);
+        if (msg.type === "thread_subscribed") {
+            if (typeof msg.threadId === "string") {
+                this.options.onThreadSubscribed?.(msg.threadId);
+            }
+            this.options.onMessage?.(msg);
+            return;
+        }
         if (
             msg.type === "pong" &&
             this.activeProbe &&

@@ -52,27 +52,29 @@ export async function* withStreamIdleTimeout<T>(
             timer.unref?.();
             signal.addEventListener("abort", onAbort, { once: true });
 
-            iterator.next().then(
-                (result) => finish(() => resolve(result)),
-                (err: unknown) => {
-                    finish(() => {
-                        if (signal.aborted) {
-                            reject(E.createAbortError(signal, ABORT_MSG));
-                        } else if (timedOut) {
-                            const reason = abortController?.signal.reason;
-                            reject(
-                                reason instanceof Error
-                                    ? reason
-                                    : new E.StreamInterruptedError(
-                                          `Model stream timed out after ${resolvedMs}ms waiting for next chunk`,
-                                      ),
-                            );
-                        } else {
-                            reject(err);
-                        }
-                    });
-                },
-            );
+            Promise.resolve()
+                .then(() => iterator.next())
+                .then(
+                    (result) => finish(() => resolve(result)),
+                    (err: unknown) => {
+                        finish(() => {
+                            if (signal.aborted) {
+                                reject(E.createAbortError(signal, ABORT_MSG));
+                            } else if (timedOut) {
+                                const reason = abortController?.signal.reason;
+                                reject(
+                                    reason instanceof Error
+                                        ? reason
+                                        : new E.StreamInterruptedError(
+                                              `Model stream timed out after ${resolvedMs}ms waiting for next chunk`,
+                                          ),
+                                );
+                            } else {
+                                reject(err);
+                            }
+                        });
+                    },
+                );
         });
     };
 

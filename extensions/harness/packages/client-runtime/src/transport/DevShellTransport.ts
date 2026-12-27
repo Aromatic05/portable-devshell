@@ -143,15 +143,12 @@ export class DevShellTransport extends BaseHarnessTransport<DevShellTransportOpt
                     return;
                 }
                 const subscribed = result?.snapshot !== undefined || Array.isArray(result?.events);
-                if (result?.snapshot !== undefined) {
-                    this.emitSnapshotAndEvents("thread_snapshot", result.snapshot, result.events);
-                    if (subscribed) this.options.onThreadSubscribed?.(threadId);
-                } else {
-                    if (subscribed) this.options.onThreadSubscribed?.(threadId);
-                    if (result?.events?.length) {
-                        this.emitSnapshotAndEvents("thread_snapshot", undefined, result.events);
-                    }
-                }
+                this.emitSnapshotAndEvents(
+                    "thread_snapshot",
+                    result?.snapshot,
+                    result?.events,
+                    subscribed ? () => this.options.onThreadSubscribed?.(threadId) : undefined,
+                );
             })
             .catch((error: unknown) => {
                 if (this.generation !== generation || !this.desiredConnected) return;
@@ -232,6 +229,7 @@ export class DevShellTransport extends BaseHarnessTransport<DevShellTransportOpt
         kind: "shell_snapshot" | "thread_snapshot",
         snapshot: ShellSnapshot | ThreadDetailSnapshot | undefined,
         events: StoredEventEnvelope[] | undefined,
+        afterSnapshot?: () => void,
     ): void {
         if (snapshot !== undefined) {
             this.options.onMessage?.(
@@ -240,6 +238,7 @@ export class DevShellTransport extends BaseHarnessTransport<DevShellTransportOpt
                     : { type: "thread_snapshot", snapshot: snapshot as ThreadDetailSnapshot },
             );
         }
+        afterSnapshot?.();
         if (events?.length) {
             const filtered = snapshot ? events.filter((e) => e.seq > snapshot.seq) : events;
             if (filtered.length)

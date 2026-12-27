@@ -2143,6 +2143,7 @@ describe("HarnessClient & ConnectionSupervisor", () => {
         const thrA = mkT("thr_a", { title: "Thread A" });
         const thrB = mkT("thr_b", { path: "/a7k2m9/b", title: "Thread B" });
         const thrC = mkT("thr_c", { path: "/a7k2m9/c", title: "Thread C" });
+        const thrD = mkT("thr_d", { path: "/a7k2m9/d", title: "Thread D" });
 
         const ep = new Endpoint({ host: CR.HARNESS_RPC_SERVER_HOST });
         const port = ep.bind(CR.HARNESS_RPC_PORT);
@@ -2150,8 +2151,10 @@ describe("HarnessClient & ConnectionSupervisor", () => {
         let eventSender: Event | undefined;
         let subCountA = 0;
         let subCountC = 0;
+        let subCountD = 0;
         let releaseReplayA!: () => void;
         let releaseSnapC!: () => void;
+        let releaseStaleD!: () => void;
         const waitFor = async (pred: () => boolean) => {
             for (let i = 0; i < 100 && !pred(); i += 1) await sleep(5);
             ok(pred(), "Timed out waiting for condition");
@@ -2171,7 +2174,7 @@ describe("HarnessClient & ConnectionSupervisor", () => {
             };
         });
         rpc.handle("subscribeShell", async () => ({
-            snapshot: mkShell({ seq: 100, threads: [thrA, thrB, thrC] }),
+            snapshot: mkShell({ seq: 100, threads: [thrA, thrB, thrC, thrD] }),
         }));
         rpc.handle("unsubscribeThread", async () => ({ ok: true }));
         rpc.handle("subscribeThread", async (payload) => {
@@ -2226,6 +2229,24 @@ describe("HarnessClient & ConnectionSupervisor", () => {
                     snapshot: mkDetail({ seq: 104, thread: thrC, items: [snapItem] }),
                 };
             }
+            if (tid === "thr_d") {
+                subCountD += 1;
+                if (subCountD === 1) {
+                    return { snapshot: mkDetail({ seq: 100, thread: thrD, items: [] }) };
+                }
+                await new Promise<void>((r) => {
+                    releaseStaleD = r;
+                });
+                const catchupItem = mkItem("assistant_message", "msg_d_109", {
+                    threadId: "thr_d",
+                    seq: 109,
+                    text: "Catchup after stale snapshot",
+                });
+                return {
+                    snapshot: mkDetail({ seq: 98, thread: thrD, items: [] }),
+                    events: [env(109, { type: "item.appended", item: catchupItem }, "thr_d")],
+                };
+            }
             return { snapshot: mkDetail({ seq: 100, thread: thrB, items: [] }) };
         });
 
@@ -2243,15 +2264,18 @@ describe("HarnessClient & ConnectionSupervisor", () => {
             client.connect();
             await waitFor(() => client.getSnapshot().shellHydrated);
 
-            // Hydrate thr_a and thr_c at seq=100, then switch to thr_b so both are cached with unsubscribed=true
+            // Hydrate thr_a, thr_c, and thr_d at seq=100, then switch to thr_b so all are cached with unsubscribed=true
             client.selectThread("thr_a");
             await waitFor(() => client.getSnapshot().threadDetails.thr_a?.seq === 100);
             client.selectThread("thr_c");
             await waitFor(() => client.getSnapshot().threadDetails.thr_c?.seq === 100);
+            client.selectThread("thr_d");
+            await waitFor(() => client.getSnapshot().threadDetails.thr_d?.seq === 100);
             client.selectThread("thr_b");
             await waitFor(() => client.getSnapshot().threadDetails.thr_b?.seq === 100);
             eq(client.getSnapshot().threadDetails.thr_a?.unsubscribed, true);
             eq(client.getSnapshot().threadDetails.thr_c?.unsubscribed, true);
+            eq(client.getSnapshot().threadDetails.thr_d?.unsubscribed, true);
 
             // Race 1 (replay): selectThread("thr_a") -> live shell event seq=105 arrives before subscribeThread resolves
             client.selectThread("thr_a");
@@ -2326,6 +2350,21 @@ describe("HarnessClient & ConnectionSupervisor", () => {
                 detC.items[0].kind === "assistant_message" &&
                     detC.items[0].text === "Snapshot recovered",
             );
+
+            // Race 3 (stale snapshot + catchup events): onThreadSubscribed must run between snapshot and events
+            // so catchup events with seq > existing.seq are applied even when snapshot.seq < existing.seq.
+            client.selectThread("thr_d");
+            await waitFor(() => subCountD === 2);
+            eq(client.getSnapshot().threadDetails.thr_d?.unsubscribed, true);
+            releaseStaleD();
+            await waitFor(() => client.getSnapshot().threadDetails.thr_d?.seq === 109);
+            const detD = client.getSnapshot().threadDetails.thr_d!;
+            eq(detD.unsubscribed, undefined);
+            eq(detD.items.length, 1);
+            ok(
+                detD.items[0].kind === "assistant_message" &&
+                    detD.items[0].text === "Catchup after stale snapshot",
+            );
         } finally {
             client.disconnect();
             eventSender?.close();
@@ -2351,7 +2390,7 @@ describe("HarnessClient & ConnectionSupervisor", () => {
         eq(wsCli.getSnapshot().activeThreadId, undefined);
         eq(wsCli.getSnapshot().threadDetails.thr_a?.unsubscribed, true);
 
-        // Select cached thr_a -> live shell event 105 arrives -> replayed 102/103 arrive -> zero loss
+        // Select cached thr_a -> live shell event 105 arrives before ack -> explicit thread_subscribed ack -> replayed 102/103 arrive -> zero loss
         wsCli.selectThread("thr_a");
         eq(wsCli.getSnapshot().threadDetails.thr_a?.unsubscribed, true);
         sockets[0].recv({
@@ -2366,6 +2405,9 @@ describe("HarnessClient & ConnectionSupervisor", () => {
         });
         eq(wsCli.getSnapshot().shellSeq, 105);
         eq(wsCli.getSnapshot().threadDetails.thr_a?.seq, 100);
+        eq(wsCli.getSnapshot().threadDetails.thr_a?.unsubscribed, true);
+        sockets[0].recv({ type: "thread_subscribed", threadId: "thr_a" });
+        eq(wsCli.getSnapshot().threadDetails.thr_a?.unsubscribed, undefined);
         sockets[0].recv({
             type: "event_delta",
             events: [
@@ -2402,5 +2444,66 @@ describe("HarnessClient & ConnectionSupervisor", () => {
         eq(wsDet.unsubscribed, undefined);
         ok(wsDet.items[0]?.kind === "assistant_message" && wsDet.items[0].text === "WS replay");
         wsCli.disconnect();
+    });
+
+    it("clears plain-WS unsubscribed state via explicit thread_subscribed ack on 0-missed-events thread switch", () => {
+        const thrA = mkT("A", { title: "Thread A" });
+        const thrB = mkT("B", { path: "/a7k2m9/b", title: "Thread B" });
+        const { client, sockets } = mkClient();
+        client.connect();
+        handshake(sockets[0]);
+        sockets[0].recv({
+            type: "shell_snapshot",
+            snapshot: mkShell({ seq: 100, threads: [thrA, thrB] }),
+        });
+
+        // Switch A (seq 100) -> B -> A with 0 missed events
+        client.selectThread("A");
+        sockets[0].recv({
+            type: "thread_snapshot",
+            snapshot: mkDetail({ seq: 100, thread: thrA, items: [] }),
+        });
+        sockets[0].recv({ type: "thread_subscribed", threadId: "A" });
+        eq(client.getSnapshot().threadDetails.A?.seq, 100);
+        eq(client.getSnapshot().threadDetails.A?.unsubscribed, undefined);
+
+        client.selectThread("B");
+        sockets[0].recv({
+            type: "thread_snapshot",
+            snapshot: mkDetail({ seq: 100, thread: thrB, items: [] }),
+        });
+        sockets[0].recv({ type: "thread_subscribed", threadId: "B" });
+        eq(client.getSnapshot().threadDetails.A?.unsubscribed, true);
+
+        client.selectThread("A");
+        eq(client.getSnapshot().threadDetails.A?.unsubscribed, true);
+        // Server confirms subscription with 0 missed events: only thread_subscribed is sent
+        sockets[0].recv({ type: "thread_subscribed", threadId: "A" });
+        eq(client.getSnapshot().threadDetails.A?.unsubscribed, undefined);
+
+        // Subsequent live turn.started and diff.comment_added events apply cleanly to threadDetails["A"]
+        const liveTurn = mkTurn("turn_live_1", "A", { state: "running" });
+        const liveComment = mkDC("dc_live_1", "Check edge case", {
+            threadId: "A",
+            filePath: "src/App.ts",
+            line: 12,
+        });
+        sockets[0].recv({
+            type: "event_delta",
+            events: [
+                env(101, { type: "turn.started", turn: liveTurn }, "A"),
+                env(102, { type: "diff.comment_added", comment: liveComment }, "A"),
+            ],
+        });
+
+        const detA = client.getSnapshot().threadDetails.A!;
+        eq(detA.seq, 102);
+        eq(detA.unsubscribed, undefined);
+        eq(detA.turns.length, 1);
+        eq(detA.turns[0]?.id, "turn_live_1");
+        eq(detA.diffComments.length, 1);
+        eq(detA.diffComments[0]?.id, "dc_live_1");
+        eq(detA.diffComments[0]?.body, "Check edge case");
+        client.disconnect();
     });
 });

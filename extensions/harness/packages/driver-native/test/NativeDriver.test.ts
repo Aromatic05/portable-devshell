@@ -47,6 +47,7 @@ import {
     summarizeForCompaction,
     toStrictToolSchema,
     validateAndCoerceToolArgs,
+    withStreamIdleTimeout,
     WORKSPACE_AUTO_ALLOWED_TOOLS,
     type FetchLike,
     type ModelChannel,
@@ -3826,6 +3827,30 @@ test("Reliability P2-2: SDK streaming channels enforce idleTimeoutMs across Open
         [recRun.res.status, recRun.res.assistantText],
         ["completed", "Recovered after idle timeout."],
     );
+
+    // Synchronous throw from iterator.next() still rejects cleanly and removes abort listener / clears timer
+    const syncAc = new AbortController();
+    let removedAbortListener = false;
+    const origRemove = syncAc.signal.removeEventListener.bind(syncAc.signal);
+    syncAc.signal.removeEventListener = ((...args: Parameters<typeof origRemove>) => {
+        if (args[0] === "abort") removedAbortListener = true;
+        return origRemove(...args);
+    }) as typeof origRemove;
+    const syncThrowIterable: AsyncIterable<string> = {
+        [Symbol.asyncIterator]() {
+            return {
+                next() {
+                    throw new Error("sync next boom");
+                },
+            };
+        },
+    };
+    await assert.rejects(async () => {
+        for await (const _chunk of withStreamIdleTimeout(syncThrowIterable, 500, syncAc.signal)) {
+            // unreachable
+        }
+    }, /sync next boom/u);
+    eq(removedAbortListener, true);
 });
 
 test("Reliability P2-3: OpenAI Chat Completions HTTP 200 empty 0-chunk stream throws retryable ModelProviderError", async () => {
