@@ -737,6 +737,14 @@ describe("HarnessClient & ConnectionSupervisor", () => {
             branches: [{ name: "main", current: true }],
         };
         const memRes = { memories: [mkMem("mem_1", { scope: "project", projectId: "proj_1" })] };
+        const olderItemsRes = {
+            items: [
+                mkItem("user_message", "it_1", { seq: 10, text: "msg-10" }),
+                mkItem("user_message", "it_2", { seq: 12, text: "msg-12" }),
+            ],
+            hasMore: false,
+            oldestSeq: 10,
+        };
         const routes: Array<[string, unknown]> = [
             ["/api/health", { ok: true, version: "0.1.0", eventLogId: "log_1" }],
             ["/api/threads/search", { threads: [mkT("thr_search")] }],
@@ -745,9 +753,19 @@ describe("HarnessClient & ConnectionSupervisor", () => {
             ["/api/attachments", attRes],
             ["/api/threads/thr_1/exec", { stdout: "ok\n", stderr: "", exitCode: 0 }],
             ["/api/fs/dirs", dirData],
+            ["/vcs/commit-message", { message: "feat: enhance" }],
             ["/vcs/commit", { ok: true, summary: "Committed changes", commitHash: "abc1234" }],
+            ["/vcs/push", { ok: true, summary: "pushed" }],
+            ["/vcs/pr", { ok: true, summary: "opened", prUrl: "https://example/pr/1" }],
             ["/vcs/", { ok: true, summary: "Updated working tree" }],
             ["/api/threads/thr_1/vcs", vcsRes],
+            ["/api/threads/thr_1/items?beforeSeq=12&limit=50", olderItemsRes],
+            [
+                "/api/threads/thr_1/ports",
+                {
+                    ports: [{ port: 3000, pid: 42, command: "vite", url: "http://127.0.0.1:3000" }],
+                },
+            ],
             ["/diff", diffData],
             ["/api/threads/thr_1", mkDetail()],
             ["/api/memories", memRes],
@@ -758,7 +776,7 @@ describe("HarnessClient & ConnectionSupervisor", () => {
             return hit ? jsonResp(hit[1]) : jsonResp({}, 404, "not found");
         };
 
-        const client = new CR.HarnessClient({
+        const { client, sockets } = mkClient({
             baseUrl: `${BASE}/`,
             getToken: () => "tok_123",
             fetch: mockFetch,
@@ -795,25 +813,66 @@ describe("HarnessClient & ConnectionSupervisor", () => {
             (await client.readWorkspaceFile("thr_1", "src/Client.ts")).content,
             "export class HarnessClient {}",
         );
-        const att = await client.uploadAttachment({
-            name: "screen.png",
-            mimeType: "image/png",
-            dataBase64: "iVBORw0KGgo=",
-        });
-        eq(att.id, "att_1");
+        eq(
+            (
+                await client.uploadAttachment({
+                    name: "screen.png",
+                    mimeType: "image/png",
+                    dataBase64: "iVBORw0KGgo=",
+                })
+            ).id,
+            "att_1",
+        );
         deq(await client.runTerminalCommand("thr_1", "pnpm test"), {
             stdout: "ok\n",
             stderr: "",
             exitCode: 0,
         });
-        const dir = await client.browseDirectory({
-            instance: "local",
-            path: "/workspace",
-            includeHidden: true,
-        });
-        eq(dir.entries.length, 1);
+        eq(
+            (
+                await client.browseDirectory({
+                    instance: "local",
+                    path: "/workspace",
+                    includeHidden: true,
+                })
+            ).entries.length,
+            1,
+        );
         eq((await client.getVcsStatus("thr_1")).currentBranch, "main");
         eq((await client.getThreadDiff("thr_1", "origin/main")).files.length, 1);
+        deq(
+            (await client.getThreadPorts("thr_1")).map((p) => p.port),
+            [3000],
+        );
+
+        client.connect();
+        sockets[0].open();
+        client.selectThread("thr_1");
+        sockets[0].recv({
+            type: "thread_snapshot",
+            snapshot: mkDetail({
+                seq: 20,
+                items: [
+                    mkItem("user_message", "it_2", { seq: 12, text: "msg-12" }),
+                    mkItem("user_message", "it_3", { seq: 13, text: "msg-13" }),
+                ],
+                hasMoreItems: true,
+                oldestItemSeq: 12,
+                preparedCompactionReady: true,
+            }),
+        });
+        const older = await client.loadOlderItems("thr_1", 12, 50);
+        const det = client.getSnapshot().threadDetails.thr_1!;
+        deq(
+            [
+                older.hasMore,
+                older.oldestSeq,
+                det.items.map((i) => i.id),
+                det.hasMoreItems,
+                det.oldestItemSeq,
+            ],
+            [false, 10, ["it_1", "it_2", "it_3"], false, 10],
+        );
 
         calls.length = 0;
         const okTree = { ok: true, summary: "Updated working tree" };
@@ -832,26 +891,38 @@ describe("HarnessClient & ConnectionSupervisor", () => {
         });
         await client.commitThreadChanges("thr_1", "fix: stage all", true);
         await client.commitThreadChanges("thr_1", "fix: staged only", false);
+        eq((await client.pushThreadChanges("thr_1")).summary, "pushed");
+        eq(
+            (await client.createPullRequest("thr_1", { title: "PR", draft: true })).prUrl,
+            "https://example/pr/1",
+        );
+        eq((await client.generateCommitMessage("thr_1")).message, "feat: enhance");
 
-        const actual = calls.map((c) => [
-            c.method,
-            c.url.replace(`${BASE}/api/threads/`, ""),
-            c.body ? JSON.parse(c.body) : undefined,
-        ]);
         const v = (m: string, p: string, b?: unknown) => [m, p, b];
-        deq(actual, [
-            v("GET", "thr_1/diff?ignoreWhitespace=1"),
-            v("GET", "thr_1/diff?baseRef=origin%2Fmain&ignoreWhitespace=1"),
-            v("GET", "thr_1/diff"),
-            v("POST", "thr%2F1/vcs/stage", { paths: ["src/a.ts", "src/b.ts"] }),
-            v("POST", "thr_1/vcs/stage", {}),
-            v("POST", "thr_1/vcs/unstage", { paths: ["src/a.ts"] }),
-            v("POST", "thr_1/vcs/unstage", {}),
-            v("POST", "thr_1/vcs/discard", { paths: ["src/a.ts"] }),
-            v("POST", "thr_1/vcs/commit", { message: "feat: add vcs helpers" }),
-            v("POST", "thr_1/vcs/commit", { message: "fix: stage all", stageAll: true }),
-            v("POST", "thr_1/vcs/commit", { message: "fix: staged only", stageAll: false }),
-        ]);
+        deq(
+            calls.map((c) => [
+                c.method,
+                c.url.replace(`${BASE}/api/threads/`, ""),
+                c.body ? JSON.parse(c.body) : undefined,
+            ]),
+            [
+                v("GET", "thr_1/diff?ignoreWhitespace=1"),
+                v("GET", "thr_1/diff?baseRef=origin%2Fmain&ignoreWhitespace=1"),
+                v("GET", "thr_1/diff"),
+                v("POST", "thr%2F1/vcs/stage", { paths: ["src/a.ts", "src/b.ts"] }),
+                v("POST", "thr_1/vcs/stage", {}),
+                v("POST", "thr_1/vcs/unstage", { paths: ["src/a.ts"] }),
+                v("POST", "thr_1/vcs/unstage", {}),
+                v("POST", "thr_1/vcs/discard", { paths: ["src/a.ts"] }),
+                v("POST", "thr_1/vcs/commit", { message: "feat: add vcs helpers" }),
+                v("POST", "thr_1/vcs/commit", { message: "fix: stage all", stageAll: true }),
+                v("POST", "thr_1/vcs/commit", { message: "fix: staged only", stageAll: false }),
+                v("POST", "thr_1/vcs/push", {}),
+                v("POST", "thr_1/vcs/pr", { title: "PR", draft: true }),
+                v("POST", "thr_1/vcs/commit-message", {}),
+            ],
+        );
+        client.disconnect();
     });
 
     it("guards memory hydration, background thread switch, ghost children, stale snapshots, and reducer immutability", async () => {
@@ -1052,47 +1123,17 @@ describe("HarnessClient & ConnectionSupervisor", () => {
         const td = () => st.threadDetails.thr_1;
         const app = (seq: number, ev: C.HarnessEvent, tid?: string, pid?: string) =>
             (st = CR.applyEventEnvelope(st, env(seq, ev, tid, "log_v1", pid)));
-        const tApp = (seq: number, ev: C.HarnessEvent) => app(seq, ev, "thr_1");
+        let seq = 10;
+        const step = (
+            ev: C.HarnessEvent,
+            check: () => void,
+            tid: string | null = "thr_1",
+            pid?: string,
+        ) => {
+            app(++seq, ev, tid ?? undefined, pid);
+            check();
+        };
         const q1Turn = mkTurn("turn_q1", "thr_1", { state: "queued", inputText: "Follow up" });
-        tApp(11, { type: "turn.queued", turn: q1Turn });
-        eq(td().queuedTurns.length, 2);
-        eq(st.threads.thr_1.runState, "running");
-        eq(st.threads.thr_1.lastTurnId, "turn_active");
-        eq(CR.getTurnState(td(), "turn_q1"), "queued");
-        eq(CR.getTurnState(td(), "missing"), undefined);
-        eq(CR.getTurnState(undefined, "turn_q1"), undefined);
-        const dqEdit: C.HarnessEvent = {
-            type: "turn.dequeued",
-            threadId: "thr_1",
-            turnId: "turn_q1",
-            reason: "edited",
-            newInputText: "Edited",
-        };
-        tApp(12, dqEdit);
-        eq(td().queuedTurns.find((t) => t.id === "turn_q1")?.inputText, "Edited");
-        const dqCan: C.HarnessEvent = {
-            type: "turn.dequeued",
-            threadId: "thr_1",
-            turnId: "turn_q0",
-            reason: "cancelled",
-        };
-        tApp(13, dqCan);
-        deq(ids(td().queuedTurns), ["turn_q1"]);
-        tApp(14, {
-            type: "turn.started",
-            turn: { ...q1Turn, state: "running", inputText: "Edited" },
-        });
-        eq(td().queuedTurns.length, 0);
-        eq(CR.getTurnState(td(), "turn_q1"), "running");
-        const rbEv: C.HarnessEvent = {
-            type: "thread.rolled_back",
-            threadId: "thr_1",
-            targetTurnId: "turn_active",
-            removedTurnIds: ["turn_2", "turn_q1"],
-            removedItemIds: ["item_2"],
-        };
-        tApp(15, rbEv);
-        deq([ids(td().turns), ids(td().items)], [["turn_active"], ["item_1"]]);
         const diffF: C.DiffFileRecord[] = [
             {
                 path: "src/P.ts",
@@ -1102,45 +1143,12 @@ describe("HarnessClient & ConnectionSupervisor", () => {
                 patch: "@@ -1 +1 @@",
             },
         ];
-        tApp(16, { type: "diff.updated", threadId: "thr_1", files: diffF });
-        deq(td().diff, diffF);
-        const resC: C.HarnessEvent = {
-            type: "diff.comment_resolved",
-            threadId: "thr_1",
-            commentId: "dc_1",
-            resolved: true,
-        };
-        tApp(17, resC);
-        eq(td().diffComments[0].resolved, true);
         const claudeD = mkDrv("drv_claude", "claude", {
             name: "Claude",
             caps: { steer: false, disableBuiltinTools: false },
             version: "2.1.0",
         });
-        app(18, { type: "drivers.updated", drivers: [claudeD] });
-        eq(st.drivers[0].config.id, "drv_claude");
         const rule2 = { ...sessRule, id: "rule_s2", pattern: "pnpm build" };
-        const permT: C.HarnessEvent = {
-            type: "permissions.updated",
-            threadId: "thr_1",
-            approvalProfile: "workspace-auto",
-            boundary,
-            rules: [rule2],
-        };
-        tApp(19, permT);
-        eq(st.threads.thr_1.approvalProfile, "workspace-auto");
-        deq([st.threads.thr_1.capabilityBoundary, td().permissionRules], [boundary, [rule2]]);
-        app(
-            20,
-            { type: "permissions.updated", projectId: "proj_1", rules: [projRule] },
-            undefined,
-            "proj_1",
-        );
-        deq(st.projects.proj_1.approvalRules, [projRule]);
-        app(21, { type: "favorites.updated", favoriteModels: [fav2] });
-        deq(st.favoriteModels, [fav2]);
-        tApp(22, { type: "thread.commands_updated", threadId: "thr_1", commands: [skill1] });
-        deq(td().availableCommands, [skill1]);
         const insts: C.InstanceStatusEntry[] = [
             {
                 name: "local",
@@ -1151,29 +1159,156 @@ describe("HarnessClient & ConnectionSupervisor", () => {
             },
             { name: "gpu-box", ready: false, kind: "ssh" },
         ];
-        app(23, { type: "instances.updated", instances: insts, controlConnected: false });
-        deq(
-            [st.controlConnected, st.instances.length, st.instances[0].homeDirectory],
-            [false, 2, "/home/dev"],
+        const expires = "2026-01-01T00:05:00.000Z";
+        step({ type: "turn.queued", turn: q1Turn }, () =>
+            deq(
+                [
+                    td().queuedTurns.length,
+                    st.threads.thr_1.runState,
+                    st.threads.thr_1.lastTurnId,
+                    CR.getTurnState(td(), "turn_q1"),
+                    CR.getTurnState(td(), "missing"),
+                    CR.getTurnState(undefined, "turn_q1"),
+                ],
+                [2, "running", "turn_active", "queued", undefined, undefined],
+            ),
         );
-        const usageEv: C.HarnessEvent = {
-            type: "thread.usage_updated",
-            threadId: "thr_1",
-            contextWindow: 200_000,
-            totalTokens: 12_500,
-            latestInputTokens: 10_000,
-            latestCachedTokens: 4_000,
-            latestOutputTokens: 2_500,
-        };
-        tApp(24, usageEv);
-        const u = st.threads.thr_1;
-        deq([u.contextWindow, u.totalTokens, u.latestCachedTokens], [200_000, 12_500, 4_000]);
-        tApp(25, { type: "thread.deleted", threadId: "thr_1" });
-        deq(
-            [st.threads.thr_1, td(), st.pendingApprovals.appr_1, st.activeThreadId],
-            [undefined, undefined, undefined, undefined],
+        step(
+            {
+                type: "turn.dequeued",
+                threadId: "thr_1",
+                turnId: "turn_q1",
+                reason: "edited",
+                newInputText: "Edited",
+            },
+            () => eq(td().queuedTurns.find((t) => t.id === "turn_q1")?.inputText, "Edited"),
         );
-        ok(st.threads.thr_2 && st.pendingApprovals.appr_2);
+        step(
+            { type: "turn.dequeued", threadId: "thr_1", turnId: "turn_q0", reason: "cancelled" },
+            () => deq(ids(td().queuedTurns), ["turn_q1"]),
+        );
+        step(
+            { type: "turn.started", turn: { ...q1Turn, state: "running", inputText: "Edited" } },
+            () => deq([td().queuedTurns.length, CR.getTurnState(td(), "turn_q1")], [0, "running"]),
+        );
+        step(
+            {
+                type: "thread.rolled_back",
+                threadId: "thr_1",
+                targetTurnId: "turn_active",
+                removedTurnIds: ["turn_2", "turn_q1"],
+                removedItemIds: ["item_2"],
+            },
+            () => deq([ids(td().turns), ids(td().items)], [["turn_active"], ["item_1"]]),
+        );
+        step({ type: "diff.updated", threadId: "thr_1", files: diffF }, () =>
+            deq(td().diff, diffF),
+        );
+        step(
+            { type: "diff.comment_resolved", threadId: "thr_1", commentId: "dc_1", resolved: true },
+            () => eq(td().diffComments[0].resolved, true),
+        );
+        step(
+            { type: "drivers.updated", drivers: [claudeD] },
+            () => eq(st.drivers[0].config.id, "drv_claude"),
+            null,
+        );
+        step(
+            {
+                type: "permissions.updated",
+                threadId: "thr_1",
+                approvalProfile: "workspace-auto",
+                boundary,
+                rules: [rule2],
+            },
+            () =>
+                deq(
+                    [
+                        st.threads.thr_1.approvalProfile,
+                        st.threads.thr_1.capabilityBoundary,
+                        td().permissionRules,
+                    ],
+                    ["workspace-auto", boundary, [rule2]],
+                ),
+        );
+        step(
+            { type: "permissions.updated", projectId: "proj_1", rules: [projRule] },
+            () => deq(st.projects.proj_1.approvalRules, [projRule]),
+            null,
+            "proj_1",
+        );
+        step(
+            { type: "favorites.updated", favoriteModels: [fav2] },
+            () => deq(st.favoriteModels, [fav2]),
+            null,
+        );
+        step({ type: "thread.commands_updated", threadId: "thr_1", commands: [skill1] }, () =>
+            deq(td().availableCommands, [skill1]),
+        );
+        step(
+            { type: "instances.updated", instances: insts, controlConnected: false },
+            () =>
+                deq(
+                    [st.controlConnected, st.instances.length, st.instances[0].homeDirectory],
+                    [false, 2, "/home/dev"],
+                ),
+            null,
+        );
+        step(
+            {
+                type: "thread.usage_updated",
+                threadId: "thr_1",
+                contextWindow: 200_000,
+                totalTokens: 12_500,
+                latestInputTokens: 10_000,
+                latestCachedTokens: 4_000,
+                latestOutputTokens: 2_500,
+                promptCacheExpiresAt: expires,
+            },
+            () => {
+                const u = st.threads.thr_1;
+                deq(
+                    [u.contextWindow, u.totalTokens, u.latestCachedTokens, u.promptCacheExpiresAt],
+                    [200_000, 12_500, 4_000, expires],
+                );
+            },
+        );
+        step({ type: "thread.deleted", threadId: "thr_1" }, () => {
+            deq(
+                [st.threads.thr_1, td(), st.pendingApprovals.appr_1, st.activeThreadId],
+                [undefined, undefined, undefined, undefined],
+            );
+            ok(st.threads.thr_2 && st.pendingApprovals.appr_2);
+        });
+
+        // Enhanced projection fields: hasMoreItems, oldestItemSeq, preparedCompactionReady, prependOlderThreadItems dedupe
+        const uMsg = (id: string, s: number) =>
+            mkItem("user_message", id, { seq: s, text: `msg-${s}` });
+        const enh = CR.applyThreadSnapshot(
+            CR.applyShellSnapshot(init, mkShell({ seq: 10 })),
+            mkDetail({
+                seq: 20,
+                items: [uMsg("it_2", 12), uMsg("it_3", 13)],
+                hasMoreItems: true,
+                oldestItemSeq: 12,
+                preparedCompactionReady: true,
+            }),
+        );
+        const eD = enh.threadDetails.thr_1!;
+        deq([eD.hasMoreItems, eD.oldestItemSeq, eD.preparedCompactionReady], [true, 12, true]);
+        const prep = CR.prependOlderThreadItems(
+            enh,
+            "thr_1",
+            [uMsg("it_0", 8), uMsg("it_2", 12)],
+            false,
+            8,
+        );
+        const pD = prep.threadDetails.thr_1!;
+        deq(
+            [ids(pD.items), pD.hasMoreItems, pD.oldestItemSeq],
+            [["it_0", "it_2", "it_3"], false, 8],
+        );
+        eq(CR.prependOlderThreadItems(enh, "missing", [uMsg("it_x", 1)], false), enh);
 
         // Wave 2B: globalSettings, bots, botAdapters, toolSurfaceStats
         const adapter: C.BotAdapterDescriptor = {
@@ -1562,6 +1697,18 @@ describe("HarnessClient & ConnectionSupervisor", () => {
             }),
             c.deleteChannelBinding("bnd_1"),
             c.updateThread({ threadId: "thr_1", isBot: false, botPersona: null }),
+            c.forkThread("thr_1", { fromTurnId: "turn_2", sideChat: true, title: "Side" }),
+            c.rollbackThread("thr_1", "turn_2", { restoreFiles: false }),
+            c.rollbackThread("thr_1", "turn_2"),
+            c.editAndResend({
+                threadId: "thr_1",
+                turnId: "turn_1",
+                message: "Updated prompt",
+                restoreFiles: true,
+            }),
+            c.settleThread("thr_1"),
+            c.settleThread("thr_1", true),
+            c.regenerateTitle("thr_1"),
         ];
         const frames = cmds(sockets[0]);
         const expectedTypes = (
@@ -1570,7 +1717,8 @@ describe("HarnessClient & ConnectionSupervisor", () => {
             "thread.send,thread.create,project.create,project.update,driver.refresh_usage,driver.refresh_models,project.open_scratch," +
             "project.init_git,project.clone_git,thread.move_project,thread.fork,thread.clear,vcs.switch_branch,settings.update,settings.reset," +
             "bot.upsert,bot.delete,bot.set_enabled,bot.test,question.answer,trigger.upsert,trigger.set_enabled,trigger.fire,trigger.delete," +
-            "channel_binding.upsert,channel_binding.delete,thread.update"
+            "channel_binding.upsert,channel_binding.delete,thread.update,thread.fork,thread.rollback,thread.rollback,thread.edit_and_resend," +
+            "thread.settle,thread.settle,thread.regenerate_title"
         ).split(",");
         deq(
             frames.map((f) => f.command.type),
@@ -1598,6 +1746,7 @@ describe("HarnessClient & ConnectionSupervisor", () => {
                     ruleLabel: "Allow git status",
                 },
             ],
+            [24, { type: "thread.fork", threadId: "thr_1", title: "Forked" }],
             [
                 33,
                 {
@@ -1611,6 +1760,39 @@ describe("HarnessClient & ConnectionSupervisor", () => {
             [36, { type: "trigger.fire", triggerId: "trg_1", payload: { manual: true } }],
             [37, { type: "trigger.delete", triggerId: "trg_1" }],
             [39, { type: "channel_binding.delete", bindingId: "bnd_1" }],
+            [
+                41,
+                {
+                    type: "thread.fork",
+                    threadId: "thr_1",
+                    fromTurnId: "turn_2",
+                    sideChat: true,
+                    title: "Side",
+                },
+            ],
+            [
+                42,
+                {
+                    type: "thread.rollback",
+                    threadId: "thr_1",
+                    turnId: "turn_2",
+                    restoreFiles: false,
+                },
+            ],
+            [43, { type: "thread.rollback", threadId: "thr_1", turnId: "turn_2" }],
+            [
+                44,
+                {
+                    type: "thread.edit_and_resend",
+                    threadId: "thr_1",
+                    turnId: "turn_1",
+                    message: "Updated prompt",
+                    restoreFiles: true,
+                },
+            ],
+            [45, { type: "thread.settle", threadId: "thr_1" }],
+            [46, { type: "thread.settle", threadId: "thr_1", unsettle: true }],
+            [47, { type: "thread.regenerate_title", threadId: "thr_1" }],
         ];
         for (const [i, exp] of checks) deq(frames[i].command, exp);
         const [bc, bu] = [frames[15].command, frames[40].command];
