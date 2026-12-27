@@ -5,7 +5,8 @@ import { join } from "node:path";
 
 import type * as C from "@portable-devshell/harness-contracts";
 import * as Core from "@portable-devshell/harness-driver-core";
-const { asBoolean, asNumber, asString, compactObj, formatErrorMessage, isRecord } = Core;
+import { z } from "zod";
+const { compactObj, formatErrorMessage, isRecord } = Core;
 export const DEFAULT_USAGE_COOLDOWN_MS = 30 * 60_000;
 export const MIN_USAGE_COOLDOWN_MS = 15 * 60_000;
 export const DEFAULT_USAGE_ERROR_COOLDOWN_MS = 15 * 60_000;
@@ -56,11 +57,32 @@ const HOME_ENV_KEYS =
     "HOME XDG_CONFIG_HOME CLAUDE_CONFIG_DIR CODEX_HOME GEMINI_HOME ANTHROPIC_BASE_URL OPENAI_BASE_URL DEVSHELL_HOME".split(
         " ",
     );
-const VALID_KINDS = new Set(["session", "weekly", "monthly", "other"]);
 const parseTs = (iso?: string) => {
     const ms = iso ? Date.parse(iso) : NaN;
     return Number.isFinite(ms) ? ms : 0;
 };
+export function linkAbortController(
+    timeoutMs: number,
+    timeoutMessage: string,
+    external?: AbortSignal,
+    track?: Set<AbortController>,
+): { controller: AbortController; cleanup: () => void } {
+    const controller = new AbortController();
+    track?.add(controller);
+    const timer = setTimeout(() => controller.abort(new Error(timeoutMessage)), timeoutMs);
+    timer.unref?.();
+    const onAbort = () => controller.abort(external?.reason);
+    if (external?.aborted) controller.abort(external.reason);
+    else external?.addEventListener("abort", onAbort, { once: true });
+    return {
+        controller,
+        cleanup: () => {
+            clearTimeout(timer);
+            external?.removeEventListener("abort", onAbort);
+            track?.delete(controller);
+        },
+    };
+}
 export const writeAtomicJson0600 = (filePath: string, payload: unknown): Promise<void> =>
     Core.writeAtomicFile0600(filePath, `${JSON.stringify(payload, null, 2)}\n`);
 export function computeUsageCredentialHash(
@@ -123,77 +145,59 @@ const sameWindows = (a: readonly C.UsageQuotaWindow[], b: readonly C.UsageQuotaW
             l.windowDurationMins === r.windowDurationMins
         );
     });
-function parseLimits(raw: unknown): C.DriverUsageLimits | undefined {
-    if (!isRecord(raw) || typeof raw.checkedAt !== "string") return undefined;
-    const windows: C.UsageQuotaWindow[] = [];
-    for (const it of Array.isArray(raw.windows) ? raw.windows : []) {
-        if (
-            !isRecord(it) ||
-            typeof it.id !== "string" ||
-            typeof it.label !== "string" ||
-            typeof it.usedPercent !== "number" ||
-            typeof it.remainingPercent !== "number"
-        )
-            continue;
-        windows.push({
-            id: it.id,
-            kind:
-                typeof it.kind === "string" && VALID_KINDS.has(it.kind)
-                    ? (it.kind as C.UsageQuotaWindow["kind"])
-                    : "other",
-            label: it.label,
-            usedPercent: it.usedPercent,
-            remainingPercent: it.remainingPercent,
-            ...compactObj({
-                resetsAt: asString(it.resetsAt),
-                windowDurationMins: asNumber(it.windowDurationMins),
-            }),
-        });
-    }
-    return {
-        checkedAt: raw.checkedAt,
-        windows,
-        source: raw.source === "passive_stream" ? "passive_stream" : "active_probe",
-        ...compactObj({
-            nextAllowedAt: asString(raw.nextAllowedAt),
-            backoffUntil: asString(raw.backoffUntil),
-            unsupported: asBoolean(raw.unsupported),
-            message: asString(raw.message),
-            accountEmail: asString(raw.accountEmail),
-        }),
-    };
-}
-function parseState(raw: unknown): PersistedUsageState | undefined {
-    if (!isRecord(raw)) return undefined;
-    const ce =
-        typeof raw.consecutiveErrors === "number" &&
-        Number.isInteger(raw.consecutiveErrors) &&
-        raw.consecutiveErrors >= 0
-            ? raw.consecutiveErrors
-            : 0;
-    return {
-        consecutiveErrors: ce,
-        ...compactObj({
-            checkedAt: asString(raw.checkedAt),
-            lastSuccessAt: asString(raw.lastSuccessAt),
-            nextAllowedAt: asString(raw.nextAllowedAt),
-            backoffUntil: asString(raw.backoffUntil),
-            limits: parseLimits(raw.limits),
-            source:
-                raw.source === "passive_stream"
-                    ? ("passive_stream" as const)
-                    : raw.source === "active_probe"
-                      ? ("active_probe" as const)
-                      : undefined,
-        }),
-    };
-}
-export const usageLimitsToJson = (limits: C.DriverUsageLimits): C.JsonObject =>
-    JSON.parse(JSON.stringify(limits)) as C.JsonObject;
+const optS = z.string().optional().catch(undefined);
+const optB = z.boolean().optional().catch(undefined);
+const optN = z.number().finite().optional().catch(undefined);
+const srcS = z.enum(["active_probe", "passive_stream"]);
+const winS = z
+    .object({
+        id: z.string(),
+        kind: z.enum(["session", "weekly", "monthly", "other"]).catch("other"),
+        label: z.string(),
+        usedPercent: z.number(),
+        remainingPercent: z.number(),
+        resetsAt: optS,
+        windowDurationMins: optN,
+    })
+    .transform((w) => compactObj(w) as C.UsageQuotaWindow);
+const limitsS = z
+    .object({
+        checkedAt: z.string(),
+        windows: z
+            .array(z.unknown())
+            .catch([])
+            .transform((a) => a.flatMap((x) => (winS.safeParse(x).success ? [winS.parse(x)] : []))),
+        source: srcS.catch("active_probe"),
+        nextAllowedAt: optS,
+        backoffUntil: optS,
+        unsupported: optB,
+        message: optS,
+        accountEmail: optS,
+    })
+    .transform((l) => compactObj(l) as C.DriverUsageLimits);
+const stateS = z
+    .object({
+        consecutiveErrors: z.int().min(0).catch(0),
+        checkedAt: optS,
+        lastSuccessAt: optS,
+        nextAllowedAt: optS,
+        backoffUntil: optS,
+        limits: limitsS.optional().catch(undefined),
+        source: srcS.optional().catch(undefined),
+    })
+    .transform((s) => compactObj(s) as PersistedUsageState);
+const parseState = (raw: unknown): PersistedUsageState | undefined => {
+    const r = stateS.safeParse(raw);
+    return r.success ? r.data : undefined;
+};
 export const usageRefreshResultToJson = (
     driverInstanceId: string,
     r: UsageRefreshResult,
 ): C.JsonValue => JSON.parse(JSON.stringify({ driverInstanceId, ...r })) as C.JsonValue;
+const withQuota = <T extends { limits: C.DriverUsageLimits }>(res: T) => ({
+    ...res,
+    ...compactObj({ quotaSummary: formatQuotaSummary(res.limits) }),
+});
 const attachCooldown = (
     limits: C.DriverUsageLimits,
     st: PersistedUsageState,
@@ -288,11 +292,7 @@ export class UsageQuotaManager {
                 prev.unsupported === nextUnsup
             ) {
                 const attached = attachCooldown(prev, ex!);
-                return {
-                    changed: false,
-                    limits: attached,
-                    ...compactObj({ quotaSummary: formatQuotaSummary(attached) }),
-                };
+                return withQuota({ changed: false, limits: attached });
             }
             const checkedAt = incoming.checkedAt || new Date(this.#now()).toISOString();
             const limits: C.DriverUsageLimits = {
@@ -315,11 +315,7 @@ export class UsageQuotaManager {
                 source: "passive_stream",
                 ...compactObj({ nextAllowedAt: ex?.nextAllowedAt, backoffUntil: ex?.backoffUntil }),
             });
-            return {
-                changed: true,
-                limits,
-                ...compactObj({ quotaSummary: formatQuotaSummary(limits) }),
-            };
+            return withQuota({ changed: true, limits });
         });
     }
     async refreshUsage(
@@ -344,13 +340,12 @@ export class UsageQuotaManager {
                     accountEmail: ex?.limits?.accountEmail,
                 }),
             };
-            return {
+            return withQuota({
                 skipped: true,
                 refreshed: false,
-                reason: "unsupported",
+                reason: "unsupported" as const,
                 limits,
-                ...compactObj({ quotaSummary: formatQuotaSummary(limits) }),
-            };
+            });
         }
         return this.#inFlight.run(hash, () => this.#executeRefresh(hash, config, driver, signal));
     }
@@ -378,33 +373,23 @@ export class UsageQuotaManager {
                 };
                 return {
                     blocked: true as const,
-                    result: {
+                    result: withQuota({
                         skipped: true,
                         refreshed: false,
                         reason: "cooldown" as const,
                         nextAllowedAt,
                         limits,
-                        ...compactObj({
-                            backoffUntil: p?.backoffUntil,
-                            quotaSummary: formatQuotaSummary(limits),
-                        }),
-                    },
+                        ...compactObj({ backoffUntil: p?.backoffUntil }),
+                    }),
                     startedAtMs: nowMs,
                 };
             }
             return { blocked: false as const, startedAtMs: nowMs };
         });
         if (gate.blocked) return gate.result;
-        const ctrl = new AbortController();
-        const timer = setTimeout(
-            () => ctrl.abort(new Error("Usage probe timed out")),
-            this.#probeTimeoutMs,
-        );
-        timer.unref?.();
-        const onAbort = () => ctrl.abort(signal?.reason);
-        signal?.addEventListener("abort", onAbort, { once: true });
+        const h = linkAbortController(this.#probeTimeoutMs, "Usage probe timed out", signal);
         try {
-            const probed = await driver.probeUsage!(config, ctrl.signal);
+            const probed = await driver.probeUsage!(config, h.controller.signal);
             return await this.#hashLocks.run(hash, async () => {
                 const latest = (await this.#readStateAsync(hash)) ?? this.#memoryCache.get(hash);
                 const postMs = this.#now();
@@ -453,13 +438,12 @@ export class UsageQuotaManager {
                     limits,
                     source,
                 });
-                return {
+                return withQuota({
                     skipped: false,
                     refreshed: true,
                     nextAllowedAt,
                     limits,
-                    ...compactObj({ quotaSummary: formatQuotaSummary(limits) }),
-                };
+                });
             });
         } catch (error) {
             return await this.#hashLocks.run(hash, async () =>
@@ -471,8 +455,7 @@ export class UsageQuotaManager {
                 ),
             );
         } finally {
-            clearTimeout(timer);
-            signal?.removeEventListener("abort", onAbort);
+            h.cleanup();
         }
     }
     async #persist(hash: string, state: PersistedUsageState): Promise<void> {
@@ -515,15 +498,15 @@ export class UsageQuotaManager {
             source: limits.source,
             ...compactObj({ lastSuccessAt: p?.lastSuccessAt, backoffUntil }),
         });
-        return {
+        return withQuota({
             skipped: false,
             refreshed: false,
             rateLimited,
             nextAllowedAt,
             error: message,
             limits,
-            ...compactObj({ backoffUntil, quotaSummary: formatQuotaSummary(limits) }),
-        };
+            ...compactObj({ backoffUntil }),
+        });
     }
     async #readStateAsync(hash: string): Promise<PersistedUsageState | undefined> {
         try {

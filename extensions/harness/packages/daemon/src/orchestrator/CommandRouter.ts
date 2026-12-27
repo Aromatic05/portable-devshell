@@ -23,120 +23,150 @@ export interface CommandRouterDeps {
     readonly callbacks: BridgeCallbacks;
     readonly getThreadDiff?: (id: string) => Promise<C.DiffFileRecord[]>;
 }
+type CommandHandlers = {
+    [K in C.HarnessCommand["type"]]: (
+        cmd: Extract<C.HarnessCommand, { type: K }>,
+    ) => C.JsonValue | Promise<C.JsonValue>;
+};
 export async function dispatchHarnessCommand(
     deps: CommandRouterDeps,
     rawCommand: C.HarnessCommand,
 ): Promise<C.JsonValue> {
     const { rt, ws, threads, turns, callbacks } = deps;
     const cmd = validateHarnessCommand(rawCommand);
-    switch (cmd.type) {
-        case "project.create":
-        case "project.update":
-            return threads.handleProjectUpsert(cmd);
-        case "project.delete": {
-            for (const t of rt.store.listThreads({ projectId: cmd.projectId }))
+    const editOrCancelQueued = (
+        c: Extract<
+            C.HarnessCommand,
+            { type: "thread.cancel_queued_turn" | "thread.edit_queued_turn" }
+        >,
+    ): C.JsonValue => {
+        const th = rt.requireThread(c.threadId);
+        const queue = rt.queuedTurnsByThread.get(c.threadId);
+        const idx = queue?.findIndex((e) => e.turn.id === c.turnId) ?? -1;
+        if (!queue || idx === -1)
+            fail(
+                "turn.not_found",
+                `Queued turn "${c.turnId}" not found on thread "${c.threadId}".`,
+            );
+        const isCancel = c.type === "thread.cancel_queued_turn";
+        if (isCancel) {
+            queue.splice(idx, 1);
+            if (!queue.length) rt.queuedTurnsByThread.delete(c.threadId);
+        } else queue[idx]!.turn = { ...queue[idx]!.turn, inputText: c.message };
+        rt.emit(
+            {
+                type: "turn.dequeued",
+                threadId: c.threadId,
+                turnId: c.turnId,
+                reason: isCancel ? "cancelled" : "edited",
+                ...(isCancel ? {} : { newInputText: c.message }),
+            },
+            threadScope(th),
+        );
+        return {
+            threadId: c.threadId,
+            turnId: c.turnId,
+            ...(isCancel ? { cancelled: true } : { edited: true }),
+        };
+    };
+    const mutateDiffComment = (
+        c: Extract<
+            C.HarnessCommand,
+            { type: "diff.resolve_comment" | "diff.edit_comment" | "diff.delete_comment" }
+        >,
+    ): C.JsonValue => {
+        const th = rt.requireThread(c.threadId);
+        const base = { threadId: th.id, commentId: c.commentId };
+        const [ev, extra]: [C.HarnessEvent, Record<string, unknown>] =
+            c.type === "diff.resolve_comment"
+                ? [
+                      { type: "diff.comment_resolved", ...base, resolved: c.resolved },
+                      { resolved: c.resolved },
+                  ]
+                : c.type === "diff.edit_comment"
+                  ? [{ type: "diff.comment_updated", ...base, body: c.body }, { body: c.body }]
+                  : [{ type: "diff.comment_deleted", ...base }, { deleted: true }];
+        rt.emit(ev, threadScope(th));
+        return { ...base, ...extra } as C.JsonValue;
+    };
+    const requireDriver = (id: string) =>
+        rt.store.getDriverConfig(id) ??
+        fail("driver.not_found", `Driver instance "${id}" not found.`);
+    const requireBot = (id: string) =>
+        rt.store.getBotConfig(id) ?? fail("bot.not_found", `Bot "${id}" not found.`);
+    const requireTrigger = (id: string) =>
+        rt.store.getTrigger(id) ?? fail("trigger.not_found", `Trigger "${id}" not found.`);
+    const emitBots = () => rt.emit({ type: "bots.updated", bots: rt.channels.listBotStatuses() });
+    const updateSettings = (settings: C.GlobalSettings): C.JsonValue => {
+        rt.keepAwake.setEnabled(settings.keepAwakeWhileRunning);
+        rt.threadToolSurfaceStats.clear();
+        rt.emit({ type: "settings.updated", settings });
+        return { settings } as unknown as C.JsonValue;
+    };
+    const handlers: CommandHandlers = {
+        "project.create": (c) => threads.handleProjectUpsert(c),
+        "project.update": (c) => threads.handleProjectUpsert(c),
+        "project.delete": async (c) => {
+            for (const t of rt.store.listThreads({ projectId: c.projectId }))
                 await threads.cleanupThreadResources(t);
             rt.emit(
-                { type: "project.deleted", projectId: cmd.projectId },
-                { projectId: cmd.projectId },
+                { type: "project.deleted", projectId: c.projectId },
+                { projectId: c.projectId },
             );
             rt.skillScanner.invalidateCache();
-            return { projectId: cmd.projectId, deleted: true };
-        }
-        case "project.open_scratch":
-            return threads.handleProjectOpenScratch(cmd.instance);
-        case "project.init_git":
-            return threads.createGitProject(cmd.name, cmd.instance, cmd.parentDir);
-        case "project.clone_git":
-            return threads.createGitProject(cmd.name, cmd.instance, cmd.parentDir, cmd.url);
-        case "thread.create":
-            return threads.handleThreadCreate(cmd);
-        case "thread.update":
-            return threads.handleThreadUpdate(cmd);
-        case "thread.delete":
-            return threads.handleThreadDelete(cmd.threadId);
-        case "thread.send":
-            return turns.handleThreadSend(cmd, false);
-        case "thread.cancel_queued_turn":
-        case "thread.edit_queued_turn": {
-            const th = rt.requireThread(cmd.threadId);
-            const queue = rt.queuedTurnsByThread.get(cmd.threadId);
-            const idx = queue?.findIndex((e) => e.turn.id === cmd.turnId) ?? -1;
-            if (!queue || idx === -1)
-                fail(
-                    "turn.not_found",
-                    `Queued turn "${cmd.turnId}" not found on thread "${cmd.threadId}".`,
-                );
-            const isCancel = cmd.type === "thread.cancel_queued_turn";
-            if (isCancel) {
-                queue.splice(idx, 1);
-                if (!queue.length) rt.queuedTurnsByThread.delete(cmd.threadId);
-            } else queue[idx]!.turn = { ...queue[idx]!.turn, inputText: cmd.message };
-            rt.emit(
-                {
-                    type: "turn.dequeued",
-                    threadId: cmd.threadId,
-                    turnId: cmd.turnId,
-                    reason: isCancel ? "cancelled" : "edited",
-                    ...(isCancel ? {} : { newInputText: cmd.message }),
-                },
-                threadScope(th),
-            );
-            return {
-                threadId: cmd.threadId,
-                turnId: cmd.turnId,
-                ...(isCancel ? { cancelled: true } : { edited: true }),
-            };
-        }
-        case "thread.compact":
-            return threads.handleThreadCompact(cmd.threadId);
-        case "thread.abort":
-            return threads.handleThreadAbort(cmd.threadId);
-        case "thread.terminate":
-            return threads.handleThreadTerminate(cmd.threadId, cmd.reason);
-        case "thread.rollback":
-            return threads.handleThreadRollback(cmd.threadId, cmd.turnId, cmd.restoreFiles);
-        case "thread.edit_and_resend": {
-            const th = rt.requireThread(cmd.threadId);
-            const turnList = rt.store.listTurns(cmd.threadId);
-            const idx = turnList.findIndex((t) => t.id === cmd.turnId);
+            return { projectId: c.projectId, deleted: true };
+        },
+        "project.open_scratch": (c) => threads.handleProjectOpenScratch(c.instance),
+        "project.init_git": (c) => threads.createGitProject(c.name, c.instance, c.parentDir),
+        "project.clone_git": (c) =>
+            threads.createGitProject(c.name, c.instance, c.parentDir, c.url),
+        "thread.create": (c) => threads.handleThreadCreate(c),
+        "thread.update": (c) => threads.handleThreadUpdate(c),
+        "thread.delete": (c) => threads.handleThreadDelete(c.threadId),
+        "thread.send": (c) => turns.handleThreadSend(c, false),
+        "thread.cancel_queued_turn": editOrCancelQueued,
+        "thread.edit_queued_turn": editOrCancelQueued,
+        "thread.compact": (c) => threads.handleThreadCompact(c.threadId),
+        "thread.abort": (c) => threads.handleThreadAbort(c.threadId),
+        "thread.terminate": (c) => threads.handleThreadTerminate(c.threadId, c.reason),
+        "thread.rollback": (c) =>
+            threads.handleThreadRollback(c.threadId, c.turnId, c.restoreFiles),
+        "thread.edit_and_resend": async (c) => {
+            const th = rt.requireThread(c.threadId);
+            const turnList = rt.store.listTurns(c.threadId);
+            const idx = turnList.findIndex((t) => t.id === c.turnId);
             if (idx === -1)
-                fail(
-                    "turn.not_found",
-                    `Turn "${cmd.turnId}" not found on thread "${cmd.threadId}".`,
-                );
+                fail("turn.not_found", `Turn "${c.turnId}" not found on thread "${c.threadId}".`);
             if (idx === 0) {
-                if (cmd.restoreFiles === true && !(await ws.isCheckpointRestoreIsolated(th)))
+                if (c.restoreFiles === true && !(await ws.isCheckpointRestoreIsolated(th)))
                     fail(
                         "vcs.rollback_not_isolated",
                         "File restore requires an isolated worktree. Use conversation-only rewind instead.",
                     );
-                await threads.handleThreadClear(cmd.threadId);
+                await threads.handleThreadClear(c.threadId);
             } else {
                 await threads.handleThreadRollback(
-                    cmd.threadId,
+                    c.threadId,
                     turnList[idx - 1]!.id,
-                    cmd.restoreFiles ?? false,
+                    c.restoreFiles ?? false,
                 );
             }
-            return await turns.handleThreadSend(
+            return turns.handleThreadSend(
                 compactObj({
                     type: "thread.send" as const,
-                    threadId: cmd.threadId,
-                    message: cmd.message,
-                    attachments: cmd.attachments,
+                    threadId: c.threadId,
+                    message: c.message,
+                    attachments: c.attachments,
                     mode: "followUp" as const,
                 }),
                 false,
             );
-        }
-        case "thread.switch_driver":
-            return threads.handleThreadSwitchDriver(cmd);
-        case "thread.handoff":
-            return threads.handleThreadHandoff(cmd);
-        case "thread.move_project": {
-            const th = rt.requireThread(cmd.threadId);
-            const proj = rt.requireProject(cmd.projectId);
+        },
+        "thread.switch_driver": (c) => threads.handleThreadSwitchDriver(c),
+        "thread.handoff": (c) => threads.handleThreadHandoff(c),
+        "thread.move_project": (c) => {
+            const th = rt.requireThread(c.threadId);
+            const proj = rt.requireProject(c.projectId);
             if (th.projectId !== proj.id)
                 rt.emitThread({
                     ...th,
@@ -145,182 +175,143 @@ export async function dispatchHarnessCommand(
                     updatedAt: new Date().toISOString(),
                 });
             return { threadId: th.id, projectId: proj.id };
-        }
-        case "thread.fork":
-            return threads.handleThreadFork(cmd);
-        case "thread.settle":
-            return threads.handleThreadSettle(cmd.threadId, cmd.unsettle === true);
-        case "thread.regenerate_title":
-            return threads.handleRegenerateTitle(cmd.threadId);
-        case "thread.clear":
-            return threads.handleThreadClear(cmd.threadId);
-        case "vcs.switch_branch":
-            return ws.handleVcsSwitchBranch(cmd);
-        case "approval.resolve": {
+        },
+        "thread.fork": (c) => threads.handleThreadFork(c),
+        "thread.settle": (c) => threads.handleThreadSettle(c.threadId, c.unsettle === true),
+        "thread.regenerate_title": (c) => threads.handleRegenerateTitle(c.threadId),
+        "thread.clear": (c) => threads.handleThreadClear(c.threadId),
+        "vcs.switch_branch": (c) => ws.handleVcsSwitchBranch(c),
+        "approval.resolve": (c) => {
             const r = rt.approvals.resolveApproval(
-                cmd.approvalId,
-                cmd.decision,
-                cmd.reason,
-                compactObj({ rulePattern: cmd.rulePattern, ruleLabel: cmd.ruleLabel }),
+                c.approvalId,
+                c.decision,
+                c.reason,
+                compactObj({ rulePattern: c.rulePattern, ruleLabel: c.ruleLabel }),
             );
             return { approvalId: r.id, status: r.status };
-        }
-        case "question.answer": {
+        },
+        "question.answer": (c) => {
             const r = rt.questions.answerQuestion(
                 compactObj({
-                    questionId: cmd.questionId,
-                    selectedOptionIds: cmd.selectedOptionIds,
-                    answer: cmd.answer,
-                    attachments: normalizeAttachments(cmd.attachments),
-                    cancelled: cmd.cancelled,
+                    questionId: c.questionId,
+                    selectedOptionIds: c.selectedOptionIds,
+                    answer: c.answer,
+                    attachments: normalizeAttachments(c.attachments),
+                    cancelled: c.cancelled,
                 }),
             );
             return { questionId: r.id, status: r.status };
-        }
-        case "memory.upsert": {
-            const m = callbacks.upsertMemoryRecord(cmd);
+        },
+        "memory.upsert": (c) => {
+            const m = callbacks.upsertMemoryRecord(c);
             return { memoryId: m.id, key: m.key, scope: m.scope };
-        }
-        case "memory.delete":
-            rt.emit({ type: "memory.deleted", memoryId: cmd.memoryId });
-            return { memoryId: cmd.memoryId, deleted: true };
-        case "diff.refresh": {
-            const th = rt.requireThread(cmd.threadId);
+        },
+        "memory.delete": (c) => {
+            rt.emit({ type: "memory.deleted", memoryId: c.memoryId });
+            return { memoryId: c.memoryId, deleted: true };
+        },
+        "diff.refresh": async (c) => {
+            const th = rt.requireThread(c.threadId);
             const files = await (
                 deps.getThreadDiff ? deps.getThreadDiff(th.id) : ws.getThreadDiff(th.id)
             ).catch(() => []);
             rt.emitDiff(th, files);
             return { threadId: th.id, fileCount: files.length };
-        }
-        case "diff.add_comment": {
-            const th = rt.requireThread(cmd.threadId);
+        },
+        "diff.add_comment": async (c) => {
+            const th = rt.requireThread(c.threadId);
             const comment: C.DiffCommentRecord = {
                 id: randomUUID(),
                 threadId: th.id,
-                filePath: cmd.filePath,
-                line: cmd.line,
-                body: cmd.body,
+                filePath: c.filePath,
+                line: c.line,
+                body: c.body,
                 resolved: false,
                 createdAt: new Date().toISOString(),
             };
             rt.emit({ type: "diff.comment_added", comment }, threadScope(th));
-            if (cmd.sendToAgent)
+            if (c.sendToAgent)
                 await turns.handleThreadSend(
                     {
                         type: "thread.send",
                         threadId: th.id,
-                        message: `[Diff Review Comment on ${cmd.filePath}:${cmd.line}]\n${cmd.body}`,
+                        message: `[Diff Review Comment on ${c.filePath}:${c.line}]\n${c.body}`,
                         mode: "followUp",
                     },
                     false,
                 );
             return { commentId: comment.id };
-        }
-        case "diff.resolve_comment":
-        case "diff.edit_comment":
-        case "diff.delete_comment": {
-            const th = rt.requireThread(cmd.threadId);
-            const base = { threadId: th.id, commentId: cmd.commentId };
-            const ev: C.HarnessEvent =
-                cmd.type === "diff.resolve_comment"
-                    ? { type: "diff.comment_resolved", ...base, resolved: cmd.resolved }
-                    : cmd.type === "diff.edit_comment"
-                      ? { type: "diff.comment_updated", ...base, body: cmd.body }
-                      : { type: "diff.comment_deleted", ...base };
-            rt.emit(ev, threadScope(th));
-            return {
-                ...base,
-                ...(cmd.type === "diff.resolve_comment"
-                    ? { resolved: cmd.resolved }
-                    : cmd.type === "diff.edit_comment"
-                      ? { body: cmd.body }
-                      : { deleted: true }),
-            };
-        }
-        case "driver.upsert": {
-            const saved = rt.store.upsertDriverConfig(cmd.config);
+        },
+        "diff.resolve_comment": mutateDiffComment,
+        "diff.edit_comment": mutateDiffComment,
+        "diff.delete_comment": mutateDiffComment,
+        "driver.upsert": async (c) => {
+            const saved = rt.store.upsertDriverConfig(c.config);
             await rt.providerStatus.probeInstance(saved.id);
             return { driverInstanceId: saved.id };
-        }
-        case "driver.delete": {
-            const deleted = rt.store.deleteDriverConfig(cmd.driverInstanceId);
-            await rt.providerStatus.deleteInstance(cmd.driverInstanceId);
-            return { driverInstanceId: cmd.driverInstanceId, deleted };
-        }
-        case "driver.probe":
-        case "driver.refresh_usage":
-        case "driver.refresh_models": {
-            const id = cmd.driverInstanceId;
-            const cfg = id ? rt.store.getDriverConfig(id) : undefined;
-            if (id && !cfg) fail("driver.not_found", `Driver instance "${id}" not found.`);
-            if (cmd.type === "driver.probe") {
-                if (id)
-                    return {
-                        probed: 1,
-                        available: (await rt.providerStatus.probeInstance(id)).available ? 1 : 0,
-                    };
-                const list = await rt.providerStatus.probeAllEnabled();
+        },
+        "driver.delete": async (c) => {
+            const deleted = rt.store.deleteDriverConfig(c.driverInstanceId);
+            await rt.providerStatus.deleteInstance(c.driverInstanceId);
+            return { driverInstanceId: c.driverInstanceId, deleted };
+        },
+        "driver.probe": async (c) => {
+            if (c.driverInstanceId) {
+                requireDriver(c.driverInstanceId);
                 return {
-                    probed: list.filter((d) => d.config.enabled).length,
-                    available: list.filter((d) => d.available).length,
+                    probed: 1,
+                    available: (await rt.providerStatus.probeInstance(c.driverInstanceId)).available
+                        ? 1
+                        : 0,
                 };
             }
-            if (cmd.type === "driver.refresh_usage") {
-                const res = await rt.usageQuota.refreshUsage(cfg!, rt.registry.get(cfg!.driver));
-                if (!res.skipped)
-                    await rt.providerStatus.applyUsageLimits(cfg!, res.limits, res.quotaSummary);
-                return usageRefreshResultToJson(id!, res);
-            }
+            const list = await rt.providerStatus.probeAllEnabled();
             return {
-                driverInstanceId: id!,
-                modelCount: (await rt.providerStatus.refreshModels(id!)).models?.length ?? 0,
+                probed: list.filter((d) => d.config.enabled).length,
+                available: list.filter((d) => d.available).length,
             };
-        }
-        case "favorites.toggle": {
-            const r = rt.store.toggleFavoriteModel(cmd.driverInstanceId, cmd.model);
+        },
+        "driver.refresh_usage": async (c) => {
+            const cfg = requireDriver(c.driverInstanceId);
+            const res = await rt.usageQuota.refreshUsage(cfg, rt.registry.get(cfg.driver));
+            if (!res.skipped)
+                await rt.providerStatus.applyUsageLimits(cfg, res.limits, res.quotaSummary);
+            return usageRefreshResultToJson(c.driverInstanceId, res);
+        },
+        "driver.refresh_models": async (c) => {
+            requireDriver(c.driverInstanceId);
+            return {
+                driverInstanceId: c.driverInstanceId,
+                modelCount:
+                    (await rt.providerStatus.refreshModels(c.driverInstanceId)).models?.length ?? 0,
+            };
+        },
+        "favorites.toggle": (c) => {
+            const r = rt.store.toggleFavoriteModel(c.driverInstanceId, c.model);
             rt.emit({ type: "favorites.updated", favoriteModels: r.favoriteModels });
-            return { added: r.added, driverInstanceId: cmd.driverInstanceId, model: cmd.model };
-        }
-        case "permission.upsert_rule": {
-            const ex = cmd.rule.id ? rt.store.getPermissionRule(cmd.rule.id) : undefined;
+            return { added: r.added, driverInstanceId: c.driverInstanceId, model: c.model };
+        },
+        "permission.upsert_rule": (c) => {
+            const ex = c.rule.id ? rt.store.getPermissionRule(c.rule.id) : undefined;
             const rule = compactObj({
-                id: ex?.id ?? cmd.rule.id ?? randomUUID(),
-                scope: cmd.rule.scope,
-                toolName: cmd.rule.toolName,
-                action: cmd.rule.action,
+                ...c.rule,
+                id: ex?.id ?? c.rule.id ?? randomUUID(),
                 createdAt: ex?.createdAt ?? new Date().toISOString(),
-                projectId: cmd.rule.projectId,
-                threadId: cmd.rule.threadId,
-                pattern: cmd.rule.pattern,
-                label: cmd.rule.label,
             }) as C.PermissionRule;
             rt.store.upsertPermissionRule(rule);
             emitPermissionsForRule(rt, rule.projectId, rule.threadId);
             return { ruleId: rule.id };
-        }
-        case "permission.delete_rule": {
-            const ex = rt.store.getPermissionRule(cmd.ruleId);
-            const deleted = rt.store.deletePermissionRule(cmd.ruleId);
-            emitPermissionsForRule(
-                rt,
-                cmd.projectId ?? ex?.projectId,
-                cmd.threadId ?? ex?.threadId,
-            );
-            return { ruleId: cmd.ruleId, deleted };
-        }
-        case "settings.update":
-        case "settings.reset": {
-            const settings =
-                cmd.type === "settings.update"
-                    ? rt.store.updateGlobalSettings(cmd.patch)
-                    : rt.store.resetGlobalSettings();
-            rt.keepAwake.setEnabled(settings.keepAwakeWhileRunning);
-            rt.threadToolSurfaceStats.clear();
-            rt.emit({ type: "settings.updated", settings });
-            return { settings } as unknown as C.JsonValue;
-        }
-        case "bot.upsert": {
-            const bot = cmd.bot;
+        },
+        "permission.delete_rule": (c) => {
+            const ex = rt.store.getPermissionRule(c.ruleId);
+            const deleted = rt.store.deletePermissionRule(c.ruleId);
+            emitPermissionsForRule(rt, c.projectId ?? ex?.projectId, c.threadId ?? ex?.threadId);
+            return { ruleId: c.ruleId, deleted };
+        },
+        "settings.update": (c) => updateSettings(rt.store.updateGlobalSettings(c.patch)),
+        "settings.reset": () => updateSettings(rt.store.resetGlobalSettings()),
+        "bot.upsert": async (c) => {
+            const bot = c.bot;
             const ex = bot.id ? rt.store.getBotConfig(bot.id) : undefined;
             const record: C.BotConfigRecord = compactObj({
                 ...bot,
@@ -335,40 +326,37 @@ export async function dispatchHarnessCommand(
             const bots = rt.channels.listBotStatuses();
             rt.emit({ type: "bots.updated", bots });
             return { botId: record.id, bots } as unknown as C.JsonValue;
-        }
-        case "bot.delete":
-        case "bot.set_enabled":
-        case "bot.test": {
-            const ex = rt.store.getBotConfig(cmd.botId);
-            if (cmd.type !== "bot.delete" && !ex)
-                fail("bot.not_found", `Bot "${cmd.botId}" not found.`);
-            let extra: Record<string, unknown>;
-            if (cmd.type === "bot.delete") {
-                await rt.channels.removeBot(cmd.botId);
-                const deleted = rt.store.deleteBotConfig(cmd.botId);
-                if (rt.store.deleteChannelBindingsByChannel(cmd.botId) > 0)
-                    rt.emit({
-                        type: "channel_bindings.updated",
-                        bindings: rt.store.listChannelBindings(),
-                    });
-                extra = { deleted };
-            } else if (cmd.type === "bot.set_enabled") {
-                const updated: C.BotConfigRecord = {
-                    ...ex!,
-                    enabled: cmd.enabled,
-                    updatedAt: new Date().toISOString(),
-                };
-                rt.store.upsertBotConfig(updated);
-                await rt.channels.syncBot(updated);
-                extra = { enabled: cmd.enabled };
-            } else {
-                extra = { ...(await rt.channels.testBot(cmd.botId)) };
-            }
-            rt.emit({ type: "bots.updated", bots: rt.channels.listBotStatuses() });
-            return { botId: cmd.botId, ...extra } as unknown as C.JsonValue;
-        }
-        case "trigger.upsert": {
-            const res = callbacks.upsertTriggerRecord(cmd);
+        },
+        "bot.delete": async (c) => {
+            await rt.channels.removeBot(c.botId);
+            const deleted = rt.store.deleteBotConfig(c.botId);
+            if (rt.store.deleteChannelBindingsByChannel(c.botId) > 0)
+                rt.emit({
+                    type: "channel_bindings.updated",
+                    bindings: rt.store.listChannelBindings(),
+                });
+            emitBots();
+            return { botId: c.botId, deleted };
+        },
+        "bot.set_enabled": async (c) => {
+            const updated: C.BotConfigRecord = {
+                ...requireBot(c.botId),
+                enabled: c.enabled,
+                updatedAt: new Date().toISOString(),
+            };
+            rt.store.upsertBotConfig(updated);
+            await rt.channels.syncBot(updated);
+            emitBots();
+            return { botId: c.botId, enabled: c.enabled };
+        },
+        "bot.test": async (c) => {
+            requireBot(c.botId);
+            const res = await rt.channels.testBot(c.botId);
+            emitBots();
+            return { botId: c.botId, ...res } as unknown as C.JsonValue;
+        },
+        "trigger.upsert": (c) => {
+            const res = callbacks.upsertTriggerRecord(c);
             return compactObj({
                 triggerId: res.trigger.id,
                 trigger: res.trigger,
@@ -376,43 +364,39 @@ export async function dispatchHarnessCommand(
                 callbackSecret: res.callbackSecret,
                 callbackPath: res.callbackPath,
             }) as unknown as C.JsonValue;
-        }
-        case "trigger.delete":
-            return callbacks.handleTriggerDelete(cmd.triggerId);
-        case "trigger.set_enabled":
-        case "trigger.fire": {
-            const ex =
-                rt.store.getTrigger(cmd.triggerId) ??
-                fail("trigger.not_found", `Trigger "${cmd.triggerId}" not found.`);
-            if (cmd.type === "trigger.fire") {
-                const res = await rt.eventKernel.fireTriggerNow(cmd.triggerId, cmd.payload);
-                return {
-                    triggerId: res.trigger.id,
-                    fired: res.fired,
-                    triggerCount: res.trigger.triggerCount,
-                };
-            }
-            const { nextFireAt: _prev, ...rest } = ex;
+        },
+        "trigger.delete": (c) => callbacks.handleTriggerDelete(c.triggerId),
+        "trigger.set_enabled": (c) => {
+            const { nextFireAt: _prev, ...rest } = requireTrigger(c.triggerId);
             const updated = compactObj({
                 ...rest,
-                enabled: cmd.enabled,
+                enabled: c.enabled,
                 updatedAt: new Date().toISOString(),
-                nextFireAt: cmd.enabled
-                    ? (ex.nextFireAt ?? computeTriggerInitialNextFireAt(ex.matchers, Date.now()))
+                nextFireAt: c.enabled
+                    ? (_prev ?? computeTriggerInitialNextFireAt(rest.matchers, Date.now()))
                     : undefined,
             }) as C.TriggerRecord;
             rt.store.upsertTrigger(updated);
             callbacks.emitTriggersUpdated(updated.threadId);
             rt.eventKernel.syncTriggers();
             return { triggerId: updated.id, enabled: updated.enabled };
-        }
-        case "channel_binding.upsert":
-            return callbacks.handleChannelBindingUpsert(cmd);
-        case "channel_binding.delete": {
-            const ex = rt.store.getChannelBinding(cmd.bindingId);
-            const deleted = rt.store.deleteChannelBinding(cmd.bindingId);
+        },
+        "trigger.fire": async (c) => {
+            requireTrigger(c.triggerId);
+            const res = await rt.eventKernel.fireTriggerNow(c.triggerId, c.payload);
+            return {
+                triggerId: res.trigger.id,
+                fired: res.fired,
+                triggerCount: res.trigger.triggerCount,
+            };
+        },
+        "channel_binding.upsert": (c) => callbacks.handleChannelBindingUpsert(c),
+        "channel_binding.delete": (c) => {
+            const ex = rt.store.getChannelBinding(c.bindingId);
+            const deleted = rt.store.deleteChannelBinding(c.bindingId);
             if (ex) callbacks.emitBindingsUpdated(ex.threadId);
-            return { bindingId: cmd.bindingId, deleted };
-        }
-    }
+            return { bindingId: c.bindingId, deleted };
+        },
+    };
+    return (handlers[cmd.type] as (c: C.HarnessCommand) => C.JsonValue | Promise<C.JsonValue>)(cmd);
 }

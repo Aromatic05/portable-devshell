@@ -10,11 +10,12 @@ import { extractThreadActivityFromItems } from "@portable-devshell/harness-contr
 import type * as C from "@portable-devshell/harness-contracts";
 import * as Core from "@portable-devshell/harness-driver-core";
 import { parseTaskInspectToolResult, type TaskInspectObservation } from "../kernel/TaskWatcher.js";
+import { linkAbortController } from "../services/UsageQuotaManager.js";
 import { validateGitRefName, validateVcsRelativePaths } from "../vcs/GitParsers.js";
 import type { VcsService } from "../vcs/VcsService.js";
 import * as Q from "./Queues.js";
-import { fail } from "./Queues.js";
-const { compactObj, formatErrorMessage, isPathWithinRoot, isRecord } = Core;
+import { fail, guardVcs, guardVcsAsync } from "./Queues.js";
+const { compactObj, isPathWithinRoot, isRecord } = Core;
 const { remoteStdout, shQuote } = Q;
 const execFileAsync = promisify(execFile);
 const INSTANCE_CACHE_TTL_MS = 15_000;
@@ -416,8 +417,18 @@ export class WorkspaceAccessService {
         if (!cleaned) fail("invalid_request", "File path must not be empty.");
         const forbid = (): never =>
             fail("workspace.path_forbidden", `Path "${relPath}" escapes the thread workspace.`);
-        const matchSuffix = (cands: readonly string[], suffix: string): string | undefined => {
-            const hits = cands.filter((e) => e === suffix || e.endsWith(`/${suffix}`));
+        const rawRel = cleaned.replace(/\\/gu, "/");
+        const norm = posix.normalize(rawRel);
+        const isAbs = posix.isAbsolute(norm);
+        const relSuffix =
+            !rawRel.startsWith("/") && !isAbs && !rawRel.split("/").includes("..")
+                ? norm.replace(/^\.\//u, "").replace(/\/+$/u, "")
+                : "";
+        const resolveSuffix = async (listFn: (q: string) => Promise<string[]>) => {
+            if (!relSuffix || relSuffix === "." || relSuffix === "..") return undefined;
+            const hits = (await listFn(relSuffix.toLowerCase())).filter(
+                (e) => e === relSuffix || e.endsWith(`/${relSuffix}`),
+            );
             if (hits.length > 1)
                 fail(
                     "workspace.file_ambiguous",
@@ -425,6 +436,11 @@ export class WorkspaceAccessService {
                 );
             return hits[0];
         };
+        const capResult = (path: string, buf: Buffer, totalBytes = buf.byteLength) => ({
+            path,
+            content: buf.subarray(0, Math.min(buf.byteLength, MAX_READ_BYTES)).toString("utf8"),
+            truncated: totalBytes > MAX_READ_BYTES,
+        });
         return this.withTargetWorkspace(
             threadId,
             async ({ workPath }) => {
@@ -433,25 +449,13 @@ export class WorkspaceAccessService {
                 if (!isPathWithinRoot(root, cand)) forbid();
                 let lst = await lstat(cand).catch(() => undefined);
                 if (!lst) {
-                    const rawRel = cleaned.replace(/\\/gu, "/");
-                    const norm = posix.normalize(rawRel).replace(/^\.\//u, "").replace(/\/+$/u, "");
-                    if (
-                        norm &&
-                        norm !== "." &&
-                        norm !== ".." &&
-                        !rawRel.startsWith("/") &&
-                        !posix.isAbsolute(norm) &&
-                        !rawRel.split("/").includes("..")
-                    ) {
-                        const hit = matchSuffix(
-                            await this.#listLocalFiles(root, norm.toLowerCase(), 500, false),
-                            norm,
-                        );
-                        if (hit) {
-                            cand = resolve(root, hit);
-                            if (!isPathWithinRoot(root, cand)) forbid();
-                            lst = await lstat(cand).catch(() => undefined);
-                        }
+                    const hit = await resolveSuffix((q) =>
+                        this.#listLocalFiles(root, q, 500, false),
+                    );
+                    if (hit) {
+                        cand = resolve(root, hit);
+                        if (!isPathWithinRoot(root, cand)) forbid();
+                        lst = await lstat(cand).catch(() => undefined);
                     }
                 }
                 if (!lst) fail("workspace.file_not_found", `File "${relPath}" not found.`);
@@ -466,19 +470,16 @@ export class WorkspaceAccessService {
                 try {
                     const buf = Buffer.alloc(bytes);
                     const read = bytes > 0 ? (await handle.read(buf, 0, bytes, 0)).bytesRead : 0;
-                    return {
-                        path: relative(root, cand).replace(/\\/gu, "/"),
-                        content: buf.subarray(0, read).toString("utf8"),
-                        truncated: lst.size > MAX_READ_BYTES,
-                    };
+                    return capResult(
+                        relative(root, cand).replace(/\\/gu, "/"),
+                        buf.subarray(0, read),
+                        lst.size,
+                    );
                 } finally {
                     await handle.close();
                 }
             },
             async (session, { workPath }) => {
-                const rawRel = cleaned.replace(/\\/gu, "/");
-                const norm = posix.normalize(rawRel);
-                const isAbs = posix.isAbsolute(norm);
                 let targetPath: string;
                 if (isAbs) {
                     const remoteRoot = posix.normalize(workPath).replace(/\/+$/u, "") || "/";
@@ -517,38 +518,18 @@ export class WorkspaceAccessService {
                         } else if (typeof res.structured.content === "string")
                             raw = res.structured.content;
                     }
-                    const buf = Buffer.from(raw, "utf8");
-                    const truncated = buf.byteLength > MAX_READ_BYTES;
-                    return {
-                        ok: true as const,
-                        result: {
-                            path: p,
-                            content: truncated
-                                ? buf.subarray(0, MAX_READ_BYTES).toString("utf8")
-                                : raw,
-                            truncated,
-                        },
-                    };
+                    return { ok: true as const, result: capResult(p, Buffer.from(raw, "utf8")) };
                 };
                 const first = await readRemote(targetPath);
                 if (first.ok) return first.result;
-                if (!isAbs && targetPath && !rawRel.split("/").includes("..")) {
-                    const hit = matchSuffix(
-                        await this.#listRemoteFiles(
-                            session,
-                            workPath,
-                            targetPath.toLowerCase(),
-                            500,
-                            false,
-                        ),
-                        targetPath,
-                    );
-                    if (hit) {
-                        const mn = posix.normalize(hit);
-                        if (posix.isAbsolute(mn) || mn === ".." || mn.startsWith("../")) forbid();
-                        const retry = await readRemote(mn);
-                        if (retry.ok) return retry.result;
-                    }
+                const hit = await resolveSuffix((q) =>
+                    this.#listRemoteFiles(session, workPath, q, 500, false),
+                );
+                if (hit) {
+                    const mn = posix.normalize(hit);
+                    if (posix.isAbsolute(mn) || mn === ".." || mn.startsWith("../")) forbid();
+                    const retry = await readRemote(mn);
+                    if (retry.ok) return retry.result;
                 }
                 fail("workspace.file_not_found", first.error);
             },
@@ -629,14 +610,9 @@ export class WorkspaceAccessService {
     ): Promise<C.DiffFileRecord[]> {
         const effBase = baseRef ?? options?.baseRef;
         const ignoreWhitespace = options?.ignoreWhitespace === true;
-        let safeBase: string | undefined;
-        if (effBase?.trim()) {
-            try {
-                safeBase = validateGitRefName("baseRef", effBase);
-            } catch (e) {
-                fail("invalid_request", formatErrorMessage(e));
-            }
-        }
+        const safeBase = effBase?.trim()
+            ? guardVcs("invalid_request", () => validateGitRefName("baseRef", effBase))
+            : undefined;
         const files = await this.withThreadVcs(threadId, (vcs, wp) =>
             vcs.getWorkingDiff(wp, safeBase, { ignoreWhitespace }),
         ).catch(() => []);
@@ -670,25 +646,17 @@ export class WorkspaceAccessService {
         fn: (vcs: VcsService, workPath: string) => Promise<C.VcsMutationResult>,
     ): Promise<C.VcsMutationResult> {
         let threadRef!: C.ThreadRecord;
-        const result = await this.withThreadVcs(threadId, async (vcs, workPath, thread) => {
+        const result = await this.withThreadVcs(threadId, (vcs, workPath, thread) => {
             threadRef = thread;
-            try {
-                return await fn(vcs, workPath);
-            } catch (e) {
-                fail(errCode, formatErrorMessage(e));
-            }
+            return guardVcsAsync(errCode, () => fn(vcs, workPath));
         });
         this.#rt.emitDiff(threadRef, await this.getThreadDiff(threadRef.id).catch(() => []));
         return result;
     }
-    #safeVcsPaths(paths: readonly string[] | undefined, req: boolean): string[] | undefined {
-        if (!req && !paths?.length) return undefined;
-        try {
-            return validateVcsRelativePaths(paths ?? [], req);
-        } catch (e) {
-            fail("invalid_request", formatErrorMessage(e));
-        }
-    }
+    #safeVcsPaths = (paths: readonly string[] | undefined, req: boolean): string[] | undefined =>
+        !req && !paths?.length
+            ? undefined
+            : guardVcs("invalid_request", () => validateVcsRelativePaths(paths ?? [], req));
     stageThreadChanges = (id: string, paths?: readonly string[]) =>
         this.#runVcsMutation(id, "vcs.stage_failed", (v, wp) =>
             v.stageChanges(wp, this.#safeVcsPaths(paths, false)),
@@ -769,28 +737,26 @@ export class WorkspaceAccessService {
     async handleVcsSwitchBranch(
         cmd: Extract<C.HarnessCommand, { type: "vcs.switch_branch" }>,
     ): Promise<C.JsonValue> {
-        let safeBranch: string;
-        let safeBase: string | undefined;
-        try {
-            safeBranch = validateGitRefName("branch", cmd.branch);
-            safeBase = cmd.baseRef?.trim() ? validateGitRefName("baseRef", cmd.baseRef) : undefined;
-        } catch (e) {
-            fail("invalid_command", formatErrorMessage(e));
-        }
+        const [safeBranch, safeBase] = guardVcs(
+            "invalid_command",
+            () =>
+                [
+                    validateGitRefName("branch", cmd.branch),
+                    cmd.baseRef?.trim() ? validateGitRefName("baseRef", cmd.baseRef) : undefined,
+                ] as const,
+        );
         let threadRef!: C.ThreadRecord;
         const result = await this.withThreadVcs(cmd.threadId, async (vcs, workPath, thread) => {
             threadRef = thread;
             if ((await this.resolveInstanceLocality(thread.target.instance)).isLocalHost)
                 await this.assertCheckoutIdle(workPath, thread.id);
-            try {
-                return await vcs.switchBranch(
+            return await guardVcsAsync("vcs.switch_failed", () =>
+                vcs.switchBranch(
                     workPath,
                     safeBranch,
                     compactObj({ create: cmd.create, baseRef: safeBase }),
-                );
-            } catch (e) {
-                fail("vcs.switch_failed", formatErrorMessage(e));
-            }
+                ),
+            );
         });
         this.#rt.emitDiff(threadRef, await this.getThreadDiff(threadRef.id).catch(() => []));
         return { threadId: threadRef.id, branch: result.branch, created: result.created };
@@ -998,55 +964,49 @@ export class WorkspaceAccessService {
         };
     }
     async #listRunningDevShellTasks(thread: C.ThreadRecord): Promise<C.ThreadBackgroundItem[]> {
+        const h = linkAbortController(2_500, "DevShell task list timed out");
         try {
-            const ac = new AbortController();
-            const timer = setTimeout(() => ac.abort(), 2_500);
-            timer.unref?.();
-            try {
-                const active = this.#rt.activeToolSurfaces.get(thread.id);
-                const callArgs = {
-                    toolName: "ds_task_manage",
-                    input: { command: "list", state: "running" },
-                    signal: ac.signal,
-                };
-                const res = active
-                    ? await active.callTool(callArgs)
-                    : await this.withRemoteSession(
-                          thread.target.instance.trim() || "local",
-                          thread.target.worktree?.path ?? thread.target.path,
-                          (s) => s.callTool(callArgs),
-                          ac.signal,
-                      );
-                const rawTasks =
-                    isRecord(res.structured) && Array.isArray(res.structured.tasks)
-                        ? res.structured.tasks
-                        : [];
-                const out: C.ThreadBackgroundItem[] = [];
-                for (const raw of rawTasks) {
-                    if (!isRecord(raw)) continue;
-                    const id = typeof raw.id === "string" ? raw.id.trim() : "";
-                    if (!id) continue;
-                    const cmd =
-                        typeof raw.command === "string" && raw.command.trim()
-                            ? raw.command.trim()
-                            : id;
-                    out.push({
-                        id,
-                        kind: "task",
-                        status: "running",
-                        label: cmd.length > 56 ? `${cmd.slice(0, 55)}…` : cmd,
-                        detail: raw.pty === true ? "pty" : "devshell",
-                        ...(typeof raw.createdAtMs === "number"
-                            ? { startedAt: new Date(raw.createdAtMs).toISOString() }
-                            : {}),
-                    });
-                }
-                return out;
-            } finally {
-                clearTimeout(timer);
+            const active = this.#rt.activeToolSurfaces.get(thread.id);
+            const callArgs = {
+                toolName: "ds_task_manage",
+                input: { command: "list", state: "running" },
+                signal: h.controller.signal,
+            };
+            const res = active
+                ? await active.callTool(callArgs)
+                : await this.withRemoteSession(
+                      thread.target.instance.trim() || "local",
+                      thread.target.worktree?.path ?? thread.target.path,
+                      (s) => s.callTool(callArgs),
+                      h.controller.signal,
+                  );
+            const rawTasks =
+                isRecord(res.structured) && Array.isArray(res.structured.tasks)
+                    ? res.structured.tasks
+                    : [];
+            const out: C.ThreadBackgroundItem[] = [];
+            for (const raw of rawTasks) {
+                if (!isRecord(raw)) continue;
+                const id = typeof raw.id === "string" ? raw.id.trim() : "";
+                if (!id) continue;
+                const cmd =
+                    typeof raw.command === "string" && raw.command.trim() ? raw.command.trim() : id;
+                out.push({
+                    id,
+                    kind: "task",
+                    status: "running",
+                    label: cmd.length > 56 ? `${cmd.slice(0, 55)}…` : cmd,
+                    detail: raw.pty === true ? "pty" : "devshell",
+                    ...(typeof raw.createdAtMs === "number"
+                        ? { startedAt: new Date(raw.createdAtMs).toISOString() }
+                        : {}),
+                });
             }
+            return out;
         } catch {
             return [];
+        } finally {
+            h.cleanup();
         }
     }
     async inspectTaskForThread(params: {

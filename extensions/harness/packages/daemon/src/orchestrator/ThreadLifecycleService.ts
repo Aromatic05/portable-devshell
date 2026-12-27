@@ -16,9 +16,9 @@ import {
     resolveEffectiveAllowedInstances,
 } from "./PermissionPolicy.js";
 import * as Q from "./Queues.js";
-import { fail } from "./Queues.js";
+import { fail, guardVcs, guardVcsAsync } from "./Queues.js";
 import type { WorkspaceAccessService } from "./WorkspaceAccessService.js";
-const { compactObj, formatErrorMessage } = Core;
+const { compactObj } = Core;
 const { pickNullable, threadScope, upsertStamp } = Q;
 
 export class ThreadLifecycleService {
@@ -84,24 +84,27 @@ export class ThreadLifecycleService {
         reason: C.HandoffReason,
         items: readonly C.StepItem[],
         extra: Partial<C.ThreadRecord> = {},
+        keepExternal = false,
     ): C.ThreadRecord {
         const now = new Date().toISOString();
+        const prev = thread.pendingHandoff;
         const pendingHandoff: C.ThreadPendingHandoff =
-            reason === "driver_switch" && thread.pendingHandoff
-                ? thread.pendingHandoff
+            reason === "driver_switch" && prev
+                ? prev
                 : (compactObj({
                       reason,
-                      fromDriverInstanceId: thread.driverInstanceId,
-                      fromDriverKind: thread.driverKind,
-                      fromModel: thread.model,
-                      sourceSeq: items.at(-1)?.seq ?? 0,
+                      fromDriverInstanceId: prev?.fromDriverInstanceId ?? thread.driverInstanceId,
+                      fromDriverKind: prev?.fromDriverKind ?? thread.driverKind,
+                      fromModel: prev ? prev.fromModel : thread.model,
+                      sourceSeq: prev?.sourceSeq ?? items.at(-1)?.seq ?? 0,
                       createdAt: now,
                   }) as C.ThreadPendingHandoff);
         this.#invalidateCompact(thread.id);
         return this.#rt.patchThread(thread, {
             ...extra,
-            externalSessionId: undefined,
-            promptCacheExpiresAt: undefined,
+            ...(keepExternal
+                ? {}
+                : { externalSessionId: undefined, promptCacheExpiresAt: undefined }),
             pendingHandoff,
             updatedAt: extra.updatedAt ?? now,
         })!;
@@ -241,14 +244,10 @@ export class ThreadLifecycleService {
         parentDir: string | undefined,
         cloneUrl?: string,
     ): Promise<C.JsonValue> {
-        let safeUrl: string | undefined;
-        if (cloneUrl !== undefined) {
-            try {
-                safeUrl = validateGitCloneUrl(cloneUrl);
-            } catch (e) {
-                fail("invalid_command", formatErrorMessage(e));
-            }
-        }
+        const safeUrl =
+            cloneUrl !== undefined
+                ? guardVcs("invalid_command", () => validateGitCloneUrl(cloneUrl))
+                : undefined;
         const name = rawName?.trim() || (safeUrl ? Q.repoNameFromUrl(safeUrl) : "");
         if (!Q.isSafeRepoDir(name))
             fail("invalid_command", `Invalid repository directory name "${rawName ?? name}".`);
@@ -261,19 +260,29 @@ export class ThreadLifecycleService {
             safeUrl ? vcs.cloneRepo(safeUrl, targetDir) : vcs.initRepo(targetDir);
         if (loc.isLocalHost) await runOp(this.#rt.vcs);
         else
-            await this.#ws.withRemoteSession(loc.resolvedName, home, async (s) => {
-                try {
-                    await runOp(this.#ws.remoteVcs(s, true));
-                } catch (e) {
-                    fail(safeUrl ? "vcs.clone_failed" : "vcs.init_failed", formatErrorMessage(e));
-                }
-            });
+            await this.#ws.withRemoteSession(loc.resolvedName, home, (s) =>
+                guardVcsAsync<unknown>(safeUrl ? "vcs.clone_failed" : "vcs.init_failed", () =>
+                    runOp(this.#ws.remoteVcs(s, true)),
+                ),
+            );
         const created = this.handleProjectUpsert({
             type: "project.create",
             name,
             target: { instance: loc.resolvedName, path: targetDir },
         }) as { projectId: string };
         return compactObj({ projectId: created.projectId, path: targetDir, url: safeUrl });
+    }
+    #removeWorktreeQuiet(t: C.ThreadRecord): Promise<unknown> {
+        return t.target.worktree
+            ? this.#rt.vcs
+                  .removeWorktree(
+                      t.target.path,
+                      t.target.worktree.path,
+                      t.target.worktree.branch,
+                      join(this.#rt.dataDir, "worktrees"),
+                  )
+                  .catch(() => undefined)
+            : Promise.resolve();
     }
     async cleanupThreadResources(thread: C.ThreadRecord): Promise<void> {
         const rt = this.#rt;
@@ -295,14 +304,7 @@ export class ThreadLifecycleService {
             thread.target.worktree &&
             (await this.#ws.resolveInstanceLocality(thread.target.instance)).isLocalHost
         )
-            await rt.vcs
-                .removeWorktree(
-                    thread.target.path,
-                    thread.target.worktree.path,
-                    thread.target.worktree.branch,
-                    join(rt.dataDir, "worktrees"),
-                )
-                .catch(() => undefined);
+            await this.#removeWorktreeQuiet(thread);
     }
     async handleThreadCreate(
         cmd: Extract<C.HarnessCommand, { type: "thread.create" }>,
@@ -630,43 +632,95 @@ export class ThreadLifecycleService {
             }
         return order.reverse();
     }
+    async #teardownSubtree(
+        root: C.ThreadRecord,
+        filter: (c: C.ThreadRecord) => boolean,
+        onEach: (t: C.ThreadRecord) => void,
+    ): Promise<C.ThreadRecord[]> {
+        const desc = this.#collectDescendantsDeepestFirst(root).filter(filter);
+        for (const t of [...desc, root]) {
+            await this.cleanupThreadResources(t);
+            onEach(t);
+        }
+        return desc;
+    }
     async handleThreadDelete(threadId: string): Promise<C.JsonValue> {
         const thread = this.#rt.requireThread(threadId);
-        const descendants = this.#collectDescendantsDeepestFirst(thread);
-        for (const t of [...descendants, thread]) {
-            await this.cleanupThreadResources(t);
-            this.#rt.emit({ type: "thread.deleted", threadId: t.id }, threadScope(t));
-        }
+        const desc = await this.#teardownSubtree(
+            thread,
+            () => true,
+            (t) => this.#rt.emit({ type: "thread.deleted", threadId: t.id }, threadScope(t)),
+        );
         return {
             threadId: thread.id,
             deleted: true,
-            ...(descendants.length ? { deletedDescendantIds: descendants.map((d) => d.id) } : {}),
+            ...(desc.length ? { deletedDescendantIds: desc.map((d) => d.id) } : {}),
         };
+    }
+    transitionThreadDriver(
+        th: C.ThreadRecord,
+        opts: {
+            driverInstanceId?: string;
+            resolveModel: (
+                cfg: C.DriverInstanceConfig,
+                kindChanged: boolean,
+                instChanged: boolean,
+            ) => string | undefined;
+            manual?: boolean;
+            resetCommands?: "always" | "on_inst_switch";
+            invalidateAlways?: boolean;
+            extraPatch?: Partial<C.ThreadRecord>;
+        },
+    ): C.ThreadRecord {
+        const cfg = this.resolveDriverConfig(opts.driverInstanceId ?? th.driverInstanceId);
+        const kindChanged = cfg.driver !== th.driverKind;
+        const instChanged = cfg.id !== th.driverInstanceId;
+        const patch: Partial<C.ThreadRecord> = {
+            ...opts.extraPatch,
+            driverInstanceId: cfg.id,
+            driverKind: cfg.driver,
+            model: opts.resolveModel(cfg, kindChanged, instChanged),
+        };
+        const items =
+            opts.manual || instChanged || kindChanged ? this.#rt.store.listItems(th.id) : [];
+        let updated: C.ThreadRecord;
+        if (opts.manual) {
+            updated = this.setPendingHandoff(
+                th,
+                "manual",
+                items,
+                patch,
+                !instChanged && !kindChanged,
+            );
+        } else if (items.length) {
+            updated = this.setPendingHandoff(th, "driver_switch", items, patch);
+        } else {
+            if (opts.invalidateAlways) this.#invalidateCompact(th.id);
+            updated = this.#rt.patchThread(th, {
+                ...patch,
+                ...(kindChanged
+                    ? { externalSessionId: undefined, promptCacheExpiresAt: undefined }
+                    : {}),
+            })!;
+        }
+        if (
+            opts.resetCommands === "always" ||
+            (opts.resetCommands === "on_inst_switch" && instChanged)
+        )
+            this.#resetCommands(updated);
+        return updated;
     }
     handleThreadSwitchDriver(
         cmd: Extract<C.HarnessCommand, { type: "thread.switch_driver" }>,
     ): C.JsonValue {
-        const rt = this.#rt;
-        const th = rt.requireThread(cmd.threadId);
-        const cfg = this.resolveDriverConfig(cmd.driverInstanceId);
-        const kindChanged = cfg.driver !== th.driverKind;
-        const items = rt.store.listItems(th.id);
-        const patch: Partial<C.ThreadRecord> = {
-            driverInstanceId: cfg.id,
-            driverKind: cfg.driver,
-            model: cmd.model ?? cfg.model ?? (kindChanged ? undefined : th.model),
-        };
-        const updated =
-            (kindChanged || cfg.id !== th.driverInstanceId) && items.length
-                ? this.setPendingHandoff(th, "driver_switch", items, patch)
-                : (this.#invalidateCompact(th.id),
-                  rt.patchThread(th, {
-                      ...patch,
-                      ...(kindChanged
-                          ? { externalSessionId: undefined, promptCacheExpiresAt: undefined }
-                          : {}),
-                  })!);
-        this.#resetCommands(updated);
+        const th = this.#rt.requireThread(cmd.threadId);
+        const updated = this.transitionThreadDriver(th, {
+            driverInstanceId: cmd.driverInstanceId,
+            resolveModel: (cfg, kindChanged) =>
+                cmd.model ?? cfg.model ?? (kindChanged ? undefined : th.model),
+            resetCommands: "always",
+            invalidateAlways: true,
+        });
         return {
             threadId: updated.id,
             driverInstanceId: updated.driverInstanceId,
@@ -674,35 +728,18 @@ export class ThreadLifecycleService {
         };
     }
     handleThreadHandoff(cmd: Extract<C.HarnessCommand, { type: "thread.handoff" }>): C.JsonValue {
-        const rt = this.#rt;
-        const th = rt.requireThread(cmd.threadId);
+        const th = this.#rt.requireThread(cmd.threadId);
         if (cmd.cancel === true) {
-            rt.patchThread(th, { pendingHandoff: undefined });
+            this.#rt.patchThread(th, { pendingHandoff: undefined });
             return { threadId: th.id, cancelled: true };
         }
-        const cfg = this.resolveDriverConfig(cmd.targetDriverInstanceId ?? th.driverInstanceId);
-        const switchedInst = cfg.id !== th.driverInstanceId;
-        const now = new Date().toISOString();
-        const pendingHandoff = compactObj({
-            reason: "manual" as const,
-            fromDriverInstanceId: th.pendingHandoff?.fromDriverInstanceId ?? th.driverInstanceId,
-            fromDriverKind: th.pendingHandoff?.fromDriverKind ?? th.driverKind,
-            fromModel: th.pendingHandoff ? th.pendingHandoff.fromModel : th.model,
-            sourceSeq: th.pendingHandoff?.sourceSeq ?? rt.store.listItems(th.id).at(-1)?.seq ?? 0,
-            createdAt: now,
-        }) as C.ThreadPendingHandoff;
-        this.#invalidateCompact(th.id);
-        const updated = rt.patchThread(th, {
-            driverInstanceId: cfg.id,
-            driverKind: cfg.driver,
-            model: cmd.targetModel ?? (switchedInst ? cfg.model : th.model) ?? cfg.model,
-            ...(switchedInst || cfg.driver !== th.driverKind
-                ? { externalSessionId: undefined, promptCacheExpiresAt: undefined }
-                : {}),
-            pendingHandoff,
-            updatedAt: now,
-        })!;
-        if (switchedInst) this.#resetCommands(updated);
+        const updated = this.transitionThreadDriver(th, {
+            driverInstanceId: cmd.targetDriverInstanceId,
+            resolveModel: (cfg, _k, instChanged) =>
+                cmd.targetModel ?? (instChanged ? cfg.model : th.model) ?? cfg.model,
+            manual: true,
+            resetCommands: "on_inst_switch",
+        });
         return compactObj({
             threadId: updated.id,
             driverInstanceId: updated.driverInstanceId,
@@ -845,14 +882,7 @@ export class ThreadLifecycleService {
                     .filter((t) => t.lifecycle === "settled" && Boolean(t.target.worktree))
                     .sort((a, b) => a.updatedAt.localeCompare(b.updatedAt));
                 for (const old of settledWithWt.slice(0, Math.max(0, settledWithWt.length - limit)))
-                    await rt.vcs
-                        .removeWorktree(
-                            old.target.path,
-                            old.target.worktree!.path,
-                            old.target.worktree!.branch,
-                            join(rt.dataDir, "worktrees"),
-                        )
-                        .catch(() => undefined);
+                    await this.#removeWorktreeQuiet(old);
             }
         }
         return { threadId: th.id, lifecycle: "settled" };
@@ -1082,21 +1112,20 @@ export class ThreadLifecycleService {
     }
     async handleThreadTerminate(threadId: string, reason?: string): Promise<C.JsonValue> {
         const th = this.#rt.requireThread(threadId);
-        const desc = this.#collectDescendantsDeepestFirst(th).filter(
+        const desc = await this.#teardownSubtree(
+            th,
             (c) => c.lifecycle !== "terminated",
+            (t) =>
+                this.#rt.emit(
+                    compactObj({
+                        type: "thread.terminated" as const,
+                        threadId: t.id,
+                        path: t.path,
+                        reason,
+                    }),
+                    threadScope(t),
+                ),
         );
-        for (const t of [...desc, th]) {
-            await this.cleanupThreadResources(t);
-            this.#rt.emit(
-                compactObj({
-                    type: "thread.terminated" as const,
-                    threadId: t.id,
-                    path: t.path,
-                    reason,
-                }),
-                threadScope(t),
-            );
-        }
         return {
             threadId,
             terminated: true,

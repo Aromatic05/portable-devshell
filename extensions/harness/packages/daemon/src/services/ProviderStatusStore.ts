@@ -8,6 +8,7 @@ import { orderDriverStatuses } from "../storage/Schema.js";
 import type { EventStore } from "../storage/EventStore.js";
 import {
     formatQuotaSummary,
+    linkAbortController,
     writeAtomicJson0600,
     type UsageQuotaManager,
 } from "./UsageQuotaManager.js";
@@ -329,26 +330,13 @@ export class ProviderStatusStore {
             c.abort(new Error("ProviderStatusStore closed"));
         this.#activeProbeControllers.clear();
     }
-    #linkController(external?: AbortSignal, timeoutMs = this.#probeTimeoutMs) {
-        const controller = new AbortController();
-        this.#activeProbeControllers.add(controller);
-        const timer = setTimeout(
-            () => controller.abort(new Error(`Provider probe timed out after ${timeoutMs}ms`)),
+    #linkController = (external?: AbortSignal, timeoutMs = this.#probeTimeoutMs) =>
+        linkAbortController(
             timeoutMs,
+            `Provider probe timed out after ${timeoutMs}ms`,
+            external,
+            this.#activeProbeControllers,
         );
-        timer.unref?.();
-        const onAbort = () => controller.abort(external?.reason);
-        if (external?.aborted) controller.abort(external.reason);
-        else external?.addEventListener("abort", onAbort, { once: true });
-        return {
-            controller,
-            cleanup: () => {
-                clearTimeout(timer);
-                external?.removeEventListener("abort", onAbort);
-                this.#activeProbeControllers.delete(controller);
-            },
-        };
-    }
     async #executeProbe(
         config: C.DriverInstanceConfig,
         signal?: AbortSignal,

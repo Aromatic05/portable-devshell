@@ -83,13 +83,6 @@ interface ManagedTerminalSession {
     exitCode: number | null;
     idleTimer?: ReturnType<typeof setTimeout>;
 }
-export interface TerminalClientMessage {
-    readonly type: "input" | "signal" | "resize";
-    readonly data?: string;
-    readonly signal?: string;
-    readonly cols?: number;
-    readonly rows?: number;
-}
 export class TerminalSessionManager {
     readonly #sessions = new Map<string, ManagedTerminalSession>();
     readonly #maxScrollbackBytes: number;

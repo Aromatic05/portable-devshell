@@ -10,6 +10,7 @@ import {
 import type { Context } from "hono";
 import type { ContentfulStatusCode } from "hono/utils/http-status";
 import type { RawData } from "ws";
+import type { z } from "zod";
 
 export { constantTimeEqual };
 
@@ -164,6 +165,26 @@ export async function readJsonOr400(
             ),
         };
     }
+}
+
+export async function parseBody<T>(
+    c: Context,
+    schema: z.ZodType<T>,
+    errCode = "invalid_request",
+    fallbackMsg = "Request body must be a JSON object.",
+): Promise<{ ok: true; data: T } | { ok: false; response: Response }> {
+    const r = await readJsonOr400(c);
+    if (!r.ok) return r;
+    const p = schema.safeParse(r.body);
+    if (p.success) return { ok: true, data: p.data };
+    const i = p.error.issues[0];
+    const msg =
+        i?.message && !i.message.startsWith("Invalid input")
+            ? i.message
+            : typeof i?.path[0] === "string"
+              ? `Invalid field "${i.path[0]}".`
+              : fallbackMsg;
+    return { ok: false, response: httpErr(c, 400, errCode, msg) };
 }
 
 export async function runApi(

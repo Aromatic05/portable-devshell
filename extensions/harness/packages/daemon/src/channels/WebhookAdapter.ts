@@ -171,6 +171,24 @@ export async function createFallbackThread(
     if (!threadId) throw new Error(`Failed to create thread for ${label}.`);
     return threadId;
 }
+export function shouldDeliverChannelEvent(
+    ev: C.HarnessEvent,
+    subs: ReadonlySet<C.BotEventSubscription>,
+    channelId: string,
+    host?: ChannelAdapterHost,
+): boolean {
+    if (ev.type === "turn.completed") {
+        if (host?.store.listChannelBindings({ threadId: ev.turn.threadId, channelId }).length)
+            return false;
+        return (
+            subs.has("turn.completed") || (ev.turn.state === "failed" && subs.has("turn.failed"))
+        );
+    }
+    return (
+        (ev.type === "approval.requested" || ev.type === "question.requested") &&
+        subs.has("approval.requested")
+    );
+}
 const resolveSecret = (
     secret: string | undefined,
     secretRef: string | undefined,
@@ -372,27 +390,21 @@ export class WebhookChannelAdapter implements ChannelAdapter {
         );
     }
     async onEvent(envelope: C.StoredEventEnvelope): Promise<void> {
-        if (!this.#connected || !this.#outboundUrl) return;
-        const ev = envelope.event;
         if (
-            ev.type === "turn.completed" &&
-            this.#host?.store.listChannelBindings({
-                threadId: ev.turn.threadId,
-                channelId: this.id,
-            }).length
+            !this.#connected ||
+            !this.#outboundUrl ||
+            !shouldDeliverChannelEvent(envelope.event, this.#subs, this.id, this.#host)
         )
             return;
-        const matched =
-            (ev.type === "turn.completed" &&
-                (this.#subs.has("turn.completed") ||
-                    (ev.turn.state === "failed" && this.#subs.has("turn.failed")))) ||
-            ((ev.type === "approval.requested" || ev.type === "question.requested") &&
-                this.#subs.has("approval.requested"));
-        if (matched)
-            await this.#postOutbound(
-                { channelId: this.id, seq: envelope.seq, timestamp: envelope.timestamp, event: ev },
-                `Delivered ${ev.type}`,
-            );
+        await this.#postOutbound(
+            {
+                channelId: this.id,
+                seq: envelope.seq,
+                timestamp: envelope.timestamp,
+                event: envelope.event,
+            },
+            `Delivered ${envelope.event.type}`,
+        );
     }
     async #postOutbound(
         body: unknown,

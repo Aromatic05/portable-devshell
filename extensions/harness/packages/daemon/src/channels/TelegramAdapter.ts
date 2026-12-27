@@ -1,6 +1,7 @@
 import type * as C from "@portable-devshell/harness-contracts";
 import { compactObj, formatErrorMessage } from "@portable-devshell/harness-driver-core";
 import type { ApiClientOptions, Bot, InlineKeyboard } from "grammy";
+import type { CallbackQuery, Chat, Message, Update, User } from "grammy/types";
 
 import * as W from "./WebhookAdapter.js";
 
@@ -19,32 +20,21 @@ const loadGrammy = (): Promise<GrammyModule> => (grammyPromise ??= import("gramm
 const timeoutSignal = (ms: number): GrammyAbortSignal =>
     AbortSignal.timeout(ms) as unknown as GrammyAbortSignal;
 
-export interface TelegramChat {
-    readonly id: number | string;
-    readonly type?: string;
-}
-export interface TelegramUser {
-    readonly id: number | string;
-    readonly username?: string;
-    readonly first_name?: string;
-}
-export interface TelegramMessage {
-    readonly message_id?: number;
-    readonly chat?: TelegramChat;
-    readonly from?: TelegramUser;
+type LooseChat = Partial<Omit<Chat, "id">> & { readonly id: number | string };
+type LooseUser = Partial<Omit<User, "id">> & { readonly id: number | string };
+export type TelegramMessage = Partial<Omit<Message, "chat" | "from">> & {
+    readonly chat?: LooseChat;
+    readonly from?: LooseUser;
     readonly text?: string;
-}
-export interface TelegramCallbackQuery {
-    readonly id: string;
-    readonly from?: TelegramUser;
+};
+export type TelegramCallbackQuery = Pick<CallbackQuery, "id" | "data"> & {
+    readonly from?: LooseUser;
     readonly message?: TelegramMessage;
-    readonly data?: string;
-}
-export interface TelegramUpdate {
-    readonly update_id?: number;
+};
+export type TelegramUpdate = Partial<Pick<Update, "update_id">> & {
     readonly message?: TelegramMessage;
     readonly callback_query?: TelegramCallbackQuery;
-}
+};
 export interface TelegramChannelAdapterOptions extends W.BaseAdapterOptions {
     readonly botTokenRef?: string;
     readonly apiBaseUrl?: string;
@@ -203,31 +193,32 @@ export class TelegramChannelAdapter implements W.ChannelAdapter {
         const { Bot: GrammyBot } = await loadGrammy();
         const wrappedFetch = async (input: string | URL, init?: RequestInit) => {
             const res = await this.#fetch(input, init);
-            if (!res.ok) {
-                const raw = await res.text().catch(() => "");
-                let parsed: Record<string, unknown> | undefined;
-                try {
-                    parsed = raw ? (JSON.parse(raw) as Record<string, unknown>) : undefined;
-                } catch {
-                    parsed = undefined;
-                }
-                if (parsed && typeof parsed === "object" && parsed.ok === false) {
-                    if (typeof parsed.error_code !== "number") parsed.error_code = res.status;
-                    return new Response(JSON.stringify(parsed), {
-                        status: res.status,
-                        headers: { "content-type": "application/json" },
-                    });
-                }
-                return new Response(
-                    JSON.stringify({
-                        ok: false,
-                        error_code: res.status,
-                        description: raw || `Telegram API returned HTTP ${res.status}`,
-                    }),
-                    { status: res.status, headers: { "content-type": "application/json" } },
-                );
+            if (res.ok) return res;
+            const raw = await res.text().catch(() => "");
+            let parsed: Record<string, unknown> | undefined;
+            try {
+                parsed = raw ? (JSON.parse(raw) as Record<string, unknown>) : undefined;
+            } catch {
+                /* non-JSON body */
             }
-            return res;
+            const body =
+                parsed && typeof parsed === "object" && parsed.ok === false
+                    ? {
+                          ...parsed,
+                          error_code:
+                              typeof parsed.error_code === "number"
+                                  ? parsed.error_code
+                                  : res.status,
+                      }
+                    : {
+                          ok: false,
+                          error_code: res.status,
+                          description: raw || `Telegram API returned HTTP ${res.status}`,
+                      };
+            return new Response(JSON.stringify(body), {
+                status: res.status,
+                headers: { "content-type": "application/json" },
+            });
         };
         const bot = new GrammyBot(this.#token, {
             client: {
@@ -372,60 +363,50 @@ export class TelegramChannelAdapter implements W.ChannelAdapter {
     }
 
     async onEvent(envelope: C.StoredEventEnvelope): Promise<void> {
-        if (!this.#connected || !this.#token) return;
         const ev = envelope.event;
+        if (
+            !this.#connected ||
+            !this.#token ||
+            !W.shouldDeliverChannelEvent(ev, this.#subs, this.id, this.#host)
+        )
+            return;
         if (ev.type === "turn.completed") {
-            if (
-                this.#host?.store.listChannelBindings({
-                    threadId: ev.turn.threadId,
-                    channelId: this.id,
-                }).length
-            )
-                return;
-            const failed = ev.turn.state === "failed";
-            if (
-                !(failed
-                    ? this.#subs.has("turn.failed") || this.#subs.has("turn.completed")
-                    : this.#subs.has("turn.completed"))
-            )
-                return;
             const chatId = this.#resolveChat(ev.turn.threadId);
             if (!chatId) return;
-            let text: string;
-            if (failed)
-                text = `Turn failed (${ev.turn.threadId}): ${ev.turn.error ?? "unknown error"}`;
-            else {
-                const last = [...(this.#host?.store.listItems(ev.turn.threadId) ?? [])]
-                    .reverse()
-                    .find(
-                        (i) =>
-                            i.kind === "assistant_message" &&
-                            i.turnId === ev.turn.id &&
-                            i.text.trim(),
-                    );
-                text =
-                    last?.kind === "assistant_message"
-                        ? last.text.trim()
-                        : `Turn completed (${ev.turn.threadId})`;
-            }
+            const last =
+                ev.turn.state === "failed"
+                    ? undefined
+                    : [...(this.#host?.store.listItems(ev.turn.threadId) ?? [])]
+                          .reverse()
+                          .find(
+                              (i) =>
+                                  i.kind === "assistant_message" &&
+                                  i.turnId === ev.turn.id &&
+                                  i.text.trim(),
+                          );
+            const text =
+                ev.turn.state === "failed"
+                    ? `Turn failed (${ev.turn.threadId}): ${ev.turn.error ?? "unknown error"}`
+                    : last?.kind === "assistant_message"
+                      ? last.text.trim()
+                      : `Turn completed (${ev.turn.threadId})`;
             await this.#sendTg(chatId, text, undefined, `Sent ${ev.type}`);
-        } else if (ev.type === "approval.requested" && this.#subs.has("approval.requested")) {
+        } else if (ev.type === "approval.requested") {
             const a = ev.approval;
             const chatId = this.#resolveChat(a.threadId);
-            if (chatId) {
-                const { InlineKeyboard: GrammyInlineKeyboard } = await loadGrammy();
-                const keyboard = new GrammyInlineKeyboard()
-                    .text("✅ Approve", `approve:${a.id}`)
-                    .text("✅ Session", `approve_session:${a.id}`)
-                    .text("❌ Deny", `deny:${a.id}`);
-                await this.#sendTg(
-                    chatId,
-                    `Approval requested for ${a.toolName}\n${a.summary}\nID: ${a.id}`,
-                    keyboard,
-                    `Sent approval request ${a.id}`,
-                );
-            }
-        } else if (ev.type === "question.requested" && this.#subs.has("approval.requested")) {
+            if (!chatId) return;
+            const { InlineKeyboard: GrammyInlineKeyboard } = await loadGrammy();
+            const keyboard = new GrammyInlineKeyboard()
+                .text("✅ Approve", `approve:${a.id}`)
+                .text("✅ Session", `approve_session:${a.id}`)
+                .text("❌ Deny", `deny:${a.id}`);
+            await this.#sendTg(
+                chatId,
+                `Approval requested for ${a.toolName}\n${a.summary}\nID: ${a.id}`,
+                keyboard,
+                `Sent approval request ${a.id}`,
+            );
+        } else if (ev.type === "question.requested") {
             const q = ev.question;
             const chatId = this.#resolveChat(q.threadId);
             if (chatId)
@@ -490,15 +471,17 @@ export class TelegramChannelAdapter implements W.ChannelAdapter {
                 false,
             );
         try {
+            const reply = (summary: string, body: string, label: string) => {
+                this.#metrics.record("in", true, summary);
+                return this.#sendTg(chatId, body, undefined, label);
+            };
             if (/^\/new(?:@\S+)?$/iu.test(text)) {
                 const prev = this.#chatToThread.get(chatId);
                 this.#chatToThread.delete(chatId);
                 if (prev) this.#threadToChat.delete(prev);
-                this.#metrics.record("in", true, `Reset session for chat ${chatId} (/new)`);
-                await this.#sendTg(
-                    chatId,
+                await reply(
+                    `Reset session for chat ${chatId} (/new)`,
                     "Started a fresh session for this chat.",
-                    undefined,
                     "Replied to /new",
                 );
                 return;
@@ -506,13 +489,11 @@ export class TelegramChannelAdapter implements W.ChannelAdapter {
             if (/^\/status(?:@\S+)?$/iu.test(text)) {
                 const tid = this.#chatToThread.get(chatId);
                 const th = tid ? this.#host.store.getThread(tid) : undefined;
-                this.#metrics.record("in", true, `Handled /status for chat ${chatId}`);
-                await this.#sendTg(
-                    chatId,
+                await reply(
+                    `Handled /status for chat ${chatId}`,
                     th
                         ? `Thread: ${th.id} (${th.runState})`
                         : "No active session for this chat. Send a message to start one.",
-                    undefined,
                     "Replied to /status",
                 );
                 return;
@@ -526,15 +507,9 @@ export class TelegramChannelAdapter implements W.ChannelAdapter {
                     approvalId,
                     decision,
                 });
-                this.#metrics.record(
-                    "in",
-                    true,
+                await reply(
                     `Resolved approval ${approvalId} (${decision}) via command`,
-                );
-                await this.#sendTg(
-                    chatId,
                     `Approval ${approvalId}: ${decision}`,
-                    undefined,
                     `Replied to /${decision}`,
                 );
                 return;
@@ -631,44 +606,32 @@ export class TelegramChannelAdapter implements W.ChannelAdapter {
         const bot = await this.#ensureBot();
         const chunks = splitTelegramMessage(text, TG_MAX_CHARS);
         try {
+            const sendChunk = (chunkText: string, extra: Record<string, unknown>) =>
+                this.#callWith429Retry(() =>
+                    bot.api.sendMessage(
+                        chatId,
+                        chunkText,
+                        extra,
+                        timeoutSignal(W.OUTBOUND_TIMEOUT_MS),
+                    ),
+                );
             for (let i = 0; i < chunks.length; i += 1) {
                 const rawChunk = chunks[i]!;
-                const isLast = i === chunks.length - 1;
-                const markup = isLast && replyMarkup ? { reply_markup: replyMarkup } : {};
+                const markup =
+                    i === chunks.length - 1 && replyMarkup ? { reply_markup: replyMarkup } : {};
                 if (parseMode === "markdown") {
-                    const htmlChunk = markdownToTelegramHtml(rawChunk);
                     try {
-                        await this.#callWith429Retry(() =>
-                            bot.api.sendMessage(
-                                chatId,
-                                htmlChunk,
-                                { parse_mode: "HTML", ...markup },
-                                timeoutSignal(W.OUTBOUND_TIMEOUT_MS),
-                            ),
-                        );
+                        await sendChunk(markdownToTelegramHtml(rawChunk), {
+                            parse_mode: "HTML",
+                            ...markup,
+                        });
                     } catch (error) {
-                        if (error instanceof GrammyError && error.error_code === 400) {
-                            await this.#callWith429Retry(() =>
-                                bot.api.sendMessage(
-                                    chatId,
-                                    rawChunk,
-                                    markup,
-                                    timeoutSignal(W.OUTBOUND_TIMEOUT_MS),
-                                ),
-                            );
-                        } else {
-                            throw error;
-                        }
+                        if (error instanceof GrammyError && error.error_code === 400)
+                            await sendChunk(rawChunk, markup);
+                        else throw error;
                     }
                 } else {
-                    await this.#callWith429Retry(() =>
-                        bot.api.sendMessage(
-                            chatId,
-                            rawChunk,
-                            markup,
-                            timeoutSignal(W.OUTBOUND_TIMEOUT_MS),
-                        ),
-                    );
+                    await sendChunk(rawChunk, markup);
                 }
             }
             this.#metrics.record("out", true, `${label} (chat ${chatId})`, 200);

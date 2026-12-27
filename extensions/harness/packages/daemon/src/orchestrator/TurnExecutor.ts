@@ -217,29 +217,16 @@ export class TurnExecutor {
             .catch(() => undefined);
     }
     #applyThreadSendOverrides(thread: C.ThreadRecord, ov: Q.QueuedTurnOverrides): C.ThreadRecord {
-        const rt = this.#rt;
-        const nextDrv = this.#threads.resolveDriverConfig(
-            ov.driverInstanceId ?? thread.driverInstanceId,
-        );
-        const switchedKind = nextDrv.driver !== thread.driverKind;
-        const switchedInst = nextDrv.id !== thread.driverInstanceId;
-        const items = switchedInst ? rt.store.listItems(thread.id) : [];
-        const patch: Partial<C.ThreadRecord> = {
-            driverInstanceId: nextDrv.id,
-            driverKind: nextDrv.driver,
-            model: ov.model ?? (switchedKind ? nextDrv.model : thread.model),
-            executionMode: ov.executionMode ?? thread.executionMode,
-            reasoningEffort: ov.reasoningEffort ?? thread.reasoningEffort,
-            approvalProfile: ov.approvalProfile ?? thread.approvalProfile,
-        };
-        return switchedInst && items.length
-            ? this.#threads.setPendingHandoff(thread, "driver_switch", items, patch)
-            : rt.patchThread(thread, {
-                  ...patch,
-                  ...(switchedKind
-                      ? { externalSessionId: undefined, promptCacheExpiresAt: undefined }
-                      : {}),
-              })!;
+        return this.#threads.transitionThreadDriver(thread, {
+            driverInstanceId: ov.driverInstanceId,
+            resolveModel: (cfg, kindChanged) =>
+                ov.model ?? (kindChanged ? cfg.model : thread.model),
+            extraPatch: {
+                executionMode: ov.executionMode ?? thread.executionMode,
+                reasoningEffort: ov.reasoningEffort ?? thread.reasoningEffort,
+                approvalProfile: ov.approvalProfile ?? thread.approvalProfile,
+            },
+        });
     }
     #buildTurnHistory(
         thread: C.ThreadRecord,

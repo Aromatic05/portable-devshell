@@ -53,6 +53,20 @@ export class OrchestratorError extends Error {
 export function fail(code: string, message: string): never {
     throw new OrchestratorError(code, message);
 }
+export function guardVcs<T>(code: string, fn: () => T): T {
+    try {
+        return fn();
+    } catch (e) {
+        fail(code, Core.formatErrorMessage(e));
+    }
+}
+export async function guardVcsAsync<T>(code: string, fn: () => Promise<T>): Promise<T> {
+    try {
+        return await fn();
+    } catch (e) {
+        fail(code, Core.formatErrorMessage(e));
+    }
+}
 export const shQuote = (v: string): string => `'${v.replace(/'/gu, "'\\''")}'`;
 export const upsertStamp = (
     ex?: { readonly id: string; readonly createdAt: string },

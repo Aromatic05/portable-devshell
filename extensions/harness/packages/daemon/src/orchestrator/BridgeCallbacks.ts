@@ -38,23 +38,19 @@ export class BridgeCallbacks {
         this.#turns = turns;
     }
     emitTriggersUpdated = (id: string) =>
-        this.#rt.emit(
-            {
-                type: "triggers.updated",
-                threadId: id,
-                triggers: this.#rt.store.listTriggers({ threadId: id }),
-            },
-            maybeScope(this.#rt.store.getThread(id), id),
-        );
+        this.#emitThreadEvent(id, {
+            type: "triggers.updated",
+            threadId: id,
+            triggers: this.#rt.store.listTriggers({ threadId: id }),
+        });
     emitBindingsUpdated = (id: string) =>
-        this.#rt.emit(
-            {
-                type: "channel_bindings.updated",
-                threadId: id,
-                bindings: this.#rt.store.listChannelBindings({ threadId: id }),
-            },
-            maybeScope(this.#rt.store.getThread(id), id),
-        );
+        this.#emitThreadEvent(id, {
+            type: "channel_bindings.updated",
+            threadId: id,
+            bindings: this.#rt.store.listChannelBindings({ threadId: id }),
+        });
+    #emitThreadEvent = (id: string, ev: C.HarnessEvent) =>
+        this.#rt.emit(ev, maybeScope(this.#rt.store.getThread(id), id));
     maybeWakeParent(
         tid: string,
         pid: string | undefined,

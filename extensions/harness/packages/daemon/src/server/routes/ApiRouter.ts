@@ -1,7 +1,8 @@
 import { HARNESS_PROTOCOL_VERSION } from "@portable-devshell/harness-contracts";
 import type * as C from "@portable-devshell/harness-contracts";
-import { compactObj, isRecord } from "@portable-devshell/harness-driver-core";
+import { compactObj } from "@portable-devshell/harness-driver-core";
 import { Hono } from "hono";
+import { z } from "zod";
 
 import type { HarnessOrchestrator } from "../../orchestrator/Orchestrator.js";
 import type { TerminalSessionManager } from "../../services/TerminalSessionManager.js";
@@ -24,6 +25,11 @@ export interface ApiRouterContext {
 
 const CORS_SAFELISTED_CT_RE =
     /^(?:application\/x-www-form-urlencoded|multipart\/form-data|text\/plain)(?:\s*;|$)/iu;
+const commandBodySchema = z
+    .object({
+        type: z.string({ error: "Command body must be a JSON object with a string 'type'." }),
+    })
+    .passthrough();
 
 export function createApiApp(ctx: ApiRouterContext): Hono {
     const { orch } = ctx;
@@ -209,19 +215,18 @@ export function createApiApp(ctx: ApiRouterContext): Hono {
         );
     });
     app.post("/api/commands", async (c) => {
-        const r = await H.readJsonOr400(c);
-        if (!r.ok) return r.response;
-        if (!isRecord(r.body) || typeof r.body.type !== "string")
-            return H.httpErr(
-                c,
-                400,
-                "invalid_command",
-                "Command body must be a JSON object with a string 'type'.",
-            );
-        return await H.runApi(c, async () => ({
-            ok: true,
-            result: await orch.handleCommand(r.body as unknown as C.HarnessCommand),
-        }));
+        const parsed = await H.parseBody(
+            c,
+            commandBodySchema,
+            "invalid_command",
+            "Command body must be a JSON object with a string 'type'.",
+        );
+        return parsed.ok
+            ? await H.runApi(c, async () => ({
+                  ok: true,
+                  result: await orch.handleCommand(parsed.data as unknown as C.HarnessCommand),
+              }))
+            : parsed.response;
     });
     app.all("/api/*", (c) => H.httpErr(c, 404, "not_found", `Unknown API route: ${c.req.path}`));
 
