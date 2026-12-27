@@ -345,6 +345,17 @@ describe("Daemon Core: Store, Turns, Streaming, Compaction, Questions & Transpor
                 type,
                 driverInstanceId: "codex-cli",
             });
+        const gemCmd = validateHarnessCommand({
+            type: "driver.upsert",
+            config: {
+                id: "gemini-1",
+                name: "Gemini",
+                driver: "native",
+                enabled: true,
+                apiProtocol: "google-gemini",
+            },
+        });
+        eq(gemCmd.type, "driver.upsert");
         for (const p of [
             null,
             {},
@@ -977,6 +988,9 @@ describe("Daemon Core: Store, Turns, Streaming, Compaction, Questions & Transpor
         }
         const rd = await fetch(`${st.url}/web/extensions/harness`, { redirect: "manual" });
         deq([rd.status, rd.headers.get("location")], [302, "/web/extensions/harness/"]);
+        const etag1 = (await fetch(`${st.url}/`)).headers.get("etag");
+        ok(etag1 && etag1.length > 2);
+        eq((await fetch(`${st.url}/`, { headers: { "if-none-match": etag1 } })).status, 304);
         const hl = (await (await fetch(`${st.url}/api/health`)).json()) as {
             ok: boolean;
             pid: number;

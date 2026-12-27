@@ -1,14 +1,14 @@
-import type { IncomingMessage, ServerResponse } from "node:http";
-
 import { HARNESS_PROTOCOL_VERSION } from "@portable-devshell/harness-contracts";
 import type * as C from "@portable-devshell/harness-contracts";
 import { compactObj, isRecord } from "@portable-devshell/harness-driver-core";
+import { Hono } from "hono";
+
 import type { HarnessOrchestrator } from "../../orchestrator/Orchestrator.js";
 import type { TerminalSessionManager } from "../../services/TerminalSessionManager.js";
 import * as H from "../HttpUtils.js";
 import type { StaticAssetServer } from "../StaticAssets.js";
 import * as Att from "./AttachmentRoutes.js";
-import { handleThreadSub, handleThreadVcs } from "./ThreadRoutes.js";
+import { createThreadRoutes } from "./ThreadRoutes.js";
 
 export interface ApiRouterContext {
     readonly orch: HarnessOrchestrator;
@@ -19,311 +19,241 @@ export interface ApiRouterContext {
     readonly gatewayToken?: string;
     readonly serverVersion: string;
     readonly startedAt: number;
-    parseUrl(req: IncomingMessage): URL;
-    isAuthorized(req: IncomingMessage, url: URL): boolean;
+    isAuthorized(req: Request, url: URL): boolean;
 }
-export async function handleHttpRequest(
-    ctx: ApiRouterContext,
-    req: IncomingMessage,
-    res: ServerResponse,
-): Promise<void> {
-    const url = ctx.parseUrl(req);
-    const method = req.method ?? "GET";
-    const route = H.stripBasePrefix(url.pathname, ctx.basePath);
-    if (route === "/mcp/bridge") return await ctx.orch.bridge.handleHttpRequest(req, res);
-    if (method === "GET" && route === "/api/health") {
-        const latestSeq = ctx.orch.store.latestSeq;
-        return H.writeJson(res, 200, {
+
+const CORS_SAFELISTED_CT_RE =
+    /^(?:application\/x-www-form-urlencoded|multipart\/form-data|text\/plain)(?:\s*;|$)/iu;
+
+export function createApiApp(ctx: ApiRouterContext): Hono {
+    const { orch } = ctx;
+    const app = new Hono({
+        getPath: (req) => H.stripBasePrefix(new URL(req.url).pathname, ctx.basePath),
+    });
+    app.onError((err, c) => H.jsonRes(c, { ok: false, ...H.errInfo(err) }, 500));
+    app.all("/mcp/bridge", (c) => orch.bridge.handleWebRequest(c.req.raw));
+
+    app.get("/api/health", (c) => {
+        const latestSeq = orch.store.latestSeq;
+        return H.jsonRes(c, {
             ok: true,
             version: ctx.serverVersion,
             protocolVersion: HARNESS_PROTOCOL_VERSION,
-            eventLogId: ctx.orch.store.eventLogId,
+            eventLogId: orch.store.eventLogId,
             seq: latestSeq,
             latestSeq,
-            controlConnected: ctx.orch.isControlConnected(),
+            controlConnected: orch.isControlConnected(),
             pid: process.pid,
             uptimeMs: Date.now() - ctx.startedAt,
         });
-    }
-    if (method === "POST" && route.startsWith("/api/") && !route.startsWith("/api/callbacks/")) {
-        const ct = H.headerStr(req, "content-type") ?? "";
-        const okJson = /^application\/json(?:\s*;|$)/iu.test(ct);
-        const okRawAtt =
-            route === "/api/attachments" &&
-            Boolean(ct) &&
-            !/^(?:application\/x-www-form-urlencoded|multipart\/form-data|text\/plain)(?:\s*;|$)/iu.test(
-                ct,
-            );
-        if (!okJson && !okRawAtt)
-            return H.writeErr(
-                res,
-                415,
-                "unsupported_media_type",
-                route === "/api/attachments"
-                    ? "Content-Type must be application/json or a binary media type."
-                    : "Content-Type must be application/json.",
-            );
-    }
-    if ((method === "POST" || method === "GET") && route.startsWith("/api/callbacks/"))
-        return await handleCallback(ctx, req, res, url, method, route);
-    if (method === "POST" && route.startsWith("/api/webhooks/"))
-        return await handleWebhook(ctx, req, res, route);
-    if (route.startsWith("/api/")) return await handleApi(ctx, req, res, url, method, route);
-    if ((method === "GET" || method === "HEAD") && ctx.staticAssets) {
-        const fwdPrefix = H.sanitizePrefix(H.headerStr(req, "x-forwarded-prefix"));
-        if (route === "/") {
-            const fwdUri =
-                H.headerStr(req, "x-forwarded-uri") ?? H.headerStr(req, "x-original-url");
-            const redirectBase =
-                fwdPrefix && fwdUri && new URL(fwdUri, "http://localhost").pathname === fwdPrefix
-                    ? fwdPrefix
-                    : !fwdPrefix &&
-                        [
-                            ...(ctx.basePath ? [ctx.basePath.replace(/\/+$/u, "")] : []),
-                            "/web/extensions/harness",
-                        ].some((p) => p && url.pathname === p)
-                      ? url.pathname
-                      : undefined;
-            if (redirectBase) {
-                res.writeHead(302, {
-                    location: `${redirectBase}/${url.search}`,
-                    "cache-control": "no-cache",
-                });
-                res.end();
-                return;
+    });
+
+    app.use("/api/*", async (c, next) => {
+        if (c.req.method === "POST" && !c.req.path.startsWith("/api/callbacks/")) {
+            const ct = c.req.header("content-type")?.trim() ?? "";
+            const okJson = /^application\/json(?:\s*;|$)/iu.test(ct);
+            const okAtt =
+                c.req.path === "/api/attachments" && Boolean(ct) && !CORS_SAFELISTED_CT_RE.test(ct);
+            if (!okJson && !okAtt) {
+                return H.httpErr(
+                    c,
+                    415,
+                    "unsupported_media_type",
+                    c.req.path === "/api/attachments"
+                        ? "Content-Type must be application/json or a binary media type."
+                        : "Content-Type must be application/json.",
+                );
             }
         }
-        if (await ctx.staticAssets.serve(req, route, method === "HEAD", res, fwdPrefix)) return;
-    }
-    H.writeErr(res, 404, "not_found", `Not found: ${route}`);
-}
-async function handleCallback(
-    ctx: ApiRouterContext,
-    req: IncomingMessage,
-    res: ServerResponse,
-    url: URL,
-    method: string,
-    route: string,
-): Promise<void> {
-    const callbackId = decodeURIComponent(route.slice("/api/callbacks/".length)).trim();
-    if (!callbackId) return H.writeErr(res, 404, "callback.not_found", "Missing callbackId.");
-    const bearer = /^Bearer\s+(.+)$/iu.exec(H.headerStr(req, "authorization") ?? "")?.[1]?.trim();
-    const secret =
-        H.headerStr(req, "x-harness-secret") ??
-        bearer ??
-        (url.searchParams.get("secret")?.trim() || undefined);
-    let payload: C.JsonValue;
-    if (method === "GET") {
-        const q: Record<string, string> = {};
-        for (const [k, v] of url.searchParams.entries()) if (k !== "secret") q[k] = v;
-        payload = Object.keys(q).length ? { query: q } : {};
-    } else {
-        const r = await H.readBodyOr400(req, res);
-        if (!r.ok) return;
-        payload = r.body as C.JsonValue;
-    }
-    const out = ctx.orch.eventKernel.publishCallback(callbackId, payload, secret);
-    if (out.unauthorized)
-        return H.writeErr(res, 401, "unauthorized", "Invalid or missing callback secret.");
-    H.writeJson(res, 200, {
-        ok: true,
-        callbackId: out.callbackId,
-        matchedTriggers: out.matchedTriggers,
-        matchedWaiters: out.matchedWaiters,
+        return await next();
     });
-}
-async function handleWebhook(
-    ctx: ApiRouterContext,
-    req: IncomingMessage,
-    res: ServerResponse,
-    route: string,
-): Promise<void> {
-    const channelId = decodeURIComponent(route.slice("/api/webhooks/".length));
-    if (!channelId) return H.writeErr(res, 404, "not_found", "Missing channelId.");
-    const r = await H.readBodyOr400(req, res);
-    if (!r.ok) return;
-    const headers: Record<string, string | undefined> = {};
-    for (const [k, v] of Object.entries(req.headers))
-        headers[k.toLowerCase()] = Array.isArray(v) ? v[0] : v;
-    try {
-        H.writeJson(res, 200, {
-            ok: true,
-            result: await ctx.orch.channels.handleInboundWebhook(
-                channelId,
-                r.body as C.JsonValue,
-                headers,
-            ),
-        });
-    } catch (err) {
-        H.writeJson(res, 403, { ok: false, ...H.errInfo(err) });
-    }
-}
-async function handleApi(
-    ctx: ApiRouterContext,
-    req: IncomingMessage,
-    res: ServerResponse,
-    url: URL,
-    method: string,
-    route: string,
-): Promise<void> {
-    const qp = (k: string) => url.searchParams.get(k);
-    const isAttGet = method === "GET" && route.startsWith("/api/attachments/");
-    const attId = isAttGet
-        ? decodeURIComponent(route.slice("/api/attachments/".length))
-        : undefined;
-    const attTok = qp("att")?.trim();
-    const authed = isAttGet
-        ? Boolean(
-              attId &&
-              Att.SAFE_ATT_ID.test(attId) &&
-              (ctx.isAuthorized(req, url) ||
-                  (attTok && Att.verifyAttToken(ctx.gatewayToken, attId, attTok))),
-          )
-        : ctx.isAuthorized(req, url);
-    if (!authed) return H.writeErr(res, 401, "unauthorized", "Unauthorized");
-    const ae = H.headerStr(req, "accept-encoding");
-    const { orch } = ctx;
-    if (method === "GET" && route === "/api/shell")
-        return H.writeJson(res, 200, await orch.getShellSnapshot(), ae);
-    if (method === "GET" && route === "/api/bots")
-        return H.writeJson(
-            res,
-            200,
-            {
-                bots: orch.channels.listBotStatuses(),
-                botAdapters: orch.channels.listAdapterDescriptors(),
-            },
-            ae,
-        );
-    if (method === "GET" && route === "/api/fs/dirs")
-        return await H.runApi(
-            res,
-            () =>
-                orch.browseDirectory({
-                    includeHidden: qp("includeHidden") === "true" || qp("includeHidden") === "1",
-                    ...compactObj({
-                        instance: qp("instance") ?? undefined,
-                        path: qp("path") ?? undefined,
-                    }),
-                }),
-            400,
-            ae,
-        );
-    if (method === "GET" && route === "/api/threads/search") {
-        const lim = Number.parseInt(qp("limit") ?? "", 10);
-        return H.writeJson(
-            res,
-            200,
-            {
-                threads: orch.store.searchThreads(
-                    qp("q") ?? "",
-                    compactObj({
-                        projectId: qp("projectId") || undefined,
-                        sid: qp("sid") || undefined,
-                        limit: Number.isFinite(lim) ? lim : undefined,
-                    }),
+
+    app.on(["GET", "POST"], "/api/callbacks/:callbackId{.*}", async (c) => {
+        const callbackId = (c.req.param("callbackId") ?? "").trim();
+        if (!callbackId) return H.httpErr(c, 404, "callback.not_found", "Missing callbackId.");
+        const bearer = /^Bearer\s+(.+)$/iu
+            .exec(c.req.header("authorization")?.trim() ?? "")?.[1]
+            ?.trim();
+        const secret =
+            c.req.header("x-harness-secret")?.trim() ||
+            bearer ||
+            c.req.query("secret")?.trim() ||
+            undefined;
+        let payload: C.JsonValue;
+        if (c.req.method === "GET") {
+            const q = Object.fromEntries(
+                [...new URL(c.req.url).searchParams.entries()].filter(([k]) => k !== "secret"),
+            );
+            payload = Object.keys(q).length ? { query: q } : {};
+        } else {
+            const r = await H.readJsonOr400(c);
+            if (!r.ok) return r.response;
+            payload = r.body as C.JsonValue;
+        }
+        const out = orch.eventKernel.publishCallback(callbackId, payload, secret);
+        return out.unauthorized
+            ? H.httpErr(c, 401, "unauthorized", "Invalid or missing callback secret.")
+            : H.jsonRes(c, {
+                  ok: true,
+                  callbackId: out.callbackId,
+                  matchedTriggers: out.matchedTriggers,
+                  matchedWaiters: out.matchedWaiters,
+              });
+    });
+
+    app.post("/api/webhooks/:channelId{.*}", async (c) => {
+        const channelId = c.req.param("channelId");
+        if (!channelId) return H.httpErr(c, 404, "not_found", "Missing channelId.");
+        const r = await H.readJsonOr400(c);
+        if (!r.ok) return r.response;
+        const headers: Record<string, string | undefined> = {};
+        c.req.raw.headers.forEach((v, k) => (headers[k.toLowerCase()] = v));
+        try {
+            return H.jsonRes(c, {
+                ok: true,
+                result: await orch.channels.handleInboundWebhook(
+                    channelId,
+                    r.body as C.JsonValue,
+                    headers,
                 ),
-            },
-            ae,
-        );
-    }
-    const vcsM =
-        method === "POST"
-            ? /^\/api\/threads\/([^/]+)\/vcs\/(stage|unstage|discard|commit|push|pr|commit-message)$/u.exec(
-                  route,
+            });
+        } catch (err) {
+            return H.jsonRes(c, { ok: false, ...H.errInfo(err) }, 403);
+        }
+    });
+
+    app.use("/api/*", async (c, next) => {
+        const url = new URL(c.req.url);
+        const isAttGet = c.req.method === "GET" && c.req.path.startsWith("/api/attachments/");
+        const attId = isAttGet
+            ? decodeURIComponent(c.req.path.slice("/api/attachments/".length))
+            : undefined;
+        const attTok = c.req.query("att")?.trim();
+        const authed = isAttGet
+            ? Boolean(
+                  attId &&
+                  Att.SAFE_ATT_ID.test(attId) &&
+                  (ctx.isAuthorized(c.req.raw, url) ||
+                      (attTok && Att.verifyAttToken(ctx.gatewayToken, attId, attTok))),
               )
-            : null;
-    if (vcsM) return await handleThreadVcs(orch, req, res, decodeURIComponent(vcsM[1]!), vcsM[2]!);
-    const subM =
-        /^\/api\/threads\/([^/]+)\/(files|file|exec|vcs|diff|items|ports|activity|transcript-export)$/u.exec(
-            route,
-        );
-    if (subM)
-        return await handleThreadSub(
-            orch,
-            ctx.terminals,
-            ctx.dataDir,
-            req,
-            res,
-            url,
-            method,
-            decodeURIComponent(subM[1]!),
-            subM[2]!,
-        );
-    if (method === "GET" && route.startsWith("/api/threads/")) {
-        const tid = decodeURIComponent(route.slice("/api/threads/".length));
-        const detail = await orch.getThreadDetail(tid);
-        return detail
-            ? H.writeJson(res, 200, detail, ae)
-            : H.writeErr(res, 404, "thread.not_found", `Thread "${tid}" not found.`);
-    }
-    if (method === "POST" && route === "/api/attachments")
-        return await Att.handleAttachmentUpload(req, res, url, ctx.dataDir, ctx.gatewayToken);
-    if (isAttGet && attId) return await Att.handleAttachmentDownload(res, ctx.dataDir, attId);
-    if (method === "GET" && route === "/api/memories") {
-        const sp = qp("scope");
+            : ctx.isAuthorized(c.req.raw, url);
+        return authed ? await next() : H.httpErr(c, 401, "unauthorized", "Unauthorized");
+    });
+
+    app.get("/api/shell", async (c) => H.jsonRes(c, await orch.getShellSnapshot()));
+    app.get("/api/bots", (c) =>
+        H.jsonRes(c, {
+            bots: orch.channels.listBotStatuses(),
+            botAdapters: orch.channels.listAdapterDescriptors(),
+        }),
+    );
+    app.get("/api/fs/dirs", (c) =>
+        H.runApi(c, () =>
+            orch.browseDirectory({
+                includeHidden:
+                    c.req.query("includeHidden") === "true" || c.req.query("includeHidden") === "1",
+                ...compactObj({ instance: c.req.query("instance"), path: c.req.query("path") }),
+            }),
+        ),
+    );
+    app.route("/api/threads", createThreadRoutes(orch, ctx.terminals, ctx.dataDir));
+    app.post("/api/attachments", (c) =>
+        Att.handleAttachmentUpload(c, ctx.dataDir, ctx.gatewayToken),
+    );
+    app.get("/api/attachments/:id", (c) =>
+        Att.handleAttachmentDownload(c, ctx.dataDir, c.req.param("id")),
+    );
+    app.get("/api/memories", (c) => {
+        const sp = c.req.query("scope");
         const scope =
             sp === "global" || sp === "project" || sp === "thread"
                 ? (sp as C.MemoryScope)
                 : undefined;
-        const lim = Number.parseInt(qp("limit") ?? "", 10);
-        return H.writeJson(
-            res,
-            200,
-            {
-                memories: orch.store.searchMemories({
-                    includeInherited: true,
-                    ...compactObj({
-                        scope,
-                        projectId: qp("projectId") ?? undefined,
-                        threadId: qp("threadId") ?? undefined,
-                        query: qp("q") || undefined,
-                        limit: Number.isFinite(lim) ? Math.min(Math.max(1, lim), 200) : undefined,
-                    }),
+        const lim = Number.parseInt(c.req.query("limit") ?? "", 10);
+        return H.jsonRes(c, {
+            memories: orch.store.searchMemories({
+                includeInherited: true,
+                ...compactObj({
+                    scope,
+                    projectId: c.req.query("projectId"),
+                    threadId: c.req.query("threadId"),
+                    query: c.req.query("q") || undefined,
+                    limit: Number.isFinite(lim) ? Math.min(Math.max(1, lim), 200) : undefined,
                 }),
-            },
-            ae,
-        );
-    }
-    if (method === "GET" && route === "/api/prompts/preview") {
-        const driverId = qp("driverId")?.trim();
+            }),
+        });
+    });
+    app.get("/api/prompts/preview", (c) => {
+        const driverId = c.req.query("driverId")?.trim();
         if (!driverId)
-            return H.writeErr(
-                res,
+            return H.httpErr(
+                c,
                 400,
                 "invalid_request",
                 "Missing required 'driverId' query parameter.",
             );
-        return await H.runApi(
-            res,
-            () =>
-                orch.getPromptPreview(
-                    compactObj({
-                        driverInstanceId: driverId,
-                        projectId: qp("projectId")?.trim() || undefined,
-                    }) as {
-                        driverInstanceId: string;
-                        projectId?: string;
-                    },
-                ),
-            400,
-            ae,
+        return H.runApi(c, () =>
+            orch.getPromptPreview(
+                compactObj({
+                    driverInstanceId: driverId,
+                    projectId: c.req.query("projectId")?.trim() || undefined,
+                }) as { driverInstanceId: string; projectId?: string },
+            ),
         );
-    }
-    if (method === "POST" && route === "/api/commands") {
-        const r = await H.readBodyOr400(req, res);
-        if (!r.ok) return;
+    });
+    app.post("/api/commands", async (c) => {
+        const r = await H.readJsonOr400(c);
+        if (!r.ok) return r.response;
         if (!isRecord(r.body) || typeof r.body.type !== "string")
-            return H.writeErr(
-                res,
+            return H.httpErr(
+                c,
                 400,
                 "invalid_command",
                 "Command body must be a JSON object with a string 'type'.",
             );
-        return await H.runApi(res, async () => ({
+        return await H.runApi(c, async () => ({
             ok: true,
             result: await orch.handleCommand(r.body as unknown as C.HarnessCommand),
         }));
+    });
+    app.all("/api/*", (c) => H.httpErr(c, 404, "not_found", `Unknown API route: ${c.req.path}`));
+
+    if (ctx.staticAssets) {
+        const assets = ctx.staticAssets;
+        const knownBases = [
+            ...(ctx.basePath ? [ctx.basePath.replace(/\/+$/u, "")] : []),
+            "/web/extensions/harness",
+        ];
+        app.on(["GET", "HEAD"], "*", async (c) => {
+            const fwdPrefix = H.sanitizePrefix(c.req.header("x-forwarded-prefix")?.trim());
+            if (c.req.path === "/") {
+                const url = new URL(c.req.url);
+                const fwdUri =
+                    c.req.header("x-forwarded-uri")?.trim() ||
+                    c.req.header("x-original-url")?.trim();
+                const redirectBase =
+                    fwdPrefix &&
+                    fwdUri &&
+                    new URL(fwdUri, "http://localhost").pathname === fwdPrefix
+                        ? fwdPrefix
+                        : !fwdPrefix && knownBases.some((p) => p && url.pathname === p)
+                          ? url.pathname
+                          : undefined;
+                if (redirectBase)
+                    return new Response(null, {
+                        status: 302,
+                        headers: {
+                            location: `${redirectBase}/${url.search}`,
+                            "cache-control": "no-cache",
+                        },
+                    });
+            }
+            return (
+                (await assets.serve(c.req.raw, c.req.path, c.req.method === "HEAD", fwdPrefix)) ??
+                H.httpErr(c, 404, "not_found", `Not found: ${c.req.path}`)
+            );
+        });
     }
-    H.writeErr(res, 404, "not_found", `Unknown API route: ${route}`);
+    app.notFound((c) => H.httpErr(c, 404, "not_found", `Not found: ${c.req.path}`));
+    return app;
 }

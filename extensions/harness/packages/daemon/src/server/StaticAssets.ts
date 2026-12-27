@@ -1,12 +1,10 @@
 import { readFile, stat } from "node:fs/promises";
-import type { IncomingMessage, ServerResponse } from "node:http";
 import { extname, join, resolve } from "node:path";
 import { promisify } from "node:util";
 import { brotliCompress, constants as zlibConstants, gzip } from "node:zlib";
 
 import { isPathWithinRoot } from "@portable-devshell/harness-driver-core";
-
-import { acceptsEncoding, headerStr } from "./HttpUtils.js";
+import { acceptsEncoding } from "./HttpUtils.js";
 
 const STATIC_COMPRESS_MIN_BYTES = 1024;
 const STATIC_CACHE_MAX_ENTRIES = 128;
@@ -31,6 +29,7 @@ const MIME_TYPES: Readonly<Record<string, string>> = Object.fromEntries(
 );
 interface StaticCacheEntry {
     readonly mtimeMs: number;
+    readonly etag: string;
     readonly raw: Buffer;
     br?: Buffer;
     gzip?: Buffer;
@@ -43,6 +42,12 @@ function injectBaseHref(html: string, baseHref: string): string {
         return html.replace(/<html\b[^>]*>/iu, (m) => `${m}<head>${tag}</head>`);
     return `${tag}${html}`;
 }
+const matchesIfNoneMatch = (hdr: string | null, etag: string): boolean => {
+    if (!hdr) return false;
+    const norm = (t: string) => t.trim().replace(/^W\//u, "");
+    const target = norm(etag);
+    return hdr.split(",").some((p) => p.trim() === "*" || norm(p) === target);
+};
 export class StaticAssetServer {
     readonly #rootDir: string;
     readonly #cache = new Map<string, StaticCacheEntry>();
@@ -55,29 +60,27 @@ export class StaticAssetServer {
         this.#cacheBytes = 0;
     }
     async serve(
-        req: IncomingMessage,
+        req: Request,
         route: string,
         headOnly: boolean,
-        res: ServerResponse,
         fwdPrefix?: string,
-    ): Promise<boolean> {
+    ): Promise<Response | undefined> {
         const rel = route === "/" ? "index.html" : route.replace(/^\/+/u, "");
         const candidate = resolve(this.#rootDir, rel);
-        if (!isPathWithinRoot(this.#rootDir, candidate)) return false;
+        if (!isPathWithinRoot(this.#rootDir, candidate)) return undefined;
         const statFile = (p: string) =>
             stat(p)
                 .then((s) => (s.isFile() ? s : undefined))
                 .catch(() => undefined);
         let target: string | undefined;
         let fileStat = await statFile(candidate);
-        if (fileStat) {
-            target = candidate;
-        } else if (!extname(rel)) {
+        if (fileStat) target = candidate;
+        else if (!extname(rel)) {
             const fb = join(this.#rootDir, "index.html");
             fileStat = await statFile(fb);
             if (fileStat) target = fb;
         }
-        if (!target || !fileStat) return false;
+        if (!target || !fileStat) return undefined;
         const ext = extname(target).toLowerCase();
         const cacheKey = ext === ".html" ? `${target}\0${fwdPrefix ?? ""}` : target;
         let entry = this.#cache.get(cacheKey);
@@ -92,15 +95,29 @@ export class StaticAssetServer {
                     injectBaseHref(raw.toString("utf8"), fwdPrefix ? `${fwdPrefix}/` : "/"),
                     "utf8",
                 );
-            entry = { mtimeMs: fileStat.mtimeMs, raw };
+            const etag = `W/"${raw.byteLength.toString(16)}-${Math.trunc(fileStat.mtimeMs).toString(16)}"`;
+            entry = { mtimeMs: fileStat.mtimeMs, etag, raw };
             if (cacheable) this.#put(cacheKey, entry);
         }
+        const cacheControl = target.includes("/assets/")
+            ? "public, max-age=31536000, immutable"
+            : "no-cache";
         const compressible =
             COMPRESSIBLE_EXTS.has(ext) && entry.raw.byteLength >= STATIC_COMPRESS_MIN_BYTES;
+        if (matchesIfNoneMatch(req.headers.get("if-none-match"), entry.etag)) {
+            return new Response(null, {
+                status: 304,
+                headers: {
+                    etag: entry.etag,
+                    "cache-control": cacheControl,
+                    ...(compressible ? { vary: "Accept-Encoding" } : {}),
+                },
+            });
+        }
         let encoding: "br" | "gzip" | undefined;
         let body = entry.raw;
         if (compressible) {
-            const ae = headerStr(req, "accept-encoding");
+            const ae = req.headers.get("accept-encoding") ?? undefined;
             const wanted = acceptsEncoding(ae, "br")
                 ? "br"
                 : acceptsEncoding(ae, "gzip")
@@ -127,18 +144,17 @@ export class StaticAssetServer {
                 }
             }
         }
-        res.writeHead(200, {
-            "content-type": MIME_TYPES[ext] ?? "application/octet-stream",
-            "content-length": body.byteLength,
-            "cache-control": target.includes("/assets/")
-                ? "public, max-age=31536000, immutable"
-                : "no-cache",
-            ...(compressible ? { vary: "Accept-Encoding" } : {}),
-            ...(encoding ? { "content-encoding": encoding } : {}),
+        return new Response(headOnly ? null : new Uint8Array(body), {
+            status: 200,
+            headers: {
+                "content-type": MIME_TYPES[ext] ?? "application/octet-stream",
+                "content-length": String(body.byteLength),
+                etag: entry.etag,
+                "cache-control": cacheControl,
+                ...(compressible ? { vary: "Accept-Encoding" } : {}),
+                ...(encoding ? { "content-encoding": encoding } : {}),
+            },
         });
-        if (headOnly) res.end();
-        else res.end(body);
-        return true;
     }
     #entryBytes = (e: StaticCacheEntry): number =>
         e.raw.byteLength + (e.br?.byteLength ?? 0) + (e.gzip?.byteLength ?? 0);

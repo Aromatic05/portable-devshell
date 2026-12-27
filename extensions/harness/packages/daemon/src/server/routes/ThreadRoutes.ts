@@ -1,187 +1,218 @@
 import { randomUUID } from "node:crypto";
 import { mkdir, rename, rm, writeFile } from "node:fs/promises";
-import type { IncomingMessage, ServerResponse } from "node:http";
 import { join } from "node:path";
 
 import type * as C from "@portable-devshell/harness-contracts";
 import { compactObj, isRecord } from "@portable-devshell/harness-driver-core";
+import { Hono, type Context } from "hono";
 
 import type { HarnessOrchestrator } from "../../orchestrator/Orchestrator.js";
 import { scanListeningPorts } from "../../services/HarnessOps.js";
 import type { TerminalSessionManager } from "../../services/TerminalSessionManager.js";
-import { headerStr, readBodyOr400, runApi, writeErr, writeJson } from "../HttpUtils.js";
+import { httpErr, jsonRes, readJsonOr400, runApi } from "../HttpUtils.js";
 
 const isStrArr = (v: unknown): v is string[] =>
     Array.isArray(v) && v.every((p) => typeof p === "string");
-export async function handleThreadVcs(
-    orch: HarnessOrchestrator,
-    req: IncomingMessage,
-    res: ServerResponse,
-    threadId: string,
-    action: string,
-): Promise<void> {
-    const bad = (msg: string) => writeErr(res, 400, "invalid_request", msg);
-    const r = await readBodyOr400(req, res);
-    if (!r.ok) return;
-    if (!isRecord(r.body)) return bad("Request body must be a JSON object.");
-    const b = r.body;
-    if (action === "stage" || action === "unstage") {
-        if (b.paths !== undefined && !isStrArr(b.paths))
-            return bad('Field "paths" must be an array of strings.');
-        return await runApi(res, () =>
-            action === "stage"
-                ? orch.stageThreadChanges(threadId, b.paths as string[] | undefined)
-                : orch.unstageThreadChanges(threadId, b.paths as string[] | undefined),
-        );
-    }
-    if (action === "discard") {
-        if (!isStrArr(b.paths) || !b.paths.length)
-            return bad('Field "paths" must be a non-empty array of strings.');
-        return await runApi(res, () => orch.discardThreadChanges(threadId, b.paths as string[]));
-    }
-    if (action === "push" || action === "commit-message")
-        return await runApi(res, () =>
-            action === "push"
-                ? orch.pushThreadChanges(threadId)
-                : orch.generateThreadCommitMessage(threadId),
-        );
-    if (action === "pr") {
-        if (typeof b.title !== "string" || !b.title.trim())
-            return bad('Field "title" must be a non-empty string.');
-        return await runApi(res, () =>
-            orch.createThreadPullRequest(
-                threadId,
-                compactObj({
-                    title: b.title as string,
-                    body: typeof b.body === "string" ? b.body : undefined,
-                    base: typeof b.base === "string" ? b.base : undefined,
-                    draft: typeof b.draft === "boolean" ? b.draft : undefined,
-                }) as { title: string; body?: string; base?: string; draft?: boolean },
-            ),
-        );
-    }
-    if (typeof b.message !== "string" || !b.message.trim())
-        return bad('Field "message" must be a non-empty string.');
-    if (b.stageAll !== undefined && typeof b.stageAll !== "boolean")
-        return bad('Field "stageAll" must be a boolean.');
-    return await runApi(res, () =>
-        orch.commitThreadChanges(threadId, b.message as string, b.stageAll as boolean | undefined),
-    );
-}
-export async function handleThreadSub(
+const VCS_ACTIONS = new Set([
+    "stage",
+    "unstage",
+    "discard",
+    "commit",
+    "push",
+    "pr",
+    "commit-message",
+]);
+const intQ = (c: Context, k: string): number | undefined => {
+    const n = Number.parseInt(c.req.query(k) ?? "", 10);
+    return Number.isFinite(n) ? n : undefined;
+};
+
+export function createThreadRoutes(
     orch: HarnessOrchestrator,
     terminals: TerminalSessionManager,
     dataDir: string,
-    req: IncomingMessage,
-    res: ServerResponse,
-    url: URL,
-    method: string,
-    threadId: string,
-    action: string,
-): Promise<void> {
-    const bad = (msg: string) => writeErr(res, 400, "invalid_request", msg);
-    const qp = (k: string) => url.searchParams.get(k);
-    const ae = headerStr(req, "accept-encoding");
-    if (method === "GET" && action === "files") {
-        const raw = Number.parseInt(qp("limit") ?? "100", 10);
-        const limit = Math.min(Math.max(1, Number.isFinite(raw) ? raw : 100), 500);
-        const inc = qp("includeDirs");
-        return await runApi(
-            res,
-            async () => ({
-                files: await orch.listThreadFiles(threadId, qp("q") ?? "", limit, {
-                    includeDirs: inc === "true" || inc === "1",
+): Hono {
+    const app = new Hono();
+    const requireThread = (c: Context) => {
+        const id = c.req.param("threadId") ?? "";
+        const thread = orch.store.getThread(id);
+        return thread
+            ? { thread, id }
+            : { res: httpErr(c, 404, "thread.not_found", `Thread "${id}" not found.`) };
+    };
+
+    app.get("/search", (c) =>
+        jsonRes(c, {
+            threads: orch.store.searchThreads(
+                c.req.query("q") ?? "",
+                compactObj({
+                    projectId: c.req.query("projectId") || undefined,
+                    sid: c.req.query("sid") || undefined,
+                    limit: intQ(c, "limit"),
                 }),
-            }),
-            400,
-            ae,
-        );
-    }
-    if (method === "GET" && action === "file") {
-        const p = qp("path");
-        return p?.trim()
-            ? await runApi(res, () => orch.readThreadFile(threadId, p), 400, ae)
-            : bad("Missing required 'path' query parameter.");
-    }
-    if (method === "POST" && action === "exec") {
-        const r = await readBodyOr400(req, res);
-        if (!r.ok) return;
-        if (!isRecord(r.body) || typeof r.body.command !== "string" || !r.body.command.trim())
-            return bad("POST /exec requires a non-empty string 'command'.");
-        const cmd = r.body.command;
-        const ac = new AbortController();
-        const onClose = () => {
-            if (!res.writableEnded) ac.abort();
-        };
-        res.on("close", onClose);
-        try {
-            await runApi(res, () => orch.execThreadCommand(threadId, cmd, ac.signal));
-        } finally {
-            res.off("close", onClose);
+            ),
+        }),
+    );
+
+    app.post("/:threadId/vcs/:action", async (c) => {
+        const { threadId, action } = c.req.param();
+        if (!VCS_ACTIONS.has(action))
+            return httpErr(c, 404, "not_found", `Unknown VCS route: ${action}`);
+        const bad = (msg: string) => httpErr(c, 400, "invalid_request", msg);
+        const r = await readJsonOr400(c);
+        if (!r.ok) return r.response;
+        if (!isRecord(r.body)) return bad("Request body must be a JSON object.");
+        const b = r.body;
+        if (action === "stage" || action === "unstage") {
+            if (b.paths !== undefined && !isStrArr(b.paths))
+                return bad('Field "paths" must be an array of strings.');
+            return runApi(c, () =>
+                action === "stage"
+                    ? orch.stageThreadChanges(threadId, b.paths as string[] | undefined)
+                    : orch.unstageThreadChanges(threadId, b.paths as string[] | undefined),
+            );
         }
-        return;
-    }
-    if (method === "POST" && action === "transcript-export") {
-        const thread = orch.store.getThread(threadId);
-        if (!thread)
-            return writeErr(res, 404, "thread.not_found", `Thread "${threadId}" not found.`);
-        const r = await readBodyOr400(req, res);
-        if (!r.ok) return;
+        if (action === "discard") {
+            if (!isStrArr(b.paths) || !b.paths.length)
+                return bad('Field "paths" must be a non-empty array of strings.');
+            return runApi(c, () => orch.discardThreadChanges(threadId, b.paths as string[]));
+        }
+        if (action === "push" || action === "commit-message")
+            return runApi(c, () =>
+                action === "push"
+                    ? orch.pushThreadChanges(threadId)
+                    : orch.generateThreadCommitMessage(threadId),
+            );
+        if (action === "pr") {
+            if (typeof b.title !== "string" || !b.title.trim())
+                return bad('Field "title" must be a non-empty string.');
+            return runApi(c, () =>
+                orch.createThreadPullRequest(
+                    threadId,
+                    compactObj({
+                        title: b.title as string,
+                        body: typeof b.body === "string" ? b.body : undefined,
+                        base: typeof b.base === "string" ? b.base : undefined,
+                        draft: typeof b.draft === "boolean" ? b.draft : undefined,
+                    }) as { title: string; body?: string; base?: string; draft?: boolean },
+                ),
+            );
+        }
+        if (typeof b.message !== "string" || !b.message.trim())
+            return bad('Field "message" must be a non-empty string.');
+        if (b.stageAll !== undefined && typeof b.stageAll !== "boolean")
+            return bad('Field "stageAll" must be a boolean.');
+        return runApi(c, () =>
+            orch.commitThreadChanges(
+                threadId,
+                b.message as string,
+                b.stageAll as boolean | undefined,
+            ),
+        );
+    });
+
+    app.get("/:threadId/files", (c) =>
+        runApi(c, async () => ({
+            files: await orch.listThreadFiles(
+                c.req.param("threadId"),
+                c.req.query("q") ?? "",
+                Math.min(Math.max(1, intQ(c, "limit") ?? 100), 500),
+                {
+                    includeDirs:
+                        c.req.query("includeDirs") === "true" || c.req.query("includeDirs") === "1",
+                },
+            ),
+        })),
+    );
+    app.get("/:threadId/file", (c) => {
+        const p = c.req.query("path");
+        return p?.trim()
+            ? runApi(c, () => orch.readThreadFile(c.req.param("threadId"), p))
+            : httpErr(c, 400, "invalid_request", "Missing required 'path' query parameter.");
+    });
+    app.post("/:threadId/exec", async (c) => {
+        const r = await readJsonOr400(c);
+        if (!r.ok) return r.response;
+        if (!isRecord(r.body) || typeof r.body.command !== "string" || !r.body.command.trim())
+            return httpErr(
+                c,
+                400,
+                "invalid_request",
+                "POST /exec requires a non-empty string 'command'.",
+            );
+        const cmd = r.body.command;
+        return runApi(c, () =>
+            orch.execThreadCommand(c.req.param("threadId"), cmd, c.req.raw.signal),
+        );
+    });
+    app.post("/:threadId/transcript-export", async (c) => {
+        const t = requireThread(c);
+        if (t.res) return t.res;
+        const r = await readJsonOr400(c);
+        if (!r.ok) return r.response;
         const fmt = isRecord(r.body) && r.body.format !== undefined ? r.body.format : "jsonl";
         if (fmt !== "jsonl" && fmt !== "md")
-            return bad("POST /transcript-export 'format' must be 'jsonl' or 'md'.");
-        return await runApi(res, () => exportThreadTranscript(orch, dataDir, thread, fmt), 500, ae);
-    }
-    if (method === "GET" && (action === "items" || action === "ports" || action === "activity")) {
-        if (!orch.store.getThread(threadId))
-            return writeErr(res, 404, "thread.not_found", `Thread "${threadId}" not found.`);
-        if (action === "ports")
-            return await runApi(res, async () => ({
-                ports: await scanListeningPorts(terminals.getThreadPids(threadId)),
-            }));
-        if (action === "activity")
-            return await runApi(
-                res,
-                async () =>
-                    await orch.getThreadActivity(
-                        threadId,
-                        await scanListeningPorts(terminals.getThreadPids(threadId)),
-                        terminals.hasSession(threadId),
-                    ),
+            return httpErr(
+                c,
                 400,
-                ae,
+                "invalid_request",
+                "POST /transcript-export 'format' must be 'jsonl' or 'md'.",
             );
-        const intParam = (k: string) => {
-            const n = Number.parseInt(qp(k) ?? "", 10);
-            return Number.isFinite(n) ? n : undefined;
-        };
-        return writeJson(
-            res,
-            200,
-            orch.store.listItemsPage(
-                threadId,
-                compactObj({ beforeSeq: intParam("beforeSeq"), limit: intParam("limit") }),
-            ),
-            ae,
-        );
-    }
-    if (method === "GET" && action === "vcs")
-        return await runApi(res, () => orch.getThreadVcsStatus(threadId), 400, ae);
-    if (method === "GET" && action === "diff") {
-        const iw = qp("ignoreWhitespace");
-        return await runApi(
-            res,
-            async () => ({
-                files: await orch.getThreadDiff(threadId, qp("baseRef") ?? undefined, {
-                    ignoreWhitespace: iw === "1" || iw === "true",
-                }),
+        return runApi(c, () => exportThreadTranscript(orch, dataDir, t.thread, fmt), 500);
+    });
+    app.get("/:threadId/items", (c) => {
+        const t = requireThread(c);
+        return t.res
+            ? t.res
+            : jsonRes(
+                  c,
+                  orch.store.listItemsPage(
+                      t.id,
+                      compactObj({ beforeSeq: intQ(c, "beforeSeq"), limit: intQ(c, "limit") }),
+                  ),
+              );
+    });
+    app.get("/:threadId/ports", (c) => {
+        const t = requireThread(c);
+        return t.res
+            ? t.res
+            : runApi(c, async () => ({
+                  ports: await scanListeningPorts(terminals.getThreadPids(t.id)),
+              }));
+    });
+    app.get("/:threadId/activity", (c) => {
+        const t = requireThread(c);
+        return t.res
+            ? t.res
+            : runApi(c, async () =>
+                  orch.getThreadActivity(
+                      t.id,
+                      await scanListeningPorts(terminals.getThreadPids(t.id)),
+                      terminals.hasSession(t.id),
+                  ),
+              );
+    });
+    app.get("/:threadId/vcs", (c) =>
+        runApi(c, () => orch.getThreadVcsStatus(c.req.param("threadId"))),
+    );
+    app.get("/:threadId/diff", (c) => {
+        const iw = c.req.query("ignoreWhitespace");
+        return runApi(c, async () => ({
+            files: await orch.getThreadDiff(c.req.param("threadId"), c.req.query("baseRef"), {
+                ignoreWhitespace: iw === "1" || iw === "true",
             }),
-            400,
-            ae,
-        );
-    }
-    writeErr(res, 404, "not_found", `Unknown route: ${action}`);
+        }));
+    });
+    app.get("/:threadId", async (c) => {
+        const tid = c.req.param("threadId");
+        const detail = await orch.getThreadDetail(tid);
+        return detail
+            ? jsonRes(c, detail)
+            : httpErr(c, 404, "thread.not_found", `Thread "${tid}" not found.`);
+    });
+    return app;
 }
+
 export async function exportThreadTranscript(
     orch: HarnessOrchestrator,
     dataDir: string,

@@ -3,6 +3,7 @@ import type { AddressInfo } from "node:net";
 import { resolve } from "node:path";
 import type { Duplex } from "node:stream";
 
+import { getRequestListener } from "@hono/node-server";
 import { compactObj } from "@portable-devshell/harness-driver-core";
 import { WebSocketServer } from "ws";
 
@@ -10,7 +11,7 @@ import type { HarnessOrchestrator } from "../orchestrator/Orchestrator.js";
 import { TerminalSessionManager } from "../services/TerminalSessionManager.js";
 
 import * as H from "./HttpUtils.js";
-import { handleHttpRequest } from "./routes/ApiRouter.js";
+import { createApiApp } from "./routes/ApiRouter.js";
 import { StaticAssetServer } from "./StaticAssets.js";
 import { ClientHub } from "./ws/ClientHub.js";
 import {
@@ -19,10 +20,12 @@ import {
     attachWsClient,
 } from "./ws/RpcGateway.js";
 import { attachTerminalClient } from "./ws/TerminalGateway.js";
+
 export const DAEMON_SERVER_VERSION = "0.1.0";
 const WS_MAX_PAYLOAD = 4 * 1024 * 1024;
 const WS_HEARTBEAT_MS = 30_000;
 const WS_DEFLATE_THRESHOLD = 1024;
+
 export interface HarnessDaemonServerOptions {
     readonly orchestrator: HarnessOrchestrator;
     readonly host?: string;
@@ -32,6 +35,7 @@ export interface HarnessDaemonServerOptions {
     readonly basePath?: string;
     readonly dataDir?: string;
 }
+
 export interface StartedHarnessDaemonServer {
     readonly host: string;
     readonly port: number;
@@ -43,6 +47,7 @@ export interface StartedHarnessDaemonServer {
     readonly gatewayToken?: string;
     close(): Promise<void>;
 }
+
 export class HarnessDaemonServer {
     readonly #orch: HarnessOrchestrator;
     readonly #host: string;
@@ -60,6 +65,7 @@ export class HarnessDaemonServer {
     #terminalWss?: WebSocketServer;
     #heartbeatTimer?: ReturnType<typeof setInterval>;
     #unsubscribeStore?: () => void;
+
     constructor(opts: HarnessDaemonServerOptions) {
         this.#orch = opts.orchestrator;
         this.#host = opts.host ?? "127.0.0.1";
@@ -70,8 +76,9 @@ export class HarnessDaemonServer {
         this.#dataDir = opts.dataDir ? resolve(opts.dataDir) : opts.orchestrator.dataDir;
         this.#hub = new ClientHub(this.#orch);
     }
+
     async start(): Promise<StartedHarnessDaemonServer> {
-        const routerCtx = {
+        const app = createApiApp({
             orch: this.#orch,
             terminals: this.#terminals,
             staticAssets: this.#staticAssets,
@@ -80,14 +87,11 @@ export class HarnessDaemonServer {
             gatewayToken: this.#gatewayToken,
             serverVersion: DAEMON_SERVER_VERSION,
             startedAt: this.#startedAt,
-            parseUrl: (req: IncomingMessage) => this.#parseUrl(req),
-            isAuthorized: (req: IncomingMessage, url: URL) => this.#isAuthorized(req, url),
-        };
-        const httpServer = createServer((req, res) => {
-            void handleHttpRequest(routerCtx, req, res).catch((err: unknown) => {
-                if (!res.headersSent) H.writeJson(res, 500, { ok: false, ...H.errInfo(err) });
-            });
+            isAuthorized: (req, url) => this.#isAuthorized(req, url),
         });
+        const httpServer = createServer(
+            getRequestListener(app.fetch, { overrideGlobalObjects: false }),
+        );
         const wsOpts = {
             noServer: true,
             maxPayload: WS_MAX_PAYLOAD,
@@ -185,6 +189,7 @@ export class HarnessDaemonServer {
             close: async () => await this.close(),
         };
     }
+
     async close(): Promise<void> {
         if (this.#heartbeatTimer) {
             clearInterval(this.#heartbeatTimer);
@@ -206,13 +211,16 @@ export class HarnessDaemonServer {
             await new Promise<void>((r) => s.close(() => r()));
         }
     }
+
     #parseUrl = (req: IncomingMessage): URL =>
         new URL(req.url ?? "/", `http://${req.headers.host ?? `${this.#host}:${this.#port}`}`);
-    #isAuthorized = (req: IncomingMessage, url: URL): boolean => {
+
+    #isAuthorized = (req: IncomingMessage | Request, url: URL): boolean => {
         if (!this.#gatewayToken) return true;
         const tok = H.extractGatewayToken(req, url);
         return Boolean(tok && H.constantTimeEqual(this.#gatewayToken, tok));
     };
+
     #isTrustedProxy = (req: IncomingMessage): boolean => {
         const tok = H.headerStr(req, "x-devshell-gateway-token");
         return Boolean(this.#gatewayToken && tok && H.constantTimeEqual(this.#gatewayToken, tok));

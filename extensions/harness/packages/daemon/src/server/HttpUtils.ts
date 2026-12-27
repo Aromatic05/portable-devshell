@@ -1,4 +1,4 @@
-import type { IncomingHttpHeaders, IncomingMessage, ServerResponse } from "node:http";
+import type { IncomingMessage } from "node:http";
 import { gzipSync } from "node:zlib";
 
 import type * as C from "@portable-devshell/harness-contracts";
@@ -7,11 +7,16 @@ import {
     constantTimeEqual,
     isRecord,
 } from "@portable-devshell/harness-driver-core";
+import type { Context } from "hono";
+import type { ContentfulStatusCode } from "hono/utils/http-status";
 import type { RawData } from "ws";
+
 export { constantTimeEqual };
+
 const BODY_TIMEOUT_MS = 15_000;
 const JSON_GZIP_MIN_BYTES = 2048;
-export const ERR_HTTP_STATUS: Readonly<Record<string, number>> = {
+
+export const ERR_HTTP_STATUS: Readonly<Record<string, ContentfulStatusCode>> = {
     "thread.not_found": 404,
     "project.not_found": 404,
     "driver.not_found": 404,
@@ -23,109 +28,24 @@ export const ERR_HTTP_STATUS: Readonly<Record<string, number>> = {
     "exec.busy": 409,
     "control.offline": 503,
 };
-export class HttpBodyError extends Error {
-    readonly statusCode: number;
+
+export class BodyReadError extends Error {
+    readonly statusCode: ContentfulStatusCode;
     readonly code: string;
-    constructor(statusCode: number, code: string, message: string) {
+    constructor(statusCode: ContentfulStatusCode, code: string, message: string) {
         super(message);
-        this.name = "HttpBodyError";
+        this.name = "BodyReadError";
         this.statusCode = statusCode;
         this.code = code;
     }
 }
-export function firstHeader(headers: IncomingHttpHeaders, name: string): string | undefined {
-    const raw = headers[name.toLowerCase()];
-    return Array.isArray(raw) ? raw[0] : raw;
-}
+
 export const headerStr = (req: IncomingMessage, name: string): string | undefined => {
-    const v = firstHeader(req.headers, name);
+    const raw = req.headers[name.toLowerCase()];
+    const v = Array.isArray(raw) ? raw[0] : raw;
     return typeof v === "string" && v.trim() ? v.trim() : undefined;
 };
-export interface ReadRawBodyOptions {
-    readonly maxBytes?: number;
-    readonly timeoutMs?: number;
-    readonly tooLargeCode?: string;
-    readonly tooLargeMessage?: string;
-    readonly onTooLarge?: "destroy" | "pause";
-}
-export async function readRawBody(
-    req: IncomingMessage,
-    options: ReadRawBodyOptions = {},
-): Promise<Buffer> {
-    const maxBytes = options.maxBytes ?? 1_048_576;
-    const timeoutMs = options.timeoutMs ?? BODY_TIMEOUT_MS;
-    const tooLargeCode = options.tooLargeCode ?? "payload_too_large";
-    const tooLargeMessage = options.tooLargeMessage ?? `Request body exceeds ${maxBytes} bytes.`;
-    const onTooLarge = options.onTooLarge ?? "destroy";
-    return await new Promise<Buffer>((resolve, reject) => {
-        const chunks: Buffer[] = [];
-        let bytes = 0;
-        let settled = false;
-        const finish = (fn: () => void): void => {
-            if (settled) return;
-            settled = true;
-            clearTimeout(timer);
-            req.off("data", onData);
-            req.off("end", onEnd);
-            req.off("error", onError);
-            req.off("aborted", onAborted);
-            fn();
-        };
-        const timer = setTimeout(() => {
-            finish(() => {
-                req.destroy();
-                reject(new HttpBodyError(408, "request_timeout", "Request body timed out."));
-            });
-        }, timeoutMs);
-        timer.unref?.();
-        const onData = (chunk: Buffer | string): void => {
-            const buf = typeof chunk === "string" ? Buffer.from(chunk, "utf8") : chunk;
-            bytes += buf.byteLength;
-            if (bytes > maxBytes) {
-                finish(() => {
-                    if (onTooLarge === "pause") req.pause();
-                    else req.destroy();
-                    reject(new HttpBodyError(413, tooLargeCode, tooLargeMessage));
-                });
-                return;
-            }
-            chunks.push(buf);
-        };
-        const onEnd = (): void => finish(() => resolve(Buffer.concat(chunks, bytes)));
-        const onError = (err: Error): void => finish(() => reject(err));
-        const onAborted = (): void =>
-            finish(() => reject(new HttpBodyError(499, "client_aborted", "Request aborted.")));
-        req.on("data", onData);
-        req.on("end", onEnd);
-        req.on("error", onError);
-        req.on("aborted", onAborted);
-    });
-}
-export interface ReadJsonBodyOptions {
-    readonly maxBytes?: number;
-    readonly timeoutMs?: number;
-    readonly allowEmpty?: boolean;
-}
-export async function readJsonBody(
-    req: IncomingMessage,
-    options: ReadJsonBodyOptions = {},
-): Promise<unknown> {
-    const raw = (
-        await readRawBody(req, {
-            ...(options.maxBytes !== undefined ? { maxBytes: options.maxBytes } : {}),
-            ...(options.timeoutMs !== undefined ? { timeoutMs: options.timeoutMs } : {}),
-        })
-    ).toString("utf8");
-    if (!raw.trim()) {
-        if (options.allowEmpty) return {};
-        throw new HttpBodyError(400, "invalid_json", "Empty JSON request body.");
-    }
-    try {
-        return JSON.parse(raw) as unknown;
-    } catch {
-        throw new HttpBodyError(400, "invalid_json", "Invalid JSON request body.");
-    }
-}
+
 export const errInfo = (err: unknown): { code: string; message: string } => {
     if (
         err instanceof Error &&
@@ -139,6 +59,7 @@ export const errInfo = (err: unknown): { code: string; message: string } => {
     }
     return { code: "command.failed", message: err instanceof Error ? err.message : String(err) };
 };
+
 export function acceptsEncoding(header: string | undefined, enc: "br" | "gzip"): boolean {
     if (!header) return false;
     for (const part of header.split(",")) {
@@ -153,65 +74,111 @@ export function acceptsEncoding(header: string | undefined, enc: "br" | "gzip"):
     }
     return false;
 }
-export function writeJson(
-    res: ServerResponse,
-    status: number,
+
+export async function readBoundedBody(
+    req: Request,
+    maxBytes: number,
+    options: { timeoutMs?: number; tooLargeCode?: string; tooLargeMessage?: string } = {},
+): Promise<Buffer> {
+    const code = options.tooLargeCode ?? "payload_too_large";
+    const msg = options.tooLargeMessage ?? `Request body exceeds ${maxBytes} bytes.`;
+    const rawLen = Number.parseInt(req.headers.get("content-length") ?? "", 10);
+    if (Number.isFinite(rawLen) && rawLen > maxBytes) throw new BodyReadError(413, code, msg);
+    if (!req.body) return Buffer.alloc(0);
+    const reader = req.body.getReader();
+    const chunks: Uint8Array[] = [];
+    let bytes = 0;
+    let timedOut = false;
+    const timer = setTimeout(() => {
+        timedOut = true;
+        void reader.cancel().catch(() => {});
+    }, options.timeoutMs ?? BODY_TIMEOUT_MS);
+    timer.unref?.();
+    try {
+        for (;;) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            if ((bytes += value.byteLength) > maxBytes) {
+                void reader.cancel().catch(() => {});
+                throw new BodyReadError(413, code, msg);
+            }
+            chunks.push(value);
+        }
+        if (timedOut) throw new BodyReadError(408, "request_timeout", "Request body timed out.");
+        return Buffer.concat(chunks, bytes);
+    } catch (err) {
+        if (err instanceof BodyReadError) throw err;
+        if (timedOut) throw new BodyReadError(408, "request_timeout", "Request body timed out.");
+        throw err;
+    } finally {
+        clearTimeout(timer);
+    }
+}
+
+export function jsonRes(
+    c: Context,
     payload: unknown,
-    acceptEncoding?: string,
-): void {
+    status: ContentfulStatusCode = 200,
+    extra?: Readonly<Record<string, string>>,
+): Response {
     const raw = Buffer.from(JSON.stringify(payload), "utf8");
     const useGzip =
-        raw.byteLength >= JSON_GZIP_MIN_BYTES && acceptsEncoding(acceptEncoding, "gzip");
+        raw.byteLength >= JSON_GZIP_MIN_BYTES &&
+        acceptsEncoding(c.req.header("accept-encoding"), "gzip");
     const body = useGzip ? gzipSync(raw, { level: 1 }) : raw;
-    res.writeHead(status, {
-        "content-type": "application/json; charset=utf-8",
-        "content-length": body.byteLength,
-        "cache-control": "no-store",
-        ...(useGzip ? { "content-encoding": "gzip", vary: "Accept-Encoding" } : {}),
+    return new Response(new Uint8Array(body), {
+        status,
+        headers: {
+            "content-type": "application/json; charset=utf-8",
+            "content-length": String(body.byteLength),
+            "cache-control": "no-store",
+            ...(useGzip ? { "content-encoding": "gzip", vary: "Accept-Encoding" } : {}),
+            ...extra,
+        },
     });
-    res.end(body);
 }
-export const writeErr = (
-    res: ServerResponse,
-    status: number,
+
+export const httpErr = (
+    c: Context,
+    status: ContentfulStatusCode,
     code: string,
     message: string,
-): void => writeJson(res, status, { ok: false, code, message });
-export async function readBodyOr400(
-    req: IncomingMessage,
-    res: ServerResponse,
+    extra?: Readonly<Record<string, string>>,
+): Response => jsonRes(c, { ok: false, code, message }, status, extra);
+
+export async function readJsonOr400(
+    c: Context,
     maxBytes = 4 * 1024 * 1024,
-): Promise<{ ok: true; body: unknown } | { ok: false }> {
+): Promise<{ ok: true; body: unknown } | { ok: false; response: Response }> {
     try {
+        const raw = (await readBoundedBody(c.req.raw, maxBytes)).toString("utf8");
+        return { ok: true, body: raw.trim() ? (JSON.parse(raw) as unknown) : {} };
+    } catch (err) {
         return {
-            ok: true,
-            body: await readJsonBody(req, {
-                maxBytes,
-                timeoutMs: BODY_TIMEOUT_MS,
-                allowEmpty: true,
-            }),
+            ok: false,
+            response: httpErr(
+                c,
+                400,
+                "invalid_json",
+                err instanceof SyntaxError ? "Invalid JSON request body." : errInfo(err).message,
+            ),
         };
-    } catch (err) {
-        writeErr(res, 400, "invalid_json", errInfo(err).message);
-        return { ok: false };
     }
 }
+
 export async function runApi(
-    res: ServerResponse,
+    c: Context,
     fn: () => Promise<unknown>,
-    defaultStatus = 400,
-    acceptEncoding?: string,
-): Promise<void> {
+    defaultStatus: ContentfulStatusCode = 400,
+): Promise<Response> {
     try {
-        const payload = await fn();
-        if (!res.headersSent) writeJson(res, 200, payload, acceptEncoding);
+        return jsonRes(c, await fn(), 200);
     } catch (err) {
-        if (!res.headersSent) {
-            const info = errInfo(err);
-            writeJson(res, ERR_HTTP_STATUS[info.code] ?? defaultStatus, { ok: false, ...info });
-        }
+        const info = errInfo(err);
+        return jsonRes(c, { ok: false, ...info }, ERR_HTTP_STATUS[info.code] ?? defaultStatus);
     }
 }
+
 export function isAllowedOrigin(req: IncomingMessage): boolean {
     const raw = headerStr(req, "origin");
     if (!raw) return true;
@@ -227,15 +194,21 @@ export function isAllowedOrigin(req: IncomingMessage): boolean {
         return false;
     }
 }
-export function extractGatewayToken(req: IncomingMessage, url: URL): string | undefined {
-    const m = /^Bearer\s+(.+)$/iu.exec(headerStr(req, "authorization") ?? "");
+
+export const extractGatewayToken = (
+    req: IncomingMessage | Request,
+    url: URL,
+): string | undefined => {
+    const get = (k: string) =>
+        req instanceof Request ? req.headers.get(k)?.trim() || undefined : headerStr(req, k);
     return (
-        m?.[1]?.trim() ||
-        headerStr(req, "x-devshell-gateway-token") ||
+        /^Bearer\s+(.+)$/iu.exec(get("authorization") ?? "")?.[1]?.trim() ||
+        get("x-devshell-gateway-token") ||
         url.searchParams.get("token")?.trim() ||
         undefined
     );
-}
+};
+
 export function stripBasePrefix(pathname: string, basePath?: string): string {
     for (const p of [
         ...(basePath ? [basePath.replace(/\/+$/u, "")] : []),
@@ -247,10 +220,12 @@ export function stripBasePrefix(pathname: string, basePath?: string): string {
     }
     return pathname;
 }
+
 export const sanitizePrefix = (raw: string | undefined): string | undefined =>
     !raw || !raw.startsWith("/") || raw.startsWith("//") || /[\s<>"'`\\]/u.test(raw)
         ? undefined
         : raw.replace(/\/+$/u, "") || undefined;
+
 export const rawToStr = (d: RawData): string =>
     typeof d === "string"
         ? d
@@ -259,6 +234,7 @@ export const rawToStr = (d: RawData): string =>
           : Array.isArray(d)
             ? Buffer.concat(d).toString("utf8")
             : Buffer.from(d).toString("utf8");
+
 export const parseCursor = (v: unknown): C.ReplayCursor | undefined =>
     isRecord(v) &&
     typeof v.eventLogId === "string" &&

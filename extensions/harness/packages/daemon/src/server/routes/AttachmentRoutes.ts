@@ -1,12 +1,13 @@
 import { createHmac, randomUUID } from "node:crypto";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
-import type { IncomingMessage, ServerResponse } from "node:http";
 import { join } from "node:path";
 
 import type * as C from "@portable-devshell/harness-contracts";
 import { isRecord } from "@portable-devshell/harness-driver-core";
+import type { Context } from "hono";
 
 import * as H from "../HttpUtils.js";
+
 const BODY_TIMEOUT_MS = 15_000;
 const MAX_ATT_BYTES = 8 * 1024 * 1024;
 const MAX_ATT_REQ_BYTES = 12 * 1024 * 1024;
@@ -20,6 +21,7 @@ const SAFE_INLINE_MIMES = new Set([
     "image/gif",
     "text/plain",
 ]);
+
 interface StoredAttachmentMeta {
     readonly id: string;
     readonly name: string;
@@ -41,6 +43,7 @@ const sanitizeFilename = (raw: string): string =>
         .replace(/[^\x20-\x7e]+/gu, "_")
         .trim()
         .slice(0, 120) || "attachment";
+
 export function signAttToken(
     gatewayToken: string | undefined,
     id: string,
@@ -62,25 +65,18 @@ export function verifyAttToken(gatewayToken: string | undefined, id: string, raw
     );
 }
 export async function handleAttachmentUpload(
-    req: IncomingMessage,
-    res: ServerResponse,
-    url: URL,
+    c: Context,
     dataDir: string,
     gatewayToken?: string,
-): Promise<void> {
-    const contentType = H.headerStr(req, "content-type") ?? "";
-    const isJson = /^application\/json(?:\s*;|$)/iu.test(contentType);
+): Promise<Response> {
+    const contentType = c.req.header("content-type")?.trim() ?? "";
     const tooLargeMsg = `Attachment exceeds maximum size (${MAX_ATT_BYTES} bytes).`;
-    const closeConn = () => {
-        res.setHeader("connection", "close");
-        res.once("finish", () => req.destroy());
-    };
     let name: string;
     let rawMime: string;
     let buf: Buffer;
-    if (isJson) {
-        const r = await H.readBodyOr400(req, res, MAX_ATT_REQ_BYTES);
-        if (!r.ok) return;
+    if (/^application\/json(?:\s*;|$)/iu.test(contentType)) {
+        const r = await H.readJsonOr400(c, MAX_ATT_REQ_BYTES);
+        if (!r.ok) return r.response;
         const b = r.body;
         if (
             !isRecord(b) ||
@@ -90,49 +86,45 @@ export async function handleAttachmentUpload(
             !b.mimeType.trim() ||
             typeof b.dataBase64 !== "string"
         )
-            return H.writeErr(
-                res,
+            return H.httpErr(
+                c,
                 400,
                 "invalid_attachment",
                 "POST /api/attachments requires name, mimeType, and dataBase64.",
             );
         buf = Buffer.from(b.dataBase64, "base64");
         if (buf.byteLength > MAX_ATT_BYTES)
-            return H.writeErr(res, 413, "attachment_too_large", tooLargeMsg);
+            return H.httpErr(c, 413, "attachment_too_large", tooLargeMsg);
         name = b.name.trim();
         rawMime = b.mimeType;
     } else {
-        const rawHeaderName = H.headerStr(req, "x-attachment-name");
-        let decodedHeaderName = rawHeaderName;
-        if (rawHeaderName) {
+        const hdrName = c.req.header("x-attachment-name")?.trim();
+        let decoded = hdrName;
+        if (hdrName) {
             try {
-                decodedHeaderName = decodeURIComponent(rawHeaderName);
+                decoded = decodeURIComponent(hdrName);
             } catch {
-                decodedHeaderName = rawHeaderName;
+                decoded = hdrName;
             }
         }
-        name = (url.searchParams.get("name") ?? decodedHeaderName ?? "").trim() || "attachment";
-        rawMime =
-            url.searchParams.get("mimeType")?.trim() || contentType || "application/octet-stream";
-        const rawLen = Number.parseInt(H.headerStr(req, "content-length") ?? "", 10);
-        if (Number.isFinite(rawLen) && rawLen > MAX_ATT_BYTES) {
-            closeConn();
-            return H.writeErr(res, 413, "attachment_too_large", tooLargeMsg);
-        }
+        name = (c.req.query("name") ?? decoded ?? "").trim() || "attachment";
+        rawMime = c.req.query("mimeType")?.trim() || contentType || "application/octet-stream";
         try {
-            buf = await H.readRawBody(req, {
-                maxBytes: MAX_ATT_BYTES,
+            buf = await H.readBoundedBody(c.req.raw, MAX_ATT_BYTES, {
                 timeoutMs: BODY_TIMEOUT_MS,
                 tooLargeCode: "attachment_too_large",
                 tooLargeMessage: tooLargeMsg,
-                onTooLarge: "pause",
             });
         } catch (err) {
-            if (err instanceof H.HttpBodyError) {
-                if (err.statusCode === 413) closeConn();
-                return H.writeErr(res, err.statusCode, err.code, err.message);
-            }
-            return H.writeErr(res, 400, "invalid_attachment", H.errInfo(err).message);
+            if (err instanceof H.BodyReadError)
+                return H.httpErr(
+                    c,
+                    err.statusCode,
+                    err.code,
+                    err.message,
+                    err.statusCode === 413 ? { connection: "close" } : undefined,
+                );
+            return H.httpErr(c, 400, "invalid_attachment", H.errInfo(err).message);
         }
     }
     const id = randomUUID();
@@ -147,12 +139,9 @@ export async function handleAttachmentUpload(
     };
     await Promise.all([
         writeFile(binPath, buf, { mode: 0o600 }),
-        writeFile(join(dir, `${id}.json`), JSON.stringify(meta), {
-            encoding: "utf8",
-            mode: 0o600,
-        }),
+        writeFile(join(dir, `${id}.json`), JSON.stringify(meta), { encoding: "utf8", mode: 0o600 }),
     ]);
-    const prefix = H.sanitizePrefix(H.headerStr(req, "x-forwarded-prefix")) ?? "";
+    const prefix = H.sanitizePrefix(c.req.header("x-forwarded-prefix")?.trim()) ?? "";
     const tok = signAttToken(gatewayToken, id);
     const record: C.AttachmentRecord = {
         ...meta,
@@ -161,15 +150,15 @@ export async function handleAttachmentUpload(
             ? `${prefix}/api/attachments/${id}?att=${encodeURIComponent(tok)}`
             : `${prefix}/api/attachments/${id}`,
     };
-    H.writeJson(res, 200, { attachment: record });
+    return H.jsonRes(c, { attachment: record });
 }
 export async function handleAttachmentDownload(
-    res: ServerResponse,
+    c: Context,
     dataDir: string,
     id: string,
-): Promise<void> {
+): Promise<Response> {
     if (!SAFE_ATT_ID.test(id))
-        return H.writeErr(res, 400, "invalid_attachment_id", "Invalid attachment id.");
+        return H.httpErr(c, 400, "invalid_attachment_id", "Invalid attachment id.");
     const dir = join(dataDir, "attachments");
     try {
         const [metaRaw, data] = await Promise.all([
@@ -178,20 +167,20 @@ export async function handleAttachmentDownload(
         ]);
         const meta = JSON.parse(metaRaw) as StoredAttachmentMeta;
         const mime = sanitizeMime(meta.mimeType || "application/octet-stream");
-        const headers: Record<string, string | number> = {
+        const headers: Record<string, string> = {
             "content-type": mime === "text/plain" ? "text/plain; charset=utf-8" : mime,
-            "content-length": data.byteLength,
+            "content-length": String(data.byteLength),
             "cache-control": "private, max-age=3600",
             "x-content-type-options": "nosniff",
+            ...(!SAFE_INLINE_MIMES.has(mime)
+                ? {
+                      "content-disposition": `attachment; filename="${sanitizeFilename(meta.name)}"`,
+                      "content-security-policy": "sandbox",
+                  }
+                : {}),
         };
-        if (!SAFE_INLINE_MIMES.has(mime)) {
-            headers["content-disposition"] =
-                `attachment; filename="${sanitizeFilename(meta.name)}"`;
-            headers["content-security-policy"] = "sandbox";
-        }
-        res.writeHead(200, headers);
-        res.end(data);
+        return new Response(new Uint8Array(data), { status: 200, headers });
     } catch {
-        H.writeErr(res, 404, "attachment.not_found", `Attachment "${id}" not found.`);
+        return H.httpErr(c, 404, "attachment.not_found", `Attachment "${id}" not found.`);
     }
 }

@@ -65,8 +65,12 @@ export class ScopedMcpBridge {
     }
     notifyToolsListChanged = (threadId: string): void =>
         this.#transport.notifyToolsListChanged(threadId);
+    handleWebRequest = (req: Request): Promise<Response> => this.#transport.handleWebRequest(req);
     handleHttpRequest = (req: IncomingMessage, res: ServerResponse): Promise<void> =>
         this.#transport.handleRequest(req, res);
+    close(): void {
+        this.#transport.close();
+    }
     createDirectToolExecutor(
         scope: T.BridgeScopeGrant,
         options?: T.BridgeToolListOptions,

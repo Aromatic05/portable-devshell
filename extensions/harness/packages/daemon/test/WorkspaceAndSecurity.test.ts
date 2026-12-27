@@ -28,6 +28,7 @@ import {
 import { WebSocket } from "ws";
 
 import {
+    McpHttpSseTransport,
     OrchestratorError,
     TOOL_CALL_NAME,
     TOOL_SEARCH_NAME,
@@ -645,6 +646,46 @@ describe("Workspace, Security Invariants, MCP Bridge, Execution Modes, Locality 
                 headers: { authorization: `Bearer ${token}`, "mcp-session-id": sid },
             });
             deq([delRes.status, (await rpc("ping", undefined, 7)).status], [204, 404]);
+            // Idle session TTL eviction closes stale sessions cleanly
+            const ttlTransport = new McpHttpSseTransport(
+                {
+                    resolveScope: (tk) => orch.bridge.resolveScope(tk),
+                    listToolsForScope: (sc, opts) => orch.bridge.listToolsForScope(sc, opts),
+                    callToolForScope: (sc, n, inp, sg, onP, opts) =>
+                        orch.bridge.callToolForScope(sc, n, inp, sg, onP, opts),
+                },
+                { sessionIdleTtlMs: 50, sweepIntervalMs: 0 },
+            );
+            try {
+                const initRes = await ttlTransport.handleWebRequest(
+                    new Request("http://127.0.0.1/mcp/bridge", {
+                        method: "POST",
+                        headers: {
+                            "content-type": "application/json",
+                            authorization: `Bearer ${token}`,
+                        },
+                        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize" }),
+                    }),
+                );
+                const ttlSid = initRes.headers.get("mcp-session-id")!;
+                eq(ttlTransport.sessionCount, 1);
+                eq(ttlTransport.evictIdleSessions(Date.now() + 100), 1);
+                eq(ttlTransport.sessionCount, 0);
+                const expiredRes = await ttlTransport.handleWebRequest(
+                    new Request("http://127.0.0.1/mcp/bridge", {
+                        method: "POST",
+                        headers: {
+                            "content-type": "application/json",
+                            authorization: `Bearer ${token}`,
+                            "mcp-session-id": ttlSid,
+                        },
+                        body: JSON.stringify({ jsonrpc: "2.0", id: 2, method: "ping" }),
+                    }),
+                );
+                eq(expiredRes.status, 404);
+            } finally {
+                ttlTransport.close();
+            }
             await orch.effects.drain();
         } finally {
             sseReq.destroy();
@@ -1353,6 +1394,14 @@ describe("Workspace, Security Invariants, MCP Bridge, Execution Modes, Locality 
             ).status,
             415,
         );
+        // Oversized (> 8 MiB) binary upload is rejected with 413 attachment_too_large
+        const hugeRes = await fetch(`${url}/api/attachments?name=huge.bin`, {
+            method: "POST",
+            headers: { ...auth, "content-type": "application/octet-stream" },
+            body: Buffer.alloc(8 * 1024 * 1024 + 64, 0x61),
+        });
+        eq(hugeRes.status, 413);
+        eq(((await hugeRes.json()) as { code: string }).code, "attachment_too_large");
 
         // 2. Smart workspace file resolution via HTTP and orchestrator
         const byBase = await getJson<{ path: string; content: string; truncated: boolean }>(
