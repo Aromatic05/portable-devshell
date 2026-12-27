@@ -437,7 +437,6 @@ const isInternalWorkItem = (i: StepItem) =>
     i.kind === "thinking" ||
     i.kind === "tool_call" ||
     i.kind === "agent_event" ||
-    i.kind === "diff_summary" ||
     i.kind === "approval";
 
 export function extractReasoningPreview(text: string): string {

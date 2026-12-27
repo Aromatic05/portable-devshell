@@ -101,6 +101,114 @@ describe("Codex / T3 Code Style Transcript & Streaming Tool Output", () => {
         T.idHas("process-commentary", "Found failing spec in src/format.ts; fixing.", grp);
     });
 
+    it("keeps the final assistant_message top-level with showTurnFooter when diff_summary follows after turn completion", () => {
+        const turn = T.makeTurn({
+            startedAt: T0,
+            finishedAt: T1,
+            tokenUsage: { inputTokens: 1200, outputTokens: 320, cachedTokens: 600 },
+        });
+        const diffItem = {
+            kind: "diff_summary" as const,
+            id: "diff-after-turn",
+            threadId: "t-main",
+            turnId: "turn-1",
+            seq: 6,
+            files: [{ path: "src/lib/format.ts", additions: 1, deletions: 2, patch: "" }],
+            createdAt: T1,
+        };
+
+        // 1) Standard daemon ordering: [user_message, thinking, tool_call, assistant_message, diff_summary]
+        const baseItems = [
+            T.msgStep("user_message", "u1", "Fix transcript grouping", 1, T0),
+            T.msgStep("thinking", "th1", "Checking format.ts", 2, T0),
+            T.toolStep(
+                "tc1",
+                "ds_file_edit",
+                { path: "src/lib/format.ts", Target: "old", Replacement: "new" },
+                { seq: 3, durationMs: 40, createdAt: T0 },
+            ),
+            T.msgStep("assistant_message", "a-final", "Fixed the workgroup grouping.", 4, T1),
+            { ...diffItem, seq: 5 },
+        ];
+        const baseBlocks = groupTranscriptBlocks(baseItems, [turn], false);
+        expect(baseBlocks.map((b) => b.kind)).toEqual(["item", "work_group", "item", "item"]);
+        if (
+            baseBlocks[1]!.kind !== "work_group" ||
+            baseBlocks[2]!.kind !== "item" ||
+            baseBlocks[3]!.kind !== "item"
+        ) {
+            throw new Error("Unexpected block shape");
+        }
+        expect(baseBlocks[1]!.items.map((i) => i.id)).toEqual(["th1", "tc1"]);
+        expect(baseBlocks[2]!.item.id).toBe("a-final");
+        expect(baseBlocks[2]!.showTurnFooter).toBe(true);
+        expect(baseBlocks[3]!.item.id).toBe("diff-after-turn");
+        expect(baseBlocks[3]!.showTurnFooter).toBe(false);
+
+        // 2) With ui_render before final assistant_message:
+        //    [user_message, thinking, tool_call, ui_render, assistant_message, diff_summary]
+        const uiRenderItem = {
+            kind: "ui_render" as const,
+            id: "ui-1",
+            threadId: "t-main",
+            turnId: "turn-1",
+            seq: 4,
+            spec: { type: "text" as const, text: "Summary widget" },
+            plainText: "Summary widget",
+            createdAt: T1,
+        };
+        const uiItems = [
+            baseItems[0]!,
+            baseItems[1]!,
+            baseItems[2]!,
+            uiRenderItem,
+            T.msgStep("assistant_message", "a-final-ui", "Final answer after widget.", 5, T1),
+            { ...diffItem, id: "diff-after-ui", seq: 6 },
+        ];
+        const uiBlocks = groupTranscriptBlocks(uiItems, [turn], false);
+        expect(uiBlocks.map((b) => b.kind)).toEqual(["item", "work_group", "item", "item", "item"]);
+        if (
+            uiBlocks[1]!.kind !== "work_group" ||
+            uiBlocks[2]!.kind !== "item" ||
+            uiBlocks[3]!.kind !== "item" ||
+            uiBlocks[4]!.kind !== "item"
+        ) {
+            throw new Error("Unexpected block shape with ui_render");
+        }
+        expect(uiBlocks[1]!.items.map((i) => i.id)).toEqual(["th1", "tc1"]);
+        expect(uiBlocks[2]!.item.id).toBe("ui-1");
+        expect(uiBlocks[3]!.item.id).toBe("a-final-ui");
+        expect(uiBlocks[3]!.showTurnFooter).toBe(true);
+        expect(uiBlocks[4]!.item.id).toBe("diff-after-ui");
+
+        // 3) Verify rendered ChatView places final assistant_message (with turn telemetry)
+        //    outside turn-work-group and renders diff_summary card after it
+        const { container } = render(
+            <ChatView
+                {...T.makeChatViewProps({
+                    activeThread: T.makeThread({ id: "t-main", runState: "idle" }),
+                    threadDetail: T.makeThreadDetail({
+                        seq: 5,
+                        turns: [turn],
+                        items: baseItems,
+                    }),
+                })}
+            />,
+        );
+        const workGroup = T.byId("turn-work-group");
+        expect(workGroup).not.toHaveTextContent("Fixed the workgroup grouping.");
+        const asstEl = container.querySelector('[data-item-id="a-final"]');
+        const diffEl = container.querySelector('[data-item-id="diff-after-turn"]');
+        expect(asstEl).not.toBeNull();
+        expect(diffEl).not.toBeNull();
+        expect(workGroup.contains(asstEl)).toBe(false);
+        expect(within(asstEl as HTMLElement).getByTestId("turn-telemetry")).toBeInTheDocument();
+        expect(diffEl).toHaveTextContent("1 file changed");
+        expect(
+            asstEl!.compareDocumentPosition(diffEl!) & Node.DOCUMENT_POSITION_FOLLOWING,
+        ).toBeTruthy();
+    });
+
     it("sub-groups consecutive reads/searches/commands and defaults tool calls to compact 1-line rows until clicked", () => {
         const items = [
             T.toolStep(
