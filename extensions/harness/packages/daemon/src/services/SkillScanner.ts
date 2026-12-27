@@ -4,6 +4,7 @@ import { join, resolve } from "node:path";
 
 import type { SlashCommandDescriptor } from "@portable-devshell/harness-contracts";
 import { compactObj, isPathWithinRoot } from "@portable-devshell/harness-driver-core";
+import { parse as parseYaml } from "yaml";
 
 export const MAX_SKILL_FILE_BYTES = 64 * 1024;
 export const MAX_SKILL_SCAN_ENTRIES = 500;
@@ -15,6 +16,8 @@ export interface SkillFrontmatter {
     readonly description?: string;
     readonly argumentHint?: string;
     readonly userInvocable: boolean;
+    readonly tags?: readonly string[];
+    readonly allowedTools?: readonly string[];
 }
 export interface SkillScanRoot {
     readonly dir: string;
@@ -38,82 +41,84 @@ export interface SkillExpansionResult {
     readonly injectedBlock?: string;
     readonly matchedSkills: readonly ExpandedSkillMatch[];
 }
-function unquoteYaml(raw: string): string {
-    const t = raw.trim();
-    if (t.length >= 2 && t.startsWith('"') && t.endsWith('"'))
-        return t
-            .slice(1, -1)
-            .replace(/\\n/gu, "\n")
-            .replace(/\\t/gu, "\t")
-            .replace(/\\"/gu, '"')
-            .replace(/\\\\/gu, "\\");
-    if (t.length >= 2 && t.startsWith("'") && t.endsWith("'"))
-        return t.slice(1, -1).replace(/''/gu, "'");
-    return t;
+const UNQUOTED_COLON_SCALAR_RE = /^([A-Za-z0-9_-]+):[ \t]+([^"'|>[{#\s].*:[ \t]+.*)$/u;
+
+function parseFrontmatterObject(yamlBlock: string): Record<string, unknown> | undefined {
+    const tryParse = (src: string): unknown => parseYaml(src);
+    let parsed: unknown;
+    try {
+        parsed = tryParse(yamlBlock);
+    } catch {
+        const sanitized = yamlBlock
+            .split(/\r?\n/u)
+            .map((line) => {
+                const m = UNQUOTED_COLON_SCALAR_RE.exec(line);
+                return m ? `${m[1]}: ${JSON.stringify(m[2]!.trim())}` : line;
+            })
+            .join("\n");
+        if (sanitized === yamlBlock) return undefined;
+        try {
+            parsed = tryParse(sanitized);
+        } catch {
+            return undefined;
+        }
+    }
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed)
+        ? (parsed as Record<string, unknown>)
+        : undefined;
 }
+
+function asNonEmptyString(value: unknown): string | undefined {
+    if (typeof value !== "string") return undefined;
+    const trimmed = value.trim();
+    return trimmed || undefined;
+}
+
+function asStringArray(value: unknown): readonly string[] | undefined {
+    if (!Array.isArray(value)) return undefined;
+    const items = value
+        .map((item) =>
+            typeof item === "string" || typeof item === "number" ? String(item).trim() : "",
+        )
+        .filter(Boolean);
+    return items.length ? items : undefined;
+}
+
+function parseUserInvocable(value: unknown): boolean {
+    if (typeof value === "boolean") return value;
+    if (typeof value === "string") {
+        const norm = value.trim().toLowerCase();
+        return norm !== "false" && norm !== "no";
+    }
+    return true;
+}
+
 export function parseSkillFrontmatter(content: string): SkillFrontmatter {
     const match = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/u.exec(content);
     if (!match) return { userInvocable: true };
-    const lines = match[1]!.split(/\r?\n/u);
-    const fields = new Map<string, string>();
-    for (let i = 0; i < lines.length;) {
-        const line = lines[i]!;
-        const colon = line.indexOf(":");
-        if (!line.trim() || line.trim().startsWith("#") || /^\s/u.test(line) || colon <= 0) {
-            i += 1;
-            continue;
-        }
-        const key = line.slice(0, colon).trim().toLowerCase();
-        const rest = line.slice(colon + 1).trim();
-        if (/^[>|][+-]?$/u.test(rest)) {
-            const block: string[] = [];
-            let baseIndent: number | undefined;
-            for (i += 1; i < lines.length; i += 1) {
-                const nl = lines[i]!;
-                if (!nl.trim()) {
-                    block.push("");
-                    continue;
-                }
-                const indent = /^(\s+)/u.exec(nl)?.[1]?.length;
-                if (!indent) break;
-                baseIndent ??= indent;
-                block.push(nl.slice(Math.min(indent, baseIndent)));
-            }
-            while (block.length && block[block.length - 1] === "") block.pop();
-            fields.set(
-                key,
-                rest.startsWith(">")
-                    ? block
-                          .join("\n")
-                          .split(/\n{2,}/u)
-                          .map((p) =>
-                              p
-                                  .split("\n")
-                                  .map((s) => s.trim())
-                                  .filter(Boolean)
-                                  .join(" "),
-                          )
-                          .join("\n")
-                          .trim()
-                    : block.join("\n").trim(),
-            );
-            continue;
-        }
-        fields.set(key, unquoteYaml(rest));
-        i += 1;
+    const parsed = parseFrontmatterObject(match[1]!);
+    if (!parsed) return { userInvocable: true };
+    const fields = new Map<string, unknown>();
+    for (const [key, value] of Object.entries(parsed)) {
+        fields.set(key.trim().toLowerCase(), value);
     }
-    const inv = unquoteYaml(fields.get("user-invocable") ?? fields.get("user_invocable") ?? "")
-        .trim()
-        .toLowerCase();
     return {
-        userInvocable: inv !== "false" && inv !== "no",
+        userInvocable: parseUserInvocable(
+            fields.get("user-invocable") ?? fields.get("user_invocable"),
+        ),
         ...compactObj({
-            name: fields.get("name")?.trim() || undefined,
-            description: fields.get("description")?.trim() || undefined,
+            name: asNonEmptyString(fields.get("name")),
+            description: asNonEmptyString(fields.get("description")),
             argumentHint:
-                fields.get("argument-hint")?.trim() ||
-                fields.get("argumenthint")?.trim() ||
-                undefined,
+                asNonEmptyString(fields.get("argument-hint")) ??
+                asNonEmptyString(fields.get("argument_hint")) ??
+                asNonEmptyString(fields.get("argumenthint")),
+            tags: asStringArray(fields.get("tags")),
+            allowedTools: asStringArray(
+                fields.get("allowed-tools") ??
+                    fields.get("allowed_tools") ??
+                    fields.get("allowedtools"),
+            ),
         }),
     };
 }

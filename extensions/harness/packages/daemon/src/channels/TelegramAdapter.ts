@@ -1,12 +1,24 @@
 import type * as C from "@portable-devshell/harness-contracts";
 import { compactObj, formatErrorMessage } from "@portable-devshell/harness-driver-core";
+import type { ApiClientOptions, Bot, InlineKeyboard } from "grammy";
+
 import * as W from "./WebhookAdapter.js";
+
 const DEFAULT_TG_API_BASE = "https://api.telegram.org";
 const DEFAULT_TG_POLL_SECONDS = 25;
-const TG_MIN_BACKOFF_MS = 1_000;
-const TG_MAX_BACKOFF_MS = 15_000;
-const TG_MAX_CHARS = 3_800;
+const TG_MAX_CHARS = 4_000;
+const TG_MAX_429_RETRIES = 2;
+const TG_MAX_RETRY_AFTER_MS = 60_000;
+const TG_STOP_GRACE_MS = 500;
 const RAW_TG_TOKEN_RE = /^\d+:[A-Za-z0-9_-]{20,}$/u;
+
+type GrammyModule = typeof import("grammy");
+type GrammyAbortSignal = Parameters<Bot["api"]["getMe"]>[0];
+let grammyPromise: Promise<GrammyModule> | undefined;
+const loadGrammy = (): Promise<GrammyModule> => (grammyPromise ??= import("grammy"));
+const timeoutSignal = (ms: number): GrammyAbortSignal =>
+    AbortSignal.timeout(ms) as unknown as GrammyAbortSignal;
+
 export interface TelegramChat {
     readonly id: number | string;
     readonly type?: string;
@@ -41,6 +53,7 @@ export interface TelegramChannelAdapterOptions extends W.BaseAdapterOptions {
     readonly disablePolling?: boolean;
     readonly pollTimeoutSeconds?: number;
 }
+
 const resolveTelegramToken = (
     tokenRef: string | undefined,
     env: Readonly<Record<string, string | undefined>>,
@@ -48,8 +61,9 @@ const resolveTelegramToken = (
     const ref = tokenRef?.trim();
     return ref ? env[ref]?.trim() || (RAW_TG_TOKEN_RE.test(ref) ? ref : undefined) : undefined;
 };
-const sleepAbortable = (ms: number, signal: AbortSignal): Promise<void> =>
-    ms <= 0 || signal.aborted
+
+const sleepAbortable = (ms: number, signal?: AbortSignal): Promise<void> =>
+    ms <= 0 || signal?.aborted
         ? Promise.resolve()
         : new Promise<void>((res) => {
               const onAbort = () => {
@@ -57,12 +71,76 @@ const sleepAbortable = (ms: number, signal: AbortSignal): Promise<void> =>
                   res();
               };
               const t = setTimeout(() => {
-                  signal.removeEventListener("abort", onAbort);
+                  signal?.removeEventListener("abort", onAbort);
                   res();
               }, ms);
               t.unref?.();
-              signal.addEventListener("abort", onAbort, { once: true });
+              signal?.addEventListener("abort", onAbort, { once: true });
           });
+
+export function splitTelegramMessage(text: string, maxChars = TG_MAX_CHARS): string[] {
+    if (text.length <= maxChars) return [text];
+    const chunks: string[] = [];
+    const minSplit = Math.floor(maxChars * 0.5);
+    let remaining = text;
+    while (remaining.length > maxChars) {
+        const window = remaining.slice(0, maxChars);
+        let splitAt = window.lastIndexOf("\n\n");
+        if (splitAt < minSplit) splitAt = window.lastIndexOf("\n");
+        if (splitAt < minSplit) splitAt = window.lastIndexOf(" ");
+        if (splitAt < minSplit) {
+            splitAt = maxChars;
+            const code = remaining.charCodeAt(splitAt - 1);
+            if (code >= 0xd800 && code <= 0xdbff) splitAt -= 1;
+        }
+        const piece = remaining.slice(0, splitAt).trimEnd();
+        if (piece) chunks.push(piece);
+        remaining = remaining.slice(splitAt).replace(/^\n+/u, "");
+        if (remaining.startsWith(" ")) remaining = remaining.slice(1);
+    }
+    if (remaining) chunks.push(remaining);
+    return chunks.length ? chunks : [text.slice(0, maxChars)];
+}
+
+const escapeHtml = (value: string): string =>
+    value.replace(/&/gu, "&amp;").replace(/</gu, "&lt;").replace(/>/gu, "&gt;");
+
+export function markdownToTelegramHtml(input: string): string {
+    const tokens: string[] = [];
+    const stash = (html: string): string => {
+        const idx = tokens.push(html) - 1;
+        return `\uE000TG${idx}\uE001`;
+    };
+    let text = input.replace(
+        /```([A-Za-z0-9_+-]*)\r?\n([\s\S]*?)```/gu,
+        (_m, lang: string, code: string) => {
+            const escaped = escapeHtml(code.replace(/\r?\n$/u, ""));
+            const cls = lang ? ` class="language-${lang}"` : "";
+            return stash(`<pre><code${cls}>${escaped}</code></pre>`);
+        },
+    );
+    text = text.replace(/`([^`\n]+)`/gu, (_m, code: string) =>
+        stash(`<code>${escapeHtml(code)}</code>`),
+    );
+    text = escapeHtml(text);
+    text = text.replace(
+        /\[([^\]\n]+)\]\(((?:https?|tg):\/\/[^\s)]+|mailto:[^\s)]+)\)/gu,
+        (_m, label: string, href: string) =>
+            stash(`<a href="${href.replace(/"/gu, "&quot;")}">${label}</a>`),
+    );
+    text = text.replace(/\*\*([^*\n]+?)\*\*/gu, "<b>$1</b>");
+    text = text.replace(/~~([^~\n]+?)~~/gu, "<s>$1</s>");
+    text = text.replace(
+        /(?<![\p{L}\p{N}_*])\*([^*\s\n](?:[^*\n]*?[^*\s\n])?)\*(?![\p{L}\p{N}_*])/gu,
+        "<i>$1</i>",
+    );
+    text = text.replace(
+        /(?<![\p{L}\p{N}_])_([^_\s\n](?:[^_\n]*?[^_\s\n])?)_(?![\p{L}\p{N}_])/gu,
+        "<i>$1</i>",
+    );
+    return text.replace(/\uE000TG(\d+)\uE001/gu, (_m, idx: string) => tokens[Number(idx)] ?? "");
+}
+
 export class TelegramChannelAdapter implements W.ChannelAdapter {
     readonly id: string;
     readonly kind: C.ChannelKind = "telegram";
@@ -83,9 +161,10 @@ export class TelegramChannelAdapter implements W.ChannelAdapter {
     #connected = false;
     #runtimeStatus: C.BotRuntimeStatus = "stopped";
     #detail?: string;
-    #abortCtrl?: AbortController;
+    #bot?: Bot;
+    #stopCtrl?: AbortController;
     #pollPromise?: Promise<void>;
-    #offset = 0;
+
     constructor(opts: TelegramChannelAdapterOptions) {
         this.id = opts.id;
         this.name = opts.name;
@@ -106,6 +185,7 @@ export class TelegramChannelAdapter implements W.ChannelAdapter {
             this.#detail = "Telegram bot token is not configured.";
         }
     }
+
     getMappedThreadId = (chatId: string): string | undefined => this.#chatToThread.get(chatId);
     getRuntimeStatus = (): C.BotRuntimeStatus => this.#runtimeStatus;
     getMetrics = (): W.ChannelAdapterMetrics => this.#metrics.snapshot();
@@ -116,6 +196,59 @@ export class TelegramChannelAdapter implements W.ChannelAdapter {
         connected: this.#connected,
         ...compactObj({ detail: this.#detail }),
     });
+
+    async #ensureBot(): Promise<Bot> {
+        if (this.#bot) return this.#bot;
+        if (!this.#token) throw new Error("Telegram bot token is not configured.");
+        const { Bot: GrammyBot } = await loadGrammy();
+        const wrappedFetch = async (input: string | URL, init?: RequestInit) => {
+            const res = await this.#fetch(input, init);
+            if (!res.ok) {
+                const raw = await res.text().catch(() => "");
+                let parsed: Record<string, unknown> | undefined;
+                try {
+                    parsed = raw ? (JSON.parse(raw) as Record<string, unknown>) : undefined;
+                } catch {
+                    parsed = undefined;
+                }
+                if (parsed && typeof parsed === "object" && parsed.ok === false) {
+                    if (typeof parsed.error_code !== "number") parsed.error_code = res.status;
+                    return new Response(JSON.stringify(parsed), {
+                        status: res.status,
+                        headers: { "content-type": "application/json" },
+                    });
+                }
+                return new Response(
+                    JSON.stringify({
+                        ok: false,
+                        error_code: res.status,
+                        description: raw || `Telegram API returned HTTP ${res.status}`,
+                    }),
+                    { status: res.status, headers: { "content-type": "application/json" } },
+                );
+            }
+            return res;
+        };
+        const bot = new GrammyBot(this.#token, {
+            client: {
+                apiRoot: this.#apiBase,
+                fetch: wrappedFetch as unknown as NonNullable<ApiClientOptions["fetch"]>,
+                timeoutSeconds: Math.max(15, this.#pollTimeoutSeconds + 15),
+            },
+        });
+        bot.on("message:text", async (ctx) => {
+            await this.#handleMessage(ctx.message);
+        });
+        bot.on("callback_query", async (ctx) => {
+            await this.#handleCallbackQuery(ctx.callbackQuery);
+        });
+        bot.catch((err) => {
+            this.#metrics.record("in", false, formatErrorMessage(err.error), undefined, false);
+        });
+        this.#bot = bot;
+        return bot;
+    }
+
     async start(host: W.ChannelAdapterHost): Promise<void> {
         this.#host = host;
         if (!this.#token) {
@@ -124,29 +257,54 @@ export class TelegramChannelAdapter implements W.ChannelAdapter {
             this.#detail = "Telegram bot token is not configured.";
             return;
         }
+        this.#stopCtrl?.abort();
+        this.#stopCtrl = new AbortController();
         this.#connected = true;
         this.#runtimeStatus = "running";
         this.#detail = this.#disablePolling
             ? "Telegram adapter ready (polling disabled)"
             : "Telegram long-polling active";
         if (!this.#disablePolling) {
-            this.#abortCtrl?.abort();
-            this.#abortCtrl = new AbortController();
-            this.#pollPromise = this.#runPollLoop(this.#abortCtrl.signal).catch(() => undefined);
+            const bot = await this.#ensureBot();
+            this.#pollPromise = bot
+                .start({
+                    timeout: this.#pollTimeoutSeconds,
+                    allowed_updates: ["message", "callback_query"],
+                })
+                .catch((error) => {
+                    if (this.#connected) {
+                        this.#metrics.lastError = formatErrorMessage(error);
+                    }
+                });
         }
     }
+
     async stop(): Promise<void> {
         this.#connected = false;
         if (this.#runtimeStatus === "running") {
             this.#runtimeStatus = "stopped";
             this.#detail = "Stopped";
         }
-        this.#abortCtrl?.abort();
-        this.#abortCtrl = undefined;
-        await this.#pollPromise?.catch(() => undefined);
-        this.#pollPromise = undefined;
+        this.#stopCtrl?.abort();
+        this.#stopCtrl = undefined;
+        const bot = this.#bot;
+        this.#bot = undefined;
+        if (bot?.isRunning()) {
+            await Promise.race([
+                bot.stop().catch(() => undefined),
+                sleepAbortable(TG_STOP_GRACE_MS),
+            ]);
+        }
+        if (this.#pollPromise) {
+            await Promise.race([
+                this.#pollPromise.catch(() => undefined),
+                sleepAbortable(TG_STOP_GRACE_MS),
+            ]);
+            this.#pollPromise = undefined;
+        }
         this.#host = undefined;
     }
+
     async test(): Promise<W.BotTestResult> {
         if (!this.#token)
             return {
@@ -155,39 +313,37 @@ export class TelegramChannelAdapter implements W.ChannelAdapter {
                 status: "unconfigured",
             };
         try {
-            const res = await this.#fetch(`${this.#apiBase}/bot${this.#token}/getMe`, {
-                method: "GET",
-                signal: AbortSignal.timeout(W.BOT_TEST_TIMEOUT_MS),
-            });
-            const body = (await res.json().catch(() => undefined)) as
-                | {
-                      ok?: boolean;
-                      result?: { username?: string; first_name?: string };
-                      description?: string;
-                  }
-                | undefined;
-            if (res.ok && body?.ok)
+            const { GrammyError } = await loadGrammy();
+            const bot = await this.#ensureBot();
+            try {
+                const me = await bot.api.getMe(timeoutSignal(W.BOT_TEST_TIMEOUT_MS));
                 return {
                     ok: true,
-                    detail: body.result?.username
-                        ? `@${body.result.username}`
-                        : (body.result?.first_name ?? "Telegram Bot"),
+                    detail: me.username ? `@${me.username}` : (me.first_name ?? "Telegram Bot"),
                     status: this.#connected ? "running" : "stopped",
                 };
-            return {
-                ok: false,
-                detail: body?.description ?? `Telegram API returned HTTP ${res.status}`,
-                status: "error",
-            };
+            } catch (error) {
+                if (error instanceof GrammyError) {
+                    return {
+                        ok: false,
+                        detail:
+                            error.description || `Telegram API returned HTTP ${error.error_code}`,
+                        status: "error",
+                    };
+                }
+                throw error;
+            }
         } catch (error) {
             return { ok: false, detail: formatErrorMessage(error), status: "error" };
         }
     }
+
     async handleTelegramUpdate(update: TelegramUpdate): Promise<void> {
         if (!this.#host) return;
         if (update.callback_query) await this.#handleCallbackQuery(update.callback_query);
         else if (update.message) await this.#handleMessage(update.message);
     }
+
     async sendMessage(
         targetChatId: string | undefined,
         text: string,
@@ -205,14 +361,7 @@ export class TelegramChannelAdapter implements W.ChannelAdapter {
                 targetChatId: chatId,
                 detail: "Telegram bot token is not configured.",
             };
-        const clipped = text.length > TG_MAX_CHARS ? `${text.slice(0, TG_MAX_CHARS)}...` : text;
-        const ok = await this.#sendTg(
-            chatId,
-            clipped,
-            undefined,
-            "Sent outbound message",
-            parseMode,
-        );
+        const ok = await this.#sendTg(chatId, text, undefined, "Sent outbound message", parseMode);
         return {
             ok,
             targetChatId: chatId,
@@ -221,6 +370,7 @@ export class TelegramChannelAdapter implements W.ChannelAdapter {
                 : (this.#metrics.lastError ?? `Failed to send Telegram message to chat ${chatId}.`),
         };
     }
+
     async onEvent(envelope: C.StoredEventEnvelope): Promise<void> {
         if (!this.#connected || !this.#token) return;
         const ev = envelope.event;
@@ -258,30 +408,23 @@ export class TelegramChannelAdapter implements W.ChannelAdapter {
                         ? last.text.trim()
                         : `Turn completed (${ev.turn.threadId})`;
             }
-            await this.#sendTg(
-                chatId,
-                text.length > TG_MAX_CHARS ? `${text.slice(0, TG_MAX_CHARS)}...` : text,
-                undefined,
-                `Sent ${ev.type}`,
-            );
+            await this.#sendTg(chatId, text, undefined, `Sent ${ev.type}`);
         } else if (ev.type === "approval.requested" && this.#subs.has("approval.requested")) {
             const a = ev.approval;
             const chatId = this.#resolveChat(a.threadId);
-            if (chatId)
+            if (chatId) {
+                const { InlineKeyboard: GrammyInlineKeyboard } = await loadGrammy();
+                const keyboard = new GrammyInlineKeyboard()
+                    .text("✅ Approve", `approve:${a.id}`)
+                    .text("✅ Session", `approve_session:${a.id}`)
+                    .text("❌ Deny", `deny:${a.id}`);
                 await this.#sendTg(
                     chatId,
                     `Approval requested for ${a.toolName}\n${a.summary}\nID: ${a.id}`,
-                    {
-                        inline_keyboard: [
-                            [
-                                { text: "✅ Approve", callback_data: `approve:${a.id}` },
-                                { text: "✅ Session", callback_data: `approve_session:${a.id}` },
-                                { text: "❌ Deny", callback_data: `deny:${a.id}` },
-                            ],
-                        ],
-                    },
+                    keyboard,
                     `Sent approval request ${a.id}`,
                 );
+            }
         } else if (ev.type === "question.requested" && this.#subs.has("approval.requested")) {
             const q = ev.question;
             const chatId = this.#resolveChat(q.threadId);
@@ -299,10 +442,12 @@ export class TelegramChannelAdapter implements W.ChannelAdapter {
                 );
         }
     }
+
     #isAllowed = (chatId: string): boolean =>
         this.#allowedSet.size === 0 || this.#allowedSet.has(chatId);
     #resolveChat = (threadId: string): string | undefined =>
         this.#threadToChat.get(threadId) ?? this.#allowedList[0];
+
     async #handleCallbackQuery(cq: TelegramCallbackQuery): Promise<void> {
         if (!this.#host) return;
         const chatId = cq.message?.chat?.id !== undefined ? String(cq.message.chat.id) : undefined;
@@ -330,6 +475,7 @@ export class TelegramChannelAdapter implements W.ChannelAdapter {
             await this.#answerCallback(cq.id, `Failed: ${msg.slice(0, 120)}`);
         }
     }
+
     async #handleMessage(msg: TelegramMessage): Promise<void> {
         if (!this.#host) return;
         const chatId = msg.chat?.id !== undefined ? String(msg.chat.id) : undefined;
@@ -446,89 +592,107 @@ export class TelegramChannelAdapter implements W.ChannelAdapter {
             this.#metrics.record("in", false, formatErrorMessage(error), undefined, false);
         }
     }
+
+    async #callWith429Retry<T>(fn: () => Promise<T>): Promise<T> {
+        const { GrammyError } = await loadGrammy();
+        for (let attempt = 0; ; attempt += 1) {
+            try {
+                return await fn();
+            } catch (error) {
+                if (
+                    error instanceof GrammyError &&
+                    error.error_code === 429 &&
+                    attempt < TG_MAX_429_RETRIES &&
+                    !this.#stopCtrl?.signal.aborted
+                ) {
+                    const retryAfterSec = error.parameters?.retry_after;
+                    const delayMs =
+                        typeof retryAfterSec === "number" && Number.isFinite(retryAfterSec)
+                            ? Math.min(Math.max(0, retryAfterSec) * 1_000, TG_MAX_RETRY_AFTER_MS)
+                            : 1_000;
+                    await sleepAbortable(delayMs, this.#stopCtrl?.signal);
+                    if (this.#stopCtrl?.signal.aborted) throw error;
+                    continue;
+                }
+                throw error;
+            }
+        }
+    }
+
     async #sendTg(
         chatId: string,
         text: string,
-        replyMarkup?: Record<string, unknown>,
+        replyMarkup?: InlineKeyboard,
         label = "Sent Telegram message",
         parseMode?: "plain" | "markdown",
     ): Promise<boolean> {
         if (!this.#token) return false;
-        const clipped = text.length > TG_MAX_CHARS ? `${text.slice(0, TG_MAX_CHARS)}...` : text;
+        const { GrammyError } = await loadGrammy();
+        const bot = await this.#ensureBot();
+        const chunks = splitTelegramMessage(text, TG_MAX_CHARS);
         try {
-            const res = await this.#tgPost(
-                "sendMessage",
-                {
-                    chat_id: chatId,
-                    text: clipped,
-                    ...(parseMode === "markdown" ? { parse_mode: "Markdown" } : {}),
-                    ...(replyMarkup ? { reply_markup: replyMarkup } : {}),
-                },
-                W.OUTBOUND_TIMEOUT_MS,
-            );
-            this.#metrics.record(
-                "out",
-                res.ok,
-                res.ok
-                    ? `${label} (chat ${chatId})`
-                    : `Telegram sendMessage returned HTTP ${res.status}`,
-                res.status,
-            );
-            return res.ok;
+            for (let i = 0; i < chunks.length; i += 1) {
+                const rawChunk = chunks[i]!;
+                const isLast = i === chunks.length - 1;
+                const markup = isLast && replyMarkup ? { reply_markup: replyMarkup } : {};
+                if (parseMode === "markdown") {
+                    const htmlChunk = markdownToTelegramHtml(rawChunk);
+                    try {
+                        await this.#callWith429Retry(() =>
+                            bot.api.sendMessage(
+                                chatId,
+                                htmlChunk,
+                                { parse_mode: "HTML", ...markup },
+                                timeoutSignal(W.OUTBOUND_TIMEOUT_MS),
+                            ),
+                        );
+                    } catch (error) {
+                        if (error instanceof GrammyError && error.error_code === 400) {
+                            await this.#callWith429Retry(() =>
+                                bot.api.sendMessage(
+                                    chatId,
+                                    rawChunk,
+                                    markup,
+                                    timeoutSignal(W.OUTBOUND_TIMEOUT_MS),
+                                ),
+                            );
+                        } else {
+                            throw error;
+                        }
+                    }
+                } else {
+                    await this.#callWith429Retry(() =>
+                        bot.api.sendMessage(
+                            chatId,
+                            rawChunk,
+                            markup,
+                            timeoutSignal(W.OUTBOUND_TIMEOUT_MS),
+                        ),
+                    );
+                }
+            }
+            this.#metrics.record("out", true, `${label} (chat ${chatId})`, 200);
+            return true;
         } catch (error) {
-            this.#metrics.record("out", false, formatErrorMessage(error), undefined, false);
+            const status = error instanceof GrammyError ? error.error_code : undefined;
+            const summary =
+                error instanceof GrammyError
+                    ? error.description || `Telegram sendMessage returned HTTP ${error.error_code}`
+                    : formatErrorMessage(error);
+            this.#metrics.record("out", false, summary, status, status !== undefined);
             return false;
         }
     }
-    #tgPost = (method: string, body: unknown, timeoutMs: number) =>
-        this.#fetch(`${this.#apiBase}/bot${this.#token}/${method}`, {
-            method: "POST",
-            headers: { "content-type": "application/json" },
-            body: JSON.stringify(body),
-            signal: AbortSignal.timeout(timeoutMs),
-        });
+
     async #answerCallback(callbackQueryId: string, text?: string): Promise<void> {
         if (!this.#token) return;
-        await this.#tgPost(
-            "answerCallbackQuery",
-            { callback_query_id: callbackQueryId, ...compactObj({ text }) },
-            W.BOT_TEST_TIMEOUT_MS,
+        const bot = await this.#ensureBot();
+        await this.#callWith429Retry(() =>
+            bot.api.answerCallbackQuery(
+                callbackQueryId,
+                compactObj({ text }),
+                timeoutSignal(W.BOT_TEST_TIMEOUT_MS),
+            ),
         ).catch(() => undefined);
-    }
-    async #runPollLoop(signal: AbortSignal): Promise<void> {
-        let backoff = TG_MIN_BACKOFF_MS;
-        while (!signal.aborted && this.#connected && this.#token) {
-            try {
-                const res = await this.#fetch(
-                    `${this.#apiBase}/bot${this.#token}/getUpdates?timeout=${this.#pollTimeoutSeconds}&offset=${this.#offset}`,
-                    { method: "GET", signal },
-                );
-                if (signal.aborted) break;
-                const payload = res.ok
-                    ? ((await res.json().catch(() => undefined)) as
-                          | { ok?: boolean; result?: TelegramUpdate[]; description?: string }
-                          | undefined)
-                    : undefined;
-                if (!res.ok || !payload?.ok || !Array.isArray(payload.result)) {
-                    this.#metrics.lastError = res.ok
-                        ? (payload?.description ?? "Invalid Telegram getUpdates response")
-                        : `Telegram getUpdates returned HTTP ${res.status}`;
-                    await sleepAbortable(backoff, signal);
-                    backoff = Math.min(backoff * 2, TG_MAX_BACKOFF_MS);
-                    continue;
-                }
-                backoff = TG_MIN_BACKOFF_MS;
-                for (const u of payload.result) {
-                    if (typeof u.update_id === "number")
-                        this.#offset = Math.max(this.#offset, u.update_id + 1);
-                    await this.handleTelegramUpdate(u).catch(() => undefined);
-                }
-            } catch (error) {
-                if (signal.aborted) break;
-                this.#metrics.lastError = formatErrorMessage(error);
-                await sleepAbortable(backoff, signal);
-                backoff = Math.min(backoff * 2, TG_MAX_BACKOFF_MS);
-            }
-        }
     }
 }

@@ -1,6 +1,7 @@
 import { basename, isAbsolute, relative } from "node:path";
 
 import type { DiffFileRecord, DiffFileStatus } from "@portable-devshell/harness-contracts";
+import { formatPatch, parsePatch, type StructuredPatch } from "diff";
 
 export const CHECKPOINT_REF_PREFIX = "refs/harness/checkpoints/";
 const INVALID_GIT_REF_CHARS = /[\s~^:?*[\]\\@{}]/u;
@@ -125,13 +126,43 @@ export function validateGitCloneUrl(url: string): string {
 }
 export const parseStatusChar = (c: string): DiffFileStatus =>
     c === "A" || c === "?" ? "added" : c === "D" ? "deleted" : c === "R" ? "renamed" : "modified";
+function extractPatchPath(patch: StructuredPatch): string | undefined {
+    if (patch.newFileName && patch.newFileName !== "/dev/null") {
+        return patch.newFileName.startsWith("b/") ? patch.newFileName.slice(2) : patch.newFileName;
+    }
+    if (patch.oldFileName && patch.oldFileName !== "/dev/null") {
+        return patch.oldFileName.startsWith("a/") ? patch.oldFileName.slice(2) : patch.oldFileName;
+    }
+    return undefined;
+}
+function renderStructuredPatch(patch: StructuredPatch): string {
+    const rendered = formatPatch(patch).trimEnd();
+    if (patch.isBinary) {
+        const oldName = patch.oldFileName ?? "/dev/null";
+        const newName = patch.newFileName ?? "/dev/null";
+        return `${rendered}\nBinary files ${oldName} and ${newName} differ`;
+    }
+    return rendered;
+}
+function parseStructuredGitPatches(rawDiff: string): Map<string, StructuredPatch> {
+    const map = new Map<string, StructuredPatch>();
+    if (!rawDiff.trim()) return map;
+    let parsed: StructuredPatch[];
+    try {
+        parsed = parsePatch(rawDiff);
+    } catch {
+        return map;
+    }
+    for (const patch of parsed) {
+        const filePath = extractPatchPath(patch);
+        if (filePath) map.set(filePath, patch);
+    }
+    return map;
+}
 export function parsePerFilePatches(rawDiff: string): Map<string, string> {
     const map = new Map<string, string>();
-    for (const section of rawDiff.split(/^diff --git /mu)) {
-        if (!section.trim()) continue;
-        const nl = section.indexOf("\n");
-        const m = /^a\/(.+?)\s+b\/(.+)$/u.exec((nl === -1 ? section : section.slice(0, nl)).trim());
-        if (m) map.set(m[2]!, `diff --git ${section}`.trimEnd());
+    for (const [filePath, patch] of parseStructuredGitPatches(rawDiff)) {
+        map.set(filePath, renderStructuredPatch(patch));
     }
     return map;
 }
@@ -164,7 +195,7 @@ export function parseGitDiffPatches(
     rawNumstat?: string,
     rawNameStatus?: string,
 ): DiffFileRecord[] {
-    const patchByPath = parsePerFilePatches(rawDiff);
+    const structuredByPath = parseStructuredGitPatches(rawDiff);
     const statByPath = rawNumstat
         ? parseNumstatZ(rawNumstat)
         : new Map<string, { additions: number; deletions: number }>();
@@ -183,30 +214,33 @@ export function parseGitDiffPatches(
             }
         }
     }
-    return [...new Set([...statusByPath.keys(), ...statByPath.keys(), ...patchByPath.keys()])].map(
-        (filePath) => {
-            const patch = patchByPath.get(filePath) ?? "";
-            const status: DiffFileStatus =
-                statusByPath.get(filePath) ??
-                (patch.includes("\nnew file mode ")
-                    ? "added"
-                    : patch.includes("\ndeleted file mode ")
-                      ? "deleted"
-                      : patch.includes("\nrename from ")
-                        ? "renamed"
-                        : "modified");
-            const counts = statByPath.get(filePath);
-            let additions = counts?.additions ?? 0;
-            let deletions = counts?.deletions ?? 0;
-            if (!counts && patch) {
-                for (const line of patch.split(/\r?\n/u)) {
-                    if (line.startsWith("+") && !line.startsWith("+++")) additions += 1;
-                    else if (line.startsWith("-") && !line.startsWith("---")) deletions += 1;
+    return [
+        ...new Set([...statusByPath.keys(), ...statByPath.keys(), ...structuredByPath.keys()]),
+    ].map((filePath) => {
+        const structured = structuredByPath.get(filePath);
+        const patch = structured ? renderStructuredPatch(structured) : "";
+        const status: DiffFileStatus =
+            statusByPath.get(filePath) ??
+            (structured?.isCreate
+                ? "added"
+                : structured?.isDelete
+                  ? "deleted"
+                  : structured?.isRename
+                    ? "renamed"
+                    : "modified");
+        const counts = statByPath.get(filePath);
+        let additions = counts?.additions ?? 0;
+        let deletions = counts?.deletions ?? 0;
+        if (!counts && structured) {
+            for (const hunk of structured.hunks) {
+                for (const line of hunk.lines) {
+                    if (line.startsWith("+")) additions += 1;
+                    else if (line.startsWith("-")) deletions += 1;
                 }
             }
-            return { path: filePath, status, additions, deletions, patch };
-        },
-    );
+        }
+        return { path: filePath, status, additions, deletions, patch };
+    });
 }
 export function parsePorcelainZ(stdout: string) {
     const out: Array<{

@@ -417,10 +417,7 @@ describe("EventKernel, Persistent Triggers, Session-first Bot & Channel Adapters
         await tgAd.handleTelegramUpdate(tgMsg(2, "chat-100", "Ack"));
         await waitTurns(2);
         await orch.effects.drain("channel");
-        deq(
-            [sentTg.length, sentTg[1]?.text, sentTg[1]?.parse_mode],
-            [2, "Explicit reply", "Markdown"],
-        );
+        deq([sentTg.length, sentTg[1]?.text, sentTg[1]?.parse_mode], [2, "Explicit reply", "HTML"]);
         mode = "timer";
         await h.run({
             type: "trigger.upsert",

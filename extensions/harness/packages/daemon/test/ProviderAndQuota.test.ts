@@ -572,6 +572,42 @@ describe("Provider Status, Driver Ordering, Usage Quota & Skill Scanner", () => 
                 .description,
             "Use when: fixing lint: errors",
         );
+        const commentedAndArrays = parseSkillFrontmatter(
+            [
+                "---",
+                "name: deploy-check # skill name",
+                'description: "Handle #42 issues cleanly" # inline comment',
+                "user-invocable: true # visible",
+                "tags:",
+                "  - ops",
+                "  - release",
+                "allowed-tools: [bash_run, file_read]",
+                "---",
+                "# Body",
+            ].join("\n"),
+        );
+        deq(
+            [
+                commentedAndArrays.name,
+                commentedAndArrays.description,
+                commentedAndArrays.userInvocable,
+                commentedAndArrays.tags,
+                commentedAndArrays.allowedTools,
+            ],
+            [
+                "deploy-check",
+                "Handle #42 issues cleanly",
+                true,
+                ["ops", "release"],
+                ["bash_run", "file_read"],
+            ],
+        );
+        eq(
+            parseSkillFrontmatter("---\nname: hidden\nuser-invocable: false # hidden\n---")
+                .userInvocable,
+            false,
+        );
+        deq(parseSkillFrontmatter("---\nname: [unclosed\n---"), { userInvocable: true });
         deq(
             extractSkillTokens(
                 "Spent $100 at https://ex.com:8080/p; run $code-review, :deploy-check, ($v1.2-audit).",
