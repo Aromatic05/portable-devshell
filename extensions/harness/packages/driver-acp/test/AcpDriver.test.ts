@@ -1745,3 +1745,218 @@ test("AcpDriver emits thread_title_updated for session_info_update and session_t
     );
     await driver.dispose();
 });
+
+test("AcpDriver handles ACP usage_update used/size contextWindow reporting and preserves model contextWindow metadata", async () => {
+    const spawner = mockAcp({
+        sid: "acp-ctx-win-1",
+        sessionNew: {
+            models: {
+                currentModelId: "gemini-4-custom-high",
+                availableModels: [
+                    {
+                        modelId: "gemini-4-custom-high",
+                        name: "Gemini Custom (High)",
+                        contextWindow: 512000,
+                    },
+                    {
+                        modelId: "gemini-4-custom-low",
+                        name: "Gemini Custom (Low)",
+                        contextWindow: 512000,
+                    },
+                ],
+            },
+        },
+        onPrompt: (_msg, p, st) => {
+            // Size-only and invalid negative/fractional updates must not clobber tokenUsage with 0 or negatives
+            p.upd(st.sid, "usage_update", { size: 512000 });
+            p.upd(st.sid, "usage_update", { used: -5, size: 0.5 });
+            p.upd(st.sid, "usage_update", { used: 42000, size: 512000 });
+            p.msg(st.sid, "Checked context window.");
+        },
+    });
+    const { res, events, driver } = await runAcp(spawner, {}, agyInst(), {
+        warmProcessIdleTtlMs: 0,
+    });
+    eq(res.status, "completed");
+    deq(evOf(events, "token_usage"), [
+        { type: "token_usage", inputTokens: 42000, outputTokens: 0, contextWindow: 512000 },
+    ]);
+    deq(res.tokenUsage, { inputTokens: 42000, outputTokens: 0 });
+    const discovered = evOf(events, "driver_metadata_discovered").find(
+        (e) => e.models !== undefined,
+    );
+    ok(discovered?.models);
+    eq(discovered.models[0]?.id, "gemini-4-custom");
+    eq(discovered.models[0]?.contextWindow, 512000);
+    await driver.dispose();
+});
+
+test("AcpDriver pauses idle timeout during in-flight tools and background subagents but still times out truly silent hangs", async () => {
+    const subSpawner = mockAcp({
+        sid: "acp-idle-sub",
+        onPrompt: (msg, p, st) => {
+            p.upd(
+                st.sid,
+                "tool_call",
+                tcObj("tc-sub", "Running invoke_subagent", {
+                    Role: "Reviewer",
+                    TypeName: "research",
+                }),
+            );
+            p.tcu(st.sid, "tc-sub", {
+                status: "completed",
+                rawOutput: JSON.stringify({ conversationId: "sub-1" }),
+            });
+            setTimeout(() => {
+                p.msg(st.sid, "Subagent finished.");
+                p.reply(msg.id, { stopReason: "end_turn" });
+            }, 130);
+            return true;
+        },
+    });
+    const rSub = await runAcp(subSpawner, {}, agyInst(), {
+        promptIdleTimeoutMs: 55,
+        promptMaxTimeoutMs: 2_000,
+        warmProcessIdleTtlMs: 0,
+    });
+    eq(rSub.res.status, "completed");
+    eq(rSub.res.assistantText, "Subagent finished.");
+    await rSub.driver.dispose();
+
+    // Regular in-flight tool pauses idle timeout while running, then resumes idle timer on completion
+    const inflightSpawner = mockAcp({
+        sid: "acp-idle-inflight",
+        onPrompt: (msg, p, st) => {
+            p.upd(st.sid, "tool_call", tcObj("tc-slow", "Running ds_event_wait"));
+            setTimeout(() => {
+                p.tcu(st.sid, "tc-slow", { status: "completed", rawOutput: "ok" });
+                p.msg(st.sid, "Wait resolved.");
+                p.reply(msg.id, { stopReason: "end_turn" });
+            }, 130);
+            return true;
+        },
+    });
+    const rInflight = await runAcp(inflightSpawner, {}, agyInst(), {
+        promptIdleTimeoutMs: 55,
+        promptMaxTimeoutMs: 2_000,
+        warmProcessIdleTtlMs: 0,
+    });
+    eq(rInflight.res.status, "completed");
+    eq(rInflight.res.assistantText, "Wait resolved.");
+    await rInflight.driver.dispose();
+
+    // Failed invoke_subagent must NOT disable idle timeout for the remainder of the turn
+    const failedSubSpawner = mockAcp({
+        sid: "acp-idle-failed-sub",
+        onPrompt: (_msg, p, st) => {
+            p.upd(
+                st.sid,
+                "tool_call",
+                tcObj("tc-sub-fail", "Running invoke_subagent", { Role: "Denied" }),
+            );
+            p.tcu(st.sid, "tc-sub-fail", { status: "failed", rawOutput: "permission denied" });
+            return true;
+        },
+    });
+    const rFailedSub = await runAcp(failedSubSpawner, {}, agyInst(), {
+        promptIdleTimeoutMs: 55,
+        promptMaxTimeoutMs: 2_000,
+        abortGraceMs: 15,
+        warmProcessIdleTtlMs: 0,
+    });
+    eq(rFailedSub.res.status, "failed");
+    match(rFailedSub.res.error ?? "", /idle timed out/u);
+    await rFailedSub.driver.dispose();
+
+    const silentSpawner = mockAcp({
+        sid: "acp-idle-hang",
+        onPrompt: () => true,
+    });
+    const rHang = await runAcp(silentSpawner, {}, agyInst(), {
+        promptIdleTimeoutMs: 55,
+        promptMaxTimeoutMs: 2_000,
+        abortGraceMs: 15,
+        warmProcessIdleTtlMs: 0,
+    });
+    eq(rHang.res.status, "failed");
+    match(rHang.res.error ?? "", /idle timed out/u);
+    await rHang.driver.dispose();
+});
+
+test("AcpDriver preserves usage_update context fill and parses cachedReadTokens from PromptResponse", async () => {
+    const spawner = mockAcp({
+        sid: "acp-usage-cache",
+        onPrompt: (msg, p, st) => {
+            p.upd(st.sid, "usage_update", { used: 433_721, size: 512_000 });
+            p.msg(st.sid, "Done.");
+            p.reply(msg.id, {
+                stopReason: "end_turn",
+                usage: {
+                    inputTokens: 23_967,
+                    outputTokens: 6_826,
+                    cachedReadTokens: 1_772_136,
+                    cachedWriteTokens: 0,
+                },
+            });
+            return true;
+        },
+    });
+    const { res, events, driver } = await runAcp(spawner, {}, agyInst(), {
+        warmProcessIdleTtlMs: 0,
+    });
+    eq(res.status, "completed");
+    // Turn billable usage includes cachedReadTokens inside inputTokens
+    eq(res.tokenUsage?.inputTokens, 23_967 + 1_772_136);
+    eq(res.tokenUsage?.cachedTokens, 1_772_136);
+    eq(res.tokenUsage?.outputTokens, 6_826);
+
+    // Final token_usage event keeps authoritative usage_update context occupancy (433,721 / 512,000)
+    // and projects the ~99% cache hit ratio onto it rather than clobbering with 23,967.
+    const usageEvs = evOf(events, "token_usage");
+    const last = usageEvs[usageEvs.length - 1];
+    ok(last);
+    eq(last.inputTokens, 433_721);
+    eq(last.contextWindow, 512_000);
+    eq(last.outputTokens, 6_826);
+    ok(
+        last.cachedTokens !== undefined &&
+            last.cachedTokens > 420_000 &&
+            last.cachedTokens <= 433_721,
+    );
+    await driver.dispose();
+});
+
+test("AcpDriver emits cachedTokens: 0 when PromptResponse reports cachedReadTokens: 0 after usage_update", async () => {
+    const spawner = mockAcp({
+        sid: "acp-usage-cache-zero",
+        onPrompt: (msg, p, st) => {
+            p.upd(st.sid, "usage_update", {
+                used: 120_000,
+                size: 512_000,
+                cachedReadTokens: 90_000,
+            });
+            p.msg(st.sid, "Cache miss turn.");
+            p.reply(msg.id, {
+                stopReason: "end_turn",
+                usage: {
+                    inputTokens: 120_000,
+                    outputTokens: 1_200,
+                    cachedReadTokens: 0,
+                    cachedWriteTokens: 0,
+                },
+            });
+            return true;
+        },
+    });
+    const { res, events, driver } = await runAcp(spawner, {}, agyInst(), {
+        warmProcessIdleTtlMs: 0,
+    });
+    eq(res.status, "completed");
+    eq(res.tokenUsage?.cachedTokens, 0);
+    const usageEvs = evOf(events, "token_usage");
+    const last = usageEvs[usageEvs.length - 1];
+    ok(last);
+    eq(last.inputTokens, 120_000);
+    eq(last.cachedTokens, 0);
+    await driver.dispose();
+});

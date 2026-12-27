@@ -127,7 +127,16 @@ export interface AcpDriverOptions {
     warmProcessIdleTtlMs?: number;
 }
 
-type AcpChoice = { id: string; name?: string; description?: string };
+type AcpChoice = { id: string; name?: string; description?: string; contextWindow?: number };
+type ParsedUsage = {
+    inputTokens?: number;
+    outputTokens?: number;
+    cachedTokens?: number;
+    cachedWriteTokens?: number;
+    cachedExclusive?: boolean;
+    contextWindow?: number;
+    isContextSnapshot?: boolean;
+};
 type AcpPermOpt = { optionId: string; name?: string; kind?: string };
 type AcpToolId = { toolName: string; source: ToolCallSource; summary: string };
 type AcpConfigOpt = {
@@ -169,10 +178,21 @@ class TurnState {
     promptInFlight = false;
     assistantText = "";
     tokenUsage?: TokenUsage;
+    turnUsage?: TokenUsage;
+    contextUsed?: number;
+    contextWindow?: number;
+    emittedContextWindow?: number;
     aborted = false;
     suppress = false;
     pendingApprovals = 0;
+    hasBackgroundWork = false;
     idle?: (pause?: boolean) => void;
+
+    get hasActiveWork(): boolean {
+        if (this.pendingApprovals > 0 || this.hasBackgroundWork) return true;
+        for (const t of this.tools.values()) if (t.started && !t.ended) return true;
+        return false;
+    }
 
     constructor(
         readonly handle: WarmAcpProcessHandle,
@@ -453,7 +473,11 @@ function emitDiscoveredMeta(ctx: DriverTurnContext, st: AcpSessionState): void {
         st.configOptions.filter((o) => o.category === k || o.id === k).flatMap((o) => o.options);
     const byId = new Map<string, RawModelEntry>();
     for (const c of st.availableModels.length > 0 ? st.availableModels : cfgOpts("model")) {
-        const opt = compactObj({ label: c.name, description: c.description });
+        const opt = compactObj({
+            label: c.name,
+            description: c.description,
+            contextWindow: c.contextWindow,
+        });
         if (c.id && !byId.has(c.id)) byId.set(c.id, { id: c.id, ...opt });
     }
     const modeIds =
@@ -515,6 +539,26 @@ async function buildPromptBlocks(
     return blocks;
 }
 
+function parseChoiceContextWindow(e: Record<string, unknown>): number | undefined {
+    const meta = pickRec(e, "_meta");
+    const raw =
+        pickNumber(
+            e,
+            "contextWindow",
+            "context_window",
+            "maxContextTokens",
+            "max_context_tokens",
+        ) ??
+        pickNumber(
+            meta,
+            "contextWindow",
+            "context_window",
+            "maxContextTokens",
+            "max_context_tokens",
+        );
+    return raw !== undefined && raw >= 1 ? Math.floor(raw) : undefined;
+}
+
 function parseChoices(rawList: unknown, idKeys: readonly string[]): AcpChoice[] {
     if (!Array.isArray(rawList)) return [];
     const out: AcpChoice[] = [];
@@ -525,8 +569,15 @@ function parseChoices(rawList: unknown, idKeys: readonly string[]): AcpChoice[] 
             if (Array.isArray(e.options)) out.push(...parseChoices(e.options, idKeys));
             else {
                 const id = pickString(e, ...idKeys);
-                if (id)
-                    out.push({ id, name: asString(e.name), description: asString(e.description) });
+                if (id) {
+                    const contextWindow = parseChoiceContextWindow(e);
+                    out.push({
+                        id,
+                        name: asString(e.name),
+                        description: asString(e.description),
+                        ...compactObj({ contextWindow }),
+                    });
+                }
             }
         }
     }
@@ -639,38 +690,80 @@ function selectPermOutcome(
     return chosen ? selectOptOutcome(chosen.optionId) : CANCEL_OUTCOME;
 }
 
-function parseUsage(raw: unknown): TokenUsage | undefined {
+function nonNegInt(v: number | undefined): number | undefined {
+    return v !== undefined && v >= 0 ? Math.floor(v) : undefined;
+}
+
+function parseUsage(raw: unknown, allowShorthand = false): ParsedUsage | undefined {
     if (!isRecord(raw)) return undefined;
-    const u = pickRec(raw, "usage", "tokenUsage", "token_usage") ?? raw;
-    const inputTokens = pickNumber(
-        u,
-        "inputTokens",
-        "input_tokens",
-        "promptTokens",
-        "prompt_tokens",
+    const nested = pickRec(raw, "usage", "tokenUsage", "token_usage");
+    const u = nested ?? raw;
+    const shorthand = allowShorthand || nested !== undefined;
+    const contextUsed = nonNegInt(
+        pickNumber(u, "contextUsed", "context_used", "contextTokens", "context_tokens") ??
+            (shorthand ? pickNumber(u, "used") : undefined),
     );
-    const outputTokens = pickNumber(
-        u,
-        "outputTokens",
-        "output_tokens",
-        "completionTokens",
-        "completion_tokens",
+    const rawInput = nonNegInt(
+        pickNumber(u, "inputTokens", "input_tokens", "promptTokens", "prompt_tokens"),
     );
-    if (inputTokens === undefined && outputTokens === undefined) return undefined;
-    const cachedTokens = pickNumber(
-        u,
-        "cachedTokens",
-        "cached_tokens",
-        "cachedInputTokens",
-        "cached_input_tokens",
-        "cacheReadInputTokens",
-        "cache_read_input_tokens",
+    const isContextSnapshot = contextUsed !== undefined;
+    const inputTokens = contextUsed ?? rawInput;
+    const outputTokens = nonNegInt(
+        pickNumber(u, "outputTokens", "output_tokens", "completionTokens", "completion_tokens"),
     );
-    return {
-        inputTokens: inputTokens ?? 0,
-        outputTokens: outputTokens ?? 0,
-        ...compactObj({ cachedTokens }),
-    };
+    const acpCachedRead = nonNegInt(
+        pickNumber(
+            u,
+            "cachedReadTokens",
+            "cached_read_tokens",
+            "cacheReadInputTokens",
+            "cache_read_input_tokens",
+        ),
+    );
+    const legacyCached = nonNegInt(
+        pickNumber(u, "cachedTokens", "cached_tokens", "cachedInputTokens", "cached_input_tokens"),
+    );
+    const cachedTokens = acpCachedRead ?? legacyCached;
+    const cachedWriteTokens = nonNegInt(
+        pickNumber(
+            u,
+            "cachedWriteTokens",
+            "cached_write_tokens",
+            "cacheCreationInputTokens",
+            "cache_creation_input_tokens",
+        ),
+    );
+    const cachedExclusive =
+        acpCachedRead !== undefined || cachedWriteTokens !== undefined ? true : undefined;
+    const rawWindow =
+        pickNumber(
+            u,
+            "contextWindow",
+            "context_window",
+            "maxContextTokens",
+            "max_context_tokens",
+            "contextLimit",
+            "context_limit",
+        ) ?? (shorthand ? pickNumber(u, "size") : undefined);
+    const contextWindow =
+        rawWindow !== undefined && rawWindow >= 1 ? Math.floor(rawWindow) : undefined;
+    if (
+        inputTokens === undefined &&
+        outputTokens === undefined &&
+        cachedTokens === undefined &&
+        cachedWriteTokens === undefined &&
+        contextWindow === undefined
+    )
+        return undefined;
+    return compactObj({
+        inputTokens,
+        outputTokens,
+        cachedTokens,
+        cachedWriteTokens,
+        cachedExclusive,
+        contextWindow,
+        isContextSnapshot: isContextSnapshot ? true : undefined,
+    });
 }
 
 function resolveToolSource(name: string, mcp?: DriverMcpInjection): ToolCallSource {
@@ -888,16 +981,88 @@ function parseElicitation(params: unknown) {
     return { prompt, notice, ...compactObj({ header, options, multiSelect }) };
 }
 
-function emitUsage(ts: TurnState, u: TokenUsage | undefined): void {
+function emitUsage(ts: TurnState, u: ParsedUsage | undefined, isFinal = false): void {
     if (!u) return;
-    ts.tokenUsage = u;
-    const opt = compactObj({ cachedTokens: u.cachedTokens });
-    ts.ctx.emit({
-        type: "token_usage",
-        inputTokens: u.inputTokens,
-        outputTokens: u.outputTokens,
-        ...opt,
-    });
+    const contextWindow = u.contextWindow ?? ts.contextWindow;
+    if (contextWindow !== undefined) ts.contextWindow = contextWindow;
+    const hasTokens =
+        u.inputTokens !== undefined ||
+        u.outputTokens !== undefined ||
+        u.cachedTokens !== undefined ||
+        u.cachedWriteTokens !== undefined;
+    if (hasTokens) {
+        const prev = ts.tokenUsage;
+        if (u.isContextSnapshot) {
+            if (u.inputTokens !== undefined) ts.contextUsed = u.inputTokens;
+            const inputTokens = ts.contextUsed ?? prev?.inputTokens ?? 0;
+            const outputTokens =
+                u.outputTokens ?? ts.turnUsage?.outputTokens ?? prev?.outputTokens ?? 0;
+            const cachedTokens =
+                u.cachedTokens !== undefined
+                    ? Math.min(inputTokens, u.cachedTokens)
+                    : prev?.cachedTokens;
+            ts.tokenUsage = {
+                inputTokens,
+                outputTokens,
+                ...compactObj({ cachedTokens }),
+            };
+            ts.ctx.emit({
+                type: "token_usage",
+                inputTokens,
+                outputTokens,
+                ...compactObj({ cachedTokens, contextWindow }),
+            });
+        } else {
+            const rawIn = u.inputTokens ?? prev?.inputTokens ?? 0;
+            const cachedRead = u.cachedTokens;
+            const cachedWrite = u.cachedWriteTokens ?? 0;
+            // ACP PromptResponse.usage reports cachedReadTokens/cachedWriteTokens separately from
+            // uncached inputTokens. Normalize turn billable totals to Harness's invariant where
+            // inputTokens includes cached tokens.
+            const normalizedInput = u.cachedExclusive
+                ? rawIn + (cachedRead ?? 0) + cachedWrite
+                : cachedRead !== undefined
+                  ? Math.max(rawIn, cachedRead)
+                  : rawIn;
+            const outputTokens = u.outputTokens ?? prev?.outputTokens ?? 0;
+            const turnUsage: TokenUsage = {
+                inputTokens: normalizedInput,
+                outputTokens,
+                ...compactObj({ cachedTokens: cachedRead }),
+            };
+            if (isFinal) ts.turnUsage = turnUsage;
+
+            // Never clobber authoritative live context occupancy from usage_update with multi-call
+            // turn-summed PromptResponse.usage. Map the turn's cache hit ratio onto contextUsed so
+            // both occupancy and cache hit % stay accurate.
+            if (ts.contextUsed !== undefined) {
+                const stepCached =
+                    cachedRead !== undefined && normalizedInput > 0
+                        ? Math.min(
+                              ts.contextUsed,
+                              Math.round(ts.contextUsed * (cachedRead / normalizedInput)),
+                          )
+                        : prev?.cachedTokens;
+                ts.tokenUsage = {
+                    inputTokens: ts.contextUsed,
+                    outputTokens,
+                    ...compactObj({ cachedTokens: stepCached }),
+                };
+            } else {
+                ts.tokenUsage = turnUsage;
+            }
+            ts.ctx.emit({
+                type: "token_usage",
+                inputTokens: ts.tokenUsage.inputTokens,
+                outputTokens: ts.tokenUsage.outputTokens,
+                ...compactObj({ cachedTokens: ts.tokenUsage.cachedTokens, contextWindow }),
+            });
+        }
+    }
+    if (contextWindow !== undefined && ts.emittedContextWindow !== contextWindow) {
+        ts.emittedContextWindow = contextWindow;
+        ts.ctx.emit({ type: "driver_metadata_discovered", contextWindow });
+    }
 }
 
 function startTool(
@@ -920,6 +1085,7 @@ function startTool(
         }
     e.started = true;
     if (recTime) e.startedAt = Date.now();
+    ts.idle?.();
     const base: JsonValue = rawIn !== undefined ? toJsonValue(rawIn) : {};
     const enrich =
         (id.toolName === "invoke_subagent" || id.toolName === "swarm") &&
@@ -954,6 +1120,10 @@ function onNotification(ts: TurnState, method: string, params: unknown): void {
     if (method !== "session/update" || !isRecord(params)) return;
     const upd = pickRec(params, "update") ?? params;
     const kind = pickString(upd, "sessionUpdate", "session_update");
+    if (kind === "usage_update") {
+        if (!ts.suppress) emitUsage(ts, parseUsage(upd, true) ?? parseUsage(params, true));
+        return;
+    }
     if (!ts.suppress) emitUsage(ts, parseUsage(upd) ?? parseUsage(params));
     if (!kind) return;
 
@@ -1031,6 +1201,13 @@ function onNotification(ts: TurnState, method: string, params: unknown): void {
         startTool(ts, callId, id, upd.rawInput, false);
         entry.ended = true;
         entry.progress = "";
+        if (
+            status === "completed" &&
+            /^(?:invoke_subagent|swarm|schedule|run_workflow)$/iu.test(entry.identity.toolName)
+        ) {
+            ts.hasBackgroundWork = true;
+        }
+        ts.idle?.();
         const durationMs =
             entry.startedAt !== undefined ? Math.max(0, Date.now() - entry.startedAt) : undefined;
         const out = formatOut(upd.rawOutput, upd.content);
@@ -1668,17 +1845,17 @@ export class AcpDriver implements EngineDriver {
             const arm = (): void => {
                 clearTimeout(idleT);
                 idleT = undefined;
-                if (idleMs > 0 && ts.pendingApprovals === 0) {
+                if (idleMs > 0 && !ts.hasActiveWork) {
                     idleT = setTimeout(() => fail("idle", idleMs), idleMs);
                     idleT.unref?.();
                 }
             };
             ts.idle = (pause?: boolean) => {
                 if (timedOut) return;
-                if (pause === true) {
+                if (pause === true || ts.hasActiveWork) {
                     clearTimeout(idleT);
                     idleT = undefined;
-                } else if (pause === false || ts.pendingApprovals === 0) arm();
+                } else arm();
             };
             arm();
             if (maxMs > 0) {
@@ -1822,7 +1999,7 @@ export class AcpDriver implements EngineDriver {
                 error,
                 assistantText: ts.assistantText || undefined,
                 externalSessionId: handle.sessionId,
-                tokenUsage: ts.tokenUsage,
+                tokenUsage: ts.turnUsage ?? ts.tokenUsage,
             });
             return { status, ...opt };
         };
@@ -1900,7 +2077,7 @@ export class AcpDriver implements EngineDriver {
                 handle.supportsImagePrompt,
             );
             const res = await this.awaitPrompt(ts, blocks);
-            emitUsage(ts, parseUsage(res));
+            emitUsage(ts, parseUsage(res), true);
             if (ts.aborted || (isRecord(res) && asString(res.stopReason) === "cancelled"))
                 return done("aborted");
 

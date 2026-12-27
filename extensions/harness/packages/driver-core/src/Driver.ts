@@ -121,6 +121,7 @@ export type DriverTurnEvent =
           cachedTokens?: number;
           cacheCreationTokens?: number;
           promptCacheExpiresAt?: string;
+          contextWindow?: number;
       }
     | { type: "notice"; level: SystemNoticeLevel; text: string }
     | { type: "available_commands"; commands: readonly SlashCommandDescriptor[] }
