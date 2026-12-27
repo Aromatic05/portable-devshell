@@ -310,6 +310,13 @@ export type HarnessCommand =
           attachments?: readonly (AttachmentRecord | AttachmentRef)[];
       }
     | { type: "thread.switch_driver"; threadId: string; driverInstanceId: string; model?: string }
+    | {
+          type: "thread.handoff";
+          threadId: string;
+          targetDriverInstanceId?: string;
+          targetModel?: string;
+          cancel?: boolean;
+      }
     | { type: "thread.move_project"; threadId: string; projectId: string }
     | {
           type: "thread.fork";

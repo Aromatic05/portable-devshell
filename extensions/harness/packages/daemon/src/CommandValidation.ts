@@ -403,6 +403,7 @@ const CMD_SPECS = {
     "thread.edit_and_resend":
         "threadId:ne turnId:ne message:s restoreFiles:b? attachments:@attachments",
     "thread.switch_driver": "threadId:ne driverInstanceId:ne model:s?",
+    "thread.handoff": "threadId:ne targetDriverInstanceId:s? targetModel:s? cancel:b?",
     "thread.move_project": "threadId:ne projectId:ne",
     "thread.fork":
         "threadId:ne title:s? fromTurnId:s? sideChat:b? worktree:b? driverInstanceId:s? model:s? groupId:s? groupName:s?",

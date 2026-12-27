@@ -2529,6 +2529,60 @@ export class HarnessOrchestrator {
                     driverKind: updated.driverKind,
                 };
             }
+            case "thread.handoff": {
+                const th = this.#requireThread(cmd.threadId);
+                if (cmd.cancel === true) {
+                    this.#patchThread(th, { pendingHandoff: undefined });
+                    return { threadId: th.id, cancelled: true };
+                }
+                const targetCfg = this.#resolveDriverConfig(
+                    cmd.targetDriverInstanceId ?? th.driverInstanceId,
+                );
+                const switchedInst = targetCfg.id !== th.driverInstanceId;
+                const switchedKind = targetCfg.driver !== th.driverKind;
+                const targetModel =
+                    cmd.targetModel ??
+                    (switchedInst ? targetCfg.model : th.model) ??
+                    targetCfg.model;
+                const items = this.store.listItems(th.id);
+                const now = new Date().toISOString();
+                const pendingHandoff = compactObj({
+                    reason: "manual" as const,
+                    fromDriverInstanceId:
+                        th.pendingHandoff?.fromDriverInstanceId ?? th.driverInstanceId,
+                    fromDriverKind: th.pendingHandoff?.fromDriverKind ?? th.driverKind,
+                    fromModel: th.pendingHandoff ? th.pendingHandoff.fromModel : th.model,
+                    sourceSeq: th.pendingHandoff?.sourceSeq ?? items.at(-1)?.seq ?? 0,
+                    createdAt: now,
+                }) as C.ThreadPendingHandoff;
+                this.#bgCompaction.invalidate(th.id);
+                this.#clearTimer(`idle-compact:${th.id}`);
+                const updated = this.#patchThread(th, {
+                    driverInstanceId: targetCfg.id,
+                    driverKind: targetCfg.driver,
+                    model: targetModel,
+                    ...(switchedInst || switchedKind
+                        ? { externalSessionId: undefined, promptCacheExpiresAt: undefined }
+                        : {}),
+                    pendingHandoff,
+                    updatedAt: now,
+                })!;
+                if (switchedInst) {
+                    this.#threadAvailableCommands.delete(updated.id);
+                    this.#threadToolSurfaceStats.delete(updated.id);
+                    this.#emit(
+                        { type: "thread.commands_updated", threadId: updated.id, commands: [] },
+                        threadScope(updated),
+                    );
+                }
+                return compactObj({
+                    threadId: updated.id,
+                    driverInstanceId: updated.driverInstanceId,
+                    driverKind: updated.driverKind,
+                    model: updated.model,
+                    pendingHandoff: updated.pendingHandoff,
+                }) as unknown as C.JsonValue;
+            }
             case "thread.move_project": {
                 const th = this.#requireThread(cmd.threadId);
                 const proj = this.#requireProject(cmd.projectId);

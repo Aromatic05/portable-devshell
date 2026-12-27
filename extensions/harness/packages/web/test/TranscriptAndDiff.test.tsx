@@ -1142,11 +1142,134 @@ describe("WorkspaceSheet Diff/Files, TerminalDrawer, BranchToolbar & ThreadDetai
                 />,
             );
             const pendingRow = T.byId("handoff-pending-row");
-            expect(pendingRow).toHaveTextContent("上下文交接待处理");
+            expect(pendingRow).toHaveTextContent("已切换模型 · 上下文交接待处理");
             expect(pendingRow).toHaveTextContent("Neon");
             expect(pendingRow).toHaveTextContent("Opus 4.6");
             expect(T.byId("handoff-completed-row")).toHaveTextContent("上下文已交接");
             expect(screen.queryByText("Hidden in zen mode")).not.toBeInTheDocument();
+        } finally {
+            setLocale("en");
+        }
+    });
+
+    it("shows explicit cache-expired handoff copy and supports /handoff target picker & manual cancel", () => {
+        const agyDriver = T.makeDriver({
+            config: {
+                id: "agy-acp",
+                name: "Antigravity (agy)",
+                driver: "acp",
+                enabled: true,
+                command: "agy",
+                accountTag: "AN",
+                model: "gemini-4-neon",
+            },
+            models: [{ id: "gemini-4-neon", label: "Gemini Neon", contextWindow: 512_000 }],
+        });
+        const claudeDriver = T.makeDriver({
+            config: {
+                id: "claude-cli",
+                name: "Claude Code CLI",
+                driver: "claude",
+                enabled: true,
+                command: "claude",
+                model: "claude-opus-4-6",
+            },
+            models: [{ id: "claude-opus-4-6", label: "Claude Opus 4.6", contextWindow: 200_000 }],
+        });
+        const onHandoffThread = vi.fn();
+        const expiredThread = T.makeThread({
+            id: "t-ho-exp",
+            driverInstanceId: "agy-acp",
+            driverKind: "acp",
+            model: "gemini-4-neon",
+            runState: "idle",
+            pendingHandoff: {
+                reason: "cache_expired",
+                fromDriverInstanceId: "agy-acp",
+                fromDriverKind: "acp",
+                fromModel: "gemini-4-neon",
+                sourceSeq: 2,
+                createdAt: T0,
+            },
+        });
+        setLocale("zh-CN");
+        try {
+            const { rerender } = render(
+                <ChatView
+                    {...T.makeChatViewProps({
+                        activeThread: expiredThread,
+                        drivers: [agyDriver, claudeDriver],
+                        onHandoffThread,
+                        threadDetail: {
+                            seq: 2,
+                            eventLogId: "log-exp",
+                            turns: [],
+                            queuedTurns: [],
+                            items: [T.msgStep("user_message", "u-exp-1", "Hi", 1, T0)],
+                            diff: [],
+                            diffComments: [],
+                            permissionRules: [],
+                            availableCommands: [],
+                            pendingQuestions: [],
+                            triggers: [],
+                            channelBindings: [],
+                            planSteps: [],
+                        },
+                    })}
+                />,
+            );
+            const row = T.byId("handoff-pending-row");
+            expect(row).toHaveTextContent("缓存已过期 · 上下文交接待处理");
+            expect(row).toHaveTextContent("Neon");
+            T.noId("handoff-cancel-btn");
+
+            // Typing /handoff and submitting opens the target picker
+            const ta = screen.getByLabelText("消息输入框");
+            fireEvent.change(ta, { target: { value: "/handoff", selectionStart: 8 } });
+            fireEvent.keyDown(ta, { key: "Enter" });
+            const picker = T.byId("handoff-target-picker");
+            expect(picker).toHaveTextContent("上下文交接目标");
+            expect(picker).toHaveTextContent("当前模型全新会话");
+            fireEvent.click(within(picker).getByText("Claude Opus 4.6"));
+            expect(onHandoffThread).toHaveBeenCalledWith("t-ho-exp", {
+                targetDriverInstanceId: "claude-cli",
+                targetModel: "claude-opus-4-6",
+            });
+            T.noId("handoff-target-picker");
+
+            // Manual pendingHandoff shows cancel button
+            rerender(
+                <ChatView
+                    {...T.makeChatViewProps({
+                        activeThread: {
+                            ...expiredThread,
+                            pendingHandoff: {
+                                ...expiredThread.pendingHandoff!,
+                                reason: "manual",
+                            },
+                        },
+                        drivers: [agyDriver, claudeDriver],
+                        onHandoffThread,
+                        threadDetail: {
+                            seq: 2,
+                            eventLogId: "log-exp",
+                            turns: [],
+                            queuedTurns: [],
+                            items: [T.msgStep("user_message", "u-exp-1", "Hi", 1, T0)],
+                            diff: [],
+                            diffComments: [],
+                            permissionRules: [],
+                            availableCommands: [],
+                            pendingQuestions: [],
+                            triggers: [],
+                            channelBindings: [],
+                            planSteps: [],
+                        },
+                    })}
+                />,
+            );
+            fireEvent.click(T.byId("handoff-cancel-btn"));
+            expect(onHandoffThread).toHaveBeenCalledWith("t-ho-exp", { cancel: true });
         } finally {
             setLocale("en");
         }

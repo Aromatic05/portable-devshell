@@ -1244,6 +1244,19 @@ function HarnessWorkspace({ client: injectedClient }: AppProps) {
                         onRollbackTurn={runSafe(client.rollbackThread)}
                         onEditAndResend={runSafe(client.editAndResend)}
                         onCompactThread={runSafe(client.compactThread)}
+                        onHandoffThread={(threadId, opts) =>
+                            void safe(
+                                client.sendCommand({
+                                    type: "thread.handoff",
+                                    threadId,
+                                    ...(opts?.targetDriverInstanceId
+                                        ? { targetDriverInstanceId: opts.targetDriverInstanceId }
+                                        : {}),
+                                    ...(opts?.targetModel ? { targetModel: opts.targetModel } : {}),
+                                    ...(opts?.cancel ? { cancel: true } : {}),
+                                }),
+                            )
+                        }
                         onClearThread={runSafe(client.clearThread)}
                         onForkThread={forkThread}
                         onSettleThread={settleThreadAction}

@@ -773,6 +773,46 @@ describe("Harness Daemon Enhancements: ContextLifecycle, Ops, VCS, FTS5, UI Rend
                     .some((i) => i.kind === "system_notice" && i.text.includes("Portable Handoff")),
         );
 
+        // Manual thread.handoff: arm same-model, cancel preserves session, re-arm cross-model & consume
+        let manualPrompt = "";
+        claude.onRunTurn = async (_i, ctx) => ({
+            status: "completed",
+            assistantText: ((manualPrompt = ctx.inputText), "Fresh session ok"),
+            externalSessionId: "c-live-99",
+        });
+        await h.sendWait(mainId, "Recover from overflow");
+        eq(h.th(mainId)?.externalSessionId, "c-live-99");
+
+        await h.run({ type: "thread.handoff", threadId: mainId });
+        eq(h.th(mainId)?.pendingHandoff?.reason, "manual");
+        eq(h.th(mainId)?.externalSessionId, "c-live-99");
+        await h.run({ type: "thread.handoff", threadId: mainId, cancel: true });
+        eq(h.th(mainId)?.pendingHandoff, undefined);
+        eq(h.th(mainId)?.externalSessionId, "c-live-99");
+
+        await h.run({
+            type: "thread.handoff",
+            threadId: mainId,
+            targetDriverInstanceId: "claude-cli",
+            targetModel: "claude-opus-4-6",
+        });
+        eq(h.th(mainId)?.pendingHandoff?.reason, "manual");
+        eq(h.th(mainId)?.model, "claude-opus-4-6");
+        await h.sendWait(mainId, "Continue after manual handoff");
+        ok(manualPrompt.includes("[Context Handoff]"));
+        eq(h.th(mainId)?.pendingHandoff, undefined);
+        ok(
+            store
+                .listItems(mainId)
+                .some(
+                    (i) =>
+                        i.kind === "system_notice" &&
+                        i.id.startsWith("notice:handoff:") &&
+                        i.handoff?.reason === "manual" &&
+                        i.handoff?.toModel === "claude-opus-4-6",
+                ),
+        );
+
         // 3) edit_and_resend + shared checkout branch guard
         const { threadId: shA } = await h.mkThread(pid, { title: "Shared A", worktree: false });
         const { threadId: shB } = await h.mkThread(pid, { title: "Shared B", worktree: false });

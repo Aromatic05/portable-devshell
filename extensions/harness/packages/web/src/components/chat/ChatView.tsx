@@ -89,6 +89,10 @@ export interface ChatViewProps {
         attachments?: readonly C.AttachmentRecord[];
     }) => void;
     onCompactThread: (threadId: string) => void;
+    onHandoffThread?: (
+        threadId: string,
+        opts?: { targetDriverInstanceId?: string; targetModel?: string; cancel?: boolean },
+    ) => void;
     onClearThread: (threadId: string) => void;
     onForkThread: (
         threadId: string,
@@ -177,6 +181,14 @@ function filterByVisibility(items: readonly C.StepItem[], vis: C.ToolCallVisibil
                 ),
     );
 }
+
+const PENDING_HANDOFF_LABELS: Record<C.HandoffReason, string> = {
+    cache_expired: "Cache expired · Context handoff pending",
+    driver_switch: "Provider switched · Context handoff pending",
+    overflow: "Context overflow · Context handoff pending",
+    fork: "Forked · Context handoff pending",
+    manual: "Context handoff pending",
+};
 
 const AUTO_COLLAPSE_THRESHOLD = 6;
 const KEEP_RECENT_TURNS = 5;
@@ -311,6 +323,7 @@ export function ChatView(p: ChatViewProps) {
         onRollbackTurn,
         onEditAndResend,
         onCompactThread,
+        onHandoffThread,
         onClearThread,
         onForkThread,
         onSettleThread,
@@ -382,6 +395,9 @@ export function ChatView(p: ChatViewProps) {
     const [nowMs, setNowMs] = useState(() => Date.now());
     const [expandedOldTurns, setExpandedOldTurns] = useState<ReadonlySet<string>>(() => new Set());
     const [activeTurnKey, setActiveTurnKey] = useState<string | undefined>();
+    const [handoffPickerOpen, setHandoffPickerOpen] = useState(false);
+    const [handoffFilter, setHandoffFilter] = useState("");
+    const handoffPickerRef = useRef<HTMLDivElement | null>(null);
 
     const stageRef = useRef<HTMLDivElement | null>(null);
     const transcriptRef = useRef<HTMLDivElement | null>(null);
@@ -535,7 +551,29 @@ export function ChatView(p: ChatViewProps) {
         setSelToolbar(undefined);
         setExpandedOldTurns(new Set());
         setActiveTurnKey(undefined);
+        setHandoffPickerOpen(false);
+        setHandoffFilter("");
     }, [activeId]);
+    useEffect(() => {
+        if (!handoffPickerOpen) return undefined;
+        const onKey = (e: KeyboardEvent) => {
+            if (e.key === "Escape") {
+                e.stopPropagation();
+                setHandoffPickerOpen(false);
+            }
+        };
+        const onDown = (e: PointerEvent) => {
+            if (handoffPickerRef.current && !e.composedPath().includes(handoffPickerRef.current)) {
+                setHandoffPickerOpen(false);
+            }
+        };
+        document.addEventListener("keydown", onKey, true);
+        document.addEventListener("pointerdown", onDown, true);
+        return () => {
+            document.removeEventListener("keydown", onKey, true);
+            document.removeEventListener("pointerdown", onDown, true);
+        };
+    }, [handoffPickerOpen]);
     useEffect(
         () => () => {
             if (scrollRafRef.current !== undefined) {
@@ -822,6 +860,15 @@ export function ChatView(p: ChatViewProps) {
                     settings: () => onOpenSettings("general"),
                     ...(id && {
                         compact: () => onCompactThread(id),
+                        handoff: () => {
+                            if (arg?.trim().toLowerCase() === "cancel") {
+                                onHandoffThread?.(id, { cancel: true });
+                                setHandoffPickerOpen(false);
+                            } else {
+                                setHandoffFilter("");
+                                setHandoffPickerOpen(true);
+                            }
+                        },
                         clear: () => onClearThread(id),
                         fork: () => onForkThread(id),
                         settle: () => onSettleThread?.(id, activeThread.lifecycle === "settled"),
@@ -1698,49 +1745,81 @@ export function ChatView(p: ChatViewProps) {
                                 data-testid="handoff-pending-row"
                                 role="status"
                             >
-                                <div className="handoff-inline-row">
-                                    <Ic.ArrowLeftRightIcon
-                                        size={14}
-                                        className="handoff-inline-icon"
-                                    />
-                                    <span className="handoff-inline-label">
-                                        {t("Context handoff pending")}
-                                    </span>
-                                    <span className="handoff-inline-route">
-                                        <span className="handoff-inline-endpoint">
-                                            <Ic.ProviderGlyph
-                                                driver={pendingHandoff.fromDriverKind}
-                                                hint={pendingFromHint}
-                                                accountTag={pendingFromDriver?.config.accountTag}
-                                                size={14}
-                                            />
-                                            <span>
-                                                {Fmt.formatShortModelLabel(
-                                                    pendingFromDriver,
-                                                    pendingHandoff.fromModel,
-                                                    pendingHandoff.fromDriverKind,
-                                                )}
+                                <div className="handoff-inline-bar">
+                                    <button
+                                        type="button"
+                                        className="handoff-inline-row handoff-inline-row--clickable"
+                                        title={t("Choose handoff target model or provider")}
+                                        onClick={() => {
+                                            setHandoffFilter("");
+                                            setHandoffPickerOpen((p) => !p);
+                                        }}
+                                    >
+                                        <Ic.ArrowLeftRightIcon
+                                            size={14}
+                                            className="handoff-inline-icon"
+                                        />
+                                        <span className="handoff-inline-label">
+                                            {t(
+                                                PENDING_HANDOFF_LABELS[pendingHandoff.reason] ??
+                                                    "Context handoff pending",
+                                            )}
+                                        </span>
+                                        <span className="handoff-inline-route">
+                                            <span className="handoff-inline-endpoint">
+                                                <Ic.ProviderGlyph
+                                                    driver={pendingHandoff.fromDriverKind}
+                                                    hint={pendingFromHint}
+                                                    accountTag={
+                                                        pendingFromDriver?.config.accountTag
+                                                    }
+                                                    size={14}
+                                                />
+                                                <span>
+                                                    {Fmt.formatShortModelLabel(
+                                                        pendingFromDriver,
+                                                        pendingHandoff.fromModel,
+                                                        pendingHandoff.fromDriverKind,
+                                                    )}
+                                                </span>
+                                            </span>
+                                            <span
+                                                className="handoff-inline-arrow"
+                                                aria-hidden="true"
+                                            >
+                                                →
+                                            </span>
+                                            <span className="handoff-inline-endpoint">
+                                                <Ic.ProviderGlyph
+                                                    driver={activeThread.driverKind}
+                                                    hint={pendingToHint}
+                                                    accountTag={activeDriver?.config.accountTag}
+                                                    size={14}
+                                                />
+                                                <span>
+                                                    {Fmt.formatShortModelLabel(
+                                                        activeDriver,
+                                                        activeThread.model,
+                                                        activeThread.driverKind,
+                                                    )}
+                                                </span>
                                             </span>
                                         </span>
-                                        <span className="handoff-inline-arrow" aria-hidden="true">
-                                            →
-                                        </span>
-                                        <span className="handoff-inline-endpoint">
-                                            <Ic.ProviderGlyph
-                                                driver={activeThread.driverKind}
-                                                hint={pendingToHint}
-                                                accountTag={activeDriver?.config.accountTag}
-                                                size={14}
-                                            />
-                                            <span>
-                                                {Fmt.formatShortModelLabel(
-                                                    activeDriver,
-                                                    activeThread.model,
-                                                    activeThread.driverKind,
-                                                )}
-                                            </span>
-                                        </span>
-                                    </span>
+                                    </button>
+                                    {pendingHandoff.reason === "manual" && onHandoffThread && (
+                                        <button
+                                            type="button"
+                                            className="handoff-cancel-btn"
+                                            data-testid="handoff-cancel-btn"
+                                            aria-label={t("Cancel handoff")}
+                                            title={t("Cancel handoff")}
+                                            onClick={() =>
+                                                onHandoffThread(activeThread.id, { cancel: true })
+                                            }
+                                        >
+                                            <Ic.XIcon size={12} />
+                                        </button>
+                                    )}
                                 </div>
                             </div>
                         )}
@@ -1801,6 +1880,183 @@ export function ChatView(p: ChatViewProps) {
                             <Btn size="xs" variant="ghost" onClick={() => setEditTarget(undefined)}>
                                 {t("Cancel")}
                             </Btn>
+                        </div>
+                    )}
+                    {handoffPickerOpen && !isRunning && (
+                        <div
+                            ref={handoffPickerRef}
+                            className="handoff-picker"
+                            role="dialog"
+                            aria-label={t("Context handoff target")}
+                            data-testid="handoff-target-picker"
+                        >
+                            <div className="handoff-picker-header">
+                                <span className="handoff-picker-title">
+                                    <Ic.ArrowLeftRightIcon size={13} />
+                                    <span>{t("Context handoff target")}</span>
+                                </span>
+                                <button
+                                    type="button"
+                                    className="handoff-cancel-btn"
+                                    aria-label={t("Close")}
+                                    onClick={() => setHandoffPickerOpen(false)}
+                                >
+                                    <Ic.XIcon size={12} />
+                                </button>
+                            </div>
+                            {(() => {
+                                const q = handoffFilter.trim().toLowerCase();
+                                const enabledDrivers = drivers.filter((d) => d.config.enabled);
+                                const entries = enabledDrivers.flatMap((d) => {
+                                    const models = d.models?.length
+                                        ? d.models
+                                        : d.config.model
+                                          ? [{ id: d.config.model }]
+                                          : [{ id: "" }];
+                                    return models.map((m) => ({
+                                        driver: d,
+                                        modelId: m.id || undefined,
+                                        label: m.id
+                                            ? Fmt.resolveFriendlyModelLabel(
+                                                  d,
+                                                  m.id,
+                                                  d.config.driver,
+                                              )
+                                            : d.config.name,
+                                    }));
+                                });
+                                const filtered = q
+                                    ? entries.filter(
+                                          (e) =>
+                                              e.label.toLowerCase().includes(q) ||
+                                              (e.modelId ?? "").toLowerCase().includes(q) ||
+                                              e.driver.config.name.toLowerCase().includes(q) ||
+                                              e.driver.config.driver.toLowerCase().includes(q),
+                                      )
+                                    : entries;
+                                const pickTarget = (
+                                    targetDriverInstanceId: string,
+                                    targetModel?: string,
+                                ) => {
+                                    if (onHandoffThread) {
+                                        onHandoffThread(activeThread.id, {
+                                            targetDriverInstanceId,
+                                            targetModel,
+                                        });
+                                    } else {
+                                        onSelectModel(
+                                            activeThread.id,
+                                            targetDriverInstanceId,
+                                            targetModel,
+                                        );
+                                    }
+                                    setHandoffPickerOpen(false);
+                                };
+                                return (
+                                    <>
+                                        <button
+                                            type="button"
+                                            className="handoff-picker-item handoff-picker-item--fresh"
+                                            data-testid="handoff-pick-same"
+                                            onClick={() =>
+                                                pickTarget(
+                                                    activeThread.driverInstanceId,
+                                                    activeThread.model,
+                                                )
+                                            }
+                                        >
+                                            <span className="handoff-picker-item-left">
+                                                <Ic.ProviderGlyph
+                                                    driver={activeThread.driverKind}
+                                                    hint={pendingToHint}
+                                                    accountTag={activeDriver?.config.accountTag}
+                                                    size={14}
+                                                />
+                                                <span>{t("Fresh session (same model)")}</span>
+                                            </span>
+                                            <span className="handoff-picker-item-meta">
+                                                {Fmt.formatShortModelLabel(
+                                                    activeDriver,
+                                                    activeThread.model,
+                                                    activeThread.driverKind,
+                                                )}
+                                            </span>
+                                        </button>
+                                        {entries.length >= 5 && (
+                                            <div className="handoff-picker-search">
+                                                <input
+                                                    type="text"
+                                                    className="handoff-picker-input"
+                                                    placeholder={t("Filter models or providers...")}
+                                                    aria-label={t("Filter models or providers...")}
+                                                    value={handoffFilter}
+                                                    onChange={(e) =>
+                                                        setHandoffFilter(e.target.value)
+                                                    }
+                                                />
+                                            </div>
+                                        )}
+                                        <div className="handoff-picker-list">
+                                            {filtered.map((e) => {
+                                                const isCurrent =
+                                                    e.driver.config.id ===
+                                                        activeThread.driverInstanceId &&
+                                                    (e.modelId ?? "") ===
+                                                        (activeThread.model ?? "");
+                                                return (
+                                                    <button
+                                                        key={`${e.driver.config.id}:${e.modelId ?? "default"}`}
+                                                        type="button"
+                                                        className={`handoff-picker-item${isCurrent ? " handoff-picker-item--current" : ""}`}
+                                                        onClick={() =>
+                                                            pickTarget(
+                                                                e.driver.config.id,
+                                                                e.modelId,
+                                                            )
+                                                        }
+                                                    >
+                                                        <span className="handoff-picker-item-left">
+                                                            <Ic.ProviderGlyph
+                                                                driver={e.driver.config.driver}
+                                                                hint={`${e.driver.config.name} ${e.driver.config.command ?? ""}`}
+                                                                accountTag={
+                                                                    e.driver.config.accountTag
+                                                                }
+                                                                size={14}
+                                                            />
+                                                            <span>{e.label}</span>
+                                                        </span>
+                                                        <span className="handoff-picker-item-meta">
+                                                            {e.driver.config.name}
+                                                        </span>
+                                                    </button>
+                                                );
+                                            })}
+                                            {filtered.length === 0 && (
+                                                <div className="handoff-picker-empty">
+                                                    {t("No matching models.")}
+                                                </div>
+                                            )}
+                                        </div>
+                                        {pendingHandoff?.reason === "manual" && onHandoffThread && (
+                                            <div className="handoff-picker-footer">
+                                                <Btn
+                                                    size="xs"
+                                                    variant="ghost"
+                                                    onClick={() => {
+                                                        onHandoffThread(activeThread.id, {
+                                                            cancel: true,
+                                                        });
+                                                        setHandoffPickerOpen(false);
+                                                    }}
+                                                >
+                                                    {t("Cancel handoff")}
+                                                </Btn>
+                                            </div>
+                                        )}
+                                    </>
+                                );
+                            })()}
                         </div>
                     )}
                     <ChatComposer

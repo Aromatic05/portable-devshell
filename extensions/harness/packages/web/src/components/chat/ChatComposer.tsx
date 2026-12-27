@@ -93,7 +93,8 @@ export interface ChatComposerProps {
 
 const STASH_KEY = "devshell.harness.promptStash";
 const LARGE_PASTE_BYTES = 32_768;
-const QUEUE_ONLY_SLASH_RE = /^\/(?:compact|clear|fork|settle|snooze|title|rollback)(?:\s|$)/iu;
+const QUEUE_ONLY_SLASH_RE =
+    /^\/(?:compact|handoff|clear|fork|settle|snooze|title|rollback)(?:\s|$)/iu;
 
 const SLASH_SPECS = parseTable(`
 /model|Switch model, provider, and thinking level|model|
@@ -101,6 +102,7 @@ const SLASH_SPECS = parseTable(`
 /clear|Start a fresh session in this project|clear|t
 /fork|Fork this conversation into a new branch thread|fork|t
 /compact|Compact conversation history to free context window|compact|t
+/handoff|Hand off context to a fresh session or another model|handoff|t
 /side|Ask a quick question in a side chat|side|ta|<question>
 /btw|Ask an aside question in a side chat|btw|ta|<question>
 /settle|Mark this thread settled or reopen it|settle|t
@@ -765,12 +767,12 @@ export function ChatComposer(p: ChatComposerProps) {
         if ((!trimmed && !readyAtts.length) || disabled || hasPendingUploads) return;
         if (!readyAtts.length) {
             const mArg = !isLaunchpad
-                ? /^\/(side|btw|snooze)(?:\s+([\s\S]+))?$/iu.exec(trimmed)
+                ? /^\/(side|btw|snooze|handoff)(?:\s+([\s\S]+))?$/iu.exec(trimmed)
                 : null;
             const act = mArg?.[1]?.toLowerCase() as TriggerAction | undefined;
             const arg = mArg?.[2]?.trim();
             const hitAct =
-                act && (act === "snooze" || arg)
+                act && (act === "snooze" || act === "handoff" || arg)
                     ? act
                     : builtIns.find((c) => c.name.toLowerCase() === trimmed.toLowerCase())?.action;
             if (hitAct) {
