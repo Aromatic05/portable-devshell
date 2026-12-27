@@ -799,10 +799,11 @@
         background: var(--bg-card);
         font-size: 12px;
     }
+    .settings-nav:not(.settings-nav--compact-open) .settings-nav-item--active,
     .settings-nav-item--active {
         border-color: var(--accent-blue);
         background: var(--accent-blue-soft);
-        color: var(--text-primary);
+        color: var(--accent-blue-text);
     }
     .settings-nav-item-label {
         flex: 0 0 auto;

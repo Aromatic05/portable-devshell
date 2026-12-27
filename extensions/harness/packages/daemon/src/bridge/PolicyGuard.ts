@@ -20,9 +20,10 @@ const MUTATING_NATIVE_BRIDGE_ACTIONS: Readonly<Record<string, ReadonlySet<string
     trigger_manage: new Set(["upsert", "delete"]),
     memory: new Set(["upsert", "delete"]),
     board: new Set(["post"]),
+    agent_manage: new Set(["interrupt", "terminate"]),
 };
 function isMutatingNativeBridgeCall(toolName: string, input: Record<string, unknown>): boolean {
-    if (toolName === "agent_spawn") return true;
+    if (toolName === "agent_spawn" || toolName === "agent_interact") return true;
     const action = asString(input.action)?.trim();
     return Boolean(action && MUTATING_NATIVE_BRIDGE_ACTIONS[toolName]?.has(action));
 }
@@ -189,7 +190,7 @@ export async function enforceNativeBridgePolicy(
     if (policy.approvalProfile === "plan")
         return `Plan mode is read-only; tool "${label}" is not permitted.`;
     if (policy.approvalProfile !== "supervised" || ruleDec === "allow") return undefined;
-    const detail = ["name", "key", "label", "title", "channelId", "bindingId", "text"]
+    const detail = ["agent", "name", "key", "label", "title", "channelId", "bindingId", "text"]
         .map((k) => asString(input[k]))
         .find((v) => v !== undefined);
     const summary = detail

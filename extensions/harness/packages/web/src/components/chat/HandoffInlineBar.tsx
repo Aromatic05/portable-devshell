@@ -134,7 +134,17 @@ export function HandoffTargetPicker(p: {
             }
         };
         const onDown = (e: PointerEvent) => {
-            if (ref.current && !e.composedPath().includes(ref.current)) p.onClose();
+            const target = e.target;
+            if (
+                ref.current &&
+                !e.composedPath().includes(ref.current) &&
+                !(
+                    target instanceof Element &&
+                    target.closest('[data-testid="handoff-pending-row"]')
+                )
+            ) {
+                p.onClose();
+            }
         };
         document.addEventListener("keydown", onKey, true);
         document.addEventListener("pointerdown", onDown, true);

@@ -68,15 +68,15 @@ export function ChatHeader({
                 setMobileMenuOpen(false);
             }
         };
-        const onDown = (e: MouseEvent) => {
+        const onDown = (e: PointerEvent) => {
             if (mobileMenuRef.current && !mobileMenuRef.current.contains(e.target as Node))
                 setMobileMenuOpen(false);
         };
         document.addEventListener("keydown", onKey, true);
-        document.addEventListener("mousedown", onDown);
+        document.addEventListener("pointerdown", onDown);
         return () => {
             document.removeEventListener("keydown", onKey, true);
-            document.removeEventListener("mousedown", onDown);
+            document.removeEventListener("pointerdown", onDown);
         };
     }, [mobileMenuOpen]);
 

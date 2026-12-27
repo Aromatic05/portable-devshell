@@ -1874,9 +1874,21 @@ describe("Workspace, Security Invariants, MCP Bridge, Execution Modes, Locality 
             orch.bridge.callToolForScope(sc, n, a, sig);
 
         // 1. Plan mode blocks all mutating bridge-native actions while keeping read-only actions allowed
-        ok(!orch.bridge.listToolsForScope(planSc).some((d) => d.name === "agent_spawn"));
+        const planChild = await h.mkThread(pid, {
+            parentThreadId: planTh.threadId,
+            name: "plan-child",
+        });
+        const planToolNames = orch.bridge.listToolsForScope(planSc).map((d) => d.name);
+        ok(
+            !planToolNames.includes("agent_spawn") &&
+                !planToolNames.includes("agent_interact") &&
+                !planToolNames.includes("agent_manage"),
+        );
         for (const [tool, args] of [
             ["agent_spawn", { name: "child", task: "do work" }],
+            ["agent_interact", { agent: planChild.threadId, message: "hello" }],
+            ["agent_manage", { agent: planChild.threadId, action: "interrupt" }],
+            ["agent_manage", { agent: planChild.threadId, action: "terminate" }],
             ["memory", { action: "upsert", scope: "project", key: "k", title: "t", content: "c" }],
             ["memory", { action: "delete", key: "k", scope: "project" }],
             ["board", { action: "post", title: "hi", content: "body" }],
@@ -1938,6 +1950,41 @@ describe("Workspace, Security Invariants, MCP Bridge, Execution Modes, Locality 
         const appr3 = await h.approveNext(supTh.threadId, "deny");
         eq(appr3.toolName, "agent_spawn");
         eq((await deniedSpawnP).isError, true);
+
+        const supChild = await h.mkThread(pid, {
+            parentThreadId: supTh.threadId,
+            name: "sup-child",
+        });
+        const deniedInteractP = call(supSc, "agent_interact", {
+            agent: supChild.threadId,
+            message: "ping child",
+        });
+        const appr4 = await h.approveNext(supTh.threadId, "deny");
+        eq(appr4.toolName, "agent_interact");
+        const deniedInteract = await deniedInteractP;
+        eq(deniedInteract.isError, true);
+        match(deniedInteract.output, /denied by approval policy/u);
+        eq(store.listItems(supChild.threadId).length, 0);
+
+        const deniedManageP = call(supSc, "agent_manage", {
+            agent: supChild.threadId,
+            action: "terminate",
+        });
+        const appr5 = await h.approveNext(supTh.threadId, "deny");
+        eq(appr5.toolName, "agent_manage");
+        const deniedManage = await deniedManageP;
+        eq(deniedManage.isError, true);
+        match(deniedManage.output, /denied by approval policy/u);
+        eq(store.getThread(supChild.threadId)?.lifecycle, "alive");
+
+        const approvedManageP = call(supSc, "agent_manage", {
+            agent: supChild.threadId,
+            action: "terminate",
+        });
+        const appr6 = await h.approveNext(supTh.threadId, "approve");
+        eq(appr6.toolName, "agent_manage");
+        eq((await approvedManageP).isError, undefined);
+        eq(store.getThread(supChild.threadId)?.lifecycle, "terminated");
 
         // 3. Oversized (>24KB) bridge JSON output offloads to 0o600 scratch file with head+tail preview
         const bigBody = `START_PAYLOAD_${"A".repeat(32_000)}_END_PAYLOAD`;

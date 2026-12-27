@@ -96,7 +96,8 @@ export class ScopedMcpBridge {
                 });
             }
         }
-        tools.push(T.AGENT_INSPECT_TOOL, T.AGENT_INTERACT_TOOL, T.MEMORY_TOOL, T.UI_RENDER_TOOL);
+        tools.push(T.AGENT_INSPECT_TOOL, T.MEMORY_TOOL, T.UI_RENDER_TOOL);
+        if (!isPlan) tools.push(T.AGENT_INTERACT_TOOL);
         const canSpawn =
             !isPlan &&
             scope.canSpawn &&
@@ -108,7 +109,13 @@ export class ScopedMcpBridge {
             this.#host.store.listChildThreads(scope.threadId).length > 0 ||
             this.#host.store.listSessionThreads(scope.sid).length > 1 ||
             scope.parentPath !== undefined;
-        if (hasPeers) tools.push(...T.AGENT_PEER_TOOLS);
+        if (hasPeers) {
+            tools.push(
+                ...(isPlan
+                    ? T.AGENT_PEER_TOOLS.filter((t) => t.name !== "agent_manage")
+                    : T.AGENT_PEER_TOOLS),
+            );
+        }
         if (canSpawn || hasPeers) tools.push(T.BOARD_TOOL);
         tools.push(T.EVENT_WAIT_TOOL, T.TRIGGER_MANAGE_TOOL, T.CHANNEL_TOOL);
         return tools;

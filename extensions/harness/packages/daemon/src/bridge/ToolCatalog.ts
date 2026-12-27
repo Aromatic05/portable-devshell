@@ -202,7 +202,7 @@ export function capBridgeJsonOutput(
             dir,
             `${safe(opts.toolName || "bridge")}-${randomBytes(6).toString("hex")}.json`,
         );
-        writeFileSync(offloadedPath, text, { encoding: "utf8", mode: 0o600 });
+        writeFileSync(offloadedPath, text, { encoding: "utf8", flag: "wx", mode: 0o600 });
         chmodSync(offloadedPath, 0o600);
     } catch {
         offloadedPath = undefined;

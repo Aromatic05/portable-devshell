@@ -1434,6 +1434,7 @@ export function ChatComposer(p: ChatComposerProps) {
                     <div
                         className="composer-mobile-sheet"
                         role="dialog"
+                        aria-modal="true"
                         aria-label={t("Composer options")}
                         data-testid="composer-mobile-sheet"
                     >

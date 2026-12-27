@@ -548,9 +548,16 @@ export class BridgeCallbacks {
         const rt = this.#rt;
         const mode: C.InteractMode = input.mode ?? "followUp";
         const latest = rt.store.getThread(target.id) ?? target;
+        const isParentTarget = Boolean(scope.parentThreadId && latest.id === scope.parentThreadId);
+        const parentWakeupAllowed =
+            !isParentTarget ||
+            (latest.lifecycle === "alive" &&
+                (rt.autoWakeupCounts.get(latest.id) ?? 0) <
+                    (getEffectivePermissionPolicy(rt, latest).boundary.maxAutoWakeups ??
+                        rt.maxAutoWakeups));
         let preConsumedHandoff: Q.TurnHandoffBootstrap | undefined;
         let handoffApplied = false;
-        if (!rt.isThreadActive(latest)) {
+        if (parentWakeupAllowed && !rt.isThreadActive(latest)) {
             const consumed = this.#threads.consumePendingHandoff(
                 latest,
                 this.#threads.resolveDriverConfig(latest.driverInstanceId),
@@ -559,7 +566,7 @@ export class BridgeCallbacks {
             preConsumedHandoff = consumed.bootstrap;
             handoffApplied = Boolean(preConsumedHandoff);
         }
-        if (scope.parentThreadId && latest.id === scope.parentThreadId) {
+        if (isParentTarget) {
             this.scheduleParentWakeup(
                 latest.id,
                 scope.selfPath,
