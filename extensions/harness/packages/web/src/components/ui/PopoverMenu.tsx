@@ -1,11 +1,9 @@
 import {
-    useCallback,
     useEffect,
     useLayoutEffect,
     useMemo,
     useRef,
     useState,
-    type CSSProperties,
     type KeyboardEvent,
     type ReactNode,
 } from "react";
@@ -13,6 +11,7 @@ import { createPortal } from "react-dom";
 import { useI18n } from "../../lib/i18n.js";
 import "../../styles/settings.css";
 import * as Ic from "./Icons.js";
+import { useDismissible, useFloatingPosition } from "./Primitives.js";
 
 export interface PopoverMenuOption {
     value: string;
@@ -36,14 +35,6 @@ export interface PopoverMenuProps {
     triggerContent?: ReactNode;
     searchable?: boolean;
     searchPlaceholder?: string;
-}
-interface Coords {
-    top: number;
-    left: number;
-    minWidth: number;
-    maxWidth: number;
-    maxHeight: number;
-    actualPlacement: "bottom" | "top";
 }
 
 const firstEnabled = (o: readonly PopoverMenuOption[]) =>
@@ -81,7 +72,6 @@ export function PopoverMenu({
     const [open, setOpen] = useState(false);
     const [activeIdx, setActiveIdx] = useState(0);
     const [query, setQuery] = useState("");
-    const [coords, setCoords] = useState<Coords | null>(null);
     const cRef = useRef<HTMLDivElement | null>(null);
     const tRef = useRef<HTMLButtonElement | null>(null);
     const pRef = useRef<HTMLDivElement | null>(null);
@@ -104,67 +94,20 @@ export function PopoverMenu({
             : options;
     }, [isSearch, options, query]);
 
-    const updatePos = useCallback(() => {
-        const trig = tRef.current;
-        if (!trig || typeof window === "undefined") return;
-        const r = trig.getBoundingClientRect(),
-            vw = window.innerWidth || 1024,
-            vh = window.innerHeight || 768;
-        const minWidth = Math.max(r.width, 160),
-            maxWidth = Math.min(Math.max(r.width, 340), vw - 16);
-        const effW = Math.min(Math.max(pRef.current?.offsetWidth ?? minWidth, minWidth), maxWidth);
-        const estH = Math.min(
-            280,
-            pRef.current?.offsetHeight ?? filtered.length * 36 + (isSearch ? 44 : 10),
-        );
-        const below = Math.max(0, vh - r.bottom - 12),
-            above = Math.max(0, r.top - 12);
-        let actual: "bottom" | "top" = placement;
-        if (placement === "bottom" && below < Math.min(estH, 200) && above > below) actual = "top";
-        else if (placement === "top" && above < Math.min(estH, 200) && below > above)
-            actual = "bottom";
-        const maxHeight = Math.max(120, Math.min(280, actual === "bottom" ? below : above));
-        const top = Math.max(
-            8,
-            Math.min(
-                actual === "bottom"
-                    ? r.bottom + 4
-                    : Math.max(8, r.top - 4 - Math.min(estH, maxHeight)),
-                vh - 48,
-            ),
-        );
-        const left = Math.max(
-            8,
-            Math.min(align === "right" ? r.right - effW : r.left, vw - effW - 8),
-        );
-        setCoords((p) =>
-            p &&
-            p.top === top &&
-            p.left === left &&
-            p.minWidth === minWidth &&
-            p.maxWidth === maxWidth &&
-            p.maxHeight === maxHeight &&
-            p.actualPlacement === actual
-                ? p
-                : { top, left, minWidth, maxWidth, maxHeight, actualPlacement: actual },
-        );
-    }, [align, filtered.length, isSearch, placement]);
-
-    useLayoutEffect(() => {
-        if (!open) {
-            setCoords((p) => (p ? null : p));
-            return undefined;
-        }
-        updatePos();
-        const raf = window.requestAnimationFrame(updatePos);
-        window.addEventListener("resize", updatePos);
-        window.addEventListener("scroll", updatePos, true);
-        return () => {
-            window.cancelAnimationFrame(raf);
-            window.removeEventListener("resize", updatePos);
-            window.removeEventListener("scroll", updatePos, true);
-        };
-    }, [open, updatePos]);
+    const { style, actualPlacement } = useFloatingPosition(open, tRef, pRef, {
+        placement,
+        align,
+        gap: 4,
+        margin: 12,
+        minWidth: 160,
+        maxWidth: 340,
+        estHeight: Math.min(280, filtered.length * 36 + (isSearch ? 44 : 10)),
+        minFlipHeight: 200,
+        maxHeightCap: 280,
+        minMaxHeight: 120,
+        zIndex: 220,
+        deps: [filtered.length, isSearch],
+    });
 
     useEffect(() => {
         if (!open) {
@@ -180,14 +123,11 @@ export function PopoverMenu({
         return () => window.cancelAnimationFrame(raf);
     }, [open, isSearch]);
 
-    useEffect(() => {
-        if (!open) return undefined;
-        const onOut = (e: MouseEvent) => {
-            const t = e.target as Node | null;
-            if (t && !cRef.current?.contains(t) && !pRef.current?.contains(t)) setOpen(false);
-        };
-        const onEsc = (e: globalThis.KeyboardEvent) => {
-            if (e.isComposing || e.keyCode === 229 || e.key !== "Escape") return;
+    useDismissible(open, () => setOpen(false), {
+        ref: cRef,
+        extraRefs: [pRef],
+        escapeCapture: true,
+        escape: (e) => {
             e.preventDefault();
             e.stopPropagation();
             if (query) {
@@ -197,14 +137,8 @@ export function PopoverMenu({
                 setOpen(false);
                 tRef.current?.focus({ preventScroll: true });
             }
-        };
-        window.addEventListener("mousedown", onOut);
-        window.addEventListener("keydown", onEsc, true);
-        return () => {
-            window.removeEventListener("mousedown", onOut);
-            window.removeEventListener("keydown", onEsc, true);
-        };
-    }, [open, query]);
+        },
+    });
 
     useEffect(() => {
         if (!filtered.length) setActiveIdx(0);
@@ -242,25 +176,13 @@ export function PopoverMenu({
         }
     };
 
-    const style: CSSProperties = coords
-        ? {
-              position: "fixed",
-              top: coords.top,
-              left: coords.left,
-              minWidth: coords.minWidth,
-              maxWidth: coords.maxWidth,
-              maxHeight: coords.maxHeight,
-              zIndex: 220,
-          }
-        : { position: "fixed", top: 0, left: 0, visibility: "hidden", zIndex: 220 };
-
     const panel = open ? (
         <div
             ref={pRef}
             role="listbox"
             aria-label={ariaLabel}
             style={style}
-            className={`popover-menu-panel popover-menu-panel--portaled popover-menu-panel--${coords?.actualPlacement ?? placement}`}
+            className={`popover-menu-panel popover-menu-panel--portaled popover-menu-panel--${actualPlacement}`}
         >
             {isSearch && (
                 <div className="popover-menu-search">

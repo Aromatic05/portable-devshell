@@ -2,52 +2,68 @@ import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { describe, it } from "node:test";
+import { brotliDecompressSync, gunzipSync } from "node:zlib";
 
 import { HarnessClient } from "@portable-devshell/harness-client-runtime";
 import {
     DEFAULT_GLOBAL_SETTINGS,
+    type DiffCommentRecord,
     type GlobalSettings,
     type HarnessCommand,
     type HarnessEvent,
     type JsonObject,
     type StepItem,
     type ThreadPlanStep,
+    type TurnRecord,
     type WsServerMessage,
 } from "@portable-devshell/harness-contracts";
 import { DriverCapabilityError } from "@portable-devshell/harness-driver-core";
-import { MockModelChannel, NativeDriver } from "@portable-devshell/harness-driver-native";
+import { NativeDriver } from "@portable-devshell/harness-driver-native";
 import { WebSocket } from "ws";
 
 import {
+    BackgroundCompactionCache,
     EventStore,
     MAX_TOOL_CALL_OUTPUT_BYTES,
-    OrchestratorError,
+    UI_RENDER_TOOL,
     VcsService,
+    buildPortableHandoff,
+    computeIdleCompactionDelayMs,
     discoverRunningRuntimeState,
+    evaluateCacheExpiryHandoff,
+    formatRestartNote,
     getRuntimeStatePath,
+    isDefaultThreadTitle,
     parseDaemonCliArgs,
     readRuntimeState,
     removeRuntimeState,
     resolveRuntimeStateDiscoveryDirs,
-    seedDemoWorkspace,
     validateHarnessCommand,
     writeRuntimeState,
 } from "../src/index.js";
 
 import {
+    apiFetch,
     createDaemonHarness,
     createFakeControlClient,
     createMockDriver,
     createScriptedChannel,
     deq,
     eq,
+    exists,
     gate,
     initGitRepo,
+    isOrchCode,
     match,
+    mkFiles,
+    mkMsg,
     mkSampleThread,
+    mkTurn,
+    mkUi,
     ok,
     openWs,
     postJson,
+    rawHttpGet,
     rejects,
     runGit,
     sleep,
@@ -65,9 +81,12 @@ describe("Daemon Core: Store, Turns, Streaming, Compaction, Questions & Transpor
         const s1 = new EventStore({ dbPath, env: {} });
         const logId = s1.eventLogId;
         const cfgs = s1.listDriverConfigs();
+        const nativeDef = cfgs.find((d) => d.id === "native-default");
         ok(
             logId.length > 0 &&
-                cfgs.some((d) => d.id === "native-default" && d.apiProtocol === "mock"),
+                nativeDef?.apiProtocol === "openai-responses" &&
+                nativeDef.model === undefined &&
+                nativeDef.models === undefined,
         );
         ok(cfgs.some((d) => d.id === "claude-cli") && cfgs.some((d) => d.id === "codex-cli"));
         ok(cfgs.some((d) => d.id === "acp-generic" && !d.enabled));
@@ -90,14 +109,7 @@ describe("Daemon Core: Store, Turns, Streaming, Compaction, Questions & Transpor
         ] as HarnessEvent[])
             s1.appendEvent(ev);
         const seq0 = s1.latestSeq;
-        const turn = {
-            id: "to",
-            threadId: "t1",
-            state: "running" as const,
-            inputText: "x",
-            mode: "followUp" as const,
-            startedAt: now,
-        };
+        const turn = mkTurn("to", "t1", "x", { state: "running", startedAt: now });
         const appr = {
             id: "ao",
             threadId: "t1",
@@ -109,33 +121,33 @@ describe("Daemon Core: Store, Turns, Streaming, Compaction, Questions & Transpor
             status: "pending" as const,
             createdAt: now,
         };
-        const baseItem = { threadId: "t1", turnId: "to", createdAt: now };
         for (const ev of [
             { type: "turn.started", turn },
             { type: "approval.requested", approval: appr },
             {
                 type: "item.appended",
-                item: {
-                    ...baseItem,
-                    kind: "assistant_message",
+                item: mkMsg(1, "assistant_message", "p", {
                     id: "ia",
-                    seq: 1,
-                    text: "p",
+                    threadId: "t1",
+                    turnId: "to",
                     streaming: true,
-                },
+                    createdAt: now,
+                }),
             },
             {
                 type: "item.appended",
                 item: {
-                    ...baseItem,
                     kind: "tool_call",
                     id: "it",
+                    threadId: "t1",
+                    turnId: "to",
                     seq: 2,
                     callId: "c1",
                     toolName: "ds_bash_run",
                     source: "bridge",
                     input: {},
                     status: "running",
+                    createdAt: now,
                 },
             },
         ] as HarnessEvent[])
@@ -173,21 +185,22 @@ describe("Daemon Core: Store, Turns, Streaming, Compaction, Questions & Transpor
             },
         ])
             s1.appendEvent({ type: "memory.upserted", memory: { ...m, ...ts } });
-        eq(s1.searchMemories({ query: "WAL" }).length, 3);
-        eq(
-            s1.searchMemories({ scope: "project", projectId: "proj-a", query: "registry" })[0]?.id,
-            "m2",
+        for (const [q, exp] of [
+            [{ query: "WAL" }, 3],
+            [{ scope: "project", projectId: "proj-b", query: "registry" }, 0],
+            [{ query: "node:sqlite" }, 1],
+            [{ query: "c++" }, 1],
+        ] as const)
+            eq(s1.searchMemories(q).length, exp);
+        deq(
+            [
+                s1.searchMemories({ scope: "project", projectId: "proj-a", query: "registry" })[0]
+                    ?.id,
+                s1.searchMemories({ scope: "thread", threadId: "thread-x", query: "recovery" })[0]
+                    ?.id,
+            ],
+            ["m2", "m3"],
         );
-        eq(
-            s1.searchMemories({ scope: "project", projectId: "proj-b", query: "registry" }).length,
-            0,
-        );
-        eq(
-            s1.searchMemories({ scope: "thread", threadId: "thread-x", query: "recovery" })[0]?.id,
-            "m3",
-        );
-        eq(s1.searchMemories({ query: "node:sqlite" }).length, 1);
-        eq(s1.searchMemories({ query: "c++" }).length, 1);
         s1.close();
         const s2 = new EventStore({ dbPath, env: {} });
         t.after(() => s2.close());
@@ -219,7 +232,8 @@ describe("Daemon Core: Store, Turns, Streaming, Compaction, Questions & Transpor
         const ch = createScriptedChannel([
             [
                 { type: "thinking_delta", delta: "Saving..." },
-                tc("c1", "memory_upsert", {
+                tc("c1", "memory", {
+                    action: "upsert",
                     scope: "project",
                     key: "sg1",
                     title: "SG",
@@ -234,7 +248,8 @@ describe("Daemon Core: Store, Turns, Streaming, Compaction, Questions & Transpor
                 done,
             ],
             [
-                tc("c2", "memory_upsert", {
+                tc("c2", "memory", {
+                    action: "upsert",
                     scope: "project",
                     key: "sg2",
                     title: "SG2",
@@ -243,25 +258,30 @@ describe("Daemon Core: Store, Turns, Streaming, Compaction, Questions & Transpor
                 done,
             ],
             [td("Second save done."), done],
-            [tc("c3", "board_post", { title: "Denied", content: "Nope" }), done],
+            [tc("c3", "board", { action: "post", title: "Denied", content: "Nope" }), done],
             [td("Skipped."), done],
         ]);
         const h = await createDaemonHarness(t, {
             drivers: [
                 new NativeDriver({
                     channelFactory: () => ch,
-                    requireApprovalForTools: ["memory_upsert", "board_post"],
+                    requireApprovalForTools: ["memory", "board"],
                 }),
             ],
         });
         const { orch, store } = h;
-        store.updateGlobalSettings({ toolDiscoveryMode: "eager" });
+        store.upsertDriverConfig({ ...store.getDriverConfig("native-default")!, model: "gpt-5.4" });
+        store.updateGlobalSettings({
+            toolDiscoveryMode: "eager",
+            autoTitleEnabled: false,
+            suggestedNextPromptEnabled: false,
+        });
         const pid = await h.mkProj("TestProj");
         const { threadId: tid, path: tPath } = await h.mkThread(pid);
         await h.send(tid, "Save style guide");
         await waitFor(() => store.listPendingApprovals(tid).length === 1);
         eq(h.th(tid)?.runState, "waiting_approval");
-        eq((await h.approveNext(tid, "approve_session")).toolName, "memory_upsert");
+        eq((await h.approveNext(tid, "approve_session")).toolName, "memory");
         await h.drain(tid);
         const asst = store.listItems(tid).find((i) => i.kind === "assistant_message");
         eq(asst?.kind === "assistant_message" ? asst.text : "", "Saved successfully.");
@@ -297,8 +317,7 @@ describe("Daemon Core: Store, Turns, Streaming, Compaction, Questions & Transpor
 
     it("3. CommandValidation strictly validates HarnessCommands (approvals, enums, questions, PTC, driver refresh)", async (t) => {
         const { orch, store } = await createDaemonHarness(t, { start: false });
-        const isInv = (e: unknown) =>
-            e instanceof OrchestratorError && e.code === "invalid_command";
+        const isInv = isOrchCode("invalid_command");
         for (const bad of [undefined, "", "yes", "allow", "bogus", true, 42, null])
             throws(
                 () =>
@@ -343,6 +362,17 @@ describe("Daemon Core: Store, Turns, Streaming, Compaction, Questions & Transpor
                 type,
                 driverInstanceId: "codex-cli",
             });
+        const gemCmd = validateHarnessCommand({
+            type: "driver.upsert",
+            config: {
+                id: "gemini-1",
+                name: "Gemini",
+                driver: "native",
+                enabled: true,
+                apiProtocol: "google-gemini",
+            },
+        });
+        eq(gemCmd.type, "driver.upsert");
         for (const p of [
             null,
             {},
@@ -388,8 +418,9 @@ describe("Daemon Core: Store, Turns, Streaming, Compaction, Questions & Transpor
                 gs0.toolDiscoveryMode,
                 gs0.strictKeepWebSearch,
                 h1.store.getGlobalSettings().enableProgrammaticToolCalling,
+                gs0.promptCacheRefreshOnRead,
             ],
-            ["progressive", true, false],
+            ["progressive", true, false, false],
         );
         const patch = {
             defaultApprovalProfile: "full-auto",
@@ -398,6 +429,7 @@ describe("Daemon Core: Store, Turns, Streaming, Compaction, Questions & Transpor
             strictKeepWebSearch: false,
             defaultWorktree: true,
             enableProgrammaticToolCalling: true,
+            promptCacheRefreshOnRead: true,
             sendShortcut: "mod-enter",
         } as const;
         const upd = await h1.run<{ settings: GlobalSettings }>({ type: "settings.update", patch });
@@ -422,10 +454,22 @@ describe("Daemon Core: Store, Turns, Streaming, Compaction, Questions & Transpor
         eq(orch.getEffectivePermissionPolicy(nt).approvalProfile, "full-auto");
         const { threadId: cid } = await h2.mkT(pid, "claude-cli", undefined, { worktree: false });
         deq([h2.th(cid)?.approvalProfile, h2.th(cid)?.target.worktree], ["full-auto", undefined]);
+        claude.onRunTurn = async () => ({
+            status: "completed",
+            assistantText: "ok",
+            tokenUsage: { inputTokens: 180, outputTokens: 40, cachedTokens: 100, totalTokens: 340 },
+        });
+        await h2.sendWait(cid, "check refresh flag and totalTokens");
+        eq(claude.contexts[0]?.refreshPromptCacheTtlOnRead, true);
+        eq(h2.th(cid)?.totalTokens, 340);
         const reset = await h2.run<{ settings: GlobalSettings }>({ type: "settings.reset" });
         deq(
-            [reset.settings.defaultApprovalProfile, reset.settings.defaultWorktree],
-            [DEFAULT_GLOBAL_SETTINGS.defaultApprovalProfile, false],
+            [
+                reset.settings.defaultApprovalProfile,
+                reset.settings.defaultWorktree,
+                reset.settings.promptCacheRefreshOnRead,
+            ],
+            [DEFAULT_GLOBAL_SETTINGS.defaultApprovalProfile, false, false],
         );
         const postR = h2.th((await h2.mkT(pid, "claude-cli")).threadId);
         deq([postR?.approvalProfile, postR?.executionMode], ["workspace-auto", "local-hybrid"]);
@@ -452,9 +496,12 @@ describe("Daemon Core: Store, Turns, Streaming, Compaction, Questions & Transpor
             title: "Forked",
         });
         const fRec = h2.th(forked.threadId);
-        match(fRec?.compactionSummary ?? "", /Investigate auth bug/);
-        match(fRec?.compactionSummary ?? "", /Identified auth bug in src\/auth\.ts/);
-        ok((fRec?.compactedUpToSeq ?? 0) > 0 && store.listItems(forked.threadId).length >= 2);
+        eq(fRec?.compactionSummary, undefined);
+        eq(fRec?.pendingHandoff?.reason, "fork");
+        ok(
+            (fRec?.pendingHandoff?.sourceSeq ?? 0) > 0 &&
+                store.listItems(forked.threadId).length >= 2,
+        );
         let forkIn = "";
         claude.onRunTurn = async (_i, ctx) => ({
             status: "completed",
@@ -462,9 +509,22 @@ describe("Daemon Core: Store, Turns, Streaming, Compaction, Questions & Transpor
         });
         await h2.sendWait(forked.threadId, "Now write the fix");
         ok(
-            /\[Prior Conversation Context\]/.test(forkIn) &&
+            /\[Context Handoff\]/.test(forkIn) &&
                 /Investigate auth bug/.test(forkIn) &&
+                /Identified auth bug in src\/auth\.ts/.test(forkIn) &&
                 /Now write the fix/.test(forkIn),
+        );
+        eq(h2.th(forked.threadId)?.pendingHandoff, undefined);
+        eq(h2.th(forked.threadId)?.compactionSummary, undefined);
+        ok(
+            store
+                .listItems(forked.threadId)
+                .some(
+                    (i) =>
+                        i.kind === "system_notice" &&
+                        i.id.startsWith("notice:handoff:") &&
+                        i.handoff?.reason === "fork",
+                ),
         );
         await h2.run({
             type: "thread.move_project",
@@ -588,7 +648,7 @@ describe("Daemon Core: Store, Turns, Streaming, Compaction, Questions & Transpor
                 name: "Temp",
                 driver: "native",
                 enabled,
-                apiProtocol: "mock",
+                apiProtocol: "openai-responses",
             });
         setTmp(true);
         const dRes = await h.send(tid, "turn-D", {
@@ -620,7 +680,7 @@ describe("Daemon Core: Store, Turns, Streaming, Compaction, Questions & Transpor
                 available: true,
                 installed: true,
                 status: "ready",
-                modelDescriptors: [{ id: "native-mock", contextWindow: 128_000, isDefault: true }],
+                modelDescriptors: [{ id: "gpt-5.4", contextWindow: 400_000, isDefault: true }],
             }),
         });
         const h = await createDaemonHarness(t, {
@@ -696,7 +756,7 @@ describe("Daemon Core: Store, Turns, Streaming, Compaction, Questions & Transpor
         const detail = await orch.getThreadDetail(tid);
         deq([detail?.availableCommands?.[0]?.name, detail?.planSteps], ["review", plan]);
         const th1 = h.th(tid)!;
-        deq([th1.contextWindow, th1.latestInputTokens, th1.latestCachedTokens], [128_000, 250, 50]);
+        deq([th1.contextWindow, th1.latestInputTokens, th1.latestCachedTokens], [400_000, 250, 50]);
         deq([th1.latestOutputTokens, th1.totalTokens], [30, 400]);
         const outD = wAll.list.filter(
             (e) =>
@@ -849,15 +909,21 @@ describe("Daemon Core: Store, Turns, Streaming, Compaction, Questions & Transpor
         deq([abortCancelled, store.getQuestion(aq.id)?.status], [true, "cancelled"]);
     });
 
-    it("8. Rollback capability honesty, hidden git ref checkpoint restore, & DemoSeed invariants", async (t) => {
+    it("8. Rollback capability honesty & hidden git ref checkpoint restore", async (t) => {
         const h = await createDaemonHarness(t, {
             drivers: [
-                new NativeDriver({ channelFactory: () => new MockModelChannel() }),
+                new NativeDriver({
+                    channelFactory: () =>
+                        createScriptedChannel([
+                            [{ type: "text_delta", delta: "ok" }, { type: "done" }],
+                        ]),
+                }),
                 createMockDriver("claude", { capabilities: { rollbackConversation: false } }),
             ],
             orchestrator: { vcs: new VcsService() },
         });
         const { orch, store } = h;
+        store.upsertDriverConfig({ ...store.getDriverConfig("native-default")!, model: "gpt-5.4" });
         const repoDir = join(h.tempDir, "repo");
         await initGitRepo(repoDir, { "app.txt": "version-1\n" });
         const pid = await h.mkProj("GitProj", repoDir);
@@ -894,18 +960,6 @@ describe("Daemon Core: Store, Turns, Streaming, Compaction, Questions & Transpor
             ],
             [true, "version-2-checkpointed\n", 1],
         );
-        const seed = await seedDemoWorkspace(orch, store);
-        ok(
-            seed.sid === "dm7k2m9p" &&
-                store.resolveActiveThreadByPath("/dm7k2m9p/main/claude-impl"),
-        );
-        eq(
-            store
-                .listItems(seed.claudeThreadId)
-                .find((i) => i.id === `approval-item:${seed.pendingApprovalId}`)?.seq,
-            6,
-        );
-        eq(store.getApproval(seed.pendingApprovalId)?.suggestedRule?.pattern, "pnpm *");
     });
 
     it("9. HTTP/WS/DevShell-RPC transport, SPA/proxy, /api/health, auth, hello_required, /rpc catch-up, & runtime.json/CLI", async (t) => {
@@ -930,6 +984,11 @@ describe("Daemon Core: Store, Turns, Streaming, Compaction, Questions & Transpor
         });
         t.after(() => rm(webDir, { recursive: true, force: true }));
         const { orch, store, dataDir, tempDir } = h;
+        store.upsertDriverConfig({ ...store.getDriverConfig("native-default")!, model: "gpt-5.4" });
+        store.updateGlobalSettings({
+            autoTitleEnabled: false,
+            suggestedNextPromptEnabled: false,
+        });
         const st = h.started!;
         for (const [p, hdr, sub] of [
             ["/", undefined, "Harness UI"],
@@ -945,6 +1004,9 @@ describe("Daemon Core: Store, Turns, Streaming, Compaction, Questions & Transpor
         }
         const rd = await fetch(`${st.url}/web/extensions/harness`, { redirect: "manual" });
         deq([rd.status, rd.headers.get("location")], [302, "/web/extensions/harness/"]);
+        const etag1 = (await fetch(`${st.url}/`)).headers.get("etag");
+        ok(etag1 && etag1.length > 2);
+        eq((await fetch(`${st.url}/`, { headers: { "if-none-match": etag1 } })).status, 304);
         const hl = (await (await fetch(`${st.url}/api/health`)).json()) as {
             ok: boolean;
             pid: number;
@@ -996,7 +1058,12 @@ describe("Daemon Core: Store, Turns, Streaming, Compaction, Questions & Transpor
         });
         const { threadId: wtId } = await ackOf<{ threadId: string }>("rt");
         sendWs({ type: "subscribe_thread", threadId: wtId });
-        await waitFor(() => rx.some((m) => m.type === "thread_snapshot"));
+        await waitFor(() => rx.some((m) => m.type === "thread_subscribed" && m.threadId === wtId));
+        const snapIdx = rx.findIndex((m) => m.type === "thread_snapshot");
+        const subAckIdx = rx.findIndex(
+            (m) => m.type === "thread_subscribed" && m.threadId === wtId,
+        );
+        ok(snapIdx >= 0 && subAckIdx > snapIdx);
         sendWs({
             type: "command",
             requestId: "rs",
@@ -1020,6 +1087,24 @@ describe("Daemon Core: Store, Turns, Streaming, Compaction, Questions & Transpor
                     ),
             ),
         );
+        // Re-subscribing with latest cursor (0 missed events) must still emit explicit thread_subscribed ack
+        const helloOk = rx.find((m) => m.type === "hello_ok") as Extract<
+            WsServerMessage,
+            { type: "hello_ok" }
+        >;
+        const rxBeforeResub = rx.length;
+        sendWs({ type: "unsubscribe_thread", threadId: wtId });
+        sendWs({
+            type: "subscribe_thread",
+            threadId: wtId,
+            cursor: { eventLogId: helloOk.eventLogId, seq: orch.store.latestSeq },
+        });
+        await waitFor(() =>
+            rx
+                .slice(rxBeforeResub)
+                .some((m) => m.type === "thread_subscribed" && m.threadId === wtId),
+        );
+        ok(!rx.slice(rxBeforeResub).some((m) => m.type === "thread_snapshot"));
         ws.close();
         const badCli = new HarnessClient({
             baseUrl: st.url,
@@ -1076,21 +1161,24 @@ describe("Daemon Core: Store, Turns, Streaming, Compaction, Questions & Transpor
                 projectId: rProj.projectId,
                 driverInstanceId: "native-default",
             })) as { threadId: string };
-            await cli.upsertMemory({ scope: "global", key: "g1", title: "G", content: "g" });
-            await cli.upsertMemory({
-                scope: "project",
-                projectId: rProj.projectId,
-                key: "p1",
-                title: "P",
-                content: "p",
-            });
-            await cli.upsertMemory({
-                scope: "thread",
-                threadId: rTh.threadId,
-                key: "t1",
-                title: "T",
-                content: "t",
-            });
+            for (const m of [
+                { scope: "global" as const, key: "g1", title: "G", content: "g" },
+                {
+                    scope: "project" as const,
+                    projectId: rProj.projectId,
+                    key: "p1",
+                    title: "P",
+                    content: "p",
+                },
+                {
+                    scope: "thread" as const,
+                    threadId: rTh.threadId,
+                    key: "t1",
+                    title: "T",
+                    content: "t",
+                },
+            ])
+                await cli.upsertMemory(m);
             deq(
                 [
                     (await cli.listMemories()).length,
@@ -1179,5 +1267,1118 @@ describe("Daemon Core: Store, Turns, Streaming, Compaction, Questions & Transpor
             DEVSHELL_HARNESS_GATEWAY_TOKEN: "env-secret",
         });
         deq([flags.tokenFromEnv, flags.watchStdin, flags.jsonReady], [true, true, true]);
+    });
+
+    it("10. ContextLifecycle: Portable Handoff priority/budget/omission, Idle Compaction 6 guards, BackgroundCompactionCache, & RestartNote", () => {
+        const now = new Date().toISOString();
+        const items: StepItem[] = [
+            mkMsg(1, "user_message", "ORIGINAL_GOAL_MIGRATE_AUTH_MODULE", { createdAt: now }),
+            ...Array.from({ length: 18 }, (_, i) =>
+                mkMsg(
+                    i + 2,
+                    i % 2 === 0 ? "assistant_message" : "user_message",
+                    `Turn body #${i + 2} ${"x".repeat(420)}`,
+                    { createdAt: now },
+                ),
+            ),
+            {
+                kind: "tool_call",
+                id: "tc-20",
+                threadId: "t1",
+                turnId: "turn-20",
+                seq: 20,
+                callId: "c-20",
+                toolName: "ds_bash_run",
+                source: "bridge",
+                input: { command: "pnpm test" },
+                status: "completed",
+                output: "All 42 tests passed",
+                createdAt: now,
+            },
+            mkMsg(21, "assistant_message", "PARTIAL_INTERRUPTED_TAIL", {
+                streaming: true,
+                createdAt: now,
+            }),
+        ];
+        const comments: DiffCommentRecord[] = [
+            {
+                id: "c1",
+                threadId: "t1",
+                filePath: "src/auth.ts",
+                line: 42,
+                body: "UNRESOLVED_FIX_NONCE",
+                resolved: false,
+                createdAt: now,
+            },
+            {
+                id: "c2",
+                threadId: "t1",
+                filePath: "src/old.ts",
+                line: 9,
+                body: "RESOLVED_SHOULD_SKIP",
+                resolved: true,
+                createdAt: now,
+            },
+        ];
+        const handoff = buildPortableHandoff(items, {
+            tokenCap: 1_024,
+            diffComments: comments,
+            sourceLabel: "Auth",
+        });
+        for (const s of [
+            "ORIGINAL_GOAL_MIGRATE_AUTH_MODULE",
+            "UNRESOLVED_FIX_NONCE",
+            "PARTIAL_INTERRUPTED_TAIL",
+            "(interrupted)",
+            "ds_bash_run",
+        ])
+            ok(handoff.includes(s), `missing ${s}`);
+        ok(!handoff.includes("RESOLVED_SHOULD_SKIP") && handoff.length <= 1_024 * 4 + 256);
+        match(
+            handoff,
+            /\[Earlier history seq \d+\.\.\d+ omitted — call agent_inspect\(view="transcript"\) to inspect on demand\]/,
+        );
+
+        const nowMs = Date.parse("2026-12-26T12:00:00.000Z");
+        const baseTh = mkSampleThread({
+            id: "t-idle",
+            sid: "s1",
+            projectId: "p1",
+            path: "/s1/main",
+            target: { instance: "local", path: "/tmp" },
+            createdAt: now,
+            updatedAt: now,
+        });
+        const eligible = {
+            ...baseTh,
+            latestInputTokens: 120_000,
+            promptCacheExpiresAt: new Date(nowMs + 5 * 60_000).toISOString(),
+        };
+        const turns: TurnRecord[] = [mkTurn("tr1", "t-idle", "hi", { startedAt: now })];
+        const gs = DEFAULT_GLOBAL_SETTINGS;
+
+        eq(computeIdleCompactionDelayMs(eligible, turns, gs, false, nowMs), 3 * 60_000);
+        eq(
+            computeIdleCompactionDelayMs(
+                { ...eligible, promptCacheExpiresAt: new Date(nowMs + 60 * 60_000).toISOString() },
+                turns,
+                gs,
+                false,
+                nowMs,
+            ),
+            58 * 60_000,
+        );
+        for (const [label, th, tr, cfg, busy] of [
+            ["mode off", eligible, turns, { ...gs, idleCompactionMode: "off" as const }, false],
+            ["below minTokens", { ...eligible, latestInputTokens: 50_000 }, turns, gs, false],
+            ["missing expiry", { ...baseTh, latestInputTokens: 120_000 }, turns, gs, false],
+            [
+                "already expired",
+                { ...eligible, promptCacheExpiresAt: new Date(nowMs - 1_000).toISOString() },
+                turns,
+                gs,
+                false,
+            ],
+            ["last turn compaction", eligible, [{ ...turns[0]!, isCompaction: true }], gs, false],
+            ["pending work", eligible, turns, gs, true],
+            ["settled lifecycle", { ...eligible, lifecycle: "settled" as const }, turns, gs, false],
+        ] as const)
+            eq(
+                computeIdleCompactionDelayMs(th, tr, cfg, busy, nowMs),
+                undefined,
+                `guard: ${label}`,
+            );
+
+        const expTh = {
+            ...baseTh,
+            driverKind: "acp" as const,
+            driverInstanceId: "agy-acp",
+            model: "gemini-4-neon",
+            latestInputTokens: 120_000,
+            promptCacheExpiresAt: new Date(nowMs - 5_000).toISOString(),
+        };
+        const hPending = evaluateCacheExpiryHandoff(expTh, turns, items, gs, nowMs);
+        deq(
+            [
+                hPending?.reason,
+                hPending?.fromDriverInstanceId,
+                hPending?.fromModel,
+                hPending?.sourceSeq,
+            ],
+            ["cache_expired", "agy-acp", "gemini-4-neon", items.at(-1)!.seq],
+        );
+        const alreadyHandoff: StepItem[] = [
+            ...items,
+            {
+                kind: "system_notice",
+                id: "notice:handoff:already",
+                threadId: expTh.id,
+                seq: 99,
+                level: "info",
+                text: "already handed off",
+                createdAt: now,
+            },
+        ];
+        const legacyTurns = (minsAgo: number): TurnRecord[] => [
+            { ...turns[0]!, finishedAt: new Date(nowMs - minsAgo * 60_000).toISOString() },
+        ];
+        for (const [label, th, tr, itms, cfg, expReason] of [
+            [
+                "disabled",
+                expTh,
+                turns,
+                items,
+                { ...gs, autoHandoffOnCacheExpiry: false },
+                undefined,
+            ],
+            [
+                "below threshold",
+                { ...expTh, latestInputTokens: 50_000 },
+                turns,
+                items,
+                gs,
+                undefined,
+            ],
+            [
+                "warm cache",
+                { ...expTh, promptCacheExpiresAt: new Date(nowMs + 60_000).toISOString() },
+                turns,
+                items,
+                gs,
+                undefined,
+            ],
+            ["already handed off", expTh, turns, alreadyHandoff, gs, undefined],
+            [
+                "legacy acp 20m",
+                { ...expTh, promptCacheExpiresAt: undefined },
+                legacyTurns(20),
+                items,
+                gs,
+                undefined,
+            ],
+            [
+                "legacy acp 65m",
+                { ...expTh, promptCacheExpiresAt: undefined },
+                legacyTurns(65),
+                items,
+                gs,
+                "cache_expired",
+            ],
+            [
+                "legacy claude 20m",
+                { ...expTh, driverKind: "claude" as const, promptCacheExpiresAt: undefined },
+                legacyTurns(20),
+                items,
+                gs,
+                undefined,
+            ],
+            [
+                "legacy claude 65m",
+                { ...expTh, driverKind: "claude" as const, promptCacheExpiresAt: undefined },
+                legacyTurns(65),
+                items,
+                gs,
+                "cache_expired",
+            ],
+        ] as const)
+            eq(evaluateCacheExpiryHandoff(th, tr, itms, cfg, nowMs)?.reason, expReason, label);
+
+        const cache = new BackgroundCompactionCache();
+        const thCtx = {
+            ...baseTh,
+            driverInstanceId: "d1",
+            model: "m1",
+            contextWindow: 100_000,
+            latestInputTokens: 49_000,
+        };
+        deq(
+            [
+                cache.shouldPrepare(thCtx, gs),
+                cache.shouldPrepare({ ...thCtx, latestInputTokens: 40_000 }, gs),
+            ],
+            [true, false],
+        );
+        const mkPrep = (summary: string) => ({
+            sourceSeq: 10,
+            driverInstanceId: "d1",
+            model: "m1",
+            summary,
+            compactedUpToSeq: 10,
+            createdAt: now,
+        });
+        cache.set(thCtx.id, mkPrep("SUM"));
+        deq(
+            [
+                cache.hasValid(thCtx),
+                cache.hasValid({ ...thCtx, model: "m2" }),
+                cache.takeIfValid(thCtx)?.summary,
+                cache.takeIfValid(thCtx),
+            ],
+            [true, false, "SUM", undefined],
+        );
+        cache.set(thCtx.id, mkPrep("S2"));
+        cache.invalidate(thCtx.id);
+        eq(cache.hasValid(thCtx), false);
+
+        eq(formatRestartNote([]), undefined);
+        const note = formatRestartNote(["Active turn interrupted", "Running child /s1/main/w1"])!;
+        ok(note.includes("Active turn interrupted") && note.includes("Running child /s1/main/w1"));
+    });
+
+    it("11. EventStore & Bridge: items_fts (exact phrase + ui_render), listItemsPage, runStepRetention, restartNote, & ui_render tool", async (t) => {
+        const driver = createMockDriver("native");
+        const h = await createDaemonHarness(t, { drivers: [driver] });
+        const { store } = h;
+        const pid = await h.mkProj("FtsProj");
+        const { threadId: tid } = await h.mkThread(pid, { title: "Metrics Thread" });
+
+        let uiResultOut = "";
+        driver.onRunTurn = async (_i, ctx) => {
+            ok((await ctx.toolExecutor!.listTools()).some((x) => x.name === UI_RENDER_TOOL.name));
+            eq(
+                (
+                    await ctx.toolExecutor!.callTool(
+                        "ui_render",
+                        { root: { nope: true } },
+                        ctx.signal,
+                    )
+                ).isError,
+                true,
+            );
+            uiResultOut = (
+                await ctx.toolExecutor!.callTool(
+                    "ui_render",
+                    mkUi(
+                        "Latency Dashboard",
+                        { type: "metric", label: "P99 API", value: "{{p99}}ms" },
+                        { summary: "P99 latency breakdown", state: { p99: 42 } },
+                    ),
+                    ctx.signal,
+                )
+            ).output;
+            return { status: "completed", assistantText: "Rendered dashboard" };
+        };
+        await h.sendWait(tid, "Show me exact phrase alpha beta gamma");
+        ok(uiResultOut.includes("Latency Dashboard"));
+        deq(
+            [
+                store.searchThreads('"alpha beta gamma"', { projectId: pid })[0]?.id,
+                store.searchThreads("P99 API", { projectId: pid })[0]?.id,
+            ],
+            [tid, tid],
+        );
+
+        const base = store.nextItemSeq(tid);
+        const oldIso = new Date(Date.now() - 5 * 86_400_000).toISOString();
+        for (let i = 0; i < 6; i += 1)
+            store.appendEvent({
+                type: "item.appended",
+                item: {
+                    kind: "tool_call",
+                    id: `big-${i}`,
+                    threadId: tid,
+                    turnId: "t-old",
+                    seq: base + i,
+                    callId: `c-${i}`,
+                    toolName: "ds_bash_run",
+                    source: "bridge",
+                    input: {},
+                    status: "completed",
+                    output: "Z".repeat(10_000),
+                    createdAt: oldIso,
+                },
+            });
+        const p1 = store.listItemsPage(tid, { limit: 3 });
+        const p2 = store.listItemsPage(tid, { beforeSeq: p1.oldestSeq, limit: 3 });
+        deq(
+            [p1.items.length, p1.hasMore, p2.items.length, p2.items[2]!.seq < p1.items[0]!.seq],
+            [3, true, 3, true],
+        );
+
+        store.appendEvent({
+            type: "thread.updated",
+            thread: { ...store.getThread(tid)!, compactedUpToSeq: base + 2 },
+        });
+        eq(store.runStepRetention(Date.now()).prunedItems, 3);
+        const [prunedItem, keptItem] = [store.getItem("big-0"), store.getItem("big-5")];
+        ok(
+            prunedItem?.kind === "tool_call" &&
+                prunedItem.output === "[Output pruned by retention policy]" &&
+                keptItem?.kind === "tool_call" &&
+                keptItem.output?.length === 10_000,
+        );
+
+        const sub = await h.mkThread(pid, { parentThreadId: tid, name: "worker-1" });
+        store.appendEvent({
+            type: "turn.started",
+            turn: mkTurn("lost-turn", sub.threadId, "Build index", { state: "running" }),
+        });
+        store.recoverInterruptedRuns();
+        ok(
+            (store.getThread(sub.threadId)?.restartNote ?? "").includes("Build index") &&
+                (store.getThread(tid)?.restartNote ?? "").includes(sub.path),
+        );
+
+        let seenPrompt = "";
+        driver.onRunTurn = async (_i, ctx) => ({
+            status: "completed",
+            assistantText: ((seenPrompt = ctx.inputText), "Resumed"),
+        });
+        await h.sendWait(tid, "Continue");
+        ok(
+            seenPrompt.includes("[Daemon Restart Notice]") &&
+                store.getThread(tid)?.restartNote === undefined,
+        );
+    });
+
+    it("12. Orchestrator: fork (fromTurnId/sideChat/groupId), switch_driver handoff, overflow recovery, rollback safety, edit_and_resend, checkout guard, settle/snooze, bg compaction & WS delta coalescing", async (t) => {
+        const native = createMockDriver("native", {
+            capabilities: { rollbackConversation: true, fork: true },
+        });
+        const claude = createMockDriver("claude", {
+            capabilities: { rollbackConversation: false, fork: false },
+        });
+        const h = await createDaemonHarness(t, {
+            drivers: [native, claude],
+            orchestrator: { vcs: new VcsService() },
+            server: true,
+        });
+        const { orch, store } = h;
+        const repoDir = join(h.tempDir, "repo");
+        await initGitRepo(repoDir, { "f.txt": "base\n" });
+        const pid = await h.mkProj("OrchProj", repoDir);
+        await h.run({ type: "project.update", projectId: pid, worktreeRetentionLimit: 1 });
+
+        const { threadId: mainId } = await h.mkThread(pid, { title: "Main Work", worktree: true });
+        const t1 = await h.sendWait(mainId, "Turn one goal");
+        await h.sendWait(mainId, "Turn two details");
+        const pitFork = await h.run<{ threadId: string; groupId?: string }>({
+            type: "thread.fork",
+            threadId: mainId,
+            fromTurnId: t1.turnId,
+        });
+        const pitTexts = store.listItems(pitFork.threadId).map((i) => ("text" in i ? i.text : ""));
+        ok(
+            Boolean(pitFork.groupId) &&
+                h.th(mainId)?.groupId === pitFork.groupId &&
+                pitTexts.some((x) => x.includes("Turn one")) &&
+                !pitTexts.some((x) => x.includes("Turn two")),
+        );
+
+        const side = await h.run<{ threadId: string; isSideChat?: boolean }>({
+            type: "thread.fork",
+            threadId: mainId,
+            sideChat: true,
+        });
+        eq(side.isSideChat, true);
+        await rejects(
+            () =>
+                h.run({
+                    type: "thread.rollback",
+                    threadId: mainId,
+                    turnId: t1.turnId,
+                    restoreFiles: true,
+                }),
+            isOrchCode("vcs.rollback_not_isolated"),
+        );
+        await h.run({ type: "thread.update", threadId: mainId, archived: true });
+        eq(h.th(side.threadId)?.lifecycle, "archived");
+        await h.run({ type: "thread.update", threadId: mainId, archived: false });
+
+        let claudePrompt = "";
+        claude.onRunTurn = async (_i, ctx) => ({
+            status: "completed",
+            assistantText: ((claudePrompt = ctx.inputText), "Claude picked up"),
+            externalSessionId: "c-sess-1",
+        });
+        await h.run({
+            type: "thread.switch_driver",
+            threadId: mainId,
+            driverInstanceId: "claude-cli",
+        });
+        deq(
+            [
+                h.th(mainId)?.compactionSummary,
+                h.th(mainId)?.pendingHandoff?.reason,
+                h.th(mainId)?.pendingHandoff?.fromDriverInstanceId,
+                (await orch.getThreadDetail(mainId))?.pendingHandoff?.reason,
+            ],
+            [undefined, "driver_switch", "native-default", "driver_switch"],
+        );
+        const cTurn = await h.sendWait(mainId, "Continue with claude");
+        ok(claudePrompt.includes("[Context Handoff]") && claudePrompt.includes("Turn one goal"));
+        deq(
+            [h.th(mainId)?.pendingHandoff, h.th(mainId)?.compactionSummary],
+            [undefined, undefined],
+        );
+        ok(
+            store
+                .listItems(mainId)
+                .some(
+                    (i) =>
+                        i.kind === "system_notice" &&
+                        i.id.startsWith("notice:handoff:") &&
+                        i.handoff?.reason === "driver_switch" &&
+                        i.handoff?.toDriverInstanceId === "claude-cli",
+                ),
+        );
+
+        await h.sendWait(mainId, "Bad turn to rewind");
+        const softRb = await h.run<{ vcsRestored: boolean }>({
+            type: "thread.rollback",
+            threadId: mainId,
+            turnId: cTurn.turnId,
+            restoreFiles: false,
+        });
+        deq([softRb.vcsRestored, h.th(mainId)?.externalSessionId], [false, undefined]);
+
+        claude.onRunTurn = async () => ({
+            status: "failed",
+            error: "prompt is too long: maximum context length exceeded",
+        });
+        await h.send(mainId, "Overflow prompt");
+        await h.drain(mainId);
+        ok(
+            h.th(mainId)?.externalSessionId === undefined &&
+                h.th(mainId)?.pendingHandoff?.reason === "overflow" &&
+                h.th(mainId)?.compactionSummary === undefined &&
+                store
+                    .listItems(mainId)
+                    .some((i) => i.kind === "system_notice" && i.text.includes("Portable Handoff")),
+        );
+
+        let manualPrompt = "";
+        claude.onRunTurn = async (_i, ctx) => ({
+            status: "completed",
+            assistantText: ((manualPrompt = ctx.inputText), "Fresh session ok"),
+            externalSessionId: "c-live-99",
+        });
+        await h.sendWait(mainId, "Recover from overflow");
+        eq(h.th(mainId)?.externalSessionId, "c-live-99");
+        await h.run({ type: "thread.handoff", threadId: mainId });
+        deq(
+            [h.th(mainId)?.pendingHandoff?.reason, h.th(mainId)?.externalSessionId],
+            ["manual", "c-live-99"],
+        );
+        await h.run({ type: "thread.handoff", threadId: mainId, cancel: true });
+        deq(
+            [h.th(mainId)?.pendingHandoff, h.th(mainId)?.externalSessionId],
+            [undefined, "c-live-99"],
+        );
+        await h.run({
+            type: "thread.handoff",
+            threadId: mainId,
+            targetDriverInstanceId: "claude-cli",
+            targetModel: "claude-opus-4-6",
+        });
+        deq(
+            [h.th(mainId)?.pendingHandoff?.reason, h.th(mainId)?.model],
+            ["manual", "claude-opus-4-6"],
+        );
+        await h.sendWait(mainId, "Continue after manual handoff");
+        ok(manualPrompt.includes("[Context Handoff]"));
+        eq(h.th(mainId)?.pendingHandoff, undefined);
+        ok(
+            store
+                .listItems(mainId)
+                .some(
+                    (i) =>
+                        i.kind === "system_notice" &&
+                        i.id.startsWith("notice:handoff:") &&
+                        i.handoff?.reason === "manual" &&
+                        i.handoff?.toModel === "claude-opus-4-6",
+                ),
+        );
+
+        const { threadId: shA } = await h.mkThread(pid, { title: "Shared A", worktree: false });
+        const { threadId: shB } = await h.mkThread(pid, { title: "Shared B", worktree: false });
+        const e1 = await h.sendWait(shA, "Original prompt 1");
+        const e2 = await h.sendWait(shA, "Original prompt 2");
+        await h.run({
+            type: "thread.edit_and_resend",
+            threadId: shA,
+            turnId: e2.turnId,
+            message: "Edited prompt 2",
+        });
+        await h.drain(shA);
+        const shATurns = store.listTurns(shA);
+        deq(
+            [shATurns.map((x) => x.inputText), shATurns[0]?.id],
+            [["Original prompt 1", "Edited prompt 2"], e1.turnId],
+        );
+
+        const [gRun, gStarted] = [gate(), gate()];
+        native.onRunTurn = async () => {
+            gStarted.resolve();
+            await gRun.p;
+            return { status: "completed", assistantText: "done" };
+        };
+        await h.send(shA, "Hold checkout");
+        await gStarted.p;
+        await rejects(
+            () =>
+                h.run({
+                    type: "vcs.switch_branch",
+                    threadId: shB,
+                    branch: "feature-x",
+                    create: true,
+                }),
+            isOrchCode("vcs.checkout_busy"),
+        );
+        gRun.resolve();
+        await h.drain(shA);
+
+        const { threadId: wt1 } = await h.mkThread(pid, { worktree: true, title: "WT1" });
+        const { threadId: wt2 } = await h.mkThread(pid, { worktree: true, title: "WT2" });
+        const wt1Path = h.th(wt1)!.target.worktree!.path;
+        await h.run({ type: "thread.settle", threadId: wt1 });
+        await sleep(20);
+        await h.run({ type: "thread.settle", threadId: wt2 });
+        deq([h.th(wt1)?.lifecycle, await exists(wt1Path)], ["settled", false]);
+        await h.run({ type: "thread.settle", threadId: wt2, unsettle: true });
+        eq(h.th(wt2)?.lifecycle, "alive");
+        await h.run({
+            type: "thread.update",
+            threadId: shB,
+            snoozedUntil: new Date(Date.now() + 40).toISOString(),
+        });
+        await waitFor(() => h.th(shB)?.snoozedUntil === undefined && h.th(shB)?.unread === true);
+
+        native.onRunTurn = async (_i, ctx) => {
+            ctx.emit({ type: "token_usage", inputTokens: 60_000, outputTokens: 1_000 });
+            for (const d of ["hello ", "wor", "ld!"])
+                ctx.emit({ type: "assistant_delta", itemId: `a:${ctx.turnId}`, delta: d });
+            return { status: "completed", assistantText: "hello world!" };
+        };
+        store.appendEvent({ type: "thread.usage_updated", threadId: shB, contextWindow: 100_000 });
+        const ws = await openWs(h.started!.wsUrl);
+        t.after(() => ws.close());
+        const wsDeltas: WsServerMessage[] = [];
+        ws.on("message", (d) => wsDeltas.push(JSON.parse(String(d)) as WsServerMessage));
+        ws.send(JSON.stringify({ type: "hello", protocolVersion: "1.0.0" }));
+        ws.send(JSON.stringify({ type: "subscribe_thread", threadId: shB }));
+        await waitFor(() => wsDeltas.some((m) => m.type === "thread_snapshot"));
+
+        await h.sendWait(shB, "Generate background compaction and stream");
+        await orch.effects.drain();
+        deq(
+            [
+                (await orch.getThreadDetail(shB))?.preparedCompactionReady,
+                (
+                    await h.run<{ usedPreparedCompaction?: boolean }>({
+                        type: "thread.compact",
+                        threadId: shB,
+                    })
+                ).usedPreparedCompaction,
+            ],
+            [true, true],
+        );
+
+        const [itemsRes, portsRes, cmRes] = await Promise.all([
+            apiFetch<{ items: StepItem[] }>(h.started!.url, `/api/threads/${shB}/items?limit=2`),
+            apiFetch<{ ports: unknown[] }>(h.started!.url, `/api/threads/${shB}/ports`),
+            apiFetch<{ message?: string }>(
+                h.started!.url,
+                `/api/threads/${shB}/vcs/commit-message`,
+                { body: {} },
+            ),
+        ]);
+        ok(
+            itemsRes.json.items.length === 2 &&
+                Array.isArray(portsRes.json.ports) &&
+                cmRes.status === 200 &&
+                typeof cmRes.json.message === "string",
+        );
+
+        native.onRunTurn = async (_i, ctx) => {
+            await ctx.requestUserInput!({ prompt: "Attach screenshot" });
+            return { status: "completed", assistantText: "got it" };
+        };
+        await h.send(shB, "ask");
+        await waitFor(() => store.listPendingQuestions(shB).length === 1);
+        const qId = store.listPendingQuestions(shB)[0]!.id;
+        await h.run({
+            type: "question.answer",
+            questionId: qId,
+            answer: "See attached",
+            attachments: [{ id: "a1", name: "shot.png", mimeType: "image/png", size: 123 }],
+        });
+        await h.drain(shB);
+        eq(store.getQuestion(qId)?.answerAttachments?.[0]?.name, "shot.png");
+
+        const textEvs = wsDeltas
+            .filter(
+                (m): m is Extract<WsServerMessage, { type: "event_delta" }> =>
+                    m.type === "event_delta",
+            )
+            .flatMap((m) =>
+                m.events.filter((e) => e.event.type === "item.delta" && e.event.field === "text"),
+            );
+        deq(
+            [textEvs.length, textEvs[0]?.event.type === "item.delta" ? textEvs[0].event.delta : ""],
+            [1, "world!"],
+        );
+
+        const shAThread = store.getThread(shA)!;
+        const child = await h.run<{ threadId: string }>({
+            type: "thread.create",
+            projectId: shAThread.projectId,
+            parentThreadId: shA,
+            name: "helper",
+            driverInstanceId: shAThread.driverInstanceId,
+        });
+        native.onRunTurn = async (_i, ctx) => {
+            if (ctx.thread.id === child.threadId)
+                await ctx.requestUserInput!({ prompt: "Approve schema change?" });
+            return { status: "completed", assistantText: "done" };
+        };
+        await h.send(child.threadId, "work");
+        await waitFor(() => store.listPendingQuestions(child.threadId).length === 1);
+        ok(
+            store
+                .listItems(shA)
+                .some(
+                    (i) => i.kind === "agent_event" && i.summary.includes("Approve schema change?"),
+                ) && store.getThread(shA)?.unread === true,
+        );
+        await h.run({
+            type: "question.answer",
+            questionId: store.listPendingQuestions(child.threadId)[0]!.id,
+            answer: "yes",
+        });
+        await h.drain(child.threadId);
+        await orch.effects.drain();
+        ok(Boolean(store.getThread(child.threadId)?.suggestedPrompt));
+    });
+
+    it("13. Performance: non-blocking diff cache, diff_summary patch strip, itemLimit=60, SWR shell snapshot, & HTTP br/gzip", async (t) => {
+        const webDistDir = await mkdtemp(join(tmpdir(), "harness-webdist-"));
+        t.after(() => rm(webDistDir, { recursive: true, force: true }));
+        const bigJs = `export const payload = ${JSON.stringify("alpha-beta-gamma-".repeat(200))};\n`;
+        await mkFiles(webDistDir, {
+            "index.html": `<!doctype html><html><head><title>App</title></head><body>${"<div>ok</div>".repeat(120)}</body></html>`,
+            "assets/app.abc123.js": bigJs,
+        });
+
+        const instGate = gate();
+        const control = createFakeControlClient({
+            connected: true,
+            instances: [
+                { name: "local", ready: true, kind: "local", homeDirectory: tmpdir() },
+                { name: "remote-1", ready: true, kind: "ssh", homeDirectory: "/home/r1" },
+            ],
+        });
+        const origListInstances = control.listInstances.bind(control);
+        control.listInstances = async () => (await instGate.p, await origListInstances());
+
+        const h = await createDaemonHarness(t, {
+            drivers: [createMockDriver("native")],
+            orchestrator: { controlClient: control },
+            server: { webDistDir },
+        });
+        const { orch, store } = h;
+
+        const wInst = h.watch("instances.updated");
+        eq((await orch.getShellSnapshot()).instances[0]?.name, "local");
+        instGate.resolve();
+        await waitFor(() => wInst.list.length >= 1);
+        ok((await orch.getShellSnapshot()).instances.some((i) => i.name === "remote-1"));
+        wInst.unsub();
+
+        const repoDir = join(h.tempDir, "perf-repo");
+        await initGitRepo(repoDir, { "README.md": "hello\n" });
+        const proj = await h.mkProj("PerfRepo", repoDir);
+        const { threadId: tid } = await h.mkThread(proj);
+        const now = new Date().toISOString();
+        for (let i = 1; i <= 75; i += 1)
+            store.appendEvent(
+                {
+                    type: "item.appended",
+                    item:
+                        i === 75
+                            ? {
+                                  kind: "diff_summary",
+                                  id: `ds:${i}`,
+                                  threadId: tid,
+                                  turnId: "t-old",
+                                  seq: i,
+                                  files: [
+                                      {
+                                          path: "big.ts",
+                                          additions: 500,
+                                          deletions: 10,
+                                          patch: "+line\n".repeat(1000),
+                                      },
+                                  ],
+                                  createdAt: now,
+                              }
+                            : mkMsg(i, "assistant_message", `msg-${i} ${"z".repeat(40)}`, {
+                                  id: `m:${i}`,
+                                  threadId: tid,
+                                  turnId: "t-old",
+                                  createdAt: now,
+                              }),
+                },
+                { projectId: proj, threadId: tid },
+            );
+        await writeFile(join(repoDir, "README.md"), "hello\nworld\n", "utf8");
+
+        const diffGate = gate();
+        const origDiff = orch.getThreadDiff.bind(orch);
+        let diffCalls = 0;
+        orch.getThreadDiff = async (...args) => (
+            (diffCalls += 1),
+            await diffGate.p,
+            await origDiff(...args)
+        );
+        const wDiff = h.watch("diff.updated");
+        const det0 = await orch.getThreadDetail(tid);
+        ok(det0 !== undefined);
+        deq(
+            [det0.items.length, det0.hasMoreItems, det0.oldestItemSeq, det0.diff.length],
+            [60, true, 16, 0],
+        );
+        const lastItem = det0.items.at(-1);
+        ok(
+            lastItem?.kind === "diff_summary" &&
+                lastItem.files[0]?.patch === undefined &&
+                lastItem.files[0]?.additions === 500,
+        );
+        diffGate.resolve();
+        await waitFor(() => wDiff.list.length === 1);
+        deq([diffCalls, (await orch.getThreadDetail(tid))?.diff.length, diffCalls], [1, 1, 1]);
+        await h.run({ type: "diff.refresh", threadId: tid });
+        eq(diffCalls, 2);
+        wDiff.unsub();
+
+        for (const [path, accept, enc, verify] of [
+            [
+                "/assets/app.abc123.js",
+                "br, gzip",
+                "br",
+                (b: Buffer) => eq(brotliDecompressSync(b).toString("utf8"), bigJs),
+            ],
+            [
+                "/assets/app.abc123.js",
+                "gzip",
+                "gzip",
+                (b: Buffer) => eq(gunzipSync(b).toString("utf8"), bigJs),
+            ],
+            [
+                "/my-project/thr-123",
+                "gzip",
+                "gzip",
+                (b: Buffer) => ok(gunzipSync(b).toString("utf8").includes('<base href="/" />')),
+            ],
+            [
+                `/api/threads/${tid}`,
+                "gzip",
+                "gzip",
+                (b: Buffer) =>
+                    eq(
+                        (JSON.parse(gunzipSync(b).toString("utf8")) as { items: StepItem[] }).items
+                            .length,
+                        60,
+                    ),
+            ],
+        ] as const) {
+            const res = await rawHttpGet(`${h.started!.url}${path}`, { "accept-encoding": accept });
+            deq(
+                [res.status, res.headers["content-encoding"], res.headers.vary],
+                [200, enc, "Accept-Encoding"],
+            );
+            verify(res.body);
+        }
+    });
+
+    it("14. Auto-title: default title detection, native thread_title_updated, skip redundant regen, & cross-driver generateText fallback", async (t) => {
+        for (const [title, path, expected] of [
+            ["", "/abc123/main", true],
+            ["main", "/abc123/main", true],
+            ["worker-1", "/abc123/main/worker-1", true],
+            ["新会话", "/abc123/main", true],
+            ["Scratch Session", "/abc123/main", true],
+            ["New session", "/abc123/main", true],
+            ["未命名会话", "/abc123/main", true],
+            ["branch-auth", "/abc123/main", true],
+            ["Fix auth redirect", "/abc123/main", false],
+        ] as const)
+            eq(isDefaultThreadTitle({ title, path }), expected, `isDefaultThreadTitle(${title})`);
+
+        const [native, claude, acp] = [
+            createMockDriver("native"),
+            createMockDriver("claude"),
+            createMockDriver("acp"),
+        ];
+        const genCalls: Array<{ id: string; model?: string; prompt: string }> = [];
+        native.generateText = async (cfg, prompt) => (
+            genCalls.push({ id: cfg.id, model: cfg.model, prompt }),
+            "Fallback Generated Title"
+        );
+        claude.generateText = async (cfg, prompt) => (
+            genCalls.push({ id: cfg.id, model: cfg.model, prompt }),
+            "Claude Explicit Title"
+        );
+
+        const h = await createDaemonHarness(t, {
+            env: { OPENAI_API_KEY: "test-key" },
+            drivers: [native, claude, acp],
+        });
+        h.store.upsertDriverConfig({ ...h.cfg("native-default")!, model: "gpt-5.4" });
+        const pid = await h.mkProj("TitleProj");
+        await h.run({
+            type: "settings.update",
+            patch: { autoTitleEnabled: true, suggestedNextPromptEnabled: false },
+        });
+
+        const { threadId: tNative } = await h.mkThread(pid, {
+            title: "新会话",
+            driverInstanceId: "agy-acp",
+        });
+        const emitTitle = (title: string) => {
+            acp.onRunTurn = async (_i, ctx) => {
+                ctx.emit({ type: "thread_title_updated", title });
+                return { status: "completed", assistantText: "Done" };
+            };
+        };
+        emitTitle("  Native ACP Title\nSecond line ignored  ");
+        await h.sendWait(tNative, "Fix the auth flow");
+        await h.orch.effects.drain();
+        deq([h.th(tNative)?.title, genCalls.length], ["Native ACP Title", 0]);
+
+        emitTitle("Refined ACP Title");
+        await h.sendWait(tNative, "Also handle refresh tokens");
+        eq(h.th(tNative)?.title, "Refined ACP Title");
+
+        await h.run({ type: "thread.update", threadId: tNative, title: "My Manual Title" });
+        emitTitle("Should Not Clobber");
+        await h.sendWait(tNative, "Another turn");
+        eq(h.th(tNative)?.title, "My Manual Title");
+
+        const { threadId: tFallback } = await h.mkThread(pid, {
+            title: "Scratch Session",
+            driverInstanceId: "agy-acp",
+            model: "acp-only-model",
+        });
+        acp.onRunTurn = async () => ({
+            status: "completed",
+            assistantText: "Investigated build failure",
+        });
+        await h.sendWait(tFallback, "Debug CI build failure");
+        await h.orch.effects.drain();
+        deq(
+            [h.th(tFallback)?.title, genCalls.length, genCalls[0]?.id, genCalls[0]?.model],
+            ["Fallback Generated Title", 1, "native-default", "gpt-5.4"],
+        );
+
+        await h.run({
+            type: "settings.update",
+            patch: { textGenDriverInstanceId: "claude-cli", textGenModel: "claude-haiku-4-5" },
+        });
+        await h.run({ type: "thread.regenerate_title", threadId: tFallback });
+        deq(
+            [h.th(tFallback)?.title, genCalls.length, genCalls[1]?.id, genCalls[1]?.model],
+            ["Claude Explicit Title", 2, "claude-cli", "claude-haiku-4-5"],
+        );
+    });
+
+    it("15. Prompts: settings.update(globalPrompt), driver.upsert(promptConfig), turnContext wiring, & GET /api/prompts/preview", async (t) => {
+        const [native, claude] = [createMockDriver("native"), createMockDriver("claude")];
+        const h = await createDaemonHarness(t, { drivers: [native, claude], server: true });
+        const { store } = h;
+        const repoDir = join(h.tempDir, "prompt-repo");
+        await mkFiles(repoDir, { "AGENTS.md": "# Repo Agents Guide\nAlways use strict types.\n" });
+        const pid = await h.mkProj("PromptProj", repoDir);
+        await h.run({
+            type: "project.update",
+            projectId: pid,
+            instructions: "### Coding & Verification Rules\n- Run pnpm test.",
+        });
+        await h.run({
+            type: "memory.upsert",
+            scope: "project",
+            projectId: pid,
+            key: "build.cmd",
+            title: "Build command",
+            content: "Run pnpm build",
+        });
+        await h.run({
+            type: "settings.update",
+            patch: { globalPrompt: "Always answer concisely." },
+        });
+        eq(store.getGlobalSettings().globalPrompt, "Always answer concisely.");
+
+        const promptConfig = {
+            basePrompt: "Custom native base prompt.",
+            appendix: "Prefer parallel reads.",
+            sections: { memory: false },
+        };
+        await h.run({
+            type: "driver.upsert",
+            config: { ...store.getDriverConfig("native-default")!, promptConfig },
+        });
+        deq(store.getDriverConfig("native-default")!.promptConfig, promptConfig);
+
+        let seenGlobal: string | undefined;
+        let seenDriverPrompt: unknown;
+        native.onRunTurn = async (_i, ctx) => {
+            seenGlobal = ctx.globalPrompt;
+            seenDriverPrompt = ctx.driverPromptConfig;
+            return { status: "completed", assistantText: "ok" };
+        };
+        await h.sendWait((await h.mkThread(pid)).threadId, "hello");
+        deq([seenGlobal, seenDriverPrompt], ["Always answer concisely.", promptConfig]);
+
+        const natP = await apiFetch<{
+            driverId: string;
+            driverKind: string;
+            mode: string;
+            parts: Array<{ id: string; enabled: boolean }>;
+            combined: string;
+            totalChars: number;
+            totalEstimatedTokens: number;
+            workspaceFiles?: Array<{ filename: string; chars: number }>;
+        }>(
+            h.started!.url,
+            `/api/prompts/preview?driverId=native-default&projectId=${encodeURIComponent(pid)}`,
+        );
+        deq(
+            [natP.status, natP.json.driverId, natP.json.driverKind, natP.json.mode],
+            [200, "native-default", "native", "full"],
+        );
+        const byId = new Map(natP.json.parts.map((p) => [p.id, p.enabled]));
+        for (const [id, enabled] of [
+            ["base", true],
+            ["global", true],
+            ["agent", true],
+            ["project", true],
+            ["workspace", true],
+            ["memory", false],
+        ] as const)
+            eq(byId.get(id), enabled, `part ${id}`);
+        for (const s of [
+            "Custom native base prompt.",
+            "Always answer concisely.",
+            "Prefer parallel reads.",
+            "Always use strict types.",
+        ])
+            ok(natP.json.combined.includes(s), `missing ${s}`);
+        ok(
+            !natP.json.combined.includes("Run pnpm build") &&
+                natP.json.workspaceFiles?.[0]?.filename === "AGENTS.md" &&
+                (natP.json.workspaceFiles?.[0]?.chars ?? 0) > 10 &&
+                natP.json.totalChars === natP.json.combined.length &&
+                natP.json.totalEstimatedTokens > 0,
+        );
+
+        const clP = await apiFetch<{ mode: string; parts: Array<{ id: string }> }>(
+            h.started!.url,
+            `/api/prompts/preview?driverId=claude-cli&projectId=${encodeURIComponent(pid)}`,
+        );
+        deq(
+            [clP.status, clP.json.mode, clP.json.parts.some((p) => p.id === "base")],
+            [200, "append", false],
+        );
+        eq((await apiFetch(h.started!.url, "/api/prompts/preview")).status, 400);
+        eq((await apiFetch(h.started!.url, "/api/prompts/preview?driverId=no-such")).status, 404);
+        await h.run({ type: "settings.update", patch: { globalPrompt: "" } });
+        eq(store.getGlobalSettings().globalPrompt, undefined);
+    });
+
+    it("16. Transcript export: POST /api/threads/:id/transcript-export writes jsonl & md files", async (t) => {
+        const h = await createDaemonHarness(t, { server: true });
+        const { store } = h;
+        const pid = await h.mkProj("ExportProj");
+        const { threadId } = await h.mkThread(pid, { title: "Transcript Export Test" });
+        const scope = { projectId: pid, sid: store.getThread(threadId)!.sid, threadId };
+        const now = "2026-12-27T00:00:00.000Z";
+        const turnBase = mkTurn("turn-exp-1", threadId, "Hello transcript", {
+            state: "running",
+            startedAt: now,
+        });
+        for (const ev of [
+            { type: "turn.started", turn: turnBase },
+            {
+                type: "turn.completed",
+                turn: { ...turnBase, state: "completed", finishedAt: "2026-12-27T00:00:02.000Z" },
+            },
+            {
+                type: "item.appended",
+                item: mkMsg(1, "user_message", "Hello transcript", {
+                    id: "item-exp-1",
+                    threadId,
+                    turnId: "turn-exp-1",
+                    createdAt: now,
+                }),
+            },
+            {
+                type: "item.appended",
+                item: mkMsg(2, "assistant_message", "Exported answer body.", {
+                    id: "item-exp-2",
+                    threadId,
+                    turnId: "turn-exp-1",
+                    createdAt: "2026-12-27T00:00:01.000Z",
+                }),
+            },
+        ] as HarnessEvent[])
+            store.appendEvent(ev, scope);
+
+        const url = h.started!.url;
+        const expJ = await apiFetch<{
+            path: string;
+            format: string;
+            turnCount: number;
+            itemCount: number;
+            bytes: number;
+        }>(url, `/api/threads/${threadId}/transcript-export`, { body: { format: "jsonl" } });
+        deq(
+            [expJ.status, expJ.json.format, expJ.json.turnCount, expJ.json.itemCount],
+            [200, "jsonl", 1, 2],
+        );
+        ok(expJ.json.path.endsWith(".jsonl") && expJ.json.bytes > 0);
+        const content = await readFile(expJ.json.path, "utf8");
+        deq(
+            content
+                .trim()
+                .split("\n")
+                .map((l) => (JSON.parse(l) as { type: string }).type),
+            ["thread", "turn", "item", "item"],
+        );
+        ok(content.includes("Exported answer body."));
+
+        const expMd = await apiFetch<{ path: string; format: string }>(
+            url,
+            `/api/threads/${threadId}/transcript-export`,
+            { body: { format: "md" } },
+        );
+        deq([expMd.status, expMd.json.format, expMd.json.path.endsWith(".md")], [200, "md", true]);
+        const mdText = await readFile(expMd.json.path, "utf8");
+        ok(mdText.includes("## User") && mdText.includes("Exported answer body."));
+
+        eq(
+            (
+                await apiFetch(url, `/api/threads/${threadId}/transcript-export`, {
+                    body: { format: "xml" },
+                })
+            ).status,
+            400,
+        );
+        eq(
+            (await apiFetch(url, "/api/threads/no-such-thread/transcript-export", { body: {} }))
+                .status,
+            404,
+        );
+
+        const act = await apiFetch<{
+            subagents: unknown[];
+            backgroundTasks: unknown[];
+            totalToolCalls: number;
+        }>(url, `/api/threads/${threadId}/activity`);
+        ok(
+            act.status === 200 &&
+                Array.isArray(act.json.subagents) &&
+                Array.isArray(act.json.backgroundTasks) &&
+                act.json.totalToolCalls === 0,
+        );
     });
 });

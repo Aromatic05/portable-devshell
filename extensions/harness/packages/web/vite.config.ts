@@ -69,6 +69,11 @@ export default async function createConfig() {
                                 test: /node_modules[\\/](?:zod|protobufjs|long|@protobufjs)[\\/]/,
                                 priority: 15,
                             },
+                            {
+                                name: "vendor-markdown",
+                                test: /node_modules[\\/](?:marked|marked-cjk-friendly|highlight\.js|diff)[\\/]/,
+                                priority: 14,
+                            },
                         ],
                     },
                 },

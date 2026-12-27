@@ -285,7 +285,7 @@ Client / Bot / Bridge / Timer
    - 分层作用域：`global`（个人偏好与长期习惯） / `project`（仓库约定与架构决策） / `thread`（任务内工作记忆）；
    - 支持手动编辑、审计溯源（记录由哪个 Thread/Turn 写入）与一键遗忘。
 4. **确定性 Replay 测试（借鉴 `formlight-agent`）**：
-   - `driver-native` 内置 `MockModelChannel` 与基于 SQLite 事件流的录制/回放器，可在零 API 消耗下对多轮工具调用、Steer 打断、Compaction、子 Agent 互调与错误恢复做 CI 回归测试。
+   - `driver-native` 测试夹具提供 `ScriptedModelChannel`（经 `channelFactory` 注入）与基于 SQLite 事件流的录制/回放器，可在零 API 消耗下对多轮工具调用、Steer 打断、Compaction、子 Agent 互调与错误恢复做 CI 回归测试。
 
 ---
 

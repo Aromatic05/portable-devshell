@@ -1,13 +1,12 @@
 import type { TerminalExecResponse } from "@portable-devshell/harness-client-runtime";
 import type { ProjectScriptRecord, ThreadRecord } from "@portable-devshell/harness-contracts";
+import type { FitAddon } from "@xterm/addon-fit";
+import type { ITheme, Terminal } from "@xterm/xterm";
 import {
-    Fragment,
     useCallback,
     useEffect,
-    useMemo,
     useRef,
     useState,
-    type CSSProperties,
     type FormEvent,
     type KeyboardEvent,
 } from "react";
@@ -47,230 +46,78 @@ interface ThreadTermState {
 }
 
 const EMPTY: ThreadTermState = { entries: [], ptyOutput: "", history: [] };
-const FG = ["black", "red", "green", "yellow", "blue", "magenta", "cyan", "white"] as const;
-const PAL16 = [
-    "#1e293b",
-    "#ef4444",
-    "#10b981",
-    "#f59e0b",
-    "#3b82f6",
-    "#a855f7",
-    "#06b6d4",
-    "#e2e8f0",
-    "#64748b",
-    "#f87171",
-    "#34d399",
-    "#fbbf24",
-    "#60a5fa",
-    "#c084fc",
-    "#22d3ee",
-    "#f8fafc",
-];
-const CUBE = [0, 95, 135, 175, 215, 255];
+const MAX_PTY_BUFFER = 65_536;
+const TERMINAL_FONT_FAMILY =
+    '"JetBrainsMono Nerd Font Mono", "JetBrainsMono Nerd Font", "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace';
 
-const fgCls = (c: number) =>
-    c >= 30 && c <= 37
-        ? `ansi-fg-${FG[c - 30]}`
-        : c >= 90 && c <= 97
-          ? `ansi-fg-bright-${FG[c - 90]}`
-          : undefined;
-const bgCls = (c: number) =>
-    c >= 40 && c <= 47
-        ? `ansi-bg-${FG[c - 40]}`
-        : c >= 100 && c <= 107
-          ? `ansi-bg-${FG[c - 100]}`
-          : undefined;
-const ansi256 = (c: number): string | undefined => {
-    if (c < 0 || c > 255) return undefined;
-    if (c < 16) return PAL16[c];
-    if (c >= 232) {
-        const g = 8 + (c - 232) * 10;
-        return `rgb(${g}, ${g}, ${g})`;
-    }
-    const o = c - 16;
-    return `rgb(${CUBE[Math.floor(o / 36)]}, ${CUBE[Math.floor((o % 36) / 6)]}, ${CUBE[o % 6]})`;
+type XtermBundle = {
+    Terminal: typeof import("@xterm/xterm").Terminal;
+    FitAddon: typeof import("@xterm/addon-fit").FitAddon;
+    Unicode11Addon: typeof import("@xterm/addon-unicode11").Unicode11Addon;
+    WebLinksAddon: typeof import("@xterm/addon-web-links").WebLinksAddon;
 };
 
-const ESC = String.fromCharCode(27);
-const BEL = String.fromCharCode(7);
-const STRIP_RE = new RegExp(
-    `${ESC}\\][^${BEL}${ESC}]*(?:${BEL}|${ESC}\\\\)|${ESC}[PX^_][\\s\\S]*?${ESC}\\\\|${ESC}\\[[0-9;?]*[A-Za-ln-z@\`~]|${ESC}(?:[()#][0-9A-Za-z]|[=>78DEHMNc])`,
-    "gu",
-);
-const SGR_RE = new RegExp(`${ESC}\\[([0-9;]*)m`, "gu");
-const ESC_RE = new RegExp(ESC, "gu");
-const KEYS: Record<string, string> = {
-    Enter: "\r",
-    Backspace: "\x7f",
-    Tab: "\t",
-    Escape: ESC,
-    ArrowUp: `${ESC}[A`,
-    ArrowDown: `${ESC}[B`,
-    ArrowRight: `${ESC}[C`,
-    ArrowLeft: `${ESC}[D`,
-    Home: `${ESC}[H`,
-    End: `${ESC}[F`,
-};
-
-const resolveCr = (line: string, keep: boolean): string => {
-    if (!line.includes("\r")) return line;
-    let out = "";
-    for (const p of line.split("\r")) if (p) out = p;
-    return keep && line.endsWith("\r") ? `${out}\r` : out;
-};
-const appendPty = (prev: string, chunk: string): string => {
-    const base = prev.endsWith("\r") && chunk.startsWith("\n") ? prev.slice(0, -1) : prev;
-    const inc = chunk.replace(/\r\n/gu, "\n");
-    if (!inc.includes("\r") && !base.endsWith("\r")) return base + inc;
-    const nl = base.lastIndexOf("\n");
-    const lines = ((nl === -1 ? base : base.slice(nl + 1)) + inc)
-        .split("\n")
-        .map((l, i, a) => resolveCr(l, i === a.length - 1));
-    return (nl === -1 ? "" : base.slice(0, nl + 1)) + lines.join("\n");
-};
-
-export function parseAnsiSegments(
-    raw: string,
-): Array<{ text: string; className?: string; style?: CSSProperties }> {
-    if (!raw) return [];
-    const cleaned = raw
-        .replace(/\r\n/gu, "\n")
-        .split("\n")
-        .map((l) => resolveCr(l, false))
-        .join("\n")
-        .replace(STRIP_RE, "");
-    const out: Array<{ text: string; className?: string; style?: CSSProperties }> = [];
-    const st = {
-        fgCls: "",
-        bgCls: "",
-        fgCol: "",
-        bgCol: "",
-        bold: false,
-        dim: false,
-        italic: false,
-        underline: false,
-        inverse: false,
-    };
-    const push = (txt: string) => {
-        const t = txt.replace(ESC_RE, "");
-        if (!t) return;
-        const cls = [
-            st.bold && "ansi-bold",
-            st.dim && "ansi-dim",
-            st.italic && "ansi-italic",
-            st.underline && "ansi-underline",
-            st.inverse && "ansi-inverse",
-            st.fgCls,
-            st.bgCls,
-        ]
-            .filter(Boolean)
-            .join(" ");
-        const style: CSSProperties = {
-            ...(st.fgCol ? { color: st.fgCol } : {}),
-            ...(st.bgCol ? { backgroundColor: st.bgCol } : {}),
-        };
-        out.push({
-            text: t,
-            ...(cls ? { className: cls } : {}),
-            ...(st.fgCol || st.bgCol ? { style } : {}),
+let xtermBundlePromise: Promise<XtermBundle> | null = null;
+function loadXtermBundle(): Promise<XtermBundle> {
+    xtermBundlePromise ??= Promise.all([
+        import("@xterm/xterm"),
+        import("@xterm/addon-fit"),
+        import("@xterm/addon-unicode11"),
+        import("@xterm/addon-web-links"),
+        import("@xterm/xterm/css/xterm.css"),
+    ])
+        .then(([xtermMod, fitMod, uniMod, linksMod]) => ({
+            Terminal: xtermMod.Terminal,
+            FitAddon: fitMod.FitAddon,
+            Unicode11Addon: uniMod.Unicode11Addon,
+            WebLinksAddon: linksMod.WebLinksAddon,
+        }))
+        .catch((err: unknown) => {
+            xtermBundlePromise = null;
+            throw err;
         });
-    };
-    let last = 0;
-    SGR_RE.lastIndex = 0;
-    for (let m = SGR_RE.exec(cleaned); m !== null; m = SGR_RE.exec(cleaned)) {
-        if (m.index > last) push(cleaned.slice(last, m.index));
-        const codes = m[1] ? m[1].split(";").map((p) => (p ? Number(p) : 0)) : [0];
-        for (let i = 0; i < codes.length; i += 1) {
-            const c = codes[i];
-            if (!c || Number.isNaN(c))
-                Object.assign(st, {
-                    fgCls: "",
-                    bgCls: "",
-                    fgCol: "",
-                    bgCol: "",
-                    bold: false,
-                    dim: false,
-                    italic: false,
-                    underline: false,
-                    inverse: false,
-                });
-            else if (c === 1) st.bold = true;
-            else if (c === 2) st.dim = true;
-            else if (c === 3) st.italic = true;
-            else if (c === 4) st.underline = true;
-            else if (c === 7) st.inverse = true;
-            else if (c === 22) {
-                st.bold = false;
-                st.dim = false;
-            } else if (c === 23) st.italic = false;
-            else if (c === 24) st.underline = false;
-            else if (c === 27) st.inverse = false;
-            else if (c === 39) {
-                st.fgCls = "";
-                st.fgCol = "";
-            } else if (c === 49) {
-                st.bgCls = "";
-                st.bgCol = "";
-            } else if (fgCls(c)) {
-                st.fgCls = fgCls(c)!;
-                st.fgCol = "";
-            } else if (bgCls(c)) {
-                st.bgCls = bgCls(c)!;
-                st.bgCol = "";
-            } else if (c === 38 || c === 48) {
-                const isFg = c === 38,
-                    mode = codes[i + 1];
-                const setColor = (cls: string, col: string) => {
-                    if (isFg) {
-                        st.fgCls = cls;
-                        st.fgCol = col;
-                    } else {
-                        st.bgCls = cls;
-                        st.bgCol = col;
-                    }
-                };
-                if (mode === 5 && codes[i + 2] !== undefined) {
-                    const p = codes[i + 2];
-                    if (p >= 0 && p < 16)
-                        setColor(
-                            (isFg
-                                ? fgCls(p < 8 ? 30 + p : 82 + p)
-                                : bgCls(p < 8 ? 40 + p : 92 + p)) ?? "",
-                            "",
-                        );
-                    else setColor("", ansi256(p) ?? "");
-                    i += 2;
-                } else if (mode === 2 && codes[i + 4] !== undefined) {
-                    const cl = (n: number) => Math.max(0, Math.min(255, n || 0));
-                    setColor(
-                        "",
-                        `rgb(${cl(codes[i + 2])}, ${cl(codes[i + 3])}, ${cl(codes[i + 4])})`,
-                    );
-                    i += 4;
-                }
-            }
-        }
-        last = SGR_RE.lastIndex;
-    }
-    if (last < cleaned.length) push(cleaned.slice(last));
-    return out;
+    return xtermBundlePromise;
 }
 
-function AnsiText({ text }: { text: string }) {
-    const segs = useMemo(() => parseAnsiSegments(text), [text]);
-    return (
-        <>
-            {segs.map((s, i) =>
-                s.className || s.style ? (
-                    <span key={i} className={s.className} style={s.style}>
-                        {s.text}
-                    </span>
-                ) : (
-                    <Fragment key={i}>{s.text}</Fragment>
-                ),
-            )}
-        </>
-    );
+function canUseXterm(): boolean {
+    if (typeof window === "undefined" || typeof document === "undefined") return false;
+    if (typeof HTMLCanvasElement === "undefined" || typeof ResizeObserver === "undefined")
+        return false;
+    if (/jsdom/iu.test(window.navigator?.userAgent ?? "")) return false;
+    return true;
+}
+
+const XTERM_PALETTE: ReadonlyArray<readonly [keyof ITheme, string, string]> = [
+    ["background", "#0e1016", "#f4f5f7"],
+    ["black", "#484f58", "#24292f"],
+    ["blue", "#58a6ff", "#0969da"],
+    ["brightBlack", "#6e7681", "#57606a"],
+    ["brightBlue", "#79c0ff", "#218bff"],
+    ["brightCyan", "#56d4dd", "#3192aa"],
+    ["brightGreen", "#56d364", "#1a7f37"],
+    ["brightMagenta", "#d2a8ff", "#a475f9"],
+    ["brightRed", "#ffa198", "#cf222e"],
+    ["brightWhite", "#f0f6fc", "#8c959f"],
+    ["brightYellow", "#e3b341", "#633c01"],
+    ["cursor", "#8ab4ff", "#2563eb"],
+    ["cursorAccent", "#0e1016", "#f4f5f7"],
+    ["cyan", "#39c5cf", "#1b7c83"],
+    ["foreground", "#eef0f5", "#111827"],
+    ["green", "#6dd58c", "#146c3a"],
+    ["magenta", "#bc8cff", "#8250df"],
+    ["red", "#f28b82", "#b3261e"],
+    ["selectionBackground", "rgba(138, 180, 255, 0.28)", "rgba(37, 99, 235, 0.22)"],
+    ["white", "#b1bac4", "#6e7781"],
+    ["yellow", "#f6c177", "#8f5600"],
+];
+
+function resolveXtermTheme(): ITheme {
+    const idx =
+        typeof document !== "undefined" &&
+        document.documentElement.getAttribute("data-theme") === "light"
+            ? 2
+            : 1;
+    return Object.fromEntries(XTERM_PALETTE.map((row) => [row[0], row[idx]])) as ITheme;
 }
 
 const buildWsUrl = (base: string, threadId: string, token?: string): string | undefined => {
@@ -311,12 +158,20 @@ export function TerminalDrawer({
     const [ptyState, setPtyState] = useState<PtyState>("idle");
     const [truePty, setTruePty] = useState(false);
     const [nonce, setNonce] = useState(0);
+    const [xtermReady, setXtermReady] = useState(false);
 
     const outRef = useRef<HTMLDivElement | null>(null);
+    const xtermHostRef = useRef<HTMLDivElement | null>(null);
+    const termRef = useRef<Terminal | null>(null);
+    const fitRef = useRef<FitAddon | null>(null);
     const inRef = useRef<HTMLInputElement | null>(null);
     const wsRef = useRef<WebSocket | null>(null);
     const resizeRef = useRef<{ startY: number; startH: number } | undefined>();
+    const ptyActiveRef = useRef(false);
+    const pendingReplayRef = useRef("");
     const curState = threadId ? (byThread[threadId] ?? EMPTY) : EMPTY;
+
+    ptyActiveRef.current = ptyState === "connected";
 
     const patchThread = useCallback((tid: string, fn: (p: ThreadTermState) => ThreadTermState) => {
         setByThread((prev) => {
@@ -344,6 +199,10 @@ export function TerminalDrawer({
     }, []);
 
     const gridSize = useCallback(() => {
+        const term = termRef.current;
+        if (term && term.cols >= 2 && term.rows >= 2) {
+            return { cols: term.cols, rows: term.rows };
+        }
         const el = outRef.current;
         if (!el || el.clientWidth <= 0 || el.clientHeight <= 0) return { cols: 100, rows: 30 };
         return {
@@ -351,6 +210,143 @@ export function TerminalDrawer({
             rows: Math.max(6, Math.min(120, Math.floor((el.clientHeight - 16) / 18))),
         };
     }, []);
+
+    const useXtermSurface =
+        open && canUseXterm() && Boolean(terminalWsUrl?.trim()) && ptyState !== "fallback";
+
+    useEffect(() => {
+        if (!useXtermSurface) {
+            setXtermReady(false);
+            return undefined;
+        }
+        const container = xtermHostRef.current;
+        if (!container) return undefined;
+        let disposed = false;
+        let term: Terminal | undefined;
+        let fit: FitAddon | undefined;
+        let resizeObserver: ResizeObserver | undefined;
+        let themeObserver: MutationObserver | undefined;
+        let rafId: number | undefined;
+        let dataDisp: { dispose(): void } | undefined;
+        let resizeDisp: { dispose(): void } | undefined;
+
+        void loadXtermBundle()
+            .then(({ Terminal: Xterm, FitAddon: Fit, Unicode11Addon, WebLinksAddon }) => {
+                if (disposed || !xtermHostRef.current) return;
+                try {
+                    term = new Xterm({
+                        allowProposedApi: true,
+                        convertEol: false,
+                        cursorBlink: true,
+                        cursorStyle: "block",
+                        customGlyphs: true,
+                        drawBoldTextInBrightColors: true,
+                        fontFamily: TERMINAL_FONT_FAMILY,
+                        fontSize: 12.5,
+                        lineHeight: 1.2,
+                        scrollback: 10_000,
+                        theme: resolveXtermTheme(),
+                    });
+                    fit = new Fit();
+                    term.loadAddon(fit);
+                    try {
+                        const uni = new Unicode11Addon();
+                        term.loadAddon(uni);
+                        term.unicode.activeVersion = "11";
+                    } catch {
+                        // Fallback to default Unicode version if unsupported.
+                    }
+                    try {
+                        term.loadAddon(new WebLinksAddon());
+                    } catch {
+                        // Ignore in headless environments.
+                    }
+                    term.open(container);
+                    term.attachCustomKeyEventHandler((ev) => {
+                        if (ev.type !== "keydown") return true;
+                        if ((ev.ctrlKey || ev.metaKey) && !ev.altKey) {
+                            const key = ev.key.toLowerCase();
+                            if (key === "c" && (ev.shiftKey || term!.hasSelection())) {
+                                if (term!.hasSelection()) {
+                                    void navigator.clipboard?.writeText(term!.getSelection());
+                                    term!.clearSelection();
+                                    return false;
+                                }
+                                return !ev.shiftKey;
+                            }
+                            if (key === "v") return false;
+                        }
+                        return true;
+                    });
+
+                    termRef.current = term;
+                    fitRef.current = fit;
+                    setXtermReady(true);
+
+                    if (pendingReplayRef.current) {
+                        term.write(pendingReplayRef.current);
+                        pendingReplayRef.current = "";
+                    }
+
+                    let lastCols = -1;
+                    let lastRows = -1;
+                    const reportResize = (cols: number, rows: number) => {
+                        if (cols < 2 || rows < 2 || (cols === lastCols && rows === lastRows))
+                            return;
+                        lastCols = cols;
+                        lastRows = rows;
+                        sendWs({ type: "resize", cols, rows });
+                    };
+                    const syncSize = () => {
+                        if (disposed || !term) return;
+                        try {
+                            fit?.fit();
+                        } catch {
+                            // Ignore fit errors when hidden or zero-sized.
+                        }
+                        reportResize(term.cols, term.rows);
+                    };
+                    syncSize();
+                    rafId = window.requestAnimationFrame(syncSize);
+
+                    dataDisp = term.onData((data) => {
+                        if (ptyActiveRef.current) sendWs({ type: "input", data });
+                    });
+                    resizeDisp = term.onResize(({ cols, rows }) => reportResize(cols, rows));
+
+                    resizeObserver = new ResizeObserver(syncSize);
+                    resizeObserver.observe(container);
+
+                    if (typeof MutationObserver !== "undefined") {
+                        themeObserver = new MutationObserver(() => {
+                            if (term) term.options.theme = resolveXtermTheme();
+                        });
+                        themeObserver.observe(document.documentElement, {
+                            attributes: true,
+                            attributeFilter: ["data-theme"],
+                        });
+                    }
+                } catch {
+                    setXtermReady(false);
+                }
+            })
+            .catch(() => {
+                if (!disposed) setXtermReady(false);
+            });
+
+        return () => {
+            disposed = true;
+            if (rafId !== undefined) window.cancelAnimationFrame(rafId);
+            resizeObserver?.disconnect();
+            themeObserver?.disconnect();
+            dataDisp?.dispose();
+            resizeDisp?.dispose();
+            term?.dispose();
+            if (termRef.current === term) termRef.current = null;
+            if (fitRef.current === fit) fitRef.current = null;
+            setXtermReady(false);
+        };
+    }, [useXtermSurface, sendWs]);
 
     useEffect(() => {
         if (!open || !threadId) {
@@ -369,10 +365,12 @@ export function TerminalDrawer({
             setTruePty(false);
             return undefined;
         }
-        let dead = false,
-            ready = false;
+        let dead = false;
+        let ready = false;
         setPtyState("connecting");
         setTruePty(false);
+        termRef.current?.reset();
+        pendingReplayRef.current = "";
         let ws: WebSocket;
         try {
             ws = new WebSocket(url);
@@ -394,15 +392,34 @@ export function TerminalDrawer({
                 ready = true;
                 setPtyState("connected");
                 setTruePty(msg.pty === true);
+                termRef.current?.reset();
+                pendingReplayRef.current = "";
                 patchThread(threadId, (p) => ({ ...p, ptyOutput: "", exitCode: undefined }));
+                try {
+                    fitRef.current?.fit();
+                } catch {
+                    // Ignore when container not yet sized.
+                }
                 sendWs({ type: "resize", ...gridSize() });
             } else if (msg.type === "output" && typeof msg.data === "string") {
                 const chunk = msg.data;
+                if (termRef.current) {
+                    termRef.current.write(chunk);
+                } else {
+                    const nextPending = pendingReplayRef.current + chunk;
+                    pendingReplayRef.current =
+                        nextPending.length > MAX_PTY_BUFFER
+                            ? nextPending.slice(nextPending.length - MAX_PTY_BUFFER)
+                            : nextPending;
+                }
                 patchThread(threadId, (p) => {
-                    const next = appendPty(p.ptyOutput, chunk);
+                    const next = p.ptyOutput + chunk;
                     return {
                         ...p,
-                        ptyOutput: next.length > 65536 ? next.slice(next.length - 65536) : next,
+                        ptyOutput:
+                            next.length > MAX_PTY_BUFFER
+                                ? next.slice(next.length - MAX_PTY_BUFFER)
+                                : next,
                     };
                 });
             } else if (msg.type === "exit") {
@@ -442,19 +459,6 @@ export function TerminalDrawer({
             }
         };
     }, [open, threadId, terminalWsUrl, terminalToken, nonce, patchThread, gridSize, sendWs]);
-
-    useEffect(() => {
-        if (
-            !open ||
-            ptyState !== "connected" ||
-            !outRef.current ||
-            typeof ResizeObserver === "undefined"
-        )
-            return undefined;
-        const obs = new ResizeObserver(() => sendWs({ type: "resize", ...gridSize() }));
-        obs.observe(outRef.current);
-        return () => obs.disconnect();
-    }, [open, ptyState, gridSize, sendWs]);
 
     const exec = useCallback(
         async (cmdText: string) => {
@@ -523,8 +527,8 @@ export function TerminalDrawer({
     }, [open, threadId, ptyState, pendingScriptCommand, onConsumePendingScript, exec]);
 
     useEffect(() => {
-        if (outRef.current) outRef.current.scrollTop = outRef.current.scrollHeight;
-    }, [curState.entries, curState.ptyOutput]);
+        if (outRef.current && !xtermReady) outRef.current.scrollTop = outRef.current.scrollHeight;
+    }, [curState.entries, curState.ptyOutput, xtermReady]);
     useEffect(() => {
         if (open) inRef.current?.focus();
     }, [open]);
@@ -555,6 +559,8 @@ export function TerminalDrawer({
     if (!open) return null;
     const ptyActive = ptyState === "connected";
     const clearOut = () => {
+        termRef.current?.clear();
+        pendingReplayRef.current = "";
         if (threadId)
             patchThread(threadId, (p) => ({
                 ...p,
@@ -661,78 +667,61 @@ export function TerminalDrawer({
 
             <div
                 ref={outRef}
-                className="terminal-output mono"
+                className={`terminal-output mono${useXtermSurface && xtermReady ? " terminal-output--xterm" : ""}`}
                 dir="ltr"
-                tabIndex={0}
                 role="region"
                 aria-label={t("Terminal output")}
-                onKeyDown={(e: KeyboardEvent<HTMLDivElement>) => {
-                    if (!ptyActive || e.nativeEvent.isComposing || e.keyCode === 229) return;
-                    if (e.ctrlKey && !e.metaKey && !e.altKey) {
-                        const k = e.key.toLowerCase();
-                        if (k === "c" && !window.getSelection?.()?.toString()) {
-                            e.preventDefault();
-                            sendWs({ type: "signal", signal: "SIGINT" });
-                        } else if (k === "d") {
-                            e.preventDefault();
-                            sendWs({ type: "signal", signal: "EOF" });
-                        } else if (k === "l") {
-                            e.preventDefault();
-                            clearOut();
-                        }
-                        return;
-                    }
-                    if (e.metaKey || e.altKey) return;
-                    const seq = KEYS[e.key] ?? (e.key.length === 1 ? e.key : undefined);
-                    if (seq) {
-                        e.preventDefault();
-                        sendWs({ type: "input", data: seq });
-                    }
-                }}
             >
-                {!hasOut ? (
-                    <div className="terminal-placeholder">
-                        {!activeThread
-                            ? t("Select a session to run workspace commands.")
-                            : ptyActive
-                              ? t("Interactive shell connected. Type a command below...")
-                              : t("Run a shell command in this workspace...")}
-                    </div>
-                ) : (
+                {useXtermSurface && (
+                    <div
+                        ref={xtermHostRef}
+                        className="terminal-xterm-host"
+                        onClick={() => termRef.current?.focus()}
+                    />
+                )}
+                {(!useXtermSurface || !xtermReady) && (
                     <>
-                        {curState.ptyOutput && (
-                            <pre className="terminal-pty-stream">
-                                <AnsiText text={curState.ptyOutput} />
-                            </pre>
-                        )}
-                        {curState.entries.map((entry) => (
-                            <div key={entry.id} className="terminal-entry">
-                                <div className="terminal-entry-cmd">
-                                    <span className="terminal-prompt">$</span>
-                                    <span>{entry.command}</span>
-                                    {entry.running ? (
-                                        <Tag variant="blue">{t("running")}</Tag>
-                                    ) : entry.exitCode !== undefined ? (
-                                        <Tag
-                                            variant={entry.exitCode === 0 ? "emerald" : "rose"}
-                                            mono
-                                        >
-                                            {t("exit {code}", { code: entry.exitCode })}
-                                        </Tag>
-                                    ) : null}
-                                </div>
-                                {entry.stdout && (
-                                    <pre className="terminal-stdout">
-                                        <AnsiText text={entry.stdout} />
-                                    </pre>
-                                )}
-                                {entry.stderr && (
-                                    <pre className="terminal-stderr">
-                                        <AnsiText text={entry.stderr} />
-                                    </pre>
-                                )}
+                        {!hasOut ? (
+                            <div className="terminal-placeholder">
+                                {!activeThread
+                                    ? t("Select a session to run workspace commands.")
+                                    : ptyActive
+                                      ? t("Interactive shell connected. Type a command below...")
+                                      : t("Run a shell command in this workspace...")}
                             </div>
-                        ))}
+                        ) : (
+                            <>
+                                {curState.ptyOutput && (
+                                    <pre className="terminal-pty-stream">{curState.ptyOutput}</pre>
+                                )}
+                                {curState.entries.map((entry) => (
+                                    <div key={entry.id} className="terminal-entry">
+                                        <div className="terminal-entry-cmd">
+                                            <span className="terminal-prompt">$</span>
+                                            <span>{entry.command}</span>
+                                            {entry.running ? (
+                                                <Tag variant="blue">{t("running")}</Tag>
+                                            ) : entry.exitCode !== undefined ? (
+                                                <Tag
+                                                    variant={
+                                                        entry.exitCode === 0 ? "emerald" : "rose"
+                                                    }
+                                                    mono
+                                                >
+                                                    {t("exit {code}", { code: entry.exitCode })}
+                                                </Tag>
+                                            ) : null}
+                                        </div>
+                                        {entry.stdout && (
+                                            <pre className="terminal-stdout">{entry.stdout}</pre>
+                                        )}
+                                        {entry.stderr && (
+                                            <pre className="terminal-stderr">{entry.stderr}</pre>
+                                        )}
+                                    </div>
+                                ))}
+                            </>
+                        )}
                     </>
                 )}
                 {ptyState === "exited" && (

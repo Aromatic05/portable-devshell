@@ -242,3 +242,94 @@ test("matchesGlobPattern, extractCommandOrTargetText, evaluatePermissionRules & 
         label: "Allow `mcp_deploy` tool calls",
     });
 });
+
+test("evaluatePermissionRules shell compound-command and subshell guard", () => {
+    const evalR = P.evaluatePermissionRules;
+    const gitOnly = [rule("allow-git", "ds_bash_run", "allow", "git *")];
+    const gitAndNpm = [
+        rule("allow-git", "ds_bash_run", "allow", "git *"),
+        rule("allow-npm", "ds_bash_run", "allow", "npm *"),
+        rule("deny-force", "ds_bash_run", "deny", "git push --force*"),
+    ];
+
+    // Compound chaining must never auto-approve unless EVERY subcommand matches an allow rule
+    for (const dangerous of [
+        "git status && rm -rf /",
+        "git status || rm -rf /",
+        "git status; rm -rf /",
+        "git status | sh",
+        "git status\nrm -rf /",
+        "git status & rm -rf /",
+        "git status &&",
+    ]) {
+        eq(evalR(gitOnly, "ds_bash_run", { command: dangerous }), undefined, dangerous);
+    }
+
+    // Subshells, command substitution, and process substitution never auto-approve via prefix globs
+    for (const subshell of [
+        "git status $(rm -rf /)",
+        "git status `rm -rf /`",
+        'git commit -m "$(whoami)"',
+        'git commit -m "`whoami`"',
+        "(git status)",
+        "git diff <(cat /etc/passwd)",
+        "git status 'unterminated",
+    ]) {
+        eq(evalR(gitOnly, "ds_bash_run", { command: subshell }), undefined, subshell);
+    }
+
+    // Output redirections, heredocs, comments, brace groups, and dynamic command variables never auto-approve
+    for (const hardened of [
+        "git status > ~/.bashrc",
+        "git status >> ~/.bashrc",
+        "git status >| /tmp/pwn",
+        "git status 1> /tmp/out",
+        "git status 2> /tmp/err",
+        "git status &> /tmp/all",
+        "git status >/dev/null/../tmp/pwn",
+        "git status <<EOF\nrm -rf /\nEOF",
+        "git status <<< 'payload'",
+        "git status # trailing comment",
+        "{ git status; rm -rf /; }",
+        "{ git status; }",
+        "CMD=rm; $CMD",
+        'CMD=rm; "$CMD" -rf /',
+        "FOO=1 $CMD status",
+        "git$SUFFIX status",
+    ]) {
+        eq(evalR(gitOnly, "ds_bash_run", { command: hardened }), undefined, hardened);
+        eq(P.analyzeShellCommand(hardened).hasDangerousSubstitution, true, hardened);
+    }
+
+    // All subcommands individually allowed -> allow; quoted literals & benign redirects remain allowed
+    for (const safe of [
+        "git status && git diff",
+        "git status && npm test",
+        "git status; npm run lint",
+        'git commit -m "feat: a && b"',
+        'git commit -m "feat: a > b # not a comment"',
+        "git commit -m '$(whoami)'",
+        "git status 2>&1",
+        "git status 1>&2",
+        "git status >/dev/null",
+        "git status 2>/dev/null",
+        "git status &>/dev/null",
+        "git status > /dev/null 2>&1",
+    ]) {
+        eq(evalR(gitAndNpm, "ds_bash_run", { command: safe }), "allow", safe);
+    }
+
+    // Deny rule matching any chained segment must return deny
+    eq(
+        evalR(gitAndNpm, "ds_bash_run", { command: "git status && git push --force origin main" }),
+        "deny",
+    );
+
+    // Unpatterned tool allow rule still permits compound commands unless denied
+    const unrestricted = [
+        rule("allow-all-bash", "ds_bash_run", "allow"),
+        rule("deny-rm", "ds_bash_run", "deny", "rm *"),
+    ];
+    eq(evalR(unrestricted, "ds_bash_run", { command: "git status && echo ok" }), "allow");
+    eq(evalR(unrestricted, "ds_bash_run", { command: "git status && rm -rf /tmp/x" }), "deny");
+});

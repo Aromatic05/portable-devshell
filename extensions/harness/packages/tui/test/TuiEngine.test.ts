@@ -2,10 +2,10 @@ import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
 import { describe, it } from "node:test";
 import stringWidth from "string-width";
-import * as TS from "../src/TerminalScreen.js";
-import { VtInputParser, type TuiInputEvent } from "../src/InputParser.js";
-import * as CS from "../src/ComposerState.js";
-import { renderMarkdownLines, renderUnifiedDiffLines } from "../src/MarkdownRenderer.js";
+import * as TS from "../src/terminal/TerminalScreen.js";
+import { VtInputParser, type TuiInputEvent } from "../src/interaction/InputParser.js";
+import * as CS from "../src/interaction/ComposerState.js";
+import { renderMarkdownLines, renderUnifiedDiffLines } from "../src/terminal/MarkdownRenderer.js";
 
 const eq: typeof assert.equal = assert.equal;
 const deq: typeof assert.deepEqual = assert.deepEqual;

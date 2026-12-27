@@ -9,7 +9,7 @@ export type TriggerSourceBadge =
     "Harness" | "Provider" | "Repo" | "Project" | "Personal" | "System" | "Plugin";
 export type TriggerAction =
     | "compact"
-    | "spawn"
+    | "handoff"
     | "diff"
     | "memory"
     | "rollback"

@@ -907,6 +907,199 @@ test("Extension WebSocket upgrade proxy handles downstream FIN / EPIPE writes wi
     assert.equal(await health.text(), "ok");
 });
 
+test("Extension WebSocket proxy closes with 1001 and releases generation lease when retirementSignal aborts", async (t) => {
+    const upstreamSockets: WebSocket[] = [];
+    const upstream = await startUpstream(
+        t,
+        (_req, res) => res.end("ok"),
+        (ws) => {
+            upstreamSockets.push(ws);
+            ws.on("message", (m) => ws.send(`echo:${m.toString()}`));
+        },
+    );
+    t.after(() => {
+        for (const ws of upstreamSockets) ws.terminate();
+    });
+
+    const retirement = new AbortController();
+    let addCalls = 0;
+    let removeCalls = 0;
+    const trackedSignal = new Proxy(retirement.signal, {
+        get(target, prop, receiver) {
+            if (prop === "addEventListener") {
+                return (...args: Parameters<AbortSignal["addEventListener"]>) => {
+                    addCalls += 1;
+                    return target.addEventListener(...args);
+                };
+            }
+            if (prop === "removeEventListener") {
+                return (...args: Parameters<AbortSignal["removeEventListener"]>) => {
+                    removeCalls += 1;
+                    return target.removeEventListener(...args);
+                };
+            }
+            const value = Reflect.get(target, prop, target);
+            return typeof value === "function" ? value.bind(target) : value;
+        },
+    });
+
+    let leases = 0;
+    let releases = 0;
+    let resolveCount = 0;
+    const gw = await startGateway(t, {
+        acquireRegistration() {
+            leases += 1;
+            let released = false;
+            return {
+                extensionId: "harness",
+                lease: {
+                    generation: "g1",
+                    retirementSignal: trackedSignal,
+                    release() {
+                        if (released) return;
+                        released = true;
+                        leases -= 1;
+                        releases += 1;
+                    },
+                },
+                registration: {
+                    binding: {
+                        source: {
+                            kind: "endpoint" as const,
+                            resolve: () => {
+                                resolveCount += 1;
+                                return upstream.url;
+                            },
+                        },
+                    },
+                    declaration: { id: "harness", title: "Harness" },
+                    id: "harness",
+                    pointId: "web.applications",
+                },
+            };
+        },
+        listDeclarations: () => [{ extensionId: "harness", generation: "g1", id: "harness" }],
+    });
+    const cookie = await gw.createSession();
+
+    // 1. Normal socket close cleans up retirement abort listener without leaks.
+    const normalWs = await openWs(`ws://127.0.0.1:${gw.port}/web/extensions/harness/ws`, {
+        cookie,
+        origin: gw.baseUrl,
+    });
+    assert.equal(await echoMessage(normalWs, "ping"), "echo:ping");
+    const normalClosed = new Promise<void>((r) => normalWs.once("close", () => r()));
+    normalWs.close();
+    await normalClosed;
+    await waitFor(() => leases === 0 && releases === 1);
+    assert.ok(addCalls > 0);
+    assert.equal(removeCalls, addCalls);
+
+    // 2. Open WebSocket is closed with 1001 and lease is released when generation retires.
+    const retiringWs = await openWs(`ws://127.0.0.1:${gw.port}/web/extensions/harness/ws`, {
+        cookie,
+        origin: gw.baseUrl,
+    });
+    assert.equal(await echoMessage(retiringWs, "before-retire"), "echo:before-retire");
+    assert.equal(leases, 1);
+    const closeCodePromise = new Promise<number>((resolve) => {
+        retiringWs.once("close", (code) => resolve(code));
+    });
+    retirement.abort(new Error("generation retired"));
+    const closeCode = await closeCodePromise;
+    assert.equal(closeCode, 1001);
+    await waitFor(() => leases === 0 && releases === 2);
+    await waitFor(() => upstreamSockets[1]?.readyState === WebSocket.CLOSED);
+
+    // 3. Already-aborted retirementSignal rejects immediately without calling source.resolve().
+    const prevResolves = resolveCount;
+    const failed = await requestUpgradeFailure(`${gw.baseUrl}/web/extensions/harness/ws`, cookie);
+    assert.equal(failed.statusCode, 503);
+    assert.equal(resolveCount, prevResolves);
+    await waitFor(() => leases === 0 && releases === 3);
+});
+
+test("Extension WebSocket upgrade rejects at most once when retirementSignal aborts during source.resolve()", async (t) => {
+    const uncaught: unknown[] = [];
+    const onUncaught = (error: unknown) => uncaught.push(error);
+    process.on("uncaughtException", onUncaught);
+    t.after(() => {
+        process.off("uncaughtException", onUncaught);
+    });
+
+    const upstream = await startUpstream(
+        t,
+        (_req, res) => res.end("ok"),
+        (ws) => ws.on("message", (m) => ws.send(`echo:${m.toString()}`)),
+    );
+
+    for (const mode of ["resolve", "reject"] as const) {
+        const retirement = new AbortController();
+        let leases = 0;
+        let resolveEntered!: () => void;
+        const resolveStarted = new Promise<void>((r) => {
+            resolveEntered = r;
+        });
+        let finishResolve!: (value: URL) => void;
+        let failResolve!: (error: Error) => void;
+        const gw = await startGateway(t, {
+            acquireRegistration() {
+                leases += 1;
+                let released = false;
+                return {
+                    extensionId: "harness",
+                    lease: {
+                        generation: "g1",
+                        retirementSignal: retirement.signal,
+                        release() {
+                            if (released) return;
+                            released = true;
+                            leases -= 1;
+                        },
+                    },
+                    registration: {
+                        binding: {
+                            source: {
+                                kind: "endpoint" as const,
+                                resolve: async () => {
+                                    resolveEntered();
+                                    return await new Promise<URL>((res, rej) => {
+                                        finishResolve = res;
+                                        failResolve = rej;
+                                    });
+                                },
+                            },
+                        },
+                        declaration: { id: "harness", title: "Harness" },
+                        id: "harness",
+                        pointId: "web.applications",
+                    },
+                };
+            },
+            listDeclarations: () => [{ extensionId: "harness", generation: "g1", id: "harness" }],
+        });
+        const cookie = await gw.createSession();
+
+        const upgradePromise = requestUpgradeFailure(
+            `${gw.baseUrl}/web/extensions/harness/ws`,
+            cookie,
+        );
+        await resolveStarted;
+        // Abort retirement while source.resolve() is still pending, then settle source.resolve().
+        retirement.abort(new Error("generation retired mid-resolve"));
+        if (mode === "resolve") finishResolve(upstream.url);
+        else failResolve(new Error("upstream start failed"));
+
+        const res = await upgradePromise;
+        assert.equal(res.statusCode, 503);
+        assert.equal(res.body, "Extension WebSocket unavailable\n");
+        await waitFor(() => leases === 0);
+        await new Promise((r) => setTimeout(r, 20));
+    }
+
+    assert.deepEqual(uncaught, []);
+});
+
 test("hasSameOrigin rejects spoofed X-Forwarded-Host when trustProxy is false, peer is non-loopback, or non-loopback publicBaseUrl is set", () => {
     const spoofHeaders = {
         host: "127.0.0.1:8080",

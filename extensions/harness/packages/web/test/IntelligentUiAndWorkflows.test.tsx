@@ -1,13 +1,12 @@
 import type * as C from "@portable-devshell/harness-contracts";
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { ChatComposer, type ChatComposerProps } from "../src/components/chat/ChatComposer.js";
+import { ChatComposer } from "../src/components/chat/ChatComposer.js";
 import { ChatView } from "../src/components/chat/ChatView.js";
 import { StepItemView } from "../src/components/chat/StepItemView.js";
 import { clearUiRenderStateCache, UiRenderView } from "../src/components/chat/UiRenderView.js";
 import { DiffPanel } from "../src/components/inspector/DiffPanel.js";
 import { Sidebar } from "../src/components/sidebar/Sidebar.js";
-import { setLocale } from "../src/lib/i18n.js";
 import {
     byId,
     click,
@@ -15,21 +14,26 @@ import {
     clickId,
     clickRole,
     createMockHarnessClient,
+    DIFF_FILE,
+    hasId,
     hasTexts,
     idHas,
     keyDown,
     makeChatViewProps,
-    makeDriver,
+    makeComposerProps,
     makeSidebarProps,
     makeThread,
+    makeThreadDetail,
     makeTurn,
     mockClipboard,
     msgStep,
+    noId,
+    noText,
     NOW,
-    PATCH_TEXT,
     renderHarnessApp,
     toolStep,
     typeIn,
+    withLocale,
 } from "./WebTestSupport.js";
 
 const makeUiItem = (spec: C.UiRenderSpec, id = "ui-1"): C.UiRenderStepItem => ({
@@ -42,28 +46,28 @@ const makeUiItem = (spec: C.UiRenderSpec, id = "ui-1"): C.UiRenderStepItem => ({
     spec,
 });
 
-const makeComposerProps = (o?: Partial<ChatComposerProps>): ChatComposerProps => ({
-    draftKey: "t-comp",
-    disabled: false,
-    isRunning: false,
-    canSteer: true,
-    drivers: [makeDriver()],
-    favoriteModels: [],
-    selectedDriverId: "drv-native",
-    approvalProfile: "supervised",
-    executionMode: "local-hybrid",
-    instanceName: "local",
-    leftActionLabel: "Spawn",
-    onLeftAction: vi.fn(),
-    onSelectModel: vi.fn(),
-    onToggleFavoriteModel: vi.fn(),
-    onChangeReasoningEffort: vi.fn(),
-    onChangeApprovalProfile: vi.fn(),
-    onChangeExecutionMode: vi.fn(),
-    onOpenProvidersSettings: vi.fn(),
-    onSend: vi.fn(),
-    onAbort: vi.fn(),
-    ...o,
+const mkOpts = (pairs: readonly [string, string][]) =>
+    pairs.map(([value, label]) => ({ value, label }));
+const mkBtn = (label: string, action: C.UiAction, variant?: "primary"): C.UiNode => ({
+    type: "button",
+    label,
+    action,
+    ...(variant ? { variant } : {}),
+});
+const mkChart = (
+    chartType: "bar" | "donut",
+    title: string,
+    labels: string[],
+    name: string,
+    values: number[],
+    unit?: string,
+): C.UiNode => ({
+    type: "chart",
+    chartType,
+    title,
+    labels,
+    series: [{ name, values }],
+    ...(unit ? { unit } : {}),
 });
 
 describe("Intelligent UI renderer (UiRenderView)", () => {
@@ -71,6 +75,51 @@ describe("Intelligent UI renderer (UiRenderView)", () => {
 
     it("renders all 18 primitives plus sandbox visual, evaluates expressions, and sends interpolated prompts", () => {
         const onSendPrompt = vi.fn();
+        const controlChildren: C.UiNode[] = [
+            { type: "slider", label: "Node Count", bind: "nodes", min: 1, max: 10, unit: "x" },
+            { type: "input", label: "Label", bind: "note", placeholder: "Enter label" },
+            {
+                type: "select",
+                label: "Environment",
+                bind: "env",
+                variant: "dropdown",
+                options: mkOpts([
+                    ["dev", "Dev"],
+                    ["prod", "Prod"],
+                ]),
+            },
+            {
+                type: "select",
+                label: "Tier",
+                bind: "tier",
+                variant: "segmented",
+                options: mkOpts([
+                    ["std", "Std"],
+                    ["pro", "Pro"],
+                ]),
+            },
+            { type: "checkbox", label: "Auto-scale", bind: "autoscaling", variant: "toggle" },
+            { type: "checkbox", label: "Enable alerts", bind: "enabled", variant: "checkbox" },
+            { type: "text", text: "Alerts ON", visible: "enabled == true" },
+        ];
+        const dataChildren: C.UiNode[] = [
+            {
+                type: "table",
+                searchable: true,
+                sortable: true,
+                columns: [
+                    { key: "svc", label: "Service" },
+                    { key: "lat", label: "Latency", align: "right" },
+                    { key: "st", label: "Status", badge: true },
+                ],
+                rows: [
+                    { svc: "api", lat: 120, st: "ok" },
+                    { svc: "db", lat: 45, st: "ok" },
+                ],
+            },
+            mkChart("bar", "Latency Chart", ["api", "db"], "p95", [120, 45], "ms"),
+            mkChart("donut", "Share", ["A", "B"], "share", [70, 30]),
+        ];
         const item = makeUiItem({
             title: "Capacity Planner",
             summary: "Target: {{nodes}} nodes",
@@ -127,94 +176,8 @@ describe("Intelligent UI renderer (UiRenderView)", () => {
                         type: "tabs",
                         defaultTab: "t1",
                         tabs: [
-                            {
-                                id: "t1",
-                                label: "Controls",
-                                children: [
-                                    {
-                                        type: "slider",
-                                        label: "Node Count",
-                                        bind: "nodes",
-                                        min: 1,
-                                        max: 10,
-                                        unit: "x",
-                                    },
-                                    {
-                                        type: "input",
-                                        label: "Label",
-                                        bind: "note",
-                                        placeholder: "Enter label",
-                                    },
-                                    {
-                                        type: "select",
-                                        label: "Environment",
-                                        bind: "env",
-                                        variant: "dropdown",
-                                        options: [
-                                            { value: "dev", label: "Dev" },
-                                            { value: "prod", label: "Prod" },
-                                        ],
-                                    },
-                                    {
-                                        type: "select",
-                                        label: "Tier",
-                                        bind: "tier",
-                                        variant: "segmented",
-                                        options: [
-                                            { value: "std", label: "Std" },
-                                            { value: "pro", label: "Pro" },
-                                        ],
-                                    },
-                                    {
-                                        type: "checkbox",
-                                        label: "Auto-scale",
-                                        bind: "autoscaling",
-                                        variant: "toggle",
-                                    },
-                                    {
-                                        type: "checkbox",
-                                        label: "Enable alerts",
-                                        bind: "enabled",
-                                        variant: "checkbox",
-                                    },
-                                    { type: "text", text: "Alerts ON", visible: "enabled == true" },
-                                ],
-                            },
-                            {
-                                id: "t2",
-                                label: "Data",
-                                children: [
-                                    {
-                                        type: "table",
-                                        searchable: true,
-                                        sortable: true,
-                                        columns: [
-                                            { key: "svc", label: "Service" },
-                                            { key: "lat", label: "Latency", align: "right" },
-                                            { key: "st", label: "Status", badge: true },
-                                        ],
-                                        rows: [
-                                            { svc: "api", lat: 120, st: "ok" },
-                                            { svc: "db", lat: 45, st: "ok" },
-                                        ],
-                                    },
-                                    {
-                                        type: "chart",
-                                        chartType: "bar",
-                                        title: "Latency Chart",
-                                        labels: ["api", "db"],
-                                        series: [{ name: "p95", values: [120, 45] }],
-                                        unit: "ms",
-                                    },
-                                    {
-                                        type: "chart",
-                                        chartType: "donut",
-                                        title: "Share",
-                                        labels: ["A", "B"],
-                                        series: [{ name: "share", values: [70, 30] }],
-                                    },
-                                ],
-                            },
+                            { id: "t1", label: "Controls", children: controlChildren },
+                            { id: "t2", label: "Data", children: dataChildren },
                         ],
                     },
                     {
@@ -247,21 +210,16 @@ describe("Intelligent UI renderer (UiRenderView)", () => {
                         type: "box",
                         direction: "row",
                         children: [
-                            {
-                                type: "button",
-                                label: "Double",
-                                action: { type: "set", key: "nodes", expr: "nodes * 2" },
-                            },
-                            {
-                                type: "button",
-                                label: "Apply Plan",
-                                variant: "primary",
-                                action: {
+                            mkBtn("Double", { type: "set", key: "nodes", expr: "nodes * 2" }),
+                            mkBtn(
+                                "Apply Plan",
+                                {
                                     type: "send",
                                     prompt: "Scale {{env}} to {{nodes}} nodes ({{tier}})",
                                 },
-                            },
-                            { type: "button", label: "Reset", action: { type: "reset" } },
+                                "primary",
+                            ),
+                            mkBtn("Reset", { type: "reset" }),
                         ],
                     },
                 ],
@@ -270,23 +228,23 @@ describe("Intelligent UI renderer (UiRenderView)", () => {
 
         render(<UiRenderView item={item} onSendPrompt={onSendPrompt} />);
         hasTexts(undefined, "Capacity Planner", "$200", "item:alpha", "item:beta");
-        expect(screen.queryByText("Alerts ON")).not.toBeInTheDocument();
+        noText("Alerts ON");
 
         typeIn(screen.getByRole("slider", { name: "Node Count" }), "6");
-        expect(screen.getByText("$300")).toBeInTheDocument();
+        hasTexts(undefined, "$300");
 
         click(screen.getByLabelText("Enable alerts"));
-        expect(screen.getByText("Alerts ON")).toBeInTheDocument();
+        hasTexts(undefined, "Alerts ON");
 
         clickBtn("Apply Plan");
         expect(onSendPrompt).toHaveBeenCalledWith("Scale prod to 6 nodes (pro)");
 
         clickRole("tab", "Data");
-        expect(screen.getByText("Latency Chart")).toBeInTheDocument();
+        hasTexts(undefined, "Latency Chart");
         typeIn(screen.getByLabelText("Filter table"), "db");
         const table = screen.getByRole("table");
-        expect(within(table).getByText("db")).toBeInTheDocument();
-        expect(within(table).queryByText("api")).not.toBeInTheDocument();
+        hasTexts(table, "db");
+        noText("api", table);
 
         const frame = screen.getByTitle("Mini SVG");
         expect(frame.tagName).toBe("IFRAME");
@@ -415,26 +373,16 @@ describe("ChatView turn actions (Edit from here, Fork from here, Load earlier, A
                 {...makeChatViewProps({
                     activeThread: thread,
                     allThreads: [thread],
-                    threadDetail: {
+                    threadDetail: makeThreadDetail({
                         seq: 10,
-                        eventLogId: "log-1",
                         turns: [makeTurn({ id: "turn-1", checkpointRef: "chk-1" })],
-                        queuedTurns: [],
                         items: [
                             msgStep("user_message", "u-1", "Original prompt", 1),
                             msgStep("assistant_message", "a-1", "Assistant answer", 2),
                         ],
-                        diff: [],
-                        diffComments: [],
-                        permissionRules: [],
-                        availableCommands: [],
-                        pendingQuestions: [],
-                        triggers: [],
-                        channelBindings: [],
-                        planSteps: [],
                         hasMoreItems: true,
                         oldestItemSeq: 1,
-                    },
+                    }),
                     onForkThread,
                     onEditAndResend,
                     onLoadOlderItems,
@@ -446,7 +394,7 @@ describe("ChatView turn actions (Edit from here, Fork from here, Load earlier, A
         clickId("load-older-items-btn");
         expect(onLoadOlderItems).toHaveBeenCalledWith("t-main", 1);
 
-        expect(byId("usage-limit-banner")).toBeInTheDocument();
+        hasId("usage-limit-banner");
         click(screen.getByLabelText("Auto-resume"));
         expect(onToggleAutoResume).toHaveBeenCalledWith("t-main", true);
 
@@ -456,7 +404,7 @@ describe("ChatView turn actions (Edit from here, Fork from here, Load earlier, A
         clickId("user-edit-from-here-btn");
         expect(screen.getByRole("button", { name: "Restore files too" })).toBeDisabled();
         clickBtn("Keep files (conversation only)");
-        expect(byId("composer-edit-banner")).toBeInTheDocument();
+        hasId("composer-edit-banner");
         const ta = screen.getByLabelText("Message prompt") as HTMLTextAreaElement;
         expect(ta.value).toBe("Original prompt");
         typeIn(ta, "Edited prompt");
@@ -507,8 +455,7 @@ describe("Sidebar grouping, Settle & Undo Toast", () => {
             }),
         );
         const threads = [makeThread({ id: "t-active", title: "Active Work" }), ...settledThreads];
-        setLocale("zh-CN");
-        try {
+        withLocale("zh-CN", () => {
             render(
                 <Sidebar
                     {...makeSidebarProps({
@@ -552,11 +499,9 @@ describe("Sidebar grouping, Settle & Undo Toast", () => {
 
             // Escape returns to Projects tree
             keyDown(window, "Escape");
-            expect(screen.queryByTestId("sidebar-settled-panel")).not.toBeInTheDocument();
-            expect(byId("sidebar-projects-header")).toBeInTheDocument();
-        } finally {
-            setLocale("en");
-        }
+            noId("sidebar-settled-panel");
+            hasId("sidebar-projects-header");
+        });
     });
 
     it("settles a thread via quick button or context menu and undoes via 5-second Undo Toast", async () => {
@@ -591,15 +536,7 @@ describe("DiffPanel AI commit message, Push, Create PR, and Copy file path", () 
             <DiffPanel
                 threadId="t-main"
                 client={client}
-                files={[
-                    {
-                        path: "src/App.tsx",
-                        status: "modified",
-                        additions: 2,
-                        deletions: 1,
-                        patch: PATCH_TEXT,
-                    },
-                ]}
+                files={[DIFF_FILE]}
                 comments={[]}
                 onRefreshDiff={vi.fn()}
                 onRefreshDiffAndVcs={vi.fn()}

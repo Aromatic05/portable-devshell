@@ -16,7 +16,10 @@ async function subscriber(id: string, consume: boolean) {
     const up = new PassThrough(),
         down = new PassThrough();
     const opener = new FrameProtocol(new StreamChannel(down, up), { role: "opener" });
-    const acceptor = new FrameProtocol(new StreamChannel(up, down), { role: "acceptor" });
+    const acceptor = new FrameProtocol(new StreamChannel(up, down), {
+        role: "acceptor",
+        receiveWindow: 256 * 1024,
+    });
     const opening = opener.open("envelope");
     const request = await acceptor.nextOpen();
     assert.ok(request);

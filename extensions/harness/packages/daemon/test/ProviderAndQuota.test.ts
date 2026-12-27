@@ -1,6 +1,7 @@
-import { mkdir, mkdtemp, readdir, readFile, rm, stat, symlink, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { describe, it } from "node:test";
 
 import type { DriverInstanceConfig, DriverStatusEntry } from "@portable-devshell/harness-contracts";
@@ -14,7 +15,6 @@ import {
     MAX_SKILL_FILE_BYTES,
     MAX_SKILL_INJECT_BYTES,
     MIN_USAGE_COOLDOWN_MS,
-    OrchestratorError,
     SkillScanner,
     UsageQuotaManager,
     computeDriverStatusesDigest,
@@ -33,7 +33,9 @@ import {
     deq,
     eq,
     gate,
+    isOrchCode,
     mkAllDrivers,
+    mkFiles,
     mkWin,
     ok,
     rejects,
@@ -44,12 +46,15 @@ import {
 const ORDER = ["native-default", "codex-cli", "claude-cli", "agy-acp", "acp-generic"];
 
 describe("Provider Status, Driver Ordering, Usage Quota & Skill Scanner", () => {
-    it("1. Driver seeding (agy-acp), stock-mock upgrade, deterministic order, disabled reject, & real-driver preference", async (t) => {
+    it("1. Driver seeding (agy-acp), env protocol selection, legacy mock row migration, deterministic order, disabled reject, & driver preference", async (t) => {
         const dir = await mkdtemp(join(tmpdir(), "harness-prov-order-"));
         const dbPath = join(dir, "harness.db");
         const s1 = new EventStore({ dbPath, env: {} });
         const initCfgs = s1.listDriverConfigs();
-        eq(initCfgs[0]?.apiProtocol, "mock");
+        deq(
+            [initCfgs[0]?.apiProtocol, initCfgs[0]?.model, initCfgs[0]?.models],
+            ["openai-responses", undefined, undefined],
+        );
         deq(
             initCfgs.map((c) => c.id),
             ORDER,
@@ -57,13 +62,19 @@ describe("Provider Status, Driver Ordering, Usage Quota & Skill Scanner", () => 
         const agy = s1.getDriverConfig("agy-acp");
         ok(agy && agy.command === "agy" && agy.enabled && agy.args?.[0] === "acp");
         s1.close();
+        const gemStore = new EventStore({ dbPath: ":memory:", env: { GEMINI_API_KEY: "gem-key" } });
+        eq(gemStore.getDriverConfig("native-default")?.apiProtocol, "google-gemini");
+        eq(gemStore.getDriverConfig("native-default")?.model, undefined);
+        gemStore.close();
         const h = await createDaemonHarness(t, {
             dbPath,
             dataDir: join(dir, "data"),
-            env: { AROMATIC_API_KEY: "test-key" },
+            env: { ANTHROPIC_API_KEY: "test-key" },
         });
-        eq(h.cfg("native-default")?.apiProtocol, "openai-responses");
-        eq(h.cfg("native-default")?.name, "Native (Aromatic)");
+        eq(h.cfg("native-default")?.apiProtocol, "anthropic-messages");
+        eq(h.cfg("native-default")?.name, "Native Agent (Default)");
+        eq(h.cfg("native-default")?.model, undefined);
+        eq(h.cfg("native-default")?.models, undefined);
         eq(orderDriverConfigs([...h.store.listDriverConfigs()].reverse())[0]?.id, "native-default");
         deq(
             orderDriverStatuses([...(await h.orch.getDriverStatuses())].reverse()).map(
@@ -72,31 +83,31 @@ describe("Provider Status, Driver Ordering, Usage Quota & Skill Scanner", () => 
             ORDER,
         );
         const pid = await h.mkProj("Ord", dir);
-        await rejects(
-            () => h.mkT(pid, "acp-generic"),
-            (e: unknown) => e instanceof OrchestratorError && e.code === "driver.disabled",
-        );
+        await rejects(() => h.mkT(pid, "acp-generic"), isOrchCode("driver.disabled"));
         const mkDef = (x: typeof h, p: string) =>
             x.run<{ threadId: string }>({ type: "thread.create", projectId: p });
         eq(h.th((await mkDef(h, pid)).threadId)?.driverInstanceId, "native-default");
-        const customDb = join(dir, "custom.db");
+        const customDb = join(dir, "legacy.db");
         const cs1 = new EventStore({ dbPath: customDb, env: {} });
-        cs1.upsertDriverConfig({
-            id: "native-default",
-            name: "My Custom Mock",
-            driver: "native",
-            enabled: true,
-            apiProtocol: "mock",
-            model: "native-mock",
-        });
         cs1.close();
-        const cs2 = new EventStore({ dbPath: customDb, env: { AROMATIC_API_KEY: "test-key" } });
+        const rawDb = new DatabaseSync(customDb);
+        rawDb.prepare("UPDATE drivers SET config_json = ? WHERE id = 'native-default'").run(
+            JSON.stringify({
+                id: "native-default",
+                name: "Legacy Custom Native",
+                driver: "native",
+                enabled: true,
+                apiProtocol: "mock",
+                model: "native-mock",
+                models: ["native-mock", "gpt-5.4"],
+            }),
+        );
+        rawDb.close();
+        const cs2 = new EventStore({ dbPath: customDb, env: { OPENAI_API_KEY: "test-key" } });
+        const migrated = cs2.getDriverConfig("native-default");
         deq(
-            [
-                cs2.getDriverConfig("native-default")?.name,
-                cs2.getDriverConfig("native-default")?.apiProtocol,
-            ],
-            ["My Custom Mock", "mock"],
+            [migrated?.name, migrated?.apiProtocol, migrated?.model, migrated?.models],
+            ["Legacy Custom Native", "openai-responses", undefined, ["gpt-5.4"]],
         );
         cs2.close();
         let codexOk = true;
@@ -336,6 +347,23 @@ describe("Provider Status, Driver Ordering, Usage Quota & Skill Scanner", () => 
             await readFile(h4.orch.providerStatus.getCacheFilePath("native-default"), "utf8"),
         ) as DriverStatusEntry;
         ok(natCache.models?.some((m) => m.id === "native-pro"));
+
+        // Preserves live-discovered contextWindow when later discovery omits contextWindow or refreshModels returns heuristic
+        await h4.orch.providerStatus.mergeDiscoveredMetadata("agy-acp", {
+            models: [{ id: "gemini-4-neon", label: "Gemini Neon" }],
+            contextWindow: 512_000,
+            activeModelId: "gemini-4-neon",
+        });
+        eq(h4.st("agy-acp")?.models?.find((m) => m.id === "gemini-4-neon")?.contextWindow, 512_000);
+        await h4.orch.providerStatus.mergeDiscoveredMetadata("agy-acp", {
+            models: [{ id: "gemini-4-neon", label: "Gemini Neon" }],
+        });
+        eq(h4.st("agy-acp")?.models?.find((m) => m.id === "gemini-4-neon")?.contextWindow, 512_000);
+        acpCold.onRefreshModels = async () => [
+            { id: "gemini-4-neon", label: "Gemini Neon", contextWindow: 1_000_000 },
+        ];
+        await h4.orch.providerStatus.refreshModels("agy-acp");
+        eq(h4.st("agy-acp")?.models?.find((m) => m.id === "gemini-4-neon")?.contextWindow, 512_000);
     });
 
     it("3. UsageQuotaManager anti-spam: 15m floor, 30m default, hash, 0o600 cache, restart/sibling cooldown, single-flight, 429 backoff, passive precedence & Orchestrator", async (t) => {
@@ -539,62 +567,91 @@ describe("Provider Status, Driver Ordering, Usage Quota & Skill Scanner", () => 
             join(dir, "project-b"),
             join(dir, "outside"),
         ];
-        const folded = parseSkillFrontmatter(
-            '---\nname: "auth-debug"\ndescription: >\n  Debug OAuth2: token\n  and expiry.\nargument-hint: "<ep>"\n---\n# B',
-        );
-        deq(
-            [folded.name, folded.description, folded.argumentHint, folded.userInvocable],
-            ["auth-debug", "Debug OAuth2: token and expiry.", "<ep>", true],
-        );
-        const lit = parseSkillFrontmatter(
-            "---\nname: ml\ndescription: |\n  L1: a\n  L2: b\nuser-invocable: false\n---",
-        );
-        deq([lit.description, lit.userInvocable], ["L1: a\nL2: b", false]);
-        eq(
-            parseSkillFrontmatter("---\nname: q\ndescription: Use when: fixing lint: errors\n---")
-                .description,
-            "Use when: fixing lint: errors",
-        );
-        deq(
-            extractSkillTokens(
-                "Spent $100 at https://ex.com:8080/p; run $code-review, :deploy-check, ($v1.2-audit).",
-            ),
-            ["code-review", "deploy-check", "v1.2-audit"],
-        );
-        deq(extractSkillTokens("Costs $500, visit https://google.com"), []);
-        deq(extractSkillTokens("请用/skill:review-pr、$lint-fix，以及:test-runner！"), [
-            "review-pr",
-            "lint-fix",
-            "test-runner",
-        ]);
-        const writeSkill = async (root: string, name: string, body: string, meta = "") => {
-            await mkdir(join(root, name), { recursive: true });
-            await writeFile(
-                join(root, name, "SKILL.md"),
-                `---\nname: ${name}\n${meta}---\n${body}`,
-                "utf8",
-            );
-        };
-        const sk = (base: string, sub: string) => join(base, sub, "skills");
-        for (const [r, n, b, m] of [
-            [sk(fakeHome, ".devshell"), "sys-diag", "Run sys diag."],
-            [sk(fakeHome, ".claude"), "claude-helper", "C."],
-            [sk(fakeHome, ".codex"), "codex-helper", "X."],
-            [join(fakeHome, ".gemini", "config", "skills"), "gemini-cfg", "G."],
-            [join(fakeHome, ".gemini", "antigravity-cli", "skills"), "agy-helper", "A."],
-            [sk(projA, ".agents"), "code-review", "1. Check types"],
-            [sk(projA, ".agent"), "alt-repo-skill", "Alt."],
-            [sk(projA, ".claude"), "proj-claude", "Proj Claude."],
-            [sk(projA, ".gemini"), "proj-gemini", "PG."],
-            [sk(projA, ".agents"), "hidden-internal", "H.", "user-invocable: false\n"],
-            [sk(projA, ".agents"), "too-big", "A".repeat(MAX_SKILL_FILE_BYTES + 512)],
-            [sk(projA, ".agents"), "large-skill", "X".repeat(MAX_SKILL_INJECT_BYTES + 4096)],
-            [sk(projA, ".agents"), "skill-four", "4th."],
+        for (const [md, exp] of [
+            [
+                '---\nname: "auth-debug"\ndescription: >\n  Debug OAuth2: token\n  and expiry.\nargument-hint: "<ep>"\n---\n# B',
+                {
+                    name: "auth-debug",
+                    description: "Debug OAuth2: token and expiry.",
+                    argumentHint: "<ep>",
+                    userInvocable: true,
+                },
+            ],
+            [
+                "---\nname: ml\ndescription: |\n  L1: a\n  L2: b\nuser-invocable: false\n---",
+                { name: "ml", description: "L1: a\nL2: b", userInvocable: false },
+            ],
+            [
+                "---\nname: q\ndescription: Use when: fixing lint: errors\n---",
+                { name: "q", description: "Use when: fixing lint: errors", userInvocable: true },
+            ],
+            [
+                '---\nname: deploy-check # skill name\ndescription: "Handle #42 issues cleanly" # inline comment\nuser-invocable: true # visible\ntags:\n  - ops\n  - release\nallowed-tools: [bash_run, file_read]\n---\n# Body',
+                {
+                    name: "deploy-check",
+                    description: "Handle #42 issues cleanly",
+                    userInvocable: true,
+                    tags: ["ops", "release"],
+                    allowedTools: ["bash_run", "file_read"],
+                },
+            ],
+            [
+                "---\nname: hidden\nuser-invocable: false # hidden\n---",
+                { name: "hidden", userInvocable: false },
+            ],
+            ["---\nname: [unclosed\n---", { userInvocable: true }],
         ] as const)
-            await writeSkill(r, n, b, m);
-        await writeSkill(outside, "ext-skill", "body");
-        await mkdir(sk(fakeHome, ".agents"), { recursive: true });
-        await symlink(join(outside, "ext-skill"), join(sk(fakeHome, ".agents"), "evil-sym"));
+            deq(parseSkillFrontmatter(md), exp);
+        for (const [txt, exp] of [
+            [
+                "Spent $100 at https://ex.com:8080/p; run $code-review, :deploy-check, ($v1.2-audit).",
+                ["code-review", "deploy-check", "v1.2-audit"],
+            ],
+            ["Costs $500, visit https://google.com", []],
+            [
+                "请用/skill:review-pr、$lint-fix，以及:test-runner！",
+                ["review-pr", "lint-fix", "test-runner"],
+            ],
+        ] as const)
+            deq(extractSkillTokens(txt), [...exp]);
+        const skillDoc = (name: string, body: string, meta = "") =>
+            `---\nname: ${name}\n${meta}---\n${body}`;
+        await mkFiles(dir, {
+            ...Object.fromEntries(
+                (
+                    [
+                        ["home/.devshell/skills", "sys-diag", "Run sys diag."],
+                        ["home/.claude/skills", "claude-helper", "C."],
+                        ["home/.codex/skills", "codex-helper", "X."],
+                        ["home/.gemini/config/skills", "gemini-cfg", "G."],
+                        ["home/.gemini/antigravity-cli/skills", "agy-helper", "A."],
+                        ["project-a/.agents/skills", "code-review", "1. Check types"],
+                        ["project-a/.agent/skills", "alt-repo-skill", "Alt."],
+                        ["project-a/.claude/skills", "proj-claude", "Proj Claude."],
+                        ["project-a/.gemini/skills", "proj-gemini", "PG."],
+                        [
+                            "project-a/.agents/skills",
+                            "hidden-internal",
+                            "H.",
+                            "user-invocable: false\n",
+                        ],
+                        [
+                            "project-a/.agents/skills",
+                            "too-big",
+                            "A".repeat(MAX_SKILL_FILE_BYTES + 512),
+                        ],
+                        [
+                            "project-a/.agents/skills",
+                            "large-skill",
+                            "X".repeat(MAX_SKILL_INJECT_BYTES + 4096),
+                        ],
+                        ["project-a/.agents/skills", "skill-four", "4th."],
+                        ["outside", "ext-skill", "body"],
+                    ] as const
+                ).map(([base, n, b, m]) => [`${base}/${n}/SKILL.md`, skillDoc(n, b, m)]),
+            ),
+            "home/.agents/skills/evil-sym": { symlink: join(outside, "ext-skill") },
+        });
         const scanner = new SkillScanner({ homeDir: fakeHome });
         ok(
             !scanner

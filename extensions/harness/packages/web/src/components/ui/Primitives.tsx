@@ -2,12 +2,15 @@ import type * as C from "@portable-devshell/harness-contracts";
 import {
     useCallback,
     useEffect,
+    useLayoutEffect,
     useMemo,
     useRef,
     useState,
     type ButtonHTMLAttributes,
+    type CSSProperties,
     type DependencyList,
     type ReactNode,
+    type RefObject,
 } from "react";
 import * as Fmt from "../../lib/format.js";
 import { t, useI18n } from "../../lib/i18n.js";
@@ -123,6 +126,11 @@ export function useDebouncedQuery<T>(
     return { data, loading, error, reload };
 }
 
+export const copyClip = (text: string) => {
+    if (typeof navigator !== "undefined" && navigator.clipboard)
+        void navigator.clipboard.writeText(text).catch(() => {});
+};
+
 export function useCopyFeedback(resetMs = 1600) {
     const [copied, setCopied] = useState(false);
     const timer = useRef<number | null>(null);
@@ -134,8 +142,7 @@ export function useCopyFeedback(resetMs = 1600) {
     );
     const copy = useCallback(
         (text: string) => {
-            if (typeof navigator !== "undefined" && navigator.clipboard)
-                void navigator.clipboard.writeText(text).catch(() => {});
+            copyClip(text);
             setCopied(true);
             if (timer.current !== null) window.clearTimeout(timer.current);
             timer.current = window.setTimeout(() => setCopied(false), resetMs);
@@ -144,6 +151,339 @@ export function useCopyFeedback(resetMs = 1600) {
     );
     return { copied, copy };
 }
+
+export interface UseDismissibleOptions {
+    ref: RefObject<HTMLElement | null>;
+    extraRefs?: readonly RefObject<HTMLElement | null>[];
+    ignoreSelector?: string;
+    capture?: boolean;
+    event?: "mousedown" | "pointerdown";
+    escape?: boolean | ((e: globalThis.KeyboardEvent) => boolean | void);
+    escapeCapture?: boolean;
+    preventDefault?: boolean;
+}
+
+export function useDismissible(open: boolean, onClose: () => void, opts: UseDismissibleOptions) {
+    const refs = useRef({ onClose, opts });
+    refs.current = { onClose, opts };
+    const {
+        ref,
+        ignoreSelector,
+        capture = false,
+        event = "mousedown",
+        escapeCapture = false,
+    } = opts;
+    const escEnabled = opts.escape !== false;
+
+    useEffect(() => {
+        if (!open) return undefined;
+        const target = capture || event === "pointerdown" ? document : window;
+        const onOut = (e: Event) => {
+            const node = e.target as Node | null;
+            if (ignoreSelector && node instanceof Element && node.closest(ignoreSelector)) return;
+            const path = typeof e.composedPath === "function" ? e.composedPath() : undefined;
+            const all = [ref, ...(refs.current.opts.extraRefs ?? [])];
+            if (
+                !all.some(
+                    (r) =>
+                        r.current &&
+                        ((node && r.current.contains(node)) || path?.includes(r.current)),
+                )
+            )
+                refs.current.onClose();
+        };
+        const onKey = (e: Event) => {
+            const ke = e as globalThis.KeyboardEvent;
+            if (ke.isComposing || ke.keyCode === 229 || ke.key !== "Escape") return;
+            const esc = refs.current.opts.escape;
+            if (typeof esc === "function") {
+                esc(ke);
+                return;
+            }
+            if (refs.current.opts.preventDefault !== false) ke.preventDefault();
+            ke.stopPropagation();
+            refs.current.onClose();
+        };
+        target.addEventListener(event, onOut, capture);
+        if (escEnabled) window.addEventListener("keydown", onKey, escapeCapture);
+        return () => {
+            target.removeEventListener(event, onOut, capture);
+            if (escEnabled) window.removeEventListener("keydown", onKey, escapeCapture);
+        };
+    }, [open, ref, ignoreSelector, capture, event, escEnabled, escapeCapture]);
+}
+
+export const ESC_BLOCKING_OVERLAY_SEL =
+    '.ui-dialog, [role="dialog"], [role="menu"], .find-bar, .popover-menu-panel, .trigger-popover, .step-edit-choice';
+
+export function useEscapeGuard(
+    active: boolean,
+    onEscape: () => boolean | void,
+    opts?: { allowEditableSelector?: string; extraBlockingSelector?: string },
+) {
+    const fnRef = useRef(onEscape);
+    fnRef.current = onEscape;
+    const { allowEditableSelector: allowSel, extraBlockingSelector: extraSel } = opts ?? {};
+    useEffect(() => {
+        if (!active) return undefined;
+        const blockSel = extraSel
+            ? `${ESC_BLOCKING_OVERLAY_SEL}, ${extraSel}`
+            : ESC_BLOCKING_OVERLAY_SEL;
+        const onKey = (e: globalThis.KeyboardEvent) => {
+            if (
+                e.defaultPrevented ||
+                e.isComposing ||
+                e.keyCode === 229 ||
+                e.metaKey ||
+                e.ctrlKey ||
+                e.altKey ||
+                e.key !== "Escape"
+            )
+                return;
+            const el = (
+                e.target instanceof HTMLElement ? e.target : document.activeElement
+            ) as HTMLElement | null;
+            if (el?.closest(".terminal-drawer, .terminal-embedded, .xterm")) return;
+            const editable = Boolean(
+                el && (/^(?:INPUT|TEXTAREA|SELECT)$/u.test(el.tagName) || el.isContentEditable),
+            );
+            if (
+                (editable && !(allowSel && el?.closest(allowSel))) ||
+                document.querySelector(blockSel)
+            )
+                return;
+            if (fnRef.current() !== false) e.preventDefault();
+        };
+        window.addEventListener("keydown", onKey);
+        return () => window.removeEventListener("keydown", onKey);
+    }, [active, allowSel, extraSel]);
+}
+
+export interface FloatingPosOptions {
+    placement?: "top" | "bottom";
+    align?: "left" | "right";
+    gap?: number;
+    margin?: number;
+    width?: number;
+    minWidth?: number;
+    maxWidth?: number;
+    estWidth?: number;
+    estHeight?: number;
+    minFlipHeight?: number;
+    maxHeightCap?: number;
+    minMaxHeight?: number;
+    anchorBottom?: boolean;
+    zIndex?: number;
+    deps?: DependencyList;
+}
+
+export function useFloatingPosition(
+    open: boolean,
+    triggerRef: RefObject<HTMLElement | null>,
+    panelRef: RefObject<HTMLElement | null>,
+    opts: FloatingPosOptions,
+): { style: CSSProperties | undefined; actualPlacement: "top" | "bottom" } {
+    const optsRef = useRef(opts);
+    optsRef.current = opts;
+    const [pos, setPos] = useState<{
+        style: CSSProperties;
+        actualPlacement: "top" | "bottom";
+    } | null>(null);
+
+    useLayoutEffect(() => {
+        if (!open) return setPos((p) => (p ? null : p));
+        const update = () => {
+            const trig = triggerRef.current;
+            if (!trig || typeof window === "undefined") return;
+            const o = optsRef.current;
+            const {
+                placement = "bottom",
+                align = "left",
+                gap = 6,
+                margin = 14,
+                estHeight = 220,
+                minFlipHeight = 180,
+            } = o;
+            const r = trig.getBoundingClientRect(),
+                vw = window.innerWidth || 1024,
+                vh = window.innerHeight || 768;
+            const minW = o.minWidth !== undefined ? Math.max(r.width, o.minWidth) : undefined;
+            const maxW =
+                o.maxWidth !== undefined
+                    ? Math.min(Math.max(r.width, o.maxWidth), vw - 16)
+                    : undefined;
+            const pw = panelRef.current?.offsetWidth;
+            const effW =
+                o.width ??
+                (minW !== undefined && maxW !== undefined
+                    ? Math.min(Math.max(pw ?? minW, minW), maxW)
+                    : (pw ?? o.estWidth ?? 264));
+            const rawH = panelRef.current?.offsetHeight ?? estHeight;
+            const effH = o.maxHeightCap !== undefined ? Math.min(o.maxHeightCap, rawH) : rawH;
+            const below = Math.max(0, vh - r.bottom - margin),
+                above = Math.max(0, r.top - margin);
+            let actual = placement;
+            if (placement === "bottom" && below < Math.min(effH, minFlipHeight) && above > below)
+                actual = "top";
+            else if (placement === "top" && above < Math.min(effH, minFlipHeight) && below > above)
+                actual = "bottom";
+            const left = Math.max(
+                8,
+                Math.min(align === "right" ? r.right - effW : r.left, vw - effW - 8),
+            );
+            const avail = actual === "bottom" ? below : above;
+            const maxH =
+                o.minMaxHeight !== undefined
+                    ? Math.max(
+                          o.minMaxHeight,
+                          o.maxHeightCap !== undefined ? Math.min(o.maxHeightCap, avail) : avail,
+                      )
+                    : undefined;
+            const style: CSSProperties = {
+                position: "fixed",
+                left,
+                ...(o.anchorBottom
+                    ? actual === "bottom"
+                        ? {
+                              top:
+                                  maxH === undefined
+                                      ? Math.min(vh - 8 - effH, r.bottom + gap)
+                                      : Math.max(8, r.bottom + gap),
+                              ...(o.width !== undefined
+                                  ? { width: o.width }
+                                  : { right: "auto", bottom: "auto" }),
+                          }
+                        : {
+                              bottom: Math.max(8, vh - r.top + gap),
+                              ...(o.width !== undefined
+                                  ? { width: o.width }
+                                  : { right: "auto", top: "auto" }),
+                          }
+                    : {
+                          top: Math.max(
+                              8,
+                              Math.min(
+                                  actual === "bottom"
+                                      ? r.bottom + gap
+                                      : Math.max(8, r.top - gap - Math.min(effH, maxH ?? effH)),
+                                  vh - 48,
+                              ),
+                          ),
+                      }),
+                ...(minW !== undefined ? { minWidth: minW } : {}),
+                ...(maxW !== undefined ? { maxWidth: maxW } : {}),
+                ...(maxH !== undefined ? { maxHeight: maxH } : {}),
+                ...(o.zIndex !== undefined ? { zIndex: o.zIndex } : {}),
+            };
+            setPos((p) =>
+                p &&
+                p.actualPlacement === actual &&
+                JSON.stringify(p.style) === JSON.stringify(style)
+                    ? p
+                    : { style, actualPlacement: actual },
+            );
+        };
+        update();
+        const raf = window.requestAnimationFrame(update);
+        window.addEventListener("resize", update);
+        window.addEventListener("scroll", update, true);
+        return () => {
+            window.cancelAnimationFrame(raf);
+            window.removeEventListener("resize", update);
+            window.removeEventListener("scroll", update, true);
+        };
+    }, [open, triggerRef, panelRef, opts.placement, opts.align, opts.width, ...(opts.deps ?? [])]);
+
+    return {
+        style:
+            pos?.style ??
+            (opts.zIndex !== undefined
+                ? { position: "fixed", top: 0, left: 0, visibility: "hidden", zIndex: opts.zIndex }
+                : undefined),
+        actualPlacement: pos?.actualPlacement ?? opts.placement ?? "bottom",
+    };
+}
+
+export function useThreadSubagentActivity(opts: {
+    enabled: boolean;
+    thread?: C.ThreadRecord;
+    items: readonly C.StepItem[];
+    turns: readonly C.TurnRecord[];
+    loadActivity?: (threadId: string) => Promise<C.ThreadActivitySnapshot>;
+    extraDeps?: DependencyList;
+}) {
+    const { enabled, thread, items, turns, loadActivity, extraDeps = [] } = opts;
+    const { data: entry } = useDebouncedQuery(
+        enabled && Boolean(thread && loadActivity),
+        [thread?.id, loadActivity, items.length, thread?.runState, ...extraDeps],
+        async () => ({ threadId: thread!.id, data: await loadActivity!(thread!.id) }),
+        120,
+    );
+    const daemonActivity = thread && entry?.threadId === thread.id ? entry.data : undefined;
+    const localActivity = useMemo(
+        () =>
+            Fmt.extractThreadActivityFromItems(items, { turns, threadRunState: thread?.runState }),
+        [items, turns, thread?.runState],
+    );
+    const mergedSubagents = useMemo(() => {
+        const byId = new Map<string, C.ThreadBackgroundItem>();
+        for (const s of [...(daemonActivity?.subagents ?? []), ...localActivity.subagents])
+            byId.set(s.id, s);
+        return [...byId.values()];
+    }, [daemonActivity?.subagents, localActivity.subagents]);
+    return { daemonActivity, localActivity, mergedSubagents };
+}
+
+export const quotaTone = (remPct: number): "" | "warn" | "danger" =>
+    remPct <= 15 ? "danger" : remPct <= 35 ? "warn" : "";
+
+export function formatQuotaReset(iso: string | undefined, nowMs: number): string | undefined {
+    const ms = iso ? Date.parse(iso) : Number.NaN;
+    if (Number.isNaN(ms)) return undefined;
+    const sec = Math.floor((ms - nowMs) / 1000);
+    if (sec <= 0) return t("Resets soon");
+    if (sec < 3600) return t("Resets in {m}m", { m: Math.max(1, Math.ceil(sec / 60)) });
+    if (sec < 86_400) {
+        const h = Math.floor(sec / 3600),
+            m = Math.floor((sec % 3600) / 60);
+        return m > 0 ? t("Resets in {h}h {m}m", { h, m }) : t("Resets in {h}h", { h });
+    }
+    const s = Fmt.formatTimeShort(iso!);
+    return s ? t("Resets {time}", { time: s }) : undefined;
+}
+
+export const withInherit = (
+    opts: readonly PopoverMenuOption[],
+    label = "Inherit",
+    description?: string,
+): readonly PopoverMenuOption[] => [
+    { value: "", label, ...(description ? { description } : {}) },
+    ...opts,
+];
+
+export const PromptFooter = (p: {
+    left: ReactNode;
+    dirty: boolean;
+    busy: boolean;
+    submitDisabled?: boolean;
+    saveLabel: string;
+    onReset: () => void;
+    t: (k: string) => string;
+}) => (
+    <div className="settings-form-actions">
+        <span className="settings-muted">{p.left}</span>
+        <div className="settings-card-actions">
+            {p.dirty && (
+                <Btn size="sm" disabled={p.busy} onClick={p.onReset}>
+                    {p.t("Reset")}
+                </Btn>
+            )}
+            <Btn variant="primary" size="sm" type="submit" disabled={p.submitDisabled ?? p.busy}>
+                {p.t(p.busy ? "Saving..." : p.saveLabel)}
+            </Btn>
+        </div>
+    </div>
+);
 
 export function useQuotaCooldown(ul?: C.DriverUsageLimits, active = true) {
     const [nowMs, setNowMs] = useState(() => Date.now());
@@ -332,53 +672,121 @@ interface ConfirmButtonProps {
     title?: string;
     testId?: string;
     confirmTestId?: string;
+    confirmAriaLabel?: string;
+    confirmWrapClass?: string;
+    confirmWrapTestId?: string;
+    className?: string;
+    confirmClassName?: string;
+    cancelClassName?: string;
+    cancelAriaLabel?: string;
+    cancelIcon?: ReactNode;
+    confirmIcon?: ReactNode;
+    compactConfirm?: boolean;
+    resetKey?: unknown;
 }
 
 export function ConfirmButton(p: ConfirmButtonProps) {
     const { t } = useI18n();
     const [armed, setArmed] = useState(false);
+    useEffect(() => setArmed(false), [p.resetKey, p.disabled]);
     const sz = p.size ?? "xs";
+    const fire = () => {
+        setArmed(false);
+        void p.onConfirm();
+    };
     if (armed) {
+        if (p.compactConfirm)
+            return (
+                <button
+                    type="button"
+                    className={p.confirmClassName ?? p.className}
+                    aria-label={p.confirmAriaLabel ?? p.confirmLabel ?? t("Confirm")}
+                    disabled={p.disabled}
+                    data-testid={p.confirmTestId}
+                    onClick={fire}
+                >
+                    {p.confirmIcon ?? <Ic.CheckIcon size={10} />}
+                </button>
+            );
         return (
-            <span className="settings-inline-confirm">
-                <Btn
-                    variant="ghost"
-                    size={sz}
-                    disabled={p.disabled}
-                    onClick={() => setArmed(false)}
-                >
-                    {t("Cancel")}
-                </Btn>
-                <Btn
-                    variant="danger"
-                    size={sz}
-                    disabled={p.disabled}
-                    testId={p.confirmTestId}
-                    onClick={() => {
-                        setArmed(false);
-                        void p.onConfirm();
-                    }}
-                >
-                    {p.confirmLabel ?? t("Confirm")}
-                </Btn>
+            <span
+                className={p.confirmWrapClass ?? "settings-inline-confirm"}
+                data-testid={p.confirmWrapTestId}
+            >
+                {p.cancelClassName ? (
+                    <>
+                        <button
+                            type="button"
+                            className={p.confirmClassName}
+                            aria-label={p.confirmAriaLabel}
+                            disabled={p.disabled}
+                            data-testid={p.confirmTestId}
+                            onClick={fire}
+                        >
+                            {p.confirmLabel ?? t("Confirm")}
+                        </button>
+                        <button
+                            type="button"
+                            className={p.cancelClassName}
+                            aria-label={p.cancelAriaLabel ?? t("Cancel")}
+                            disabled={p.disabled}
+                            onClick={() => setArmed(false)}
+                        >
+                            {p.cancelIcon ?? t("Cancel")}
+                        </button>
+                    </>
+                ) : (
+                    <>
+                        <Btn
+                            variant="ghost"
+                            size={sz}
+                            disabled={p.disabled}
+                            onClick={() => setArmed(false)}
+                        >
+                            {t("Cancel")}
+                        </Btn>
+                        <Btn
+                            variant="danger"
+                            size={sz}
+                            disabled={p.disabled}
+                            aria-label={p.confirmAriaLabel}
+                            testId={p.confirmTestId}
+                            onClick={fire}
+                        >
+                            {p.confirmLabel ?? t("Confirm")}
+                        </Btn>
+                    </>
+                )}
             </span>
         );
     }
-    if (p.iconOnly) {
+    if (p.className && p.variant === undefined)
         return (
-            <IconBtn
-                label={p.ariaLabel ?? p.label ?? t("Delete")}
-                title={p.title ?? p.ariaLabel ?? p.label}
-                variant={p.variant ?? "ghost"}
+            <button
+                type="button"
+                className={p.className}
+                aria-label={p.ariaLabel ?? (p.iconOnly ? (p.label ?? t("Delete")) : undefined)}
+                title={p.title ?? (p.iconOnly ? (p.ariaLabel ?? p.label) : undefined)}
                 disabled={p.disabled}
-                testId={p.testId}
+                data-testid={p.testId}
                 onClick={() => setArmed(true)}
             >
-                {p.icon ?? <Ic.TrashIcon size={13} />}
-            </IconBtn>
+                {p.icon}
+                {!p.iconOnly && p.label !== undefined && <span>{p.label}</span>}
+            </button>
         );
-    }
-    return (
+    return p.iconOnly ? (
+        <IconBtn
+            label={p.ariaLabel ?? p.label ?? t("Delete")}
+            title={p.title ?? p.ariaLabel ?? p.label}
+            variant={p.variant ?? "ghost"}
+            disabled={p.disabled}
+            testId={p.testId}
+            onClick={() => setArmed(true)}
+        >
+            {p.icon ?? <Ic.TrashIcon size={13} />}
+        </IconBtn>
+    ) : (
         <Btn
             variant={p.variant ?? "ghost"}
             size={sz}
@@ -432,30 +840,61 @@ interface CopyButtonProps {
     text: string;
     label?: string;
     copiedLabel?: string;
+    ariaLabel?: string;
+    copiedAriaLabel?: string;
     title?: string;
+    copiedTitle?: string;
     variant?: ButtonVariant;
     size?: ButtonSize;
+    iconSize?: number;
     iconOnly?: boolean;
     className?: string;
+    rawClass?: string;
+    copiedClass?: string;
     testId?: string;
+    onCopiedChange?: (copied: boolean) => void;
 }
 
 export function CopyButton(p: CopyButtonProps) {
     const { t } = useI18n();
     const { copied, copy } = useCopyFeedback();
+    const cbRef = useRef(p.onCopiedChange);
+    cbRef.current = p.onCopiedChange;
+    useEffect(() => {
+        cbRef.current?.(copied);
+    }, [copied]);
     const lbl = p.label ?? t("Copy");
-    return (
+    const sz = p.iconSize ?? 13;
+    const body = (
+        <>
+            {copied ? <Ic.CheckIcon size={sz} /> : <Ic.CopyIcon size={sz} />}
+            {!p.iconOnly && <span>{copied ? (p.copiedLabel ?? t("Copied")) : lbl}</span>}
+        </>
+    );
+    const aria = copied ? (p.copiedAriaLabel ?? p.ariaLabel) : p.ariaLabel;
+    const title = copied ? (p.copiedTitle ?? p.title ?? aria ?? lbl) : (p.title ?? aria ?? lbl);
+    return p.rawClass ? (
+        <button
+            type="button"
+            className={`${p.rawClass}${copied && p.copiedClass ? ` ${p.copiedClass}` : ""}`}
+            aria-label={aria ?? (p.iconOnly ? title : undefined)}
+            title={title}
+            data-testid={p.testId}
+            onClick={() => copy(p.text)}
+        >
+            {body}
+        </button>
+    ) : (
         <Button
             variant={p.variant ?? "ghost"}
             size={p.iconOnly ? "icon" : (p.size ?? "xs")}
-            title={p.title ?? lbl}
-            aria-label={p.iconOnly ? (p.title ?? lbl) : undefined}
+            title={title}
+            aria-label={aria ?? (p.iconOnly ? title : undefined)}
             className={p.className}
             data-testid={p.testId}
             onClick={() => copy(p.text)}
         >
-            {copied ? <Ic.CheckIcon size={13} /> : <Ic.CopyIcon size={13} />}
-            {!p.iconOnly && <span>{copied ? (p.copiedLabel ?? t("Copied")) : lbl}</span>}
+            {body}
         </Button>
     );
 }

@@ -1,16 +1,9 @@
 import type * as C from "@portable-devshell/harness-contracts";
-import {
-    useEffect,
-    useLayoutEffect,
-    useMemo,
-    useRef,
-    useState,
-    type CSSProperties,
-    type KeyboardEvent,
-} from "react";
+import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { useI18n } from "../../lib/i18n.js";
 import "../../styles/palette-sidebar.css";
 import * as Ic from "../ui/Icons.js";
+import { useDismissible, useFloatingPosition } from "../ui/Primitives.js";
 
 export interface BranchToolbarProps {
     instanceName: string;
@@ -60,7 +53,6 @@ export function BranchToolbar({
     const [activeIdx, setActiveIdx] = useState(0);
     const [switching, setSwitching] = useState(false);
     const [err, setErr] = useState<string | undefined>();
-    const [popStyle, setPopStyle] = useState<CSSProperties | undefined>();
 
     const rootRef = useRef<HTMLDivElement | null>(null);
     const envRef = useRef<HTMLButtonElement | null>(null);
@@ -85,24 +77,10 @@ export function BranchToolbar({
         isGit &&
         (onSwitchBranch !== undefined || (vcsStatus?.branches.length ?? 0) > 0);
 
-    useEffect(() => {
-        if (!openMenu) return undefined;
-        const onDown = (e: MouseEvent) => {
-            if (rootRef.current && !rootRef.current.contains(e.target as Node)) setOpenMenu(null);
-        };
-        const onKey = (e: globalThis.KeyboardEvent) => {
-            if (e.key === "Escape") {
-                e.stopPropagation();
-                setOpenMenu(null);
-            }
-        };
-        window.addEventListener("mousedown", onDown);
-        window.addEventListener("keydown", onKey);
-        return () => {
-            window.removeEventListener("mousedown", onDown);
-            window.removeEventListener("keydown", onKey);
-        };
-    }, [openMenu]);
+    useDismissible(Boolean(openMenu), () => setOpenMenu(null), {
+        ref: rootRef,
+        preventDefault: false,
+    });
 
     useEffect(() => {
         if (openMenu === "branch") {
@@ -113,52 +91,21 @@ export function BranchToolbar({
         }
     }, [openMenu]);
 
-    useLayoutEffect(() => {
-        if (!openMenu) {
-            setPopStyle(undefined);
-            return undefined;
-        }
-        const update = () => {
-            const trig = openMenu === "env" ? envRef.current : brRef.current;
-            if (!trig) return;
-            const r = trig.getBoundingClientRect(),
-                w = compact ? 268 : 276,
-                h = popRef.current?.offsetHeight ?? 260;
-            const vw = window.innerWidth,
-                vh = window.innerHeight;
-            const left = Math.max(8, Math.min(compact ? r.right - w : r.left, vw - w - 8));
-            const below = vh - r.bottom - 14,
-                above = r.top - 14;
-            const openBelow =
-                popoverPlacement === "bottom"
-                    ? below >= Math.min(h, 180) || below >= above
-                    : above < Math.min(h, 180) && below > above;
-            setPopStyle(
-                openBelow
-                    ? {
-                          position: "fixed",
-                          top: Math.max(8, r.bottom + 6),
-                          left,
-                          width: w,
-                          maxHeight: Math.max(140, below),
-                      }
-                    : {
-                          position: "fixed",
-                          bottom: Math.max(8, vh - r.top + 6),
-                          left,
-                          width: w,
-                          maxHeight: Math.max(140, above),
-                      },
-            );
-        };
-        update();
-        window.addEventListener("resize", update);
-        window.addEventListener("scroll", update, true);
-        return () => {
-            window.removeEventListener("resize", update);
-            window.removeEventListener("scroll", update, true);
-        };
-    }, [openMenu, compact, popoverPlacement]);
+    const { style: popStyle } = useFloatingPosition(
+        Boolean(openMenu),
+        openMenu === "env" ? envRef : brRef,
+        popRef,
+        {
+            placement: popoverPlacement,
+            align: compact ? "right" : "left",
+            width: compact ? 268 : 276,
+            estHeight: 260,
+            minFlipHeight: 180,
+            minMaxHeight: 140,
+            anchorBottom: true,
+            deps: [openMenu],
+        },
+    );
 
     const sorted = useMemo(
         () =>

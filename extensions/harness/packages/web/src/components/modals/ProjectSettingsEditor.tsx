@@ -24,11 +24,14 @@ import {
     menuFld,
     mkOpts,
     Monogram,
+    PromptFooter,
     REASONING_OPTS,
     Tag,
     translateOpts,
     useAsyncAction,
+    useDebouncedQuery,
     useDraftState,
+    withInherit,
     type FieldSpec,
 } from "../ui/Primitives.js";
 import { Switch } from "../ui/Switch.js";
@@ -57,22 +60,86 @@ const STARTER_RULES: ReadonlyArray<readonly [string, string]> = [
     ["Minimal diff", "- Keep changes minimal, scoped, and preserve existing formatting."],
     ["Conventional commits", "- Follow conventional commit style when preparing commit messages."],
 ];
+const STRUCTURED_SECTIONS = [
+    {
+        key: "architecture" as const,
+        heading: "### Architecture & Context",
+        label: "Architecture & Context",
+        placeholder: "Key directories, module boundaries, design invariants...",
+    },
+    {
+        key: "rules" as const,
+        heading: "### Coding & Verification Rules",
+        label: "Coding & Verification Rules",
+        placeholder: "Coding conventions, lint/test commands, review expectations...",
+    },
+    {
+        key: "workflow" as const,
+        heading: "### Environment & Workflow",
+        label: "Environment & Workflow",
+        placeholder: "Build scripts, branch/commit style, remote environment notes...",
+    },
+] as const;
+type StructuredSectionKey = (typeof STRUCTURED_SECTIONS)[number]["key"];
+type StructuredInstructions = Record<StructuredSectionKey, string>;
+
+const HEADING_TO_KEY = new Map<string, StructuredSectionKey>(
+    STRUCTURED_SECTIONS.map((s) => [s.heading.toLowerCase(), s.key]),
+);
+
+function parseStructuredInstructions(raw: string): {
+    supported: boolean;
+    sections: StructuredInstructions;
+} {
+    const empty: StructuredInstructions = { architecture: "", rules: "", workflow: "" };
+    const trimmed = raw.trim();
+    if (!trimmed) return { supported: true, sections: empty };
+    const lines = trimmed.split(/\r?\n/u);
+    let currentKey: StructuredSectionKey | undefined;
+    const buffers: Record<StructuredSectionKey, string[]> = {
+        architecture: [],
+        rules: [],
+        workflow: [],
+    };
+    const seen = new Set<StructuredSectionKey>();
+    for (const line of lines) {
+        if (line.startsWith("### ")) {
+            const matched = HEADING_TO_KEY.get(line.trim().toLowerCase());
+            if (!matched || seen.has(matched)) return { supported: false, sections: empty };
+            seen.add(matched);
+            currentKey = matched;
+            continue;
+        }
+        if (!currentKey) {
+            if (line.trim()) return { supported: false, sections: empty };
+            continue;
+        }
+        buffers[currentKey].push(line);
+    }
+    if (!seen.size) return { supported: false, sections: empty };
+    return {
+        supported: true,
+        sections: {
+            architecture: buffers.architecture.join("\n").trim(),
+            rules: buffers.rules.join("\n").trim(),
+            workflow: buffers.workflow.join("\n").trim(),
+        },
+    };
+}
+
+function composeStructuredInstructions(sections: StructuredInstructions): string {
+    return STRUCTURED_SECTIONS.flatMap((s) => {
+        const body = sections[s.key].trim();
+        return body ? [`${s.heading}\n${body}`] : [];
+    }).join("\n\n");
+}
 const RULE_ACTION_OPTS = mkOpts([
     ["allow", "Allow", "Auto-approve matching calls"],
     ["deny", "Deny", "Block matching calls"],
 ]);
-const PROJ_APPROVAL_OPTS: readonly PopoverMenuOption[] = [
-    { value: "", label: "Inherit (Global Default)" },
-    ...APPROVAL_OPTS,
-];
-const PROJ_EXEC_OPTS: readonly PopoverMenuOption[] = [
-    { value: "", label: "Inherit" },
-    ...EXEC_OPTS,
-];
-const PROJ_REASONING_OPTS: readonly PopoverMenuOption[] = [
-    { value: "", label: "Inherit", description: "Use driver default" },
-    ...REASONING_OPTS,
-];
+const PROJ_APPROVAL_OPTS = withInherit(APPROVAL_OPTS, "Inherit (Global Default)");
+const PROJ_EXEC_OPTS = withInherit(EXEC_OPTS);
+const PROJ_REASONING_OPTS = withInherit(REASONING_OPTS, "Inherit", "Use driver default");
 const CUSTOM_INST = "__custom__";
 
 const deriveAttached = (p: C.ProjectRecord): C.ProjectAttachedEnvironment[] =>
@@ -615,6 +682,13 @@ export function ProjectSettingsEditor(p: ProjectSettingsEditorProps) {
     } = p;
     const [gen, patchGen, resetGen] = useDraftState(() => makeGen(project));
     const [instructions, setInstructions] = useState(project.instructions ?? "");
+    const [instrMode, setInstrMode] = useState<"structured" | "raw">(() => {
+        const raw = project.instructions ?? "";
+        return raw.trim() && parseStructuredInstructions(raw).supported ? "structured" : "raw";
+    });
+    const [structuredDraft, setStructuredDraft] = useState<StructuredInstructions>(
+        () => parseStructuredInstructions(project.instructions ?? "").sections,
+    );
     const [attached, setAttached] = useState<C.ProjectAttachedEnvironment[]>(() =>
         deriveAttached(project),
     );
@@ -642,14 +716,24 @@ export function ProjectSettingsEditor(p: ProjectSettingsEditorProps) {
         refs.current.genDirty = false;
         setGeneralDirty(false);
     };
+    const syncInstructionsDraft = (raw: string, resetMode = false) => {
+        const parsed = parseStructuredInstructions(raw);
+        setInstructions(raw);
+        setStructuredDraft(parsed.sections);
+        if (resetMode) {
+            setInstrMode(raw.trim() && parsed.supported ? "structured" : "raw");
+        } else if (raw.trim() && !parsed.supported) {
+            setInstrMode("raw");
+        }
+        refs.current.instrDirty = false;
+        setInstrDirty(false);
+    };
 
     useEffect(() => {
         if (refs.current.id !== project.id) {
             refs.current.id = project.id;
             syncGen(project);
-            setInstructions(project.instructions ?? "");
-            refs.current.instrDirty = false;
-            setInstrDirty(false);
+            syncInstructionsDraft(project.instructions ?? "", true);
             setAttached(deriveAttached(project));
             setRules([...(project.approvalRules ?? [])]);
             setScripts([...(project.scripts ?? [])]);
@@ -658,16 +742,28 @@ export function ProjectSettingsEditor(p: ProjectSettingsEditorProps) {
             return;
         }
         if (!refs.current.genDirty) syncGen(project);
-        if (!refs.current.instrDirty) {
-            setInstructions(project.instructions ?? "");
-            setInstrDirty(false);
-        }
+        if (!refs.current.instrDirty) syncInstructionsDraft(project.instructions ?? "");
         if (!refs.current.saving) {
             setAttached(deriveAttached(project));
             setRules([...(project.approvalRules ?? [])]);
             setScripts([...(project.scripts ?? [])]);
         }
     }, [project]);
+
+    const previewDriverId =
+        project.defaultDriverInstanceId ??
+        drivers.find((d) => d.config.enabled)?.config.id ??
+        drivers[0]?.config.id;
+    const { data: previewFiles } = useDebouncedQuery(
+        activeSection === "instructions" && Boolean(previewDriverId),
+        [client, previewDriverId, project.id],
+        async () => {
+            const res = await client.getPromptPreview(previewDriverId!, project.id);
+            return res && Array.isArray(res.workspaceFiles) ? res.workspaceFiles : [];
+        },
+        0,
+    );
+    const workspaceFiles = previewFiles ?? [];
 
     const runAction = async (fn: () => Promise<unknown>, successHint?: string) =>
         (await action.run(
@@ -815,7 +911,7 @@ export function ProjectSettingsEditor(p: ProjectSettingsEditorProps) {
                                 className={`model-quick-chip${gen.defaultModel === m.id ? " model-quick-chip--active" : ""}`}
                                 onClick={() => editGen({ defaultModel: m.id })}
                             >
-                                <span>{m.label ?? m.id}</span>
+                                <span className="model-quick-chip-label">{m.label ?? m.id}</span>
                                 {m.contextWindow !== undefined && (
                                     <span className="tabular-nums">
                                         {Fmt.formatCompactNumber(m.contextWindow)}
@@ -873,7 +969,11 @@ export function ProjectSettingsEditor(p: ProjectSettingsEditorProps) {
                 <Monogram name={name} lg />
                 <div className="project-settings-hero-copy">
                     <div className="project-settings-hero-name">{name}</div>
-                    <div className="project-settings-hero-sub mono" dir="ltr">
+                    <div
+                        className="project-settings-hero-sub mono"
+                        dir="ltr"
+                        title={`${gen.instance}:${gen.path}`}
+                    >
                         {gen.instance}:{gen.path}
                     </div>
                 </div>
@@ -918,109 +1018,196 @@ export function ProjectSettingsEditor(p: ProjectSettingsEditorProps) {
                             </FieldRow>
                         )}
                     </div>
-                    <div className="settings-form-actions">
-                        <span className="settings-muted">
-                            {gen.defaultApprovalProfile
-                                ? Fmt.formatApprovalProfileLabel(gen.defaultApprovalProfile)
-                                : t("Inherit")}
-                            {" · "}
-                            {gen.defaultExecutionMode
-                                ? Fmt.formatExecutionModeLabel(gen.defaultExecutionMode, "long")
-                                : t("Inherit")}
-                            {gen.defaultReasoningEffort
-                                ? ` · ${Fmt.formatReasoningEffortLabel(gen.defaultReasoningEffort)}`
-                                : ""}
-                        </span>
-                        <div className="settings-card-actions">
-                            {generalDirty && (
-                                <Btn
-                                    size="sm"
-                                    disabled={action.busy}
-                                    onClick={() => syncGen(project)}
-                                >
-                                    {t("Reset")}
-                                </Btn>
-                            )}
-                            <Btn variant="primary" size="sm" type="submit" disabled={action.busy}>
-                                {action.busy ? t("Saving...") : t("Save Project Settings")}
-                            </Btn>
-                        </div>
-                    </div>
+                    <PromptFooter
+                        left={
+                            <>
+                                {gen.defaultApprovalProfile
+                                    ? Fmt.formatApprovalProfileLabel(gen.defaultApprovalProfile)
+                                    : t("Inherit")}
+                                {" · "}
+                                {gen.defaultExecutionMode
+                                    ? Fmt.formatExecutionModeLabel(gen.defaultExecutionMode, "long")
+                                    : t("Inherit")}
+                                {gen.defaultReasoningEffort
+                                    ? ` · ${Fmt.formatReasoningEffortLabel(gen.defaultReasoningEffort)}`
+                                    : ""}
+                            </>
+                        }
+                        dirty={generalDirty}
+                        busy={action.busy}
+                        saveLabel="Save Project Settings"
+                        onReset={() => syncGen(project)}
+                        t={t}
+                    />
                 </form>
             )}
-            {activeSection === "instructions" && (
-                <form
-                    id="project-instructions"
-                    className="settings-form"
-                    onSubmit={saveInstructions}
-                >
-                    <div className="instructions-starter-row">
-                        {STARTER_RULES.map(([label, snippet]) => (
-                            <button
-                                key={label}
-                                type="button"
-                                className="starter-rule-chip"
-                                onClick={() => {
-                                    refs.current.instrDirty = true;
-                                    setInstrDirty(true);
-                                    action.setHint(undefined);
-                                    setInstructions((prev) =>
-                                        prev.trim() ? `${prev.trimEnd()}\n${snippet}` : snippet,
-                                    );
-                                }}
-                            >
-                                <Ic.PlusIcon size={11} />
-                                <span>{t(label)}</span>
-                            </button>
-                        ))}
-                    </div>
-                    <FieldRow
-                        label={t("Project System Instructions (Markdown)")}
-                        htmlFor="ps-instructions"
-                    >
-                        <Textarea
-                            id="ps-instructions"
-                            rows={11}
-                            placeholder={t(
-                                "Repository coding rules, architecture notes, test commands...",
-                            )}
-                            value={instructions}
-                            onChange={(e) => {
-                                refs.current.instrDirty = true;
-                                setInstrDirty(true);
-                                action.setHint(undefined);
-                                setInstructions(e.target.value);
-                            }}
-                        />
-                    </FieldRow>
-                    <div className="settings-form-actions">
-                        <span className="settings-muted mono tabular-nums">
-                            {t("{chars} chars · ~{tokens} tokens", {
-                                chars: instructions.length,
-                                tokens: Math.ceil(instructions.length / 4),
-                            })}
-                        </span>
-                        <div className="settings-card-actions">
-                            {instrDirty && (
-                                <Btn
-                                    size="sm"
-                                    disabled={action.busy}
-                                    onClick={() => {
-                                        setInstructions(project.instructions ?? "");
-                                        refs.current.instrDirty = false;
-                                        setInstrDirty(false);
-                                    }}
+            {activeSection === "instructions" &&
+                (() => {
+                    const parsedInstr = parseStructuredInstructions(instructions);
+                    const updateRawInstructions = (next: string) => {
+                        refs.current.instrDirty = true;
+                        setInstrDirty(true);
+                        action.setHint(undefined);
+                        setInstructions(next);
+                    };
+                    const updateStructuredSection = (key: StructuredSectionKey, value: string) => {
+                        const nextSections = { ...structuredDraft, [key]: value };
+                        setStructuredDraft(nextSections);
+                        updateRawInstructions(composeStructuredInstructions(nextSections));
+                    };
+                    return (
+                        <form
+                            id="project-instructions"
+                            className="settings-form"
+                            onSubmit={saveInstructions}
+                        >
+                            {workspaceFiles.length > 0 && (
+                                <div
+                                    className="prompt-workspace-files-banner"
+                                    data-testid="project-workspace-files-banner"
                                 >
-                                    {t("Reset")}
-                                </Btn>
+                                    <div className="settings-card-left">
+                                        <Ic.FileIcon size={13} />
+                                        <span>
+                                            {t(
+                                                "Auto-discovered from repo — no need to duplicate here",
+                                            )}
+                                        </span>
+                                    </div>
+                                    <div className="prompt-workspace-file-chips">
+                                        {workspaceFiles.map((f) => (
+                                            <Tag key={f.filename} variant="emerald" mono>
+                                                {`${f.filename} · ${Fmt.formatCompactNumber(f.chars)} chars`}
+                                            </Tag>
+                                        ))}
+                                    </div>
+                                </div>
                             )}
-                            <Btn variant="primary" size="sm" type="submit" disabled={action.busy}>
-                                {action.busy ? t("Saving...") : t("Save Instructions")}
-                            </Btn>
-                        </div>
-                    </div>
-                </form>
-            )}
+                            <div className="instructions-mode-bar">
+                                <div className="instructions-starter-row">
+                                    {STARTER_RULES.map(([label, snippet]) => (
+                                        <button
+                                            key={label}
+                                            type="button"
+                                            className="starter-rule-chip"
+                                            onClick={() => {
+                                                if (instrMode === "structured") {
+                                                    const cur = structuredDraft.rules;
+                                                    updateStructuredSection(
+                                                        "rules",
+                                                        cur.trim()
+                                                            ? `${cur.trimEnd()}\n${snippet}`
+                                                            : snippet,
+                                                    );
+                                                } else {
+                                                    updateRawInstructions(
+                                                        instructions.trim()
+                                                            ? `${instructions.trimEnd()}\n${snippet}`
+                                                            : snippet,
+                                                    );
+                                                }
+                                            }}
+                                        >
+                                            <Ic.PlusIcon size={11} />
+                                            <span>{t(label)}</span>
+                                        </button>
+                                    ))}
+                                </div>
+                                <div
+                                    className="settings-segmented"
+                                    role="group"
+                                    aria-label={t("Instructions editor mode")}
+                                >
+                                    <button
+                                        type="button"
+                                        aria-pressed={instrMode === "structured"}
+                                        disabled={!parsedInstr.supported}
+                                        title={
+                                            !parsedInstr.supported
+                                                ? t(
+                                                      "Custom freeform Markdown detected — edit in Raw Markdown mode",
+                                                  )
+                                                : undefined
+                                        }
+                                        className={`settings-segmented-btn${instrMode === "structured" ? " settings-segmented-btn--active" : ""}`}
+                                        onClick={() => {
+                                            const parsed =
+                                                parseStructuredInstructions(instructions);
+                                            if (parsed.supported) {
+                                                setStructuredDraft(parsed.sections);
+                                                setInstrMode("structured");
+                                            }
+                                        }}
+                                    >
+                                        {t("Structured")}
+                                    </button>
+                                    <button
+                                        type="button"
+                                        aria-pressed={instrMode === "raw"}
+                                        className={`settings-segmented-btn${instrMode === "raw" ? " settings-segmented-btn--active" : ""}`}
+                                        onClick={() => setInstrMode("raw")}
+                                    >
+                                        {t("Raw Markdown")}
+                                    </button>
+                                </div>
+                            </div>
+                            {instrMode === "structured" ? (
+                                <div
+                                    className="instructions-structured-grid"
+                                    data-testid="project-instructions-structured"
+                                >
+                                    {STRUCTURED_SECTIONS.map((sec) => (
+                                        <FieldRow
+                                            key={sec.key}
+                                            label={t(sec.label)}
+                                            htmlFor={`ps-instr-${sec.key}`}
+                                        >
+                                            <Textarea
+                                                id={`ps-instr-${sec.key}`}
+                                                rows={4}
+                                                placeholder={t(sec.placeholder)}
+                                                value={structuredDraft[sec.key]}
+                                                onChange={(e) =>
+                                                    updateStructuredSection(sec.key, e.target.value)
+                                                }
+                                            />
+                                        </FieldRow>
+                                    ))}
+                                </div>
+                            ) : (
+                                <FieldRow
+                                    label={t("Project System Instructions (Markdown)")}
+                                    htmlFor="ps-instructions"
+                                >
+                                    <Textarea
+                                        id="ps-instructions"
+                                        rows={11}
+                                        placeholder={t(
+                                            "Repository coding rules, architecture notes, test commands...",
+                                        )}
+                                        value={instructions}
+                                        onChange={(e) => updateRawInstructions(e.target.value)}
+                                    />
+                                </FieldRow>
+                            )}
+                            <PromptFooter
+                                left={
+                                    <span className="mono tabular-nums">
+                                        {t("{chars} chars · ~{tokens} tokens", {
+                                            chars: instructions.length,
+                                            tokens: Math.ceil(instructions.length / 4),
+                                        })}
+                                    </span>
+                                }
+                                dirty={instrDirty}
+                                busy={action.busy}
+                                saveLabel="Save Instructions"
+                                onReset={() => syncInstructionsDraft(project.instructions ?? "")}
+                                t={t}
+                            />
+                        </form>
+                    );
+                })()}
             {activeSection === "memory" && (
                 <MemoryManager
                     id="project-memory-section"

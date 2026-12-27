@@ -1,22 +1,13 @@
 import type { ConnectionState } from "@portable-devshell/harness-client-runtime";
 import { suggestPermissionRule } from "@portable-devshell/harness-contracts";
 import type * as C from "@portable-devshell/harness-contracts";
-import {
-    useCallback,
-    useEffect,
-    useLayoutEffect,
-    useRef,
-    useState,
-    type CSSProperties,
-    type FormEvent,
-    type KeyboardEvent,
-} from "react";
+import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
 import { formatJsonPayload } from "../../lib/format.js";
 import { useI18n } from "../../lib/i18n.js";
 import "../../styles/composer.css";
 import * as Ic from "../ui/Icons.js";
 import { Input } from "../ui/Input.js";
-import { Btn, Tag, useAsyncAction } from "../ui/Primitives.js";
+import { Btn, Tag, useAsyncAction, useDismissible, useFloatingPosition } from "../ui/Primitives.js";
 
 export interface ResolveApprovalPayload {
     approvalId: string;
@@ -65,74 +56,24 @@ function ApprovalBannerCard({
     const [expanded, setExpanded] = useState(false);
     const [menuOpen, setMenuOpen] = useState(false);
     const { busy, run } = useAsyncAction();
-    const [menuStyle, setMenuStyle] = useState<CSSProperties | undefined>();
     const wrapRef = useRef<HTMLDivElement | null>(null);
     const trigRef = useRef<HTMLButtonElement | null>(null);
     const menuRef = useRef<HTMLDivElement | null>(null);
 
-    const updatePos = useCallback(() => {
-        const trigger = trigRef.current;
-        if (!trigger || typeof window === "undefined") return;
-        const r = trigger.getBoundingClientRect(),
-            vw = window.innerWidth || 1024,
-            vh = window.innerHeight || 768;
-        const mw = menuRef.current?.offsetWidth ?? 264,
-            mh = menuRef.current?.offsetHeight ?? 168;
-        const left = Math.max(8, Math.min(r.right - mw, vw - mw - 8));
-        const above = r.top - 14;
-        setMenuStyle(
-            above >= mh || above >= vh - r.bottom
-                ? {
-                      position: "fixed",
-                      left,
-                      bottom: Math.max(8, vh - r.top + 6),
-                      right: "auto",
-                      top: "auto",
-                  }
-                : {
-                      position: "fixed",
-                      left,
-                      top: Math.min(vh - 8 - mh, r.bottom + 6),
-                      right: "auto",
-                      bottom: "auto",
-                  },
-        );
-    }, []);
-
-    useLayoutEffect(() => {
-        if (!menuOpen) {
-            setMenuStyle(undefined);
-            return undefined;
-        }
-        updatePos();
-        const raf = window.requestAnimationFrame(updatePos);
-        window.addEventListener("resize", updatePos);
-        window.addEventListener("scroll", updatePos, true);
-        return () => {
-            window.cancelAnimationFrame(raf);
-            window.removeEventListener("resize", updatePos);
-            window.removeEventListener("scroll", updatePos, true);
-        };
-    }, [menuOpen, updatePos]);
-
-    useEffect(() => {
-        if (!menuOpen) return undefined;
-        const onOut = (e: PointerEvent) => {
-            if (!wrapRef.current || !e.composedPath().includes(wrapRef.current)) setMenuOpen(false);
-        };
-        const onKey = (e: globalThis.KeyboardEvent) => {
-            if (e.key === "Escape") {
-                e.stopPropagation();
-                setMenuOpen(false);
-            }
-        };
-        document.addEventListener("pointerdown", onOut, { capture: true });
-        window.addEventListener("keydown", onKey);
-        return () => {
-            document.removeEventListener("pointerdown", onOut, { capture: true });
-            window.removeEventListener("keydown", onKey);
-        };
-    }, [menuOpen]);
+    const { style: menuStyle } = useFloatingPosition(menuOpen, trigRef, menuRef, {
+        placement: "top",
+        align: "right",
+        estWidth: 264,
+        estHeight: 168,
+        minFlipHeight: 168,
+        anchorBottom: true,
+    });
+    useDismissible(menuOpen, () => setMenuOpen(false), {
+        ref: wrapRef,
+        event: "pointerdown",
+        capture: true,
+        preventDefault: false,
+    });
 
     const suggested =
         approval.suggestedRule ?? suggestPermissionRule(approval.toolName, approval.input);

@@ -3,6 +3,7 @@ import {
     extractToolFilePath,
     formatApprovalProfileLabel as rawFormatApprovalProfileLabel,
     formatExecutionModeLabel as rawFormatExecutionModeLabel,
+    resolveFriendlyModelLabel,
     type SemanticToolKind,
 } from "@portable-devshell/harness-client-runtime";
 import { extractUiPlainText } from "@portable-devshell/harness-contracts";
@@ -13,6 +14,7 @@ import type {
     AssistantMessageStepItem,
     DiffFileRecord,
     DiffSummaryStepItem,
+    DriverKind,
     DriverStatusEntry,
     ExecutionMode,
     JsonValue,
@@ -20,11 +22,15 @@ import type {
     RunState,
     StepItem,
     ThinkingStepItem,
+    ThreadBackgroundStatus,
     TimestampFormatMode,
     ToolCallStepItem,
     TurnRecord,
 } from "@portable-devshell/harness-contracts";
+import { parsePatch } from "diff";
 import { getLocale, t } from "./i18n.js";
+
+export { extractThreadActivityFromItems } from "@portable-devshell/harness-contracts";
 
 export {
     buildThreadTree,
@@ -54,6 +60,21 @@ export const formatExecutionModeLabel = (
     mode: ExecutionMode,
     style: "compact" | "long" = "compact",
 ): string => t(rawFormatExecutionModeLabel(mode, style));
+
+export function formatShortModelLabel(
+    driver: DriverStatusEntry | undefined,
+    modelId?: string,
+    fallbackDriverKind?: DriverKind,
+): string {
+    const full = resolveFriendlyModelLabel(driver, modelId, fallbackDriverKind)
+        .replace(/\s*\((?:none|low|medium|high|xhigh|max)\)\s*$/iu, "")
+        .trim();
+    const stripped = full.replace(/^(?:gemini(?:\s+\d+(?:\.\d+)?)?|claude|openai)\s+/iu, "").trim();
+    if (stripped && stripped !== full) return stripped;
+    const kebab = /^gemini-(?:\d+(?:\.\d+)?-)?([a-z][a-z0-9.-]*)$/iu.exec(full)?.[1];
+    if (kebab) return `${kebab[0]!.toUpperCase()}${kebab.slice(1)}`;
+    return full;
+}
 
 export type DiffLineKind = "hunk" | "add" | "del" | "context" | "meta";
 export interface ParsedDiffLine {
@@ -155,6 +176,21 @@ export function getRunStateDotClass(state: RunState): string {
     return "status-dot status-dot--running";
 }
 
+const RUN_STATE_LABELS: Record<RunState, string> = {
+    idle: "Idle",
+    queued: "Queued",
+    starting: "Starting",
+    running: "Running",
+    waiting_approval: "Waiting for approval",
+    settling: "Settling",
+    completed: "Completed",
+    failed: "Failed",
+    aborted: "Aborted",
+    interrupted: "Interrupted",
+};
+
+export const formatRunStateLabel = (state: RunState): string => t(RUN_STATE_LABELS[state] ?? state);
+
 export function computeWorkGroupElapsedMs(
     items: readonly StepItem[],
     turn?: TurnRecord,
@@ -212,12 +248,6 @@ export function formatTimestamp(
     );
 }
 
-const isMock = (e: DriverStatusEntry) =>
-    e.config.apiProtocol === "mock" ||
-    (e.config.model ?? "").toLowerCase() === "native-mock" ||
-    e.config.id.toLowerCase().includes("mock") ||
-    e.config.name.toLowerCase() === "native mock";
-
 function driverPrio(e: DriverStatusEntry): number {
     const h = `${e.config.id} ${e.config.name} ${e.config.command ?? ""}`.toLowerCase();
     return h.includes("agy-acp") || h.includes("antigravity")
@@ -235,10 +265,8 @@ export function pickBestDefaultDriver(
     const best = (list: readonly DriverStatusEntry[]) =>
         [...list].sort((a, b) => driverPrio(a) - driverPrio(b))[0];
     return (
-        best(drivers.filter((d) => d.config.enabled && d.available && !isMock(d))) ??
-        best(drivers.filter((d) => d.config.enabled && !isMock(d))) ??
-        drivers.find((d) => d.config.enabled && d.available) ??
-        drivers.find((d) => d.config.enabled) ??
+        best(drivers.filter((d) => d.config.enabled && d.available)) ??
+        best(drivers.filter((d) => d.config.enabled)) ??
         drivers[0]
     );
 }
@@ -255,41 +283,84 @@ export function formatJsonPayload(value: JsonValue | undefined): string {
     }
 }
 
-const SKIP_DIFF =
-    /^(?:diff --git|index |new file mode|deleted file mode|old mode|new mode|similarity index|rename (?:from|to)|--- |\+\+\+ )/u;
+function recountHunkHeaders(norm: string): string {
+    const lines = norm.split("\n");
+    const out: string[] = [];
+    for (let i = 0; i < lines.length;) {
+        const m = /^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@(.*)$/u.exec(lines[i]!);
+        if (!m) {
+            out.push(lines[i++]!);
+            continue;
+        }
+        const body: string[] = [];
+        let oldC = 0,
+            newC = 0;
+        for (
+            i += 1;
+            i < lines.length && !/^(?:@@ |diff --git |--- |\+\+\+ )/u.test(lines[i]!);
+            i += 1
+        ) {
+            const bl = lines[i]!;
+            if (bl === "" && i === lines.length - 1) continue;
+            if (bl.startsWith("-")) oldC += 1;
+            else if (bl.startsWith("+")) newC += 1;
+            else if (!bl.startsWith("\\")) {
+                oldC += 1;
+                newC += 1;
+            }
+            body.push(bl);
+        }
+        out.push(`@@ -${m[1]},${oldC} +${m[2]},${newC} @@${m[3] ?? ""}`, ...body);
+    }
+    return out.join("\n");
+}
 
 export function parseUnifiedPatch(patch: string): ParsedDiffLine[] {
     if (!patch.trim()) return [];
+    const norm = patch.replace(/\r\n/gu, "\n");
+    const rawHeaders = norm.split("\n").filter((l) => l.startsWith("@@"));
+    let parsed: ReturnType<typeof parsePatch>;
+    try {
+        parsed = parsePatch(norm);
+    } catch {
+        try {
+            parsed = parsePatch(recountHunkHeaders(norm));
+        } catch {
+            return [];
+        }
+    }
     const out: ParsedDiffLine[] = [];
-    let oldL = 0;
-    let newL = 0;
-    for (const raw of patch.replace(/\r\n/g, "\n").split("\n")) {
-        if (SKIP_DIFF.test(raw)) continue;
-        if (raw.startsWith("\\ No newline at end of file")) {
-            out.push({ kind: "meta", content: raw });
-        } else if (raw.startsWith("@@")) {
-            const m = /@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/u.exec(raw);
-            if (m) {
-                oldL = Number.parseInt(m[1]!, 10);
-                newL = Number.parseInt(m[2]!, 10);
-            }
-            out.push({ kind: "hunk", content: raw });
-        } else if (raw.startsWith("+")) {
-            const c = newL > 0 ? newL++ : out.length + 1;
-            out.push({ kind: "add", newLine: c, commentLine: c, content: raw });
-        } else if (raw.startsWith("-")) {
-            const c = oldL > 0 ? oldL++ : out.length + 1;
-            out.push({ kind: "del", oldLine: c, commentLine: c, content: raw });
-        } else if (!(raw === "" && out.length > 0)) {
-            const co = oldL > 0 ? oldL++ : undefined;
-            const cn = newL > 0 ? newL++ : undefined;
+    let headerIdx = 0;
+    for (const file of parsed) {
+        for (const hunk of file.hunks) {
             out.push({
-                kind: "context",
-                oldLine: co,
-                newLine: cn,
-                commentLine: cn ?? co ?? out.length + 1,
-                content: raw,
+                kind: "hunk",
+                content:
+                    rawHeaders[headerIdx++] ??
+                    `@@ -${hunk.oldStart},${hunk.oldLines} +${hunk.newStart},${hunk.newLines} @@`,
             });
+            let oldL = hunk.oldStart,
+                newL = hunk.newStart;
+            for (const raw of hunk.lines) {
+                if (raw.startsWith("\\")) out.push({ kind: "meta", content: raw });
+                else if (raw.startsWith("+")) {
+                    const c = newL > 0 ? newL++ : out.length + 1;
+                    out.push({ kind: "add", newLine: c, commentLine: c, content: raw });
+                } else if (raw.startsWith("-")) {
+                    const c = oldL > 0 ? oldL++ : out.length + 1;
+                    out.push({ kind: "del", oldLine: c, commentLine: c, content: raw });
+                } else {
+                    const co = oldL > 0 ? oldL++ : undefined,
+                        cn = newL > 0 ? newL++ : undefined;
+                    out.push({
+                        kind: "context",
+                        oldLine: co,
+                        newLine: cn,
+                        commentLine: cn ?? co ?? out.length + 1,
+                        content: raw,
+                    });
+                }
+            }
         }
     }
     return out;
@@ -350,20 +421,22 @@ export function computeTokenUsageSummary(turns: readonly TurnRecord[]): TokenUsa
     let inputTokens = 0;
     let outputTokens = 0;
     let cachedTokens = 0;
+    let totalTokens = 0;
     for (const t of turns) {
         if (!t.tokenUsage) continue;
         inputTokens += t.tokenUsage.inputTokens;
         outputTokens += t.tokenUsage.outputTokens;
         cachedTokens += t.tokenUsage.cachedTokens ?? 0;
+        totalTokens +=
+            t.tokenUsage.totalTokens ?? t.tokenUsage.inputTokens + t.tokenUsage.outputTokens;
     }
-    return { inputTokens, outputTokens, cachedTokens, totalTokens: inputTokens + outputTokens };
+    return { inputTokens, outputTokens, cachedTokens, totalTokens };
 }
 
 const isInternalWorkItem = (i: StepItem) =>
     i.kind === "thinking" ||
     i.kind === "tool_call" ||
     i.kind === "agent_event" ||
-    i.kind === "diff_summary" ||
     i.kind === "approval";
 
 export function extractReasoningPreview(text: string): string {
@@ -670,3 +743,30 @@ export function getStepItemSearchableText(item: StepItem): string {
     if (item.kind === "ui_render") return item.plainText ?? extractUiPlainText(item.spec);
     return item.text;
 }
+
+export function getBackgroundStatusDotClass(status: ThreadBackgroundStatus): string {
+    if (status === "running") return "status-dot status-dot--running";
+    if (status === "waiting" || status === "queued") return "status-dot status-dot--waiting";
+    if (status === "failed") return "status-dot status-dot--failed";
+    return "status-dot status-dot--completed";
+}
+
+export function getBackgroundStatusTagVariant(
+    status: ThreadBackgroundStatus,
+): "blue" | "amber" | "rose" | "emerald" {
+    if (status === "running") return "blue";
+    if (status === "waiting" || status === "queued") return "amber";
+    if (status === "failed") return "rose";
+    return "emerald";
+}
+
+const BG_STATUS_LABELS: Record<ThreadBackgroundStatus, string> = {
+    running: "Running",
+    waiting: "Waiting",
+    queued: "Queued",
+    done: "Done",
+    failed: "Failed",
+};
+
+export const formatBackgroundStatusLabel = (status: ThreadBackgroundStatus): string =>
+    t(BG_STATUS_LABELS[status] ?? status);

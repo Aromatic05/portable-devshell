@@ -20,14 +20,41 @@ const STDERR_TAIL_LIMIT = 4096;
 const PROBE_INTERVAL_MS = 150;
 
 const VAULT_SECRET_KEYS = [
-    "AROMATIC_API_KEY",
-    "AROMATIC_BASE_URL",
     "OPENAI_API_KEY",
     "OPENAI_BASE_URL",
     "ANTHROPIC_API_KEY",
     "ANTHROPIC_BASE_URL",
     "GEMINI_API_KEY",
 ] as const;
+
+const POSIX_ENV_KEY_RE = /^[A-Za-z_][A-Za-z0-9_]*$/u;
+const RESERVED_VAULT_SECRET_PREFIX_RE = /^(?:LD|DYLD)_/u;
+
+const RESERVED_VAULT_SECRET_KEYS = new Set<string>([
+    "PATH",
+    "HOME",
+    "USER",
+    "LOGNAME",
+    "SHELL",
+    "NODE_OPTIONS",
+    "NODE_PATH",
+    "NODE_TLS_REJECT_UNAUTHORIZED",
+    "NODE_EXTRA_CA_CERTS",
+    "BASH_ENV",
+    "ENV",
+    "GIT_SSH_COMMAND",
+    "DEVSHELL_CONTROL_URL",
+    "DEVSHELL_CONTROL_TOKEN",
+    "PORTABLE_DEVSHELL_HOME",
+    "LD_PRELOAD",
+    "LD_LIBRARY_PATH",
+    "DYLD_INSERT_LIBRARIES",
+    "DYLD_LIBRARY_PATH",
+    "TSX_TSCONFIG_PATH",
+    DAEMON_ENTRY_ENV,
+    WEB_DIST_ENV,
+    GATEWAY_TOKEN_ENV,
+]);
 
 const INHERITED_ENV_KEYS = [
     "PORTABLE_DEVSHELL_HOME",
@@ -217,8 +244,31 @@ export class HarnessDaemonSupervisor {
 
     async #readVaultSecrets(): Promise<Record<string, string>> {
         if (!this.#options.secrets) return {};
+        const candidateKeys = new Set<string>(VAULT_SECRET_KEYS);
+        try {
+            if (typeof this.#options.secrets.list === "function") {
+                const listed = await this.#options.secrets.list();
+                if (Array.isArray(listed)) {
+                    for (const entry of listed) {
+                        const rawKey =
+                            typeof entry === "string"
+                                ? entry
+                                : typeof entry === "object" && entry !== null && "key" in entry
+                                  ? (entry as { key?: unknown }).key
+                                  : undefined;
+                        if (typeof rawKey === "string") {
+                            const trimmed = rawKey.trim();
+                            if (trimmed) candidateKeys.add(trimmed);
+                        }
+                    }
+                }
+            }
+        } catch {
+            // Older or mock hosts may not support secrets.list()
+        }
         const resolved: Record<string, string> = {};
-        for (const key of VAULT_SECRET_KEYS) {
+        for (const key of candidateKeys) {
+            if (!isSafeVaultSecretKey(key)) continue;
             try {
                 const record = await this.#options.secrets.get(key);
                 let value: string | undefined;
@@ -449,6 +499,14 @@ export class HarnessDaemonSupervisor {
             this.#state = "stopped";
         }
     }
+}
+
+function isSafeVaultSecretKey(key: string): boolean {
+    if (!POSIX_ENV_KEY_RE.test(key)) return false;
+    const upper = key.toUpperCase();
+    if (RESERVED_VAULT_SECRET_PREFIX_RE.test(upper)) return false;
+    if (RESERVED_VAULT_SECRET_KEYS.has(upper)) return false;
+    return true;
 }
 
 function parseReadinessPort(line: string): number | undefined {

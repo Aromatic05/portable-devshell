@@ -20,14 +20,12 @@ import "../../styles/transcript.css";
 import type { BadgeVariant } from "../ui/Badge.js";
 import * as Ic from "../ui/Icons.js";
 import { CopyButton, Tag } from "../ui/Primitives.js";
-import { HighlightedCode } from "./MarkdownView.js";
+import { HighlightedCode, isSafeImageSrc, renderMarkdownInline } from "./MarkdownView.js";
 
 export interface UiRenderViewProps {
     item: C.UiRenderStepItem;
     highlighted?: boolean;
     onSendPrompt?: (prompt: string) => void;
-    onOpenFile?: (path: string, line?: number) => void;
-    onRunCommand?: (command: string) => void;
 }
 
 const stateCache = new Map<string, C.UiStateMap>();
@@ -70,51 +68,6 @@ const errNode = () => (
         {t("Unable to render element")}
     </span>
 );
-
-const isSafeSrc = (u: string): boolean => {
-    const t = u.trim();
-    if (!t || /^(?:javascript|vbscript):/iu.test(t)) return false;
-    if (
-        (t.startsWith("/") && !t.startsWith("//")) ||
-        /^data:image\/(?:png|jpeg|jpg|gif|webp|avif|svg\+xml);base64,/iu.test(t)
-    )
-        return true;
-    try {
-        return /^https?:$/u.test(new URL(t).protocol);
-    } catch {
-        return false;
-    }
-};
-
-function renderInline(text: string): ReactNode[] {
-    const out: ReactNode[] = [];
-    const rx = /(`[^`]+`|\*\*[^*]+\*\*|\*[^*\n]+\*|\[([^\]]+)\]\((https?:\/\/[^)\s]+)\))/gu;
-    let last = 0,
-        i = 0;
-    for (let m = rx.exec(text); m; m = rx.exec(text)) {
-        if (m.index > last) out.push(text.slice(last, m.index));
-        const tok = m[0],
-            k = `m-${i++}`;
-        out.push(
-            tok.startsWith("`") ? (
-                <code key={k} className="md-inline-code">
-                    {tok.slice(1, -1)}
-                </code>
-            ) : tok.startsWith("**") ? (
-                <strong key={k}>{tok.slice(2, -2)}</strong>
-            ) : tok.startsWith("*") ? (
-                <em key={k}>{tok.slice(1, -1)}</em>
-            ) : (
-                <a key={k} href={m[3]} target="_blank" rel="noreferrer noopener">
-                    {m[2]}
-                </a>
-            ),
-        );
-        last = rx.lastIndex;
-    }
-    if (last < text.length) out.push(text.slice(last));
-    return out;
-}
 
 class NodeBoundary extends Component<{ children: ReactNode }, { err: boolean }> {
     state = { err: false };
@@ -728,7 +681,7 @@ export const UiRenderView = memo(function UiRenderView({
                         <p
                             className={`uir-text uir-size-${node.size ?? "md"}${node.tone ? ` uir-text-${node.tone}` : ""}${node.mono ? " mono" : ""}`}
                         >
-                            {renderInline(copy())}
+                            {renderMarkdownInline(copy(), `${key}-txt`)}
                         </p>
                     );
                 case "badge":
@@ -739,7 +692,9 @@ export const UiRenderView = memo(function UiRenderView({
                             {node.title && (
                                 <div className="uir-callout-title">{txt(node.title)}</div>
                             )}
-                            <div className="uir-callout-body">{renderInline(copy())}</div>
+                            <div className="uir-callout-body">
+                                {renderMarkdownInline(copy(), `${key}-call`)}
+                            </div>
                         </div>
                     );
                 case "code":
@@ -771,7 +726,7 @@ export const UiRenderView = memo(function UiRenderView({
                         </div>
                     );
                 case "image":
-                    return isSafeSrc(node.src) ? (
+                    return isSafeImageSrc(node.src) ? (
                         <figure className="uir-figure">
                             <img
                                 src={node.src}

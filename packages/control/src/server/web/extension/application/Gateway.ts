@@ -224,25 +224,56 @@ export class ExtensionWebGateway {
                     released = true;
                     lease.release();
                 };
+                const retirementSignal = lease.retirementSignal;
+                let preProxyRejected = false;
+                const rejectPreProxy = (statusCode: number, message: string) => {
+                    if (preProxyRejected || socket.destroyed || socket.writableEnded) return;
+                    preProxyRejected = true;
+                    rejectUpgrade(socket, statusCode, message);
+                };
+                const onPreProxyRetire = () => {
+                    rejectPreProxy(503, "Extension WebSocket unavailable");
+                    release();
+                };
+                let retireListener: (() => void) | undefined;
+                const detachRetirement = () => {
+                    if (retireListener !== undefined) {
+                        retirementSignal?.removeEventListener("abort", retireListener);
+                        retireListener = undefined;
+                    }
+                };
                 socket.once("close", release);
+                socket.once("close", detachRetirement);
                 try {
                     if (socket.destroyed) return;
+                    if (retirementSignal?.aborted) {
+                        onPreProxyRetire();
+                        return;
+                    }
+                    if (retirementSignal !== undefined) {
+                        retireListener = onPreProxyRetire;
+                        retirementSignal.addEventListener("abort", retireListener, { once: true });
+                    }
                     try {
                         const source = (registration.binding as WebApplicationBinding).source;
                         if (source.kind !== "endpoint") {
-                            rejectUpgrade(socket, 404, "Extension WebSocket not found");
+                            rejectPreProxy(404, "Extension WebSocket not found");
                             return;
                         }
                         const upstream = await source.resolve();
-                        if (socket.destroyed) return;
+                        if (socket.destroyed || retirementSignal?.aborted) {
+                            rejectPreProxy(503, "Extension WebSocket unavailable");
+                            return;
+                        }
                         if (upstream === undefined) {
                             console.warn("Extension WebSocket upstream unavailable:", {
                                 applicationId: target.applicationId,
                                 extensionId: acquired.extensionId,
                             });
-                            rejectUpgrade(socket, 503, "Extension WebSocket unavailable");
+                            rejectPreProxy(503, "Extension WebSocket unavailable");
                             return;
                         }
+                        detachRetirement();
                         await proxyUpgrade(
                             request,
                             socket,
@@ -252,6 +283,7 @@ export class ExtensionWebGateway {
                                 upstreamPath: target.suffix,
                             },
                             target.mountPath,
+                            retirementSignal,
                         );
                     } catch (error) {
                         console.warn("Extension WebSocket upgrade failed:", {
@@ -259,10 +291,11 @@ export class ExtensionWebGateway {
                             extensionId: acquired.extensionId,
                             error: sanitizeGatewayLogError(error),
                         });
-                        if (!socket.destroyed)
-                            rejectUpgrade(socket, 503, "Extension WebSocket unavailable");
+                        rejectPreProxy(503, "Extension WebSocket unavailable");
                     }
                 } finally {
+                    detachRetirement();
+                    socket.off("close", detachRetirement);
                     socket.off("close", release);
                     release();
                 }
@@ -428,12 +461,16 @@ async function proxyHttp(
     });
 }
 
+// RFC 6455 unmasked server-to-client Close frame with status code 1001 (Going Away).
+const WS_CLOSE_GOING_AWAY = Buffer.from([0x88, 0x02, 0x03, 0xe9]);
+
 async function proxyUpgrade(
     request: IncomingMessage,
     socket: Duplex,
     head: Buffer,
     target: ResolvedProxyTarget,
     mountPath: string,
+    retirementSignal?: AbortSignal,
 ): Promise<void> {
     const { gatewayToken, url: upstreamUrl } = resolveUpstreamUrl(
         target.upstream,
@@ -443,10 +480,10 @@ async function proxyUpgrade(
         let upstreamSocket: Duplex | undefined;
         let upstreamResponse: IncomingMessage | undefined;
         let responseStarted = false;
+        let upgraded = false;
         let settled = false;
-        const finish = (error?: unknown) => {
-            if (settled) return;
-            settled = true;
+        const cleanup = () => {
+            retirementSignal?.removeEventListener("abort", onRetire);
             socket.off("close", downstreamClosed);
             upstreamSocket?.off("close", upstreamClosed);
             if (upstreamSocket !== undefined) {
@@ -457,10 +494,33 @@ async function proxyUpgrade(
                 upstreamResponse.unpipe(socket);
                 if (!upstreamResponse.destroyed) upstreamResponse.destroy();
             }
+        };
+        const finish = (error?: unknown) => {
+            if (settled) return;
+            settled = true;
+            cleanup();
             if ((error === undefined || responseStarted) && !socket.destroyed) socket.destroy();
             if (upstreamSocket !== undefined && !upstreamSocket.destroyed) upstreamSocket.destroy();
             if (error === undefined) resolveSocket();
             else rejectSocket(error);
+        };
+        const onRetire = () => {
+            if (settled) return;
+            settled = true;
+            cleanup();
+            proxyRequest.destroy();
+            if (upstreamSocket !== undefined && !upstreamSocket.destroyed) upstreamSocket.destroy();
+            if (upgraded && !socket.destroyed && socket.writable) {
+                socket.end(WS_CLOSE_GOING_AWAY);
+                const forceDestroy = setTimeout(() => {
+                    if (!socket.destroyed) socket.destroy();
+                }, 250);
+                forceDestroy.unref?.();
+                socket.once("close", () => clearTimeout(forceDestroy));
+            } else if (!socket.destroyed) {
+                socket.destroy();
+            }
+            resolveSocket();
         };
         const downstreamClosed = () => {
             proxyRequest.destroy();
@@ -491,6 +551,7 @@ async function proxyUpgrade(
                 return;
             }
             responseStarted = true;
+            upgraded = true;
             upstreamSocket = connectedUpstream;
             writeUpgradeResponse(socket, proxyResponse);
             if (upstreamHead.length > 0 && !socket.destroyed && socket.writable) {
@@ -516,6 +577,11 @@ async function proxyUpgrade(
             proxyResponse.once("end", () => finish());
         });
         socket.once("close", downstreamClosed);
+        if (retirementSignal?.aborted) {
+            onRetire();
+            return;
+        }
+        retirementSignal?.addEventListener("abort", onRetire, { once: true });
         proxyRequest.end();
     }).catch(() => {
         if (!socket.destroyed && socket.writable) {
@@ -611,6 +677,7 @@ function writeUpgradeResponse(socket: Duplex, response: IncomingMessage): void {
 }
 
 function rejectUpgrade(socket: Duplex, statusCode: number, message: string): void {
+    if (socket.destroyed || socket.writableEnded) return;
     const body = `${message}\n`;
     const statusText =
         statusCode === 401

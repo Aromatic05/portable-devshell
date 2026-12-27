@@ -1,34 +1,31 @@
+import type { ApprovalProfile, CapabilityBoundary, PermissionRule } from "./Permissions.js";
+import type { BotStatusEntry, SessionChannelBinding, TriggerRecord } from "./domain/Automation.js";
 import type {
-    ApprovalRecord,
     BoardPostRecord,
-    BotStatusEntry,
     DiffCommentRecord,
     DiffFileRecord,
+    MemoryRecord,
+} from "./domain/Collaboration.js";
+import type {
     DriverStatusEntry,
     FavoriteModelRef,
-    GlobalSettings,
-    MemoryRecord,
-    ProjectRecord,
-    RunState,
-    SessionChannelBinding,
-    SessionRecord,
     SlashCommandDescriptor,
-    StepItem,
+} from "./domain/Driver.js";
+import type { ApprovalRecord, UserQuestionRecord } from "./domain/Interaction.js";
+import type { RunState, ToolCallStatus } from "./domain/Primitives.js";
+import type { GlobalSettings } from "./domain/Settings.js";
+import type { StepItem, TurnRecord } from "./domain/Transcript.js";
+import type {
+    ProjectRecord,
+    SessionRecord,
     ThreadPlanStep,
     ThreadRecord,
-    ToolCallStatus,
-    TriggerRecord,
-    TurnRecord,
-    UserQuestionRecord,
-} from "./Domain.js";
-import type { ApprovalProfile, CapabilityBoundary, PermissionRule } from "./Permissions.js";
-import type { InstanceStatusEntry } from "./Protocol.js";
-
+} from "./domain/Workspace.js";
+import type { InstanceStatusEntry } from "./protocol/Snapshots.js";
 export interface ReplayCursor {
     eventLogId: string;
     seq: number;
 }
-
 export type HarnessEvent =
     | { type: "project.upserted"; project: ProjectRecord }
     | { type: "project.deleted"; projectId: string }
@@ -156,7 +153,6 @@ export type HarnessEvent =
           readonly threadId: string;
           readonly steps: readonly ThreadPlanStep[];
       };
-
 export interface StoredEventEnvelope {
     seq: number;
     eventLogId: string;
@@ -165,4 +161,53 @@ export interface StoredEventEnvelope {
     sid?: string;
     threadId?: string;
     event: HarnessEvent;
+}
+export function applyStepItemDelta(
+    item: StepItem,
+    ev: Extract<HarnessEvent, { type: "item.delta" }>,
+    capOutput?: (output: string) => string,
+): StepItem {
+    if (item.kind === "assistant_message" || item.kind === "thinking") {
+        const text =
+            ev.field === "text" && ev.delta !== undefined ? `${item.text}${ev.delta}` : item.text;
+        const streaming = ev.streaming ?? item.streaming;
+        return text === item.text && streaming === item.streaming
+            ? item
+            : streaming !== undefined
+              ? { ...item, text, streaming }
+              : { ...item, text };
+    }
+    if (item.kind === "user_message" || item.kind === "system_notice")
+        return ev.field === "text" && ev.delta
+            ? { ...item, text: `${item.text}${ev.delta}` }
+            : item;
+    if (item.kind !== "tool_call") return item;
+    const hasOut = (ev.field === "output" || ev.field === "text") && ev.delta !== undefined;
+    const rawOut = hasOut
+        ? ev.replace
+            ? ev.delta!
+            : `${item.output ?? ""}${ev.delta!}`
+        : item.output;
+    const output = hasOut && capOutput ? capOutput(rawOut!) : rawOut;
+    const status = ev.status ?? item.status;
+    const error =
+        ev.error ??
+        (ev.field === "error" && ev.delta !== undefined
+            ? `${item.error ?? ""}${ev.delta}`
+            : item.error);
+    const durationMs = ev.durationMs ?? item.durationMs;
+    if (
+        output === item.output &&
+        status === item.status &&
+        error === item.error &&
+        durationMs === item.durationMs
+    )
+        return item;
+    return {
+        ...item,
+        ...(output !== undefined ? { output } : {}),
+        status,
+        ...(error !== undefined ? { error } : {}),
+        ...(durationMs !== undefined ? { durationMs } : {}),
+    };
 }

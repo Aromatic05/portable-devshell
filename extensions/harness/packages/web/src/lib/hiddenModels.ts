@@ -34,20 +34,6 @@ export function loadHiddenModelsMap(): HiddenModelsMap {
     }
 }
 
-export function saveHiddenModelsMap(next: HiddenModelsMap): void {
-    try {
-        if (typeof globalThis.localStorage === "undefined") {
-            return;
-        }
-        globalThis.localStorage.setItem(HIDDEN_MODELS_STORAGE_KEY, JSON.stringify(next));
-    } catch {
-        // Ignore storage quota or restricted-mode errors
-    }
-    for (const listener of listeners) {
-        listener();
-    }
-}
-
 export function isModelHidden(map: HiddenModelsMap, driverId: string, modelId: string): boolean {
     const list = map[driverId];
     return list !== undefined && list.includes(modelId);

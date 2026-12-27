@@ -1,15 +1,16 @@
-import type {
-    ApprovalProfile,
-    DriverKind,
-    DriverStatusEntry,
-    EventMatcher,
-    ExecutionMode,
-    InstanceStatusEntry,
-    JsonObject,
-    JsonValue,
-    RunState,
-    ThreadRecord,
-    TurnRecord,
+import {
+    ACTIVE_RUN_STATES,
+    type ApprovalProfile,
+    type DriverKind,
+    type DriverStatusEntry,
+    type EventMatcher,
+    type ExecutionMode,
+    type InstanceStatusEntry,
+    type JsonObject,
+    type JsonValue,
+    type RunState,
+    type ThreadRecord,
+    type TurnRecord,
 } from "@portable-devshell/harness-contracts";
 
 export interface ThreadTreeNode {
@@ -21,21 +22,12 @@ export interface ThreadTreeNode {
 export type SemanticToolKind =
     "shell" | "file_edit" | "file_read" | "search" | "event_wait" | "trigger" | "channel" | "other";
 
-export function isThreadActiveRunState(state: RunState): boolean {
-    return (
-        state === "queued" ||
-        state === "starting" ||
-        state === "running" ||
-        state === "waiting_approval" ||
-        state === "settling"
-    );
-}
+const ACTIVE_RUN_STATE_SET = new Set<RunState>(ACTIVE_RUN_STATES);
 
-export function isTurnActivelyRunning(turn?: TurnRecord): boolean {
-    return (
-        turn !== undefined && turn.finishedAt === undefined && isThreadActiveRunState(turn.state)
-    );
-}
+export const isThreadActiveRunState = (state: RunState): boolean => ACTIVE_RUN_STATE_SET.has(state);
+
+export const isTurnActivelyRunning = (turn?: TurnRecord): boolean =>
+    turn !== undefined && turn.finishedAt === undefined && isThreadActiveRunState(turn.state);
 
 const DRIVER_LABELS: Record<DriverKind, string> = {
     native: "Native",
@@ -75,23 +67,21 @@ export function resolveFriendlyModelLabel(
     const models = activeDriver?.models;
     const lookup = (raw?: string): string | undefined => {
         const trimmed = raw?.trim();
-        if (!trimmed) return undefined;
-        const matched = models?.find((m) => m.id === trimmed);
-        return matched?.label?.trim() || trimmed;
+        return trimmed
+            ? models?.find((m) => m.id === trimmed)?.label?.trim() || trimmed
+            : undefined;
     };
-
     const resolved = lookup(selectedModel) ?? lookup(activeDriver?.config.model);
     if (resolved) return resolved;
-
-    if (models && models.length > 0) {
-        const defaultModel = models.find((m) => m.isDefault === true) ?? models[0];
-        if (defaultModel) return defaultModel.label?.trim() || defaultModel.id;
+    if (models?.length) {
+        const def = models.find((m) => m.isDefault === true) ?? models[0];
+        return def.label?.trim() || def.id;
     }
-
-    if (activeDriver) {
-        return activeDriver.config.name.trim() || formatDriverLabel(activeDriver.config.driver);
-    }
-    return fallbackDriverKind ? formatDriverLabel(fallbackDriverKind) : "Default";
+    return activeDriver
+        ? activeDriver.config.name.trim() || formatDriverLabel(activeDriver.config.driver)
+        : fallbackDriverKind
+          ? formatDriverLabel(fallbackDriverKind)
+          : "Default";
 }
 
 export function formatCompactNumber(value: number): string {
@@ -103,43 +93,38 @@ export function formatCompactNumber(value: number): string {
     return String(value);
 }
 
-export function formatDurationMs(durationMs?: number): string {
-    if (durationMs === undefined) return "";
-    return durationMs < 1000 ? `${Math.round(durationMs)}ms` : `${(durationMs / 1000).toFixed(1)}s`;
-}
+export const formatDurationMs = (durationMs?: number): string =>
+    durationMs === undefined
+        ? ""
+        : durationMs < 1000
+          ? `${Math.round(durationMs)}ms`
+          : `${(durationMs / 1000).toFixed(1)}s`;
 
 export function formatElapsedDuration(elapsedMs: number, options?: { live?: boolean }): string {
     if (!Number.isFinite(elapsedMs) || elapsedMs < 0) return "";
-    const totalSeconds = Math.floor(elapsedMs / 1000);
-    if (totalSeconds >= 3600) {
-        const hours = Math.floor(totalSeconds / 3600);
-        const minutes = Math.floor((totalSeconds % 3600) / 60);
-        const seconds = totalSeconds % 60;
-        if (minutes > 0) return `${hours}h ${minutes}m`;
-        return seconds > 0 ? `${hours}h ${seconds}s` : `${hours}h`;
+    const total = Math.floor(elapsedMs / 1000);
+    if (total >= 3600) {
+        const [h, m, s] = [Math.floor(total / 3600), Math.floor((total % 3600) / 60), total % 60];
+        return m > 0 ? `${h}h ${m}m` : s > 0 ? `${h}h ${s}s` : `${h}h`;
     }
-    if (totalSeconds >= 60) {
-        const minutes = Math.floor(totalSeconds / 60);
-        const seconds = totalSeconds % 60;
-        return seconds > 0 ? `${minutes}m ${seconds}s` : `${minutes}m`;
+    if (total >= 60) {
+        const [m, s] = [Math.floor(total / 60), total % 60];
+        return s > 0 ? `${m}m ${s}s` : `${m}m`;
     }
-    if (totalSeconds >= 1) return `${totalSeconds}s`;
-    if (options?.live === true) return "0s";
-    return elapsedMs > 0 ? "<1s" : "0s";
+    return total >= 1 ? `${total}s` : options?.live === true || elapsedMs <= 0 ? "0s" : "<1s";
 }
 
 export function formatRelativeTime(iso?: string, nowMs: number = Date.now()): string {
-    if (!iso) return "";
-    const parsed = Date.parse(iso);
+    const parsed = iso ? Date.parse(iso) : NaN;
     if (Number.isNaN(parsed)) return "";
-    const diffSec = Math.max(0, Math.floor((nowMs - parsed) / 1000));
-    if (diffSec < 60) return "now";
-    const diffMin = Math.floor(diffSec / 60);
-    if (diffMin < 60) return `${diffMin}m`;
-    const diffHr = Math.floor(diffMin / 60);
-    if (diffHr < 24) return `${diffHr}h`;
-    const diffDay = Math.floor(diffHr / 24);
-    return diffDay < 14 ? `${diffDay}d` : `${Math.floor(diffDay / 7)}w`;
+    const s = Math.max(0, Math.floor((nowMs - parsed) / 1000));
+    if (s < 60) return "now";
+    const m = Math.floor(s / 60);
+    if (m < 60) return `${m}m`;
+    const h = Math.floor(m / 60);
+    if (h < 24) return `${h}h`;
+    const d = Math.floor(h / 24);
+    return d < 14 ? `${d}d` : `${Math.floor(d / 7)}w`;
 }
 
 export function computeCacheHitPct(
@@ -147,10 +132,8 @@ export function computeCacheHitPct(
     cachedTokens?: number,
 ): number | undefined {
     if (cachedTokens === undefined || cachedTokens <= 0) return undefined;
-    const totalPrompt = (inputTokens ?? 0) + cachedTokens;
-    return totalPrompt > 0
-        ? Math.min(100, Math.round((cachedTokens / totalPrompt) * 100))
-        : undefined;
+    const total = Math.max(inputTokens ?? 0, cachedTokens);
+    return total > 0 ? Math.min(100, Math.round((cachedTokens / total) * 100)) : undefined;
 }
 
 export function normalizeToolBaseName(toolName: string): string {
@@ -165,17 +148,7 @@ export function normalizeToolBaseName(toolName: string): string {
 const TOOL_KIND_RULES: readonly [SemanticToolKind, readonly string[]][] = [
     ["event_wait", ["event_wait", "wait_event", "wait_for_event", "agent_poll"]],
     ["trigger", ["trigger", "schedule"]],
-    [
-        "channel",
-        [
-            "channel_send",
-            "channel_reply",
-            "channel_list",
-            "send_channel",
-            "channel_binding",
-            "bot_send",
-        ],
-    ],
+    ["channel", ["channel", "send_channel", "bot_send"]],
     ["shell", ["bash", "shell", "exec", "command", "terminal"]],
     ["file_edit", ["edit", "write", "patch", "replace", "create_file", "delete_file"]],
     ["search", ["grep", "glob", "search", "find", "codegraph"]],
@@ -191,64 +164,52 @@ export function classifySemanticTool(toolName: string): SemanticToolKind {
     return "other";
 }
 
-function isPlainJsonObj(value: JsonValue | undefined): value is Record<string, JsonValue> {
-    return typeof value === "object" && value !== null && !Array.isArray(value);
+const isPlainJsonObj = (value: JsonValue | undefined): value is Record<string, JsonValue> =>
+    typeof value === "object" && value !== null && !Array.isArray(value);
+
+function firstStringField(
+    input: JsonValue | undefined,
+    keys: readonly string[],
+): string | undefined {
+    if (!isPlainJsonObj(input)) return undefined;
+    for (const key of keys) {
+        const val = input[key];
+        if (typeof val === "string" && val.trim().length > 0) return val;
+    }
+    return undefined;
 }
 
-export function extractToolFilePath(input: JsonValue | undefined): string | undefined {
-    if (!isPlainJsonObj(input)) return undefined;
-    for (const key of [
+export const extractToolFilePath = (input: JsonValue | undefined): string | undefined =>
+    firstStringField(input, [
         "path",
         "filePath",
         "file_path",
         "Path",
         "TargetFile",
         "targetPath",
-    ] as const) {
-        const val = input[key];
-        if (typeof val === "string" && val.trim().length > 0) return val.trim();
-    }
-    return undefined;
-}
+    ])?.trim();
 
-export function extractShellCommand(input: JsonValue | undefined): string {
-    if (typeof input === "string") return input;
-    if (!isPlainJsonObj(input)) return "";
-    for (const key of ["command", "cmd", "CommandLine", "script", "code"] as const) {
-        const val = input[key];
-        if (typeof val === "string" && val.trim().length > 0) return val;
-    }
-    return "";
-}
+export const extractShellCommand = (input: JsonValue | undefined): string =>
+    typeof input === "string"
+        ? input
+        : (firstStringField(input, ["command", "cmd", "CommandLine", "script", "code"]) ?? "");
 
-const PREVIEW_KEYS = [
-    "command",
-    "cmd",
-    "path",
-    "filePath",
-    "file_path",
-    "pattern",
-    "query",
-    "glob",
-    "url",
-    "agent",
-    "name",
-    "key",
-] as const;
+const PREVIEW_KEYS =
+    "command cmd path filePath file_path pattern query glob url agent name key".split(" ");
 
 export function extractToolArgPreview(toolName: string, input: JsonValue | undefined): string {
     if (typeof input === "string") return input.replace(/\s+/gu, " ").trim().slice(0, 72);
-    if (!isPlainJsonObj(input)) return "";
-    for (const key of PREVIEW_KEYS) {
-        const val = input[key];
-        if (typeof val === "string" && val.trim().length > 0) {
-            const cleaned = val.replace(/\s+/gu, " ").trim();
-            return cleaned.length > 72 ? `${cleaned.slice(0, 71)}…` : cleaned;
-        }
+    const hit = firstStringField(input, PREVIEW_KEYS);
+    if (hit) {
+        const cleaned = hit.replace(/\s+/gu, " ").trim();
+        return cleaned.length > 72 ? `${cleaned.slice(0, 71)}…` : cleaned;
     }
-    if (toolName.toLowerCase().includes("edit") && Array.isArray(input.files)) {
-        const first = input.files[0];
-        if (typeof first === "string") return first;
+    if (
+        toolName.toLowerCase().includes("edit") &&
+        isPlainJsonObj(input) &&
+        Array.isArray(input.files)
+    ) {
+        return typeof input.files[0] === "string" ? input.files[0] : "";
     }
     return "";
 }
@@ -257,37 +218,31 @@ export function buildThreadTree(
     threads: readonly ThreadRecord[],
     pinnedIds?: ReadonlySet<string>,
 ): ThreadTreeNode[] {
-    const byId = new Map<string, ThreadRecord>();
-    const byPath = new Map<string, ThreadRecord>();
-    for (const thread of threads) {
-        byId.set(thread.id, thread);
-        byPath.set(thread.path, thread);
-    }
-
+    const byId = new Map(threads.map((t) => [t.id, t] as const));
+    const byPath = new Map(threads.map((t) => [t.path, t] as const));
     const childrenByParent = new Map<string, ThreadRecord[]>();
     const roots: ThreadRecord[] = [];
     for (const thread of threads) {
-        let parentId: string | undefined;
-        if (thread.parentThreadId !== undefined && byId.has(thread.parentThreadId)) {
-            parentId = thread.parentThreadId;
-        } else if (thread.parentPath !== undefined) {
-            const parentByPath = byPath.get(thread.parentPath);
-            if (parentByPath && parentByPath.id !== thread.id) parentId = parentByPath.id;
-        }
+        const parentByPath =
+            thread.parentPath !== undefined ? byPath.get(thread.parentPath) : undefined;
+        const parentId =
+            thread.parentThreadId !== undefined && byId.has(thread.parentThreadId)
+                ? thread.parentThreadId
+                : parentByPath && parentByPath.id !== thread.id
+                  ? parentByPath.id
+                  : undefined;
         if (parentId !== undefined) {
             const list = childrenByParent.get(parentId) ?? [];
             list.push(thread);
             childrenByParent.set(parentId, list);
-        } else {
-            roots.push(thread);
-        }
+        } else roots.push(thread);
     }
 
     const sortThreads = (list: ThreadRecord[]): ThreadRecord[] =>
         [...list].sort((a, b) => {
-            const aPinned = a.pinned === true || pinnedIds?.has(a.id) === true ? 1 : 0;
-            const bPinned = b.pinned === true || pinnedIds?.has(b.id) === true ? 1 : 0;
-            if (aPinned !== bPinned) return bPinned - aPinned;
+            const aPin = a.pinned === true || pinnedIds?.has(a.id) === true ? 1 : 0;
+            const bPin = b.pinned === true || pinnedIds?.has(b.id) === true ? 1 : 0;
+            if (aPin !== bPin) return bPin - aPin;
             if (a.sid === b.sid && a.path !== b.path) return a.path.localeCompare(b.path);
             return b.createdAt.localeCompare(a.createdAt) || a.id.localeCompare(b.id);
         });
@@ -295,40 +250,31 @@ export function buildThreadTree(
     const visited = new Set<string>();
     const buildNode = (thread: ThreadRecord, depth: number): ThreadTreeNode => {
         visited.add(thread.id);
-        const childRecords = sortThreads(childrenByParent.get(thread.id) ?? []).filter(
-            (child) => !visited.has(child.id),
-        );
         return {
             thread,
             depth,
-            children: childRecords.map((child) => buildNode(child, depth + 1)),
+            children: sortThreads(childrenByParent.get(thread.id) ?? [])
+                .filter((c) => !visited.has(c.id))
+                .map((c) => buildNode(c, depth + 1)),
         };
     };
-
     return sortThreads(roots).map((root) => buildNode(root, 0));
 }
 
-export function countDescendants(node: ThreadTreeNode): number {
-    let total = 0;
-    for (const child of node.children) total += 1 + countDescendants(child);
-    return total;
-}
+export const countDescendants = (node: ThreadTreeNode): number =>
+    node.children.reduce((sum, child) => sum + 1 + countDescendants(child), 0);
 
-export function treeNodeContains(
+export const treeNodeContains = (
     node: ThreadTreeNode,
     predicate: (thread: ThreadRecord) => boolean,
-): boolean {
-    return node.children.some(
-        (child) => predicate(child.thread) || treeNodeContains(child, predicate),
-    );
-}
+): boolean => node.children.some((c) => predicate(c.thread) || treeNodeContains(c, predicate));
 
 export function flattenThreadTree(nodes: readonly ThreadTreeNode[]): ThreadTreeNode[] {
     const out: ThreadTreeNode[] = [];
-    const visit = (list: readonly ThreadTreeNode[]): void => {
+    const visit = (list: readonly ThreadTreeNode[]) => {
         for (const node of list) {
             out.push(node);
-            if (node.children.length > 0) visit(node.children);
+            if (node.children.length) visit(node.children);
         }
     };
     visit(nodes);
@@ -369,13 +315,5 @@ export function pickPreferredInstanceName(
         instances[0]?.name ??
         pref ??
         "local"
-    );
-}
-
-export function pickPreferredDriverId(drivers: readonly DriverStatusEntry[]): string {
-    return (
-        drivers.find((e) => e.config.enabled && e.available)?.config.id ??
-        drivers.find((e) => e.config.enabled)?.config.id ??
-        ""
     );
 }

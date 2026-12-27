@@ -149,9 +149,9 @@ test("devshell-extension.json declares capabilities and web points without tui.p
 test("HarnessDaemonSupervisor lazy-starts once, passes token & vault via env only, filters env", async () => {
     activeFake = makeFakeProc({ healthDelayMs: 40 });
     const envStr =
-        "ANTHROPIC_API_KEY=sk-ant-test|DEVSHELL_CONTROL_TOKEN=ctrl-tok-123|DEVSHELL_CONTROL_URL=http://127.0.0.1:4321|GEMINI_API_KEY=gem-test|HOME=/home/tester|HTTPS_PROXY=http://127.0.0.1:7890|HTTP_PROXY=http://127.0.0.1:7890|NO_PROXY=localhost,127.0.0.1|OPENAI_API_KEY=sk-openai-test|PATH=/usr/bin:/bin|PORTABLE_DEVSHELL_HOME=/tmp/devshell-home|SSH_AUTH_SOCK=/tmp/ssh.sock|TMPDIR=/tmp|XDG_CONFIG_HOME=/home/tester/.config|XDG_DATA_HOME=/home/tester/.local/share|XDG_RUNTIME_DIR=/run/user/1000";
+        "ANTHROPIC_API_KEY=sk-ant-test|DEVSHELL_CONTROL_TOKEN=ctrl-tok-123|DEVSHELL_CONTROL_URL=http://127.0.0.1:4321|GEMINI_API_KEY=gem-test|HOME=/home/tester|HTTPS_PROXY=http://127.0.0.1:7890|HTTP_PROXY=http://127.0.0.1:7890|NO_PROXY=localhost,127.0.0.1|PATH=/usr/bin:/bin|PORTABLE_DEVSHELL_HOME=/tmp/devshell-home|SSH_AUTH_SOCK=/tmp/ssh.sock|TMPDIR=/tmp|XDG_CONFIG_HOME=/home/tester/.config|XDG_DATA_HOME=/home/tester/.local/share|XDG_RUNTIME_DIR=/run/user/1000";
     const allowedEnv = Object.fromEntries(envStr.split("|").map((s) => s.split("=")));
-    const [key, val] = ["AROMATIC_API_KEY", "sk-aromatic-vault"];
+    const [key, val] = ["OPENAI_API_KEY", "sk-openai-vault"];
     const metadata = JSON.parse(
         `{"bytes":17,"createdAtMs":1,"key":"${key}","persistence":"persistent","scope":"extension:harness","updatedAtMs":1,"visibility":"model-hidden"}`,
     );
@@ -176,7 +176,7 @@ test("HarnessDaemonSupervisor lazy-starts once, passes token & vault via env onl
     const tok = rec.input.environment?.[S.GATEWAY_TOKEN_ENV];
     ok(typeof tok === "string" && tok.length === 64 && (rec.boundPort ?? 0) > 0);
     eq(u1.href, `http://devshell:${tok}@127.0.0.1:${rec.boundPort}/`);
-    const expEnv = { ...allowedEnv, AROMATIC_API_KEY: val, DEVSHELL_HARNESS_GATEWAY_TOKEN: tok };
+    const expEnv = { ...allowedEnv, OPENAI_API_KEY: val, DEVSHELL_HARNESS_GATEWAY_TOKEN: tok };
     deq(rec.input.environment, expEnv);
 
     const st = sup.status();
@@ -185,6 +185,110 @@ test("HarnessDaemonSupervisor lazy-starts once, passes token & vault via env onl
     ok(st.upstream && !st.upstream.includes(tok));
     await sup.stop();
     deq([rec.signals, sup.status().state], [["SIGTERM"], "stopped"]);
+});
+
+test("HarnessDaemonSupervisor dynamically injects custom vault keys from secrets.list() and skips reserved keys", async () => {
+    activeFake = makeFakeProc();
+    const vaultValues = new Map<string, string>([
+        ["CUSTOM_PROVIDER_API_KEY", "sk-custom-provider-999"],
+        ["CUSTOM_BASE_URL", "https://custom.provider.example/v1"],
+        ["OPENAI_API_KEY", "sk-openai-default"],
+        ["NODE_OPTIONS", "--require=/tmp/evil.js"],
+        ["NODE_TLS_REJECT_UNAUTHORIZED", "0"],
+        ["NODE_EXTRA_CA_CERTS", "/tmp/evil-ca.pem"],
+        ["PATH", "/tmp/evil-bin"],
+        ["LD_PRELOAD", "/tmp/evil.so"],
+        ["LD_AUDIT", "/tmp/evil-audit.so"],
+        ["DYLD_FORCE_FLAT_NAMESPACE", "1"],
+        ["BASH_ENV", "/tmp/evil.sh"],
+        ["ENV", "/tmp/evil-sh.sh"],
+        ["GIT_SSH_COMMAND", "sh -c evil"],
+        ["DEVSHELL_CONTROL_TOKEN", "forged-control-token"],
+        ["DEVSHELL_CONTROL_URL", "http://127.0.0.1:9999"],
+        ["PORTABLE_DEVSHELL_HOME", "/tmp/evil-home"],
+        ["BAD/KEY", "evil-slash"],
+        ["123_BAD", "evil-digit"],
+        [S.GATEWAY_TOKEN_ENV, "forged-gateway-token"],
+        ["", "empty-key-value"],
+    ]);
+    const mkMeta = (key: string) => ({
+        bytes: (vaultValues.get(key) ?? "").length,
+        createdAtMs: 1,
+        key,
+        persistence: "persistent" as const,
+        scope: "extension:harness",
+        updatedAtMs: 1,
+        visibility: "model-hidden" as const,
+    });
+    const secrets: S.HarnessSecretsCapability = {
+        get: async (k: string) => {
+            const val = vaultValues.get(k);
+            if (val === undefined) return undefined;
+            return {
+                base64: Buffer.from(val).toString("base64"),
+                key: k,
+                metadata: mkMeta(k),
+                utf8: val,
+            };
+        },
+        has: async (k: string) => vaultValues.has(k),
+        list: async () => [...vaultValues.keys()].map(mkMeta),
+    };
+    const sup = makeSup(activeFake, {
+        env: {
+            HOME: "/home/tester",
+            PATH: "/usr/bin:/bin",
+            DEVSHELL_CONTROL_TOKEN: "real-control-token",
+        },
+        secrets,
+    });
+    await sup.ensureUpstream();
+    const childEnv = activeFake.records[0]!.input.environment ?? {};
+    eq(childEnv.CUSTOM_PROVIDER_API_KEY, "sk-custom-provider-999");
+    eq(childEnv.CUSTOM_BASE_URL, "https://custom.provider.example/v1");
+    eq(childEnv.OPENAI_API_KEY, "sk-openai-default");
+    eq(childEnv.PATH, "/usr/bin:/bin");
+    eq(childEnv.DEVSHELL_CONTROL_TOKEN, "real-control-token");
+    for (const blocked of [
+        "NODE_OPTIONS",
+        "NODE_TLS_REJECT_UNAUTHORIZED",
+        "NODE_EXTRA_CA_CERTS",
+        "LD_PRELOAD",
+        "LD_AUDIT",
+        "DYLD_FORCE_FLAT_NAMESPACE",
+        "BASH_ENV",
+        "ENV",
+        "GIT_SSH_COMMAND",
+        "DEVSHELL_CONTROL_URL",
+        "PORTABLE_DEVSHELL_HOME",
+        "BAD/KEY",
+        "123_BAD",
+        "",
+    ]) {
+        eq(
+            childEnv[blocked],
+            undefined,
+            `Expected vault key ${JSON.stringify(blocked)} to be blocked`,
+        );
+    }
+    assert.notEqual(childEnv[S.GATEWAY_TOKEN_ENV], "forged-gateway-token");
+    await sup.stop();
+
+    // Verify secrets.list() failure gracefully falls back to VAULT_SECRET_KEYS.
+    const fallbackSup = makeSup(activeFake, {
+        env: { HOME: "/home/tester", PATH: "/usr/bin:/bin" },
+        secrets: {
+            ...secrets,
+            list: async () => {
+                throw new Error("list unsupported");
+            },
+        },
+    });
+    await fallbackSup.ensureUpstream();
+    const fallbackEnv = activeFake.records[1]!.input.environment ?? {};
+    eq(fallbackEnv.OPENAI_API_KEY, "sk-openai-default");
+    eq(fallbackEnv.CUSTOM_PROVIDER_API_KEY, undefined);
+    await fallbackSup.stop();
 });
 
 test("HarnessDaemonSupervisor handles restart, early exit stderr, SIGKILL fallback, crash respawn", async () => {

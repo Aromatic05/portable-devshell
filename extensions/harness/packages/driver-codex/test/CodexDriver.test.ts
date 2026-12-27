@@ -1,6 +1,4 @@
 import assert from "node:assert/strict";
-import { EventEmitter } from "node:events";
-import { PassThrough } from "node:stream";
 import test from "node:test";
 
 import type {
@@ -10,69 +8,39 @@ import type {
     ThreadRecord,
 } from "@portable-devshell/harness-contracts";
 import type {
-    DriverApprovalRequest,
     DriverMcpInjection,
     DriverTurnContext,
-    DriverTurnEvent,
     DriverUserInputRequest,
-    ManagedChildProcess,
     ProcessSpawner,
 } from "@portable-devshell/harness-driver-core";
 
+import {
+    assertCacheWindow,
+    evOf,
+    FakeChildProcess,
+    j,
+    mkTestInst,
+    mkTestThread,
+    mkTurnCtx,
+    NOW,
+    sleep,
+    stripCacheExp,
+    type Rec,
+} from "../../driver-core/test/TestFixtures.js";
 import * as X from "../src/index.js";
 
 const eq: typeof assert.equal = assert.equal;
 const deq: typeof assert.deepEqual = assert.deepEqual;
 const ok: typeof assert.ok = assert.ok;
-const NOW = "2026-01-01T00:00:00.000Z";
-type Rec = Record<string, unknown>;
-const j = <T = Rec>(s: string) => JSON.parse(s) as T;
+const ofType = evOf;
 
-class FakeProc extends EventEmitter implements ManagedChildProcess {
-    readonly stdin = new PassThrough();
-    readonly stdout = new PassThrough();
-    readonly stderr = new PassThrough();
-    readonly pid = 5151;
-    killed = false;
-    exitCode: number | null = null;
-    signalCode: NodeJS.Signals | null = null;
-    readonly signals: Array<NodeJS.Signals | number | undefined> = [];
-    private buf = "";
-
-    constructor(private readonly onMsg?: (msg: Rec, p: FakeProc) => void) {
-        super();
-        this.stdin.on("data", (chunk: Buffer | string) => {
-            this.buf += chunk.toString();
-            for (let i = this.buf.indexOf("\n"); i !== -1; i = this.buf.indexOf("\n")) {
-                const line = this.buf.slice(0, i).trim();
-                this.buf = this.buf.slice(i + 1);
-                if (line) this.onMsg?.(JSON.parse(line) as Rec, this);
-            }
+class FakeProc extends FakeChildProcess {
+    constructor(onMsg?: (msg: Rec, p: FakeProc) => void) {
+        super({
+            pid: 5151,
+            exitOnAnyKill: true,
+            onLine: onMsg ? (m, p) => onMsg(m, p as FakeProc) : undefined,
         });
-    }
-    kill(signal?: NodeJS.Signals | number): boolean {
-        this.killed = true;
-        this.signals.push(signal);
-        this.finish(null, typeof signal === "string" ? signal : "SIGTERM");
-        return true;
-    }
-    raw(line: string): void {
-        this.stdout.write(`${line}\n`);
-    }
-    send(payload: Rec): void {
-        this.raw(JSON.stringify(payload));
-    }
-    reply(id: unknown, result: unknown): void {
-        this.send({ jsonrpc: "2.0", id, result });
-    }
-    err(id: unknown, code: number, message: string): void {
-        this.send({ jsonrpc: "2.0", id, error: { code, message } });
-    }
-    notify(method: string, params: unknown): void {
-        this.send({ jsonrpc: "2.0", method, params });
-    }
-    req(id: string, method: string, params: unknown): void {
-        this.send({ jsonrpc: "2.0", id, method, params });
     }
     tok(tot: [number, number, number], last: [number, number, number], cw: number): void {
         const mk = ([i, o, c]: [number, number, number]) => ({
@@ -84,51 +52,33 @@ class FakeProc extends EventEmitter implements ManagedChildProcess {
             tokenUsage: { total: mk(tot), last: mk(last), modelContextWindow: cw },
         });
     }
-    finish(code: number | null = 0, signal: NodeJS.Signals | null = null): void {
-        if (this.exitCode !== null && code !== null) return;
-        this.exitCode = code;
-        this.signalCode = signal;
-        this.stdout.end();
-        this.stderr.end();
-        this.emit("exit", code, signal);
-        this.emit("close", code, signal);
-    }
 }
 
-const BASE_THREAD = j<ThreadRecord>(
-    `{"id":"thread-codex-1","sid":"xyz789","projectId":"proj-1","path":"/xyz789/main","origin":"user","lifecycle":"alive","runState":"running","driverInstanceId":"codex-default","driverKind":"codex","executionMode":"local-hybrid","target":{"instance":"local","path":"/tmp/codex-repo"},"title":"Codex thread","pendingApprovalCount":0,"createdAt":"${NOW}","updatedAt":"${NOW}"}`,
-);
-const mkThread = (ov: Partial<ThreadRecord> = {}): ThreadRecord => ({ ...BASE_THREAD, ...ov });
-const mkInst = (ov: Partial<DriverInstanceConfig> = {}): DriverInstanceConfig => ({
-    id: "codex-default",
-    name: "Codex Default",
-    driver: "codex",
-    enabled: true,
-    model: "gpt-5.3-codex",
-    models: ["gpt-5.3-codex"],
-    ...ov,
-});
-
-function mkCtx(ov: Partial<DriverTurnContext> = {}) {
-    const events: DriverTurnEvent[] = [];
-    const approvals: DriverApprovalRequest[] = [];
-    const controller = new AbortController();
-    const context: DriverTurnContext = {
-        thread: mkThread(),
-        turnId: "turn-codex-1",
-        inputText: "Review diff",
-        mode: "followUp",
-        history: [],
-        signal: controller.signal,
-        requestApproval: async (req) => (approvals.push(req), "approve_session"),
-        emit: (e) => void events.push(e),
+const mkThread = (ov: Partial<ThreadRecord> = {}): ThreadRecord =>
+    mkTestThread("codex", {
+        sid: "xyz789",
+        path: "/xyz789/main",
+        target: { instance: "local", path: "/tmp/codex-repo" },
+        title: "Codex thread",
         ...ov,
-    };
-    return { context, events, approvals, controller };
-}
-
-const ofType = <T extends DriverTurnEvent["type"]>(events: DriverTurnEvent[], type: T) =>
-    events.filter((e): e is Extract<DriverTurnEvent, { type: T }> => e.type === type);
+    });
+const mkInst = (ov: Partial<DriverInstanceConfig> = {}): DriverInstanceConfig =>
+    mkTestInst("codex", {
+        name: "Codex Default",
+        model: "gpt-5.3-codex",
+        models: ["gpt-5.3-codex"],
+        ...ov,
+    });
+const mkCtx = (ov: Partial<DriverTurnContext> = {}) =>
+    mkTurnCtx(
+        mkThread(),
+        {
+            turnId: "turn-codex-1",
+            inputText: "Review diff",
+            requestApproval: async () => "approve_session",
+        },
+        ov,
+    );
 
 function mkAppServer(
     opts: {
@@ -333,7 +283,7 @@ test("CodexDriver observes collabAgentToolCall native subagent items", async () 
 
 test("CodexDriver probe discovers paginated models, skills, configRequirements, and detects unauthenticated", async () => {
     const p1 = j(
-        '{"data":[{"model":"gpt-5.6-luna","displayName":"GPT-5.6 Luna","description":"Fast multimodal model","hidden":false,"isDefault":true,"defaultReasoningEffort":"high","supportedReasoningEfforts":[{"reasoningEffort":"low"},{"reasoningEffort":"medium"},{"reasoningEffort":"high"},{"reasoningEffort":"xhigh"},{"reasoningEffort":"max"}],"inputModalities":["text","image"]},{"model":"internal-hidden-model","displayName":"Hidden","hidden":true}],"nextCursor":"page-2"}',
+        '{"data":[{"model":"gpt-5.4","displayName":"GPT-5.4","description":"Fast multimodal model","hidden":false,"isDefault":true,"defaultReasoningEffort":"high","supportedReasoningEfforts":[{"reasoningEffort":"low"},{"reasoningEffort":"medium"},{"reasoningEffort":"high"},{"reasoningEffort":"xhigh"},{"reasoningEffort":"max"}],"inputModalities":["text","image"]},{"model":"internal-hidden-model","displayName":"Hidden","hidden":true}],"nextCursor":"page-2"}',
     );
     const p2 = j(
         '{"data":[{"model":"gpt-5.4-mini","displayName":"GPT-5.4 Mini","hidden":false,"defaultReasoningEffort":"medium","supportedReasoningEfforts":[{"reasoningEffort":"low"},{"reasoningEffort":"medium"}],"inputModalities":["text"]}],"nextCursor":null}',
@@ -360,7 +310,7 @@ test("CodexDriver probe discovers paginated models, skills, configRequirements, 
                 p.reply(
                     msg.id,
                     j(
-                        '{"config":{"model":"gpt-5.6-luna","model_provider":"openai","openai_base_url":null}}',
+                        '{"config":{"model":"gpt-5.4","model_provider":"openai","openai_base_url":null}}',
                     ),
                 );
             else if (m === "configRequirements/read")
@@ -401,7 +351,7 @@ test("CodexDriver probe discovers paginated models, skills, configRequirements, 
     deq(st.reasoningLevels, ["low", "medium", "high", "xhigh", "max"]);
     deq(
         (st.modelDescriptors ?? []).map((m) => m.id),
-        ["gpt-5.6-luna", "gpt-5.4-mini"],
+        ["gpt-5.4", "gpt-5.4-mini"],
     );
     const [m0, m1] = st.modelDescriptors ?? [];
     deq([m0?.isDefault, m0?.supportsVision, m1?.supportsVision], [true, true, false]);
@@ -526,7 +476,7 @@ test("CodexDriver turn lifecycle: developerInstructions, steer, approvals, token
     });
 
     const pTurn = driver.runTurn(mkInst(), context);
-    await new Promise((r) => setTimeout(r, 20));
+    await sleep(20);
     eq(await driver.steer(context.thread.id, "Focus on security"), true);
     const res = await pTurn;
 
@@ -534,7 +484,7 @@ test("CodexDriver turn lifecycle: developerInstructions, steer, approvals, token
         [res.status, res.externalSessionId, res.assistantText],
         ["completed", "codex-thr-100", "All clean."],
     );
-    deq(res.tokenUsage, { inputTokens: 500, outputTokens: 130, cachedTokens: 180 });
+    deq(stripCacheExp(res.tokenUsage), { inputTokens: 500, outputTokens: 130, cachedTokens: 180 });
     eq(srv.params["thread/start"]?.baseInstructions, undefined);
     const devI = String(srv.params["thread/start"]?.developerInstructions ?? "");
     ok(devI.includes("Follow AGENTS.md") && devI.includes("Prefer strict types"));
@@ -559,7 +509,7 @@ test("CodexDriver turn lifecycle: developerInstructions, steer, approvals, token
     eq(srv.getEnv()?.[X.CODEX_MCP_TOKEN_ENV_VAR], "ultra-secret-bearer-token");
     deq(srv.replies.get("srv-req-1"), { decision: "acceptForSession" });
     ok(ofType(events, "driver_metadata_discovered").some((e) => e.contextWindow === 400_000));
-    deq(ofType(events, "token_usage"), [
+    deq(ofType(events, "token_usage").map(stripCacheExp), [
         { type: "token_usage", inputTokens: 200, outputTokens: 50, cachedTokens: 80 },
         { type: "token_usage", inputTokens: 300, outputTokens: 80, cachedTokens: 100 },
     ]);
@@ -601,7 +551,7 @@ test("CodexDriver performAbort starts hard-kill timer concurrently with hung tur
     const driver = mkDriver(srv.spawner, { abortGraceMs: 40 });
     const { context } = mkCtx();
     const run = driver.runTurn(mkInst(), context);
-    await new Promise((r) => setTimeout(r, 15));
+    await sleep(15);
     const t0 = Date.now();
     await driver.abort(context.thread.id);
     deq([(await run).status, srv.procs[0]?.killed], ["aborted", true]);
@@ -629,7 +579,7 @@ test("CodexDriver exec --json fallback and rateLimits/tokenUsage/decision helper
     const ctx = mkCtx({ inputText: "--malicious-flag-prompt", attachments: att }).context;
     const res = await mkDriver(spawner).runTurn(mkInst({ args: ["exec"] }), ctx);
     deq([res.status, res.assistantText, args[args.length - 2]], ["completed", "Exec done", "--"]);
-    deq(res.tokenUsage, { inputTokens: 10, outputTokens: 5 });
+    deq(stripCacheExp(res.tokenUsage), { inputTokens: 10, outputTokens: 5 });
 
     const decs = ["approve", "approve_rule", "deny"] as const;
     deq(decs.map(X.mapApprovalDecisionToCodex), ["accept", "acceptForSession", "decline"]);
@@ -754,8 +704,25 @@ test("CodexDriver WarmProcessPool reuses app-server across turns and evicts on m
     );
     deq(srv.methods[1], ["initialize", "initialized", "thread/resume", "turn/start"]);
 
+    // Clearing externalSessionId (e.g. portable handoff / session reset) must close stale warm handle and start fresh
+    const r4 = await runT("t4", {
+        executionMode: "devshell-strict",
+        externalSessionId: undefined,
+    });
+    deq(
+        [
+            r4.status,
+            r4.externalSessionId,
+            srv.procs.length,
+            srv.procs[1]?.killed,
+            srv.procs[2]?.killed,
+        ],
+        ["completed", "thr-3", 3, true, false],
+    );
+    deq(srv.methods[2], ["initialize", "initialized", "thread/start", "turn/start"]);
+
     await driver.dispose();
-    eq(srv.procs[1]?.killed, true);
+    eq(srv.procs[2]?.killed, true);
 });
 
 test("CodexDriver routes item/tool/requestUserInput and elicitation/create with fallback when unavailable", async () => {
@@ -847,12 +814,36 @@ test("CodexDriver tokenUsage emits per-step last fill while returning cumulative
     const { context, events } = mkCtx();
     const res = await driver.runTurn(mkInst(), context);
     eq(res.status, "completed");
-    deq(ofType(events, "token_usage"), [
+    deq(ofType(events, "token_usage").map(stripCacheExp), [
         { type: "token_usage", inputTokens: 20_000, outputTokens: 400, cachedTokens: 5_000 },
         { type: "token_usage", inputTokens: 24_000, outputTokens: 500, cachedTokens: 18_000 },
     ]);
-    deq(res.tokenUsage, { inputTokens: 44_000, outputTokens: 900, cachedTokens: 23_000 });
+    deq(stripCacheExp(res.tokenUsage), {
+        inputTokens: 44_000,
+        outputTokens: 900,
+        cachedTokens: 23_000,
+    });
     await driver.dispose();
+});
+
+test("CodexDriver honors refreshPromptCacheTtlOnRead for pure cache-read steps", async () => {
+    for (const refreshOnRead of [false, true]) {
+        const before = Date.now();
+        const srv = mkAppServer({
+            onTurn: (p) => {
+                p.tok([50_000, 100, 50_000], [50_000, 100, 50_000], 400_000);
+            },
+        });
+        const driver = mkDriver(srv.spawner);
+        const { context, events } = mkCtx({ refreshPromptCacheTtlOnRead: refreshOnRead });
+        const res = await driver.runTurn(mkInst(), context);
+        eq(res.status, "completed");
+        const ev = ofType(events, "token_usage")[0];
+        eq(Boolean(ev?.promptCacheExpiresAt), refreshOnRead);
+        eq(Boolean(res.tokenUsage?.promptCacheExpiresAt), refreshOnRead);
+        if (refreshOnRead) assertCacheWindow(ev?.promptCacheExpiresAt, before, 3_600_000);
+        await driver.dispose();
+    }
 });
 
 test("CodexDriver emits tool_progress deltas and plan_updated across notifications, tools, and exec todo_list", async () => {
@@ -1022,7 +1013,7 @@ test("CodexDriver compactConversation, forkSession, steer receipt guard, and rat
         );
         const { context, events } = mkCtx();
         const pending = drv.runTurn(mkInst(), context);
-        await new Promise((r) => setTimeout(r, 20));
+        await sleep(20);
         eq(await drv.steer(context.thread.id, "Pivot now"), true);
         eq((await pending).status, "completed");
         const warns = ofType(events, "notice").filter((n) => n.level === "warning");
@@ -1080,4 +1071,192 @@ test("CodexDriver emits thread_title_updated for thread/name/updated and thread/
         ["Fix OAuth callback", "Refined OAuth callback fix"],
     );
     await drv.dispose();
+});
+
+test("CodexDriver parses MultiAgentV2 subAgentActivity, receiverAgents, expanded collab tools, sleep, and exec --json tool items", async () => {
+    const srv = mkAppServer({
+        threadId: "codex-v2-thr",
+        turnId: "codex-v2-turn",
+        onTurn: (p) => {
+            p.notify(
+                "item/started",
+                j(
+                    '{"item":{"type":"subAgentActivity","id":"v2-1","activityKind":"started","agentThreadId":"sub-v2-1","agentPath":"/root/review_daemon","model":"gpt-5.4-mini","reasoningEffort":"high"}}',
+                ),
+            );
+            p.notify(
+                "item/completed",
+                j(
+                    '{"item":{"type":"subAgentActivity","id":"v2-1","activityKind":"started","agentThreadId":"sub-v2-1","agentPath":"/root/review_daemon","status":"completed"}}',
+                ),
+            );
+            p.notify(
+                "item/completed",
+                j(
+                    '{"item":{"type":"sub_agent_activity","id":"v2-2","activity_kind":"interacted","agent_thread_id":"sub-v2-1","agent_path":"/root/review_daemon","reasoning_effort":"medium","status":"completed"}}',
+                ),
+            );
+            p.notify(
+                "item/completed",
+                j(
+                    '{"item":{"type":"subAgentActivity","id":"v2-3","activityKind":"observed","agentThreadId":"sub-v2-2","agentPath":"/root/team/auditor","status":"completed"}}',
+                ),
+            );
+            p.notify(
+                "item/completed",
+                j(
+                    '{"item":{"type":"collabAgentToolCall","id":"v2-ra","tool":"spawnAgent","task_name":"lint_check","receiver_agents":[{"thread_id":"sub-v2-3","agent_path":"/root/linter","nickname":"linter","role":"verifier"}],"status":"completed"}}',
+                ),
+            );
+            p.notify(
+                "item/completed",
+                j(
+                    '{"item":{"type":"wait_agent","id":"v2-wait","receiverThreadIds":["sub-v2-1"],"status":"completed","agentsStates":{"sub-v2-1":{"status":"completed","message":"All clean"}}}}',
+                ),
+            );
+            p.notify(
+                "item/completed",
+                j(
+                    '{"item":{"type":"followup_task","id":"v2-fu","agentThreadId":"sub-v2-1","prompt":"Also verify error paths","status":"completed"}}',
+                ),
+            );
+            p.notify(
+                "item/completed",
+                j(
+                    '{"item":{"type":"send_message","id":"v2-sm","receiverThreadIds":["sub-v2-1"],"message":"Ping","status":"completed"}}',
+                ),
+            );
+            p.notify(
+                "item/completed",
+                j(
+                    '{"item":{"type":"interrupt_agent","id":"v2-int","receiverThreadIds":["sub-v2-2"],"status":"completed"}}',
+                ),
+            );
+            p.notify(
+                "item/completed",
+                j('{"item":{"type":"list_agents","id":"v2-list","status":"completed"}}'),
+            );
+            p.notify(
+                "item/started",
+                j(
+                    '{"item":{"type":"sleep","id":"v2-sleep","durationMs":3000,"reason":"Wait for CI webhook"}}',
+                ),
+            );
+            p.notify(
+                "item/completed",
+                j(
+                    '{"item":{"type":"sleep","id":"v2-sleep","durationMs":3000,"reason":"Wait for CI webhook","status":"completed"}}',
+                ),
+            );
+        },
+    });
+    const drv = mkDriver(srv.spawner);
+    const { context, events } = mkCtx();
+    eq((await drv.runTurn(mkInst(), context)).status, "completed");
+
+    const starts = new Map(ofType(events, "tool_start").map((e) => [e.callId, e]));
+    const ends = new Map(ofType(events, "tool_end").map((e) => [e.callId, e]));
+
+    const s1 = starts.get("v2-1");
+    ok(s1);
+    deq(
+        [
+            s1.toolName,
+            (s1.input as Rec).role,
+            (s1.input as Rec).agentPath,
+            (s1.input as Rec).activityKind,
+            (s1.input as Rec).model,
+            (s1.input as Rec).reasoningEffort,
+            (s1.input as Rec).receiverThreadIds,
+        ],
+        [
+            "subagent.spawn_agent (review_daemon)",
+            "review_daemon",
+            "/root/review_daemon",
+            "started",
+            "gpt-5.4-mini",
+            "high",
+            ["sub-v2-1"],
+        ],
+    );
+    const s2 = starts.get("v2-2");
+    deq(
+        [s2?.toolName, (s2?.input as Rec)?.activityKind, (s2?.input as Rec)?.reasoningEffort],
+        ["subagent.send_input (review_daemon)", "interacted", "medium"],
+    );
+    eq(starts.get("v2-3")?.toolName, "subagent.interact (team/auditor)");
+
+    const sRa = starts.get("v2-ra");
+    deq(
+        [
+            sRa?.toolName,
+            (sRa?.input as Rec)?.taskName,
+            (sRa?.input as Rec)?.agentPath,
+            (sRa?.input as Rec)?.receiverThreadIds,
+        ],
+        ["subagent.spawn_agent (verifier)", "lint_check", "/root/linter", ["sub-v2-3"]],
+    );
+    deq((sRa?.input as Rec)?.receiverAgents, [
+        {
+            threadId: "sub-v2-3",
+            agentPath: "/root/linter",
+            nickname: "linter",
+            role: "verifier",
+        },
+    ]);
+
+    eq(starts.get("v2-wait")?.toolName, "subagent.wait_agent");
+    assert.match(ends.get("v2-wait")?.output ?? "", /sub-v2-1 \(completed\): All clean/);
+    eq(starts.get("v2-fu")?.toolName, "subagent.followup_task");
+    eq(starts.get("v2-sm")?.toolName, "subagent.send_message");
+    eq(starts.get("v2-int")?.toolName, "subagent.interrupt_agent");
+    eq(starts.get("v2-list")?.toolName, "subagent.list_agents");
+    deq(
+        [starts.get("v2-sleep")?.toolName, starts.get("v2-sleep")?.input],
+        ["sleep", { durationMs: 3000, reason: "Wait for CI webhook" }],
+    );
+
+    const execDrv = mkDriver(() => {
+        const p = new FakeProc();
+        queueMicrotask(() => {
+            p.raw('{"type":"thread.started","thread_id":"exec-tools-1"}');
+            p.raw(
+                '{"type":"item.started","item":{"id":"ec-1","type":"command_execution","command":"git status"}}',
+            );
+            p.raw(
+                '{"type":"item.completed","item":{"id":"ec-1","type":"command_execution","command":"git status","aggregated_output":"On branch main\\n","status":"completed"}}',
+            );
+            p.raw(
+                '{"type":"item.started","item":{"id":"ec-sub","type":"subAgentActivity","activityKind":"started","agentThreadId":"exec-sub-1","agentPath":"/root/worker"}}',
+            );
+            p.raw(
+                '{"type":"item.completed","item":{"id":"ec-sub","type":"subAgentActivity","activityKind":"started","agentThreadId":"exec-sub-1","agentPath":"/root/worker","status":"completed","output":"spawned"}}',
+            );
+            p.raw(
+                '{"type":"item.completed","item":{"id":"ec-msg","type":"agent_message","text":"Finished exec turn"}}',
+            );
+            p.finish(0);
+        });
+        return p;
+    });
+    const execCtx = mkCtx({ thread: mkThread({ id: "exec-tools-thr" }) });
+    const execRes = await execDrv.runTurn(mkInst({ args: ["exec"] }), execCtx.context);
+    deq([execRes.status, execRes.assistantText], ["completed", "Finished exec turn"]);
+    const execStarts = ofType(execCtx.events, "tool_start");
+    const execEnds = ofType(execCtx.events, "tool_end");
+    deq(
+        execStarts.map((e) => [e.callId, e.toolName]),
+        [
+            ["ec-1", "commandExecution"],
+            ["ec-sub", "subagent.spawn_agent (worker)"],
+        ],
+    );
+    deq(
+        execEnds.map((e) => [e.callId, e.output]),
+        [
+            ["ec-1", "On branch main\n"],
+            ["ec-sub", "spawned"],
+        ],
+    );
+    await Promise.all([drv.dispose(), execDrv.dispose()]);
 });

@@ -1,5 +1,4 @@
 import assert from "node:assert/strict";
-import { EventEmitter } from "node:events";
 import { mkdtempSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -9,13 +8,13 @@ import test from "node:test";
 import type * as K from "@portable-devshell/harness-contracts";
 
 import * as C from "../src/index.js";
+import { assertCacheWindow, FakeChildProcess, j, mkTestThread } from "./TestFixtures.js";
 
 const eq: typeof assert.equal = assert.equal;
 const deq: typeof assert.deepEqual = assert.deepEqual;
 const ok: typeof assert.ok = assert.ok;
 const th: typeof assert.throws = assert.throws;
 const NOW = "2026-12-26T00:00:00.000Z";
-const j = <T>(s: string) => JSON.parse(s) as T;
 const BASE_CAPS = j<K.DriverCapabilities>(
     '{"streaming":true,"thinking":false,"resume":false,"steer":false,"followUp":true,"fork":false,"rollbackConversation":false,"approvalInterception":false,"mcpInjection":false,"disableBuiltinTools":false,"modelSelection":true}',
 );
@@ -30,35 +29,7 @@ const fakeDriver = (
     runTurn: async () => ({ status: "completed", assistantText: "ok" }),
     dispose: async () => void onDispose?.(),
 });
-
-class MockChild extends EventEmitter implements C.ManagedChildProcess {
-    readonly stdin = new PassThrough();
-    readonly stdout = new PassThrough();
-    readonly stderr = new PassThrough();
-    readonly pid = 9999;
-    killed = false;
-    exitCode: number | null = null;
-    signalCode: NodeJS.Signals | null = null;
-    readonly signals: Array<NodeJS.Signals | number | undefined> = [];
-    constructor(private readonly exitOnTerm = false) {
-        super();
-    }
-    kill(signal?: NodeJS.Signals | number): boolean {
-        this.killed = true;
-        this.signals.push(signal);
-        if (signal === "SIGKILL" || (this.exitOnTerm && signal === "SIGTERM")) {
-            this.finish(null, typeof signal === "string" ? signal : "SIGTERM");
-        }
-        return true;
-    }
-    finish(code: number | null = 0, signal: NodeJS.Signals | null = null): void {
-        [this.exitCode, this.signalCode] = [code, signal];
-        this.stdout.end();
-        this.stderr.end();
-        this.emit("exit", code, signal);
-        this.emit("close", code, signal);
-    }
-}
+const mockChild = (exitOnTerm = false) => new FakeChildProcess({ pid: 9999, exitOnTerm });
 
 class FakeWarm implements C.WarmProcessHandle {
     alive = true;
@@ -138,22 +109,22 @@ test("stripAmbientCredentials strips secrets without mutating source and honors 
 });
 
 test("Process utilities handle SIGKILL escalation, signalCode, detached, and UTF-8 probeCliBinary", async () => {
-    const stubborn = new MockChild(false);
+    const stubborn = mockChild(false);
     C.terminateChildProcess(stubborn, 20);
     deq(stubborn.signals, ["SIGTERM"]);
     await new Promise((r) => setTimeout(r, 40));
     deq(stubborn.signals, ["SIGTERM", "SIGKILL"]);
 
-    const signaled = new MockChild(false);
+    const signaled = mockChild(false);
     signaled.signalCode = "SIGTERM";
     C.terminateChildProcess(signaled, 20);
     deq(signaled.signals, []);
 
-    const detached = new MockChild(true);
+    const detached = mockChild(true);
     C.terminateChildProcess(detached, { graceMs: 20, detached: true });
     deq(detached.signals, ["SIGTERM"]);
 
-    const coop = new MockChild(true);
+    const coop = mockChild(true);
     C.terminateChildProcess(coop, 20);
     await new Promise((r) => setTimeout(r, 40));
     deq(coop.signals, ["SIGTERM"]);
@@ -161,7 +132,7 @@ test("Process utilities handle SIGKILL escalation, signalCode, detached, and UTF
     const bytes = Buffer.from("v1.0-你好\n", "utf8");
     const st = await C.probeCliBinary(
         () => {
-            const p = new MockChild(true);
+            const p = mockChild(true);
             queueMicrotask(() => {
                 p.stdout.write(bytes.subarray(0, 6));
                 p.stdout.write(bytes.subarray(6));
@@ -366,14 +337,15 @@ test("JSON guards, extended Driver contracts, and SharedUtils (PlanNormalizer, M
     eq(C.inferEffortFromModelId("gemini-4-neon-xhigh"), "xhigh");
     deq(C.stripEffortSuffix("gemini-4-neon-high"), { stem: "gemini-4-neon", effort: "high" });
     const rawM = j<K.ModelDescriptor[]>(
-        '[{"id":"gemini-4-neon-low","label":"Gemini Neon (Low)"},{"id":"gemini-4-neon-xhigh","label":"Gemini Neon (XHigh)","isDefault":true},{"id":"claude-sonnet-4-6","label":"Claude Sonnet 4.6"}]',
+        '[{"id":"gemini-4-neon-low","label":"Gemini Neon (Low)"},{"id":"gemini-4-neon-xhigh","label":"Gemini Neon (XHigh)","isDefault":true},{"id":"claude-sonnet-4-6","label":"Claude Sonnet 4.6","contextWindow":200000}]',
     );
     const folded = C.foldEffortSuffixedModels(rawM, { defaultSupportsVision: true });
     eq(folded.length, 2);
     const f0 = folded[0];
+    const f1 = folded[1];
     deq(
-        [f0.id, f0.label, f0.defaultEffort, f0.contextWindow, f0.isDefault],
-        ["gemini-4-neon", "Gemini Neon", "low", 1_000_000, true],
+        [f0.id, f0.label, f0.defaultEffort, f0.contextWindow, f0.isDefault, f1.contextWindow],
+        ["gemini-4-neon", "Gemini Neon", "low", undefined, true, 200_000],
     );
     deq(
         [f0.reasoningLevels, C.collectReasoningLevels(folded)],
@@ -386,6 +358,86 @@ test("JSON guards, extended Driver contracts, and SharedUtils (PlanNormalizer, M
         [C.resolveModelLabel(folded, "gemini-4-neon"), C.resolveModelLabel(folded)],
         ["Gemini Neon", "Gemini Neon"],
     );
+
+    // Unified cross-driver helpers
+    deq(
+        [C.asRecord({ a: 1 }), C.asRecord([]), C.pickRecord({ a: 1, b: { x: 2 } }, "a", "b")],
+        [{ a: 1 }, undefined, { x: 2 }],
+    );
+    eq(C.createDriverCapabilities({ fork: true, mcpInjection: false }).fork, true);
+    deq(C.parseJsonSchemaOptions({ enum: ["a", "b"], enumNames: ["Alpha", "Beta"] }), [
+        { id: "a", label: "Alpha" },
+        { id: "b", label: "Beta" },
+    ]);
+    deq(C.parseJsonSchemaOptions({ items: { anyOf: [{ const: "x", title: "X" }] } }), [
+        { id: "x", label: "X" },
+    ]);
+    eq(C.parseJsonSchemaOptions({ items: { enum: ["x"] } }, { includeItems: false }).length, 0);
+    eq(C.DEFAULT_PROMPT_CACHE_TTL_MS, 3_600_000);
+    for (const [u, refresh, infer, want] of [
+        [{ inputTokens: 100, cachedTokens: 50, cacheCreationTokens: 20 }, false, false, true],
+        [{ inputTokens: 100, cachedTokens: 50, cacheCreationTokens: 0 }, false, false, false],
+        [{ inputTokens: 100, cachedTokens: 50, cacheCreationTokens: 0 }, true, false, true],
+        [{ inputTokens: 100, cachedTokens: 50 }, false, true, true],
+        [{ inputTokens: 50, cachedTokens: 50 }, false, true, false],
+    ] as const) {
+        const before = Date.now();
+        const exp = C.computePromptCacheExpiry(u, undefined, refresh, infer);
+        eq(Boolean(exp), want);
+        if (want) assertCacheWindow(exp, before, 3_600_000);
+    }
+    const prog = new C.IncrementalProgressTracker();
+    deq(
+        [
+            prog.push("c", "a"),
+            prog.push("c", "a"),
+            prog.push("c", "ab"),
+            prog.push("c", "x", false),
+        ],
+        ["a", undefined, "b", "x"],
+    );
+    prog.delete("c");
+    eq(prog.push("c", "a"), "a");
+    const rto = C.resolveTurnOptions(inst, {
+        ...ctx,
+        thread: mkTestThread("claude", { target: { instance: "local", path: "/repo" } }),
+        capabilityBoundary: {
+            executionMode: "devshell-strict",
+            workspaceScope: "project-root",
+            canSpawn: false,
+            maxDepth: 0,
+        },
+    });
+    deq(
+        [rto.executionMode, rto.approvalProfile, rto.cwd],
+        ["devshell-strict", "supervised", "/repo"],
+    );
+    eq(
+        C.buildWarmFingerprint(["a"], {
+            ...mcpBridge,
+            headers: { B: "2", A: "1", Authorization: "x" },
+        }),
+        C.buildWarmFingerprint(["a"], { ...mcpBridge, headers: { A: "1", B: "2" } }),
+    );
+    const badSp = C.spawnJsonRpcChild(
+        () => {
+            throw Object.assign(new Error("missing"), { code: "ENOENT" });
+        },
+        "missing-bin",
+        [],
+        { env: {}, rpcTimeoutMs: 100, abortGraceMs: 20 },
+    );
+    deq([badSp.ok, !badSp.ok && badSp.installed], [false, false]);
+    const okSp = C.spawnJsonRpcChild(() => mockChild(true), "ok", [], {
+        env: {},
+        rpcTimeoutMs: 100,
+        abortGraceMs: 20,
+    });
+    ok(okSp.ok);
+    const hRpc = new C.BaseWarmJsonRpcHandle(okSp.child, okSp.rpc, "Test", 20);
+    eq(hRpc.isAlive(), true);
+    hRpc.close();
+    eq(hRpc.isAlive(), false);
 });
 
 test("buildDevShellContextBlock covers disabled, strict, local-hybrid, and empty prefix modes", () => {
@@ -437,7 +489,7 @@ test("buildDevShellContextBlock covers disabled, strict, local-hybrid, and empty
     const hybrid = C.buildDevShellContextBlock({ ...hybIn, memorySnippets: mem });
     has(
         hybrid,
-        "Keep diffs small.||Always run prettier before committing.||mcp__devshell-harness__ds_*||mcp__devshell-harness__memory_*||mcp__devshell-harness__board_*||mcp__devshell-harness__agent_spawn||Available remote DevShell instances (pass as instance=..., or call mcp__devshell-harness__ds_instance_list): reverse-mac, android-arch-5d169a||DevShell, event_wait, trigger_*, and channel_* MCP tools are exposed under the mcp__devshell-harness__ prefix and can be loaded on demand with ToolSearch.",
+        "Keep diffs small.||Always run prettier before committing.||mcp__devshell-harness__ds_*||mcp__devshell-harness__ui_render||mcp__devshell-harness__agent_inspect||mcp__devshell-harness__agent_interact||mcp__devshell-harness__agent_spawn||mcp__devshell-harness__memory||mcp__devshell-harness__board||Available remote DevShell instances (pass as instance=..., or call mcp__devshell-harness__ds_instance_list): reverse-mac, android-arch-5d169a||DevShell, ui_render, agent_*, event_wait, trigger_manage, channel, memory, and board MCP tools are exposed under the mcp__devshell-harness__ prefix and can be loaded on demand with ToolSearch.",
         "<devshell_context>||ds_code_eval",
     );
     assert.match(
@@ -456,6 +508,117 @@ test("buildDevShellContextBlock covers disabled, strict, local-hybrid, and empty
         "`ds_file_read`||`ds_bash_run`||single ds_code_eval call||Omit `instance` for the primary local workspace",
         "ToolSearch||tool_search",
     );
+});
+
+test("Layered prompt sections, buildDriverDevShellContext, and composePromptPreviewParts", () => {
+    const mem = j<K.MemoryRecord[]>(
+        `[{"id":"m1","scope":"project","projectId":"p1","key":"k","title":"Rule","content":"Use strict mode.","tags":[],"createdAt":"${NOW}","updatedAt":"${NOW}"}]`,
+    );
+    const thread = j<K.ThreadRecord>(
+        `{"id":"t1","sid":"s1","projectId":"p1","path":"/root","origin":"user","lifecycle":"alive","runState":"running","driverInstanceId":"claude-1","driverKind":"claude","executionMode":"local-hybrid","target":{"instance":"local","path":"/repo"},"title":"T","pendingApprovalCount":0,"createdAt":"${NOW}","updatedAt":"${NOW}"}`,
+    );
+
+    const ctx: C.DriverTurnContext = {
+        thread,
+        turnId: "turn-1",
+        inputText: "hi",
+        mode: "followUp",
+        history: [],
+        globalPrompt: "Always answer concisely.",
+        projectInstructions: "Follow repo style.",
+        memorySnippets: mem,
+        driverPromptConfig: {
+            appendix: "Prefer minimal diffs.",
+            sections: { projectInstructions: false, memory: false },
+        },
+        requestApproval: async () => "approve",
+        emit: () => undefined,
+        signal: new AbortController().signal,
+    };
+
+    const fromDriver = C.buildDriverDevShellContext(ctx);
+    ok(fromDriver);
+    ok(fromDriver.includes("## Global Instructions\nAlways answer concisely."));
+    ok(fromDriver.includes("## Agent Instructions\nPrefer minimal diffs."));
+    ok(fromDriver.includes("<devshell_context>"));
+    ok(!fromDriver.includes("## Project Instructions"));
+    ok(!fromDriver.includes("## Relevant Memory"));
+
+    // Toggle globalPrompt and devshellContext off -> only appendix remains
+    const onlyAppendix = C.buildDevShellContextBlock({
+        executionMode: "local-hybrid",
+        target: thread.target,
+        globalPrompt: "Global text",
+        driverPromptAppendix: "Agent appendix",
+        projectInstructions: "Project text",
+        memorySnippets: mem,
+        promptSections: {
+            globalPrompt: false,
+            projectInstructions: false,
+            memory: false,
+            devshellContext: false,
+        },
+    });
+    eq(onlyAppendix, "## Agent Instructions\nAgent appendix");
+
+    // All sections disabled with no appendix -> undefined
+    eq(
+        C.buildDevShellContextBlock({
+            executionMode: "local-hybrid",
+            target: thread.target,
+            globalPrompt: "Global text",
+            promptSections: { globalPrompt: false, devshellContext: false },
+        }),
+        undefined,
+    );
+
+    // composePromptPreviewParts returns per-part stats & matches buildDevShellContextBlock
+    const preview = C.composePromptPreviewParts({
+        executionMode: "local-hybrid",
+        target: thread.target,
+        baseContent: "Base system prompt",
+        globalPrompt: "Global rule",
+        driverPromptAppendix: "Agent rule",
+        projectInstructions: "Project rule",
+        workspaceContent: "## Workspace Instructions\nAGENTS content",
+        skillsContent: "## Available Workspace Skills\n- $demo",
+        memorySnippets: mem,
+        promptSections: {
+            projectInstructions: false,
+            workspaceFiles: false,
+            skills: true,
+            memory: true,
+            devshellContext: false,
+        },
+    });
+
+    deq(
+        preview.parts.map((p) => [p.id, p.source, p.enabled]),
+        [
+            ["base", "base", true],
+            ["global", "global", true],
+            ["agent", "agent", true],
+            ["project", "project", false],
+            ["workspace", "workspace", false],
+            ["skills", "skills", true],
+            ["memory", "memory", true],
+            ["devshell", "devshell", false],
+        ],
+    );
+    for (const part of preview.parts) {
+        eq(part.chars, part.content.length);
+        eq(part.estimatedTokens, Math.ceil(part.chars / 4));
+    }
+    eq(preview.totalChars, preview.combined.length);
+    eq(preview.totalEstimatedTokens, Math.ceil(preview.totalChars / 4));
+    ok(preview.combined.includes("Base system prompt"));
+    ok(preview.combined.includes("## Global Instructions\nGlobal rule"));
+    ok(preview.combined.includes("## Agent Instructions\nAgent rule"));
+    ok(preview.combined.includes("Available Workspace Skills"));
+    ok(preview.combined.includes("Use strict mode."));
+    ok(!preview.combined.includes("Project rule"));
+    ok(!preview.combined.includes("AGENTS content"));
+    ok(!preview.combined.includes("<devshell_context>"));
 });
 
 test("WorkspacePolicy guards lexical, symlink escape, and dangling symlinks", async () => {

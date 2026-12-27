@@ -288,6 +288,49 @@ for (const driverName of harnessDriverNames) {
     });
 }
 
+// Harness intra-package domain boundaries.
+rules.push(
+    {
+        name: "harness-daemon-lower-layers-do-not-depend-on-orchestrator-or-server",
+        roots: [
+            domain("extensions/harness/packages/daemon/src/storage"),
+            domain("extensions/harness/packages/daemon/src/vcs"),
+            domain("extensions/harness/packages/daemon/src/kernel"),
+            domain("extensions/harness/packages/daemon/src/channels"),
+        ],
+        forbidden: anyTarget(
+            pathTarget("extensions/harness/packages/daemon/src/orchestrator"),
+            pathTarget("extensions/harness/packages/daemon/src/server"),
+        ),
+    },
+    {
+        name: "harness-daemon-bridge-does-not-depend-on-server",
+        roots: [domain("extensions/harness/packages/daemon/src/bridge")],
+        forbidden: pathTarget("extensions/harness/packages/daemon/src/server"),
+    },
+    {
+        name: "harness-tui-state-and-interaction-do-not-depend-on-view",
+        roots: [
+            domain("extensions/harness/packages/tui/src/state"),
+            domain("extensions/harness/packages/tui/src/interaction"),
+        ],
+        forbidden: pathTarget("extensions/harness/packages/tui/src/view"),
+    },
+    {
+        name: "harness-client-runtime-state-does-not-depend-on-client-or-transport",
+        roots: [domain("extensions/harness/packages/client-runtime/src/state")],
+        forbidden: anyTarget(
+            pathTarget("extensions/harness/packages/client-runtime/src/client"),
+            pathTarget("extensions/harness/packages/client-runtime/src/transport"),
+        ),
+    },
+    {
+        name: "harness-contracts-domain-does-not-depend-on-protocol",
+        roots: [domain("extensions/harness/packages/contracts/src/domain")],
+        forbidden: pathTarget("extensions/harness/packages/contracts/src/protocol"),
+    },
+);
+
 const sourceExtensions = new Set([".ts", ".tsx", ".mts", ".cts"]);
 
 for (const sourceRoot of rules.flatMap((rule) => rule.roots)) {

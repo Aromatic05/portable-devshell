@@ -1,10 +1,15 @@
+import type { UploadAttachmentInput } from "@portable-devshell/harness-client-runtime";
 import {
     DEFAULT_GLOBAL_SETTINGS,
+    type AttachmentRecord,
+    type StepItem,
+    type TurnRecord,
     type UserQuestionRecord,
     type WsClientMessage,
 } from "@portable-devshell/harness-contracts";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
+import { ChatComposer } from "../src/components/chat/ChatComposer.js";
 import { ChatView } from "../src/components/chat/ChatView.js";
 import { ComposerPermissionsPopover } from "../src/components/chat/ComposerPermissionsPopover.js";
 import { NewThreadModal } from "../src/components/modals/NewThreadModal.js";
@@ -596,5 +601,327 @@ describe("AppCore: Endpoints, Sidebar, Composer, Popovers, Shortcuts & Mobile", 
                 result: { ok: true },
             }),
         );
+    });
+
+    it("opens Launchpad directly without modal on project +, supports inline worktree toggle & parallel launch", async () => {
+        const { socket } = T.renderHarnessApp({
+            onCommandResult: (c) =>
+                c.type === "thread.create" ? { threadId: "t-zero-modal" } : undefined,
+        });
+        T.clickBtn("New session in portable-devshell");
+        expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+        T.hasTexts(undefined, "What would you like to build in portable-devshell?");
+        const prompt = screen.getByLabelText("Message prompt");
+        expect(document.activeElement).toBe(prompt);
+
+        const wtToggle = T.byId("launchpad-worktree-toggle");
+        expect(wtToggle).toHaveAttribute("aria-pressed", "false");
+        T.click(wtToggle);
+        expect(wtToggle).toHaveAttribute("aria-pressed", "true");
+        expect(wtToggle).toHaveTextContent("Git worktree");
+
+        T.clickId("launchpad-parallel-cta");
+        expect(await screen.findByRole("dialog")).toBeInTheDocument();
+        T.keyDown(window, "Escape");
+        await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+
+        T.typeIn(prompt, "Ship zero-modal launch");
+        T.keyDown(prompt, "Enter");
+        await socket.waitMatch({
+            type: "thread.create",
+            projectId: "proj-1",
+            worktree: true,
+        });
+        await socket.wait(T.sendCmd("t-zero-modal", "Ship zero-modal launch", "followUp"));
+    });
+
+    it("shows optimistic objectURL attachment previews immediately and uploads binary files concurrently", async () => {
+        const origCreate = URL.createObjectURL;
+        const origRevoke = URL.revokeObjectURL;
+        let urlIdx = 0;
+        const createSpy = vi.fn(() => `blob:mock-preview-${++urlIdx}`);
+        const revokeSpy = vi.fn();
+        URL.createObjectURL = createSpy;
+        URL.revokeObjectURL = revokeSpy;
+
+        try {
+            const pendingResolvers: Array<(rec: AttachmentRecord) => void> = [];
+            const onUploadAttachment = vi.fn(
+                (_input: UploadAttachmentInput) =>
+                    new Promise<AttachmentRecord>((resolve) => {
+                        pendingResolvers.push(resolve);
+                    }),
+            );
+            const onSend = vi.fn();
+            const { container } = render(
+                <ChatComposer
+                    {...T.makeComposerProps({
+                        draftKey: "composer-opt-upload-test",
+                        canSteer: false,
+                        leftActionLabel: "New",
+                        onLeftAction: vi.fn(),
+                        onUploadAttachment,
+                        onSend,
+                    })}
+                />,
+            );
+
+            const fileInput = container.querySelector<HTMLInputElement>('input[type="file"]')!;
+            const imgFile = new File(["fake-png"], "shot.png", { type: "image/png" });
+            const txtFile = new File(["hello"], "notes.txt", { type: "text/plain" });
+            fireEvent.change(fileInput, { target: { files: [imgFile, txtFile] } });
+
+            const pendingChips = screen.getAllByTestId("attachment-chip-pending");
+            expect(pendingChips).toHaveLength(2);
+            const thumb = screen.getByAltText("shot.png") as HTMLImageElement;
+            expect(thumb.src).toContain("blob:mock-preview-1");
+            expect(screen.getByRole("button", { name: "Send message" })).toBeDisabled();
+
+            await waitFor(() => expect(onUploadAttachment).toHaveBeenCalledTimes(2));
+            for (const call of onUploadAttachment.mock.calls) {
+                expect("file" in call[0]).toBe(true);
+                expect("dataBase64" in call[0]).toBe(false);
+            }
+
+            await act(async () => {
+                pendingResolvers[0]!({
+                    id: "att-1",
+                    name: "shot.png",
+                    mimeType: "image/png",
+                    size: 8,
+                    url: "/api/attachments/att-1",
+                });
+                pendingResolvers[1]!({
+                    id: "att-2",
+                    name: "notes.txt",
+                    mimeType: "text/plain",
+                    size: 5,
+                    url: "/api/attachments/att-2",
+                });
+            });
+
+            await waitFor(() =>
+                expect(screen.getAllByTestId("attachment-chip-ready")).toHaveLength(2),
+            );
+            const sendBtn = screen.getByRole("button", { name: "Send message" });
+            expect(sendBtn).toBeEnabled();
+            T.click(sendBtn);
+            expect(onSend).toHaveBeenCalledWith(
+                "",
+                "followUp",
+                expect.arrayContaining([
+                    expect.objectContaining({ id: "att-1", name: "shot.png" }),
+                    expect.objectContaining({ id: "att-2", name: "notes.txt" }),
+                ]),
+            );
+            expect(revokeSpy).toHaveBeenCalledWith("blob:mock-preview-1");
+        } finally {
+            URL.createObjectURL = origCreate;
+            URL.revokeObjectURL = origRevoke;
+        }
+    });
+
+    it("renders TurnMinimap with hover preview and auto-collapses older turns with click & FindBar expand", async () => {
+        const turns: TurnRecord[] = [];
+        const items: StepItem[] = [];
+        for (let i = 1; i <= 8; i += 1) {
+            const turnId = `turn-${i}`;
+            turns.push(T.makeTurn({ id: turnId, inputText: `Prompt number ${i}` }));
+            items.push(
+                {
+                    ...T.msgStep("user_message", `u-${i}`, `Prompt number ${i}`, i * 2 - 1),
+                    turnId,
+                },
+                {
+                    ...T.msgStep(
+                        "assistant_message",
+                        `a-${i}`,
+                        `Detailed assistant answer token-${i}-body`,
+                        i * 2,
+                    ),
+                    turnId,
+                },
+            );
+        }
+
+        const props = T.makeChatViewProps({
+            findOpen: true,
+            threadDetail: T.makeThreadDetail({ seq: 16, turns, items }),
+        });
+
+        render(<ChatView {...props} />);
+
+        const minimap = T.byId("turn-minimap");
+        const ticks = within(minimap).getAllByRole("button");
+        expect(ticks).toHaveLength(8);
+
+        fireEvent.mouseEnter(ticks[0]!);
+        T.hasTexts(
+            T.byId("turn-minimap-card"),
+            "Prompt number 1",
+            "Detailed assistant answer token-1-body",
+        );
+
+        // Turns 1..3 auto-collapsed (most recent 5 turns 4..8 stay expanded)
+        for (const id of [
+            "collapsed-turn-turn-1",
+            "collapsed-turn-turn-2",
+            "collapsed-turn-turn-3",
+        ])
+            T.hasId(id);
+        T.idHas("expand-all-old-turns-btn", "Expand all (3 earlier turns)");
+        expect(document.querySelector('[data-item-id="a-1"]')).not.toBeInTheDocument();
+        expect(document.querySelector('[data-item-id="a-4"]')).toBeInTheDocument();
+
+        // Click collapsed row to expand turn-1
+        T.click(within(T.byId("collapsed-turn-turn-1")).getByRole("button"));
+        T.noId("collapsed-turn-turn-1");
+        expect(document.querySelector('[data-item-id="a-1"]')).toBeInTheDocument();
+
+        // Click minimap tick to auto-expand turn-2
+        T.click(ticks[1]!);
+        T.noId("collapsed-turn-turn-2");
+        expect(document.querySelector('[data-item-id="a-2"]')).toBeInTheDocument();
+
+        // FindBar match inside turn-3 auto-expands turn-3
+        T.fillLabel("Find in conversation", "token-3-body");
+        await waitFor(() => T.noId("collapsed-turn-turn-3"));
+        expect(document.querySelector('[data-item-id="a-3"]')).toBeInTheDocument();
+    });
+
+    it("renders TurnMinimap top older-turns indicator when hasMoreItems is true and invokes onLoadOlderItems on click", () => {
+        const onLoadOlderItems = vi.fn();
+        const turn1 = T.makeTurn({ id: "turn-only", inputText: "Latest turn prompt" });
+        const props = T.makeChatViewProps({
+            onLoadOlderItems,
+            threadDetail: T.makeThreadDetail({
+                seq: 26,
+                turns: [turn1],
+                items: [
+                    {
+                        ...T.msgStep("user_message", "u-only", "Latest turn prompt", 25),
+                        turnId: turn1.id,
+                    },
+                    {
+                        ...T.msgStep("assistant_message", "a-only", "Latest answer", 26),
+                        turnId: turn1.id,
+                    },
+                ],
+                hasMoreItems: true,
+                oldestItemSeq: 25,
+            }),
+        });
+
+        const { rerender } = render(<ChatView {...props} />);
+        const minimap = T.byId("turn-minimap");
+        const olderBtn = T.byId("turn-minimap-older", minimap);
+        fireEvent.mouseEnter(olderBtn);
+        T.hasTexts(
+            T.byId("turn-minimap-card", minimap),
+            "Earlier turns not loaded",
+            "Click to load earlier messages",
+        );
+        T.click(olderBtn);
+        expect(onLoadOlderItems).toHaveBeenCalledWith("t-main", 25);
+
+        // When older items finish loading (hasMoreItems -> false), stale older tooltip must disappear
+        rerender(
+            <ChatView
+                {...props}
+                threadDetail={{ ...props.threadDetail!, hasMoreItems: false, oldestItemSeq: 1 }}
+            />,
+        );
+        T.noId("turn-minimap-older");
+        T.noId("turn-minimap-card");
+    });
+
+    it("debounces hover/focus prefetch on Sidebar rows and preserves cached vcsStatus across same-workspace thread switches", async () => {
+        vi.useFakeTimers();
+        try {
+            const onPrefetchThread = vi.fn();
+            const t1 = T.makeThread({ id: "t-hover-1", title: "Active Session" });
+            const t2 = T.makeThread({
+                id: "t-hover-2",
+                sid: "s-hover-2",
+                path: "/s-hover-2/main",
+                title: "Hovered Session",
+            });
+            const { unmount } = render(
+                <Sidebar
+                    {...T.makeSidebarProps({
+                        threads: [t1, t2],
+                        activeThreadId: "t-hover-1",
+                        onPrefetchThread,
+                    })}
+                />,
+            );
+            const activeRow = screen.getByRole("treeitem", { name: /Active Session/i });
+            const inactiveRow = screen.getByRole("treeitem", { name: /Hovered Session/i });
+
+            // Pointer enter followed by leave before debounce cancels prefetch
+            fireEvent.pointerEnter(inactiveRow);
+            fireEvent.pointerLeave(inactiveRow);
+            vi.advanceTimersByTime(100);
+            expect(onPrefetchThread).not.toHaveBeenCalled();
+
+            // Active thread never prefetches on hover
+            fireEvent.pointerEnter(activeRow);
+            vi.advanceTimersByTime(100);
+            expect(onPrefetchThread).not.toHaveBeenCalled();
+
+            // Sustained hover triggers prefetch after ~60ms
+            fireEvent.pointerEnter(inactiveRow);
+            vi.advanceTimersByTime(70);
+            expect(onPrefetchThread).toHaveBeenCalledTimes(1);
+            expect(onPrefetchThread).toHaveBeenCalledWith("t-hover-2");
+
+            // Focus also triggers debounced prefetch
+            fireEvent.focus(inactiveRow);
+            vi.advanceTimersByTime(70);
+            expect(onPrefetchThread).toHaveBeenCalledTimes(2);
+            unmount();
+        } finally {
+            vi.useRealTimers();
+        }
+
+        // Switching between two threads sharing the same workspace preserves vcsStatus at 0ms without refetching
+        const sharedTarget = { instance: "local", path: "/repo/portable-devshell" };
+        const thA = T.makeThread({
+            id: "t-vcs-a",
+            title: "Workspace Thread A",
+            target: sharedTarget,
+        });
+        const thB = T.makeThread({
+            id: "t-vcs-b",
+            sid: "s-vcs-b",
+            path: "/s-vcs-b/main",
+            title: "Workspace Thread B",
+            target: sharedTarget,
+        });
+        const { client } = T.renderHarnessApp({
+            threads: [thA, thB],
+            activeThreadId: "t-vcs-a",
+            pendingApprovals: [],
+            vcsStatus: {
+                isGitRepo: true,
+                currentBranch: "feat/instant-switch",
+                branches: [{ name: "feat/instant-switch", current: true }],
+            },
+        });
+        const vcsSpy = vi.spyOn(client, "getVcsStatus");
+        await waitFor(() =>
+            expect(screen.getByTestId("branch-picker-trigger")).toHaveTextContent(
+                "feat/instant-switch",
+            ),
+        );
+        const callsBeforeSwitch = vcsSpy.mock.calls.length;
+
+        T.click(screen.getByRole("treeitem", { name: /Workspace Thread B/i }));
+        expect(client.getSnapshot().activeThreadId).toBe("t-vcs-b");
+        // Cached branch remains visible immediately with zero flash or redundant VCS fetch
+        expect(screen.getByTestId("branch-picker-trigger")).toHaveTextContent(
+            "feat/instant-switch",
+        );
+        expect(vcsSpy.mock.calls.length).toBe(callsBeforeSwitch);
     });
 });

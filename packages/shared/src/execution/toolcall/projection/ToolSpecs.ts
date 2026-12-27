@@ -279,7 +279,7 @@ export const AGENT_TOOL_SPECS: ReadonlyMap<string, AgentToolSpec> = new Map<stri
         {
             compact: {
                 description:
-                    "Manage tasks & persistent login shells (use bash_run for one-shot/services). list={state?,cwd?}, create={name?,cwd?}, close={task} (async; re-check via list).",
+                    'Manage tasks & persistent login shells (use bash_run for one-shot/services). command="list" {state?,cwd?}, command="create" {name?,cwd?}, command="close" {task} (async; re-check via list).',
                 properties: {
                     command: "",
                     cwd: "Dir (create) or prefix (list).",

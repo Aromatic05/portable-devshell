@@ -5,7 +5,13 @@ import {
     HARNESS_PROTOCOL_VERSION,
 } from "@portable-devshell/harness-contracts";
 import type * as C from "@portable-devshell/harness-contracts";
-import { ChannelBase, Endpoint, Rpc, type WebSocketClientLike } from "@portable-devshell/shared";
+import {
+    ChannelBase,
+    Endpoint,
+    Event,
+    Rpc,
+    type WebSocketClientLike,
+} from "@portable-devshell/shared";
 import * as CR from "../src/index.js";
 
 const eq: typeof assert.equal = assert.equal;
@@ -737,6 +743,14 @@ describe("HarnessClient & ConnectionSupervisor", () => {
             branches: [{ name: "main", current: true }],
         };
         const memRes = { memories: [mkMem("mem_1", { scope: "project", projectId: "proj_1" })] };
+        const olderItemsRes = {
+            items: [
+                mkItem("user_message", "it_1", { seq: 10, text: "msg-10" }),
+                mkItem("user_message", "it_2", { seq: 12, text: "msg-12" }),
+            ],
+            hasMore: false,
+            oldestSeq: 10,
+        };
         const routes: Array<[string, unknown]> = [
             ["/api/health", { ok: true, version: "0.1.0", eventLogId: "log_1" }],
             ["/api/threads/search", { threads: [mkT("thr_search")] }],
@@ -745,9 +759,19 @@ describe("HarnessClient & ConnectionSupervisor", () => {
             ["/api/attachments", attRes],
             ["/api/threads/thr_1/exec", { stdout: "ok\n", stderr: "", exitCode: 0 }],
             ["/api/fs/dirs", dirData],
+            ["/vcs/commit-message", { message: "feat: enhance" }],
             ["/vcs/commit", { ok: true, summary: "Committed changes", commitHash: "abc1234" }],
+            ["/vcs/push", { ok: true, summary: "pushed" }],
+            ["/vcs/pr", { ok: true, summary: "opened", prUrl: "https://example/pr/1" }],
             ["/vcs/", { ok: true, summary: "Updated working tree" }],
             ["/api/threads/thr_1/vcs", vcsRes],
+            ["/api/threads/thr_1/items?beforeSeq=12&limit=50", olderItemsRes],
+            [
+                "/api/threads/thr_1/ports",
+                {
+                    ports: [{ port: 3000, pid: 42, command: "vite", url: "http://127.0.0.1:3000" }],
+                },
+            ],
             ["/diff", diffData],
             ["/api/threads/thr_1", mkDetail()],
             ["/api/memories", memRes],
@@ -758,7 +782,7 @@ describe("HarnessClient & ConnectionSupervisor", () => {
             return hit ? jsonResp(hit[1]) : jsonResp({}, 404, "not found");
         };
 
-        const client = new CR.HarnessClient({
+        const { client, sockets } = mkClient({
             baseUrl: `${BASE}/`,
             getToken: () => "tok_123",
             fetch: mockFetch,
@@ -795,25 +819,66 @@ describe("HarnessClient & ConnectionSupervisor", () => {
             (await client.readWorkspaceFile("thr_1", "src/Client.ts")).content,
             "export class HarnessClient {}",
         );
-        const att = await client.uploadAttachment({
-            name: "screen.png",
-            mimeType: "image/png",
-            dataBase64: "iVBORw0KGgo=",
-        });
-        eq(att.id, "att_1");
+        eq(
+            (
+                await client.uploadAttachment({
+                    name: "screen.png",
+                    mimeType: "image/png",
+                    dataBase64: "iVBORw0KGgo=",
+                })
+            ).id,
+            "att_1",
+        );
         deq(await client.runTerminalCommand("thr_1", "pnpm test"), {
             stdout: "ok\n",
             stderr: "",
             exitCode: 0,
         });
-        const dir = await client.browseDirectory({
-            instance: "local",
-            path: "/workspace",
-            includeHidden: true,
-        });
-        eq(dir.entries.length, 1);
+        eq(
+            (
+                await client.browseDirectory({
+                    instance: "local",
+                    path: "/workspace",
+                    includeHidden: true,
+                })
+            ).entries.length,
+            1,
+        );
         eq((await client.getVcsStatus("thr_1")).currentBranch, "main");
         eq((await client.getThreadDiff("thr_1", "origin/main")).files.length, 1);
+        deq(
+            (await client.getThreadPorts("thr_1")).map((p) => p.port),
+            [3000],
+        );
+
+        client.connect();
+        sockets[0].open();
+        client.selectThread("thr_1");
+        sockets[0].recv({
+            type: "thread_snapshot",
+            snapshot: mkDetail({
+                seq: 20,
+                items: [
+                    mkItem("user_message", "it_2", { seq: 12, text: "msg-12" }),
+                    mkItem("user_message", "it_3", { seq: 13, text: "msg-13" }),
+                ],
+                hasMoreItems: true,
+                oldestItemSeq: 12,
+                preparedCompactionReady: true,
+            }),
+        });
+        const older = await client.loadOlderItems("thr_1", 12, 50);
+        const det = client.getSnapshot().threadDetails.thr_1!;
+        deq(
+            [
+                older.hasMore,
+                older.oldestSeq,
+                det.items.map((i) => i.id),
+                det.hasMoreItems,
+                det.oldestItemSeq,
+            ],
+            [false, 10, ["it_1", "it_2", "it_3"], false, 10],
+        );
 
         calls.length = 0;
         const okTree = { ok: true, summary: "Updated working tree" };
@@ -832,26 +897,38 @@ describe("HarnessClient & ConnectionSupervisor", () => {
         });
         await client.commitThreadChanges("thr_1", "fix: stage all", true);
         await client.commitThreadChanges("thr_1", "fix: staged only", false);
+        eq((await client.pushThreadChanges("thr_1")).summary, "pushed");
+        eq(
+            (await client.createPullRequest("thr_1", { title: "PR", draft: true })).prUrl,
+            "https://example/pr/1",
+        );
+        eq((await client.generateCommitMessage("thr_1")).message, "feat: enhance");
 
-        const actual = calls.map((c) => [
-            c.method,
-            c.url.replace(`${BASE}/api/threads/`, ""),
-            c.body ? JSON.parse(c.body) : undefined,
-        ]);
         const v = (m: string, p: string, b?: unknown) => [m, p, b];
-        deq(actual, [
-            v("GET", "thr_1/diff?ignoreWhitespace=1"),
-            v("GET", "thr_1/diff?baseRef=origin%2Fmain&ignoreWhitespace=1"),
-            v("GET", "thr_1/diff"),
-            v("POST", "thr%2F1/vcs/stage", { paths: ["src/a.ts", "src/b.ts"] }),
-            v("POST", "thr_1/vcs/stage", {}),
-            v("POST", "thr_1/vcs/unstage", { paths: ["src/a.ts"] }),
-            v("POST", "thr_1/vcs/unstage", {}),
-            v("POST", "thr_1/vcs/discard", { paths: ["src/a.ts"] }),
-            v("POST", "thr_1/vcs/commit", { message: "feat: add vcs helpers" }),
-            v("POST", "thr_1/vcs/commit", { message: "fix: stage all", stageAll: true }),
-            v("POST", "thr_1/vcs/commit", { message: "fix: staged only", stageAll: false }),
-        ]);
+        deq(
+            calls.map((c) => [
+                c.method,
+                c.url.replace(`${BASE}/api/threads/`, ""),
+                c.body ? JSON.parse(c.body) : undefined,
+            ]),
+            [
+                v("GET", "thr_1/diff?ignoreWhitespace=1"),
+                v("GET", "thr_1/diff?baseRef=origin%2Fmain&ignoreWhitespace=1"),
+                v("GET", "thr_1/diff"),
+                v("POST", "thr%2F1/vcs/stage", { paths: ["src/a.ts", "src/b.ts"] }),
+                v("POST", "thr_1/vcs/stage", {}),
+                v("POST", "thr_1/vcs/unstage", { paths: ["src/a.ts"] }),
+                v("POST", "thr_1/vcs/unstage", {}),
+                v("POST", "thr_1/vcs/discard", { paths: ["src/a.ts"] }),
+                v("POST", "thr_1/vcs/commit", { message: "feat: add vcs helpers" }),
+                v("POST", "thr_1/vcs/commit", { message: "fix: stage all", stageAll: true }),
+                v("POST", "thr_1/vcs/commit", { message: "fix: staged only", stageAll: false }),
+                v("POST", "thr_1/vcs/push", {}),
+                v("POST", "thr_1/vcs/pr", { title: "PR", draft: true }),
+                v("POST", "thr_1/vcs/commit-message", {}),
+            ],
+        );
+        client.disconnect();
     });
 
     it("guards memory hydration, background thread switch, ghost children, stale snapshots, and reducer immutability", async () => {
@@ -975,17 +1052,158 @@ describe("HarnessClient & ConnectionSupervisor", () => {
             type: "event_delta",
             events: [tEnv(20, { type: "turn.completed", turn: doneT1 })],
         });
-        deq(
-            [sCli.getSnapshot().threads.thr_1.runState, sCli.getSnapshot().threadDetails.thr_1],
-            ["completed", undefined],
-        );
+        eq(sCli.getSnapshot().threads.thr_1.runState, "completed");
+        ok(sCli.getSnapshot().threadDetails.thr_1);
+        eq(sCli.getSnapshot().threadDetails.thr_1.seq, 11);
         const n = sWs[0].sent.length;
         sCli.selectThread("thr_1");
         deq(sWs[0].sent.slice(n), [
             { type: "unsubscribe_thread", threadId: "thr_2" },
-            { type: "subscribe_thread", threadId: "thr_1" },
+            {
+                type: "subscribe_thread",
+                threadId: "thr_1",
+                cursor: { eventLogId: "log_v1", seq: 11 },
+            },
         ]);
         sCli.disconnect();
+    });
+
+    it("preserves inactive cached threads across background events, enforces LRU maxCachedThreads, prefetches without changing activeThreadId, and fetches single items", async () => {
+        eq(CR.DEFAULT_THREAD_CACHE_TTL_MS, 30 * 60_000);
+        eq(CR.DEFAULT_MAX_CACHED_THREADS, 24);
+
+        const fetchCounts = new Map<string, number>();
+        let releasePrefetch!: () => void;
+        const t1 = mkT("thr_1", { title: "One" });
+        const t2 = mkT("thr_2", { path: "/a7k2m9/two", title: "Two" });
+        const t3 = mkT("thr_3", { path: "/a7k2m9/three", title: "Three" });
+        const fullToolItem = mkItem("tool_call", "item_trunc", {
+            seq: 15,
+            callId: "call_trunc",
+            toolName: "ds_bash_run",
+            source: "bridge",
+            input: { command: "cat big.log" },
+            status: "completed",
+            output: "full-untruncated-output",
+        });
+
+        const { client, sockets } = mkClient({
+            maxCachedThreads: 2,
+            fetch: async (url) => {
+                fetchCounts.set(url, (fetchCounts.get(url) ?? 0) + 1);
+                if (url.endsWith("/api/threads/thr_3")) {
+                    await new Promise<void>((r) => {
+                        releasePrefetch = r;
+                    });
+                    return jsonResp(
+                        mkDetail({
+                            seq: 14,
+                            thread: t3,
+                            items: [
+                                mkItem("user_message", "u3", { threadId: "thr_3", text: "Hi 3" }),
+                            ],
+                        }),
+                    );
+                }
+                if (url.endsWith("/api/threads/thr_1/items/item_trunc")) {
+                    return jsonResp({ item: fullToolItem });
+                }
+                if (url.endsWith("/api/threads/thr_1/items/item_raw")) {
+                    return jsonResp(fullToolItem);
+                }
+                return jsonResp({}, 404, "not found");
+            },
+        });
+
+        client.connect();
+        handshake(sockets[0]);
+        sockets[0].recv({ type: "shell_snapshot", snapshot: mkShell({ threads: [t1, t2, t3] }) });
+
+        // Hydrate thr_1 and thr_2
+        client.selectThread("thr_1");
+        sockets[0].recv({ type: "thread_snapshot", snapshot: mkDetail({ seq: 11, thread: t1 }) });
+        client.selectThread("thr_2");
+        sockets[0].recv({ type: "thread_snapshot", snapshot: mkDetail({ seq: 12, thread: t2 }) });
+        ok(client.getSnapshot().threadDetails.thr_1);
+        ok(client.getSnapshot().threadDetails.thr_2);
+
+        // Background shell events for inactive thr_1 must NOT evict threadDetails.thr_1
+        sockets[0].recv({
+            type: "event_delta",
+            events: [
+                env(
+                    15,
+                    { type: "thread.updated", thread: { ...t1, title: "One Updated" } },
+                    "thr_1",
+                ),
+                env(
+                    16,
+                    {
+                        type: "thread.usage_updated",
+                        threadId: "thr_1",
+                        totalTokens: 900,
+                        latestInputTokens: 700,
+                        latestOutputTokens: 200,
+                    },
+                    "thr_1",
+                ),
+            ],
+        });
+        eq(client.getSnapshot().threads.thr_1.title, "One Updated");
+        eq(client.getSnapshot().threadDetails.thr_1?.seq, 11);
+
+        // Switch back to thr_1 so thr_1 becomes MRU and thr_2 is LRU
+        client.selectThread("thr_1");
+        const sentCountBeforePrefetch = sockets[0].sent.length;
+
+        // Concurrent prefetchThread("thr_3") calls deduplicate into a single HTTP GET and never steal activeThreadId or WS
+        const pA = client.prefetchThread("thr_3");
+        const pB = client.prefetchThread("thr_3");
+        eq(client.getSnapshot().activeThreadId, "thr_1");
+        releasePrefetch();
+        await Promise.all([pA, pB]);
+
+        eq(fetchCounts.get(`${BASE}/api/threads/thr_3`), 1);
+        eq(client.getSnapshot().activeThreadId, "thr_1");
+        eq(sockets[0].sent.length, sentCountBeforePrefetch);
+
+        // LRU eviction (maxCachedThreads = 2): thr_2 (oldest inactive) was evicted; thr_1 (active) & thr_3 (prefetched) remain
+        ok(client.getSnapshot().threadDetails.thr_1);
+        ok(client.getSnapshot().threadDetails.thr_3);
+        eq(client.getSnapshot().threadDetails.thr_3.seq, 14);
+        eq(client.getSnapshot().threadDetails.thr_3.unsubscribed, true);
+        eq(client.getSnapshot().threadDetails.thr_2, undefined);
+
+        // Calling prefetchThread on an already-cached or active thread is a no-op
+        await client.prefetchThread("thr_3");
+        await client.prefetchThread("thr_1");
+        eq(fetchCounts.get(`${BASE}/api/threads/thr_3`), 1);
+
+        // Selecting prefetched thr_3 immediately subscribes with its prefetched cursor
+        const sentBeforeSwitch = sockets[0].sent.length;
+        client.selectThread("thr_3");
+        deq(sockets[0].sent.slice(sentBeforeSwitch), [
+            { type: "unsubscribe_thread", threadId: "thr_1" },
+            {
+                type: "subscribe_thread",
+                threadId: "thr_3",
+                cursor: { eventLogId: "log_v1", seq: 14 },
+            },
+        ]);
+
+        // getThreadItem unwraps both { item } and direct StepItem payloads
+        const fetchedWrapped = await client.getThreadItem("thr_1", "item_trunc");
+        const fetchedDirect = await client.getThreadItem("thr_1", "item_raw");
+        ok(
+            fetchedWrapped.kind === "tool_call" &&
+                fetchedWrapped.output === "full-untruncated-output",
+        );
+        ok(
+            fetchedDirect.kind === "tool_call" &&
+                fetchedDirect.output === "full-untruncated-output",
+        );
+
+        client.disconnect();
     });
 
     it("reduces Wave 2, usage/commands/instances, Wave 2B settings/bots, questions, and triggers/channels/plan", () => {
@@ -1052,47 +1270,17 @@ describe("HarnessClient & ConnectionSupervisor", () => {
         const td = () => st.threadDetails.thr_1;
         const app = (seq: number, ev: C.HarnessEvent, tid?: string, pid?: string) =>
             (st = CR.applyEventEnvelope(st, env(seq, ev, tid, "log_v1", pid)));
-        const tApp = (seq: number, ev: C.HarnessEvent) => app(seq, ev, "thr_1");
+        let seq = 10;
+        const step = (
+            ev: C.HarnessEvent,
+            check: () => void,
+            tid: string | null = "thr_1",
+            pid?: string,
+        ) => {
+            app(++seq, ev, tid ?? undefined, pid);
+            check();
+        };
         const q1Turn = mkTurn("turn_q1", "thr_1", { state: "queued", inputText: "Follow up" });
-        tApp(11, { type: "turn.queued", turn: q1Turn });
-        eq(td().queuedTurns.length, 2);
-        eq(st.threads.thr_1.runState, "running");
-        eq(st.threads.thr_1.lastTurnId, "turn_active");
-        eq(CR.getTurnState(td(), "turn_q1"), "queued");
-        eq(CR.getTurnState(td(), "missing"), undefined);
-        eq(CR.getTurnState(undefined, "turn_q1"), undefined);
-        const dqEdit: C.HarnessEvent = {
-            type: "turn.dequeued",
-            threadId: "thr_1",
-            turnId: "turn_q1",
-            reason: "edited",
-            newInputText: "Edited",
-        };
-        tApp(12, dqEdit);
-        eq(td().queuedTurns.find((t) => t.id === "turn_q1")?.inputText, "Edited");
-        const dqCan: C.HarnessEvent = {
-            type: "turn.dequeued",
-            threadId: "thr_1",
-            turnId: "turn_q0",
-            reason: "cancelled",
-        };
-        tApp(13, dqCan);
-        deq(ids(td().queuedTurns), ["turn_q1"]);
-        tApp(14, {
-            type: "turn.started",
-            turn: { ...q1Turn, state: "running", inputText: "Edited" },
-        });
-        eq(td().queuedTurns.length, 0);
-        eq(CR.getTurnState(td(), "turn_q1"), "running");
-        const rbEv: C.HarnessEvent = {
-            type: "thread.rolled_back",
-            threadId: "thr_1",
-            targetTurnId: "turn_active",
-            removedTurnIds: ["turn_2", "turn_q1"],
-            removedItemIds: ["item_2"],
-        };
-        tApp(15, rbEv);
-        deq([ids(td().turns), ids(td().items)], [["turn_active"], ["item_1"]]);
         const diffF: C.DiffFileRecord[] = [
             {
                 path: "src/P.ts",
@@ -1102,45 +1290,12 @@ describe("HarnessClient & ConnectionSupervisor", () => {
                 patch: "@@ -1 +1 @@",
             },
         ];
-        tApp(16, { type: "diff.updated", threadId: "thr_1", files: diffF });
-        deq(td().diff, diffF);
-        const resC: C.HarnessEvent = {
-            type: "diff.comment_resolved",
-            threadId: "thr_1",
-            commentId: "dc_1",
-            resolved: true,
-        };
-        tApp(17, resC);
-        eq(td().diffComments[0].resolved, true);
         const claudeD = mkDrv("drv_claude", "claude", {
             name: "Claude",
             caps: { steer: false, disableBuiltinTools: false },
             version: "2.1.0",
         });
-        app(18, { type: "drivers.updated", drivers: [claudeD] });
-        eq(st.drivers[0].config.id, "drv_claude");
         const rule2 = { ...sessRule, id: "rule_s2", pattern: "pnpm build" };
-        const permT: C.HarnessEvent = {
-            type: "permissions.updated",
-            threadId: "thr_1",
-            approvalProfile: "workspace-auto",
-            boundary,
-            rules: [rule2],
-        };
-        tApp(19, permT);
-        eq(st.threads.thr_1.approvalProfile, "workspace-auto");
-        deq([st.threads.thr_1.capabilityBoundary, td().permissionRules], [boundary, [rule2]]);
-        app(
-            20,
-            { type: "permissions.updated", projectId: "proj_1", rules: [projRule] },
-            undefined,
-            "proj_1",
-        );
-        deq(st.projects.proj_1.approvalRules, [projRule]);
-        app(21, { type: "favorites.updated", favoriteModels: [fav2] });
-        deq(st.favoriteModels, [fav2]);
-        tApp(22, { type: "thread.commands_updated", threadId: "thr_1", commands: [skill1] });
-        deq(td().availableCommands, [skill1]);
         const insts: C.InstanceStatusEntry[] = [
             {
                 name: "local",
@@ -1151,29 +1306,156 @@ describe("HarnessClient & ConnectionSupervisor", () => {
             },
             { name: "gpu-box", ready: false, kind: "ssh" },
         ];
-        app(23, { type: "instances.updated", instances: insts, controlConnected: false });
-        deq(
-            [st.controlConnected, st.instances.length, st.instances[0].homeDirectory],
-            [false, 2, "/home/dev"],
+        const expires = "2026-01-01T00:05:00.000Z";
+        step({ type: "turn.queued", turn: q1Turn }, () =>
+            deq(
+                [
+                    td().queuedTurns.length,
+                    st.threads.thr_1.runState,
+                    st.threads.thr_1.lastTurnId,
+                    CR.getTurnState(td(), "turn_q1"),
+                    CR.getTurnState(td(), "missing"),
+                    CR.getTurnState(undefined, "turn_q1"),
+                ],
+                [2, "running", "turn_active", "queued", undefined, undefined],
+            ),
         );
-        const usageEv: C.HarnessEvent = {
-            type: "thread.usage_updated",
-            threadId: "thr_1",
-            contextWindow: 200_000,
-            totalTokens: 12_500,
-            latestInputTokens: 10_000,
-            latestCachedTokens: 4_000,
-            latestOutputTokens: 2_500,
-        };
-        tApp(24, usageEv);
-        const u = st.threads.thr_1;
-        deq([u.contextWindow, u.totalTokens, u.latestCachedTokens], [200_000, 12_500, 4_000]);
-        tApp(25, { type: "thread.deleted", threadId: "thr_1" });
-        deq(
-            [st.threads.thr_1, td(), st.pendingApprovals.appr_1, st.activeThreadId],
-            [undefined, undefined, undefined, undefined],
+        step(
+            {
+                type: "turn.dequeued",
+                threadId: "thr_1",
+                turnId: "turn_q1",
+                reason: "edited",
+                newInputText: "Edited",
+            },
+            () => eq(td().queuedTurns.find((t) => t.id === "turn_q1")?.inputText, "Edited"),
         );
-        ok(st.threads.thr_2 && st.pendingApprovals.appr_2);
+        step(
+            { type: "turn.dequeued", threadId: "thr_1", turnId: "turn_q0", reason: "cancelled" },
+            () => deq(ids(td().queuedTurns), ["turn_q1"]),
+        );
+        step(
+            { type: "turn.started", turn: { ...q1Turn, state: "running", inputText: "Edited" } },
+            () => deq([td().queuedTurns.length, CR.getTurnState(td(), "turn_q1")], [0, "running"]),
+        );
+        step(
+            {
+                type: "thread.rolled_back",
+                threadId: "thr_1",
+                targetTurnId: "turn_active",
+                removedTurnIds: ["turn_2", "turn_q1"],
+                removedItemIds: ["item_2"],
+            },
+            () => deq([ids(td().turns), ids(td().items)], [["turn_active"], ["item_1"]]),
+        );
+        step({ type: "diff.updated", threadId: "thr_1", files: diffF }, () =>
+            deq(td().diff, diffF),
+        );
+        step(
+            { type: "diff.comment_resolved", threadId: "thr_1", commentId: "dc_1", resolved: true },
+            () => eq(td().diffComments[0].resolved, true),
+        );
+        step(
+            { type: "drivers.updated", drivers: [claudeD] },
+            () => eq(st.drivers[0].config.id, "drv_claude"),
+            null,
+        );
+        step(
+            {
+                type: "permissions.updated",
+                threadId: "thr_1",
+                approvalProfile: "workspace-auto",
+                boundary,
+                rules: [rule2],
+            },
+            () =>
+                deq(
+                    [
+                        st.threads.thr_1.approvalProfile,
+                        st.threads.thr_1.capabilityBoundary,
+                        td().permissionRules,
+                    ],
+                    ["workspace-auto", boundary, [rule2]],
+                ),
+        );
+        step(
+            { type: "permissions.updated", projectId: "proj_1", rules: [projRule] },
+            () => deq(st.projects.proj_1.approvalRules, [projRule]),
+            null,
+            "proj_1",
+        );
+        step(
+            { type: "favorites.updated", favoriteModels: [fav2] },
+            () => deq(st.favoriteModels, [fav2]),
+            null,
+        );
+        step({ type: "thread.commands_updated", threadId: "thr_1", commands: [skill1] }, () =>
+            deq(td().availableCommands, [skill1]),
+        );
+        step(
+            { type: "instances.updated", instances: insts, controlConnected: false },
+            () =>
+                deq(
+                    [st.controlConnected, st.instances.length, st.instances[0].homeDirectory],
+                    [false, 2, "/home/dev"],
+                ),
+            null,
+        );
+        step(
+            {
+                type: "thread.usage_updated",
+                threadId: "thr_1",
+                contextWindow: 200_000,
+                totalTokens: 12_500,
+                latestInputTokens: 10_000,
+                latestCachedTokens: 4_000,
+                latestOutputTokens: 2_500,
+                promptCacheExpiresAt: expires,
+            },
+            () => {
+                const u = st.threads.thr_1;
+                deq(
+                    [u.contextWindow, u.totalTokens, u.latestCachedTokens, u.promptCacheExpiresAt],
+                    [200_000, 12_500, 4_000, expires],
+                );
+            },
+        );
+        step({ type: "thread.deleted", threadId: "thr_1" }, () => {
+            deq(
+                [st.threads.thr_1, td(), st.pendingApprovals.appr_1, st.activeThreadId],
+                [undefined, undefined, undefined, undefined],
+            );
+            ok(st.threads.thr_2 && st.pendingApprovals.appr_2);
+        });
+
+        // Enhanced projection fields: hasMoreItems, oldestItemSeq, preparedCompactionReady, prependOlderThreadItems dedupe
+        const uMsg = (id: string, s: number) =>
+            mkItem("user_message", id, { seq: s, text: `msg-${s}` });
+        const enh = CR.applyThreadSnapshot(
+            CR.applyShellSnapshot(init, mkShell({ seq: 10 })),
+            mkDetail({
+                seq: 20,
+                items: [uMsg("it_2", 12), uMsg("it_3", 13)],
+                hasMoreItems: true,
+                oldestItemSeq: 12,
+                preparedCompactionReady: true,
+            }),
+        );
+        const eD = enh.threadDetails.thr_1!;
+        deq([eD.hasMoreItems, eD.oldestItemSeq, eD.preparedCompactionReady], [true, 12, true]);
+        const prep = CR.prependOlderThreadItems(
+            enh,
+            "thr_1",
+            [uMsg("it_0", 8), uMsg("it_2", 12)],
+            false,
+            8,
+        );
+        const pD = prep.threadDetails.thr_1!;
+        deq(
+            [ids(pD.items), pD.hasMoreItems, pD.oldestItemSeq],
+            [["it_0", "it_2", "it_3"], false, 8],
+        );
+        eq(CR.prependOlderThreadItems(enh, "missing", [uMsg("it_x", 1)], false), enh);
 
         // Wave 2B: globalSettings, bots, botAdapters, toolSurfaceStats
         const adapter: C.BotAdapterDescriptor = {
@@ -1562,6 +1844,18 @@ describe("HarnessClient & ConnectionSupervisor", () => {
             }),
             c.deleteChannelBinding("bnd_1"),
             c.updateThread({ threadId: "thr_1", isBot: false, botPersona: null }),
+            c.forkThread("thr_1", { fromTurnId: "turn_2", sideChat: true, title: "Side" }),
+            c.rollbackThread("thr_1", "turn_2", { restoreFiles: false }),
+            c.rollbackThread("thr_1", "turn_2"),
+            c.editAndResend({
+                threadId: "thr_1",
+                turnId: "turn_1",
+                message: "Updated prompt",
+                restoreFiles: true,
+            }),
+            c.settleThread("thr_1"),
+            c.settleThread("thr_1", true),
+            c.regenerateTitle("thr_1"),
         ];
         const frames = cmds(sockets[0]);
         const expectedTypes = (
@@ -1570,7 +1864,8 @@ describe("HarnessClient & ConnectionSupervisor", () => {
             "thread.send,thread.create,project.create,project.update,driver.refresh_usage,driver.refresh_models,project.open_scratch," +
             "project.init_git,project.clone_git,thread.move_project,thread.fork,thread.clear,vcs.switch_branch,settings.update,settings.reset," +
             "bot.upsert,bot.delete,bot.set_enabled,bot.test,question.answer,trigger.upsert,trigger.set_enabled,trigger.fire,trigger.delete," +
-            "channel_binding.upsert,channel_binding.delete,thread.update"
+            "channel_binding.upsert,channel_binding.delete,thread.update,thread.fork,thread.rollback,thread.rollback,thread.edit_and_resend," +
+            "thread.settle,thread.settle,thread.regenerate_title"
         ).split(",");
         deq(
             frames.map((f) => f.command.type),
@@ -1598,6 +1893,7 @@ describe("HarnessClient & ConnectionSupervisor", () => {
                     ruleLabel: "Allow git status",
                 },
             ],
+            [24, { type: "thread.fork", threadId: "thr_1", title: "Forked" }],
             [
                 33,
                 {
@@ -1611,6 +1907,39 @@ describe("HarnessClient & ConnectionSupervisor", () => {
             [36, { type: "trigger.fire", triggerId: "trg_1", payload: { manual: true } }],
             [37, { type: "trigger.delete", triggerId: "trg_1" }],
             [39, { type: "channel_binding.delete", bindingId: "bnd_1" }],
+            [
+                41,
+                {
+                    type: "thread.fork",
+                    threadId: "thr_1",
+                    fromTurnId: "turn_2",
+                    sideChat: true,
+                    title: "Side",
+                },
+            ],
+            [
+                42,
+                {
+                    type: "thread.rollback",
+                    threadId: "thr_1",
+                    turnId: "turn_2",
+                    restoreFiles: false,
+                },
+            ],
+            [43, { type: "thread.rollback", threadId: "thr_1", turnId: "turn_2" }],
+            [
+                44,
+                {
+                    type: "thread.edit_and_resend",
+                    threadId: "thr_1",
+                    turnId: "turn_1",
+                    message: "Updated prompt",
+                    restoreFiles: true,
+                },
+            ],
+            [45, { type: "thread.settle", threadId: "thr_1" }],
+            [46, { type: "thread.settle", threadId: "thr_1", unsettle: true }],
+            [47, { type: "thread.regenerate_title", threadId: "thr_1" }],
         ];
         for (const [i, exp] of checks) deq(frames[i].command, exp);
         const [bc, bu] = [frames[15].command, frames[40].command];
@@ -1745,5 +2074,436 @@ describe("HarnessClient & ConnectionSupervisor", () => {
             rpc.close();
             ep.close();
         }
+    });
+
+    it("prevents silent item/snapshot loss when live shell events arrive during cached thread re-subscribe", async () => {
+        // 1. DevShell RPC transport: replay race & snapshot fallback race
+        class PairedChan extends ChannelBase {
+            #peer?: FakeBinWs;
+            attach = (p: FakeBinWs) => (this.#peer = p);
+            deliver = (d: Uint8Array) => this.emitData(d);
+            async write(d: Uint8Array) {
+                if (this.closed) throw new Error("Server channel closed");
+                const c = Uint8Array.from(d);
+                queueMicrotask(() => this.#peer?.recvBin(c));
+            }
+            close(e?: Error) {
+                this.finish(e);
+                this.#peer?.closeFromServer();
+            }
+        }
+        class FakeBinWs implements WebSocketClientLike {
+            binaryType = "arraybuffer";
+            readyState = 0;
+            #ls = new Map<string, Set<(...a: unknown[]) => void>>();
+            constructor(private ch: PairedChan) {
+                ch.attach(this);
+                queueMicrotask(() => {
+                    if (this.readyState !== 0) return;
+                    this.readyState = 1;
+                    this.#fire("open");
+                });
+            }
+            send(d: ArrayBufferView | ArrayBuffer) {
+                const b =
+                    d instanceof ArrayBuffer
+                        ? new Uint8Array(d)
+                        : new Uint8Array(d.buffer, d.byteOffset, d.byteLength);
+                const c = Uint8Array.from(b);
+                queueMicrotask(() => this.ch.deliver(c));
+            }
+            recvBin(b: Uint8Array) {
+                if (this.readyState === 1)
+                    this.#fire("message", { data: Uint8Array.from(b).buffer });
+            }
+            close(code = 1000, reason = "") {
+                if (this.readyState === 3) return;
+                this.readyState = 3;
+                this.ch.close();
+                this.#fire("close", { code, reason });
+            }
+            closeFromServer() {
+                if (this.readyState === 3) return;
+                this.readyState = 3;
+                this.#fire("close", { code: 1000, reason: "" });
+            }
+            addEventListener(t: string, l: (...a: never[]) => void) {
+                const s = this.#ls.get(t) ?? new Set();
+                s.add(l as (...a: unknown[]) => void);
+                this.#ls.set(t, s);
+            }
+            removeEventListener(t: string, l: (...a: never[]) => void) {
+                this.#ls.get(t)?.delete(l as (...a: unknown[]) => void);
+            }
+            #fire(t: string, ...a: unknown[]) {
+                for (const l of [...(this.#ls.get(t) ?? [])]) l(...a);
+            }
+        }
+
+        const thrA = mkT("thr_a", { title: "Thread A" });
+        const thrB = mkT("thr_b", { path: "/a7k2m9/b", title: "Thread B" });
+        const thrC = mkT("thr_c", { path: "/a7k2m9/c", title: "Thread C" });
+        const thrD = mkT("thr_d", { path: "/a7k2m9/d", title: "Thread D" });
+
+        const ep = new Endpoint({ host: CR.HARNESS_RPC_SERVER_HOST });
+        const port = ep.bind(CR.HARNESS_RPC_PORT);
+        const rpc = new Rpc(port);
+        let eventSender: Event | undefined;
+        let subCountA = 0;
+        let subCountC = 0;
+        let subCountD = 0;
+        let releaseReplayA!: () => void;
+        let releaseSnapC!: () => void;
+        let releaseStaleD!: () => void;
+        const waitFor = async (pred: () => boolean) => {
+            for (let i = 0; i < 100 && !pred(); i += 1) await sleep(5);
+            ok(pred(), "Timed out waiting for condition");
+        };
+
+        rpc.handle("hello", (_p, ctx) => {
+            eventSender?.close();
+            const conn = ctx.incoming
+                ? port.connectIncoming(ctx.peer.host, CR.HARNESS_RPC_PORT, port.local, ctx.incoming)
+                : port.connect(ctx.peer.host, CR.HARNESS_RPC_PORT);
+            eventSender = new Event(conn);
+            return {
+                protocolVersion: HARNESS_PROTOCOL_VERSION,
+                serverVersion: "0.1.0",
+                eventLogId: "log_v1",
+                latestSeq: 100,
+            };
+        });
+        rpc.handle("subscribeShell", async () => ({
+            snapshot: mkShell({ seq: 100, threads: [thrA, thrB, thrC, thrD] }),
+        }));
+        rpc.handle("unsubscribeThread", async () => ({ ok: true }));
+        rpc.handle("subscribeThread", async (payload) => {
+            const tid = (payload as { threadId: string }).threadId;
+            if (tid === "thr_a") {
+                subCountA += 1;
+                if (subCountA === 1) {
+                    return { snapshot: mkDetail({ seq: 100, thread: thrA, items: [] }) };
+                }
+                await new Promise<void>((r) => {
+                    releaseReplayA = r;
+                });
+                const msg102 = mkItem("assistant_message", "msg_102", {
+                    threadId: "thr_a",
+                    seq: 102,
+                    text: "Hello",
+                    streaming: true,
+                });
+                return {
+                    events: [
+                        env(102, { type: "item.appended", item: msg102 }, "thr_a"),
+                        env(
+                            103,
+                            {
+                                type: "item.delta",
+                                threadId: "thr_a",
+                                turnId: "turn_1",
+                                itemId: "msg_102",
+                                field: "text",
+                                delta: " world",
+                                streaming: false,
+                            },
+                            "thr_a",
+                        ),
+                    ],
+                };
+            }
+            if (tid === "thr_c") {
+                subCountC += 1;
+                if (subCountC === 1) {
+                    return { snapshot: mkDetail({ seq: 100, thread: thrC, items: [] }) };
+                }
+                await new Promise<void>((r) => {
+                    releaseSnapC = r;
+                });
+                const snapItem = mkItem("assistant_message", "msg_c_104", {
+                    threadId: "thr_c",
+                    seq: 104,
+                    text: "Snapshot recovered",
+                });
+                return {
+                    snapshot: mkDetail({ seq: 104, thread: thrC, items: [snapItem] }),
+                };
+            }
+            if (tid === "thr_d") {
+                subCountD += 1;
+                if (subCountD === 1) {
+                    return { snapshot: mkDetail({ seq: 100, thread: thrD, items: [] }) };
+                }
+                await new Promise<void>((r) => {
+                    releaseStaleD = r;
+                });
+                const catchupItem = mkItem("assistant_message", "msg_d_109", {
+                    threadId: "thr_d",
+                    seq: 109,
+                    text: "Catchup after stale snapshot",
+                });
+                return {
+                    snapshot: mkDetail({ seq: 98, thread: thrD, items: [] }),
+                    events: [env(109, { type: "item.appended", item: catchupItem }, "thr_d")],
+                };
+            }
+            return { snapshot: mkDetail({ seq: 100, thread: thrB, items: [] }) };
+        });
+
+        const client = new CR.HarnessClient({
+            baseUrl: BASE,
+            transportMode: "devshell-rpc",
+            rpcWebSocketFactory: () => {
+                const ch = new PairedChan();
+                void ep.accept(ch);
+                return new FakeBinWs(ch) as unknown as WebSocketClientLike;
+            },
+        });
+
+        try {
+            client.connect();
+            await waitFor(() => client.getSnapshot().shellHydrated);
+
+            // Hydrate thr_a, thr_c, and thr_d at seq=100, then switch to thr_b so all are cached with unsubscribed=true
+            client.selectThread("thr_a");
+            await waitFor(() => client.getSnapshot().threadDetails.thr_a?.seq === 100);
+            client.selectThread("thr_c");
+            await waitFor(() => client.getSnapshot().threadDetails.thr_c?.seq === 100);
+            client.selectThread("thr_d");
+            await waitFor(() => client.getSnapshot().threadDetails.thr_d?.seq === 100);
+            client.selectThread("thr_b");
+            await waitFor(() => client.getSnapshot().threadDetails.thr_b?.seq === 100);
+            eq(client.getSnapshot().threadDetails.thr_a?.unsubscribed, true);
+            eq(client.getSnapshot().threadDetails.thr_c?.unsubscribed, true);
+            eq(client.getSnapshot().threadDetails.thr_d?.unsubscribed, true);
+
+            // Race 1 (replay): selectThread("thr_a") -> live shell event seq=105 arrives before subscribeThread resolves
+            client.selectThread("thr_a");
+            await waitFor(() => subCountA === 2);
+            eq(client.getSnapshot().threadDetails.thr_a?.unsubscribed, true);
+
+            await eventSender!.send("event_delta", {
+                events: [
+                    env(
+                        105,
+                        { type: "thread.updated", thread: { ...thrA, title: "Thread A Live 105" } },
+                        "thr_a",
+                    ),
+                ],
+            });
+            await waitFor(() => client.getSnapshot().shellSeq === 105);
+            eq(client.getSnapshot().threads.thr_a?.title, "Thread A Live 105");
+            // Detail seq must NOT advance to 105 while subscribeThread is still in flight
+            eq(client.getSnapshot().threadDetails.thr_a?.seq, 100);
+            eq(client.getSnapshot().threadDetails.thr_a?.unsubscribed, true);
+
+            // Now resolve subscribeThread with replayed item.appended(102) & item.delta(103)
+            releaseReplayA();
+            await waitFor(() => client.getSnapshot().threadDetails.thr_a?.seq === 103);
+            const detA = client.getSnapshot().threadDetails.thr_a!;
+            eq(detA.unsubscribed, undefined);
+            eq(detA.items.length, 1);
+            ok(detA.items[0].kind === "assistant_message" && detA.items[0].text === "Hello world");
+
+            // Subsequent live streaming event applies normally
+            await eventSender!.send("event_delta", {
+                events: [
+                    env(
+                        106,
+                        {
+                            type: "item.delta",
+                            threadId: "thr_a",
+                            turnId: "turn_1",
+                            itemId: "msg_102",
+                            field: "text",
+                            delta: "!",
+                        },
+                        "thr_a",
+                    ),
+                ],
+            });
+            await waitFor(() => client.getSnapshot().threadDetails.thr_a?.seq === 106);
+            const itA = client.getSnapshot().threadDetails.thr_a!.items[0];
+            ok(itA.kind === "assistant_message" && itA.text === "Hello world!");
+
+            // Race 2 (snapshot fallback): selectThread("thr_c") -> live shell event seq=108 arrives -> snapshot(seq: 104) resolves
+            client.selectThread("thr_c");
+            await waitFor(() => subCountC === 2);
+            await eventSender!.send("event_delta", {
+                events: [
+                    env(
+                        108,
+                        { type: "thread.updated", thread: { ...thrC, title: "Thread C Live 108" } },
+                        "thr_c",
+                    ),
+                ],
+            });
+            await waitFor(() => client.getSnapshot().shellSeq === 108);
+            eq(client.getSnapshot().threadDetails.thr_c?.seq, 100);
+
+            releaseSnapC();
+            await waitFor(() => client.getSnapshot().threadDetails.thr_c?.seq === 104);
+            const detC = client.getSnapshot().threadDetails.thr_c!;
+            eq(detC.unsubscribed, undefined);
+            eq(detC.items.length, 1);
+            ok(
+                detC.items[0].kind === "assistant_message" &&
+                    detC.items[0].text === "Snapshot recovered",
+            );
+
+            // Race 3 (stale snapshot + catchup events): onThreadSubscribed must run between snapshot and events
+            // so catchup events with seq > existing.seq are applied even when snapshot.seq < existing.seq.
+            client.selectThread("thr_d");
+            await waitFor(() => subCountD === 2);
+            eq(client.getSnapshot().threadDetails.thr_d?.unsubscribed, true);
+            releaseStaleD();
+            await waitFor(() => client.getSnapshot().threadDetails.thr_d?.seq === 109);
+            const detD = client.getSnapshot().threadDetails.thr_d!;
+            eq(detD.unsubscribed, undefined);
+            eq(detD.items.length, 1);
+            ok(
+                detD.items[0].kind === "assistant_message" &&
+                    detD.items[0].text === "Catchup after stale snapshot",
+            );
+        } finally {
+            client.disconnect();
+            eventSender?.close();
+            rpc.close();
+            port.close();
+            ep.close();
+        }
+
+        // 2. Plain WS transport: snapshot arriving when activeThreadId === undefined is marked unsubscribed,
+        // and cached thread switch resists in-flight live shell events before replay / snapshot fallback.
+        const { client: wsCli, sockets } = mkClient();
+        wsCli.connect();
+        handshake(sockets[0]);
+        sockets[0].recv({
+            type: "shell_snapshot",
+            snapshot: mkShell({ seq: 100, threads: [thrA, thrB] }),
+        });
+        // No active thread selected -> incoming thread_snapshot must be marked unsubscribed
+        sockets[0].recv({
+            type: "thread_snapshot",
+            snapshot: mkDetail({ seq: 100, thread: thrA, items: [] }),
+        });
+        eq(wsCli.getSnapshot().activeThreadId, undefined);
+        eq(wsCli.getSnapshot().threadDetails.thr_a?.unsubscribed, true);
+
+        // Select cached thr_a -> live shell event 105 arrives before ack -> explicit thread_subscribed ack -> replayed 102/103 arrive -> zero loss
+        wsCli.selectThread("thr_a");
+        eq(wsCli.getSnapshot().threadDetails.thr_a?.unsubscribed, true);
+        sockets[0].recv({
+            type: "event_delta",
+            events: [
+                env(
+                    105,
+                    { type: "thread.updated", thread: { ...thrA, title: "WS Live 105" } },
+                    "thr_a",
+                ),
+            ],
+        });
+        eq(wsCli.getSnapshot().shellSeq, 105);
+        eq(wsCli.getSnapshot().threadDetails.thr_a?.seq, 100);
+        eq(wsCli.getSnapshot().threadDetails.thr_a?.unsubscribed, true);
+        sockets[0].recv({ type: "thread_subscribed", threadId: "thr_a" });
+        eq(wsCli.getSnapshot().threadDetails.thr_a?.unsubscribed, undefined);
+        sockets[0].recv({
+            type: "event_delta",
+            events: [
+                env(
+                    102,
+                    {
+                        type: "item.appended",
+                        item: mkItem("assistant_message", "ws_102", {
+                            threadId: "thr_a",
+                            seq: 102,
+                            text: "WS",
+                            streaming: true,
+                        }),
+                    },
+                    "thr_a",
+                ),
+                env(
+                    103,
+                    {
+                        type: "item.delta",
+                        threadId: "thr_a",
+                        turnId: "turn_1",
+                        itemId: "ws_102",
+                        field: "text",
+                        delta: " replay",
+                        streaming: false,
+                    },
+                    "thr_a",
+                ),
+            ],
+        });
+        const wsDet = wsCli.getSnapshot().threadDetails.thr_a!;
+        eq(wsDet.seq, 103);
+        eq(wsDet.unsubscribed, undefined);
+        ok(wsDet.items[0]?.kind === "assistant_message" && wsDet.items[0].text === "WS replay");
+        wsCli.disconnect();
+    });
+
+    it("clears plain-WS unsubscribed state via explicit thread_subscribed ack on 0-missed-events thread switch", () => {
+        const thrA = mkT("A", { title: "Thread A" });
+        const thrB = mkT("B", { path: "/a7k2m9/b", title: "Thread B" });
+        const { client, sockets } = mkClient();
+        client.connect();
+        handshake(sockets[0]);
+        sockets[0].recv({
+            type: "shell_snapshot",
+            snapshot: mkShell({ seq: 100, threads: [thrA, thrB] }),
+        });
+
+        // Switch A (seq 100) -> B -> A with 0 missed events
+        client.selectThread("A");
+        sockets[0].recv({
+            type: "thread_snapshot",
+            snapshot: mkDetail({ seq: 100, thread: thrA, items: [] }),
+        });
+        sockets[0].recv({ type: "thread_subscribed", threadId: "A" });
+        eq(client.getSnapshot().threadDetails.A?.seq, 100);
+        eq(client.getSnapshot().threadDetails.A?.unsubscribed, undefined);
+
+        client.selectThread("B");
+        sockets[0].recv({
+            type: "thread_snapshot",
+            snapshot: mkDetail({ seq: 100, thread: thrB, items: [] }),
+        });
+        sockets[0].recv({ type: "thread_subscribed", threadId: "B" });
+        eq(client.getSnapshot().threadDetails.A?.unsubscribed, true);
+
+        client.selectThread("A");
+        eq(client.getSnapshot().threadDetails.A?.unsubscribed, true);
+        // Server confirms subscription with 0 missed events: only thread_subscribed is sent
+        sockets[0].recv({ type: "thread_subscribed", threadId: "A" });
+        eq(client.getSnapshot().threadDetails.A?.unsubscribed, undefined);
+
+        // Subsequent live turn.started and diff.comment_added events apply cleanly to threadDetails["A"]
+        const liveTurn = mkTurn("turn_live_1", "A", { state: "running" });
+        const liveComment = mkDC("dc_live_1", "Check edge case", {
+            threadId: "A",
+            filePath: "src/App.ts",
+            line: 12,
+        });
+        sockets[0].recv({
+            type: "event_delta",
+            events: [
+                env(101, { type: "turn.started", turn: liveTurn }, "A"),
+                env(102, { type: "diff.comment_added", comment: liveComment }, "A"),
+            ],
+        });
+
+        const detA = client.getSnapshot().threadDetails.A!;
+        eq(detA.seq, 102);
+        eq(detA.unsubscribed, undefined);
+        eq(detA.turns.length, 1);
+        eq(detA.turns[0]?.id, "turn_live_1");
+        eq(detA.diffComments.length, 1);
+        eq(detA.diffComments[0]?.id, "dc_live_1");
+        eq(detA.diffComments[0]?.body, "Check edge case");
+        client.disconnect();
     });
 });

@@ -2,7 +2,10 @@ import { Input } from "../../util/Input.js";
 import type { JsonValue } from "../../types/Json.js";
 
 export interface CompactModelInputSchemaOptions {
-    /** Strip `additionalProperties: false`, `minLength: 1`, and `minItems: 1`. */
+    /**
+     * Strip `additionalProperties: false` (unless `preserveAdditionalProperties` is `true`),
+     * `minLength: 1`, and `minItems: 1`.
+     */
     readonly dropRedundantConstraints?: boolean;
     /**
      * Flatten optional `["T", "null"]` unions (and optional nullable `anyOf`) to
@@ -19,6 +22,11 @@ export interface CompactModelInputSchemaOptions {
      * An empty string (`""`) explicitly omits the description on that property.
      */
     readonly inputHints?: Readonly<Record<string, string>>;
+    /**
+     * Preserve `additionalProperties: false` even when `dropRedundantConstraints` is `true`
+     * (opt-in for strict tool schema consumers).
+     */
+    readonly preserveAdditionalProperties?: boolean;
     /** Keep existing descriptions on properties without an explicit hint. */
     readonly preserveInputDescriptions?: boolean;
     /** Remove `default` annotations from schema nodes. */
@@ -347,6 +355,7 @@ function compactSchemaNodes(
         options.stripUnlistedDescriptions === true && !preserveDescriptions;
     const stripDefaults = options.stripDefaults === true;
     const dropRedundant = options.dropRedundantConstraints === true;
+    const preserveAdditionalProperties = options.preserveAdditionalProperties === true;
     const flattenNullables =
         options.flattenOptionalNullables === true &&
         context.optional &&
@@ -363,7 +372,8 @@ function compactSchemaNodes(
         if (key === "$schema" || key === "title") continue;
         if (stripDefaults && key === "default") continue;
         if (dropRedundant) {
-            if (key === "additionalProperties" && entry === false) continue;
+            if (key === "additionalProperties" && entry === false && !preserveAdditionalProperties)
+                continue;
             if (key === "minLength" && entry === 1) continue;
             if (key === "minItems" && entry === 1) continue;
         }

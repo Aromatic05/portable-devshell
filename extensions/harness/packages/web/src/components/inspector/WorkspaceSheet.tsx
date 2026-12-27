@@ -6,7 +6,6 @@ import type * as C from "@portable-devshell/harness-contracts";
 import {
     lazy,
     Suspense,
-    useCallback,
     useEffect,
     useMemo,
     useRef,
@@ -17,20 +16,31 @@ import {
 import {
     buildThreadTree,
     flattenThreadTree,
+    formatBackgroundStatusLabel,
     formatDriverLabel,
     formatElapsedDuration,
     formatRelativeTime,
     formatTimeShort,
+    getBackgroundStatusDotClass,
+    getBackgroundStatusTagVariant,
     getRunStateDotClass,
     isThreadActiveRunState,
 } from "../../lib/format.js";
-import { inferLanguageFromPath } from "../../lib/syntax.js";
 import { useI18n } from "../../lib/i18n.js";
 import "../../styles/panels.css";
-import { HighlightedCode } from "../chat/MarkdownView.js";
 import * as Ic from "../ui/Icons.js";
 import { Textarea } from "../ui/Input.js";
-import { Btn, Dot, IconBtn, Tag, useAsyncAction, useDebouncedQuery } from "../ui/Primitives.js";
+import {
+    Btn,
+    ConfirmButton,
+    Dot,
+    IconBtn,
+    Tag,
+    useAsyncAction,
+    useEscapeGuard,
+    useThreadSubagentActivity,
+} from "../ui/Primitives.js";
+import { WorkspaceFilesTab } from "./WorkspaceFilesTab.js";
 
 const LazyDiffPanel = lazy(() => import("./DiffPanel.js").then((m) => ({ default: m.DiffPanel })));
 const LazyTerminalDrawer = lazy(() =>
@@ -59,6 +69,8 @@ export interface WorkspaceSheetProps {
     activeThread?: C.ThreadRecord;
     activeProject?: C.ProjectRecord;
     allThreads: readonly C.ThreadRecord[];
+    activeItems?: readonly C.StepItem[];
+    activeTurns?: readonly C.TurnRecord[];
     drivers: readonly C.DriverStatusEntry[];
     instances: readonly C.InstanceStatusEntry[];
     controlConnected: boolean;
@@ -72,6 +84,7 @@ export interface WorkspaceSheetProps {
     compareBaseRef?: string;
     sideThreads?: readonly C.ThreadRecord[];
     requestedFilePath?: string;
+    requestedFileLine?: number;
     onConsumeRequestedFile?: () => void;
     onSelectTab: (tabId: string) => void;
     onAddLauncherTab: () => void;
@@ -80,81 +93,15 @@ export interface WorkspaceSheetProps {
     onToggleWide: () => void;
     onCloseSheet: () => void;
     onSelectThread: (threadId: string) => void;
-    onOpenSpawnModal: () => void;
     onOpenNewThread: (projectId?: string) => void;
     onToggleDiffIgnoreWhitespace?: (ignore: boolean) => void;
     onChangeCompareBaseRef?: (baseRef: string | undefined) => void;
     onRefreshDiffAndVcs: (threadId: string) => void;
     onRefreshDiff: (threadId: string) => void;
     onSendSideChat: (message: string, sideThreadId?: string) => Promise<void>;
+    onCopyPath?: (path: string) => void;
+    onInsertMention?: (ref: string) => void;
     onSafe: <T>(p: Promise<T>) => Promise<T | void>;
-}
-
-type FileNode =
-    | {
-          kind: "dir";
-          name: string;
-          fullPath: string;
-          depth: number;
-          fileCount: number;
-          children: FileNode[];
-      }
-    | { kind: "file"; name: string; fullPath: string; depth: number };
-
-function buildFileTree(paths: readonly string[]) {
-    interface Dir {
-        name: string;
-        fullPath: string;
-        depth: number;
-        dirs: Map<string, Dir>;
-        files: { name: string; fullPath: string; depth: number }[];
-    }
-    const root: Dir = { name: "", fullPath: "", depth: -1, dirs: new Map(), files: [] };
-    for (const raw of paths) {
-        const parts = raw.replace(/^\/+/u, "").split("/").filter(Boolean);
-        if (!parts.length) continue;
-        let cur = root;
-        for (let i = 0; i < parts.length - 1; i += 1) {
-            const seg = parts[i];
-            let sub = cur.dirs.get(seg);
-            if (!sub) {
-                sub = {
-                    name: seg,
-                    fullPath: parts.slice(0, i + 1).join("/"),
-                    depth: i,
-                    dirs: new Map(),
-                    files: [],
-                };
-                cur.dirs.set(seg, sub);
-            }
-            cur = sub;
-        }
-        cur.files.push({ name: parts[parts.length - 1], fullPath: raw, depth: parts.length - 1 });
-    }
-    const allDirs: string[] = [];
-    const deepDirs: string[] = [];
-    const walk = (d: Dir): { nodes: FileNode[]; count: number } => {
-        const out: FileNode[] = [];
-        let count = d.files.length;
-        for (const sub of [...d.dirs.values()].sort((a, b) => a.name.localeCompare(b.name))) {
-            const r = walk(sub);
-            allDirs.push(sub.fullPath);
-            if (sub.depth >= 2) deepDirs.push(sub.fullPath);
-            count += r.count;
-            out.push({
-                kind: "dir",
-                name: sub.name,
-                fullPath: sub.fullPath,
-                depth: sub.depth,
-                fileCount: r.count,
-                children: r.nodes,
-            });
-        }
-        for (const f of [...d.files].sort((a, b) => a.name.localeCompare(b.name)))
-            out.push({ kind: "file", ...f });
-        return { nodes: out, count };
-    };
-    return { nodes: walk(root).nodes, allDirs, deepDirs };
 }
 
 const PANELS: Record<WorkspacePanelKind, [string, (s: number) => ReactNode]> = {
@@ -177,226 +124,8 @@ const KEYS: ReadonlyArray<[Exclude<WorkspacePanelKind, "launcher">, string]> = [
     ["side-chat", "S"],
 ];
 
-const EMPTY_STRINGS: readonly string[] = [];
-
-function FilesTab({
-    threadId,
-    client,
-    requestedFilePath,
-    onConsume,
-}: {
-    threadId?: string;
-    client: HarnessClient;
-    requestedFilePath?: string;
-    onConsume?: () => void;
-}) {
-    const { t } = useI18n();
-    const [query, setQuery] = useState("");
-    const [sel, setSel] = useState<string | undefined>();
-    const [content, setContent] = useState<
-        { path: string; content: string; truncated?: boolean } | undefined
-    >();
-    const [loadingFile, setLoadingFile] = useState(false);
-    const [err, setErr] = useState<string | undefined>();
-    const [colDirs, setColDirs] = useState<ReadonlySet<string>>(() => new Set());
-    const req = useRef(0);
-
-    useEffect(
-        () => () => {
-            req.current += 1;
-        },
-        [],
-    );
-    useEffect(() => {
-        req.current += 1;
-        setQuery("");
-        setSel(undefined);
-        setContent(undefined);
-        setErr(undefined);
-        setLoadingFile(false);
-        setColDirs(new Set());
-    }, [threadId]);
-
-    const { data: queriedFiles, loading: loadingList } = useDebouncedQuery(
-        Boolean(threadId),
-        [threadId, query, client],
-        async () =>
-            (await client.listWorkspaceFiles(threadId!, query.trim() || undefined, 60)).files,
-        120,
-    );
-    const files = threadId ? (queriedFiles ?? EMPTY_STRINGS) : EMPTY_STRINGS;
-
-    const tree = useMemo(() => buildFileTree(files), [files]);
-    useEffect(() => {
-        setColDirs(files.length > 30 ? new Set(tree.deepDirs) : new Set());
-    }, [files.length, tree.deepDirs]);
-
-    const openFile = useCallback(
-        (path: string) => {
-            if (!threadId) return;
-            const id = ++req.current;
-            setSel(path);
-            setLoadingFile(true);
-            setErr(undefined);
-            void client
-                .readWorkspaceFile(threadId, path)
-                .then((r) => {
-                    if (req.current === id) setContent(r);
-                })
-                .catch((e: unknown) => {
-                    if (req.current === id) {
-                        setContent(undefined);
-                        setErr(e instanceof Error ? e.message : String(e));
-                    }
-                })
-                .finally(() => {
-                    if (req.current === id) setLoadingFile(false);
-                });
-        },
-        [threadId, client],
-    );
-
-    useEffect(() => {
-        if (requestedFilePath && threadId) {
-            openFile(requestedFilePath);
-            onConsume?.();
-        }
-    }, [requestedFilePath, threadId, openFile, onConsume]);
-
-    if (!threadId) {
-        return (
-            <div className="empty-panel-state">
-                <Ic.FileIcon size={16} />
-                <span>{t("Select a session to browse workspace files.")}</span>
-            </div>
-        );
-    }
-
-    const searching = query.trim().length > 0;
-    const allCol = tree.allDirs.length > 0 && colDirs.size >= tree.allDirs.length;
-    const toggleDir = (p: string) =>
-        setColDirs((prev) => {
-            const s = new Set(prev);
-            if (s.has(p)) s.delete(p);
-            else s.add(p);
-            return s;
-        });
-
-    const renderFileRow = (fp: string, label: string, padLeft?: number) => (
-        <button
-            key={fp}
-            type="button"
-            role="option"
-            aria-label={padLeft !== undefined ? fp : undefined}
-            title={padLeft !== undefined ? fp : undefined}
-            aria-selected={sel === fp}
-            className={`sheet-file-row${sel === fp ? " sheet-file-row--active" : ""}`}
-            style={padLeft !== undefined ? { paddingLeft: padLeft } : undefined}
-            onClick={() => openFile(fp)}
-        >
-            <Ic.FileIcon size={12} />
-            <span className="sheet-file-path mono" dir="ltr">
-                {label}
-            </span>
-        </button>
-    );
-
-    const renderNodes = (nodes: readonly FileNode[]): ReactNode =>
-        nodes.map((n) => {
-            if (n.kind === "file") return renderFileRow(n.fullPath, n.name, 10 + n.depth * 12);
-            const col = colDirs.has(n.fullPath);
-            return (
-                <div key={`d:${n.fullPath}`}>
-                    <button
-                        type="button"
-                        className="sheet-dir-row"
-                        style={{ paddingLeft: 6 + n.depth * 12 }}
-                        aria-expanded={!col}
-                        onClick={() => toggleDir(n.fullPath)}
-                    >
-                        {col ? (
-                            <Ic.ChevronRightIcon size={11} className="sheet-dir-chevron" />
-                        ) : (
-                            <Ic.ChevronDownIcon size={11} className="sheet-dir-chevron" />
-                        )}
-                        <Ic.FolderIcon size={12} className="sheet-dir-chevron" />
-                        <span className="sheet-dir-name mono" dir="ltr">
-                            {n.name}
-                        </span>
-                        <span className="sheet-dir-count tabular-nums">{n.fileCount}</span>
-                    </button>
-                    {!col && renderNodes(n.children)}
-                </div>
-            );
-        });
-
-    return (
-        <div className="sheet-files-panel" data-testid="sheet-files-panel">
-            <div className="sheet-files-search">
-                <Ic.SearchIcon size={13} className="sheet-files-search-icon" />
-                <input
-                    type="search"
-                    className="ui-input ui-input--sm sheet-files-input"
-                    aria-label={t("Filter workspace files")}
-                    placeholder={t("Filter workspace files...")}
-                    value={query}
-                    onChange={(e) => setQuery(e.target.value)}
-                />
-            </div>
-            {!searching && tree.allDirs.length > 0 && (
-                <div className="sheet-files-toolbar">
-                    <span className="tabular-nums">
-                        {t(files.length === 1 ? "{count} file" : "{count} files", {
-                            count: files.length,
-                        })}
-                    </span>
-                    <button
-                        type="button"
-                        className="sheet-files-tree-toggle"
-                        onClick={() => setColDirs(allCol ? new Set() : new Set(tree.allDirs))}
-                    >
-                        {allCol ? t("Expand all") : t("Collapse all")}
-                    </button>
-                </div>
-            )}
-            <div className="sheet-files-list" role="listbox" aria-label={t("Workspace Files")}>
-                {loadingList && !files.length ? (
-                    <div className="sheet-muted-note">{t("Loading workspace files...")}</div>
-                ) : !files.length ? (
-                    <div className="sheet-muted-note">{t("No matching files found.")}</div>
-                ) : searching ? (
-                    files.map((fp) => renderFileRow(fp, fp))
-                ) : (
-                    renderNodes(tree.nodes)
-                )}
-            </div>
-            {sel && (
-                <div className="sheet-file-viewer" data-testid="sheet-file-viewer">
-                    <div className="sheet-file-viewer-head">
-                        <span className="mono" dir="ltr">
-                            {sel}
-                        </span>
-                        {content?.truncated && <Tag variant="amber">{t("truncated")}</Tag>}
-                    </div>
-                    {loadingFile ? (
-                        <div className="sheet-muted-note">{t("Reading file...")}</div>
-                    ) : err ? (
-                        <div className="form-error">{err}</div>
-                    ) : content ? (
-                        <pre className="sheet-file-code mono" dir="ltr">
-                            <code>
-                                <HighlightedCode
-                                    content={content.content}
-                                    lang={inferLanguageFromPath(content.path)}
-                                />
-                            </code>
-                        </pre>
-                    ) : null}
-                </div>
-            )}
-        </div>
-    );
-}
+const EMPTY_ITEMS: readonly C.StepItem[] = [];
+const EMPTY_TURNS: readonly C.TurnRecord[] = [];
 
 function SideChatTab({
     activeThread,
@@ -566,6 +295,8 @@ export function WorkspaceSheet(props: WorkspaceSheetProps) {
         activeThread,
         activeProject,
         allThreads,
+        activeItems = EMPTY_ITEMS,
+        activeTurns = EMPTY_TURNS,
         drivers,
         instances,
         controlConnected,
@@ -579,6 +310,7 @@ export function WorkspaceSheet(props: WorkspaceSheetProps) {
         compareBaseRef,
         sideThreads,
         requestedFilePath,
+        requestedFileLine,
         onConsumeRequestedFile,
         onSelectTab,
         onAddLauncherTab,
@@ -587,17 +319,19 @@ export function WorkspaceSheet(props: WorkspaceSheetProps) {
         onToggleWide,
         onCloseSheet,
         onSelectThread,
-        onOpenSpawnModal,
         onOpenNewThread,
         onToggleDiffIgnoreWhitespace,
         onChangeCompareBaseRef,
         onRefreshDiffAndVcs,
         onRefreshDiff,
         onSendSideChat,
+        onCopyPath,
+        onInsertMention,
         onSafe,
     } = props;
 
     const [nowMs, setNowMs] = useState(() => Date.now());
+    const filesEscapeRef = useRef<(() => boolean) | null>(null);
     const activeTab = tabs.find((t) => t.id === activeTabId) ?? tabs[0];
     const sessionNodes = useMemo(
         () =>
@@ -608,7 +342,17 @@ export function WorkspaceSheet(props: WorkspaceSheetProps) {
                 : [],
         [activeThread, allThreads],
     );
-    const hasSubagents = sessionNodes.some((n) => Boolean(n.thread.parentThreadId));
+    const loadSubActivity =
+        typeof client.getThreadActivity === "function" ? client.getThreadActivity : undefined;
+    const { mergedSubagents: nativeSubagents } = useThreadSubagentActivity({
+        enabled: open && activeTab?.kind === "subagents",
+        thread: activeThread,
+        items: activeItems,
+        turns: activeTurns,
+        loadActivity: loadSubActivity,
+    });
+    const hasSubagents =
+        sessionNodes.some((n) => Boolean(n.thread.parentThreadId)) || nativeSubagents.length > 0;
     const hasRunning = sessionNodes.some((n) => isThreadActiveRunState(n.thread.runState));
     const effSideThreads = useMemo(
         () =>
@@ -632,8 +376,17 @@ export function WorkspaceSheet(props: WorkspaceSheetProps) {
         return () => clearInterval(id);
     }, [open, activeTab?.kind, hasRunning]);
 
+    useEscapeGuard(
+        open,
+        () => {
+            if (activeTab?.kind === "files" && filesEscapeRef.current?.()) return;
+            onCloseSheet();
+        },
+        { allowEditableSelector: ".fv-find-bar" },
+    );
+
     useEffect(() => {
-        if (!open) return undefined;
+        if (!open || activeTab?.kind !== "launcher") return undefined;
         const onKey = (e: globalThis.KeyboardEvent) => {
             if (
                 e.defaultPrevented ||
@@ -644,31 +397,30 @@ export function WorkspaceSheet(props: WorkspaceSheetProps) {
                 e.altKey
             )
                 return;
-            const t = e.target as HTMLElement | null;
+            const target =
+                e.target instanceof HTMLElement
+                    ? e.target
+                    : document.activeElement instanceof HTMLElement
+                      ? document.activeElement
+                      : null;
             if (
-                t &&
-                (t.tagName === "INPUT" ||
-                    t.tagName === "TEXTAREA" ||
-                    t.tagName === "SELECT" ||
-                    t.isContentEditable)
+                target &&
+                (target.tagName === "INPUT" ||
+                    target.tagName === "TEXTAREA" ||
+                    target.tagName === "SELECT" ||
+                    target.isContentEditable ||
+                    Boolean(target.closest(".terminal-drawer, .terminal-embedded, .xterm")))
             )
                 return;
-            if (e.key === "Escape") {
-                if (!document.querySelector(".ui-dialog")) {
-                    e.preventDefault();
-                    onCloseSheet();
-                }
-            } else if (activeTab?.kind === "launcher") {
-                const hit = KEYS.find(([, k]) => k === e.key.toUpperCase());
-                if (hit) {
-                    e.preventDefault();
-                    onOpenPanelInActiveTab(hit[0]);
-                }
+            const hit = KEYS.find(([, k]) => k === e.key.toUpperCase());
+            if (hit) {
+                e.preventDefault();
+                onOpenPanelInActiveTab(hit[0]);
             }
         };
         window.addEventListener("keydown", onKey);
         return () => window.removeEventListener("keydown", onKey);
-    }, [open, activeTab?.kind, onCloseSheet, onOpenPanelInActiveTab]);
+    }, [open, activeTab?.kind, onOpenPanelInActiveTab]);
 
     if (!open || !activeTab) return null;
     const driverById = new Map(drivers.map((d) => [d.config.id, d]));
@@ -817,14 +569,15 @@ export function WorkspaceSheet(props: WorkspaceSheetProps) {
                         </IconBtn>
                     )}
                     {th.lifecycle === "alive" && th.parentThreadId && (
-                        <IconBtn
-                            label={`Terminate ${th.path}`}
-                            onClick={() =>
-                                void onSafe(client.terminateThread(th.id, "Terminated from WebUI"))
+                        <ConfirmButton
+                            iconOnly
+                            ariaLabel={`Terminate ${th.path}`}
+                            confirmLabel={t("Confirm Terminate")}
+                            icon={<Ic.TrashIcon size={12} />}
+                            onConfirm={() =>
+                                onSafe(client.terminateThread(th.id, "Terminated from WebUI"))
                             }
-                        >
-                            <Ic.TrashIcon size={12} />
-                        </IconBtn>
+                        />
                     )}
                 </div>
             </div>
@@ -837,21 +590,78 @@ export function WorkspaceSheet(props: WorkspaceSheetProps) {
                 <span className="settings-subhead">
                     {t("Session Tree ({count})", { count: sessionNodes.length })}
                 </span>
-                <Btn
-                    icon={<Ic.PlusIcon size={12} />}
-                    disabled={!activeThread}
-                    onClick={onOpenSpawnModal}
-                >
-                    {t("Spawn Subagent")}
-                </Btn>
             </div>
-            {!sessionNodes.length ? (
+            {!sessionNodes.length && !nativeSubagents.length ? (
                 <div className="empty-panel-state">
                     <Ic.BotIcon size={16} />
                     <span>{t("Select a session to view its subagent tree.")}</span>
                 </div>
             ) : (
-                <div className="context-subagent-list">{sessionNodes.map(renderSubagentRow)}</div>
+                <>
+                    {sessionNodes.length > 0 && (
+                        <div className="context-subagent-list">
+                            {sessionNodes.map(renderSubagentRow)}
+                        </div>
+                    )}
+                    {nativeSubagents.length > 0 && (
+                        <div className="context-subagent-list" data-testid="sheet-native-subagents">
+                            <div className="sheet-pane-head" style={{ marginTop: 8 }}>
+                                <span className="settings-subhead">
+                                    {t("Native Subagents")} ({nativeSubagents.length})
+                                </span>
+                            </div>
+                            {nativeSubagents.map((sub) => {
+                                const shortId = sub.conversationId
+                                    ? sub.conversationId.length > 12
+                                        ? sub.conversationId.slice(0, 8)
+                                        : sub.conversationId
+                                    : undefined;
+                                return (
+                                    <div
+                                        key={sub.id}
+                                        className="context-subagent-row context-subagent-row--rich"
+                                        data-testid="sheet-native-subagent-row"
+                                    >
+                                        <div className="context-subagent-btn context-subagent-btn--rich">
+                                            <div className="context-subagent-top">
+                                                <span
+                                                    className={getBackgroundStatusDotClass(
+                                                        sub.status,
+                                                    )}
+                                                />
+                                                <Ic.BotIcon size={13} />
+                                                <span
+                                                    className="context-subagent-path"
+                                                    title={sub.label}
+                                                >
+                                                    {sub.label}
+                                                </span>
+                                                <Tag
+                                                    variant={getBackgroundStatusTagVariant(
+                                                        sub.status,
+                                                    )}
+                                                    mono
+                                                >
+                                                    {formatBackgroundStatusLabel(sub.status)}
+                                                </Tag>
+                                            </div>
+                                            <div className="context-subagent-meta">
+                                                <Tag mono>{sub.detail ?? "subagent"}</Tag>
+                                                {shortId && (
+                                                    <Tag mono>
+                                                        <span title={sub.conversationId}>
+                                                            {shortId}
+                                                        </span>
+                                                    </Tag>
+                                                )}
+                                            </div>
+                                        </div>
+                                    </div>
+                                );
+                            })}
+                        </div>
+                    )}
+                </>
             )}
         </div>
     );
@@ -932,11 +742,16 @@ export function WorkspaceSheet(props: WorkspaceSheetProps) {
                 return renderBrowser();
             case "files":
                 return (
-                    <FilesTab
+                    <WorkspaceFilesTab
                         threadId={activeThread?.id}
                         client={client}
+                        diffFiles={diffFiles}
                         requestedFilePath={requestedFilePath}
+                        requestedFileLine={requestedFileLine}
                         onConsume={onConsumeRequestedFile}
+                        onCopyPath={onCopyPath}
+                        onInsertMention={onInsertMention}
+                        escapeHandlerRef={filesEscapeRef}
                     />
                 );
             case "side-chat":

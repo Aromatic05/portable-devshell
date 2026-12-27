@@ -1,12 +1,10 @@
 const SESSION_ID_ALPHABET = "0123456789abcdefghjkmnpqrstvwxyz";
 const SESSION_ID_MIN_LENGTH = 6;
 const SESSION_ID_MAX_LENGTH = 12;
-
 export const SESSION_ID_PATTERN = /^[0-9a-hjkmnp-tv-z]{6,12}$/u;
 export const AGENT_SEGMENT_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/u;
 export const MAIN_AGENT_NAME = "main";
 export const RESERVED_AGENT_NAMES: ReadonlySet<string> = new Set(["self", "parent"]);
-
 export interface ParsedAgentPath {
     readonly sid: string;
     readonly segments: readonly string[];
@@ -14,10 +12,8 @@ export interface ParsedAgentPath {
     readonly parentPath?: string;
     readonly name: string;
 }
-
 export const isSessionId = (value: string): boolean => SESSION_ID_PATTERN.test(value);
 export const isAgentSegment = (value: string): boolean => AGENT_SEGMENT_PATTERN.test(value);
-
 export function generateSessionId(length = 8): string {
     if (
         !Number.isInteger(length) ||
@@ -38,7 +34,6 @@ export function generateSessionId(length = 8): string {
     for (let i = 0; i < length; i += 1) id += SESSION_ID_ALPHABET[bytes[i] & 31];
     return id;
 }
-
 export function createMainAgentPath(sid: string): string {
     if (!isSessionId(sid)) {
         throw new Error(
@@ -47,7 +42,6 @@ export function createMainAgentPath(sid: string): string {
     }
     return `/${sid}/${MAIN_AGENT_NAME}`;
 }
-
 export function parseAgentPath(path: string): ParsedAgentPath {
     if (typeof path !== "string" || path.length === 0 || path !== path.trim()) {
         throw new Error(`Invalid agent path: "${path}".`);
@@ -81,7 +75,6 @@ export function parseAgentPath(path: string): ParsedAgentPath {
               name,
           };
 }
-
 export function createChildAgentPath(parentPath: string, name: string): string {
     parseAgentPath(parentPath);
     if (!isAgentSegment(name)) {
@@ -96,7 +89,6 @@ export function createChildAgentPath(parentPath: string, name: string): string {
     }
     return `${parentPath}/${name}`;
 }
-
 export function resolveAgentReference(ref: string, callerPath: string): string {
     const caller = parseAgentPath(callerPath);
     const trimmed = ref.trim();
@@ -123,7 +115,6 @@ export function resolveAgentReference(ref: string, callerPath: string): string {
     }
     return `${callerPath}/${parts.join("/")}`;
 }
-
 export function isPathWithinSession(path: string, sid: string): boolean {
     if (!isSessionId(sid)) return false;
     try {
@@ -132,7 +123,6 @@ export function isPathWithinSession(path: string, sid: string): boolean {
         return false;
     }
 }
-
 export function isDescendantPath(candidate: string, ancestor: string): boolean {
     try {
         parseAgentPath(candidate);

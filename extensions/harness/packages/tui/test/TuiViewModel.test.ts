@@ -12,8 +12,8 @@ import {
     createInitialHarnessClientState,
     type HarnessClientState,
 } from "@portable-devshell/harness-client-runtime";
-import * as VM from "../src/ViewModel.js";
-import { NodeWebSocketAdapter, buildAuthHeaders } from "../src/NodeSocketAdapter.js";
+import * as VM from "../src/index.js";
+import { NodeWebSocketAdapter, buildAuthHeaders } from "../src/terminal/NodeSocketAdapter.js";
 import * as Cli from "../src/Cli.js";
 
 const eq: typeof assert.equal = assert.equal;
@@ -124,19 +124,6 @@ const mkTC = (toolName: string, ov: Partial<C.ToolCallStepItem> = {}): C.ToolCal
     createdAt: T0,
     ...ov,
 });
-type KeyIn = Parameters<typeof VM.resolveKeyAction>[0] | string;
-const act = (
-    key: KeyIn,
-    client: HarnessClientState,
-    mode: VM.TuiMode = "browse",
-    detailTab: VM.DetailTab = "transcript",
-    collapsedThreadIds?: ReadonlySet<string>,
-) =>
-    VM.resolveKeyAction(typeof key === "string" ? { input: key } : key, mode, {
-        client,
-        detailTab,
-        collapsedThreadIds,
-    });
 const sl = (text: string, s: HarnessClientState) => VM.parseTuiSlashCommand(text, s);
 const matchAll = (s: string, res: readonly RegExp[]) => res.forEach((re) => match(s, re));
 const hasAll = (ls: readonly string[], subs: readonly string[]) =>
@@ -243,73 +230,90 @@ describe("buildTreeRows", () => {
 describe("formatStepLine", () => {
     it("formats all StepItem kinds including failed tools and resolved approvals", () => {
         const b = { threadId: "t-1", turnId: "turn-1", seq: 1, createdAt: T0 };
-        const chk = (kind: string, f: Record<string, unknown>, tone: string, re: RegExp) => {
-            const r = VM.formatStepLine({ ...b, id: kind, kind, ...f } as unknown as C.StepItem);
-            eq(r.tone, tone);
-            match(r.line, re);
-        };
         const files = [
             { path: "src/App.tsx", additions: 40, deletions: 5 },
             { path: "src/ViewModel.ts", additions: 20, deletions: 2 },
         ];
-        chk(
-            "user_message",
-            { text: "Implement harness TUI", attachments: [{ name: "spec.md" }] },
-            "accent",
-            /^> \[user\] \(1 attachment\) Implement harness TUI$/,
+        const stepCases: ReadonlyArray<readonly [string, Record<string, unknown>, string, RegExp]> =
+            [
+                [
+                    "user_message",
+                    { text: "Implement harness TUI", attachments: [{ name: "spec.md" }] },
+                    "accent",
+                    /^> \[user\] \(1 attachment\) Implement harness TUI$/,
+                ],
+                [
+                    "assistant_message",
+                    { text: "Working on it", streaming: true },
+                    "default",
+                    /^< \[assistant…\] Working on it$/,
+                ],
+                [
+                    "thinking",
+                    { text: "Checking contracts and state projection", streaming: false },
+                    "muted",
+                    /^~ \[thinking\] Checking contracts and state projection$/,
+                ],
+                [
+                    "agent_event",
+                    {
+                        targetPath: "/a7k2m9/main/codex-review",
+                        eventKind: "spawned",
+                        summary: "Reviewing diff",
+                    },
+                    "accent",
+                    /^@ \[agent:spawned\] \/a7k2m9\/main\/codex-review — Reviewing diff$/,
+                ],
+                [
+                    "diff_summary",
+                    { files, checkpointRef: "refs/harness/checkpoints/t-1/turn-1" },
+                    "accent",
+                    /^± \[diff\] 2 files \(\+60 -7\) \[refs\/harness\/checkpoints\/t-1\/turn-1\]: src\/App\.tsx, src\/ViewModel\.ts$/,
+                ],
+                [
+                    "approval",
+                    {
+                        approvalId: "apr-1",
+                        source: "driver",
+                        toolName: "bash",
+                        summary: "Run rm -rf dist",
+                        status: "pending",
+                    },
+                    "warning",
+                    /^! \[approval:pending\] driver:bash — Run rm -rf dist$/,
+                ],
+                [
+                    "system_notice",
+                    { level: "warning", text: "Reconnecting to daemon" },
+                    "warning",
+                    /^# \[notice:warning\] Reconnecting to daemon$/,
+                ],
+                [
+                    "approval",
+                    {
+                        approvalId: "apr-2",
+                        source: "bridge",
+                        toolName: "ds_bash_run",
+                        summary: "Run tests",
+                        status: "approved",
+                        decision: "approve",
+                    },
+                    "success",
+                    /\(approve\)/,
+                ],
+            ];
+        for (const [kind, f, tone, re] of stepCases) {
+            const r = VM.formatStepLine({ ...b, id: kind, kind, ...f } as unknown as C.StepItem);
+            eq(r.tone, tone);
+            match(r.line, re);
+        }
+        const okT = VM.formatStepLine(
+            mkTC("ds_bash_run", {
+                input: { command: "pnpm test" },
+                output: "12 tests passed",
+                durationMs: 420,
+            }),
         );
-        chk(
-            "assistant_message",
-            { text: "Working on it", streaming: true },
-            "default",
-            /^< \[assistant…\] Working on it$/,
-        );
-        chk(
-            "thinking",
-            { text: "Checking contracts and state projection", streaming: false },
-            "muted",
-            /^~ \[thinking\] Checking contracts and state projection$/,
-        );
-        const ev = {
-            targetPath: "/a7k2m9/main/codex-review",
-            eventKind: "spawned",
-            summary: "Reviewing diff",
-        };
-        const evRe = /^@ \[agent:spawned\] \/a7k2m9\/main\/codex-review — Reviewing diff$/;
-        chk("agent_event", ev, "accent", evRe);
-        const df = { files, checkpointRef: "refs/harness/checkpoints/t-1/turn-1" };
-        const dfRe =
-            /^± \[diff\] 2 files \(\+60 -7\) \[refs\/harness\/checkpoints\/t-1\/turn-1\]: src\/App\.tsx, src\/ViewModel\.ts$/;
-        chk("diff_summary", df, "accent", dfRe);
-        const ap1 = {
-            approvalId: "apr-1",
-            source: "driver",
-            toolName: "bash",
-            summary: "Run rm -rf dist",
-            status: "pending",
-        };
-        chk("approval", ap1, "warning", /^! \[approval:pending\] driver:bash — Run rm -rf dist$/);
-        chk(
-            "system_notice",
-            { level: "warning", text: "Reconnecting to daemon" },
-            "warning",
-            /^# \[notice:warning\] Reconnecting to daemon$/,
-        );
-        const ap2 = {
-            approvalId: "apr-2",
-            source: "bridge",
-            toolName: "ds_bash_run",
-            summary: "Run tests",
-            status: "approved",
-            decision: "approve",
-        };
-        chk("approval", ap2, "success", /\(approve\)/);
-        const okTc = mkTC("ds_bash_run", {
-            input: { command: "pnpm test" },
-            output: "12 tests passed",
-            durationMs: 420,
-        });
-        const okT = VM.formatStepLine(okTc);
         eq(okT.tone, "success");
         match(okT.line, /^\* \[tool:bridge:completed\] ds_bash_run \(420ms\) — 12 tests passed$/);
         const badT = VM.formatStepLine(
@@ -317,57 +321,6 @@ describe("formatStepLine", () => {
         );
         eq(badT.tone, "error");
         match(badT.line, /Permission denied/);
-    });
-});
-
-describe("resolveKeyAction", () => {
-    it("handles nav, compose, approvals (+suggestedRule), scroll, abort, tabs, collapse, and read-only guards", () => {
-        const p = mkP("p-1", "Workspace");
-        const t1 = mkT("t-1", p.id, "/a7k2m9/main", { runState: "running", createdAt: ts(1) });
-        const t2 = mkT("t-2", p.id, "/a7k2m9/main/sub", {
-            parentThreadId: "t-1",
-            createdAt: ts(2),
-        });
-        const a1 = mkA("apr-1", "t-1", "ds_bash_run");
-        const a2 = mkA("apr-2", "t-1", "ds_file_edit", { createdAt: "2026-01-01T00:02:00.000Z" });
-        const c1 = mkSt({ activeThreadId: "t-1", ps: [p], ts: [t1, t2], as: [a2, a1] });
-        const c2 = { ...c1, activeThreadId: "t-2" };
-        const NOOP = { type: "noop" };
-        const selT = (threadId: string) => ({ type: "select_thread", threadId });
-        const setM = (mode: VM.TuiMode) => ({ type: "set_mode", mode });
-        const ap = (decision: string) => ({
-            type: "resolve_approval",
-            approvalId: "apr-1",
-            decision,
-        });
-        const scr = (direction: "up" | "down") => ({ type: "scroll_detail", direction });
-        const tIds = VM.getSelectableThreadRows(VM.buildTreeRows(c1)).map((t) => t.threadId);
-        deq(tIds, ["t-1", "t-2"]);
-        const ck = (k: KeyIn, st: HarnessClientState, exp: unknown) => deq(act(k, st), exp);
-        ck("j", c1, selT("t-2"));
-        ck({ downArrow: true }, c1, selT("t-2"));
-        ck("k", c1, NOOP);
-        ck({ upArrow: true }, c2, selT("t-1"));
-        ck("j", c2, NOOP);
-        ck("i", c1, setM("compose"));
-        ck({ return: true }, c1, setM("compose"));
-        ck("a", c1, ap("approve"));
-        ck("s", c1, ap("approve_session"));
-        ck("d", c1, ap("deny"));
-        ck("r", c1, NOOP);
-        ck("a", c2, NOOP);
-        ck("s", c2, NOOP);
-        ck({ pageUp: true }, c1, scr("up"));
-        ck({ pageDown: true }, c1, scr("down"));
-        ck("x", c1, { type: "abort_thread", threadId: "t-1" });
-        ck("x", c2, NOOP);
-        ck("q", c1, { type: "quit" });
-        ck({ ctrl: true, input: "c" }, c1, { type: "quit" });
-        deq(act({ escape: true }, c1, "compose"), setM("browse"));
-        for (const ch of "qaxj") deq(act(ch, c1, "compose"), NOOP);
-        deq(act({ ctrl: true, input: "c" }, c1, "compose"), { type: "quit" });
-        deq(act({ ctrl: true, input: "u" }, c1, "browse", "diff"), scr("up"));
-        deq(act({ ctrl: true, input: "d" }, c1, "browse", "diff"), scr("down"));
         deq(VM.APPROVAL_DECISION_PAST_TENSE, {
             approve: "approved",
             approve_session: "approved for session",
@@ -375,58 +328,14 @@ describe("resolveKeyAction", () => {
             approve_project_rule: "approved with project rule",
             deny: "denied",
         });
-        const rule = {
-            toolName: "ds_bash_run",
-            pattern: "pnpm *",
-            label: "Allow `pnpm *` commands",
-        };
-        const aRule = mkA("apr-rule", "t-1", "ds_bash_run", {
-            input: { command: "pnpm test" },
-            suggestedRule: rule,
-        });
-        const cRule = { ...c1, pendingApprovals: byId([aRule]) };
-        deq(act("r", cRule), {
-            type: "resolve_approval",
-            approvalId: "apr-rule",
-            decision: "approve_rule",
-            rulePattern: "pnpm *",
-            ruleLabel: "Allow `pnpm *` commands",
-        });
-        deq(act("r", cRule, "compose"), NOOP);
         let tab: VM.DetailTab = "transcript";
-        const tabs: VM.DetailTab[] = [];
-        for (let i = 0; i < 4; i += 1) {
-            const a = act({ tab: true }, c1, "browse", tab);
-            ok(a.type === "set_detail_tab");
-            tabs.push((tab = a.tab));
-        }
-        deq(tabs, ["approvals", "memory", "diff", "transcript"]);
-        deq(act({ tab: true, shift: true }, c1), { type: "set_detail_tab", tab: "diff" });
-        const t3 = mkT("t-3", p.id, "/b3x9q1/main", { createdAt: ts(3) });
-        const c3 = { ...c1, threads: byId([t1, t2, t3]) };
-        const colS = (v: boolean) => ({
-            type: "set_thread_collapsed",
-            threadId: "t-1",
-            collapsed: v,
-        });
-        deq([act(" ", c3), act("h", c3), act("l", c3)], [colS(true), colS(true), NOOP]);
-        const col = new Set(["t-1"]);
-        const aC = (k: string) => act(k, c3, "browse", "transcript", col);
-        deq([aC(" "), aC("l"), aC("h"), aC("j")], [colS(false), colS(false), NOOP, selT("t-3")]);
-        for (const k of [" ", "h", "l"]) deq(act(k, { ...c3, activeThreadId: "t-3" }), NOOP);
-        const term = mkT("t-term", p.id, "/a1/main", {
-            lifecycle: "terminated",
-            runState: "completed",
-        });
-        const arch = mkT("t-arch", p.id, "/a1/main/old", {
-            lifecycle: "archived",
-            runState: "completed",
-        });
-        const cTerm = mkSt({ activeThreadId: "t-term", ps: [p], ts: [term, arch] });
-        const ro = (m: string) => ({ type: "notify", message: `Thread is ${m} (read-only).` });
-        ck("i", cTerm, ro("terminated"));
-        ck({ return: true }, cTerm, ro("terminated"));
-        ck("i", { ...cTerm, activeThreadId: "t-arch" }, ro("archived"));
+        deq(
+            Array.from({ length: 4 }, () => (tab = VM.cycleDetailTab(tab))),
+            ["approvals", "memory", "diff", "transcript"],
+        );
+        eq(VM.cycleDetailTab("transcript", true), "diff");
+        for (const lc of ["terminated", "archived"] as const)
+            eq(VM.formatReadOnlyThreadMessage({ lifecycle: lc }), `Thread is ${lc} (read-only).`);
     });
 });
 
@@ -653,31 +562,16 @@ describe("3-tier ExecutionMode, globalSettings defaults, and /bots status", () =
         deq(VM.getAvailableExecutionModes(undefined), VM.EXECUTION_MODES);
         deq(VM.getAvailableExecutionModes(dAcp), ["local-hybrid", "devshell-disabled"]);
         const cyc = VM.cycleExecutionMode;
-        eq(cyc("local-hybrid", dS), "devshell-strict");
-        eq(cyc("devshell-strict", dS), "devshell-disabled");
-        eq(cyc("devshell-disabled", dS), "local-hybrid");
-        eq(cyc("local-hybrid", dAcp), "devshell-disabled");
-        eq(cyc("devshell-disabled", dAcp), "local-hybrid");
-        eq(cyc("devshell-strict", dAcp), "devshell-disabled");
+        for (const [cur, drv, exp] of [
+            ["local-hybrid", dS, "devshell-strict"],
+            ["devshell-strict", dS, "devshell-disabled"],
+            ["devshell-disabled", dS, "local-hybrid"],
+            ["local-hybrid", dAcp, "devshell-disabled"],
+            ["devshell-disabled", dAcp, "local-hybrid"],
+            ["devshell-strict", dAcp, "devshell-disabled"],
+        ] as const)
+            eq(cyc(cur, drv), exp);
         const p = mkP("p-1", "Workspace");
-        const mTs = [
-            mkT("t-s", p.id, "/a1b2c3/main", { driverInstanceId: "drv-strict" }),
-            mkT("t-n", p.id, "/d4e5f6/main", { driverInstanceId: "drv-acp" }),
-            mkT("t-a", p.id, "/g7h8i9/main", {
-                driverInstanceId: "drv-strict",
-                lifecycle: "archived",
-            }),
-        ];
-        const mBase = mkSt({ ps: [p], drivers: [dS, dAcp], ts: mTs });
-        const mK = (id: string) => act("m", { ...mBase, activeThreadId: id });
-        const mSet = (threadId: string, executionMode: string) => ({
-            type: "set_execution_mode",
-            threadId,
-            executionMode,
-        });
-        deq(mK("t-s"), mSet("t-s", "devshell-strict"));
-        deq(mK("t-n"), mSet("t-n", "devshell-disabled"));
-        deq(mK("t-a"), { type: "notify", message: "Thread is archived (read-only)." });
         const dNat = mkD("drv-native", { disableBuiltinTools: true });
         const custom = {
             ...DEFAULT_GLOBAL_SETTINGS,
@@ -698,7 +592,6 @@ describe("3-tier ExecutionMode, globalSettings defaults, and /bots status", () =
         });
         const expDef = defOf("supervised", "devshell-disabled", true);
         deq(VM.resolveNewThreadDefaults(st), expDef);
-        deq(act("n", st), { type: "create_thread", ...expDef });
         const ovP: C.ProjectRecord = {
             ...p,
             defaultApprovalProfile: "full-auto",
@@ -771,8 +664,6 @@ describe("3-tier ExecutionMode, globalSettings defaults, and /bots status", () =
         deq(sl("/new Sprint planning", full), newCmd);
         deq(sl("/compact", full), { kind: "compact_thread", threadId: "t-1" });
         eq(sl("hello world", full), undefined);
-        ok(stringWidth(VM.formatKeybindingHelpLine("browse", 80)) <= 76);
-        ok(stringWidth(VM.formatKeybindingHelpLine("compose", 80)) <= 76);
     });
 });
 
@@ -787,13 +678,23 @@ describe("Phase 2 Cockpit ViewModel: slash guard, remote projects, telemetry, qu
             { name: "/review-pr", description: "Review a pull request", source: "skill" as const },
         ];
         const emptyArrs = Object.fromEntries(
-            "turns,queuedTurns,items,diff,diffComments,permissionRules,pendingQuestions,triggers,channelBindings,planSteps"
+            "queuedTurns,items,diff,diffComments,permissionRules,pendingQuestions,triggers,channelBindings,planSteps"
                 .split(",")
                 .map((k) => [k, []]),
         );
         const detail = {
             seq: 1,
             eventLogId: "log-1",
+            turns: [
+                {
+                    id: "custom-t1",
+                    threadId: "t-1",
+                    state: "completed",
+                    inputText: "hi",
+                    mode: "followUp",
+                    startedAt: T0,
+                },
+            ],
             ...emptyArrs,
             availableCommands: avail,
         } as unknown as HarnessClientState["threadDetails"][string];
@@ -810,23 +711,46 @@ describe("Phase 2 Cockpit ViewModel: slash guard, remote projects, telemetry, qu
         ok(typo?.kind === "unknown" && typo.command === "/mdoe");
         match(typo.message, /Unknown slash/);
         ok(VM.BUILTIN_TUI_SLASH_COMMANDS.length >= 16);
+        for (const name of ["/side", "/btw", "/settle", "/snooze", "/title"])
+            ok(VM.BUILTIN_TUI_SLASH_COMMANDS.some((c) => c.name === name));
         eq(VM.parseApprovalProfileInput("workspace-auto"), "workspace-auto");
-        const chkSl = (cmd: string, exp: unknown) => deq(sl(cmd, st), exp);
-        chkSl("/model claude", { kind: "open_model_picker", query: "claude" });
-        const apCmd = {
-            kind: "set_approval_profile",
-            threadId: "t-1",
-            approvalProfile: "full-auto",
-        };
-        chkSl("/approval full-auto", apCmd);
-        chkSl("/fork experiment", { kind: "fork_thread", threadId: "t-1", title: "experiment" });
-        chkSl("/diff", { kind: "switch_tab", tab: "diff" });
-        chkSl("/approvals", { kind: "switch_tab", tab: "approvals" });
-        chkSl("/board", { kind: "switch_tab", tab: "memory" });
-        chkSl("/copy", { kind: "copy_latest" });
-        chkSl("/mouse on", { kind: "toggle_mouse", enabled: true });
-        chkSl("/quit", { kind: "quit" });
-        chkSl("/exit", { kind: "quit" });
+        const tCmd = (kind: string, extra: Record<string, unknown> = {}) =>
+            ({ kind, threadId: "t-1", ...extra }) as VM.TuiSlashCommand;
+        const slashCases: ReadonlyArray<readonly [string, VM.TuiSlashCommand]> = [
+            ["/model claude", { kind: "open_model_picker", query: "claude" }],
+            ["/approval full-auto", tCmd("set_approval_profile", { approvalProfile: "full-auto" })],
+            ["/fork", tCmd("fork_thread")],
+            ["/fork experiment", tCmd("fork_thread", { title: "experiment" })],
+            ["/fork turn_42", tCmd("fork_thread", { fromTurnId: "turn_42" })],
+            ["/fork custom-t1", tCmd("fork_thread", { fromTurnId: "custom-t1" })],
+            ["/fork My Branch", tCmd("fork_thread", { title: "My Branch" })],
+            ["/side How does auth work?", tCmd("side_chat", { question: "How does auth work?" })],
+            ["/btw Explain cache TTL", tCmd("side_chat", { question: "Explain cache TTL" })],
+            ["/settle", tCmd("settle_thread", { unsettle: false })],
+            ["/settle reopen", tCmd("settle_thread", { unsettle: true })],
+            ["/snooze 30", tCmd("snooze_thread", { minutes: 30 })],
+            ["/snooze 2h", tCmd("snooze_thread", { minutes: 120 })],
+            ["/snooze off", tCmd("snooze_thread", { minutes: null })],
+            ["/title", tCmd("regenerate_title")],
+            ["/rollback", tCmd("rollback_thread")],
+            ["/rollback --keep-files", tCmd("rollback_thread", { restoreFiles: false })],
+            ["/diff", { kind: "switch_tab", tab: "diff" }],
+            ["/approvals", { kind: "switch_tab", tab: "approvals" }],
+            ["/board", { kind: "switch_tab", tab: "memory" }],
+            ["/copy", { kind: "copy_latest" }],
+            ["/mouse on", { kind: "toggle_mouse", enabled: true }],
+            ["/quit", { kind: "quit" }],
+            ["/exit", { kind: "quit" }],
+        ];
+        for (const [cmd, exp] of slashCases) deq(sl(cmd, st), exp, cmd);
+        for (const bad of ["/side", "/btw   ", "/settle bogus", "/snooze", "/snooze -5"])
+            eq(sl(bad, st)?.kind, "error", bad);
+        const term = mkSt({
+            activeThreadId: "t-1",
+            ts: [mkT("t-1", p.id, "/a1b2c3/main", { lifecycle: "terminated" })],
+        });
+        for (const ro of ["/settle", "/snooze 10", "/title", "/rollback --keep-files"])
+            eq(sl(ro, term)?.kind, "error", ro);
         eq(VM.isUnknownSlashCommand("/review-pr 42", avail, skills), false);
         eq(sl("/review-pr 42", st), undefined);
         eq(sl("/plan-mode", st), undefined);
@@ -870,7 +794,7 @@ describe("Phase 2 Cockpit ViewModel: slash guard, remote projects, telemetry, qu
             reasoningEffort: "high",
             target: { instance: "ssh-gpu-01", path: "/srv/train" },
             latestInputTokens: 14_200,
-            latestCachedTokens: 74_550,
+            latestCachedTokens: 11_928,
             contextWindow: 200_000,
         });
         eq(VM.formatFriendlyModelLabel(t, acpD), "Claude Sonnet 4 (high)");
@@ -905,6 +829,35 @@ describe("Phase 2 Cockpit ViewModel: slash guard, remote projects, telemetry, qu
         });
         ok(stringWidth(f160) <= 158);
         matchAll(f160, [/Full DevShell/, /\[ssh-gpu-01\]/, /tools 3c\/6d/, /Bots 1\/2/, /mouse/]);
+        const now = Date.parse(T0);
+        const badgeThr = mkT("t-b", "p-1", "/a1b2c3/main", {
+            lifecycle: "settled",
+            isSideChat: true,
+            snoozedUntil: "2026-01-01T00:30:00.000Z",
+            promptCacheExpiresAt: "2026-01-01T00:04:30.000Z",
+        });
+        const badges = ["side", "settled", "snoozed 30m", "cache TTL 4m30s"];
+        deq(VM.formatThreadStatusBadges(badgeThr, now), badges);
+        eq(VM.getThreadRunStatusGlyph("idle", "settled", 0), "✓");
+        deq(
+            VM.formatThreadStatusBadges(
+                mkT("t-exp", "p-1", "/a1b2c3/main", {
+                    snoozedUntil: "2025-12-31T23:50:00.000Z",
+                    promptCacheExpiresAt: "2025-12-31T23:59:00.000Z",
+                }),
+                now,
+            ),
+            [],
+        );
+        const fBadge = VM.formatTelemetryFooter({
+            columns: 160,
+            thread: badgeThr,
+            executionMode: "local-hybrid",
+            approvalProfile: "workspace-auto",
+            bots: [],
+            nowMs: now,
+        });
+        for (const sub of badges) ok(fBadge.includes(sub));
         const fav = [{ driverInstanceId: "drv-acp", model: "deepseek-r1" }];
         const opts = VM.getModelPickerOptions(
             mkSt({ activeThreadId: "t-1", ts: [t], drivers: [acpD], favoriteModels: fav }),
@@ -1025,32 +978,57 @@ describe("Semantic tool rendering, streaming tail, plan progress, Bot Sessions, 
         const wExp = "● event_wait · waiting for any (task:build-1(exit), timer:30s) [timeout 2m]";
         eq(colSum(waitRun), wExp);
         deq(liveTail(waitRun, 80, 3), ["  │ [event_wait] waiting (15s elapsed, 0/2 matched)..."]);
-        const tc = (n: string, d: number, x: Partial<C.ToolCallStepItem>, e: string) =>
-            eq(colSum(mkTC(n, { durationMs: d, ...x })), e);
-        const upIn = {
-            label: "Nightly Digest",
-            matchers: [{ kind: "timer", cron: "0 9 * * *" }],
-            deliveryMode: "followUp",
-            once: true,
-        };
-        const upExp = '✓ trigger_upsert (25ms) · "Nightly Digest" [cron:0 9 * * *, followUp, once]';
-        tc("trigger_upsert", 25, { input: upIn }, upExp);
-        const lExp = "✓ trigger_list (8ms) · list triggers — 2 active triggers";
-        tc("ds_trigger_list", 8, { output: "2 active triggers" }, lExp);
-        const dExp = "✓ trigger_delete (11ms) · delete trigger trg-99";
-        tc("trigger_delete", 11, { input: { triggerId: "trg-99" } }, dExp);
-        const chIn = {
-            channelId: "tg-ops",
-            chatId: "-10042",
-            text: "Release v1.4.0 deployed cleanly",
-        };
-        const chExp =
-            '✓ channel_send (95ms) · -> tg-ops (-10042): "Release v1.4.0 deployed cleanly"';
-        tc("channel_send", 95, { input: chIn }, chExp);
-        const rExp = '✓ channel_reply (40ms) · reply: "Acknowledged, checking logs now."';
-        tc("channel_reply", 40, { input: { text: "Acknowledged, checking logs now." } }, rExp);
-        const clExp = "✓ channel_list (6ms) · list bound channels — 1 bound channel";
-        tc("channel_list", 6, { output: "1 bound channel" }, clExp);
+        const tc = (n: string, d: number, input: C.JsonValue, exp: string, output?: string) =>
+            eq(colSum(mkTC(n, { durationMs: d, input, ...(output ? { output } : {}) })), exp);
+        tc(
+            "trigger_manage",
+            25,
+            {
+                action: "upsert",
+                label: "Nightly Digest",
+                matchers: [{ kind: "timer", cron: "0 9 * * *" }],
+                deliveryMode: "followUp",
+                once: true,
+            },
+            '✓ trigger_manage:upsert (25ms) · "Nightly Digest" [cron:0 9 * * *, followUp, once]',
+        );
+        tc(
+            "ds_trigger_manage",
+            8,
+            { action: "list" },
+            "✓ trigger_manage:list (8ms) · list triggers — 2 active triggers",
+            "2 active triggers",
+        );
+        tc(
+            "trigger_manage",
+            11,
+            { action: "delete", triggerId: "trg-99" },
+            "✓ trigger_manage:delete (11ms) · delete trigger trg-99",
+        );
+        tc(
+            "channel",
+            95,
+            {
+                action: "send",
+                channelId: "tg-ops",
+                chatId: "-10042",
+                text: "Release v1.4.0 deployed cleanly",
+            },
+            '✓ channel:send (95ms) · -> tg-ops (-10042): "Release v1.4.0 deployed cleanly"',
+        );
+        tc(
+            "channel",
+            40,
+            { action: "reply", text: "Acknowledged, checking logs now." },
+            '✓ channel:reply (40ms) · reply: "Acknowledged, checking logs now."',
+        );
+        tc(
+            "channel",
+            6,
+            { action: "list" },
+            "✓ channel:list (6ms) · list bound channels — 1 bound channel",
+            "1 bound channel",
+        );
     });
 
     it("formats plan progress badges, marks Bot Sessions in tree, and powers /triggers and enriched /bots", () => {
@@ -1225,5 +1203,146 @@ describe("Semantic tool rendering, streaming tail, plan progress, Bot Sessions, 
             "GLOBAL CHANNELS (1/2 connected)",
         ]);
         match(VM.formatTuiHelpSummary(st), /\/triggers/);
+    });
+
+    it("renders rich UiRenderSpec nodes natively within width bounds and formats ui_render steps", () => {
+        const spec: C.UiRenderSpec = {
+            title: "Bench {{env}}",
+            summary: "v{{ver}}",
+            state: {
+                env: "prod",
+                ver: 3,
+                pct: 72,
+                rate: 50,
+                query: "latency",
+                mode: "fast",
+                enabled: true,
+                showHidden: false,
+            },
+            root: {
+                type: "box",
+                border: true,
+                children: [
+                    { type: "heading", level: 2, text: "Metrics", subtitle: "live" },
+                    { type: "text", text: "Env={{env}} · double={{ver * 2}}" },
+                    { type: "text", text: "SHOULD_NOT_APPEAR", visible: "showHidden" },
+                    { type: "badge", text: "HEALTHY" },
+                    { type: "callout", title: "Tip", text: "Cache warm" },
+                    { type: "divider" },
+                    { type: "code", language: "ts", code: "const x = 1;\nreturn x;" },
+                    {
+                        type: "metric",
+                        label: "QPS",
+                        value: 1200,
+                        delta: "+12%",
+                        trend: "up",
+                        sparkline: [1, 3, 2, 8],
+                    },
+                    {
+                        type: "table",
+                        columns: [
+                            { key: "svc", label: "Service" },
+                            { key: "ms", label: "P95" },
+                        ],
+                        rows: [
+                            { svc: "api", ms: "14ms" },
+                            { svc: "worker", ms: "28ms" },
+                        ],
+                    },
+                    {
+                        type: "grid",
+                        children: [
+                            {
+                                type: "chart",
+                                chartType: "bar",
+                                title: "Regions",
+                                labels: ["us", "eu"],
+                                series: [{ name: "req", values: [100, 50] }],
+                                unit: "k",
+                            },
+                            {
+                                type: "chart",
+                                chartType: "line",
+                                title: "Multi",
+                                series: [
+                                    { name: "s1", values: [1, 4, 9] },
+                                    { name: "s2", values: [2, 3, 5] },
+                                ],
+                            },
+                        ],
+                    },
+                    { type: "progress", label: "Deploy", value: "{{pct}}", max: 100 },
+                    {
+                        type: "tabs",
+                        defaultTab: "cfg",
+                        tabs: [
+                            { id: "info", label: "Info", children: [] },
+                            {
+                                id: "cfg",
+                                label: "Config",
+                                children: [
+                                    {
+                                        type: "slider",
+                                        label: "Rate",
+                                        bind: "rate",
+                                        min: 0,
+                                        max: 100,
+                                        unit: "%",
+                                    },
+                                    { type: "input", label: "Query", bind: "query" },
+                                    {
+                                        type: "select",
+                                        label: "Mode",
+                                        bind: "mode",
+                                        options: [
+                                            { value: "safe", label: "Safe" },
+                                            { value: "fast", label: "Fast" },
+                                        ],
+                                    },
+                                    { type: "checkbox", label: "Enabled", bind: "enabled" },
+                                    { type: "button", label: "Apply", action: { type: "reset" } },
+                                ],
+                            },
+                        ],
+                    },
+                    {
+                        type: "collapsible",
+                        title: "Embeds",
+                        defaultOpen: true,
+                        children: [
+                            {
+                                type: "html",
+                                title: "Card",
+                                content: "<div><b>Hello</b> World</div>",
+                            },
+                            { type: "svg", title: "Logo", content: "<svg><circle r='5'/></svg>" },
+                        ],
+                    },
+                ],
+            },
+        };
+        const lines = VM.renderUiSpecLines(spec, 72);
+        const joined = lines.join("\n");
+        for (const l of lines) ok(stringWidth(l) <= 72, `Line exceeded width 72: ${l}`);
+        const expectedUi =
+            "◈ Bench prod — v3\n## Metrics — live\nEnv=prod · double=6\n[HEALTHY]\n┃ Tip: Cache warm\nconst x = 1;\n" +
+            "QPS: 1200 (▲+12%) ▁▃▂█\nService | P95\napi     | 14ms\n📊 Regions\n100k\ns1:\nDeploy [███████░░░] 72%\n" +
+            "Info | [Config]\n[slider rate] Rate: 50% (0..100)\n[input query] Query: latency\n[select mode] Mode: Fast\n" +
+            "[x] Enabled (enabled)\n[btn: Apply]\n▾ Embeds\n[html: Card] Hello World\n[svg: Logo]";
+        for (const sub of expectedUi.split("\n"))
+            ok(joined.includes(sub), `Expected rendered UI to include "${sub}"`);
+        ok(!joined.includes("SHOULD_NOT_APPEAR"));
+        const step = VM.formatStepLine({
+            kind: "ui_render",
+            id: "ui-1",
+            threadId: "t-1",
+            turnId: "turn-1",
+            seq: 5,
+            createdAt: T0,
+            spec,
+            plainText: "Bench summary text",
+        });
+        eq(step.prefix, "◈");
+        ok(step.line.includes("[ui] Bench {{env}}") && step.line.includes("Bench summary text"));
     });
 });

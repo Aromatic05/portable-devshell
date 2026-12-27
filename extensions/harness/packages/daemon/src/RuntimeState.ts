@@ -3,7 +3,7 @@ import { join } from "node:path";
 
 import { isRecord } from "@portable-devshell/harness-driver-core";
 
-import { writeAtomicJson0600 } from "./UsageQuotaManager.js";
+import { writeAtomicJson0600 } from "./services/UsageQuotaManager.js";
 
 export interface HarnessRuntimeState {
     readonly pid: number;

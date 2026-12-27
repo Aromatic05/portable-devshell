@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, stat, symlink, writeFile } from "node:fs/promises";
+import { request as httpRequest } from "node:http";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import type { TestContext } from "node:test";
 import { promisify } from "node:util";
 
@@ -23,10 +24,12 @@ import type {
     DriverUsageLimits,
     ExecutionMode,
     HarnessCommand,
+    JsonObject,
     ModelDescriptor,
     StepItem,
     StoredEventEnvelope,
     ThreadRecord,
+    TurnRecord,
 } from "@portable-devshell/harness-contracts";
 import {
     DriverRegistry,
@@ -42,6 +45,7 @@ import {
     EventStore,
     HarnessDaemonServer,
     HarnessOrchestrator,
+    OrchestratorError,
     type BridgeScopeGrant,
     type HarnessDaemonServerOptions,
     type HarnessOrchestratorOptions,
@@ -507,7 +511,6 @@ export const mkScope = (
         projectId,
         driverKind: "native",
         executionMode: "local-hybrid",
-        allowedSessions: [],
         maxDepth: 2,
         currentDepth: 0,
         canSpawn: true,
@@ -524,26 +527,16 @@ export const mkDirect = (
     return { ...issued, exec: orch.bridge.createDirectToolExecutor(issued.scope) };
 };
 
-export async function getJson<T = Record<string, unknown>>(
+export const getJson = async <T = Record<string, unknown>>(
     url: string,
     headers?: Record<string, string>,
-) {
-    const res = await fetch(url, headers ? { headers } : undefined);
-    return { status: res.status, res, json: (await res.json()) as T };
-}
+) => apiFetch<T>(url, "", { ...(headers ? { headers } : {}) });
 
-export async function postJson<T = Record<string, unknown>>(
+export const postJson = async <T = Record<string, unknown>>(
     url: string,
     body: unknown,
     headers?: Record<string, string>,
-) {
-    const res = await fetch(url, {
-        method: "POST",
-        headers: { "content-type": "application/json", ...headers },
-        body: JSON.stringify(body),
-    });
-    return { status: res.status, res, json: (await res.json()) as T };
-}
+) => apiFetch<T>(url, "", { method: "POST", body, ...(headers ? { headers } : {}) });
 
 export async function postMcpRpc(
     url: string,
@@ -593,3 +586,180 @@ export const mkSampleThread = (ov: Partial<ThreadRecord> = {}): ThreadRecord => 
         ...ov,
     };
 };
+
+export const exists = (p: string): Promise<boolean> =>
+    stat(p).then(
+        () => true,
+        () => false,
+    );
+
+export const isOrchCode = (code: string) => (e: unknown) =>
+    e instanceof OrchestratorError && e.code === code;
+
+export type FileSpec = string | Buffer | { readonly symlink: string };
+
+export async function mkFiles(root: string, files: Readonly<Record<string, FileSpec>>) {
+    await mkdir(root, { recursive: true });
+    for (const [rel, spec] of Object.entries(files)) {
+        const dest = join(root, rel);
+        await mkdir(dirname(dest), { recursive: true });
+        if (typeof spec === "object" && !Buffer.isBuffer(spec)) await symlink(spec.symlink, dest);
+        else await writeFile(dest, spec, typeof spec === "string" ? "utf8" : undefined);
+    }
+}
+
+export const mkMsg = (
+    seq: number,
+    kind: "user_message" | "assistant_message",
+    text: string,
+    ov: Partial<Extract<StepItem, { kind: "user_message" | "assistant_message" }>> = {},
+): StepItem => ({
+    kind,
+    id: `i-${seq}`,
+    threadId: "t1",
+    turnId: `turn-${seq}`,
+    seq,
+    text,
+    createdAt: new Date().toISOString(),
+    ...ov,
+});
+
+export const mkTurn = (
+    id: string,
+    threadId: string,
+    inputText: string,
+    ov: Partial<TurnRecord> = {},
+): TurnRecord => ({
+    id,
+    threadId,
+    state: "completed",
+    inputText,
+    mode: "followUp",
+    startedAt: new Date().toISOString(),
+    ...ov,
+});
+
+export const mkUi = (title: string, root: JsonObject, ov: JsonObject = {}): JsonObject => ({
+    title,
+    root,
+    ...ov,
+});
+
+export async function apiFetch<T = Record<string, unknown>>(
+    baseUrl: string,
+    path: string,
+    opts?: {
+        method?: string;
+        body?: unknown;
+        rawBody?: BodyInit;
+        headers?: Record<string, string>;
+        token?: string;
+    },
+) {
+    const headers: Record<string, string> = {
+        ...(opts?.token ? { authorization: `Bearer ${opts.token}` } : {}),
+        ...(opts?.body !== undefined && opts.rawBody === undefined
+            ? { "content-type": "application/json" }
+            : {}),
+        ...opts?.headers,
+    };
+    const method = opts?.method ?? (opts?.body !== undefined || opts?.rawBody ? "POST" : "GET");
+    const res = await fetch(`${baseUrl}${path}`, {
+        method,
+        ...(Object.keys(headers).length ? { headers } : {}),
+        ...(opts?.rawBody !== undefined
+            ? { body: opts.rawBody }
+            : opts?.body !== undefined
+              ? { body: JSON.stringify(opts.body) }
+              : {}),
+    });
+    const text = await res.text();
+    let json = undefined as unknown as T;
+    try {
+        json = JSON.parse(text) as T;
+    } catch {
+        /* non-JSON response */
+    }
+    return { status: res.status, res, text, json };
+}
+
+export const rawHttpGet = (url: string, headers: Record<string, string> = {}) =>
+    new Promise<{
+        status: number;
+        headers: Record<string, string | string[] | undefined>;
+        body: Buffer;
+    }>((resolve, reject) => {
+        const req = httpRequest(url, { method: "GET", headers }, (res) => {
+            const chunks: Buffer[] = [];
+            res.on("data", (c: Buffer) => chunks.push(c));
+            res.on("end", () =>
+                resolve({
+                    status: res.statusCode ?? 0,
+                    headers: res.headers,
+                    body: Buffer.concat(chunks),
+                }),
+            );
+        });
+        req.on("error", reject);
+        req.end();
+    });
+
+export const mkMcpReq = (
+    token: string,
+    body: unknown,
+    opts?: { sid?: string; signal?: AbortSignal; rawBody?: BodyInit },
+) =>
+    new Request("http://127.0.0.1/mcp/bridge", {
+        method: "POST",
+        headers: {
+            "content-type": "application/json",
+            authorization: `Bearer ${token}`,
+            ...(opts?.sid ? { "mcp-session-id": opts.sid } : {}),
+        },
+        body: opts?.rawBody ?? JSON.stringify(body),
+        ...(opts?.signal ? { signal: opts.signal } : {}),
+        ...(opts?.rawBody && typeof opts.rawBody !== "string" ? { duplex: "half" } : {}),
+    } as RequestInit);
+
+export type ThreadFixtureSpec = {
+    readonly projectId?: string;
+    readonly driver?: string;
+    readonly mode?: ExecutionMode;
+    readonly sid?: string;
+    readonly title?: string;
+    readonly approvalProfile?: Extract<
+        HarnessCommand,
+        { type: "thread.create" }
+    >["approvalProfile"];
+    readonly worktree?: boolean;
+    readonly send?: string;
+    readonly patch?: Partial<ThreadRecord>;
+    readonly settle?: boolean;
+};
+
+export async function mkThreadFixtures<K extends string>(
+    h: Awaited<ReturnType<typeof createDaemonHarness>>,
+    defaultProjectId: string,
+    specs: Readonly<Record<K, ThreadFixtureSpec>>,
+): Promise<Record<K, { threadId: string; sid: string; path: string }>> {
+    const out = {} as Record<K, { threadId: string; sid: string; path: string }>;
+    for (const [key, s] of Object.entries(specs) as Array<[K, ThreadFixtureSpec]>) {
+        const pid = s.projectId ?? defaultProjectId;
+        const { projectId: _, driver, mode, send, patch, settle, ...createOpts } = s;
+        const th = await h.mkT(pid, driver ?? "native-default", mode, createOpts);
+        if (send) await h.sendWait(th.threadId, send);
+        if (patch) {
+            const cur = h.store.getThread(th.threadId)!;
+            h.store.appendEvent(
+                {
+                    type: "thread.updated",
+                    thread: { ...cur, ...patch, updatedAt: new Date().toISOString() },
+                },
+                { projectId: pid, sid: th.sid, threadId: th.threadId },
+            );
+        }
+        if (settle) await h.run({ type: "thread.settle", threadId: th.threadId });
+        out[key] = th;
+    }
+    return out;
+}

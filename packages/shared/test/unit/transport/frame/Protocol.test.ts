@@ -279,3 +279,36 @@ test("FrameProtocol rejects a second remote OPEN", async () => {
     assert.equal(acceptor.closed, true);
     assert.equal(left.closed, true);
 });
+
+test("FrameProtocol default receive window allows a 512KB burst without waiting for WINDOW updates", async () => {
+    const { opener, acceptor } = pair();
+    const local = await opener.open("snapshot.burst");
+    const request = await acceptor.nextOpen();
+    assert.notEqual(request, undefined);
+    const remote = await request!.accept();
+
+    const payload = new Uint8Array(512 * 1024);
+    for (let i = 0; i < payload.byteLength; i += 1) payload[i] = i & 0xff;
+
+    // Must complete in a single burst without the receiver consuming any frames first.
+    await remote.write(payload);
+    await remote.finish();
+
+    const chunks: Uint8Array[] = [];
+    for (;;) {
+        const chunk = await local.read();
+        if (chunk === undefined) break;
+        chunks.push(chunk);
+    }
+    const received = new Uint8Array(chunks.reduce((sum, c) => sum + c.byteLength, 0));
+    let offset = 0;
+    for (const chunk of chunks) {
+        received.set(chunk, offset);
+        offset += chunk.byteLength;
+    }
+    assert.equal(received.byteLength, payload.byteLength);
+    assert.deepEqual(received, payload);
+
+    opener.close();
+    acceptor.close();
+});

@@ -1,6 +1,14 @@
 import type { HarnessClient } from "@portable-devshell/harness-client-runtime";
 import type * as C from "@portable-devshell/harness-contracts";
-import { Fragment, useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
+import {
+    Fragment,
+    useEffect,
+    useMemo,
+    useRef,
+    useState,
+    type KeyboardEvent,
+    type ReactNode,
+} from "react";
 import { buildSplitDiffRows, parseUnifiedPatch, type ParsedDiffLine } from "../../lib/format.js";
 import { useI18n } from "../../lib/i18n.js";
 import { inferLanguageFromPath, tokenizeLine } from "../../lib/syntax.js";
@@ -9,7 +17,7 @@ import type { BadgeVariant } from "../ui/Badge.js";
 import * as Ic from "../ui/Icons.js";
 import { Textarea } from "../ui/Input.js";
 import { PopoverMenu, type PopoverMenuOption } from "../ui/PopoverMenu.js";
-import { Btn, CopyButton, Tag } from "../ui/Primitives.js";
+import { Btn, ConfirmButton, CopyButton, Tag } from "../ui/Primitives.js";
 
 export type VcsBranchEntry = C.VcsBranchInfo;
 
@@ -103,7 +111,6 @@ export function DiffPanel({
     const [feedback, setFeedback] = useState<
         { kind: "success" | "error"; text: string } | undefined
     >();
-    const [confirmDiscard, setConfirmDiscard] = useState<string | undefined>();
 
     const linesRef = useRef<HTMLDivElement | null>(null);
     const commitRef = useRef<HTMLInputElement | null>(null);
@@ -127,14 +134,11 @@ export function DiffPanel({
     useEffect(() => {
         if (!files.length) {
             setSelectedPath(undefined);
-            setConfirmDiscard(undefined);
             return;
         }
         if (!selectedPath || !files.some((f) => f.path === selectedPath))
             setSelectedPath(files[0].path);
-        if (confirmDiscard && !files.some((f) => f.path === confirmDiscard))
-            setConfirmDiscard(undefined);
-    }, [files, selectedPath, confirmDiscard]);
+    }, [files, selectedPath]);
     useEffect(() => {
         setCommentTarget(undefined);
         setCommentBody("");
@@ -145,7 +149,6 @@ export function DiffPanel({
         setCollapsed(new Set());
         setCommitMsg("");
         setFeedback(undefined);
-        setConfirmDiscard(undefined);
     }, [threadId]);
 
     const compareOpts = useMemo<PopoverMenuOption[]>(() => {
@@ -380,6 +383,46 @@ export function DiffPanel({
         }
     };
 
+    const renderCommentEditor = (opts: {
+        rows: number;
+        ariaLabel: string;
+        placeholder?: string;
+        value: string;
+        onChange: (v: string) => void;
+        onCancel: () => void;
+        onSubmit: () => void;
+        actionsClass: string;
+        extraActions?: ReactNode;
+        submitLabel: string;
+        submitIcon?: ReactNode;
+    }) => (
+        <>
+            <Textarea
+                rows={opts.rows}
+                autoFocus
+                aria-label={opts.ariaLabel}
+                placeholder={opts.placeholder}
+                value={opts.value}
+                onChange={(e) => opts.onChange(e.target.value)}
+                onKeyDown={(e) => onCommentKey(e, opts.onSubmit, opts.onCancel)}
+            />
+            <div className={opts.actionsClass}>
+                <Btn variant="ghost" onClick={opts.onCancel}>
+                    {t("Cancel")}
+                </Btn>
+                {opts.extraActions}
+                <Btn
+                    variant="primary"
+                    icon={opts.submitIcon}
+                    disabled={!opts.value.trim()}
+                    onClick={opts.onSubmit}
+                >
+                    {opts.submitLabel}
+                </Btn>
+            </div>
+        </>
+    );
+
     const renderComment = (c: C.DiffCommentRecord) => (
         <div
             key={c.id}
@@ -432,41 +475,19 @@ export function DiffPanel({
             </div>
             {editId === c.id ? (
                 <div className="diff-comment-edit-box">
-                    <Textarea
-                        rows={2}
-                        autoFocus
-                        aria-label={t("Edit diff review comment")}
-                        value={editBody}
-                        onChange={(e) => setEditBody(e.target.value)}
-                        onKeyDown={(e) =>
-                            onCommentKey(
-                                e,
-                                () => saveEdit(c.id),
-                                () => {
-                                    setEditId(undefined);
-                                    setEditBody("");
-                                },
-                            )
-                        }
-                    />
-                    <div className="diff-comment-edit-actions">
-                        <Btn
-                            variant="ghost"
-                            onClick={() => {
-                                setEditId(undefined);
-                                setEditBody("");
-                            }}
-                        >
-                            {t("Cancel")}
-                        </Btn>
-                        <Btn
-                            variant="primary"
-                            disabled={!editBody.trim()}
-                            onClick={() => saveEdit(c.id)}
-                        >
-                            {t("Update")}
-                        </Btn>
-                    </div>
+                    {renderCommentEditor({
+                        rows: 2,
+                        ariaLabel: t("Edit diff review comment"),
+                        value: editBody,
+                        onChange: setEditBody,
+                        onCancel: () => {
+                            setEditId(undefined);
+                            setEditBody("");
+                        },
+                        onSubmit: () => saveEdit(c.id),
+                        actionsClass: "diff-comment-edit-actions",
+                        submitLabel: t("Update"),
+                    })}
                 </div>
             ) : (
                 <div className="diff-comment-text">{c.body}</div>
@@ -482,46 +503,26 @@ export function DiffPanel({
                     {activeFile?.path}:{line}
                 </code>
             </div>
-            <Textarea
-                rows={3}
-                autoFocus
-                aria-label={t("Diff review comment")}
-                placeholder={t("Write review feedback... (⌘Enter to send, Esc to cancel)")}
-                value={commentBody}
-                onChange={(e) => setCommentBody(e.target.value)}
-                onKeyDown={(e) =>
-                    onCommentKey(
-                        e,
-                        () => submitComment(true),
-                        () => {
-                            setCommentTarget(undefined);
-                            setCommentBody("");
-                        },
-                    )
-                }
-            />
-            <div className="diff-comment-box-actions">
-                <Btn
-                    variant="ghost"
-                    onClick={() => {
-                        setCommentTarget(undefined);
-                        setCommentBody("");
-                    }}
-                >
-                    {t("Cancel")}
-                </Btn>
-                <Btn disabled={!commentBody.trim()} onClick={() => submitComment(false)}>
-                    {t("Save")}
-                </Btn>
-                <Btn
-                    variant="primary"
-                    icon={<Ic.SendIcon size={11} />}
-                    disabled={!commentBody.trim()}
-                    onClick={() => submitComment(true)}
-                >
-                    {t("Send to Agent")}
-                </Btn>
-            </div>
+            {renderCommentEditor({
+                rows: 3,
+                ariaLabel: t("Diff review comment"),
+                placeholder: t("Write review feedback... (⌘Enter to send, Esc to cancel)"),
+                value: commentBody,
+                onChange: setCommentBody,
+                onCancel: () => {
+                    setCommentTarget(undefined);
+                    setCommentBody("");
+                },
+                onSubmit: () => submitComment(true),
+                actionsClass: "diff-comment-box-actions",
+                extraActions: (
+                    <Btn disabled={!commentBody.trim()} onClick={() => submitComment(false)}>
+                        {t("Save")}
+                    </Btn>
+                ),
+                submitLabel: t("Send to Agent"),
+                submitIcon: <Ic.SendIcon size={11} />,
+            })}
         </div>
     );
 
@@ -579,35 +580,47 @@ export function DiffPanel({
                             {t("Send Review ({count})", { count: unresolved.length })}
                         </Btn>
                     )}
-                    <button
-                        type="button"
-                        className={`diff-toggle-btn${ignoreWs ? " diff-toggle-btn--active" : ""}`}
-                        aria-pressed={ignoreWs}
-                        onClick={() => onToggleDiffIgnoreWhitespace?.(!ignoreWs)}
-                    >
-                        <span>{t("Ignore WS")}</span>
-                    </button>
-                    <button
-                        type="button"
-                        className={`diff-toggle-btn${wordWrap ? " diff-toggle-btn--active" : ""}`}
-                        aria-pressed={wordWrap}
-                        aria-label={t("Toggle word wrap")}
-                        onClick={() => setWordWrap((p) => !p)}
-                    >
-                        <span>{t("Wrap")}</span>
-                    </button>
-                    <button
-                        type="button"
-                        className="diff-toggle-btn"
-                        aria-label={allCollapsed ? t("Expand all files") : t("Collapse all files")}
-                        onClick={() =>
-                            setCollapsed(
-                                allCollapsed ? new Set() : new Set(files.map((f) => f.path)),
-                            )
-                        }
-                    >
-                        <span>{allCollapsed ? t("Expand All") : t("Collapse All")}</span>
-                    </button>
+                    {(
+                        [
+                            [
+                                "ws",
+                                t("Ignore WS"),
+                                ignoreWs,
+                                undefined,
+                                () => onToggleDiffIgnoreWhitespace?.(!ignoreWs),
+                            ],
+                            [
+                                "wrap",
+                                t("Wrap"),
+                                wordWrap,
+                                t("Toggle word wrap"),
+                                () => setWordWrap((p) => !p),
+                            ],
+                            [
+                                "collapse",
+                                allCollapsed ? t("Expand All") : t("Collapse All"),
+                                undefined,
+                                allCollapsed ? t("Expand all files") : t("Collapse all files"),
+                                () =>
+                                    setCollapsed(
+                                        allCollapsed
+                                            ? new Set()
+                                            : new Set(files.map((f) => f.path)),
+                                    ),
+                            ],
+                        ] as const
+                    ).map(([k, label, active, aria, onClick]) => (
+                        <button
+                            key={k}
+                            type="button"
+                            className={`diff-toggle-btn${active ? " diff-toggle-btn--active" : ""}`}
+                            aria-pressed={active}
+                            aria-label={aria}
+                            onClick={onClick}
+                        >
+                            <span>{label}</span>
+                        </button>
+                    ))}
                     <Btn
                         variant="ghost"
                         icon={<Ic.RefreshIcon size={12} />}
@@ -638,78 +651,101 @@ export function DiffPanel({
                         </span>
                     </div>
                     <div className="diff-git-bar-actions">
-                        <Btn
-                            disabled={Boolean(vcsBusy) || stagedCount === files.length}
-                            onClick={() =>
-                                void runVcs(
+                        {(
+                            [
+                                [
                                     "stage-all",
-                                    () => client.stageThreadChanges(threadId),
-                                    t("Staged all changes."),
-                                    t("Failed to stage changes."),
-                                )
-                            }
-                        >
-                            {vcsBusy === "stage-all" ? t("Staging...") : t("Stage All")}
-                        </Btn>
-                        <Btn
-                            variant="ghost"
-                            icon={<Ic.SparklesIcon size={11} />}
-                            testId="diff-ai-commit-btn"
-                            disabled={Boolean(vcsBusy)}
-                            onClick={() => {
-                                if (vcsBusy) return;
-                                setVcsBusy("gen-msg");
-                                setFeedback(undefined);
-                                void client
-                                    .generateCommitMessage(threadId)
-                                    .then(
-                                        (r) => r?.message?.trim(),
-                                        () => "",
-                                    )
-                                    .then((msg) => {
-                                        if (!mounted.current) return;
-                                        setCommitMsg(msg || buildCommitDraft(files));
-                                        commitRef.current?.focus();
-                                        setVcsBusy(undefined);
-                                    });
-                            }}
-                        >
-                            {vcsBusy === "gen-msg" ? t("Generating...") : t("AI Commit Msg")}
-                        </Btn>
-                        <Btn
-                            variant="ghost"
-                            testId="diff-push-btn"
-                            disabled={Boolean(vcsBusy)}
-                            onClick={() =>
-                                void runVcs(
+                                    "secondary",
+                                    Boolean(vcsBusy) || stagedCount === files.length,
+                                    vcsBusy === "stage-all" ? t("Staging...") : t("Stage All"),
+                                    () =>
+                                        void runVcs(
+                                            "stage-all",
+                                            () => client.stageThreadChanges(threadId),
+                                            t("Staged all changes."),
+                                            t("Failed to stage changes."),
+                                        ),
+                                ],
+                                [
+                                    "gen-msg",
+                                    "ghost",
+                                    Boolean(vcsBusy),
+                                    vcsBusy === "gen-msg" ? t("Generating...") : t("AI Commit Msg"),
+                                    () => {
+                                        if (vcsBusy) return;
+                                        setVcsBusy("gen-msg");
+                                        setFeedback(undefined);
+                                        void client
+                                            .generateCommitMessage(threadId)
+                                            .then(
+                                                (r) => r?.message?.trim(),
+                                                () => "",
+                                            )
+                                            .then((msg) => {
+                                                if (!mounted.current) return;
+                                                setCommitMsg(msg || buildCommitDraft(files));
+                                                commitRef.current?.focus();
+                                                setVcsBusy(undefined);
+                                            });
+                                    },
+                                    <Ic.SparklesIcon key="s" size={11} />,
+                                    "diff-ai-commit-btn",
+                                ],
+                                [
                                     "push",
-                                    () => client.pushThreadChanges(threadId),
-                                    t("Pushed changes to remote."),
-                                    t("Failed to push changes."),
-                                )
-                            }
-                        >
-                            {vcsBusy === "push" ? t("Pushing...") : t("Push")}
-                        </Btn>
-                        <Btn
-                            variant="ghost"
-                            testId="diff-create-pr-btn"
-                            disabled={Boolean(vcsBusy)}
-                            onClick={() =>
-                                void runVcs(
+                                    "ghost",
+                                    Boolean(vcsBusy),
+                                    vcsBusy === "push" ? t("Pushing...") : t("Push"),
+                                    () =>
+                                        void runVcs(
+                                            "push",
+                                            () => client.pushThreadChanges(threadId),
+                                            t("Pushed changes to remote."),
+                                            t("Failed to push changes."),
+                                        ),
+                                    undefined,
+                                    "diff-push-btn",
+                                ],
+                                [
                                     "pr",
-                                    () => client.createPullRequest(threadId),
-                                    t("Pull request created."),
-                                    t("Failed to create pull request."),
-                                    (r) =>
-                                        r.prUrl
-                                            ? `${r.summary || "PR created"} · ${r.prUrl}`
-                                            : undefined,
-                                )
-                            }
-                        >
-                            {vcsBusy === "pr" ? t("Creating PR...") : t("Create PR")}
-                        </Btn>
+                                    "ghost",
+                                    Boolean(vcsBusy),
+                                    vcsBusy === "pr" ? t("Creating PR...") : t("Create PR"),
+                                    () =>
+                                        void runVcs(
+                                            "pr",
+                                            () => client.createPullRequest(threadId),
+                                            t("Pull request created."),
+                                            t("Failed to create pull request."),
+                                            (r) =>
+                                                r.prUrl
+                                                    ? `${r.summary || "PR created"} · ${r.prUrl}`
+                                                    : undefined,
+                                        ),
+                                    undefined,
+                                    "diff-create-pr-btn",
+                                ],
+                            ] as readonly (readonly [
+                                string,
+                                "secondary" | "ghost",
+                                boolean,
+                                string,
+                                () => void,
+                                ReactNode?,
+                                string?,
+                            ])[]
+                        ).map(([k, variant, disabled, label, onClick, icon, testId]) => (
+                            <Btn
+                                key={k}
+                                variant={variant}
+                                icon={icon}
+                                testId={testId}
+                                disabled={disabled}
+                                onClick={onClick}
+                            >
+                                {label}
+                            </Btn>
+                        ))}
                     </div>
                 </div>
                 <form
@@ -837,52 +873,30 @@ export function DiffPanel({
                                           ? t("Unstage")
                                           : t("Stage")}
                                 </button>
-                                {confirmDiscard === f.path ? (
-                                    <span className="diff-file-discard-confirm">
-                                        <button
-                                            type="button"
-                                            className="diff-file-action-btn diff-file-action-btn--confirm"
-                                            disabled={Boolean(vcsBusy)}
-                                            onClick={() =>
-                                                void runVcs(
-                                                    `discard:${f.path}`,
-                                                    () =>
-                                                        client.discardThreadChanges(threadId, [
-                                                            f.path,
-                                                        ]),
-                                                    `Discarded changes in ${f.path}.`,
-                                                    `Failed to discard ${f.path}.`,
-                                                    () => {
-                                                        if (mounted.current)
-                                                            setConfirmDiscard(undefined);
-                                                    },
-                                                )
-                                            }
-                                        >
-                                            {vcsBusy === `discard:${f.path}`
-                                                ? t("Discarding...")
-                                                : t("Confirm discard?")}
-                                        </button>
-                                        <button
-                                            type="button"
-                                            className="diff-file-action-btn diff-file-action-btn--cancel"
-                                            aria-label={t("Cancel discard")}
-                                            disabled={Boolean(vcsBusy)}
-                                            onClick={() => setConfirmDiscard(undefined)}
-                                        >
-                                            <Ic.XIcon size={10} />
-                                        </button>
-                                    </span>
-                                ) : (
-                                    <button
-                                        type="button"
-                                        className="diff-file-action-btn diff-file-action-btn--danger"
-                                        disabled={Boolean(vcsBusy)}
-                                        onClick={() => setConfirmDiscard(f.path)}
-                                    >
-                                        {t("Discard")}
-                                    </button>
-                                )}
+                                <ConfirmButton
+                                    label={t("Discard")}
+                                    confirmLabel={
+                                        vcsBusy === `discard:${f.path}`
+                                            ? t("Discarding...")
+                                            : t("Confirm discard?")
+                                    }
+                                    className="diff-file-action-btn diff-file-action-btn--danger"
+                                    confirmWrapClass="diff-file-discard-confirm"
+                                    confirmClassName="diff-file-action-btn diff-file-action-btn--confirm"
+                                    cancelClassName="diff-file-action-btn diff-file-action-btn--cancel"
+                                    cancelAriaLabel={t("Cancel discard")}
+                                    cancelIcon={<Ic.XIcon size={10} />}
+                                    disabled={Boolean(vcsBusy)}
+                                    resetKey={`${threadId}:${f.path}`}
+                                    onConfirm={() =>
+                                        runVcs(
+                                            `discard:${f.path}`,
+                                            () => client.discardThreadChanges(threadId, [f.path]),
+                                            `Discarded changes in ${f.path}.`,
+                                            `Failed to discard ${f.path}.`,
+                                        )
+                                    }
+                                />
                             </div>
                         </div>
                     );

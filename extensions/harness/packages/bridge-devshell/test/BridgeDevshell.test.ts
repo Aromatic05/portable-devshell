@@ -252,14 +252,18 @@ describe("ToolProjection name mapping", () => {
             eq(Bridge.toDevshellToolName(ds), n);
             eq(Bridge.toDevshellToolName(n), n);
         }
-        eq(Bridge.toBridgeToolName("instance_list"), Bridge.BRIDGE_INSTANCE_LIST_TOOL_NAME);
-        eq(Bridge.toBridgeToolName("ds_instance_list"), Bridge.BRIDGE_INSTANCE_LIST_TOOL_NAME);
-        eq(Bridge.toDevshellToolName("ds_instance_list"), undefined);
-        eq(Bridge.toDevshellToolName("instance_list"), undefined);
-        eq(Bridge.toBridgeToolName("browser_open"), "ds_browser_open");
-        eq(Bridge.toDevshellToolName("ds_browser_open"), "browser_open");
-        eq(Bridge.toDevshellToolName(""), undefined);
-        eq(Bridge.toDevshellToolName("unknown_tool"), undefined);
+        const mapChecks: ReadonlyArray<[string, string, string | undefined]> = [
+            ["instance_list", Bridge.BRIDGE_INSTANCE_LIST_TOOL_NAME, undefined],
+            ["ds_instance_list", Bridge.BRIDGE_INSTANCE_LIST_TOOL_NAME, undefined],
+            ["browser_open", "ds_browser_open", undefined],
+            ["ds_browser_open", "ds_browser_open", "browser_open"],
+            ["", "ds_", undefined],
+            ["unknown_tool", "ds_unknown_tool", undefined],
+        ];
+        for (const [raw, br, ds] of mapChecks) {
+            if (raw && raw !== "unknown_tool") eq(Bridge.toBridgeToolName(raw), br);
+            eq(Bridge.toDevshellToolName(raw), ds);
+        }
         for (const [n, isB] of [
             ["bash_run", true],
             ["ds_file_edit", true],
@@ -279,9 +283,14 @@ describe("ToolProjection ExecutionMode filtering", () => {
         });
         deq(names(strict), ALL_STD);
         const sBash = strict.find((t) => t.name === "ds_bash_run");
-        eq(sBash?.supportsRemote, false);
-        eq("instance" in (props(sBash) ?? {}), false);
-        eq("command" in (props(sBash) ?? {}), true);
+        deq(
+            [
+                sBash?.supportsRemote,
+                "instance" in (props(sBash) ?? {}),
+                "command" in (props(sBash) ?? {}),
+            ],
+            [false, false, true],
+        );
 
         const withList = proj(stdTools(false), {
             executionMode: "devshell-strict",
@@ -509,9 +518,7 @@ describe("Graceful offline Control IPC behavior", () => {
             eq(connector.isConnected(), true);
             const t0 = Date.now();
             await ses.close();
-            eq(closeCalls, 1);
-            eq(closed, true);
-            eq(connector.isConnected(), false);
+            deq([closeCalls, closed, connector.isConnected()], [1, true, false]);
             ok(Date.now() - t0 < 1_000);
         } finally {
             await connector.close();
@@ -820,10 +827,15 @@ describe("Wave 2A tool projection, hidden internal tools, and attachedEnvironmen
             });
         try {
             const single = await open([]);
-            eq(single.remoteManagement, false);
             const sBash = single.tools.find((t) => t.name === "ds_bash_run");
-            eq(sBash?.supportsRemote, false);
-            eq("instance" in (props(sBash) ?? {}), false);
+            deq(
+                [
+                    single.remoteManagement,
+                    sBash?.supportsRemote,
+                    "instance" in (props(sBash) ?? {}),
+                ],
+                [false, false, false],
+            );
             await rej(() => single.callTool(bash("id", "gpu-box")), Denied);
             await single.close();
 
@@ -834,15 +846,17 @@ describe("Wave 2A tool projection, hidden internal tools, and attachedEnvironmen
             eq(multi.remoteManagement, true);
             assert.match((await multi.callTool(bash("pwd", "gpu-box"))).text, /gpu@\/data\/train/u);
             deq(seen["gpu-box"], ["/data/train"]);
-            const expAttach = {
-                path: "/contexts/ctx-preset-1",
-                input: { instance: "gpu-box", workspace: "/data/train" },
-            };
-            deq(attaches, [expAttach]);
+            deq(attaches, [
+                {
+                    path: "/contexts/ctx-preset-1",
+                    input: { instance: "gpu-box", workspace: "/data/train" },
+                },
+            ]);
             assert.match((await multi.callTool(bash("pwd", "cpu-box"))).text, /cpu@\/home\/cpu/u);
-            deq(seen["cpu-box"], ["/home/cpu"]);
-            eq(resolves.length, 1);
-            eq(resolves[0]?.instance, "cpu-box");
+            deq(
+                [seen["cpu-box"], resolves.length, resolves[0]?.instance],
+                [["/home/cpu"], 1, "cpu-box"],
+            );
             await rej(() => multi.callTool(bash("id", "prod-secret")), Denied);
             await multi.close();
         } finally {

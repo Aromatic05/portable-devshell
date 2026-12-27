@@ -1,9 +1,8 @@
-import type { DriverKind, ExecutionMode, JsonValue } from "./Domain.js";
+import type { DriverKind, ExecutionMode, JsonValue } from "./domain/Primitives.js";
 
 export type ApprovalProfile = "plan" | "supervised" | "workspace-auto" | "full-auto";
 export type WorkspaceScope = "worktree-only" | "project-root" | "unrestricted";
 export type PermissionRuleScope = "session" | "project";
-
 export interface PermissionRule {
     readonly id: string;
     readonly scope: PermissionRuleScope;
@@ -15,13 +14,11 @@ export interface PermissionRule {
     readonly label?: string;
     readonly createdAt: string;
 }
-
 export interface SuggestedPermissionRule {
     readonly toolName: string;
     readonly pattern?: string;
     readonly label: string;
 }
-
 export interface CapabilityBoundary {
     readonly executionMode: ExecutionMode;
     readonly allowedInstances?: readonly string[];
@@ -31,26 +28,22 @@ export interface CapabilityBoundary {
     readonly maxDepth: number;
     readonly maxAutoWakeups?: number;
 }
-
 export interface EffectivePermissionPolicy {
     readonly approvalProfile: ApprovalProfile;
     readonly boundary: CapabilityBoundary;
     readonly rules: readonly PermissionRule[];
 }
-
 export const APPROVAL_PROFILE_RANK: Readonly<Record<ApprovalProfile, number>> = {
     plan: 0,
     supervised: 1,
     "workspace-auto": 2,
     "full-auto": 3,
 };
-
 export const WORKSPACE_SCOPE_RANK: Readonly<Record<WorkspaceScope, number>> = {
     "worktree-only": 0,
     "project-root": 1,
     unrestricted: 2,
 };
-
 function attenuateAllowedList<T>(
     parent: readonly T[] | undefined,
     requested: readonly T[] | undefined,
@@ -60,7 +53,6 @@ function attenuateAllowedList<T>(
     const parentSet = new Set(parent);
     return [...new Set(requested.filter((item) => parentSet.has(item)))];
 }
-
 export function attenuateApprovalProfile(
     parent: ApprovalProfile,
     requested?: ApprovalProfile,
@@ -68,7 +60,6 @@ export function attenuateApprovalProfile(
     if (requested === undefined) return parent;
     return APPROVAL_PROFILE_RANK[requested] < APPROVAL_PROFILE_RANK[parent] ? requested : parent;
 }
-
 export function attenuateCapabilityBoundary(
     parent: CapabilityBoundary,
     requested?: Partial<CapabilityBoundary>,
@@ -99,7 +90,6 @@ export function attenuateCapabilityBoundary(
               : requested?.maxAutoWakeups !== undefined
                 ? Math.max(0, requested.maxAutoWakeups)
                 : undefined;
-
     return {
         executionMode,
         workspaceScope,
@@ -110,7 +100,6 @@ export function attenuateCapabilityBoundary(
         ...(maxAutoWakeups !== undefined ? { maxAutoWakeups } : {}),
     };
 }
-
 export function attenuatePermissionPolicy(
     parent: EffectivePermissionPolicy,
     requested?: {
@@ -136,7 +125,6 @@ export function attenuatePermissionPolicy(
         rules,
     };
 }
-
 export function matchesGlobPattern(pattern: string, value: string): boolean {
     let p = 0;
     let v = 0;
@@ -159,10 +147,8 @@ export function matchesGlobPattern(pattern: string, value: string): boolean {
     while (p < pattern.length && pattern[p] === "*") p += 1;
     return p === pattern.length;
 }
-
 const trimString = (v: JsonValue | undefined): string | undefined =>
     typeof v === "string" && v.trim().length > 0 ? v.trim() : undefined;
-
 export function extractCommandOrTargetText(input: JsonValue | undefined): string {
     if (typeof input === "string") return input.trim();
     if (!input || typeof input !== "object" || Array.isArray(input)) return "";
@@ -184,26 +170,275 @@ export function extractCommandOrTargetText(input: JsonValue | undefined): string
     }
     return "";
 }
-
+export interface ShellCommandAnalysis {
+    readonly segments: readonly string[];
+    readonly hasDangerousSubstitution: boolean;
+}
+const ENV_ASSIGNMENT_RE = /^[A-Za-z_][A-Za-z0-9_]*=/u;
+const isShellBoundary = (ch: string | undefined): boolean =>
+    ch === undefined || /[\s;|&]/u.test(ch);
+function matchBenignRedirection(command: string, idx: number): number {
+    // Allow fd duplication 2>&1 and 1>&2 (preceding char is '2' or '1', current char is '>')
+    const prev = idx > 0 ? command[idx - 1] : undefined;
+    const prevPrev = idx > 1 ? command[idx - 2] : undefined;
+    const prevIsStandaloneFd = (prev === "1" || prev === "2") && isShellBoundary(prevPrev);
+    if (prevIsStandaloneFd && command[idx] === ">" && command[idx + 1] === "&") {
+        const targetFd = command[idx + 2];
+        if (
+            ((prev === "2" && targetFd === "1") || (prev === "1" && targetFd === "2")) &&
+            isShellBoundary(command[idx + 3])
+        ) {
+            return idx + 3;
+        }
+    }
+    // Allow redirecting to /dev/null: >, >>, >|, &>, &>>, 1>, 2>, etc.
+    let j = idx;
+    if (command[j] === "&" && command[j + 1] === ">") j += 2;
+    else if (command[j] === ">") j += 1;
+    else return -1;
+    if (command[j] === ">" || command[j] === "|") j += 1;
+    while (j < command.length && (command[j] === " " || command[j] === "\t")) j += 1;
+    if (command.startsWith("/dev/null", j) && isShellBoundary(command[j + 9])) {
+        return j + 9;
+    }
+    return -1;
+}
+function hasDynamicCommandToken(segment: string): boolean {
+    // Tokenize leading words of a segment (respecting quotes/escapes) to find the command token
+    // after any leading VAR=value env assignments, and flag unquoted or double-quoted '$'.
+    let i = 0;
+    const len = segment.length;
+    while (i < len) {
+        while (i < len && /\s/u.test(segment[i]!)) i += 1;
+        if (i >= len) break;
+        let inSingle = false;
+        let inDouble = false;
+        let escaped = false;
+        let hasDollar = false;
+        const start = i;
+        while (i < len) {
+            const ch = segment[i]!;
+            if (escaped) {
+                escaped = false;
+                i += 1;
+                continue;
+            }
+            if (inSingle) {
+                if (ch === "'") inSingle = false;
+                i += 1;
+                continue;
+            }
+            if (ch === "\\") {
+                escaped = true;
+                i += 1;
+                continue;
+            }
+            if (inDouble) {
+                if (ch === '"') inDouble = false;
+                else if (ch === "$") hasDollar = true;
+                i += 1;
+                continue;
+            }
+            if (ch === "'") {
+                inSingle = true;
+                i += 1;
+                continue;
+            }
+            if (ch === '"') {
+                inDouble = true;
+                i += 1;
+                continue;
+            }
+            if (/\s/u.test(ch)) break;
+            if (ch === "$") hasDollar = true;
+            i += 1;
+        }
+        const token = segment.slice(start, i);
+        if (ENV_ASSIGNMENT_RE.test(token)) continue;
+        return hasDollar;
+    }
+    return false;
+}
+export function analyzeShellCommand(command: string): ShellCommandAnalysis {
+    const segments: string[] = [];
+    let hasDangerousSubstitution = false;
+    let inSingle = false;
+    let inDouble = false;
+    let escaped = false;
+    let cur = "";
+    const flush = (requireNonEmpty: boolean): void => {
+        const trimmed = cur.trim();
+        cur = "";
+        if (trimmed) {
+            if (hasDynamicCommandToken(trimmed)) hasDangerousSubstitution = true;
+            segments.push(trimmed);
+        } else if (requireNonEmpty) {
+            hasDangerousSubstitution = true;
+        }
+    };
+    for (let i = 0; i < command.length; i += 1) {
+        const ch = command[i]!;
+        const next = command[i + 1];
+        if (escaped) {
+            cur += ch;
+            escaped = false;
+            continue;
+        }
+        if (inSingle) {
+            if (ch === "'") inSingle = false;
+            cur += ch;
+            continue;
+        }
+        if (ch === "\\") {
+            escaped = true;
+            cur += ch;
+            continue;
+        }
+        if (inDouble) {
+            if (ch === '"') {
+                inDouble = false;
+                cur += ch;
+                continue;
+            }
+            if (ch === "`" || (ch === "$" && next === "(")) {
+                hasDangerousSubstitution = true;
+            }
+            cur += ch;
+            continue;
+        }
+        if (ch === "'") {
+            inSingle = true;
+            cur += ch;
+            continue;
+        }
+        if (ch === '"') {
+            inDouble = true;
+            cur += ch;
+            continue;
+        }
+        if (ch === "`" || (ch === "$" && next === "(")) {
+            hasDangerousSubstitution = true;
+            cur += ch;
+            continue;
+        }
+        if (ch === "(" || ch === ")" || ch === "{" || ch === "}") {
+            hasDangerousSubstitution = true;
+            cur += ch;
+            continue;
+        }
+        if (ch === "#" && (i === 0 || isShellBoundary(command[i - 1]))) {
+            hasDangerousSubstitution = true;
+            cur += ch;
+            continue;
+        }
+        if (ch === "<") {
+            if (next === "(" || next === "<" || next === ">") {
+                hasDangerousSubstitution = true;
+            }
+            cur += ch;
+            continue;
+        }
+        if (ch === ">") {
+            const benignEnd = matchBenignRedirection(command, i);
+            if (benignEnd !== -1) {
+                cur += command.slice(i, benignEnd);
+                i = benignEnd - 1;
+                continue;
+            }
+            hasDangerousSubstitution = true;
+            cur += ch;
+            continue;
+        }
+        if ((ch === "&" && next === "&") || (ch === "|" && next === "|")) {
+            flush(true);
+            i += 1;
+            continue;
+        }
+        if (ch === "|") {
+            flush(true);
+            if (next === "&") i += 1;
+            continue;
+        }
+        if (ch === ";" || ch === "\n" || ch === "\r") {
+            flush(false);
+            continue;
+        }
+        if (ch === "&") {
+            if (next === ">") {
+                const benignEnd = matchBenignRedirection(command, i);
+                if (benignEnd !== -1) {
+                    cur += command.slice(i, benignEnd);
+                    i = benignEnd - 1;
+                    continue;
+                }
+                hasDangerousSubstitution = true;
+                cur += ch;
+                continue;
+            }
+            const prev = i > 0 ? command[i - 1] : "";
+            if (prev === "<") {
+                cur += ch;
+                continue;
+            }
+            flush(true);
+            continue;
+        }
+        cur += ch;
+    }
+    if (inSingle || inDouble || escaped) hasDangerousSubstitution = true;
+    const tail = cur.trim();
+    if (tail) {
+        if (hasDynamicCommandToken(tail)) hasDangerousSubstitution = true;
+        segments.push(tail);
+    } else if (
+        segments.length > 0 &&
+        /(?:&&|\|\||\||\|&|(?<![<>])&)\s*$/u.test(command.trimEnd())
+    ) {
+        hasDangerousSubstitution = true;
+    }
+    return { segments, hasDangerousSubstitution };
+}
+function isShellCommandCall(toolName: string, input?: JsonValue): boolean {
+    if (SHELL_TOOLS.has(toolName.toLowerCase())) return true;
+    return (
+        input !== null &&
+        typeof input === "object" &&
+        !Array.isArray(input) &&
+        (typeof input.command === "string" || typeof input.cmd === "string")
+    );
+}
 export function evaluatePermissionRules(
     rules: readonly PermissionRule[],
     toolName: string,
     input?: JsonValue,
 ): "allow" | "deny" | undefined {
-    let targetText: string | undefined;
-    let matchedAllow = false;
-    for (const rule of rules) {
-        if (!matchesGlobPattern(rule.toolName, toolName)) continue;
-        if (rule.pattern) {
-            targetText ??= extractCommandOrTargetText(input);
-            if (!matchesGlobPattern(rule.pattern, targetText)) continue;
+    const matchingRules = rules.filter((rule) => matchesGlobPattern(rule.toolName, toolName));
+    if (matchingRules.length === 0) return undefined;
+    const targetText = extractCommandOrTargetText(input);
+    const isShell = isShellCommandCall(toolName, input) && targetText.length > 0;
+    const shell = isShell ? analyzeShellCommand(targetText) : undefined;
+    for (const rule of matchingRules) {
+        if (rule.action !== "deny") continue;
+        if (!rule.pattern) return "deny";
+        if (matchesGlobPattern(rule.pattern, targetText)) return "deny";
+        if (shell && shell.segments.some((seg) => matchesGlobPattern(rule.pattern!, seg))) {
+            return "deny";
         }
-        if (rule.action === "deny") return "deny";
-        matchedAllow = true;
     }
-    return matchedAllow ? "allow" : undefined;
+    const allowRules = matchingRules.filter((rule) => rule.action === "allow");
+    if (allowRules.length === 0) return undefined;
+    if (allowRules.some((rule) => !rule.pattern)) return "allow";
+    if (shell) {
+        if (shell.hasDangerousSubstitution || shell.segments.length === 0) return undefined;
+        const allSegmentsAllowed = shell.segments.every((seg) =>
+            allowRules.some((rule) => matchesGlobPattern(rule.pattern!, seg)),
+        );
+        return allSegmentsAllowed ? "allow" : undefined;
+    }
+    return allowRules.some((rule) => matchesGlobPattern(rule.pattern!, targetText))
+        ? "allow"
+        : undefined;
 }
-
 const SHELL_TOOLS = new Set(["ds_bash_run", "bash_run", "bash", "shell", "exec", "run_command"]);
 const FILE_EDIT_TOOLS = new Set([
     "ds_file_edit",
@@ -226,7 +461,6 @@ const FILE_READ_TOOLS = new Set([
     "read",
 ]);
 const SAFE_COMMAND_TOKEN_PATTERN = /^[A-Za-z0-9._/@:-]+$/u;
-
 export function suggestPermissionRule(
     toolName: string,
     input?: JsonValue,
@@ -234,7 +468,6 @@ export function suggestPermissionRule(
     const normalized = toolName.toLowerCase();
     if (FILE_EDIT_TOOLS.has(normalized)) return { toolName, label: "Allow workspace file edits" };
     if (FILE_READ_TOOLS.has(normalized)) return { toolName, label: "Allow workspace file reads" };
-
     const hasCommandInput =
         input !== null &&
         typeof input === "object" &&

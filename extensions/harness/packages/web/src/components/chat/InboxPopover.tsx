@@ -1,9 +1,9 @@
 import type * as C from "@portable-devshell/harness-contracts";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import { formatRelativeTime, getRunStateDotClass } from "../../lib/format.js";
 import { useI18n } from "../../lib/i18n.js";
 import * as Ic from "../ui/Icons.js";
-import { Btn, IconBtn, Tag } from "../ui/Primitives.js";
+import { Btn, IconBtn, Tag, useDismissible } from "../ui/Primitives.js";
 import type { ResolveApprovalPayload } from "./ComposerBanner.js";
 import type { AnswerQuestionPayload } from "./QuestionBanner.js";
 
@@ -60,26 +60,7 @@ export function InboxPopover({
     const totalPending = pendingApprovals.length + pendingQuestions.length;
     const hasPending = totalPending > 0;
 
-    useEffect(() => {
-        if (!open) return undefined;
-        const onOut = (e: MouseEvent) => {
-            if (wrapRef.current && !wrapRef.current.contains(e.target as Node))
-                setOpenRef.current(false);
-        };
-        const onKey = (e: KeyboardEvent) => {
-            if (e.key === "Escape") {
-                e.preventDefault();
-                e.stopPropagation();
-                setOpenRef.current(false);
-            }
-        };
-        window.addEventListener("mousedown", onOut);
-        window.addEventListener("keydown", onKey);
-        return () => {
-            window.removeEventListener("mousedown", onOut);
-            window.removeEventListener("keydown", onKey);
-        };
-    }, [open]);
+    useDismissible(open, () => setOpenRef.current(false), { ref: wrapRef });
 
     const runBusy = async (key: string, fn: () => Promise<void>) => {
         if (busyIds.has(key)) return;
@@ -120,20 +101,7 @@ export function InboxPopover({
                 aria-expanded={open}
                 onClick={() => setOpen((p) => !p)}
             >
-                <svg
-                    width={15}
-                    height={15}
-                    viewBox="0 0 24 24"
-                    fill="none"
-                    stroke="currentColor"
-                    strokeWidth={1.65}
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                    aria-hidden="true"
-                >
-                    <path d="M6.5 9.5a5.5 5.5 0 0 1 11 0c0 4.5 1.8 6.2 2.5 7H4c.7-.8 2.5-2.5 2.5-7Z" />
-                    <path d="M9.8 19a2.4 2.4 0 0 0 4.4 0" />
-                </svg>
+                <Ic.BellIcon size={15} />
                 {hasPending ? (
                     <span className="inbox-count-badge tabular-nums" aria-hidden="true">
                         {totalPending > 99 ? "99+" : totalPending}

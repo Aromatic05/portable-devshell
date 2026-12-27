@@ -114,6 +114,12 @@ describe("Bots & Channels Hub, Triggers & ThreadDetailsCard Automation", () => {
     it("renders webhook inbound URL/curl copy + Recent Deliveries (3->4 expand) and clean Telegram Ready form", async () => {
         const writeText = T.mockClipboard();
         const onUpsertBot = vi.fn(async () => undefined);
+        const mkDeliv = (
+            direction: "in" | "out",
+            ok: boolean,
+            statusCode: number,
+            summary: string,
+        ) => ({ timestamp: T.NOW, direction, ok, statusCode, summary });
         const webhookBot = T.makeBot({
             config: {
                 id: "bot-hook-1",
@@ -123,34 +129,10 @@ describe("Bots & Channels Hub, Triggers & ThreadDetailsCard Automation", () => {
             },
             lastActivityAt: T.NOW,
             recentDeliveries: [
-                {
-                    timestamp: T.NOW,
-                    direction: "in",
-                    ok: true,
-                    statusCode: 200,
-                    summary: "Inbound command from chat ops",
-                },
-                {
-                    timestamp: T.NOW,
-                    direction: "out",
-                    ok: false,
-                    statusCode: 502,
-                    summary: "Outbound delivery failed: Bad Gateway",
-                },
-                {
-                    timestamp: T.NOW,
-                    direction: "out",
-                    ok: true,
-                    statusCode: 200,
-                    summary: "Delivered turn.completed summary",
-                },
-                {
-                    timestamp: T.NOW,
-                    direction: "in",
-                    ok: true,
-                    statusCode: 202,
-                    summary: "Queued follow-up message",
-                },
+                mkDeliv("in", true, 200, "Inbound command from chat ops"),
+                mkDeliv("out", false, 502, "Outbound delivery failed: Bad Gateway"),
+                mkDeliv("out", true, 200, "Delivered turn.completed summary"),
+                mkDeliv("in", true, 202, "Queued follow-up message"),
             ],
         });
         render(<BotsView {...T.makeBotsViewProps({ bots: [webhookBot], onUpsertBot })} />);
@@ -264,6 +246,7 @@ describe("Bots & Channels Hub, Triggers & ThreadDetailsCard Automation", () => {
         T.clickRole("switch", "Toggle trigger Nightly Lint Check", uRow);
         T.clickBtn("Fire trigger Nightly Lint Check", uRow);
         T.clickBtn("Delete trigger Nightly Lint Check", uRow);
+        T.clickBtn("Confirm delete trigger Nightly Lint Check", uRow);
         T.clickId("details-promote-bot-btn", autoSec);
         await socket.wait({
             type: "trigger.set_enabled",
@@ -329,6 +312,12 @@ describe("Bots & Channels Hub, Triggers & ThreadDetailsCard Automation", () => {
         T.fillPh("-100123456 or ops", "-100777", mf);
         T.clickBtn("Save Binding", mf);
         T.clickBtn("Remove binding Ops Group", detail);
+        expect(
+            socket.commands.some(
+                (c) => c.type === "channel_binding.delete" && c.bindingId === "bind-1",
+            ),
+        ).toBe(false);
+        T.clickBtn("Confirm Remove", detail);
         await socket.waitMatch({
             type: "channel_binding.upsert",
             threadId: "t-bot-1",
@@ -355,8 +344,14 @@ describe("Bots & Channels Hub, Triggers & ThreadDetailsCard Automation", () => {
         );
         T.clickId("fire-trigger-trig-cb-1", cbRow);
         T.clickRole("switch", "Toggle trigger GitHub Release Callback", cbRow);
+        T.clickBtn("Delete trigger GitHub Release Callback", cbRow);
+        expect(
+            socket.commands.some((c) => c.type === "trigger.delete" && c.triggerId === "trig-cb-1"),
+        ).toBe(false);
+        T.clickBtn("Confirm Delete", cbRow);
         await socket.wait({ type: "trigger.fire", triggerId: "trig-cb-1" });
         await socket.wait({ type: "trigger.set_enabled", triggerId: "trig-cb-1", enabled: false });
+        await socket.wait({ type: "trigger.delete", triggerId: "trig-cb-1" });
 
         T.clickId("add-trigger-btn-t-bot-1", detail);
         const tf = T.byId("add-trigger-form-t-bot-1", detail);
@@ -441,5 +436,116 @@ describe("ProjectSettingsModal & Global SettingsModal", () => {
         socket.has({ type: "memory.delete", memoryId: "mem-1" });
         socket.emitEventDelta([{ event: { type: "memory.deleted", memoryId: "mem-1" } }]);
         expect(within(modal).queryByText("Strict Prettier Style")).not.toBeInTheDocument();
+    });
+
+    it("manages layered prompts (global prompt, per-agent toggles/appendix, composed preview) and project workspace file banner", async () => {
+        const { client, socket } = T.renderHarnessApp();
+        const mkPart = (
+            id: string,
+            source: "base" | "global" | "memory",
+            label: string,
+            content: string,
+            enabled: boolean,
+            chars: number,
+            estimatedTokens: number,
+        ) => ({ id, source, label, content, enabled, chars, estimatedTokens });
+        const previewSpy = vi
+            .spyOn(client, "getPromptPreview")
+            .mockImplementation(async (driverId) => ({
+                driverId,
+                driverKind: driverId === "drv-codex" ? "codex" : "native",
+                mode: driverId === "drv-codex" ? "append" : "full",
+                parts: [
+                    ...(driverId === "drv-codex"
+                        ? []
+                        : [
+                              mkPart(
+                                  "base",
+                                  "base",
+                                  "Base System Prompt (Built-in)",
+                                  "Core working guidelines.",
+                                  true,
+                                  24,
+                                  6,
+                              ),
+                          ]),
+                    mkPart(
+                        "global",
+                        "global",
+                        "Global Instructions",
+                        "## Global Instructions\nBe concise.",
+                        true,
+                        34,
+                        9,
+                    ),
+                    mkPart(
+                        "memory",
+                        "memory",
+                        "Relevant Memory",
+                        "## Relevant Memory\n- Use 4 spaces.",
+                        false,
+                        34,
+                        9,
+                    ),
+                ],
+                combined: "## Global Instructions\nBe concise.",
+                totalChars: 34,
+                totalEstimatedTokens: 9,
+                workspaceFiles: [
+                    { filename: "AGENTS.md", chars: 1200, preview: "# Repo Guidelines" },
+                ],
+            }));
+
+        T.clickBtn("Providers & Environments");
+        const modal = await screen.findByTestId("settings-modal");
+        T.clickRole("tab", "Prompts", modal);
+        const panel = await within(modal).findByTestId("prompts-panel");
+
+        // 1) Global prompt save
+        T.fillLabel("Global Base Prompt", "Always verify with unit tests.", panel);
+        T.clickBtn("Save Global Instructions", panel);
+        await socket.waitMatch({
+            type: "settings.update",
+            patch: { globalPrompt: "Always verify with unit tests." },
+        });
+
+        // 2) Per-agent prompt parts: native full mode + appendix + toggle
+        T.hasTexts(panel, "Full system prompt");
+        T.fillLabel("Agent Appendix", "Batch read-only calls.", panel);
+        T.clickRole("switch", "Relevant Memory", panel);
+        T.clickBtn("Save Agent Prompt", panel);
+        await socket.waitMatch({
+            type: "driver.upsert",
+            config: expect.objectContaining({
+                id: "drv-native",
+                promptConfig: {
+                    appendix: "Batch read-only calls.",
+                    sections: { memory: false },
+                },
+            }),
+        });
+
+        // Switch to Codex driver pill -> appended mode badge
+        T.clickRole("tab", /Codex CLI/i, panel);
+        T.hasTexts(panel, "Appended to host prompt");
+
+        // 3) Composed preview renders parts, token count, and raw combined toggle
+        const previewCard = T.byId("prompt-preview-card", panel);
+        await waitFor(() =>
+            expect(T.byId("prompt-preview-totals", previewCard)).toHaveTextContent(/~9 tokens/),
+        );
+        expect(T.byId("prompt-preview-part-global", previewCard)).toHaveTextContent("[Global]");
+        expect(T.byId("prompt-preview-part-memory", previewCard)).toHaveTextContent("Disabled");
+        T.clickBtn("Raw Combined", previewCard);
+        expect(T.byId("prompt-preview-raw", previewCard)).toHaveTextContent("Be concise.");
+        expect(previewSpy).toHaveBeenCalled();
+
+        // 4) Project Instructions workspace file discovery banner
+        T.clickBtn("Close settings");
+        T.clickBtn("Project settings for portable-devshell");
+        const ed = await screen.findByTestId("project-settings-editor");
+        T.clickRole("tab", "Instructions", ed);
+        const banner = await within(ed).findByTestId("project-workspace-files-banner");
+        T.hasTexts(banner, /Auto-discovered from repo/i, /AGENTS\.md/);
     });
 });
