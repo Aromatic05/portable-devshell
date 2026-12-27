@@ -1,5 +1,4 @@
 import assert from "node:assert/strict";
-import { EventEmitter } from "node:events";
 import { mkdtempSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -9,13 +8,13 @@ import test from "node:test";
 import type * as K from "@portable-devshell/harness-contracts";
 
 import * as C from "../src/index.js";
+import { FakeChildProcess, j, mkTestThread } from "./TestFixtures.js";
 
 const eq: typeof assert.equal = assert.equal;
 const deq: typeof assert.deepEqual = assert.deepEqual;
 const ok: typeof assert.ok = assert.ok;
 const th: typeof assert.throws = assert.throws;
 const NOW = "2026-12-26T00:00:00.000Z";
-const j = <T>(s: string) => JSON.parse(s) as T;
 const BASE_CAPS = j<K.DriverCapabilities>(
     '{"streaming":true,"thinking":false,"resume":false,"steer":false,"followUp":true,"fork":false,"rollbackConversation":false,"approvalInterception":false,"mcpInjection":false,"disableBuiltinTools":false,"modelSelection":true}',
 );
@@ -30,35 +29,7 @@ const fakeDriver = (
     runTurn: async () => ({ status: "completed", assistantText: "ok" }),
     dispose: async () => void onDispose?.(),
 });
-
-class MockChild extends EventEmitter implements C.ManagedChildProcess {
-    readonly stdin = new PassThrough();
-    readonly stdout = new PassThrough();
-    readonly stderr = new PassThrough();
-    readonly pid = 9999;
-    killed = false;
-    exitCode: number | null = null;
-    signalCode: NodeJS.Signals | null = null;
-    readonly signals: Array<NodeJS.Signals | number | undefined> = [];
-    constructor(private readonly exitOnTerm = false) {
-        super();
-    }
-    kill(signal?: NodeJS.Signals | number): boolean {
-        this.killed = true;
-        this.signals.push(signal);
-        if (signal === "SIGKILL" || (this.exitOnTerm && signal === "SIGTERM")) {
-            this.finish(null, typeof signal === "string" ? signal : "SIGTERM");
-        }
-        return true;
-    }
-    finish(code: number | null = 0, signal: NodeJS.Signals | null = null): void {
-        [this.exitCode, this.signalCode] = [code, signal];
-        this.stdout.end();
-        this.stderr.end();
-        this.emit("exit", code, signal);
-        this.emit("close", code, signal);
-    }
-}
+const mockChild = (exitOnTerm = false) => new FakeChildProcess({ pid: 9999, exitOnTerm });
 
 class FakeWarm implements C.WarmProcessHandle {
     alive = true;
@@ -138,22 +109,22 @@ test("stripAmbientCredentials strips secrets without mutating source and honors 
 });
 
 test("Process utilities handle SIGKILL escalation, signalCode, detached, and UTF-8 probeCliBinary", async () => {
-    const stubborn = new MockChild(false);
+    const stubborn = mockChild(false);
     C.terminateChildProcess(stubborn, 20);
     deq(stubborn.signals, ["SIGTERM"]);
     await new Promise((r) => setTimeout(r, 40));
     deq(stubborn.signals, ["SIGTERM", "SIGKILL"]);
 
-    const signaled = new MockChild(false);
+    const signaled = mockChild(false);
     signaled.signalCode = "SIGTERM";
     C.terminateChildProcess(signaled, 20);
     deq(signaled.signals, []);
 
-    const detached = new MockChild(true);
+    const detached = mockChild(true);
     C.terminateChildProcess(detached, { graceMs: 20, detached: true });
     deq(detached.signals, ["SIGTERM"]);
 
-    const coop = new MockChild(true);
+    const coop = mockChild(true);
     C.terminateChildProcess(coop, 20);
     await new Promise((r) => setTimeout(r, 40));
     deq(coop.signals, ["SIGTERM"]);
@@ -161,7 +132,7 @@ test("Process utilities handle SIGKILL escalation, signalCode, detached, and UTF
     const bytes = Buffer.from("v1.0-你好\n", "utf8");
     const st = await C.probeCliBinary(
         () => {
-            const p = new MockChild(true);
+            const p = mockChild(true);
             queueMicrotask(() => {
                 p.stdout.write(bytes.subarray(0, 6));
                 p.stdout.write(bytes.subarray(6));
@@ -387,6 +358,81 @@ test("JSON guards, extended Driver contracts, and SharedUtils (PlanNormalizer, M
         [C.resolveModelLabel(folded, "gemini-4-neon"), C.resolveModelLabel(folded)],
         ["Gemini Neon", "Gemini Neon"],
     );
+
+    // Unified cross-driver helpers
+    deq(
+        [C.asRecord({ a: 1 }), C.asRecord([]), C.pickRecord({ a: 1, b: { x: 2 } }, "a", "b")],
+        [{ a: 1 }, undefined, { x: 2 }],
+    );
+    eq(C.createDriverCapabilities({ fork: true, mcpInjection: false }).fork, true);
+    deq(C.parseJsonSchemaOptions({ enum: ["a", "b"], enumNames: ["Alpha", "Beta"] }), [
+        { id: "a", label: "Alpha" },
+        { id: "b", label: "Beta" },
+    ]);
+    deq(C.parseJsonSchemaOptions({ items: { anyOf: [{ const: "x", title: "X" }] } }), [
+        { id: "x", label: "X" },
+    ]);
+    eq(C.parseJsonSchemaOptions({ items: { enum: ["x"] } }, { includeItems: false }).length, 0);
+    for (const [u, refresh, infer, want] of [
+        [{ inputTokens: 100, cachedTokens: 50, cacheCreationTokens: 20 }, false, false, true],
+        [{ inputTokens: 100, cachedTokens: 50, cacheCreationTokens: 0 }, false, false, false],
+        [{ inputTokens: 100, cachedTokens: 50, cacheCreationTokens: 0 }, true, false, true],
+        [{ inputTokens: 100, cachedTokens: 50 }, false, true, true],
+        [{ inputTokens: 50, cachedTokens: 50 }, false, true, false],
+    ] as const)
+        eq(Boolean(C.computePromptCacheExpiry(u, 300_000, refresh, infer)), want);
+    const prog = new C.IncrementalProgressTracker();
+    deq(
+        [
+            prog.push("c", "a"),
+            prog.push("c", "a"),
+            prog.push("c", "ab"),
+            prog.push("c", "x", false),
+        ],
+        ["a", undefined, "b", "x"],
+    );
+    prog.delete("c");
+    eq(prog.push("c", "a"), "a");
+    const rto = C.resolveTurnOptions(inst, {
+        ...ctx,
+        thread: mkTestThread("claude", { target: { instance: "local", path: "/repo" } }),
+        capabilityBoundary: {
+            executionMode: "devshell-strict",
+            workspaceScope: "project-root",
+            canSpawn: false,
+            maxDepth: 0,
+        },
+    });
+    deq(
+        [rto.executionMode, rto.approvalProfile, rto.cwd],
+        ["devshell-strict", "supervised", "/repo"],
+    );
+    eq(
+        C.buildWarmFingerprint(["a"], {
+            ...mcpBridge,
+            headers: { B: "2", A: "1", Authorization: "x" },
+        }),
+        C.buildWarmFingerprint(["a"], { ...mcpBridge, headers: { A: "1", B: "2" } }),
+    );
+    const badSp = C.spawnJsonRpcChild(
+        () => {
+            throw Object.assign(new Error("missing"), { code: "ENOENT" });
+        },
+        "missing-bin",
+        [],
+        { env: {}, rpcTimeoutMs: 100, abortGraceMs: 20 },
+    );
+    deq([badSp.ok, !badSp.ok && badSp.installed], [false, false]);
+    const okSp = C.spawnJsonRpcChild(() => mockChild(true), "ok", [], {
+        env: {},
+        rpcTimeoutMs: 100,
+        abortGraceMs: 20,
+    });
+    ok(okSp.ok);
+    const hRpc = new C.BaseWarmJsonRpcHandle(okSp.child, okSp.rpc, "Test", 20);
+    eq(hRpc.isAlive(), true);
+    hRpc.close();
+    eq(hRpc.isAlive(), false);
 });
 
 test("buildDevShellContextBlock covers disabled, strict, local-hybrid, and empty prefix modes", () => {

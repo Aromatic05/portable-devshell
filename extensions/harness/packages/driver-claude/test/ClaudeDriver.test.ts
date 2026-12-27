@@ -1,111 +1,48 @@
 import assert from "node:assert/strict";
-import { EventEmitter } from "node:events";
 import { access, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { PassThrough } from "node:stream";
 import test from "node:test";
 
 import type * as K from "@portable-devshell/harness-contracts";
 import type * as D from "@portable-devshell/harness-driver-core";
 
+import {
+    assertCacheWindow,
+    evOf,
+    FakeChildProcess as FakeProc,
+    j,
+    mkTestInst,
+    mkTestThread,
+    mkTurnCtx,
+    NOW,
+    sleep,
+    type Rec,
+} from "../../driver-core/test/TestFixtures.js";
 import * as Cl from "../src/index.js";
 
 const eq: typeof assert.equal = assert.equal;
 const deq: typeof assert.deepEqual = assert.deepEqual;
 const ok: typeof assert.ok = assert.ok;
-const NOW = "2026-01-01T00:00:00.000Z";
-type Rec = Record<string, unknown>;
-const j = <T = Rec>(s: string) => JSON.parse(s) as T;
+const ofType = evOf;
 
-class FakeProc extends EventEmitter implements D.ManagedChildProcess {
-    readonly stdin = new PassThrough();
-    readonly stdout = new PassThrough();
-    readonly stderr = new PassThrough();
-    readonly pid = 4242;
-    killed = false;
-    exitCode: number | null = null;
-    signalCode: NodeJS.Signals | null = null;
-    readonly signals: Array<NodeJS.Signals | number | undefined> = [];
-    readonly stdinLines: string[] = [];
-    private buf = "";
-
-    constructor(
-        private readonly opts?: {
-            onLine?: (msg: Rec, p: FakeProc) => void;
-            onKill?: (sig: NodeJS.Signals | number | undefined, p: FakeProc) => void;
-        },
-    ) {
-        super();
-        this.stdin.on("data", (chunk: Buffer | string) => {
-            this.buf += chunk.toString();
-            for (let i = this.buf.indexOf("\n"); i !== -1; i = this.buf.indexOf("\n")) {
-                const line = this.buf.slice(0, i);
-                this.buf = this.buf.slice(i + 1);
-                this.stdinLines.push(line);
-                if (line.trim()) this.opts?.onLine?.(JSON.parse(line) as Rec, this);
-            }
-        });
-    }
-    kill(signal?: NodeJS.Signals | number): boolean {
-        this.killed = true;
-        this.signals.push(signal);
-        this.opts?.onKill?.(signal, this);
-        return true;
-    }
-    raw(line: string): void {
-        this.stdout.write(`${line}\n`);
-    }
-    push(payload: Rec): void {
-        this.raw(JSON.stringify(payload));
-    }
-    ctrlOk(request_id: unknown, response: unknown): void {
-        this.push({
-            type: "control_response",
-            response: { subtype: "success", request_id, response },
-        });
-    }
-    ctrlErr(request_id: unknown, error: string): void {
-        this.push({ type: "control_response", response: { subtype: "error", request_id, error } });
-    }
-    finish(code: number | null = 0, signal: NodeJS.Signals | null = null): void {
-        this.exitCode = code;
-        this.signalCode = signal;
-        this.stdout.end();
-        this.stderr.end();
-        this.emit("exit", code, signal);
-        this.emit("close", code, signal);
-    }
-}
-
-const BASE_THREAD = j<K.ThreadRecord>(
-    `{"id":"thread-claude-1","sid":"abc123","projectId":"proj-1","path":"/abc123/main","origin":"user","lifecycle":"alive","runState":"running","driverInstanceId":"claude-default","driverKind":"claude","executionMode":"local-hybrid","target":{"instance":"local","path":"/tmp/workspace"},"title":"Test thread","pendingApprovalCount":0,"createdAt":"${NOW}","updatedAt":"${NOW}"}`,
-);
-const mkThread = (ov: Partial<K.ThreadRecord> = {}): K.ThreadRecord => ({ ...BASE_THREAD, ...ov });
-const mkInst = (ov: Partial<K.DriverInstanceConfig> = {}): K.DriverInstanceConfig => ({
-    ...j<K.DriverInstanceConfig>(
-        '{"id":"claude-default","name":"Claude Default","driver":"claude","enabled":true,"model":"claude-sonnet-4-5","models":["claude-sonnet-4-5"]}',
-    ),
-    ...ov,
-});
-
-function mkCtx(ov: Partial<D.DriverTurnContext> = {}) {
-    const events: D.DriverTurnEvent[] = [];
-    const approvals: D.DriverApprovalRequest[] = [];
-    const controller = new AbortController();
-    const context: D.DriverTurnContext = {
-        thread: mkThread(),
-        turnId: "turn-1",
-        inputText: "Fix the bug",
-        mode: "followUp",
-        history: [],
-        signal: controller.signal,
-        requestApproval: async (req) => (approvals.push(req), "approve"),
-        emit: (e) => void events.push(e),
+const mkThread = (ov: Partial<K.ThreadRecord> = {}): K.ThreadRecord =>
+    mkTestThread("claude", {
+        sid: "abc123",
+        path: "/abc123/main",
+        target: { instance: "local", path: "/tmp/workspace" },
+        title: "Test thread",
         ...ov,
-    };
-    return { context, events, approvals, controller };
-}
+    });
+const mkInst = (ov: Partial<K.DriverInstanceConfig> = {}): K.DriverInstanceConfig =>
+    mkTestInst("claude", {
+        name: "Claude Default",
+        model: "claude-sonnet-4-5",
+        models: ["claude-sonnet-4-5"],
+        ...ov,
+    });
+const mkCtx = (ov: Partial<D.DriverTurnContext> = {}) =>
+    mkTurnCtx(mkThread(), { inputText: "Fix the bug" }, ov);
 
 const mkDriver = (spawner: D.ProcessSpawner, ov: Partial<Cl.ClaudeDriverOptions> = {}) =>
     new Cl.ClaudeCodeDriver({
@@ -114,10 +51,14 @@ const mkDriver = (spawner: D.ProcessSpawner, ov: Partial<Cl.ClaudeDriverOptions>
         baseEnv: { PATH: "/usr/bin" },
         ...ov,
     });
-
-const ofType = <T extends D.DriverTurnEvent["type"]>(events: D.DriverTurnEvent[], type: T) =>
-    events.filter((e): e is Extract<D.DriverTurnEvent, { type: T }> => e.type === type);
-
+const onUser =
+    (fn: (p: FakeProc, m: Rec) => void): D.ProcessSpawner =>
+    () =>
+        new FakeProc({
+            onLine: (m, p) => {
+                if (m.type === "user") fn(p, m);
+            },
+        });
 const flagVal = (args: readonly string[], flag: string) => {
     const i = args.indexOf(flag);
     return i === -1 ? undefined : args[i + 1];
@@ -439,7 +380,7 @@ test("ClaudeCodeDriver handles steer across multiple result frames, text separat
         },
     });
     const turn = driver.runTurn(mkInst(), context);
-    await new Promise((r) => setTimeout(r, 20));
+    await sleep(20);
     eq(await driver.steer(context.thread.id, "Also check tests"), true);
     const res = await turn;
 
@@ -460,7 +401,7 @@ test("ClaudeCodeDriver abort sends control_request interrupt first before signal
     const driver = mkDriver(() => (procRef = new FakeProc({ onKill })), { abortGraceMs: 20 });
     const { context } = mkCtx();
     const turn = driver.runTurn(mkInst(), context);
-    await new Promise((r) => setTimeout(r, 10));
+    await sleep(10);
     await driver.abort(context.thread.id);
     eq((await turn).status, "aborted");
     const msgs = (procRef?.stdinLines ?? []).map(
@@ -576,14 +517,10 @@ test("StreamJson parseUsage, stream_usage, parseModelUsageContextWindow, control
             '{"type":"result","subtype":"success","session_id":"sess-rl-1","result":"Analyzed images","usage":{"input_tokens":1200,"output_tokens":340,"cache_read_input_tokens":500,"cache_creation_input_tokens":250},"modelUsage":{"claude-haiku-4-5":{"contextWindow":200000},"claude-sonnet-4-6":{"contextWindow":1000000}}}',
         ];
         const driver = mkDriver(
-            () =>
-                new FakeProc({
-                    onLine: (m, p) => {
-                        if (m.type !== "user") return;
-                        frames.forEach((f) => p.raw(f));
-                        p.finish(0);
-                    },
-                }),
+            onUser((p) => {
+                frames.forEach((f) => p.raw(f));
+                p.finish(0);
+            }),
         );
         const attachments: readonly K.AttachmentRecord[] = [
             j<K.AttachmentRecord>(
@@ -713,7 +650,7 @@ test("ClaudeCodeDriver devshell-strict + full-auto auto-allows bridge MCP & help
                 onLine: (msg, p) => {
                     if (msg.type === "user") {
                         for (const [request_id, tool_name, input] of reqs) {
-                            p.push({
+                            p.send({
                                 type: "control_request",
                                 request_id,
                                 request: { subtype: "can_use_tool", tool_name, input },
@@ -935,19 +872,15 @@ test("ClaudeCodeDriver reuses warm persistent process across turns and cleans up
         [true, true],
     ] as const) {
         const readOnlyDrv = mkDriver(
-            () =>
-                new FakeProc({
-                    onLine: (m, p) => {
-                        if (m.type !== "user") return;
-                        p.raw(
-                            '{"type":"system","subtype":"init","session_id":"read-hit-sess","model":"claude-sonnet-4-6"}',
-                        );
-                        p.raw(
-                            '{"type":"result","subtype":"success","session_id":"read-hit-sess","result":"Hit","usage":{"input_tokens":100,"cache_read_input_tokens":400,"cache_creation_input_tokens":0,"output_tokens":10}}',
-                        );
-                    },
-                    onKill: (_s, p) => p.finish(0),
-                }),
+            onUser((p) => {
+                p.raw(
+                    '{"type":"system","subtype":"init","session_id":"read-hit-sess","model":"claude-sonnet-4-6"}',
+                );
+                p.raw(
+                    '{"type":"result","subtype":"success","session_id":"read-hit-sess","result":"Hit","usage":{"input_tokens":100,"cache_read_input_tokens":400,"cache_creation_input_tokens":0,"output_tokens":10}}',
+                );
+                p.finish(0);
+            }),
         );
         const rCtx = mkCtx({
             turnId: `t-rh-${String(refreshOnRead)}`,
@@ -955,8 +888,10 @@ test("ClaudeCodeDriver reuses warm persistent process across turns and cleans up
             refreshPromptCacheTtlOnRead: refreshOnRead,
         });
         const rRes = await readOnlyDrv.runTurn(mkInst(), rCtx.context);
-        eq(rRes.status, "completed");
-        eq(Boolean(rRes.tokenUsage?.promptCacheExpiresAt), expectExp);
+        deq(
+            [rRes.status, Boolean(rRes.tokenUsage?.promptCacheExpiresAt)],
+            ["completed", expectExp],
+        );
         await readOnlyDrv.dispose();
     }
 });
@@ -979,14 +914,10 @@ test("ClaudeCodeDriver emits plan_updated from TodoWrite/TaskCreate/TaskUpdate a
         '{"type":"result","subtype":"success","session_id":"plan-prog-claude-1","result":"All done"}',
     ];
     const driver = mkDriver(
-        () =>
-            new FakeProc({
-                onLine: (m, p) => {
-                    if (m.type !== "user") return;
-                    frames.forEach((f) => p.raw(f));
-                    p.finish(0);
-                },
-            }),
+        onUser((p) => {
+            frames.forEach((f) => p.raw(f));
+            p.finish(0);
+        }),
     );
     const { context, events } = mkCtx({
         approvalProfile: "full-auto",
@@ -1023,15 +954,6 @@ test("ClaudeCodeDriver emits plan_updated from TodoWrite/TaskCreate/TaskUpdate a
 });
 
 test("ClaudeCodeDriver cache TTL inference, rateLimitResetAt, compactConversation, and forkSession", async () => {
-    const onUser =
-        (fn: (p: FakeProc, m: Rec) => void): D.ProcessSpawner =>
-        () =>
-            new FakeProc({
-                onLine: (m, p) => {
-                    if (m.type === "user") fn(p, m);
-                },
-            });
-
     for (const [label, extraEnv, createTok, expectedTtl] of [
         ["api key -> 5m TTL", { ANTHROPIC_API_KEY: "sk-ant" }, 120, 300_000],
         ["subscription -> 60m TTL", {}, 120, 3_600_000],
@@ -1057,10 +979,7 @@ test("ClaudeCodeDriver cache TTL inference, rateLimitResetAt, compactConversatio
                 [undefined, undefined],
                 label,
             );
-        else {
-            const d = Date.parse(ev?.promptCacheExpiresAt ?? "") - before;
-            ok(d >= expectedTtl - 5_000 && d <= expectedTtl + 10_000, label);
-        }
+        else assertCacheWindow(ev?.promptCacheExpiresAt, before, expectedTtl);
         await drv.dispose();
     }
 
@@ -1169,21 +1088,13 @@ test("ClaudeCodeDriver cache TTL inference, rateLimitResetAt, compactConversatio
 
 test("ClaudeCodeDriver emits thread_title_updated and supports generateText", async () => {
     const titleDrv = mkDriver(
-        () =>
-            new FakeProc({
-                onLine: (m, p) => {
-                    if (m.type !== "user") return;
-                    p.raw('{"type":"custom-title","customTitle":"  Refactor auth middleware  "}');
-                    p.raw('{"type":"summary","summary":"Auth middleware summary"}');
-                    p.raw(
-                        '{"type":"system","subtype":"session_title","title":"System title update"}',
-                    );
-                    p.raw(
-                        '{"type":"result","subtype":"success","session_id":"s-title","result":"done"}',
-                    );
-                    p.finish(0);
-                },
-            }),
+        onUser((p) => {
+            p.raw('{"type":"custom-title","customTitle":"  Refactor auth middleware  "}');
+            p.raw('{"type":"summary","summary":"Auth middleware summary"}');
+            p.raw('{"type":"system","subtype":"session_title","title":"System title update"}');
+            p.raw('{"type":"result","subtype":"success","session_id":"s-title","result":"done"}');
+            p.finish(0);
+        }),
     );
     const { context, events } = mkCtx();
     eq((await titleDrv.runTurn(mkInst(), context)).status, "completed");

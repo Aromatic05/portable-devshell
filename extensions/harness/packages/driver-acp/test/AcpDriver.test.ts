@@ -1,12 +1,10 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { EventEmitter } from "node:events";
 import { accessSync, constants as fsConstants } from "node:fs";
 import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { PassThrough } from "node:stream";
 import test from "node:test";
 
 import type {
@@ -20,15 +18,24 @@ import {
     isRecord,
     StdioJsonRpcClient,
     terminateChildProcess,
-    type DriverApprovalRequest,
     type DriverMcpInjection,
     type DriverTurnContext,
-    type DriverTurnEvent,
     type DriverUserInputRequest,
-    type ManagedChildProcess,
     type ProcessSpawner,
 } from "@portable-devshell/harness-driver-core";
 
+import {
+    assertCacheWindow,
+    evOf,
+    FakeChildProcess,
+    mkTestInst,
+    mkTestThread,
+    mkTurnCtx,
+    NOW,
+    sleep,
+    stripCacheExp,
+    type Rec,
+} from "../../driver-core/test/TestFixtures.js";
 import {
     ACP_DRIVER_CAPABILITIES,
     ACP_PROTOCOL_VERSION,
@@ -43,16 +50,13 @@ import {
     readAgySessionContextWindow,
 } from "../src/AcpDriver.js";
 
-type Rec = Record<string, unknown>;
 type RpcCall = { method: string; params: Rec };
 const eq: typeof assert.equal = assert.equal;
 const deq: typeof assert.deepEqual = assert.deepEqual;
 const ok: typeof assert.ok = assert.ok;
 const { match, doesNotMatch: noMatch } = assert;
-const NOW = "2026-01-01T00:00:00.000Z";
 const AGY_MODES = ["default", "plan", "auto_edit", "auto"];
 const ALL_EFFORTS = ["none", "low", "medium", "high", "xhigh", "max"];
-const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const BASE_MCP: DriverMcpInjection = {
     endpointUrl: "http://127.0.0.1:4555/mcp",
     bearerToken: "tok",
@@ -110,44 +114,16 @@ const assertAll = (text: string, yes: readonly RegExp[], no: readonly RegExp[] =
     for (const p of no) noMatch(text, p);
 };
 
-class FakeProcess extends EventEmitter implements ManagedChildProcess {
-    readonly stdin = new PassThrough();
-    readonly stdout = new PassThrough();
-    readonly stderr = new PassThrough();
-    readonly pid = 6262;
-    killed = false;
-    exitCode: number | null = null;
-    private buf = "";
-
-    constructor(private readonly onMsg?: (msg: Rec, proc: FakeProcess) => void) {
-        super();
-        this.stdin.on("data", (chunk: Buffer | string) => {
-            this.buf += chunk.toString();
-            for (let i = this.buf.indexOf("\n"); i !== -1; i = this.buf.indexOf("\n")) {
-                const line = this.buf.slice(0, i).trim();
-                this.buf = this.buf.slice(i + 1);
-                if (line) this.onMsg?.(JSON.parse(line) as Rec, this);
-            }
+class FakeProcess extends FakeChildProcess {
+    constructor(onMsg?: (msg: Rec, proc: FakeProcess) => void) {
+        super({
+            pid: 6262,
+            exitOnAnyKill: true,
+            onLine: onMsg ? (m, p) => onMsg(m, p as FakeProcess) : undefined,
         });
-    }
-
-    kill(signal?: NodeJS.Signals | number) {
-        this.killed = true;
-        this.finish(null, typeof signal === "string" ? signal : "SIGTERM");
-        return true;
-    }
-    send(p: Rec) {
-        this.stdout.write(`${JSON.stringify(p)}\n`);
-    }
-    reply(id: unknown, result: unknown) {
-        this.send({ jsonrpc: "2.0", id, result });
     }
     upd(sid: string, sessionUpdate: string, rest: Rec = {}) {
-        this.send({
-            jsonrpc: "2.0",
-            method: "session/update",
-            params: { sessionId: sid, update: { sessionUpdate, ...rest } },
-        });
+        this.notify("session/update", { sessionId: sid, update: { sessionUpdate, ...rest } });
     }
     tcu(sid: string, toolCallId: string, rest: Rec = {}) {
         this.upd(sid, "tool_call_update", { toolCallId, ...rest });
@@ -156,20 +132,7 @@ class FakeProcess extends EventEmitter implements ManagedChildProcess {
         this.upd(sid, "agent_message_chunk", { content: { type: "text", text } });
     }
     perm(id: string, sid: string, toolCall: Rec, options: Rec[]) {
-        this.send({
-            jsonrpc: "2.0",
-            id,
-            method: "session/request_permission",
-            params: { sessionId: sid, toolCall, options },
-        });
-    }
-    finish(code: number | null = 0, signal: NodeJS.Signals | null = null) {
-        if (this.exitCode !== null && code !== null) return;
-        this.exitCode = code;
-        this.stdout.end();
-        this.stderr.end();
-        this.emit("exit", code, signal);
-        this.emit("close", code, signal);
+        this.req(id, "session/request_permission", { sessionId: sid, toolCall, options });
     }
 }
 
@@ -257,33 +220,10 @@ function mockAcp(cfg: MockCfg = {}): ProcessSpawner {
     };
 }
 
-const mkThread = (ov: Partial<ThreadRecord> = {}): ThreadRecord => ({
-    id: "thread-acp-1",
-    sid: "acp001",
-    projectId: "proj-1",
-    path: "/acp001/main",
-    origin: "user",
-    lifecycle: "alive",
-    runState: "running",
-    driverInstanceId: "acp-default",
-    driverKind: "acp",
-    executionMode: "local-hybrid",
-    target: { instance: "local", path: "/tmp/acp-workspace" },
-    title: "ACP thread",
-    pendingApprovalCount: 0,
-    createdAt: NOW,
-    updatedAt: NOW,
-    ...ov,
-});
-const mkInst = (ov: Partial<DriverInstanceConfig> = {}): DriverInstanceConfig => ({
-    id: "acp-default",
-    name: "Generic ACP Agent",
-    driver: "acp",
-    enabled: true,
-    command: "opencode",
-    args: ["acp"],
-    ...ov,
-});
+const mkThread = (ov: Partial<ThreadRecord> = {}): ThreadRecord =>
+    mkTestThread("acp", { title: "ACP thread", ...ov });
+const mkInst = (ov: Partial<DriverInstanceConfig> = {}): DriverInstanceConfig =>
+    mkTestInst("acp", { name: "Generic ACP Agent", command: "opencode", args: ["acp"], ...ov });
 const agyInst = (ov: Partial<DriverInstanceConfig> = {}) =>
     mkInst({ command: "agy", args: ["acp"], ...ov });
 const mkDriver = (
@@ -296,19 +236,11 @@ async function runOn(
     ctxOv: Partial<DriverTurnContext> = {},
     inst: DriverInstanceConfig = mkInst(),
 ) {
-    const events: DriverTurnEvent[] = [];
-    const approvals: DriverApprovalRequest[] = [];
-    const context: DriverTurnContext = {
-        thread: mkThread(),
-        turnId: "turn-acp-1",
-        inputText: "Inspect project files",
-        mode: "followUp",
-        history: [],
-        requestApproval: async (req) => (approvals.push(req), "approve"),
-        emit: (e) => events.push(e),
-        signal: new AbortController().signal,
-        ...ctxOv,
-    };
+    const { context, events, approvals } = mkTurnCtx(
+        mkThread(),
+        { turnId: "turn-acp-1", inputText: "Inspect project files" },
+        ctxOv,
+    );
     return { res: await driver.runTurn(inst, context), events, approvals };
 }
 async function runAcp(
@@ -320,10 +252,11 @@ async function runAcp(
     const driver = mkDriver(spawner, drvOpts);
     return { ...(await runOn(driver, ctxOv, inst)), driver };
 }
-const evOf = <T extends DriverTurnEvent["type"]>(events: readonly DriverTurnEvent[], type: T) =>
-    events.filter((e): e is Extract<DriverTurnEvent, { type: T }> => e.type === type);
-const hasNotice = (events: readonly DriverTurnEvent[], level: string, text: string) =>
-    events.some((e) => e.type === "notice" && e.level === level && e.text.includes(text));
+const hasNotice = (
+    events: readonly { type: string; level?: string; text?: string }[],
+    level: string,
+    text: string,
+) => events.some((e) => e.type === "notice" && e.level === level && e.text?.includes(text));
 const promptText = (msg: Rec) =>
     (msg.params as { prompt?: Array<{ text?: string }> }).prompt?.[0]?.text ?? "";
 async function mkTmp(t: test.TestContext, prefix: string) {
@@ -402,10 +335,8 @@ test("AcpDriver runs standard ACP handshake, injects mcpServers, streams updates
             headers: { "X-Scope": "thread-acp-1" },
         },
     });
-    const { promptCacheExpiresAt: resExp, ...resUsage } = res.tokenUsage ?? {};
-    ok(resExp && Number.isFinite(Date.parse(resExp)));
     deq(
-        [res.status, res.externalSessionId, res.assistantText, resUsage],
+        [res.status, res.externalSessionId, res.assistantText, stripCacheExp(res.tokenUsage)],
         ["completed", "acp-sess-101", "README reviewed.", { inputTokens: 88, outputTokens: 22 }],
     );
     deq(methods(calls), ["initialize", "session/new", "session/prompt"]);
@@ -1570,19 +1501,8 @@ test("AcpDriver routes ask_question (interaction_*) and elicitation/create throu
         { action: "accept", content: { answer: "prod" } },
         { action: "cancel" },
     ]);
-    const tokEvs = evOf(events, "token_usage");
-    eq(tokEvs.length, 1);
-    ok(
-        tokEvs[0]?.promptCacheExpiresAt &&
-            Number.isFinite(Date.parse(tokEvs[0].promptCacheExpiresAt)),
-    );
-    deq(
-        tokEvs.map(({ promptCacheExpiresAt: _e, ...rest }) => rest),
-        [{ type: "token_usage", ...tok }],
-    );
-    const { promptCacheExpiresAt: tokExp, ...tokRes } = res.tokenUsage ?? {};
-    ok(tokExp && Number.isFinite(Date.parse(tokExp)));
-    deq(tokRes, tok);
+    deq(evOf(events, "token_usage").map(stripCacheExp), [{ type: "token_usage", ...tok }]);
+    deq(stripCacheExp(res.tokenUsage), tok);
 });
 
 test("AcpDriver streams deduplicated incremental tool_progress deltas and emits plan_updated from plan updates and update_steps", async () => {
@@ -1801,222 +1721,171 @@ test("AcpDriver handles ACP usage_update used/size contextWindow reporting and p
         warmProcessIdleTtlMs: 0,
     });
     eq(res.status, "completed");
-    const cwEvs = evOf(events, "token_usage");
-    eq(cwEvs.length, 1);
-    ok(
-        cwEvs[0]?.promptCacheExpiresAt &&
-            Number.isFinite(Date.parse(cwEvs[0].promptCacheExpiresAt)),
-    );
-    deq(
-        cwEvs.map(({ promptCacheExpiresAt: _e, ...rest }) => rest),
-        [{ type: "token_usage", inputTokens: 42000, outputTokens: 0, contextWindow: 512000 }],
-    );
-    const { promptCacheExpiresAt: cwExp, ...cwRes } = res.tokenUsage ?? {};
-    ok(cwExp && Number.isFinite(Date.parse(cwExp)));
-    deq(cwRes, { inputTokens: 42000, outputTokens: 0 });
+    deq(evOf(events, "token_usage").map(stripCacheExp), [
+        { type: "token_usage", inputTokens: 42000, outputTokens: 0, contextWindow: 512000 },
+    ]);
+    deq(stripCacheExp(res.tokenUsage), { inputTokens: 42000, outputTokens: 0 });
     const discovered = evOf(events, "driver_metadata_discovered").find(
         (e) => e.models !== undefined,
     );
-    ok(discovered?.models);
-    eq(discovered.models[0]?.id, "gemini-4-custom");
-    eq(discovered.models[0]?.contextWindow, 512000);
+    deq(
+        [discovered?.models?.[0]?.id, discovered?.models?.[0]?.contextWindow],
+        ["gemini-4-custom", 512000],
+    );
     await driver.dispose();
 });
 
 test("AcpDriver pauses idle timeout during in-flight tools and background subagents but still times out truly silent hangs", async () => {
-    const subSpawner = mockAcp({
-        sid: "acp-idle-sub",
-        onPrompt: (msg, p, st) => {
-            p.upd(
-                st.sid,
-                "tool_call",
-                tcObj("tc-sub", "Running invoke_subagent", {
-                    Role: "Reviewer",
-                    TypeName: "research",
-                }),
-            );
-            p.tcu(st.sid, "tc-sub", {
-                status: "completed",
-                rawOutput: JSON.stringify({ conversationId: "sub-1" }),
-            });
-            setTimeout(() => {
-                p.msg(st.sid, "Subagent finished.");
-                p.reply(msg.id, { stopReason: "end_turn" });
-            }, 130);
-            return true;
-        },
-    });
-    const rSub = await runAcp(subSpawner, {}, agyInst(), {
-        promptIdleTimeoutMs: 55,
-        promptMaxTimeoutMs: 2_000,
-        warmProcessIdleTtlMs: 0,
-    });
-    eq(rSub.res.status, "completed");
-    eq(rSub.res.assistantText, "Subagent finished.");
-    await rSub.driver.dispose();
-
-    // Regular in-flight tool pauses idle timeout while running, then resumes idle timer on completion
-    const inflightSpawner = mockAcp({
-        sid: "acp-idle-inflight",
-        onPrompt: (msg, p, st) => {
-            p.upd(st.sid, "tool_call", tcObj("tc-slow", "Running ds_event_wait"));
-            setTimeout(() => {
-                p.tcu(st.sid, "tc-slow", { status: "completed", rawOutput: "ok" });
-                p.msg(st.sid, "Wait resolved.");
-                p.reply(msg.id, { stopReason: "end_turn" });
-            }, 130);
-            return true;
-        },
-    });
-    const rInflight = await runAcp(inflightSpawner, {}, agyInst(), {
-        promptIdleTimeoutMs: 55,
-        promptMaxTimeoutMs: 2_000,
-        warmProcessIdleTtlMs: 0,
-    });
-    eq(rInflight.res.status, "completed");
-    eq(rInflight.res.assistantText, "Wait resolved.");
-    await rInflight.driver.dispose();
-
-    // Failed invoke_subagent must NOT disable idle timeout for the remainder of the turn
-    const failedSubSpawner = mockAcp({
-        sid: "acp-idle-failed-sub",
-        onPrompt: (_msg, p, st) => {
-            p.upd(
-                st.sid,
-                "tool_call",
-                tcObj("tc-sub-fail", "Running invoke_subagent", { Role: "Denied" }),
-            );
-            p.tcu(st.sid, "tc-sub-fail", { status: "failed", rawOutput: "permission denied" });
-            return true;
-        },
-    });
-    const rFailedSub = await runAcp(failedSubSpawner, {}, agyInst(), {
-        promptIdleTimeoutMs: 55,
-        promptMaxTimeoutMs: 2_000,
-        abortGraceMs: 15,
-        warmProcessIdleTtlMs: 0,
-    });
-    eq(rFailedSub.res.status, "failed");
-    match(rFailedSub.res.error ?? "", /idle timed out/u);
-    await rFailedSub.driver.dispose();
-
-    const silentSpawner = mockAcp({
-        sid: "acp-idle-hang",
-        onPrompt: () => true,
-    });
-    const rHang = await runAcp(silentSpawner, {}, agyInst(), {
-        promptIdleTimeoutMs: 55,
-        promptMaxTimeoutMs: 2_000,
-        abortGraceMs: 15,
-        warmProcessIdleTtlMs: 0,
-    });
-    eq(rHang.res.status, "failed");
-    match(rHang.res.error ?? "", /idle timed out/u);
-    await rHang.driver.dispose();
+    const cases: ReadonlyArray<[string, MockCfg["onPrompt"], "completed" | "failed", string]> = [
+        [
+            "acp-idle-sub",
+            (msg, p, st) => {
+                p.upd(
+                    st.sid,
+                    "tool_call",
+                    tcObj("tc-sub", "Running invoke_subagent", {
+                        Role: "Reviewer",
+                        TypeName: "research",
+                    }),
+                );
+                p.tcu(st.sid, "tc-sub", {
+                    status: "completed",
+                    rawOutput: '{"conversationId":"sub-1"}',
+                });
+                setTimeout(
+                    () => (
+                        p.msg(st.sid, "Subagent finished."),
+                        p.reply(msg.id, { stopReason: "end_turn" })
+                    ),
+                    130,
+                );
+                return true;
+            },
+            "completed",
+            "Subagent finished.",
+        ],
+        [
+            "acp-idle-inflight",
+            (msg, p, st) => {
+                p.upd(st.sid, "tool_call", tcObj("tc-slow", "Running ds_event_wait"));
+                setTimeout(() => {
+                    p.tcu(st.sid, "tc-slow", { status: "completed", rawOutput: "ok" });
+                    p.msg(st.sid, "Wait resolved.");
+                    p.reply(msg.id, { stopReason: "end_turn" });
+                }, 130);
+                return true;
+            },
+            "completed",
+            "Wait resolved.",
+        ],
+        [
+            "acp-idle-failed-sub",
+            (_msg, p, st) => {
+                p.upd(
+                    st.sid,
+                    "tool_call",
+                    tcObj("tc-sub-fail", "Running invoke_subagent", { Role: "Denied" }),
+                );
+                p.tcu(st.sid, "tc-sub-fail", { status: "failed", rawOutput: "permission denied" });
+                return true;
+            },
+            "failed",
+            "idle timed out",
+        ],
+        ["acp-idle-hang", () => true, "failed", "idle timed out"],
+    ];
+    for (const [sid, onPrompt, expStatus, expText] of cases) {
+        const r = await runAcp(mockAcp({ sid, onPrompt }), {}, agyInst(), {
+            promptIdleTimeoutMs: 55,
+            promptMaxTimeoutMs: 2_000,
+            abortGraceMs: 15,
+            warmProcessIdleTtlMs: 0,
+        });
+        eq(r.res.status, expStatus, sid);
+        if (expStatus === "completed") eq(r.res.assistantText, expText, sid);
+        else match(r.res.error ?? "", new RegExp(expText, "u"), sid);
+        await r.driver.dispose();
+    }
 });
 
-test("AcpDriver preserves usage_update context fill and parses cachedReadTokens from PromptResponse", async () => {
-    const spawner = mockAcp({
-        sid: "acp-usage-cache",
-        onPrompt: (msg, p, st) => {
-            p.upd(st.sid, "usage_update", { used: 433_721, size: 512_000 });
-            p.msg(st.sid, "Done.");
-            p.reply(msg.id, {
-                stopReason: "end_turn",
-                usage: {
-                    inputTokens: 23_967,
-                    outputTokens: 6_826,
-                    cachedReadTokens: 1_772_136,
-                    cachedWriteTokens: 0,
+test("AcpDriver preserves usage_update context fill and parses cachedReadTokens (including 0) from PromptResponse", async () => {
+    const runUsage = async (sid: string, upd: Rec, usage: Rec) => {
+        const r = await runAcp(
+            mockAcp({
+                sid,
+                onPrompt: (msg, p, st) => {
+                    p.upd(st.sid, "usage_update", upd);
+                    p.msg(st.sid, "Done.");
+                    p.reply(msg.id, { stopReason: "end_turn", usage });
+                    return true;
                 },
-            });
-            return true;
+            }),
+            {},
+            agyInst(),
+            { warmProcessIdleTtlMs: 0 },
+        );
+        await r.driver.dispose();
+        return { res: r.res, last: evOf(r.events, "token_usage").at(-1) };
+    };
+    const r1 = await runUsage(
+        "acp-usage-cache",
+        { used: 433_721, size: 512_000 },
+        {
+            inputTokens: 23_967,
+            outputTokens: 6_826,
+            cachedReadTokens: 1_772_136,
+            cachedWriteTokens: 0,
         },
-    });
-    const { res, events, driver } = await runAcp(spawner, {}, agyInst(), {
-        warmProcessIdleTtlMs: 0,
-    });
-    eq(res.status, "completed");
-    // Turn billable usage includes cachedReadTokens inside inputTokens
-    eq(res.tokenUsage?.inputTokens, 23_967 + 1_772_136);
-    eq(res.tokenUsage?.cachedTokens, 1_772_136);
-    eq(res.tokenUsage?.outputTokens, 6_826);
-
-    // Final token_usage event keeps authoritative usage_update context occupancy (433,721 / 512,000)
-    // and projects the ~99% cache hit ratio onto it rather than clobbering with 23,967.
-    const usageEvs = evOf(events, "token_usage");
-    const last = usageEvs[usageEvs.length - 1];
-    ok(last);
-    eq(last.inputTokens, 433_721);
-    eq(last.contextWindow, 512_000);
-    eq(last.outputTokens, 6_826);
-    ok(
-        last.cachedTokens !== undefined &&
-            last.cachedTokens > 420_000 &&
-            last.cachedTokens <= 433_721,
     );
-    await driver.dispose();
-});
+    deq(
+        [
+            r1.res.status,
+            r1.res.tokenUsage?.inputTokens,
+            r1.res.tokenUsage?.cachedTokens,
+            r1.res.tokenUsage?.outputTokens,
+        ],
+        ["completed", 23_967 + 1_772_136, 1_772_136, 6_826],
+    );
+    deq(
+        [r1.last?.inputTokens, r1.last?.contextWindow, r1.last?.outputTokens],
+        [433_721, 512_000, 6_826],
+    );
+    ok(
+        r1.last?.cachedTokens !== undefined &&
+            r1.last.cachedTokens > 420_000 &&
+            r1.last.cachedTokens <= 433_721,
+    );
 
-test("AcpDriver emits cachedTokens: 0 when PromptResponse reports cachedReadTokens: 0 after usage_update", async () => {
-    const spawner = mockAcp({
-        sid: "acp-usage-cache-zero",
-        onPrompt: (msg, p, st) => {
-            p.upd(st.sid, "usage_update", {
-                used: 120_000,
-                size: 512_000,
-                cachedReadTokens: 90_000,
-            });
-            p.msg(st.sid, "Cache miss turn.");
-            p.reply(msg.id, {
-                stopReason: "end_turn",
-                usage: {
-                    inputTokens: 120_000,
-                    outputTokens: 1_200,
-                    cachedReadTokens: 0,
-                    cachedWriteTokens: 0,
-                },
-            });
-            return true;
-        },
-    });
-    const { res, events, driver } = await runAcp(spawner, {}, agyInst(), {
-        warmProcessIdleTtlMs: 0,
-    });
-    eq(res.status, "completed");
-    eq(res.tokenUsage?.cachedTokens, 0);
-    const usageEvs = evOf(events, "token_usage");
-    const last = usageEvs[usageEvs.length - 1];
-    ok(last);
-    eq(last.inputTokens, 120_000);
-    eq(last.cachedTokens, 0);
-    await driver.dispose();
+    const r2 = await runUsage(
+        "acp-usage-cache-zero",
+        { used: 120_000, size: 512_000, cachedReadTokens: 90_000 },
+        { inputTokens: 120_000, outputTokens: 1_200, cachedReadTokens: 0, cachedWriteTokens: 0 },
+    );
+    deq(
+        [
+            r2.res.status,
+            r2.res.tokenUsage?.cachedTokens,
+            r2.last?.inputTokens,
+            r2.last?.cachedTokens,
+        ],
+        ["completed", 0, 120_000, 0],
+    );
 });
 
 test("AcpDriver reads authoritative agy effective contextWindow from gen_metadata SQLite protobuf and emits promptCacheExpiresAt", async (t) => {
-    const encVarint = (n: number): number[] => {
+    const encV = (n: number): number[] => {
         const out: number[] = [];
-        let v = BigInt(n);
-        while (v >= 0x80n) {
+        for (let v = BigInt(n); ; v >>= 7n) {
+            if (v < 0x80n) return [...out, Number(v)];
             out.push(Number((v & 0x7fn) | 0x80n));
-            v >>= 7n;
         }
-        out.push(Number(v));
-        return out;
     };
-    const pbVarintField = (field: number, val: number) =>
-        Buffer.from([...encVarint((field << 3) | 0), ...encVarint(val)]);
-    const pbBytesField = (field: number, payload: Buffer) =>
-        Buffer.concat([
-            Buffer.from([...encVarint((field << 3) | 2), ...encVarint(payload.length)]),
-            payload,
-        ]);
-
-    // Encode f1 (chat_model) -> f9 (start) -> f10 (context_window_metadata) -> f4 (max_context_tokens = 512000)
-    const f10 = Buffer.concat([pbVarintField(1, 42_000), pbVarintField(4, 512_000)]);
-    const f9 = Buffer.concat([pbVarintField(2, 12345), pbBytesField(10, f10)]);
-    const f1 = Buffer.concat([pbBytesField(2, Buffer.from("noise")), pbBytesField(9, f9)]);
-    const blob = pbBytesField(1, f1);
+    const pbV = (f: number, val: number) => Buffer.from([...encV((f << 3) | 0), ...encV(val)]);
+    const pbB = (f: number, p: Buffer) =>
+        Buffer.concat([Buffer.from([...encV((f << 3) | 2), ...encV(p.length)]), p]);
+    const f10 = Buffer.concat([pbV(1, 42_000), pbV(4, 512_000)]);
+    const f9 = Buffer.concat([pbV(2, 12345), pbB(10, f10)]);
+    const blob = pbB(1, Buffer.concat([pbB(2, Buffer.from("noise")), pbB(9, f9)]));
 
     const fakeHome = await mkTmp(t, "devshell-agy-home-");
     const convDir = join(fakeHome, ".gemini", "antigravity-cli", "conversations");
@@ -2027,27 +1896,30 @@ test("AcpDriver reads authoritative agy effective contextWindow from gen_metadat
     db.prepare("INSERT INTO gen_metadata (idx, data) VALUES (?, ?)").run(1, blob);
     db.close();
 
-    eq(readAgySessionContextWindow(sid, ["acp"], fakeHome), 512_000);
-    eq(readAgySessionContextWindow("missing-sess", ["acp"], fakeHome), undefined);
-    eq(readAgySessionContextWindow("../escape", ["acp"], fakeHome), undefined);
+    deq(
+        [
+            readAgySessionContextWindow(sid, ["acp"], fakeHome),
+            readAgySessionContextWindow("missing-sess", ["acp"], fakeHome),
+            readAgySessionContextWindow("../escape", ["acp"], fakeHome),
+        ],
+        [512_000, undefined, undefined],
+    );
 
     const before = Date.now();
-    const spawner = mockAcp({
-        init: agyInit({ sessionCapabilities: { resume: {} } }),
-        sid,
-        onPrompt: (msg, p, st) => {
-            // agy ACP usage_update reports raw 1,048,576; live gen_metadata 512,000 must override it!
-            p.upd(st.sid, "usage_update", { used: 88_000, size: 1_048_576 });
-            p.msg(st.sid, "Effective context verified.");
-            p.reply(msg.id, {
-                stopReason: "end_turn",
-                usage: { inputTokens: 4_000, outputTokens: 500, cachedReadTokens: 84_000 },
-            });
-            return true;
-        },
-    });
     const { res, events, driver } = await runAcp(
-        spawner,
+        mockAcp({
+            init: agyInit({ sessionCapabilities: { resume: {} } }),
+            sid,
+            onPrompt: (msg, p, st) => {
+                p.upd(st.sid, "usage_update", { used: 88_000, size: 1_048_576 });
+                p.msg(st.sid, "Effective context verified.");
+                p.reply(msg.id, {
+                    stopReason: "end_turn",
+                    usage: { inputTokens: 4_000, outputTokens: 500, cachedReadTokens: 84_000 },
+                });
+                return true;
+            },
+        }),
         { thread: mkThread({ externalSessionId: sid }) },
         agyInst(),
         { baseEnv: { PATH: "/usr/bin", HOME: fakeHome }, warmProcessIdleTtlMs: 0 },
@@ -2057,9 +1929,7 @@ test("AcpDriver reads authoritative agy effective contextWindow from gen_metadat
     ok(uEvs.length >= 1);
     for (const ev of uEvs) {
         eq(ev.contextWindow, 512_000);
-        ok(ev.promptCacheExpiresAt);
-        const delta = Date.parse(ev.promptCacheExpiresAt!) - before;
-        ok(delta >= 4 * 60_000 && delta <= 6 * 60_000, `unexpected cache expiry delta ${delta}`);
+        assertCacheWindow(ev.promptCacheExpiresAt, before, 300_000);
     }
     const cwDisc = evOf(events, "driver_metadata_discovered").filter(
         (e) => e.contextWindow !== undefined,

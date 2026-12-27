@@ -1,6 +1,4 @@
 import assert from "node:assert/strict";
-import { EventEmitter } from "node:events";
-import { PassThrough } from "node:stream";
 import test from "node:test";
 
 import type {
@@ -10,69 +8,38 @@ import type {
     ThreadRecord,
 } from "@portable-devshell/harness-contracts";
 import type {
-    DriverApprovalRequest,
     DriverMcpInjection,
     DriverTurnContext,
-    DriverTurnEvent,
     DriverUserInputRequest,
-    ManagedChildProcess,
     ProcessSpawner,
 } from "@portable-devshell/harness-driver-core";
 
+import {
+    evOf,
+    FakeChildProcess,
+    j,
+    mkTestInst,
+    mkTestThread,
+    mkTurnCtx,
+    NOW,
+    sleep,
+    stripCacheExp,
+    type Rec,
+} from "../../driver-core/test/TestFixtures.js";
 import * as X from "../src/index.js";
 
 const eq: typeof assert.equal = assert.equal;
 const deq: typeof assert.deepEqual = assert.deepEqual;
 const ok: typeof assert.ok = assert.ok;
-const NOW = "2026-01-01T00:00:00.000Z";
-type Rec = Record<string, unknown>;
-const j = <T = Rec>(s: string) => JSON.parse(s) as T;
+const ofType = evOf;
 
-class FakeProc extends EventEmitter implements ManagedChildProcess {
-    readonly stdin = new PassThrough();
-    readonly stdout = new PassThrough();
-    readonly stderr = new PassThrough();
-    readonly pid = 5151;
-    killed = false;
-    exitCode: number | null = null;
-    signalCode: NodeJS.Signals | null = null;
-    readonly signals: Array<NodeJS.Signals | number | undefined> = [];
-    private buf = "";
-
-    constructor(private readonly onMsg?: (msg: Rec, p: FakeProc) => void) {
-        super();
-        this.stdin.on("data", (chunk: Buffer | string) => {
-            this.buf += chunk.toString();
-            for (let i = this.buf.indexOf("\n"); i !== -1; i = this.buf.indexOf("\n")) {
-                const line = this.buf.slice(0, i).trim();
-                this.buf = this.buf.slice(i + 1);
-                if (line) this.onMsg?.(JSON.parse(line) as Rec, this);
-            }
+class FakeProc extends FakeChildProcess {
+    constructor(onMsg?: (msg: Rec, p: FakeProc) => void) {
+        super({
+            pid: 5151,
+            exitOnAnyKill: true,
+            onLine: onMsg ? (m, p) => onMsg(m, p as FakeProc) : undefined,
         });
-    }
-    kill(signal?: NodeJS.Signals | number): boolean {
-        this.killed = true;
-        this.signals.push(signal);
-        this.finish(null, typeof signal === "string" ? signal : "SIGTERM");
-        return true;
-    }
-    raw(line: string): void {
-        this.stdout.write(`${line}\n`);
-    }
-    send(payload: Rec): void {
-        this.raw(JSON.stringify(payload));
-    }
-    reply(id: unknown, result: unknown): void {
-        this.send({ jsonrpc: "2.0", id, result });
-    }
-    err(id: unknown, code: number, message: string): void {
-        this.send({ jsonrpc: "2.0", id, error: { code, message } });
-    }
-    notify(method: string, params: unknown): void {
-        this.send({ jsonrpc: "2.0", method, params });
-    }
-    req(id: string, method: string, params: unknown): void {
-        this.send({ jsonrpc: "2.0", id, method, params });
     }
     tok(tot: [number, number, number], last: [number, number, number], cw: number): void {
         const mk = ([i, o, c]: [number, number, number]) => ({
@@ -84,51 +51,33 @@ class FakeProc extends EventEmitter implements ManagedChildProcess {
             tokenUsage: { total: mk(tot), last: mk(last), modelContextWindow: cw },
         });
     }
-    finish(code: number | null = 0, signal: NodeJS.Signals | null = null): void {
-        if (this.exitCode !== null && code !== null) return;
-        this.exitCode = code;
-        this.signalCode = signal;
-        this.stdout.end();
-        this.stderr.end();
-        this.emit("exit", code, signal);
-        this.emit("close", code, signal);
-    }
 }
 
-const BASE_THREAD = j<ThreadRecord>(
-    `{"id":"thread-codex-1","sid":"xyz789","projectId":"proj-1","path":"/xyz789/main","origin":"user","lifecycle":"alive","runState":"running","driverInstanceId":"codex-default","driverKind":"codex","executionMode":"local-hybrid","target":{"instance":"local","path":"/tmp/codex-repo"},"title":"Codex thread","pendingApprovalCount":0,"createdAt":"${NOW}","updatedAt":"${NOW}"}`,
-);
-const mkThread = (ov: Partial<ThreadRecord> = {}): ThreadRecord => ({ ...BASE_THREAD, ...ov });
-const mkInst = (ov: Partial<DriverInstanceConfig> = {}): DriverInstanceConfig => ({
-    id: "codex-default",
-    name: "Codex Default",
-    driver: "codex",
-    enabled: true,
-    model: "gpt-5.3-codex",
-    models: ["gpt-5.3-codex"],
-    ...ov,
-});
-
-function mkCtx(ov: Partial<DriverTurnContext> = {}) {
-    const events: DriverTurnEvent[] = [];
-    const approvals: DriverApprovalRequest[] = [];
-    const controller = new AbortController();
-    const context: DriverTurnContext = {
-        thread: mkThread(),
-        turnId: "turn-codex-1",
-        inputText: "Review diff",
-        mode: "followUp",
-        history: [],
-        signal: controller.signal,
-        requestApproval: async (req) => (approvals.push(req), "approve_session"),
-        emit: (e) => void events.push(e),
+const mkThread = (ov: Partial<ThreadRecord> = {}): ThreadRecord =>
+    mkTestThread("codex", {
+        sid: "xyz789",
+        path: "/xyz789/main",
+        target: { instance: "local", path: "/tmp/codex-repo" },
+        title: "Codex thread",
         ...ov,
-    };
-    return { context, events, approvals, controller };
-}
-
-const ofType = <T extends DriverTurnEvent["type"]>(events: DriverTurnEvent[], type: T) =>
-    events.filter((e): e is Extract<DriverTurnEvent, { type: T }> => e.type === type);
+    });
+const mkInst = (ov: Partial<DriverInstanceConfig> = {}): DriverInstanceConfig =>
+    mkTestInst("codex", {
+        name: "Codex Default",
+        model: "gpt-5.3-codex",
+        models: ["gpt-5.3-codex"],
+        ...ov,
+    });
+const mkCtx = (ov: Partial<DriverTurnContext> = {}) =>
+    mkTurnCtx(
+        mkThread(),
+        {
+            turnId: "turn-codex-1",
+            inputText: "Review diff",
+            requestApproval: async () => "approve_session",
+        },
+        ov,
+    );
 
 function mkAppServer(
     opts: {
@@ -526,7 +475,7 @@ test("CodexDriver turn lifecycle: developerInstructions, steer, approvals, token
     });
 
     const pTurn = driver.runTurn(mkInst(), context);
-    await new Promise((r) => setTimeout(r, 20));
+    await sleep(20);
     eq(await driver.steer(context.thread.id, "Focus on security"), true);
     const res = await pTurn;
 
@@ -534,9 +483,7 @@ test("CodexDriver turn lifecycle: developerInstructions, steer, approvals, token
         [res.status, res.externalSessionId, res.assistantText],
         ["completed", "codex-thr-100", "All clean."],
     );
-    const { promptCacheExpiresAt: exp1, ...tu1 } = res.tokenUsage ?? {};
-    ok(exp1 && Number.isFinite(Date.parse(exp1)));
-    deq(tu1, { inputTokens: 500, outputTokens: 130, cachedTokens: 180 });
+    deq(stripCacheExp(res.tokenUsage), { inputTokens: 500, outputTokens: 130, cachedTokens: 180 });
     eq(srv.params["thread/start"]?.baseInstructions, undefined);
     const devI = String(srv.params["thread/start"]?.developerInstructions ?? "");
     ok(devI.includes("Follow AGENTS.md") && devI.includes("Prefer strict types"));
@@ -561,19 +508,10 @@ test("CodexDriver turn lifecycle: developerInstructions, steer, approvals, token
     eq(srv.getEnv()?.[X.CODEX_MCP_TOKEN_ENV_VAR], "ultra-secret-bearer-token");
     deq(srv.replies.get("srv-req-1"), { decision: "acceptForSession" });
     ok(ofType(events, "driver_metadata_discovered").some((e) => e.contextWindow === 400_000));
-    const uEvs1 = ofType(events, "token_usage");
-    ok(
-        uEvs1.every(
-            (e) => e.promptCacheExpiresAt && Number.isFinite(Date.parse(e.promptCacheExpiresAt)),
-        ),
-    );
-    deq(
-        uEvs1.map(({ promptCacheExpiresAt: _e, ...rest }) => rest),
-        [
-            { type: "token_usage", inputTokens: 200, outputTokens: 50, cachedTokens: 80 },
-            { type: "token_usage", inputTokens: 300, outputTokens: 80, cachedTokens: 100 },
-        ],
-    );
+    deq(ofType(events, "token_usage").map(stripCacheExp), [
+        { type: "token_usage", inputTokens: 200, outputTokens: 50, cachedTokens: 80 },
+        { type: "token_usage", inputTokens: 300, outputTokens: 80, cachedTokens: 100 },
+    ]);
     const rls = ofType(events, "rate_limit_update");
     deq([rls.length, rls[0]?.limits.windows[0]?.usedPercent], [1, 30]);
 });
@@ -612,7 +550,7 @@ test("CodexDriver performAbort starts hard-kill timer concurrently with hung tur
     const driver = mkDriver(srv.spawner, { abortGraceMs: 40 });
     const { context } = mkCtx();
     const run = driver.runTurn(mkInst(), context);
-    await new Promise((r) => setTimeout(r, 15));
+    await sleep(15);
     const t0 = Date.now();
     await driver.abort(context.thread.id);
     deq([(await run).status, srv.procs[0]?.killed], ["aborted", true]);
@@ -640,9 +578,7 @@ test("CodexDriver exec --json fallback and rateLimits/tokenUsage/decision helper
     const ctx = mkCtx({ inputText: "--malicious-flag-prompt", attachments: att }).context;
     const res = await mkDriver(spawner).runTurn(mkInst({ args: ["exec"] }), ctx);
     deq([res.status, res.assistantText, args[args.length - 2]], ["completed", "Exec done", "--"]);
-    const { promptCacheExpiresAt: execExp, ...execUsage } = res.tokenUsage ?? {};
-    ok(execExp && Number.isFinite(Date.parse(execExp)));
-    deq(execUsage, { inputTokens: 10, outputTokens: 5 });
+    deq(stripCacheExp(res.tokenUsage), { inputTokens: 10, outputTokens: 5 });
 
     const decs = ["approve", "approve_rule", "deny"] as const;
     deq(decs.map(X.mapApprovalDecisionToCodex), ["accept", "acceptForSession", "decline"]);
@@ -877,22 +813,15 @@ test("CodexDriver tokenUsage emits per-step last fill while returning cumulative
     const { context, events } = mkCtx();
     const res = await driver.runTurn(mkInst(), context);
     eq(res.status, "completed");
-    const uEvs2 = ofType(events, "token_usage");
-    ok(
-        uEvs2.every(
-            (e) => e.promptCacheExpiresAt && Number.isFinite(Date.parse(e.promptCacheExpiresAt)),
-        ),
-    );
-    deq(
-        uEvs2.map(({ promptCacheExpiresAt: _e, ...rest }) => rest),
-        [
-            { type: "token_usage", inputTokens: 20_000, outputTokens: 400, cachedTokens: 5_000 },
-            { type: "token_usage", inputTokens: 24_000, outputTokens: 500, cachedTokens: 18_000 },
-        ],
-    );
-    const { promptCacheExpiresAt: exp2, ...tu2 } = res.tokenUsage ?? {};
-    ok(exp2 && Number.isFinite(Date.parse(exp2)));
-    deq(tu2, { inputTokens: 44_000, outputTokens: 900, cachedTokens: 23_000 });
+    deq(ofType(events, "token_usage").map(stripCacheExp), [
+        { type: "token_usage", inputTokens: 20_000, outputTokens: 400, cachedTokens: 5_000 },
+        { type: "token_usage", inputTokens: 24_000, outputTokens: 500, cachedTokens: 18_000 },
+    ]);
+    deq(stripCacheExp(res.tokenUsage), {
+        inputTokens: 44_000,
+        outputTokens: 900,
+        cachedTokens: 23_000,
+    });
     await driver.dispose();
 });
 
@@ -1081,7 +1010,7 @@ test("CodexDriver compactConversation, forkSession, steer receipt guard, and rat
         );
         const { context, events } = mkCtx();
         const pending = drv.runTurn(mkInst(), context);
-        await new Promise((r) => setTimeout(r, 20));
+        await sleep(20);
         eq(await drv.steer(context.thread.id, "Pivot now"), true);
         eq((await pending).status, "completed");
         const warns = ofType(events, "notice").filter((n) => n.level === "warning");

@@ -1,25 +1,20 @@
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { mkdir, symlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import test from "node:test";
 
 import type {
-    AttachmentRecord,
-    DriverInstanceConfig,
     JsonObject,
-    MemoryRecord,
     ReasoningEffort,
     StepItem,
     ThreadRecord,
 } from "@portable-devshell/harness-contracts";
 import type {
     DriverToolDescriptor,
-    DriverToolExecutor,
     DriverTurnContext,
-    DriverTurnEvent,
 } from "@portable-devshell/harness-driver-core";
 
+import { assertCacheWindow, j } from "../../driver-core/test/TestFixtures.js";
 import {
     AnthropicMessagesChannel,
     ASK_USER_TOOL_NAME,
@@ -39,7 +34,6 @@ import {
     MAX_INLINE_MEMORY_CHARS,
     NATIVE_DRIVER_CAPABILITIES,
     NativeDriver,
-    OpenAiResponsesChannel,
     PARALLEL_SAFE_READ_ONLY_TOOLS,
     PLAN_MODE_READ_ONLY_TOOLS,
     serializeReplayMetadata,
@@ -52,354 +46,73 @@ import {
     type ModelStreamChunk,
     type ModelStreamRequest,
 } from "../src/index.js";
-import { runReplayScenario, ScriptedModelChannel, type ReplayScenario } from "./TestChannel.js";
+import {
+    aBlk,
+    aEnd,
+    aMsg,
+    antTextSse,
+    assertAll,
+    aStart,
+    aText,
+    aThink,
+    aTool,
+    att,
+    b64Img,
+    baseItem,
+    chatD,
+    chatSse,
+    chatTc,
+    DONE,
+    drain,
+    endErr,
+    evOf,
+    evObj,
+    gemCand,
+    gemSse,
+    gemTextSse,
+    hasNotice,
+    mkAnt,
+    mkExec,
+    mkGem,
+    mkInst,
+    mkMem,
+    mkOai,
+    mkSkill,
+    mkStream,
+    mkt,
+    mkThread,
+    mkTmp,
+    mkTool,
+    names,
+    nMsg,
+    oaiAddFn,
+    oaiDone,
+    oaiFn,
+    oaiTextSse,
+    readTool,
+    replay,
+    roles,
+    rTool,
+    runTurn,
+    scripted,
+    ScriptedModelChannel,
+    seqDriver,
+    seqFetch,
+    sleep,
+    sseRes,
+    tc,
+    td,
+    th,
+    thItem,
+    tItem,
+    uMsg,
+    waitAbort,
+} from "./TestChannel.js";
 
 const eq: typeof assert.equal = assert.equal;
 const deq: typeof assert.deepEqual = assert.deepEqual;
 const ok: typeof assert.ok = assert.ok;
 const { match, doesNotMatch: noMatch } = assert;
-const NOW = "2026-01-01T00:00:00.000Z";
-const DONE: ModelStreamChunk = { type: "done" };
-const td = (delta: string): ModelStreamChunk => ({ type: "text_delta", delta });
-const th = (delta: string): ModelStreamChunk => ({ type: "thinking_delta", delta });
-const tc = (id: string, name: string, args: JsonObject = {}): ModelStreamChunk => ({
-    type: "tool_call",
-    id,
-    name,
-    arguments: args,
-});
-
-const sse = (ev: string, data: unknown) => `event: ${ev}\ndata: ${JSON.stringify(data)}\n\n`;
-const evObj = (type: string, rest: Record<string, unknown> = {}) => sse(type, { type, ...rest });
-const oaiDone = (usage?: Record<string, unknown>) =>
-    evObj("response.completed", { response: usage ? { usage } : {} });
-const oaiAddFn = (id: string, call_id: string, name: string) =>
-    evObj("response.output_item.added", { item: { id, type: "function_call", call_id, name } });
-const oaiFn = (id: string, call_id: string, name: string, args: string) => [
-    oaiAddFn(id, call_id, name),
-    evObj("response.function_call_arguments.done", { item_id: id, call_id, name, arguments: args }),
-];
-const chatSse = (d: unknown) => `data: ${typeof d === "string" ? d : JSON.stringify(d)}\n\n`;
-const chatD = (delta: Record<string, unknown>, finish_reason?: string) =>
-    chatSse({ choices: [{ delta, ...(finish_reason ? { finish_reason } : {}) }] });
-const chatTc = (
-    fn: { name?: string; arguments: string },
-    extra: { index?: number; id?: string } = {},
-    finish?: string,
-) => chatD({ tool_calls: [{ ...extra, function: fn }] }, finish);
-
-const aBlk = (
-    index: number,
-    content_block: Record<string, unknown>,
-    ...deltas: Record<string, unknown>[]
-) => [
-    evObj("content_block_start", { index, content_block }),
-    ...deltas.map((delta) => evObj("content_block_delta", { index, delta })),
-    evObj("content_block_stop", { index }),
-];
-const aThink = (i: number, thinking: string, ...sigs: string[]) =>
-    aBlk(
-        i,
-        { type: "thinking", thinking: "" },
-        { type: "thinking_delta", thinking },
-        ...sigs.map((signature) => ({ type: "signature_delta", signature })),
-    );
-const aText = (i: number, text: string) =>
-    aBlk(i, { type: "text", text: "" }, { type: "text_delta", text });
-const aTool = (i: number, id: string, name: string, ...parts: string[]) =>
-    aBlk(
-        i,
-        { type: "tool_use", id, name, input: {} },
-        ...parts.map((partial_json) => ({ type: "input_json_delta", partial_json })),
-    );
-const aStart = (usage: Record<string, unknown>) => evObj("message_start", { message: { usage } });
-const aEnd = (stop_reason: string, output_tokens: number) => [
-    evObj("message_delta", { delta: { stop_reason }, usage: { output_tokens } }),
-    evObj("message_stop"),
-];
-
-const mkStream = (chunks: readonly string[], err?: Error) => {
-    const enc = new TextEncoder();
-    return new ReadableStream<Uint8Array>({
-        start(c) {
-            for (const ch of chunks) c.enqueue(enc.encode(ch));
-            if (err) c.error(err);
-            else c.close();
-        },
-    });
-};
-const sseRes = (chunks: readonly string[], status = 200) =>
-    new Response(mkStream(chunks), { status, headers: { "content-type": "text/event-stream" } });
-const antTextSse = (text: string, usage: Record<string, number> = {}) => {
-    const { output_tokens = 5, ...inU } = usage;
-    return sseRes([
-        aStart({ input_tokens: 10, ...inU }),
-        ...aText(0, text),
-        ...aEnd("end_turn", output_tokens),
-    ]);
-};
-const oaiTextSse = (text: string, usage?: Record<string, unknown>) =>
-    sseRes([evObj("response.output_text.delta", { delta: text }), oaiDone(usage)]);
-
-const mkOai = (
-    fetchImpl: FetchLike,
-    extra: Partial<ConstructorParameters<typeof OpenAiResponsesChannel>[0]> = {},
-) =>
-    new OpenAiResponsesChannel({
-        baseUrl: "https://api.example.test/v1",
-        apiKey: "k",
-        fetchImpl,
-        ...extra,
-    });
-const mkAnt = (
-    fetchImpl: FetchLike,
-    extra: Partial<ConstructorParameters<typeof AnthropicMessagesChannel>[0]> = {},
-) =>
-    new AnthropicMessagesChannel({
-        baseUrl: "https://api.anthropic.test",
-        apiKey: "sk-ant-test",
-        fetchImpl,
-        ...extra,
-    });
-
-function seqFetch(responses: Array<() => Response>, payloads?: JsonObject[]): FetchLike {
-    let i = 0;
-    return async (_u, init) => {
-        payloads?.push(JSON.parse(String(init?.body ?? "{}")) as JsonObject);
-        return responses[Math.min(i++, responses.length - 1)]!();
-    };
-}
-const seqDriver = (
-    env: Record<string, string>,
-    res: Array<() => Response>,
-    payloads?: JsonObject[],
-    extra = {},
-) => new NativeDriver({ env, fetchImpl: seqFetch(res, payloads), ...extra });
-
-const mkThread = (id = "thread-test-1", ov: Partial<ThreadRecord> = {}): ThreadRecord => ({
-    id,
-    sid: "tst001",
-    projectId: "proj-1",
-    path: "/tst001/main",
-    origin: "user",
-    lifecycle: "alive",
-    runState: "running",
-    driverInstanceId: "native-1",
-    driverKind: "native",
-    model: "mock-native-1",
-    executionMode: "devshell-strict",
-    target: { instance: "local", path: "/repo" },
-    title: "Test Thread",
-    pendingApprovalCount: 0,
-    createdAt: NOW,
-    updatedAt: NOW,
-    ...ov,
-});
-const mkInst = (ov: Partial<DriverInstanceConfig> = {}): DriverInstanceConfig => ({
-    id: "native-1",
-    name: "Native",
-    driver: "native",
-    enabled: true,
-    apiProtocol: "openai-responses",
-    model: "gpt-5.4",
-    ...ov,
-});
-const mkTool = (
-    name: string,
-    source: DriverToolDescriptor["source"] = "bridge",
-    inputSchema: JsonObject = { type: "object" },
-): DriverToolDescriptor => ({ name, description: name, inputSchema, source });
-const rTool = (name: string, output = "ok", source: DriverToolDescriptor["source"] = "bridge") => ({
-    descriptor: mkTool(name, source),
-    handler: () => ({ output }),
-});
-const mkMem = (
-    key: string,
-    title: string,
-    content: string,
-    ov: Partial<MemoryRecord> = {},
-): MemoryRecord => ({
-    id: `mem-${key}`,
-    scope: "project",
-    projectId: "proj-1",
-    key,
-    title,
-    content,
-    tags: ["typescript"],
-    createdAt: NOW,
-    updatedAt: NOW,
-    ...ov,
-});
-const att = (
-    id: string,
-    name: string,
-    mimeType: string,
-    size: number,
-    ov: Partial<AttachmentRecord> = {},
-): AttachmentRecord => ({ id, name, mimeType, size, ...ov });
-
-const baseItem = (seq: number, turnId = "turn-1", threadId = "t1") => ({
-    threadId,
-    turnId,
-    seq,
-    createdAt: NOW,
-});
-const uMsg = (
-    seq: number,
-    text: string,
-    turnId = "turn-1",
-    threadId = "t1",
-    id?: string,
-): StepItem => ({
-    kind: "user_message",
-    id: id ?? `u${seq}`,
-    text,
-    ...baseItem(seq, turnId, threadId),
-});
-const aMsg = (seq: number, text: string, turnId = "turn-1", threadId = "t1"): StepItem => ({
-    kind: "assistant_message",
-    id: `a${seq}`,
-    text,
-    ...baseItem(seq, turnId, threadId),
-});
-const tItem = (
-    seq: number,
-    callId: string,
-    toolName: string,
-    input: JsonObject,
-    output: string,
-    turnId = "turn-1",
-    threadId = "t1",
-): StepItem => ({
-    kind: "tool_call",
-    id: `tc${seq}`,
-    callId,
-    toolName,
-    source: "bridge",
-    input,
-    status: "completed",
-    output,
-    ...baseItem(seq, turnId, threadId),
-});
-const nMsg = (
-    seq: number,
-    text: string,
-    turnId?: string,
-    threadId = "t1",
-    id?: string,
-): StepItem => ({
-    kind: "system_notice",
-    id: id ?? `n${seq}`,
-    threadId,
-    ...(turnId ? { turnId } : {}),
-    seq,
-    level: "info",
-    text,
-    createdAt: NOW,
-});
-
-async function runTurn(
-    driver: NativeDriver,
-    ctxOv: Partial<DriverTurnContext> = {},
-    instOv: Partial<DriverInstanceConfig> = {},
-) {
-    const events: DriverTurnEvent[] = [];
-    const ctx: DriverTurnContext = {
-        thread: mkThread(),
-        turnId: "turn-1",
-        inputText: "Run task",
-        mode: "followUp",
-        history: [],
-        requestApproval: async () => "approve",
-        emit: (ev) => events.push(ev),
-        signal: new AbortController().signal,
-        ...ctxOv,
-    };
-    return { res: await driver.runTurn(mkInst(instOv), ctx), events };
-}
-
-const mkExec = (
-    tools: DriverToolDescriptor[] | (() => DriverToolDescriptor[]),
-    callTool: DriverToolExecutor["callTool"] = async () => ({ output: "ok" }),
-): DriverToolExecutor => ({
-    listTools: async () => (typeof tools === "function" ? tools() : tools),
-    callTool,
-});
-const evOf = <T extends DriverTurnEvent["type"]>(events: readonly DriverTurnEvent[], type: T) =>
-    events.filter((e): e is Extract<DriverTurnEvent, { type: T }> => e.type === type);
-const endErr = (events: readonly DriverTurnEvent[], callId: string) =>
-    evOf(events, "tool_end").find((e) => e.callId === callId)?.error ?? "";
-const hasNotice = (events: readonly DriverTurnEvent[], pat: RegExp, level?: string) =>
-    events.some((e) => e.type === "notice" && (!level || e.level === level) && pat.test(e.text));
-const replay = (
-    scriptedTurns: ReplayScenario["scriptedTurns"],
-    ov: Omit<ReplayScenario, "name" | "inputText" | "scriptedTurns"> & { inputText?: string } = {},
-) => runReplayScenario({ name: "t", inputText: "Run", scriptedTurns, ...ov });
-
-async function drain(channel: ModelChannel, req: Partial<ModelStreamRequest> & { model: string }) {
-    const chunks: ModelStreamChunk[] = [];
-    for await (const c of channel.stream({
-        messages: [{ role: "user", content: "hi" }],
-        tools: [],
-        signal: new AbortController().signal,
-        ...req,
-    }))
-        chunks.push(c);
-    return chunks;
-}
-
-async function mkTmp(t: test.TestContext, prefix: string) {
-    const dir = await mkdtemp(join(tmpdir(), prefix));
-    t.after(() => rm(dir, { recursive: true, force: true }));
-    return dir;
-}
-
-function scripted(
-    steps: Array<(req: ModelStreamRequest) => ModelStreamChunk[]>,
-    recorded?: ModelStreamRequest[],
-    opts?: Omit<ConstructorParameters<typeof NativeDriver>[0], "channelFactory">,
-) {
-    let idx = 0;
-    return new NativeDriver({
-        ...opts,
-        channelFactory: () => ({
-            async *stream(req) {
-                recorded?.push({ ...req, messages: [...req.messages], tools: [...req.tools] });
-                for (const c of steps[Math.min(idx++, steps.length - 1)]!(req)) yield c;
-            },
-        }),
-    });
-}
-
-const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
-const waitAbort = (sig: AbortSignal, onAbort?: () => void) =>
-    new Promise<void>((_r, rej) =>
-        sig.addEventListener(
-            "abort",
-            () => {
-                onAbort?.();
-                rej(Object.assign(new Error("Aborted"), { name: "AbortError" }));
-            },
-            { once: true },
-        ),
-    );
-const names = (xs: ReadonlyArray<{ name: string }>) => xs.map((x) => x.name);
-const roles = (xs: ReadonlyArray<{ role: string }>) => xs.map((x) => x.role);
-const mkt = (list: string) => list.split(" ").map((n) => mkTool(n));
-const assertAll = (text: string, yes: readonly RegExp[], no: readonly RegExp[] = []) => {
-    for (const p of yes) match(text, p);
-    for (const p of no) noMatch(text, p);
-};
-const b64Img = (data: string, extra: Record<string, unknown> = {}) => ({
-    type: "image",
-    source: { type: "base64", media_type: "image/png", data },
-    ...extra,
-});
-const readTool = mkTool("ds_file_read", "bridge", {
-    type: "object",
-    properties: { path: { type: "string" } },
-    required: ["path"],
-});
 
 test("ContextCompiler: stable prefix, immutable compaction, deterministic summaries, keepRecentItems, no leading assistant", () => {
     const memories = [
@@ -2274,8 +1987,7 @@ test("NativeDriver: Anthropic promptCacheExpiresAt, generateText, and ui_render 
         ok(uEv);
         eq(uEv.cacheCreationTokens, createTok);
         if (expectExp) {
-            const delta = Date.parse(uEv.promptCacheExpiresAt ?? "") - before;
-            ok(delta >= 295_000 && delta <= 310_000);
+            assertCacheWindow(uEv.promptCacheExpiresAt, before, 300_000);
             eq(res.tokenUsage?.promptCacheExpiresAt, uEv.promptCacheExpiresAt);
         } else eq(uEv.promptCacheExpiresAt, undefined);
     }
@@ -2336,7 +2048,6 @@ test("NativeDriver: Anthropic promptCacheExpiresAt, generateText, and ui_render 
 });
 
 test("Hardening: cross-turn replayMeta persistence/rehydration & OpenAI invalid_encrypted_content/prompt_cache_retention fallbacks", async () => {
-    // 1. Cross-turn replayMeta serialization & rehydration across fresh NativeDriver instance (daemon restart)
     const antMeta = serializeReplayMetadata({
         groupKey: "turn-1:step:0",
         thinkingBlocks: [
@@ -2345,179 +2056,135 @@ test("Hardening: cross-turn replayMeta persistence/rehydration & OpenAI invalid_
         ],
         reasoningContent: "Checked auth",
     });
-    const oaiReasoningItem: JsonObject = {
-        id: "rs_persist_1",
-        type: "reasoning",
-        summary: [{ type: "summary_text", text: "Analyzed diff" }],
-        encrypted_content: "enc_persisted_blob",
-    };
+    const oaiReason = j<JsonObject>(
+        '{"id":"rs_persist_1","type":"reasoning","summary":[{"type":"summary_text","text":"Analyzed diff"}],"encrypted_content":"enc_persisted_blob"}',
+    );
     const oaiThinkMeta = serializeReplayMetadata({
         groupKey: "turn-1:step:0",
-        thinkingBlocks: [
-            { type: "thinking", thinking: "Analyzed diff", providerData: oaiReasoningItem },
-        ],
+        thinkingBlocks: [{ type: "thinking", thinking: "Analyzed diff", providerData: oaiReason }],
         reasoningContent: "Analyzed diff",
     });
     const oaiToolMeta = serializeReplayMetadata({
         groupKey: "turn-1:step:0",
         toolCallItemId: "fc_persisted_42",
     });
-    deq(deserializeReplayMetadata(antMeta)?.thinkingBlocks?.length, 2);
-    deq(deserializeReplayMetadata(oaiToolMeta)?.toolCallItemId, "fc_persisted_42");
+    deq(
+        [
+            deserializeReplayMetadata(antMeta)?.thinkingBlocks?.length,
+            deserializeReplayMetadata(oaiToolMeta)?.toolCallItemId,
+        ],
+        [2, "fc_persisted_42"],
+    );
 
-    // Rehydrate Anthropic signature + redacted_thinking on a brand-new NativeDriver
-    const antBodies: JsonObject[] = [];
-    const antDrv = seqDriver(
+    const rehydrate = async (
+        env: Record<string, string>,
+        apiProtocol: "anthropic-messages" | "openai-responses" | "openai-chat",
+        model: string,
+        thrId: string,
+        history: StepItem[],
+        responses: Array<() => Response>,
+    ) => {
+        const bodies: JsonObject[] = [];
+        const out = await runTurn(
+            seqDriver(env, responses, bodies),
+            { thread: mkThread(thrId, { model }), turnId: "turn-2", inputText: "Next", history },
+            { apiProtocol, model },
+        );
+        return { ...out, bodies };
+    };
+
+    const ant = await rehydrate(
         { ANTHROPIC_API_KEY: "sk-ant" },
+        "anthropic-messages",
+        "claude-sonnet-4-6",
+        "t-ant-rehydrate",
+        [
+            uMsg(1, "Turn 1", "turn-1", "t-ant-rehydrate"),
+            thItem(2, "Checked auth", antMeta, "turn-1", "t-ant-rehydrate"),
+            aMsg(3, "Turn 1 answer", "turn-1", "t-ant-rehydrate"),
+        ],
         [() => antTextSse("Turn 2 complete.")],
-        antBodies,
     );
-    const antHistory: StepItem[] = [
-        uMsg(1, "Turn 1", "turn-1", "t-ant-rehydrate"),
-        {
-            kind: "thinking",
-            id: "turn-1:thinking:0",
-            text: "Checked auth",
-            replayMeta: antMeta,
-            ...baseItem(2, "turn-1", "t-ant-rehydrate"),
-        },
-        aMsg(3, "Turn 1 answer", "turn-1", "t-ant-rehydrate"),
-    ];
-    const antTurn2 = await runTurn(
-        antDrv,
-        {
-            thread: mkThread("t-ant-rehydrate", { model: "claude-sonnet-4-6" }),
-            turnId: "turn-2",
-            inputText: "Follow up",
-            history: antHistory,
-        },
-        { apiProtocol: "anthropic-messages", model: "claude-sonnet-4-6" },
-    );
-    eq(antTurn2.res.status, "completed");
-    const rehydratedAntAsst = (
-        antBodies[0]!.messages as Array<{ role: string; content: Array<Record<string, unknown>> }>
+    eq(ant.res.status, "completed");
+    const antAsst = (
+        ant.bodies[0]!.messages as Array<{ role: string; content: Array<Record<string, unknown>> }>
     ).find((m) => m.role === "assistant")!;
-    deq(rehydratedAntAsst.content[0], {
-        type: "thinking",
-        thinking: "Checked auth",
-        signature: "sig_persisted_1",
-    });
-    deq(rehydratedAntAsst.content[1], {
-        type: "redacted_thinking",
-        data: "redacted_persisted_2",
-    });
+    deq(antAsst.content.slice(0, 2), [
+        { type: "thinking", thinking: "Checked auth", signature: "sig_persisted_1" },
+        { type: "redacted_thinking", data: "redacted_persisted_2" },
+    ]);
 
-    // Rehydrate OpenAI encrypted_content + fc_ itemId AND verify HTTP 400 invalid_encrypted_content auto-strip retry
-    const oaiBodies: JsonObject[] = [];
-    const oaiDrv = seqDriver(
+    const oai = await rehydrate(
         { OPENAI_API_KEY: "sk-oai" },
+        "openai-responses",
+        "gpt-5.4",
+        "t-oai-rehydrate",
+        [
+            uMsg(1, "Inspect code", "turn-1", "t-oai-rehydrate"),
+            thItem(2, "Analyzed diff", oaiThinkMeta, "turn-1", "t-oai-rehydrate"),
+            tItem(
+                3,
+                "call_42",
+                "ds_file_read",
+                { path: "src/a.ts" },
+                "export const a = 1;",
+                "turn-1",
+                "t-oai-rehydrate",
+                oaiToolMeta,
+            ),
+            aMsg(4, "Done turn 1", "turn-1", "t-oai-rehydrate"),
+        ],
         [
             () =>
-                new Response(
-                    JSON.stringify({
-                        error: {
-                            code: "invalid_encrypted_content",
-                            message: "The encrypted_content is invalid or expired.",
-                        },
-                    }),
-                    { status: 400 },
-                ),
+                new Response('{"error":{"code":"invalid_encrypted_content","message":"expired"}}', {
+                    status: 400,
+                }),
             () => oaiTextSse("Recovered after stripping stale encrypted_content."),
         ],
-        oaiBodies,
     );
-    const oaiHistory: StepItem[] = [
-        uMsg(1, "Inspect code", "turn-1", "t-oai-rehydrate"),
-        {
-            kind: "thinking",
-            id: "turn-1:thinking:0",
-            text: "Analyzed diff",
-            replayMeta: oaiThinkMeta,
-            ...baseItem(2, "turn-1", "t-oai-rehydrate"),
-        },
-        {
-            kind: "tool_call",
-            id: "turn-1:tool:call_42",
-            callId: "call_42",
-            toolName: "ds_file_read",
-            source: "bridge",
-            input: { path: "src/a.ts" },
-            status: "completed",
-            output: "export const a = 1;",
-            replayMeta: oaiToolMeta,
-            ...baseItem(3, "turn-1", "t-oai-rehydrate"),
-        },
-        aMsg(4, "Done turn 1", "turn-1", "t-oai-rehydrate"),
-    ];
-    const oaiTurn2 = await runTurn(
-        oaiDrv,
-        {
-            thread: mkThread("t-oai-rehydrate", { model: "gpt-5.4" }),
-            turnId: "turn-2",
-            inputText: "Continue",
-            history: oaiHistory,
-        },
-        { apiProtocol: "openai-responses", model: "gpt-5.4" },
+    deq(
+        [oai.res.status, oai.res.assistantText, oai.bodies.length],
+        ["completed", "Recovered after stripping stale encrypted_content.", 2],
     );
-    eq(oaiTurn2.res.status, "completed");
-    eq(oaiTurn2.res.assistantText, "Recovered after stripping stale encrypted_content.");
-    eq(oaiBodies.length, 2);
-    const firstIn = oaiBodies[0]!.input as Array<Record<string, unknown>>;
-    const secondIn = oaiBodies[1]!.input as Array<Record<string, unknown>>;
-    eq(firstIn.find((i) => i.type === "reasoning")?.encrypted_content, "enc_persisted_blob");
-    eq(firstIn.find((i) => i.type === "function_call")?.id, "fc_persisted_42");
-    eq(
-        secondIn.find((i) => i.type === "reasoning"),
-        undefined,
+    const [in0, in1] = oai.bodies.map((b) => b.input as Array<Record<string, unknown>>);
+    deq(
+        [
+            in0!.find((i) => i.type === "reasoning")?.encrypted_content,
+            in0!.find((i) => i.type === "function_call")?.id,
+            in1!.find((i) => i.type === "reasoning"),
+            in1!.find((i) => i.type === "function_call")?.id,
+        ],
+        ["enc_persisted_blob", "fc_persisted_42", undefined, "fc_persisted_42"],
     );
-    eq(secondIn.find((i) => i.type === "function_call")?.id, "fc_persisted_42");
 
-    // DeepSeek reasoningContent rehydration from replayMeta
-    const dsBodies: JsonObject[] = [];
-    const dsDrv = seqDriver(
+    const dsMeta = serializeReplayMetadata({
+        groupKey: "turn-1:step:0",
+        reasoningContent: "DeepSeek chain of thought",
+    });
+    const ds = await rehydrate(
         { OPENAI_API_KEY: "sk-ds" },
+        "openai-chat",
+        "deepseek-reasoner",
+        "t-ds-rehydrate",
+        [
+            uMsg(1, "Solve", "turn-1", "t-ds-rehydrate"),
+            thItem(2, "DeepSeek chain of thought", dsMeta, "turn-1", "t-ds-rehydrate"),
+            aMsg(3, "Solved", "turn-1", "t-ds-rehydrate"),
+        ],
         [() => sseRes([chatD({ content: "DeepSeek turn 2 ok." }, "stop"), chatSse("[DONE]")])],
-        dsBodies,
     );
-    const dsHistory: StepItem[] = [
-        uMsg(1, "Solve", "turn-1", "t-ds-rehydrate"),
-        {
-            kind: "thinking",
-            id: "turn-1:thinking:0",
-            text: "DeepSeek chain of thought",
-            replayMeta: serializeReplayMetadata({
-                groupKey: "turn-1:step:0",
-                reasoningContent: "DeepSeek chain of thought",
-            }),
-            ...baseItem(2, "turn-1", "t-ds-rehydrate"),
-        },
-        aMsg(3, "Solved", "turn-1", "t-ds-rehydrate"),
-    ];
-    await runTurn(
-        dsDrv,
-        {
-            thread: mkThread("t-ds-rehydrate", { model: "deepseek-reasoner" }),
-            turnId: "turn-2",
-            inputText: "Next",
-            history: dsHistory,
-        },
-        { apiProtocol: "openai-chat", model: "deepseek-reasoner" },
-    );
-    const dsAsst = (dsBodies[0]!.messages as Array<Record<string, unknown>>).find(
+    const dsAsst = (ds.bodies[0]!.messages as Array<Record<string, unknown>>).find(
         (m) => m.role === "assistant",
     );
     eq(dsAsst?.reasoning_content, "DeepSeek chain of thought");
 
-    // OpenAI Responses prompt_cache_retention proxy 400 fallback (remembered for subsequent calls)
     const retBodies: JsonObject[] = [];
     const retCh = mkOai(
         seqFetch(
             [
                 () =>
                     new Response(
-                        JSON.stringify({
-                            error: { message: "Unknown parameter: prompt_cache_retention" },
-                        }),
+                        '{"error":{"message":"Unknown parameter: prompt_cache_retention"}}',
                         { status: 400 },
                     ),
                 () => oaiTextSse("Fallback 1 ok"),
@@ -2529,76 +2196,61 @@ test("Hardening: cross-turn replayMeta persistence/rehydration & OpenAI invalid_
     );
     await drain(retCh, { model: "gpt-5.4", threadId: "t-ret" });
     await drain(retCh, { model: "gpt-5.4", threadId: "t-ret" });
-    eq(retBodies.length, 3);
-    eq(retBodies[0]!.prompt_cache_retention, "24h");
-    eq("prompt_cache_retention" in retBodies[1]!, false);
-    eq("prompt_cache_retention" in retBodies[2]!, false);
+    deq(
+        [
+            retBodies.length,
+            retBodies[0]!.prompt_cache_retention,
+            "prompt_cache_retention" in retBodies[1]!,
+            "prompt_cache_retention" in retBodies[2]!,
+        ],
+        [3, "24h", false, false],
+    );
 });
 
 test("Hardening: Anthropic sys[0] independent cache breakpoint, optional 1h TTL, and SystemPrompt skill symlink/user-invocable rules", async (t) => {
-    // Anthropic sys[0] has cache_control independently of sys[1] + supports optional 1h TTL
     const ttlBodies: JsonObject[] = [];
     const ch1h = mkAnt(seqFetch([() => antTextSse("ok"), () => antTextSse("ok")], ttlBodies), {
         promptCacheTtl: "1h",
     });
-    await drain(ch1h, {
-        model: "claude-sonnet-4-6",
-        messages: [
-            { role: "system", content: "Static CLAUDE.md instructions" },
-            { role: "system", content: "## Relevant Memory\n- m1: initial" },
-            { role: "user", content: "Hi" },
-        ],
-        tools: [readTool],
-    });
-    await drain(ch1h, {
-        model: "claude-sonnet-4-6",
-        messages: [
-            { role: "system", content: "Static CLAUDE.md instructions" },
-            { role: "system", content: "## Relevant Memory\n- m1: updated memory!" },
-            { role: "user", content: "Hi again" },
-        ],
-        tools: [readTool],
-    });
+    for (const [mem, msg] of [
+        ["## Relevant Memory\n- m1: initial", "Hi"],
+        ["## Relevant Memory\n- m1: updated memory!", "Hi again"],
+    ] as const)
+        await drain(ch1h, {
+            model: "claude-sonnet-4-6",
+            messages: [
+                { role: "system", content: "Static CLAUDE.md instructions" },
+                { role: "system", content: mem },
+                { role: "user", content: msg },
+            ],
+            tools: [readTool],
+        });
     for (const body of ttlBodies) {
-        const sys = body.system as Array<{ text: string; cache_control?: unknown }>;
-        eq(sys.length, 2);
-        deq(sys[0]!.cache_control, { type: "ephemeral", ttl: "1h" });
-        deq(sys[1]!.cache_control, { type: "ephemeral", ttl: "1h" });
+        const sys = body.system as Array<{ cache_control?: unknown }>;
+        deq(
+            [sys.length, sys[0]!.cache_control, sys[1]!.cache_control],
+            [2, { type: "ephemeral", ttl: "1h" }, { type: "ephemeral", ttl: "1h" }],
+        );
     }
     deq(
         (ttlBodies[0]!.system as Array<Record<string, unknown>>)[0],
         (ttlBodies[1]!.system as Array<Record<string, unknown>>)[0],
     );
 
-    // SystemPrompt skill discovery: symlink safety, user-invocable filtering, .agent/.gemini roots
     const ws = await mkTmp(t, "devshell-skill-rules-");
     const outside = await mkTmp(t, "devshell-skill-outside-");
     clearWorkspacePromptCache();
     t.after(clearWorkspacePromptCache);
-    await mkdir(join(ws, ".agents", "skills", "visible-skill"), { recursive: true });
-    await writeFile(
-        join(ws, ".agents", "skills", "visible-skill", "SKILL.md"),
-        "---\nname: visible-skill\ndescription: Allowed skill\n---\nBody",
-        "utf8",
+    await mkSkill(ws, ".agents/skills/visible-skill", "visible-skill", "Allowed skill");
+    await mkSkill(
+        ws,
+        ".agents/skills/hidden-skill",
+        "hidden-skill",
+        "Hidden",
+        "user-invocable: false",
     );
-    await mkdir(join(ws, ".agents", "skills", "hidden-skill"), { recursive: true });
-    await writeFile(
-        join(ws, ".agents", "skills", "hidden-skill", "SKILL.md"),
-        "---\nname: hidden-skill\ndescription: Should not appear\nuser-invocable: false\n---\nBody",
-        "utf8",
-    );
-    await mkdir(join(ws, ".gemini", "skills", "gemini-skill"), { recursive: true });
-    await writeFile(
-        join(ws, ".gemini", "skills", "gemini-skill", "SKILL.md"),
-        "---\nname: gemini-skill\ndescription: Gemini root skill\n---\nBody",
-        "utf8",
-    );
-    await mkdir(join(outside, "evil-skill"), { recursive: true });
-    await writeFile(
-        join(outside, "evil-skill", "SKILL.md"),
-        "---\nname: evil-skill\ndescription: Escaped via symlink\n---\nBody",
-        "utf8",
-    );
+    await mkSkill(ws, ".gemini/skills/gemini-skill", "gemini-skill", "Gemini root skill");
+    await mkSkill(outside, "evil-skill", "evil-skill", "Escaped via symlink");
     await symlink(join(outside, "evil-skill"), join(ws, ".agents", "skills", "evil-link"));
     await mkdir(join(ws, ".agents", "skills", "evil-file-link"), { recursive: true });
     await symlink(
@@ -2618,19 +2270,9 @@ test("Hardening: Anthropic sys[0] independent cache breakpoint, optional 1h TTL,
 });
 
 test("Hardening: schema validation + scalar coercion, ds_file_edit changes appendix, retry itemId reuse, 2x overflow truncation, & oscillation doom-loop escalation", async () => {
-    // 1. Direct schema validator & scalar coercion
-    const schema: JsonObject = {
-        type: "object",
-        required: ["path", "limit"],
-        additionalProperties: false,
-        properties: {
-            path: { type: "string" },
-            limit: { type: "integer", minimum: 1 },
-            dryRun: { type: "boolean" },
-            mode: { type: "string", enum: ["fast", "deep"] },
-            tags: { type: "array", items: { type: "integer" } },
-        },
-    };
+    const schema = j<JsonObject>(
+        '{"type":"object","required":["path","limit"],"additionalProperties":false,"properties":{"path":{"type":"string"},"limit":{"type":"integer","minimum":1},"dryRun":{"type":"boolean"},"mode":{"type":"string","enum":["fast","deep"]},"tags":{"type":"array","items":{"type":"integer"}}}}',
+    );
     const coerced = validateAndCoerceToolArgs(schema, {
         path: "src/a.ts",
         limit: "42",
@@ -2639,7 +2281,7 @@ test("Hardening: schema validation + scalar coercion, ds_file_edit changes appen
         tags: ["1", "2"],
     });
     eq(coerced.ok, true);
-    if (coerced.ok) {
+    if (coerced.ok)
         deq(coerced.value, {
             path: "src/a.ts",
             limit: 42,
@@ -2647,31 +2289,29 @@ test("Hardening: schema validation + scalar coercion, ds_file_edit changes appen
             mode: "fast",
             tags: [1, 2],
         });
-    }
     const invalid = validateAndCoerceToolArgs(schema, {
         limit: "not-a-number",
         mode: "invalid",
         extra: 1,
     });
     eq(invalid.ok, false);
-    if (!invalid.ok) {
-        ok(invalid.errors.some((e) => e.includes('missing required field "path"')));
-        ok(invalid.errors.some((e) => e.includes('field "limit"')));
-        ok(invalid.errors.some((e) => e.includes('field "mode"')));
-        ok(invalid.errors.some((e) => e.includes('unexpected field "extra"')));
-    }
+    if (!invalid.ok)
+        for (const sub of [
+            'missing required field "path"',
+            'field "limit"',
+            'field "mode"',
+            'unexpected field "extra"',
+        ])
+            ok(invalid.errors.some((e) => e.includes(sub)));
 
-    // Live runTool validation + self-correction in 1 step + scalar coercion
     const seenArgs: JsonObject[] = [];
-    const strictTool = mkTool("strict_search", "bridge", {
-        type: "object",
-        required: ["query", "limit"],
-        properties: {
-            query: { type: "string" },
-            limit: { type: "integer" },
-            caseSensitive: { type: "boolean" },
-        },
-    });
+    const strictTool = mkTool(
+        "strict_search",
+        "bridge",
+        j(
+            '{"type":"object","required":["query","limit"],"properties":{"query":{"type":"string"},"limit":{"type":"integer"},"caseSensitive":{"type":"boolean"}}}',
+        ),
+    );
     const valRes = await replay(
         [
             [tc("v1", "strict_search", { limit: "bad" }), DONE],
@@ -2682,10 +2322,7 @@ test("Hardening: schema validation + scalar coercion, ds_file_edit changes appen
             tools: [
                 {
                     descriptor: strictTool,
-                    handler: (inp) => {
-                        seenArgs.push(inp as JsonObject);
-                        return { output: "match:1" };
-                    },
+                    handler: (inp) => (seenArgs.push(inp as JsonObject), { output: "match:1" }),
                 },
             ],
         },
@@ -2697,42 +2334,42 @@ test("Hardening: schema validation + scalar coercion, ds_file_edit changes appen
     );
     deq(seenArgs, [{ query: "foo", limit: 25, caseSensitive: true }]);
 
-    // 2. formatFileOpsAppendix inspects input.changes and *** Rewrite File:
-    const cmpDrv = new NativeDriver({ env: {} });
-    const cmp = await cmpDrv.compactConversation(mkInst({ apiProtocol: "openai-responses" }), {
-        history: [
-            tItem(
-                1,
-                "r1",
-                "ds_file_read",
-                { files: [{ path: "src/read-from-array.ts" }] },
-                "content",
-            ),
-            tItem(
-                2,
-                "e1",
-                "ds_file_edit",
-                {
-                    changes:
-                        "*** Begin Patch\n*** Rewrite File: src/rewritten.ts\n+export const x = 1;\n*** Update File: src/updated.ts\n@@\n-a\n+b\n*** End Patch",
-                },
-                "applied",
-            ),
-            tItem(
-                3,
-                "e2",
-                "ds_file_edit",
-                { changes: [{ path: "src/from-obj.ts", moveTo: "src/moved.ts" }] },
-                "applied",
-            ),
-        ],
-    });
+    const cmp = await new NativeDriver({ env: {} }).compactConversation(
+        mkInst({ apiProtocol: "openai-responses" }),
+        {
+            history: [
+                tItem(
+                    1,
+                    "r1",
+                    "ds_file_read",
+                    { files: [{ path: "src/read-from-array.ts" }] },
+                    "content",
+                ),
+                tItem(
+                    2,
+                    "e1",
+                    "ds_file_edit",
+                    {
+                        changes:
+                            "*** Begin Patch\n*** Rewrite File: src/rewritten.ts\n+export const x = 1;\n*** Update File: src/updated.ts\n@@\n-a\n+b\n*** End Patch",
+                    },
+                    "applied",
+                ),
+                tItem(
+                    3,
+                    "e2",
+                    "ds_file_edit",
+                    { changes: [{ path: "src/from-obj.ts", moveTo: "src/moved.ts" }] },
+                    "applied",
+                ),
+            ],
+        },
+    );
     assertAll(cmp.summary, [
         /<files_read>[\s\S]*src\/read-from-array\.ts[\s\S]*<\/files_read>/,
         /<files_modified>[\s\S]*src\/from-obj\.ts[\s\S]*src\/moved\.ts[\s\S]*src\/rewritten\.ts[\s\S]*src\/updated\.ts[\s\S]*<\/files_modified>/,
     ]);
 
-    // 3. Mid-stream retry itemId reuse when prior attempt emitted nothing
     let preFailCalls = 0;
     const preFailDrv = new NativeDriver({
         retryBaseDelayMs: 2,
@@ -2744,12 +2381,12 @@ test("Hardening: schema validation + scalar coercion, ds_file_edit changes appen
         }),
     });
     const preFail = await runTurn(preFailDrv, { thread: mkThread("t-pre-fail"), turnId: "tpf" });
-    eq(preFail.res.status, "completed");
     const preDeltas = evOf(preFail.events, "assistant_delta");
-    eq(preDeltas.length, 1);
-    eq(preDeltas[0]!.itemId, "tpf:assistant:0");
+    deq(
+        [preFail.res.status, preDeltas.length, preDeltas[0]!.itemId],
+        ["completed", 1, "tpf:assistant:0"],
+    );
 
-    // 4. Up to 2 overflow retries with progressive truncation of largest tool result on retry #2
     const ovfReqs: ModelStreamRequest[] = [];
     let ovfAttempt = 0;
     const hugeOut = `HEAD_MARKER_${"X".repeat(20_000)}_TAIL_MARKER`;
@@ -2764,10 +2401,8 @@ test("Hardening: schema validation + scalar coercion, ds_file_edit changes appen
                     return;
                 }
                 ovfReqs.push({ ...req, messages: [...req.messages], tools: [...req.tools] });
-                ovfAttempt += 1;
-                if (ovfAttempt <= 2) {
+                if (++ovfAttempt <= 2)
                     throw new ContextOverflowError("context_length_exceeded", 400);
-                }
                 yield* [td("Succeeded after 2nd overflow truncation."), DONE];
             },
         }),
@@ -2803,22 +2438,24 @@ test("Hardening: schema validation + scalar coercion, ds_file_edit changes appen
         },
         mkInst({ apiProtocol: "openai-responses" }),
     );
-    eq(ovf2.res.status, "completed");
-    eq(ovf2.res.assistantText, "Succeeded after 2nd overflow truncation.");
-    eq(ovfAttempt, 3);
+    deq(
+        [ovf2.res.status, ovf2.res.assistantText, ovfAttempt],
+        ["completed", "Succeeded after 2nd overflow truncation.", 3],
+    );
     const lastToolMsg = ovfReqs.at(-1)?.messages.find((m) => m.role === "tool");
     ok(lastToolMsg && lastToolMsg.content.length < 4_000);
     match(lastToolMsg?.content ?? "", /truncated \d+ chars due to context overflow/i);
 
-    // 5. Oscillation doom-loop detection (A -> B -> A -> B) AND fatal escalation after 3 triggers
-    const oscTurns: ModelStreamChunk[][] = [
-        [tc("o1", "ds_file_read", { path: "a.ts" }), DONE],
-        [tc("o2", "ds_file_read", { path: "b.ts" }), DONE],
-        [tc("o3", "ds_file_read", { path: "a.ts" }), DONE],
-        [tc("o4", "ds_file_read", { path: "b.ts" }), DONE],
-        [td("Stopped oscillating."), DONE],
-    ];
-    const osc = await replay(oscTurns, { tools: [rTool("ds_file_read")] });
+    const osc = await replay(
+        [
+            ...["a.ts", "b.ts", "a.ts", "b.ts"].map((path, i) => [
+                tc(`o${i + 1}`, "ds_file_read", { path }),
+                DONE,
+            ]),
+            [td("Stopped oscillating."), DONE],
+        ],
+        { tools: [rTool("ds_file_read")] },
+    );
     eq(osc.result.status, "completed");
     ok(hasNotice(osc.events, /oscillating between the same two tool calls/i, "warning"));
     ok(
@@ -2827,7 +2464,6 @@ test("Hardening: schema validation + scalar coercion, ds_file_edit changes appen
         ),
     );
 
-    // Stubborn model ignores 2 guards -> 3rd trigger stops turn as failed instead of spinning forever
     const stubbornTurns: ModelStreamChunk[][] = Array.from({ length: 12 }, (_, i) => [
         tc(`s${i}`, "ds_file_read", { path: "loop.ts" }),
         DONE,
@@ -2839,78 +2475,45 @@ test("Hardening: schema validation + scalar coercion, ds_file_edit changes appen
 });
 
 test("GoogleGeminiChannel: streaming text/thinking/thoughtSignature round-trip, function calls, usage normalization, reasoningEffort, and GEMINI_API_KEY fallback", async () => {
-    const gemSse = (chunks: readonly Record<string, unknown>[]) =>
-        sseRes(chunks.map((c) => `data: ${JSON.stringify(c)}\n\n`));
-
-    // 1. Multi-step NativeDriver turn with GoogleGeminiChannel: thought + thoughtSignature on thought AND functionCall + usage
     const payloads: JsonObject[] = [];
     const urls: string[] = [];
     let callIdx = 0;
     const stepResponses = [
         () =>
             gemSse([
-                {
-                    candidates: [
+                gemCand([
+                    {
+                        text: "Inspecting file first.",
+                        thought: true,
+                        thoughtSignature: "sig_thought_1",
+                    },
+                ]),
+                gemCand(
+                    [
                         {
-                            content: {
-                                role: "model",
-                                parts: [
-                                    {
-                                        text: "Inspecting file first.",
-                                        thought: true,
-                                        thoughtSignature: "sig_thought_1",
-                                    },
-                                ],
+                            functionCall: {
+                                id: "gem_call_1",
+                                name: "ds_file_read",
+                                args: { path: "src/main.ts" },
                             },
+                            thoughtSignature: "sig_fn_1",
                         },
                     ],
-                },
-                {
-                    candidates: [
-                        {
-                            content: {
-                                role: "model",
-                                parts: [
-                                    {
-                                        functionCall: {
-                                            id: "gem_call_1",
-                                            name: "ds_file_read",
-                                            args: { path: "src/main.ts" },
-                                        },
-                                        thoughtSignature: "sig_fn_1",
-                                    },
-                                ],
-                            },
-                            finishReason: "STOP",
-                        },
-                    ],
-                    usageMetadata: {
+                    "STOP",
+                    {
                         promptTokenCount: 200,
                         cachedContentTokenCount: 80,
                         candidatesTokenCount: 15,
                         thoughtsTokenCount: 25,
                     },
-                },
+                ),
             ]),
         () =>
-            gemSse([
-                {
-                    candidates: [
-                        {
-                            content: {
-                                role: "model",
-                                parts: [{ text: "Main exports hello()." }],
-                            },
-                            finishReason: "STOP",
-                        },
-                    ],
-                    usageMetadata: {
-                        promptTokenCount: 260,
-                        cachedContentTokenCount: 120,
-                        candidatesTokenCount: 10,
-                    },
-                },
-            ]),
+            gemTextSse("Main exports hello().", {
+                promptTokenCount: 260,
+                cachedContentTokenCount: 120,
+                candidatesTokenCount: 10,
+            }),
     ];
 
     const gemDrv = new NativeDriver({
@@ -2927,10 +2530,8 @@ test("GoogleGeminiChannel: streaming text/thinking/thoughtSignature round-trip, 
         model: "gemini-2.5-pro",
     });
 
-    // Probe picks up GEMINI_API_KEY fallback and honors envKeys isolation
     const gemHealth = await gemDrv.probe(gemInst);
-    eq(gemHealth.available, true);
-    eq(gemHealth.auth?.status, "authenticated");
+    deq([gemHealth.available, gemHealth.auth?.status], [true, "authenticated"]);
     eq(
         (
             await gemDrv.probe(
@@ -2951,44 +2552,38 @@ test("GoogleGeminiChannel: streaming text/thinking/thoughtSignature round-trip, 
         },
         gemInst,
     );
-    eq(gemRun.res.status, "completed");
-    eq(gemRun.res.assistantText, "Main exports hello().");
-    eq(payloads.length, 2);
+    deq(
+        [gemRun.res.status, gemRun.res.assistantText, payloads.length],
+        ["completed", "Main exports hello().", 2],
+    );
     match(
         urls[0]!,
         /^https:\/\/gemini\.example\.test\/.*models\/gemini-2\.5-pro:streamGenerateContent/,
     );
-    // Verify usage normalization: cachedContentTokenCount is already inside promptTokenCount, thoughtsTokenCount added to outputTokens
-    const gemUsage = evOf(gemRun.events, "token_usage");
     deq(
-        [gemUsage[0]?.inputTokens, gemUsage[0]?.outputTokens, gemUsage[0]?.cachedTokens],
-        [200, 40, 80],
-    );
-    deq(
-        [gemUsage[1]?.inputTokens, gemUsage[1]?.outputTokens, gemUsage[1]?.cachedTokens],
-        [260, 10, 120],
+        evOf(gemRun.events, "token_usage").map((u) => [
+            u.inputTokens,
+            u.outputTokens,
+            u.cachedTokens,
+        ]),
+        [
+            [200, 40, 80],
+            [260, 10, 120],
+        ],
     );
 
-    // Step 2 payload must round-trip thoughtSignature on both thought part and functionCall part, plus functionResponse
     const step2Contents = payloads[1]!.contents as Array<{
         role: string;
         parts: Array<Record<string, unknown>>;
     }>;
     const modelTurn = step2Contents.find((c) => c.role === "model");
-    ok(modelTurn);
-    deq(modelTurn.parts[0], {
-        text: "Inspecting file first.",
-        thought: true,
-        thoughtSignature: "sig_thought_1",
-    });
-    deq(modelTurn.parts[1], {
-        functionCall: {
-            id: "gem_call_1",
-            name: "ds_file_read",
-            args: { path: "src/main.ts" },
+    deq(modelTurn?.parts, [
+        { text: "Inspecting file first.", thought: true, thoughtSignature: "sig_thought_1" },
+        {
+            functionCall: { id: "gem_call_1", name: "ds_file_read", args: { path: "src/main.ts" } },
+            thoughtSignature: "sig_fn_1",
         },
-        thoughtSignature: "sig_fn_1",
-    });
+    ]);
     const fnRespTurn = step2Contents.at(-1);
     eq(fnRespTurn?.role, "user");
     deq(fnRespTurn?.parts[0], {
@@ -2999,47 +2594,18 @@ test("GoogleGeminiChannel: streaming text/thinking/thoughtSignature round-trip, 
         },
     });
 
-    // 2. Gemini 3 uses thinkingLevel while Gemini 2.5 uses thinkingBudget; premature EOF throws StreamInterruptedError
     const cfgPayloads: JsonObject[] = [];
-    const chGem = new GoogleGeminiChannel({
-        apiKey: "k",
-        baseUrl: "https://gemini.example.test",
-        maxRetries: 0,
-        fetchImpl: seqFetch(
-            [
-                () =>
-                    gemSse([
-                        {
-                            candidates: [
-                                {
-                                    content: { role: "model", parts: [{ text: "ok" }] },
-                                    finishReason: "STOP",
-                                },
-                            ],
-                        },
-                    ]),
-            ],
-            cfgPayloads,
-        ),
-    });
+    const chGem = mkGem(seqFetch([() => gemTextSse("ok")], cfgPayloads));
     await drain(chGem, { model: "gemini-3-flash", reasoningEffort: "high" });
     await drain(chGem, { model: "gemini-2.5-pro", reasoningEffort: "low" });
-    deq((cfgPayloads[0]?.generationConfig as JsonObject)?.thinkingConfig, {
-        includeThoughts: true,
-        thinkingLevel: "HIGH",
-    });
-    deq((cfgPayloads[1]?.generationConfig as JsonObject)?.thinkingConfig, {
-        includeThoughts: true,
-        thinkingBudget: 2048,
-    });
-
-    const chGemEof = new GoogleGeminiChannel({
-        apiKey: "k",
-        baseUrl: "https://gemini.example.test",
-        maxRetries: 0,
-        fetchImpl: async () =>
-            gemSse([{ candidates: [{ content: { role: "model", parts: [{ text: "cut" }] } }] }]),
-    });
+    deq(
+        cfgPayloads.map((p) => (p.generationConfig as JsonObject)?.thinkingConfig),
+        [
+            { includeThoughts: true, thinkingLevel: "HIGH" },
+            { includeThoughts: true, thinkingBudget: 2048 },
+        ],
+    );
+    const chGemEof = mkGem(async () => gemSse([gemCand([{ text: "cut" }])]));
     await assert.rejects(
         () => drain(chGemEof, { model: "gemini-2.5-pro" }),
         (e: unknown) => e instanceof StreamInterruptedError,
@@ -3047,45 +2613,25 @@ test("GoogleGeminiChannel: streaming text/thinking/thoughtSignature round-trip, 
 });
 
 test("SchemaValidator (Ajv): oneOf exclusivity, $ref/$defs, formats, key-order-independent const/enum, and immutable input coercion", () => {
-    // 1. oneOf rejects values matching 2 schemas, accepts exactly 1
-    const oneOfSchema: JsonObject = {
-        oneOf: [
-            { type: "object", required: ["file"], properties: { file: { type: "string" } } },
-            {
-                type: "object",
-                required: ["url"],
-                properties: { url: { type: "string", format: "uri" } },
-            },
-        ],
-    };
-    eq(validateAndCoerceToolArgs(oneOfSchema, { file: "a.ts" }).ok, true);
-    eq(validateAndCoerceToolArgs(oneOfSchema, { url: "https://example.test/a" }).ok, true);
-    const bothMatch = validateAndCoerceToolArgs(oneOfSchema, {
+    const oneOfSchema = j<JsonObject>(
+        '{"oneOf":[{"type":"object","required":["file"],"properties":{"file":{"type":"string"}}},{"type":"object","required":["url"],"properties":{"url":{"type":"string","format":"uri"}}}]}',
+    );
+    for (const [inp, wantOk] of [
+        [{ file: "a.ts" }, true],
+        [{ url: "https://example.test/a" }, true],
+        [{ url: "not-a-uri" }, false],
+    ] as const)
+        eq(validateAndCoerceToolArgs(oneOfSchema, inp).ok, wantOk);
+    const both = validateAndCoerceToolArgs(oneOfSchema, {
         file: "a.ts",
         url: "https://example.test/a",
     });
-    eq(bothMatch.ok, false);
-    if (!bothMatch.ok) ok(bothMatch.errors.some((e) => /exactly one/i.test(e)));
-    eq(validateAndCoerceToolArgs(oneOfSchema, { url: "not-a-uri" }).ok, false);
+    eq(both.ok, false);
+    if (!both.ok) ok(both.errors.some((e) => /exactly one/i.test(e)));
 
-    // 2. $ref / $defs + scalar coercion without mutating caller input
-    const refSchema: JsonObject = {
-        $defs: {
-            positiveInt: { type: "integer", minimum: 1 },
-            pair: {
-                type: "object",
-                required: ["k", "v"],
-                properties: { k: { type: "string" }, v: { $ref: "#/$defs/positiveInt" } },
-            },
-        },
-        type: "object",
-        required: ["count", "item"],
-        properties: {
-            count: { $ref: "#/$defs/positiveInt" },
-            item: { $ref: "#/$defs/pair" },
-            meta: { const: { a: 1, b: 2 } },
-        },
-    };
+    const refSchema = j<JsonObject>(
+        '{"$defs":{"positiveInt":{"type":"integer","minimum":1},"pair":{"type":"object","required":["k","v"],"properties":{"k":{"type":"string"},"v":{"$ref":"#/$defs/positiveInt"}}}},"type":"object","required":["count","item"],"properties":{"count":{"$ref":"#/$defs/positiveInt"},"item":{"$ref":"#/$defs/pair"},"meta":{"const":{"a":1,"b":2}}}}',
+    );
     const original: JsonObject = {
         count: "7",
         item: { k: "retries", v: "3" },
@@ -3093,148 +2639,111 @@ test("SchemaValidator (Ajv): oneOf exclusivity, $ref/$defs, formats, key-order-i
     };
     const res = validateAndCoerceToolArgs(refSchema, original);
     eq(res.ok, true);
-    if (res.ok) {
-        deq(res.value, { count: 7, item: { k: "retries", v: 3 }, meta: { b: 2, a: 1 } });
-    }
-    // Caller input must remain unmutated
+    if (res.ok) deq(res.value, { count: 7, item: { k: "retries", v: 3 }, meta: { b: 2, a: 1 } });
     deq(original, { count: "7", item: { k: "retries", v: "3" }, meta: { b: 2, a: 1 } });
     eq(validateAndCoerceToolArgs(refSchema, { count: "0", item: { k: "x", v: "1" } }).ok, false);
 
-    // 3. Distinct cloned schema objects sharing the same $id (and id) must never collide or bypass validation
-    const idSchemaA: JsonObject = {
-        $id: "https://example.test/schemas/tool-args.json",
-        type: "object",
-        required: ["path"],
-        additionalProperties: false,
-        properties: { path: { type: "string" }, count: { type: "integer", minimum: 1 } },
-    };
-    const idSchemaB: JsonObject = structuredClone(idSchemaA);
-    const draft4IdA: JsonObject = {
-        id: "urn:tool:legacy",
-        type: "object",
-        required: ["name"],
-        properties: { name: { type: "string" } },
-    };
-    const draft4IdB: JsonObject = structuredClone(draft4IdA);
-    eq(validateAndCoerceToolArgs(idSchemaA, { path: "a.ts", count: "2" }).ok, true);
-    eq(validateAndCoerceToolArgs(idSchemaA, { count: 0 }).ok, false);
-    eq(validateAndCoerceToolArgs(idSchemaB, { path: "b.ts", count: "3" }).ok, true);
+    const idSchemaA = j<JsonObject>(
+        '{"$id":"https://example.test/schemas/tool-args.json","type":"object","required":["path"],"additionalProperties":false,"properties":{"path":{"type":"string"},"count":{"type":"integer","minimum":1}}}',
+    );
+    const idSchemaB = structuredClone(idSchemaA);
+    const draft4IdA = j<JsonObject>(
+        '{"id":"urn:tool:legacy","type":"object","required":["name"],"properties":{"name":{"type":"string"}}}',
+    );
+    const draft4IdB = structuredClone(draft4IdA);
+    deq(
+        [
+            validateAndCoerceToolArgs(idSchemaA, { path: "a.ts", count: "2" }).ok,
+            validateAndCoerceToolArgs(idSchemaA, { count: 0 }).ok,
+            validateAndCoerceToolArgs(idSchemaB, { path: "b.ts", count: "3" }).ok,
+            validateAndCoerceToolArgs(draft4IdA, { name: "ok" }).ok,
+            validateAndCoerceToolArgs(draft4IdB, { name: "ok" }).ok,
+            validateAndCoerceToolArgs(draft4IdB, {}).ok,
+        ],
+        [true, false, true, true, true, false],
+    );
     const idBInvalid = validateAndCoerceToolArgs(idSchemaB, { extra: true });
     eq(idBInvalid.ok, false);
     if (!idBInvalid.ok) {
         ok(idBInvalid.errors.some((e) => e.includes('missing required field "path"')));
         ok(idBInvalid.errors.some((e) => e.includes('unexpected field "extra"')));
     }
-    eq(validateAndCoerceToolArgs(draft4IdA, { name: "ok" }).ok, true);
-    eq(validateAndCoerceToolArgs(draft4IdB, { name: "ok" }).ok, true);
-    eq(validateAndCoerceToolArgs(draft4IdB, {}).ok, false);
-    // Caller schemas retain their original $id / id fields
-    eq(idSchemaA.$id, "https://example.test/schemas/tool-args.json");
-    eq(idSchemaB.$id, "https://example.test/schemas/tool-args.json");
-    eq(draft4IdA.id, "urn:tool:legacy");
+    deq(
+        [idSchemaA.$id, idSchemaB.$id, draft4IdA.id],
+        [
+            "https://example.test/schemas/tool-args.json",
+            "https://example.test/schemas/tool-args.json",
+            "urn:tool:legacy",
+        ],
+    );
 });
 
 test("Hardening R4: Gemini 429 quota short-circuit + transient retry, keyless local Anthropic/Gemini channels, and cross-provider thinking isolation", async () => {
-    const gemSse = (chunks: readonly Record<string, unknown>[]) =>
-        sseRes(chunks.map((c) => `data: ${JSON.stringify(c)}\n\n`));
-
-    // 1. GoogleGeminiChannel makes strictly 1 request on 429 insufficient_quota
     let quotaTries = 0;
-    const chGemQuota = new GoogleGeminiChannel({
-        apiKey: "gem-test-key",
-        baseUrl: "https://gemini.example.test",
-        maxRetries: 3,
-        retryBaseDelayMs: 5,
-        fetchImpl: async () => {
-            quotaTries += 1;
-            return new Response(
-                JSON.stringify({
-                    error: {
-                        code: 429,
-                        status: "RESOURCE_EXHAUSTED",
-                        message: "insufficient_quota: billing quota exceeded",
-                    },
-                }),
+    const chGemQuota = mkGem(
+        async () => (
+            (quotaTries += 1),
+            new Response(
+                '{"error":{"code":429,"status":"RESOURCE_EXHAUSTED","message":"insufficient_quota: billing quota exceeded"}}',
                 { status: 429, headers: { "content-type": "application/json" } },
-            );
-        },
-    });
+            )
+        ),
+        { apiKey: "gem-test-key", maxRetries: 3, retryBaseDelayMs: 5 },
+    );
     await assert.rejects(() => drain(chGemQuota, { model: "gemini-2.5-pro" }));
     eq(quotaTries, 1);
 
-    // Transient 429 + 503 retries cleanly and succeeds
     let transientTries = 0;
-    const chGemTransient = new GoogleGeminiChannel({
-        apiKey: "gem-test-key",
-        baseUrl: "https://gemini.example.test",
-        maxRetries: 3,
-        retryBaseDelayMs: 5,
-        fetchImpl: async () => {
+    const chGemTransient = mkGem(
+        async () => {
             transientTries += 1;
-            if (transientTries === 1) {
+            if (transientTries === 1)
                 return new Response("Rate limited", {
                     status: 429,
                     headers: { "retry-after-ms": "2" },
                 });
-            }
-            if (transientTries === 2) {
-                return new Response("Service unavailable", { status: 503 });
-            }
-            return gemSse([
-                {
-                    candidates: [
-                        {
-                            content: { role: "model", parts: [{ text: "Recovered Gemini" }] },
-                            finishReason: "STOP",
-                        },
-                    ],
-                },
-            ]);
+            if (transientTries === 2) return new Response("Service unavailable", { status: 503 });
+            return gemTextSse("Recovered Gemini");
         },
-    });
-    const gemRecovered = await drain(chGemTransient, { model: "gemini-2.5-pro" });
+        { apiKey: "gem-test-key", maxRetries: 3, retryBaseDelayMs: 5 },
+    );
+    deq(await drain(chGemTransient, { model: "gemini-2.5-pro" }), [td("Recovered Gemini"), DONE]);
     eq(transientTries, 3);
-    deq(gemRecovered, [td("Recovered Gemini"), DONE]);
 
-    // 2. Keyless local custom endpoints on AnthropicMessagesChannel & GoogleGeminiChannel
     let antKeylessHeaders: Headers | undefined;
     const chAntKeyless = new AnthropicMessagesChannel({
         baseUrl: "http://localhost:18080",
         maxRetries: 0,
-        fetchImpl: async (_input, init) => {
-            antKeylessHeaders = new Headers(init?.headers);
-            return antTextSse("Local Anthropic ok");
-        },
+        fetchImpl: async (_i, init) => (
+            (antKeylessHeaders = new Headers(init?.headers)),
+            antTextSse("Local Anthropic ok")
+        ),
     });
-    const antKeylessChunks = await drain(chAntKeyless, { model: "claude-local" });
-    ok(antKeylessChunks.some((c) => c.type === "text_delta" && c.delta === "Local Anthropic ok"));
-    eq(antKeylessHeaders?.has("x-api-key"), false);
-    eq(antKeylessHeaders?.has("authorization"), false);
+    ok(
+        (await drain(chAntKeyless, { model: "claude-local" })).some(
+            (c) => c.type === "text_delta" && c.delta === "Local Anthropic ok",
+        ),
+    );
+    deq(
+        [antKeylessHeaders?.has("x-api-key"), antKeylessHeaders?.has("authorization")],
+        [false, false],
+    );
 
     let gemKeylessHeaders: Headers | undefined;
     const chGemKeyless = new GoogleGeminiChannel({
         baseUrl: "http://localhost:18081",
         maxRetries: 0,
-        fetchImpl: async (_input, init) => {
-            gemKeylessHeaders = new Headers(init?.headers);
-            return gemSse([
-                {
-                    candidates: [
-                        {
-                            content: { role: "model", parts: [{ text: "Local Gemini ok" }] },
-                            finishReason: "STOP",
-                        },
-                    ],
-                },
-            ]);
-        },
+        fetchImpl: async (_i, init) => (
+            (gemKeylessHeaders = new Headers(init?.headers)),
+            gemTextSse("Local Gemini ok")
+        ),
     });
-    const gemKeylessChunks = await drain(chGemKeyless, { model: "gemini-local" });
-    deq(gemKeylessChunks, [td("Local Gemini ok"), DONE]);
-    eq(gemKeylessHeaders?.has("x-goog-api-key"), false);
-    eq(gemKeylessHeaders?.has("authorization"), false);
+    deq(await drain(chGemKeyless, { model: "gemini-local" }), [td("Local Gemini ok"), DONE]);
+    deq(
+        [gemKeylessHeaders?.has("x-goog-api-key"), gemKeylessHeaders?.has("authorization")],
+        [false, false],
+    );
 
-    // 3. Cross-provider thinking-signature isolation between Anthropic and Gemini
     const mixedMessages: ModelStreamRequest["messages"] = [
         { role: "user", content: "Start" },
         {
@@ -3279,30 +2788,10 @@ test("Hardening R4: Gemini 429 quota short-circuit + transient retry, keyless lo
     );
 
     const gemCrossBodies: JsonObject[] = [];
-    await drain(
-        new GoogleGeminiChannel({
-            apiKey: "k",
-            baseUrl: "https://gemini.example.test",
-            maxRetries: 0,
-            fetchImpl: seqFetch(
-                [
-                    () =>
-                        gemSse([
-                            {
-                                candidates: [
-                                    {
-                                        content: { role: "model", parts: [{ text: "Gem ok" }] },
-                                        finishReason: "STOP",
-                                    },
-                                ],
-                            },
-                        ]),
-                ],
-                gemCrossBodies,
-            ),
-        }),
-        { model: "gemini-2.5-pro", messages: mixedMessages },
-    );
+    await drain(mkGem(seqFetch([() => gemTextSse("Gem ok")], gemCrossBodies)), {
+        model: "gemini-2.5-pro",
+        messages: mixedMessages,
+    });
     const gemModelParts = (
         gemCrossBodies[0]!.contents as Array<{
             role: string;
