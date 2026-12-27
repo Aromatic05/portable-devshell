@@ -317,19 +317,31 @@ export class EventStore {
         const idx = turns.findIndex((t) => t.id === targetTurnId);
         if (idx === -1)
             throw new Error(`Turn "${targetTurnId}" not found on thread "${threadId}".`);
+        const keptTurnIds = new Set(turns.slice(0, idx + 1).map((t) => t.id));
         const removedTurnIds = [
             ...turns.slice(idx + 1).map((t) => t.id),
             ...this.listQueuedTurns(threadId).map((t) => t.id),
         ];
-        const removedItemIds = removedTurnIds.length
-            ? this.#db
-                  .all(
-                      `SELECT id FROM items WHERE thread_id = ? AND turn_id IN (${removedTurnIds.map(() => "?").join(", ")})`,
-                      threadId,
-                      ...removedTurnIds,
-                  )
-                  .map((r) => str(r.id))
-            : [];
+        const removedTurnSet = new Set(removedTurnIds);
+        const items = this.listItems(threadId);
+        let maxKeptSeq = 0;
+        let minRemovedSeq = Number.POSITIVE_INFINITY;
+        for (const item of items) {
+            if (item.turnId && keptTurnIds.has(item.turnId)) {
+                if (item.seq > maxKeptSeq) maxKeptSeq = item.seq;
+            } else if (item.turnId && removedTurnSet.has(item.turnId)) {
+                if (item.seq < minRemovedSeq) minRemovedSeq = item.seq;
+            }
+        }
+        const removedItemIds = items
+            .filter((item) => {
+                if (item.turnId && removedTurnSet.has(item.turnId)) return true;
+                if (maxKeptSeq > 0 && item.seq > maxKeptSeq) return true;
+                if (maxKeptSeq === 0 && Number.isFinite(minRemovedSeq) && item.seq >= minRemovedSeq)
+                    return true;
+                return false;
+            })
+            .map((item) => item.id);
         return { removedTurnIds, removedItemIds };
     }
     getApproval = (id: string) => this.#db.getEntity<C.ApprovalRecord>("approvals", id);
@@ -476,18 +488,26 @@ export class EventStore {
             updated_at: new Date().toISOString(),
         });
         if (S.BUILTIN_DRIVER_IDS.has(config.id)) {
-            const del = this.#getDeletedBuiltins();
+            const del = this.#getMetaIdSet("deleted_builtin_drivers");
             if (del.delete(config.id))
                 this.#db.setMeta("deleted_builtin_drivers", JSON.stringify([...del]));
+            const custom = this.#getMetaIdSet("customized_builtin_drivers");
+            if (!custom.has(config.id)) {
+                custom.add(config.id);
+                this.#db.setMeta("customized_builtin_drivers", JSON.stringify([...custom]));
+            }
         }
         return config;
     }
     deleteDriverConfig(id: string): boolean {
         const deleted = this.#db.deleteBy("drivers", "id", id);
         if (deleted && S.BUILTIN_DRIVER_IDS.has(id)) {
-            const del = this.#getDeletedBuiltins();
+            const del = this.#getMetaIdSet("deleted_builtin_drivers");
             del.add(id);
             this.#db.setMeta("deleted_builtin_drivers", JSON.stringify([...del]));
+            const custom = this.#getMetaIdSet("customized_builtin_drivers");
+            if (custom.delete(id))
+                this.#db.setMeta("customized_builtin_drivers", JSON.stringify([...custom]));
         }
         return deleted;
     }
@@ -629,12 +649,32 @@ export class EventStore {
             num(this.#db.get("SELECT COALESCE(MAX(seq), 0) AS m FROM events")?.m),
         );
     }
-    #getDeletedBuiltins(): Set<string> {
+    #getMetaIdSet(key: string): Set<string> {
         const parsed = optJson<unknown>(
-            this.#db.get("SELECT value FROM meta WHERE key = 'deleted_builtin_drivers'")?.value,
+            this.#db.get("SELECT value FROM meta WHERE key = ?", key)?.value,
         );
         return new Set(
             Array.isArray(parsed) ? parsed.filter((x): x is string => typeof x === "string") : [],
+        );
+    }
+    #isPristineDefaultNativeConfig(s: C.DriverInstanceConfig): boolean {
+        return (
+            s.id === "native-default" &&
+            s.driver === "native" &&
+            s.enabled === true &&
+            s.name === "Native Agent (Default)" &&
+            !s.apiBaseUrl &&
+            !s.model &&
+            !s.models?.length &&
+            !s.envKeys?.length &&
+            !s.extraEnv &&
+            !s.promptConfig &&
+            !s.defaultApprovalProfile &&
+            !s.defaultExecutionMode &&
+            !s.defaultReasoningEffort &&
+            !s.accountTag &&
+            !s.command &&
+            !s.args?.length
         );
     }
     #sanitizeLegacyDrivers(): void {
@@ -656,29 +696,31 @@ export class EventStore {
     }
     #seedDefaultDrivers(env: Readonly<Record<string, string | undefined>>): void {
         const existing = new Set(this.#db.all("SELECT id FROM drivers").map((r) => str(r.id)));
-        const deleted = this.#getDeletedBuiltins();
+        const deleted = this.#getMetaIdSet("deleted_builtin_drivers");
+        const customized = this.#getMetaIdSet("customized_builtin_drivers");
         const now = new Date().toISOString();
         for (const cfg of S.buildDefaultDriverConfigs(env)) {
             if (deleted.has(cfg.id)) continue;
             if (existing.has(cfg.id)) {
-                if (cfg.id === "native-default") {
+                if (cfg.id === "native-default" && !customized.has(cfg.id)) {
                     const s = this.getDriverConfig("native-default");
                     if (
                         s &&
-                        s.name === "Native Agent (Default)" &&
-                        !s.apiBaseUrl &&
-                        !s.model &&
-                        !s.models?.length &&
-                        !s.envKeys?.length &&
-                        !s.extraEnv &&
+                        this.#isPristineDefaultNativeConfig(s) &&
                         (s.apiProtocol !== cfg.apiProtocol || cfg.apiBaseUrl !== undefined)
-                    )
+                    ) {
+                        const next: C.DriverInstanceConfig = {
+                            ...s,
+                            apiProtocol: cfg.apiProtocol,
+                            ...compactObj({ apiBaseUrl: cfg.apiBaseUrl }),
+                        };
                         this.#db.run(
                             "UPDATE drivers SET config_json = ?, updated_at = ? WHERE id = ?",
-                            JSON.stringify(cfg),
+                            JSON.stringify(next),
                             now,
                             cfg.id,
                         );
+                    }
                 }
                 continue;
             }

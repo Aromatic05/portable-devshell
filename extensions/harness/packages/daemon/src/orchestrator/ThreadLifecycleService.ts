@@ -89,7 +89,7 @@ export class ThreadLifecycleService {
         const now = new Date().toISOString();
         const prev = thread.pendingHandoff;
         const pendingHandoff: C.ThreadPendingHandoff =
-            reason === "driver_switch" && prev
+            reason === "driver_switch" && prev && prev.reason !== "manual"
                 ? prev
                 : (compactObj({
                       reason,
@@ -685,13 +685,7 @@ export class ThreadLifecycleService {
             opts.manual || instChanged || kindChanged ? this.#rt.store.listItems(th.id) : [];
         let updated: C.ThreadRecord;
         if (opts.manual) {
-            updated = this.setPendingHandoff(
-                th,
-                "manual",
-                items,
-                patch,
-                !instChanged && !kindChanged,
-            );
+            updated = this.setPendingHandoff(th, "manual", items, patch, true);
         } else if (items.length) {
             updated = this.setPendingHandoff(th, "driver_switch", items, patch);
         } else {
@@ -730,6 +724,24 @@ export class ThreadLifecycleService {
     handleThreadHandoff(cmd: Extract<C.HarnessCommand, { type: "thread.handoff" }>): C.JsonValue {
         const th = this.#rt.requireThread(cmd.threadId);
         if (cmd.cancel === true) {
+            const pending = th.pendingHandoff;
+            if (pending?.reason === "manual") {
+                const instChanged = pending.fromDriverInstanceId !== th.driverInstanceId;
+                const restored = this.#rt.patchThread(th, {
+                    driverInstanceId: pending.fromDriverInstanceId,
+                    driverKind: pending.fromDriverKind,
+                    model: pending.fromModel,
+                    pendingHandoff: undefined,
+                })!;
+                if (instChanged) this.#resetCommands(restored);
+                return compactObj({
+                    threadId: restored.id,
+                    cancelled: true,
+                    driverInstanceId: restored.driverInstanceId,
+                    driverKind: restored.driverKind,
+                    model: restored.model,
+                }) as unknown as C.JsonValue;
+            }
             this.#rt.patchThread(th, { pendingHandoff: undefined });
             return { threadId: th.id, cancelled: true };
         }
@@ -825,7 +837,11 @@ export class ThreadLifecycleService {
         }
         const drv = rt.registry.get(targetDrvCfg.driver);
         const nativeRes =
-            sameDriverInst && !cmd.fromTurnId && drv?.capabilities.fork && drv.forkSession
+            sameDriverInst &&
+            !cmd.fromTurnId &&
+            !src.pendingHandoff &&
+            drv?.capabilities.fork &&
+            drv.forkSession
                 ? await drv.forkSession(targetDrvCfg, src, forked).catch(() => undefined)
                 : undefined;
         if (nativeRes?.forked && nativeRes.externalSessionId) {
@@ -1020,7 +1036,12 @@ export class ThreadLifecycleService {
         const prepared = rt.bgCompaction.takeIfValid(thread);
         let driverCompacted = false;
         let driverSummary: string | undefined;
-        if (drv?.compactConversation && (drvCfg.driver !== "native" || !prepared)) {
+        if (
+            drv?.compactConversation &&
+            (!thread.pendingHandoff ||
+                thread.pendingHandoff.fromDriverInstanceId === thread.driverInstanceId) &&
+            (drvCfg.driver !== "native" || !prepared)
+        ) {
             const raw = await drv
                 .compactConversation(drvCfg, thread, undefined, recent)
                 .catch(() => false as const);
@@ -1155,13 +1176,13 @@ export class ThreadLifecycleService {
         if (!targetTurn || targetTurn.threadId !== threadId)
             fail("turn.not_found", `Turn "${turnId}" not found on thread "${threadId}".`);
         const isSoftRewind = restoreFiles === false || !drv.capabilities.rollbackConversation;
-        if (
-            !isSoftRewind &&
-            drv.rollbackConversation &&
-            !(await drv.rollbackConversation(drvCfg, th, turnId)) &&
-            restoreFiles === undefined
-        )
-            throw new Core.DriverCapabilityError(drv.kind, ["rollbackConversation"]);
+        if (drv.capabilities.rollbackConversation && drv.rollbackConversation) {
+            const rolledBack = await drv
+                .rollbackConversation(drvCfg, th, turnId)
+                .catch(() => false);
+            if (!rolledBack && !isSoftRewind && restoreFiles === undefined)
+                throw new Core.DriverCapabilityError(drv.kind, ["rollbackConversation"]);
+        }
         const loc = await this.#ws.resolveInstanceLocality(th.target.instance);
         const workPath = th.target.worktree?.path ?? th.target.path;
         let vcsRestored = false;
@@ -1192,16 +1213,40 @@ export class ThreadLifecycleService {
         this.#invalidateCompact(threadId);
         const refreshed = store.getThread(threadId);
         if (refreshed) {
+            const remaining = store.listItems(threadId);
+            const latestCompact = [...remaining]
+                .reverse()
+                .find(
+                    (i): i is C.SystemNoticeStepItem =>
+                        i.kind === "system_notice" && i.id.startsWith("notice:compact:"),
+                );
+            const hasCrossProviderPending =
+                refreshed.pendingHandoff !== undefined &&
+                refreshed.pendingHandoff.fromDriverInstanceId !== refreshed.driverInstanceId;
+            const rollbackReset: Partial<C.ThreadRecord> = {
+                compactionSummary: latestCompact?.text,
+                compactedUpToSeq: latestCompact?.seq,
+                pendingHandoff: undefined,
+                ...(hasCrossProviderPending
+                    ? { externalSessionId: undefined, promptCacheExpiresAt: undefined }
+                    : {}),
+            };
             if (isSoftRewind) {
-                const remaining = store.listItems(threadId);
-                if (remaining.length) this.setPendingHandoff(refreshed, "manual", remaining);
+                const cleaned = compactObj({
+                    ...refreshed,
+                    ...rollbackReset,
+                }) as C.ThreadRecord;
+                if (remaining.length)
+                    this.setPendingHandoff(cleaned, "manual", remaining, rollbackReset);
                 else
                     rt.patchThread(refreshed, {
+                        ...rollbackReset,
                         externalSessionId: undefined,
                         promptCacheExpiresAt: undefined,
-                        pendingHandoff: undefined,
                     });
-            } else rt.emitThread(refreshed);
+            } else {
+                rt.patchThread(refreshed, rollbackReset);
+            }
         }
         if (workPath) rt.emitDiff(th, await this.#ws.getThreadDiff(threadId).catch(() => []));
         rt.emitItem(th, {
