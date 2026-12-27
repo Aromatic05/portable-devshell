@@ -13,7 +13,7 @@ import type { ProjectSettingsSectionId } from "./components/modals/ProjectSettin
 import type { SettingsTabId } from "./components/modals/SettingsModal.js";
 import { Sidebar } from "./components/sidebar/Sidebar.js";
 import { XIcon } from "./components/ui/Icons.js";
-import { Btn, IconBtn } from "./components/ui/Primitives.js";
+import { Btn, copyClip, IconBtn } from "./components/ui/Primitives.js";
 import { RenderErrorBoundary } from "./components/ui/RenderErrorBoundary.js";
 import { useHarnessClient } from "./hooks/useHarnessClient.js";
 import { useStableCallback } from "./hooks/useStableCallback.js";
@@ -73,11 +73,6 @@ function extractId(
         ? n.id
         : undefined;
 }
-
-const copyClip = (text: string) => {
-    if (typeof navigator !== "undefined" && navigator.clipboard)
-        void navigator.clipboard.writeText(text).catch(() => {});
-};
 
 function notifyThread(
     thread: C.ThreadRecord,
@@ -147,12 +142,9 @@ function HarnessWorkspace({ client: injectedClient }: AppProps) {
         state,
         createThread,
         updateThread,
-        upsertTrigger,
         deleteTrigger,
         setTriggerEnabled,
         fireTrigger,
-        upsertChannelBinding,
-        deleteChannelBinding,
     } = useHarnessClient(injectedClient);
 
     const [theme, setTheme] = useState<ThemeMode>(getStoredTheme);
@@ -926,11 +918,6 @@ function HarnessWorkspace({ client: injectedClient }: AppProps) {
         (...args: A) => {
             void safe(fn(...args));
         };
-    const runVoid =
-        <A extends unknown[]>(fn: (...args: A) => Promise<unknown>) =>
-        async (...args: A) => {
-            await fn(...args);
-        };
     const openSettings = (tab: SettingsTabId) => setModal({ kind: "settings", tab });
     const togglePin = (th: C.ThreadRecord) => {
         const nextPinned = !(th.pinned || pinnedSet.has(th.id));
@@ -1110,6 +1097,8 @@ function HarnessWorkspace({ client: injectedClient }: AppProps) {
             data-word-wrap={state.globalSettings.wordWrap ? "on" : "off"}
         >
             <Sidebar
+                client={client}
+                onSafe={safe}
                 connectionState={state.connectionState}
                 projects={projects}
                 threads={threads}
@@ -1137,35 +1126,26 @@ function HarnessWorkspace({ client: injectedClient }: AppProps) {
                 onOpenParallelModal={openParallelModal}
                 onOpenNewProject={openAddProject}
                 onOpenProjectSettings={openProjectSettings}
-                onDeleteProject={runSafe(client.deleteProject)}
                 onOpenSettings={openSettings}
                 onTogglePinThread={togglePin}
-                onRenameThread={(threadId, title) =>
-                    void safe(client.updateThread({ threadId, title }))
-                }
                 onArchiveThread={archiveThreadAction}
                 onUnarchiveThread={(threadId) => archiveThreadAction(threadId, false)}
                 onSettleThread={settleThreadAction}
                 onSnoozeThread={snoozeThreadAction}
-                onRegenerateTitle={runSafe(client.regenerateTitle)}
                 onDropFilesOnThread={(threadId, files) => {
                     selectThread(threadId);
                     setExternalFiles({ files, nonce: ++extNonceRef.current });
                 }}
-                onToggleUnread={(threadId, unread) =>
-                    void safe(client.updateThread({ threadId, unread }))
-                }
-                onMoveThreadProject={runSafe(client.moveThreadProject)}
                 onCopyThreadLink={copyThreadLink}
                 onCopyTranscriptPath={copyTranscriptPath}
-                onDeleteThread={runSafe(client.deleteThread)}
-                onCopyPath={copyClip}
                 onCloseMobile={() => setMobileSidebarOpen(false)}
             />
 
             {activeView === "bots" ? (
                 <Suspense fallback={null}>
                     <LazyBotsView
+                        client={client}
+                        onSafe={safe}
                         bots={state.bots}
                         botAdapters={state.botAdapters}
                         projects={projects}
@@ -1176,19 +1156,6 @@ function HarnessWorkspace({ client: injectedClient }: AppProps) {
                         channelBindings={mergedBindings}
                         initialSelectedSessionId={selectedBotSessionId}
                         onCreateBotSession={createBotSession}
-                        onUpdateThreadBot={(threadId, patch) =>
-                            updateThread({ threadId, ...patch }).then(() => undefined)
-                        }
-                        onUpsertTrigger={runVoid(upsertTrigger)}
-                        onDeleteTrigger={(id) => safe(deleteTrigger(id))}
-                        onSetTriggerEnabled={(id, en) => safe(setTriggerEnabled(id, en))}
-                        onFireTrigger={(id) => safe(fireTrigger(id))}
-                        onUpsertChannelBinding={runVoid(upsertChannelBinding)}
-                        onDeleteChannelBinding={(id) => safe(deleteChannelBinding(id))}
-                        onUpsertBot={runVoid(client.upsertBot)}
-                        onDeleteBot={runVoid(client.deleteBot)}
-                        onSetBotEnabled={runVoid(client.setBotEnabled)}
-                        onTestBot={client.testBot}
                         onSelectThread={selectThread}
                         onOpenMobileSidebar={() => setMobileSidebarOpen(true)}
                         onBackToThreads={() => setActiveView("chat")}
@@ -1197,6 +1164,8 @@ function HarnessWorkspace({ client: injectedClient }: AppProps) {
             ) : (
                 <ThreadAutomationContext.Provider value={automationCtx}>
                     <ChatView
+                        client={client}
+                        onSafe={safe}
                         connectionState={state.connectionState}
                         connectionError={state.connectionError}
                         activeThread={activeThread}
@@ -1226,114 +1195,14 @@ function HarnessWorkspace({ client: injectedClient }: AppProps) {
                         initialLaunchProjectId={launchpadProjectId}
                         onCloseFind={() => setFindOpen(false)}
                         onSelectThread={selectThread}
-                        onSendMessage={(threadId, message, mode, executionMode, attachments) => {
-                            void safe(
-                                client.sendMessage({
-                                    threadId,
-                                    message,
-                                    mode,
-                                    executionMode,
-                                    ...(attachments?.length ? { attachments } : {}),
-                                }),
-                            );
-                        }}
                         onLaunchpadSend={launchpadSend}
                         onOpenParallelModal={openParallelModal}
                         onOpenScratchSession={openScratch}
-                        onAbortThread={runSafe(client.abortThread)}
-                        onRollbackTurn={runSafe(client.rollbackThread)}
-                        onEditAndResend={runSafe(client.editAndResend)}
-                        onCompactThread={runSafe(client.compactThread)}
-                        onHandoffThread={(threadId, opts) =>
-                            void safe(
-                                client.sendCommand({
-                                    type: "thread.handoff",
-                                    threadId,
-                                    ...(opts?.targetDriverInstanceId
-                                        ? { targetDriverInstanceId: opts.targetDriverInstanceId }
-                                        : {}),
-                                    ...(opts?.targetModel ? { targetModel: opts.targetModel } : {}),
-                                    ...(opts?.cancel ? { cancel: true } : {}),
-                                }),
-                            )
-                        }
-                        onClearThread={runSafe(client.clearThread)}
                         onForkThread={forkThread}
                         onSettleThread={settleThreadAction}
                         onSnoozeThread={snoozeThreadAction}
-                        onRegenerateTitle={runSafe(client.regenerateTitle)}
-                        onLoadOlderItems={(tid, beforeSeq) =>
-                            safe(client.loadOlderItems(tid, beforeSeq))
-                        }
-                        onToggleAutoResume={(threadId, usageLimitAutoResume) =>
-                            void safe(client.updateThread({ threadId, usageLimitAutoResume }))
-                        }
-                        onLoadThreadPorts={(tid) => client.getThreadPorts(tid)}
-                        onLoadThreadActivity={(tid) => client.getThreadActivity(tid)}
                         externalDraft={externalDraft}
                         externalFiles={externalFiles}
-                        onSelectModel={runSafe(client.switchDriver)}
-                        onToggleFavoriteModel={runSafe(client.toggleFavoriteModel)}
-                        onRefreshDriverModels={(id) => safe(client.refreshDriverModels(id))}
-                        onRefreshDriverUsage={(id) => safe(client.refreshDriverUsage(id))}
-                        onChangeReasoningEffort={(threadId, reasoningEffort) =>
-                            void safe(client.updateThread({ threadId, reasoningEffort }))
-                        }
-                        onChangeApprovalProfile={(threadId, approvalProfile) =>
-                            void safe(client.updateThread({ threadId, approvalProfile }))
-                        }
-                        onChangeExecutionMode={(threadId, executionMode) =>
-                            void safe(client.updateThread({ threadId, executionMode }))
-                        }
-                        onSteerQueuedTurn={(threadId, turnId, message) => {
-                            void safe(
-                                client.cancelQueuedTurn(threadId, turnId).then(() =>
-                                    client.sendMessage({
-                                        threadId,
-                                        message,
-                                        mode: "steer",
-                                        executionMode:
-                                            state.threads[threadId]?.executionMode ??
-                                            state.globalSettings.defaultExecutionMode,
-                                    }),
-                                ),
-                            );
-                        }}
-                        onEditQueuedTurn={runSafe(client.editQueuedTurn)}
-                        onCancelQueuedTurn={runSafe(client.cancelQueuedTurn)}
-                        onResolveApproval={(p) =>
-                            safe(
-                                client.resolveApproval(p.approvalId, p.decision, undefined, {
-                                    rulePattern: p.rulePattern,
-                                    ruleLabel: p.ruleLabel,
-                                }),
-                            )
-                        }
-                        onAnswerQuestion={(p) =>
-                            safe(
-                                p.attachments?.length
-                                    ? client.sendCommand({
-                                          type: "question.answer",
-                                          questionId: p.questionId,
-                                          attachments: p.attachments,
-                                          ...(p.selectedOptionIds
-                                              ? { selectedOptionIds: p.selectedOptionIds }
-                                              : {}),
-                                          ...(p.answer ? { answer: p.answer } : {}),
-                                          ...(p.cancelled ? { cancelled: p.cancelled } : {}),
-                                      })
-                                    : client.answerQuestion(p.questionId, {
-                                          selectedOptionIds: p.selectedOptionIds,
-                                          answer: p.answer,
-                                          cancelled: p.cancelled,
-                                      }),
-                            )
-                        }
-                        onSearchWorkspaceFiles={async (tid, q) =>
-                            (await client.listWorkspaceFiles(tid, q, 60)).files
-                        }
-                        onUploadAttachment={(i) => client.uploadAttachment(i)}
-                        onRunTerminalCommand={(tid, cmd) => client.runTerminalCommand(tid, cmd)}
                         onConsumePendingScript={() => setPendingScript(undefined)}
                         onSwitchBranch={async (branch, opts) => {
                             if (!activeThread) return;
@@ -1390,7 +1259,6 @@ function HarnessWorkspace({ client: injectedClient }: AppProps) {
                         onOpenBrowserSheet={() => openSheetKind("browser")}
                         onOpenSubagentsSheet={() => openSheetKind("subagents")}
                         onToggleMobileSidebar={() => setMobileSidebarOpen((p) => !p)}
-                        onCopyPath={copyClip}
                     />
                 </ThreadAutomationContext.Provider>
             )}

@@ -64,22 +64,527 @@
 ::-webkit-scrollbar-thumb:hover {
     background: var(--border-strong);
 }
-:where(.launchpad-project-row, .error-boundary-actions, .shortcuts-modal) {
+:where(.bots-header, .bots-session-head-actions, .bots-delivery-dot, .bots-delivery-time),
+:where(.question-option-check, .composer-dock, .model-rail-status-dot, .banner-card-actions),
+:where(.queued-turn-actions, .model-row-ctx, .model-row-check, .trigger-item-icon),
+:where(.model-picker-refresh-btn, .trigger-item-name, .model-star-btn),
+:where(.composer-mobile-sheet-handle, .ui-btn, .popover-menu-item-check, .popover-menu-chevron),
+:where(.provider-glyph-wrap, .ui-badge, .project-monogram, .chevron-rot, .chat-topbar),
+:where(.status-dot, .ui-switch, .chat-topbar-right, .topbar-copy-path-btn),
+:where(.topbar-project-monogram-solo, .topbar-mobile-menu-badge, .palette-preview-icon),
+:where(.branch-popover-refresh, .branch-popover-badge, .thread-row-line2-right),
+:where(.thread-row-driver, .palette-item-icon, .subagent-glyph-slot, .subagent-row-right),
+:where(.sidebar-rail, .thread-children-placeholder, .subagent-tree-toggle, .thread-unread-dot),
+:where(.sidebar-header, .subagent-tree-spacer, .subagent-pin-icon, .thread-row-status),
+:where(.thread-pin-icon, .palette-item-meta, .thread-bot-badge, .sidebar-settled-bar),
+:where(.sidebar-settled-bar-meta, .sidebar-settled-header, .sidebar-settled-search),
+:where(.diff-copy-btn, .details-quota-label, .details-quota-refresh-btn, .diff-collapse-btn),
+:where(.diff-commit-submit-btn, .diff-vcs-feedback-close, .composer-perm-seg-icon),
+:where(.composer-perm-warning-icon, .sheet-topbar, .context-subagent-time),
+:where(.sheet-topbar-actions, .details-row-chevron, .sheet-tab-pill, .terminal-input-row),
+:where(.sheet-add-tab-btn, .sheet-dir-chevron, .terminal-header, .details-row-icon),
+:where(.terminal-drawer, .details-context-bar, .details-quota-pill, .details-close-btn),
+:where(.details-plan-glyph, .details-task-detail, .fv-tabs, .fv-tab, .fv-git-badge, .fv-head),
+:where(.fv-path-line, .fv-line-count, .fv-head-actions, .fv-icon-btn, .fv-text-btn),
+:where(.fv-find-bar, .fv-find-icon, .fv-find-count, .diff-file-row-actions, .diff-file-copy-btn),
+:where(.settings-scope-bar, .settings-row-control, .theme-preview, .settings-scope-actions),
+:where(.popover-menu-icon, .popover-menu-item-icon, .tool-duration, .tool-semantic-secondary),
+:where(.process-summary-icon, .process-summary-time, .tool-diff-sign, .process-task-glyph),
+:where(.thinking-pulse-dot, .step-assistant-action-btn, .turn-restore-btn, .tool-shell-copy-btn),
+:where(.tool-open-file-btn, .md-file-chip-icon, .uir-sparkline, .uir-pie-svg, .uir-legend-dot),
+:where(.collapsed-turn-chevron, .collapsed-turn-cta, .handoff-inline-icon),
+:where(.handoff-picker-item-meta) {
+    flex-shrink: 0;
+}
+:where(.details-trigger-item-actions, .bots-deliveries-title-wrap, .details-automation-head),
+:where(.details-automation-badges, .bots-endpoint-label-wrap, .bots-switch-inline-row),
+:where(.bots-session-title-row, .bots-callback-actions, .bots-endpoint-actions),
+:where(.bots-card-title-group, .bots-list-row, .bots-header-title-row, .bots-subsection-head),
+:where(.bots-card-head, .bots-session-toggle, .bots-header-actions, .bots-btn-group),
+:where(.bots-list-row-main, .bots-endpoint-head, .bots-header-left, .bots-adapter-caps),
+:where(.bots-form-actions, .bots-session-head, .bots-banner-copy, .bots-header),
+:where(.details-trigger-item, .bots-banner, .bots-card-meta, .bots-delivery-row),
+:where(.bots-card-footer, .bots-deliveries-toggle, .model-picker-search-field),
+:where(.thinking-opt-btn, .composer-mobile-sheet-head, .composer-mobile-model-row),
+:where(.composer-mobile-sheet-env, .composer-edit-banner, .launchpad-actions-row, .form-label),
+:where(.inbox-approval-actions, .inbox-question-header, .popover-menu-trigger),
+:where(.topbar-surface-trio, .topbar-title-group, .popover-menu-value, .inbox-activity-row),
+:where(.inbox-approval-top, .chat-topbar-right, .shortcuts-row, .chat-topbar-left),
+:where(.ui-field-label, .chat-topbar, .error-boundary-shell, .modal-inline-footer),
+:where(.inbox-popover-head, .toast-error, .ui-dialog-backdrop, .popover-menu-item),
+:where(.ui-dialog-header, .ui-switch-row, .launchpad-view, .ui-dialog-footer),
+:where(.topbar-mobile-menu-item, .subagent-row, .sidebar-projects-header),
+:where(.sidebar-confirm-actions, .project-group-header, .sidebar-rail, .project-header-actions),
+:where(.project-collapsed-meta, .context-menu-item-left, .palette-item, .thread-row-title-wrap),
+:where(.project-group-toggle, .context-menu-subitem, .sidebar-empty, .palette-preview-card),
+:where(.sidebar-done-toggle, .branch-popover-item, .sidebar-brand, .sidebar-header-left),
+:where(.thread-status-quiet, .thread-row-instance, .sidebar-header, .palette-footer-keys),
+:where(.sidebar-search-row, .palette-subbar, .sidebar-search-box, .thread-row-status),
+:where(.subagent-row-wrap, .palette-footer, .context-menu-item, .palette-input-row),
+:where(.palette-item-meta, .sidebar-nav-btn, .thread-row-line1, .thread-row-line2),
+:where(.thread-cluster-header, .sidebar-settled-bar, .sidebar-settled-header, .sheet-topbar),
+:where(.sidechat-composer-actions, .details-breakdown-row, .context-subagent-row),
+:where(.terminal-exit-banner, .terminal-header, .sidechat-status-bar, .sheet-files-toolbar),
+:where(.sheet-pane-head, .sheet-launcher-item, .details-context-row, .details-info-row),
+:where(.details-action-row, .diff-vcs-feedback, .sheet-files-search, .sheet-launcher-item-left),
+:where(.sheet-topbar-actions, .terminal-input-row, .terminal-entry-cmd, .details-head-row),
+:where(.details-context-head, .details-context-cache-note, .details-section-head),
+:where(.details-section-toggle, .details-progress-status, .details-plan-row),
+:where(.details-progress-footer, .fv-tabs, .fv-head, .fv-head-left, .fv-head-actions),
+:where(.fv-find-bar, .cap-grid, .provider-detail-header-right, .instructions-starter-row),
+:where(.provider-detail-title-wrap, .provider-list-name-row, .attached-env-browser-path),
+:where(.memory-toolbar, .attached-env-browser-head, .settings-scope-sentence, .memory-tag-row),
+:where(.settings-general-header, .provider-detail-header, .env-kv-presets),
+:where(.memory-card-title-row, .providers-top-actions, .settings-card-actions, .memory-card-top),
+:where(.settings-form-actions, .settings-card-row, .danger-zone-card-row, .providers-top-bar),
+:where(.quota-window-header, .custom-model-chips, .quota-window-stats, .quota-window-label),
+:where(.attached-env-head, .providers-top-meta, .settings-card-left, .memory-card-footer),
+:where(.model-quick-chips, .settings-bots-banner-title, .settings-row),
+:where(.project-overview-card-head, .shortcut-row, .attached-env-browser-item),
+:where(.provider-model-card-head, .settings-nav-search-box, .project-settings-hero),
+:where(.settings-nav-back-btn, .provider-dirty-banner, .attached-env-row, .permission-rule-tool),
+:where(.provider-list-select, .settings-bots-banner, .popover-menu-search, .permission-rule-row),
+:where(.provider-list-item, .settings-nav-item, .theme-choice-card, .settings-scope-bar),
+:where(.prompt-preview-header, .prompt-preview-part-head, .prompt-workspace-files-banner),
+:where(.instructions-mode-bar, .find-bar, .tool-semantic-header-right),
+:where(.process-summary-line-right, .process-summary-line-left, .tool-semantic-header-left),
+:where(.process-activity-summary, .step-assistant-actions, .step-agent-event-main),
+:where(.md-code-actions, .step-diff-title, .tool-output-running, .tool-status-running),
+:where(.step-assistant-meta, .step-turn-telemetry, .md-code-header-left, .tool-subgroup-left),
+:where(.process-task-step, .md-code-header, .step-assistant-footer, .tool-subgroup-toggle),
+:where(.tool-semantic-header, .process-summary-line, .process-approval-row, .step-agent-event),
+:where(.step-diff-header, .step-diff-file-row, .md-details-summary, .uir-code-head),
+:where(.uir-metric-row, .uir-chart-footer, .uir-progress-head, .uir-ctrl-head, .uir-pie-layout),
+:where(.step-user-footer, .side-chats-bar, .usage-limit-banner, .turn-minimap),
+:where(.turn-minimap-older, .turn-minimap-tick, .collapsed-turn-btn, .handoff-picker-header),
+:where(.handoff-picker-item, .model-row, .model-picker-unavailable-head),
+:where(.approval-stack-header-meta, .model-rail-btn, .queued-turn-edit-actions),
+:where(.model-picker-search-wrap, .trigger-item, .question-banner-header),
+:where(.trigger-popover-header, .branch-toolbar, .question-reply-actions),
+:where(.composer-upload-error, .approval-stack-header, .composer-drop-overlay),
+:where(.approval-stack-toggle, .queued-turn-row, .trigger-item-trailing, .queued-turn-edit-bar),
+:where(.composer-attachments, .composer-below-left, .composer-below-row, .trigger-item-main),
+:where(.question-reply-row) {
+    align-items: center;
     display: flex;
 }
-:where(.empty-panel-state, .ui-field--inline, .shortcuts-key-part) {
-    align-items: center;
+:where(.details-trigger-item-actions, .bots-deliveries-title-wrap, .details-automation-head),
+:where(.details-automation-badges, .bots-endpoint-label-wrap, .bots-switch-inline-row),
+:where(.bots-session-title-row, .bots-callback-actions, .bots-endpoint-actions),
+:where(.bots-card-title-group, .bots-list-row, .bots-header-title-row, .bots-subsection-head),
+:where(.bots-card-head, .bots-session-toggle, .bots-header-actions, .bots-btn-group),
+:where(.bots-list-row-main, .bots-endpoint-head, .bots-header-left, .bots-adapter-caps),
+:where(.bots-form-actions, .bots-session-head, .bots-banner-copy, .bots-view, .bots-list),
+:where(.details-trigger-item-copy, .bots-card, .bots-header-title-wrap, .bots-section),
+:where(.details-triggers-list, .bots-session-summary, .bots-session-detail, .bots-subsection),
+:where(.bots-delivery-list, .bots-channels-pane, .bots-sessions-pane, .bots-form-section),
+:where(.bots-session-list, .bots-session-card, .trigger-item-trailing, .trigger-item-main),
+:where(.question-options-list, .question-banner-stack, .question-option-body),
+:where(.queued-turn-content, .approval-stack-list, .approval-stack-card),
+:where(.approval-stack-header-meta, .queued-turn-edit-actions, .queued-turn-row),
+:where(.question-banner-header, .question-reply-actions, .queued-turn-edit-bar),
+:where(.question-reply-row, .approval-stack-header, .model-picker-search-field),
+:where(.model-picker-models, .composer-mobile-model-row-left, .ui-field),
+:where(.popover-menu-item-copy, .topbar-surface-trio, .inbox-popover-wrap, .form-field),
+:where(.popover-menu-value, .topbar-title-group, .popover-menu-wrap, .chat-workspace),
+:where(.chat-topbar-right, .chat-topbar-left, .topbar-mobile-menu-label, .shortcuts-desc),
+:where(.branch-toolbar-slot, .branch-popover-search, .branch-popover-item-name),
+:where(.branch-popover-path-text, .sidebar-brand, .sidebar-projects-header),
+:where(.sidebar-confirm-actions, .sidebar-header-left, .thread-row-line2),
+:where(.project-header-actions, .project-collapsed-meta, .thread-row-status, .thread-row-line1),
+:where(.thread-row-title-wrap, .project-group-header, .project-group-toggle),
+:where(.thread-row-instance, .thread-status-quiet, .sidebar, .palette-preview-copy),
+:where(.sidebar-search-row, .palette-item-text, .palette-input, .thread-row, .thread-row-main),
+:where(.subagent-row, .context-menu-item-left, .diff-panel, .context-subagent-btn),
+:where(.workspace-sheet, .details-quota-title-group, .sidechat-status-title),
+:where(.diff-vcs-feedback-text, .composer-perm-section, .composer-perm-seg-wrap),
+:where(.composer-perm-seg-btn, .details-head-row, .details-plan-row, .fv-tab-btn, .fv-head),
+:where(.fv-head-left, .fv-path-wrap, .fv-path-dir, .fv-path-name, .fv-find-input, .fv-line-text),
+:where(.memory-tag-row, .provider-detail-header-right, .provider-detail-title-wrap),
+:where(.attached-env-head, .attached-env-browser-path, .provider-list-name-row),
+:where(.settings-card-actions, .providers-top-actions, .settings-card-left, .quota-window-stats),
+:where(.memory-card-title-row, .providers-top-meta, .quota-window-label, .settings-form),
+:where(.project-settings-editor, .permission-rules-table, .quota-windows-list, .settings-list),
+:where(.provider-list-text, .attached-env-list, .settings-row-copy, .settings-stack),
+:where(.memory-card-list, .settings-content, .provider-detail, .settings-group),
+:where(.provider-list-select, .project-settings-hero-copy, .permission-rule-main),
+:where(.attached-env-main, .project-settings-hero-sub, .model-quick-chip-label),
+:where(.providers-detail-pane, .settings-bots-banner-copy, .process-tasks-row),
+:where(.process-task-title, .tool-diff-text, .work-group, .process-summary-line-right),
+:where(.tool-semantic-header-right, .process-timeline, .step-assistant),
+:where(.tool-semantic-header-left, .process-summary-line-left, .turn-process-body),
+:where(.process-activity-summary, .process-summary-stack, .tool-subgroup-left),
+:where(.step-agent-event-main, .tool-status-running, .tool-output-running, .tool-subgroup-body),
+:where(.turn-process-group, .turn-section, .collapsed-turn-row, .collapsed-turn-prompt),
+:where(.collapsed-turn-preview, .handoff-picker-item-left, .attachment-meta),
+:where(.queued-turn-edit--multiline, .banner-card-meta, .composer-inner-left),
+:where(.composer-env-meta, .model-row-select) {
+    min-width: 0;
 }
-:where(.error-boundary-shell, .launchpad-view, .ui-dialog-backdrop, .empty-panel-state),
-:where(.launchpad-project-row, .provider-glyph-wrap, .inbox-count-badge, .ui-btn),
-.project-monogram {
-    justify-content: center;
+:where(.bots-view, .bots-list, .details-trigger-item-copy, .bots-card, .bots-header-title-wrap),
+:where(.bots-section, .details-triggers-list, .bots-session-summary, .bots-session-detail),
+:where(.bots-subsection, .bots-delivery-list, .bots-channels-pane, .bots-sessions-pane),
+:where(.bots-form-section, .bots-session-list, .bots-editor, .bots-creator-form),
+:where(.bots-inline-form, .bots-empty, .bots-callback-strip, .bots-endpoint-box),
+:where(.bots-trigger-row, .bots-deliveries, .bots-session-card, .banner-card),
+:where(.model-picker-unavailable, .composer-trigger-popover, .approval-stack-card),
+:where(.composer-card, .question-banner-stack, .question-options-list, .model-picker-thinking),
+:where(.attachment-meta, .question-option-body, .model-picker-popover, .approval-stack-list),
+:where(.trigger-popover, .queued-turn-content, .approval-more-menu, .approval-more-item),
+:where(.composer-wrapper, .model-picker-rail, .model-picker-list, .model-thinking-head),
+:where(.model-picker-models, .trigger-popover-list, .composer-mobile-sheet),
+:where(.composer-mobile-sheet-section, .ui-field, .popover-menu-item-copy, .launchpad-container),
+:where(.inbox-approval-card, .ui-dialog, .inbox-question-card, .error-boundary-card),
+:where(.inbox-popover-body, .inbox-list, .form-field, .empty-panel-state, .shortcuts-group),
+:where(.ui-switch-copy, .ui-dialog-body, .inbox-section, .chat-workspace, .shortcuts-list),
+:where(.inbox-popover, .topbar-mobile-menu, .project-group, .palette-preview-copy),
+:where(.project-group-list, .subagent-node, .main-thread-group, .thread-row-main, .sidebar),
+:where(.subagent-tree-branch, .context-menu-submenu, .sidebar-confirm-bar, .sidebar-tree),
+:where(.branch-popover-list, .palette-item-text, .context-menu, .branch-popover, .palette-modal),
+:where(.sidebar-settled-panel, .sidebar-settled-list, .sheet-body, .details-context-breakdown),
+:where(.details-context-trigger, .diff-panel, .context-subagent-list, .context-subagent-btn),
+:where(.thread-details-card, .sheet-launcher-list, .diff-comment-thread, .diff-git-bar),
+:where(.details-quota-list, .sidechat-composer, .terminal-embedded, .details-block),
+:where(.sheet-pane-scroll, .sheet-files-panel, .sidechat-empty, .sidechat-messages),
+:where(.sheet-files-list, .diff-file-list, .diff-comment-box, .terminal-drawer),
+:where(.workspace-sheet, .sidechat-panel, .terminal-output, .terminal-entry, .details-sublist),
+:where(.parallel-model-picker, .details-plan-list, .fv-viewer, .fv-error, .settings-form),
+:where(.project-settings-editor, .permission-rules-table, .quota-windows-list, .settings-list),
+:where(.provider-list-text, .attached-env-list, .settings-row-copy, .settings-stack),
+:where(.memory-card-list, .settings-content, .provider-detail, .settings-group, .settings-nav),
+:where(.settings-search-results, .settings-search-result, .project-overview-card),
+:where(.settings-card, .attached-env-browser, .settings-nav-groups, .provider-model-card),
+:where(.providers-list, .settings-nav-group, .theme-preview-main, .model-input-combo),
+:where(.attached-env-main, .permission-rule-main, .project-settings-hero-copy),
+:where(.prompt-preview-list, .prompt-preview-part, .instructions-structured-grid, .step-user),
+:where(.chat-transcript-inner, .process-summary-stack, .turn-process-group, .chat-stage),
+:where(.process-tasks-list, .tool-semantic-body, .tool-subgroup-body, .work-group),
+:where(.tool-subgroup, .turn-process-body, .tool-output-zone, .process-timeline),
+:where(.step-assistant, .tool-shell-card, .uir-card, .uir-card-header, .uir-card-body),
+:where(.uir-tabs-body, .uir-collapsible-body, .uir-figure, .uir-metric, .uir-table-wrap),
+:where(.uir-chart, .uir-progress, .uir-ctrl, .step-edit-choice, .turn-section),
+:where(.turn-minimap-rail, .turn-minimap-card, .handoff-inline-wrap, .handoff-picker),
+:where(.handoff-picker-list) {
+    display: flex;
+    flex-direction: column;
 }
-:where(.ui-btn, .ui-badge, .inbox-ellipsis) {
+:where(.bots-list-row, .details-automation-head, .bots-subsection-head, .bots-endpoint-head),
+:where(.bots-card-head, .bots-session-head, .bots-form-actions, .bots-header),
+:where(.details-trigger-item, .bots-banner, .bots-adapter-card, .bots-deliveries-toggle),
+:where(.model-row, .question-banner-header, .trigger-popover-header, .composer-upload-error),
+:where(.approval-stack-header, .queued-turn-edit-bar, .trigger-item, .composer-below-row),
+:where(.queued-turn-row, .thinking-opt-btn, .banner-card-top, .composer-inner-bar),
+:where(.composer-mobile-sheet-head, .composer-mobile-model-row, .composer-edit-banner),
+:where(.chat-topbar, .inbox-approval-actions, .inbox-question-header, .popover-menu-trigger),
+:where(.ui-switch-row, .modal-inline-footer, .inbox-popover-head, .inbox-approval-top),
+:where(.shortcuts-row, .inbox-activity-row, .ui-dialog-header, .sidebar-header),
+:where(.sidebar-projects-header, .project-group-header, .sidebar-done-toggle, .palette-subbar),
+:where(.branch-popover-item, .thread-row-line1, .thread-row-line2, .sidebar-settled-bar),
+:where(.diff-file-btn, .sidechat-msg-meta, .details-quota-header, .details-quota-item-top),
+:where(.sheet-topbar, .sidechat-composer-actions, .details-breakdown-row, .context-subagent-row),
+:where(.terminal-exit-banner, .terminal-header, .sidechat-status-bar, .sheet-files-toolbar),
+:where(.sheet-pane-head, .sheet-launcher-item, .details-context-row, .details-info-row),
+:where(.details-action-row, .diff-vcs-feedback, .diff-toolbar, .diff-viewer-header),
+:where(.diff-comment-meta, .diff-git-bar-top, .details-context-head),
+:where(.details-context-cache-note, .details-progress-footer, .fv-head, .memory-toolbar),
+:where(.attached-env-browser-head, .settings-general-header, .attached-env-row),
+:where(.memory-card-top, .provider-detail-header, .settings-form-actions, .danger-zone-card-row),
+:where(.settings-card-row, .provider-dirty-banner, .settings-bots-banner, .quota-window-header),
+:where(.providers-top-bar, .permission-rule-row, .settings-scope-bar, .memory-card-footer),
+:where(.settings-row, .provider-model-card-head, .project-overview-card-head, .shortcut-row),
+:where(.prompt-preview-header, .prompt-preview-part-head, .prompt-workspace-files-banner),
+:where(.instructions-mode-bar, .md-code-header, .step-assistant-footer, .tool-subgroup-toggle),
+:where(.tool-semantic-header, .process-summary-line, .process-approval-row, .step-agent-event),
+:where(.step-diff-header, .step-diff-file-row, .uir-code-head, .uir-metric-row),
+:where(.uir-chart-footer, .uir-progress-head, .uir-ctrl-head, .usage-limit-banner),
+:where(.handoff-picker-header, .handoff-picker-item) {
+    justify-content: space-between;
+}
+:where(.bots-card-name, .bots-list-row-title, .bots-session-name, .bots-delivery-summary),
+:where(.details-trigger-item-name, .attachment-name, .trigger-item-arg-hint, .trigger-item-desc),
+:where(.trigger-item-name, .composer-mobile-model-name, .popover-menu-label),
+:where(.inbox-activity-title, .topbar-project-name, .inbox-approval-tool, .topbar-thread-title),
+:where(.connection-status-pill, .topbar-mobile-menu-label, .palette-item-sub),
+:where(.palette-subbar-path, .project-group-name, .palette-item-label, .thread-row-title),
+:where(.subagent-leaf-name, .context-menu-item, .context-menu-subitem, .thread-cluster-title),
+:where(.sidebar-settled-bar-label, .settled-row-project, .terminal-cwd, .context-subagent-path),
+:where(.diff-viewer-filename, .sheet-dir-name, .details-row-text, .sheet-file-path),
+:where(.diff-file-path, .details-plan-title, .fv-tab-name, .fv-path-wrap, .provider-list-meta),
+:where(.settings-nav-item-label, .provider-list-name, .model-quick-chip-label),
+:where(.popover-menu-item-label, .settings-scope-pill-text, .process-reasoning-preview),
+:where(.tool-semantic-preview, .step-diff-file-name, .tool-semantic-path, .step-agent-summary),
+:where(.tool-subgroup-label, .turn-minimap-card-prompt, .collapsed-turn-prompt),
+:where(.collapsed-turn-preview) {
+    overflow: hidden;
+    text-overflow: ellipsis;
     white-space: nowrap;
 }
-:where(.ui-dialog, .chat-workspace, .inbox-popover, .workspace-shell, .inbox-ellipsis) {
+:where(.bots-tab, .details-automation-bot-pill, .details-mini-icon-btn, .details-channel-pill),
+:where(.bots-curl-summary, .attachment-chip, .composer-perm-summary, .composer-model-pill),
+:where(.branch-toolbar-pill, .approval-more-btn, .composer-mobile-sheet-close),
+:where(.composer-mobile-quick-btn, .composer-mobile-model-row-left, .kbd),
+:where(.connection-status-pill, .launchpad-project-pill, .provider-glyph-wrap, .ui-badge),
+:where(.ui-btn, .topbar-project-btn, .inbox-count-badge, .project-monogram, .shortcuts-keys),
+:where(.topbar-copy-path-btn, .topbar-mobile-menu-badge, .toast-undo, .thread-row-line2-right),
+:where(.thread-row-driver, .thread-row-account-pill, .thread-more-btn, .palette-hidden-toggle),
+:where(.thread-bot-badge, .subagent-tree-spacer, .subagent-tree-toggle, .thread-approval-dot),
+:where(.palette-back-btn, .project-chevron-btn, .project-action-btn, .palette-submit-btn),
+:where(.sidebar-projects-add-btn, .thread-children-pill, .thread-row-actions, .thread-quick-btn),
+:where(.sidebar-settled-bar-meta, .sidebar-settled-back-btn, .sheet-tab-pill),
+:where(.sidechat-thread-chip, .sheet-add-tab-btn, .sheet-tab-select),
+:where(.details-breakdown-compact-btn, .composer-perm-seg-btn, .details-close-btn),
+:where(.details-plan-glyph, .fv-tab, .fv-tab-btn, .fv-tab-close, .fv-icon-btn, .fv-text-btn),
+:where(.parallel-model-chip, .settings-scope-actions, .settings-search-kbd, .popover-menu-icon),
+:where(.popover-menu-item-icon, .prompt-driver-pill, .md-file-chip, .step-assistant-action-btn),
+:where(.md-code-action-btn, .turn-restore-btn, .tool-raw-params-toggle, .tool-kv-chip),
+:where(.scroll-bottom-pill, .work-group-primary, .work-group-toggle, .tool-shell-copy-btn),
+:where(.tool-open-file-btn, .turn-restore-confirm, .uir-collapsible-btn, .uir-legend-item),
+:where(.uir-check-row, .uir-toggle-row, .uir-toggle-track, .step-user-edit-btn),
+:where(.usage-limit-banner-copy, .usage-limit-toggle, .side-chat-chip),
+:where(.collapsed-turns-expand-all, .step-msg-collapse-toggle, .handoff-inline-row),
+:where(.handoff-inline-route, .handoff-inline-endpoint, .handoff-inline-bar),
+:where(.handoff-cancel-btn, .handoff-picker-title, .handoff-picker-item-left) {
+    align-items: center;
+    display: inline-flex;
+}
+:where(.bots-empty, .details-mini-icon-btn, .composer-drop-overlay, .question-option-check),
+:where(.attachment-chip-remove, .composer-icon-btn, .composer-circle-btn, .model-rail-btn),
+:where(.model-picker-refresh-btn, .approval-more-btn, .composer-mobile-sheet-close),
+:where(.launchpad-actions-row, .error-boundary-shell, .launchpad-view, .ui-dialog-backdrop),
+:where(.empty-panel-state, .launchpad-project-row, .provider-glyph-wrap, .inbox-count-badge),
+:where(.ui-btn, .project-monogram, .topbar-copy-path-btn, .topbar-mobile-menu-badge),
+:where(.palette-backdrop, .palette-preview-icon, .branch-popover-refresh),
+:where(.thread-row-account-pill, .thread-more-btn, .palette-hidden-toggle, .thread-bot-badge),
+:where(.subagent-tree-spacer, .subagent-tree-toggle, .thread-approval-dot, .palette-back-btn),
+:where(.project-chevron-btn, .project-action-btn, .thread-quick-btn, .sidebar-settled-back-btn),
+:where(.sheet-tab-close, .sheet-add-tab-btn, .diff-collapse-btn, .diff-vcs-feedback-close),
+:where(.composer-perm-seg-icon, .details-breakdown-compact-btn, .composer-perm-seg-btn),
+:where(.details-close-btn, .details-plan-glyph, .fv-tab-close, .fv-icon-btn, .fv-text-btn),
+:where(.settings-search-kbd, .settings-nav-compact-search-btn, .custom-model-chip-remove),
+:where(.process-task-glyph, .tool-shell-copy-btn, .tool-open-file-btn, .step-user-edit-btn),
+:where(.load-older-bar, .collapsed-turns-bar, .handoff-inline-row, .handoff-cancel-btn) {
+    justify-content: center;
+}
+:where(.composer-mobile-sheet-quick, .details-cache-meta-row, .parallel-model-list),
+:where(.provider-model-card-meta, .project-overview-card-meta, .prompt-driver-pills),
+:where(.prompt-workspace-file-chips, .tool-kv-grid, .step-user-attachments, .uir-chart-legend),
+:where(.step-edit-choice-actions) {
+    display: flex;
+    flex-wrap: wrap;
+}
+:where(.terminal-stderr, .terminal-pty-stream, .terminal-stdout, .prompt-preview-code),
+:where(.prompt-preview-raw, .payload-pre, .tool-output-error-pre, .tool-output-viewport),
+:where(.tool-diff-line, .tool-shell-cmd-pre, .step-user-text, .handoff-preview-text) {
+    white-space: pre-wrap;
+    word-break: break-word;
+}
+:where(.bots-card, .bots-inline-form, .bots-banner, .bots-tabs, .banner-card),
+:where(.question-option-pill, .attachment-chip, .kbd, .connection-status-pill),
+:where(.launchpad-project-pill, .sidebar-search-input, .palette-preview-card, .settings-card),
+:where(.settings-nav-search-field, .project-settings-hero, .settings-scope-pill),
+:where(.shortcuts-table, .permission-rule-row, .theme-choice-card, .attached-env-row) {
+    background: var(--bg-card);
+    border: 1px solid var(--border-subtle);
+}
+:where(.question-option-check, .banner-card-top, .banner-card-meta, .banner-card-actions),
+:where(.banner-details-toggle, .queued-turn-actions, .queued-turn-edit, .auth-token-form),
+:where(.attachment-chip-remove, .composer-inner-bar, .composer-inner-left, .composer-icon-btn),
+:where(.composer-inner-right, .composer-circle-btn, .composer-env-meta, .model-rail-providers),
+:where(.model-row-select, .empty-panel-state, .ui-field--inline, .shortcuts-key-part),
+:where(.thread-row-wrap, .subagent-row-right, .palette-preview-icon, .branch-toolbar-slot),
+:where(.branch-toolbar-nogit, .branch-popover-search-row, .branch-popover-refresh),
+:where(.branch-popover-badge, .branch-popover-path-row, .settings-scope-pill, .cap-pill),
+:where(.settings-segmented-btn, .custom-model-chip-remove, .step-notice),
+:where(.tool-semantic-header-row, .transcript-empty) {
+    align-items: center;
+}
+:where(.launchpad-project-row, .error-boundary-actions, .shortcuts-modal, .thread-row-wrap),
+:where(.palette-backdrop, .palette-modal--drill, .branch-popover-search-row),
+:where(.branch-popover-path-row, .sheet-launcher, .sidechat-msg-meta, .details-breakdown-modes),
+:where(.sidechat-threads-bar, .diff-lines-inner, .diff-split-inner, .details-quota-header),
+:where(.details-quota-item, .details-quota-item-top, .diff-comment-edit-box),
+:where(.composer-perm-popover, .composer-perm-section, .composer-perm-seg-wrap),
+:where(.composer-perm-warning, .danger-zone-card, .provider-dirty-banner-actions),
+:where(.theme-preview, .theme-choice-copy, .providers-list-pane, .provider-caps-section),
+:where(.popover-menu-items, .env-kv-section, .quota-window-item, .settings-bots-banner-copy),
+:where(.step-notice, .tool-semantic-header-row, .tool-diff-line, .tool-shell-cmd-row),
+:where(.transcript-empty, .work-group-body, .process-tasks-row) {
+    display: flex;
+}
+:where(.bots-empty, .bots-callback-strip, .bots-endpoint-box, .bots-trigger-row, .sidebar-brand),
+:where(.sidebar-projects-header, .sidebar-confirm-actions, .sidebar-header-left),
+:where(.thread-row-line2, .project-header-actions, .project-collapsed-meta, .thread-row-status),
+:where(.thread-row-line1, .thread-row-title-wrap, .project-group-header, .project-group-toggle),
+:where(.thread-row-instance, .thread-status-quiet, .sidebar-tree, .sidebar-confirm-bar),
+:where(.sidebar-empty, .palette-submit-btn, .palette-item-meta, .diff-stats),
+:where(.diff-file-discard-confirm, .diff-comment-edit-actions, .details-quota-list),
+:where(.sheet-topbar, .diff-viewer-header-right, .diff-comment-box-actions, .diff-viewer-header),
+:where(.diff-toolbar, .diff-viewer-header-left, .diff-comment-meta-left, .terminal-header-right),
+:where(.diff-file-row, .diff-file-row-actions, .details-block, .context-subagent-row),
+:where(.terminal-header-left, .diff-git-bar-actions, .sidechat-empty, .diff-comment-actions),
+:where(.diff-comment-thread, .diff-git-bar-status, .diff-git-bar-top, .diff-toolbar-right),
+:where(.diff-empty-actions, .diff-file-btn-left, .diff-commit-form, .terminal-entry-cmd),
+:where(.terminal-input-row, .diff-comment-box, .sidechat-composer, .diff-comment-meta),
+:where(.diff-toolbar-left, .memory-tag-row, .provider-detail-header-right),
+:where(.provider-detail-title-wrap, .attached-env-head, .attached-env-browser-path),
+:where(.provider-list-name-row, .settings-card-actions, .providers-top-actions),
+:where(.settings-card-left, .quota-window-stats, .memory-card-title-row, .providers-top-meta),
+:where(.quota-window-label, .cap-grid, .provider-dirty-banner-actions),
+:where(.attached-env-path-input-row, .env-kv-presets, .env-kv-row, .project-overview-card-head),
+:where(.settings-bots-banner-title, .script-add-form, .model-quick-chips),
+:where(.provider-model-card-head, .instructions-starter-row, .model-input-combo),
+:where(.settings-scope-sentence, .custom-models-add-row, .custom-model-chips),
+:where(.attached-env-browser, .permission-rule-tool, .provider-list-item) {
+    gap: 6px;
+}
+:where(.ui-field, .form-field, .sheet-tabs-strip, .details-breakdown-modes),
+:where(.context-subagent-list, .sheet-launcher-list, .sidechat-threads-bar),
+:where(.context-subagent-btn, .providers-list, .project-overview-card-meta),
+:where(.attached-env-browser-list, .theme-preview-main, .provider-model-card-meta),
+:where(.settings-segmented-btn, .md-file-chip, .step-assistant-action-btn, .md-code-action-btn),
+:where(.turn-restore-btn, .tool-raw-params-toggle, .tool-subgroup, .step-user-attachments) {
+    gap: 4px;
+}
+:where(.bots-list, .details-triggers-list, .bots-session-toggle, .bots-delivery-list),
+:where(.bots-card-meta, .bots-session-list, .bots-form-section, .bots-subsection),
+:where(.bots-sub-check, .bots-subs-grid, .approval-stack-header-meta, .queued-turn-edit-actions),
+:where(.queued-turn-row, .question-banner-header, .question-reply-actions),
+:where(.queued-turn-edit-bar, .question-reply-row, .approval-stack-header, .diff-git-bar),
+:where(.sheet-launcher-item-left, .terminal-exit-banner, .details-action-row, .diff-file-btn),
+:where(.sheet-files-panel, .sidechat-messages, .diff-vcs-feedback, .sidechat-panel),
+:where(.sheet-pane-head, .terminal-header, .settings-nav, .permission-rule-form-grid),
+:where(.projects-overview-grid, .quota-windows-list, .settings-list, .attached-env-form-grid),
+:where(.permission-rules-table, .settings-nav-back-btn, .settings-group, .provider-models-grid),
+:where(.provider-list-select, .attached-env-list, .memory-card-list, .settings-nav-item),
+:where(.danger-zone-card) {
+    gap: 8px;
+}
+:where(.model-picker-popover, .model-picker-body, .banner-summary-text, .composer-model-label),
+:where(.composer-env-meta, .model-row-name, .model-thinking-model, .ui-dialog, .chat-workspace),
+:where(.inbox-popover, .workspace-shell, .inbox-ellipsis, .theme-preview, .settings-content),
+:where(.quota-bar-track, .settings-layout, .shortcuts-table, .tool-semantic-item),
+:where(.accordion-panel-inner) {
     overflow: hidden;
+}
+:where(.ui-btn, .ui-badge, .inbox-ellipsis, .palette-breadcrumb, .branch-toolbar-pill-text),
+:where(.branch-toolbar-nogit, .branch-popover-item-name, .branch-popover-path-text),
+:where(.details-quota-checked, .details-quota-refresh-btn, .details-quota-window-label),
+:where(.sidechat-thread-chip-title, .sidechat-status-title, .diff-send-review-btn),
+:where(.diff-commit-submit-btn, .composer-perm-seg-label, .step-assistant-action-btn),
+:where(.turn-restore-btn) {
+    white-space: nowrap;
+}
+:where(.bots-list-row, .details-automation-head, .bots-subsection-head, .bots-endpoint-head),
+:where(.bots-card-head, .bots-session-head, .bots-form-actions, .bots-editor),
+:where(.bots-creator-form, .bots-inline-form, .form-row, .error-boundary-card),
+:where(.modal-inline-footer, .inbox-popover-body, .toast-error, .chat-topbar, .ui-dialog-header),
+:where(.ui-dialog-footer, .ui-switch-row, .memory-toolbar, .attached-env-browser-head),
+:where(.settings-general-header, .attached-env-row, .memory-card-top, .provider-detail-header),
+:where(.settings-form-actions, .danger-zone-card-row, .settings-card-row),
+:where(.provider-dirty-banner, .settings-bots-banner, .quota-window-header, .providers-top-bar),
+:where(.permission-rule-row, .settings-scope-bar, .memory-card-footer) {
+    gap: 10px;
+}
+:where(.bots-tabs, .bots-inline-form, .bots-preset-btn, .bots-subsection, .bots-sub-check),
+:where(.attachment-chip, .composer-perm-summary, .composer-model-pill, .branch-toolbar-pill),
+:where(.ui-btn, .popover-menu-trigger, .ui-field-error, .ui-textarea, .form-error, .ui-input) {
+    border-radius: var(--radius-sm);
+}
+:where(.composer-textarea, .banner-details-toggle, .attachment-chip-remove, .composer-icon-btn),
+:where(.model-row-select, .terminal-input, .diff-collapse-btn, .diff-vcs-feedback-close),
+:where(.popover-menu-search-input, .custom-model-chip-select, .custom-model-chip-remove) {
+    background: transparent;
+}
+:where(.trigger-item, .composer-textarea, .banner-stack, .model-rail-providers, .palette-item),
+:where(.branch-popover-item, .sidebar-done-toggle, .sidebar-nav-btn, .details-action-row),
+:where(.diff-line, .details-breakdown-compact-btn) {
+    width: 100%;
+}
+:where(.sidebar-empty, .palette-modal--drill, .danger-zone-card, .theme-choice-copy),
+:where(.providers-list-pane, .provider-caps-section, .popover-menu-items, .env-kv-section),
+:where(.quota-window-item, .settings-bots-banner-copy, .transcript-empty, .work-group-body),
+:where(.process-tasks-row) {
+    flex-direction: column;
+}
+:where(.trigger-popover, .composer-trigger-popover, .model-picker-popover, .approval-more-menu),
+:where(.context-menu, .branch-popover, .palette-modal) {
+    background: var(--bg-elevated);
+    border: 1px solid var(--border-strong);
+    box-shadow: var(--shadow-lg);
+}
+:where(.diff-git-bar, .details-context-breakdown, .context-subagent-row, .sheet-launcher-item),
+:where(.step-notice, .process-approval-row, .tool-semantic-item, .step-agent-event) {
+    background: var(--bg-card);
+    border: 1px solid var(--border-hairline);
+    border-radius: var(--radius-sm);
+}
+:where(.sidebar-brand, .palette-preview-title, .project-group-name, .settings-section-title),
+:where(.project-settings-hero-name, .settings-bots-banner-title) {
+    color: var(--text-primary);
+    font-weight: 600;
+}
+:where(.details-context-val, .details-breakdown-val, .provider-model-card-name),
+:where(.settings-search-result-title) {
+    color: var(--text-primary);
+    font-weight: 500;
+}
+:where(.theme-choice-desc, .settings-search-result-meta, .settings-search-empty),
+:where(.attached-env-path, .provider-list-meta, .tool-duration, .step-assistant-action-btn),
+:where(.tool-semantic-secondary, .md-code-header, .tool-raw-params-toggle),
+:where(.process-summary-time, .process-task-detail, .turn-restore-btn, .md-code-action-btn) {
+    color: var(--text-muted);
+    font-size: 11px;
+}
+:where(.project-settings-hero-sub, .settings-bots-banner-desc, .find-bar-count),
+:where(.process-activity-summary, .tool-output-running, .tool-output-empty) {
+    color: var(--text-muted);
+    font-size: 11.5px;
+}
+:where(.bots-deliveries-more, .bots-deliveries-toggle, .settings-nav-item),
+:where(.settings-search-result, .project-overview-card, .theme-choice-card),
+:where(.provider-model-card, .settings-nav-back-btn, .provider-list-select) {
+    text-align: left;
+}
+:where(.banner-details-toggle, .attachment-chip-remove, .composer-icon-btn),
+:where(.composer-circle-btn, .model-row-select, .details-quota-refresh-btn, .diff-collapse-btn),
+:where(.diff-vcs-feedback-close) {
+    cursor: pointer;
+}
+:where(.ui-dialog-title, .shortcuts-group-title, .error-boundary-title, .inbox-section-label),
+:where(.launchpad-headline, .inbox-popover-title, .topbar-thread-title, .terminal-title),
+:where(.diff-unmatched-title, .sheet-launcher-title) {
+    font-weight: 600;
+}
+:where(.thread-more-btn, .sidebar-projects-title, .palette-hidden-toggle, .subagent-tree-toggle),
+:where(.palette-back-btn, .subagent-tree-spacer, .thread-children-pill, .sidebar-search-icon),
+:where(.sidebar-nav-icon, .palette-group-label, .project-chevron-btn, .project-count-pill),
+:where(.palette-item-icon, .project-action-btn, .sidebar-nav-badge, .tool-kv-key),
+:where(.process-reasoning-preview, .process-summary-icon, .tool-shell-copy-btn),
+:where(.work-group-toggle, .tool-open-file-btn) {
+    color: var(--text-muted);
+}
+:where(.thread-row-title, .palette-item-label, .md-content, .tool-shell-cmd-pre),
+:where(.scroll-bottom-pill, .tool-kv-val, .step-tool-name, .step-user-text) {
+    color: var(--text-primary);
+}
+:where(.sheet-body, .context-subagent-path, .context-subagent-btn, .diff-commit-input),
+:where(.diff-file-btn, .terminal-embedded, .sheet-pane-scroll, .sheet-files-panel),
+:where(.sidechat-panel, .sidechat-messages, .details-row-text, .sheet-dir-name),
+:where(.sheet-files-list, .sheet-tabs-strip, .terminal-input, .sheet-file-path),
+:where(.terminal-output, .settings-row-copy, .settings-nav-item-label) {
+    flex: 1;
+}
+:where(.sheet-tab-pill, .diff-comment-box-label, .diff-viewer-filename, .diff-file-path),
+:where(.sidechat-thread-chip, .terminal-exit-banner, .sidechat-status-bar, .sidechat-error),
+:where(.details-action-row, .diff-vcs-feedback, .tool-output-error-box, .step-diff-file-row),
+:where(.scroll-bottom-pill) {
+    font-size: 11.5px;
+}
+:where(.shortcut-desc, .attached-env-browser-item, .settings-scope-sentence, .settings-nav-item),
+:where(.memory-card-body, .settings-segmented-btn, .settings-nav-back-btn, .step-notice),
+:where(.process-reasoning-body, .tool-output-viewport, .step-diff-file-name, .step-source-tag),
+:where(.process-commentary, .step-agent-summary) {
+    color: var(--text-secondary);
 }
 :where(.error-boundary-shell, .inbox-activity-row, .popover-menu-item, .workspace-shell),
 .composer-dock-inner {
@@ -150,7 +655,8 @@
 }
 .inbox-item-time,
 :where(.ui-field-hint, .inbox-approval-summary, .popover-menu-item-desc, .inbox-approval-thread),
-:where(.ui-switch-desc, .shortcuts-footer-hint, .ui-field-optional, .inbox-empty-note) {
+:where(.ui-switch-desc, .shortcuts-footer-hint, .ui-field-optional, .inbox-empty-note),
+.shortcuts-key-sep {
     color: var(--text-muted);
     font-size: 11px;
 }
@@ -158,43 +664,7 @@
 :is(.topbar-surface-trio, .topbar-title-group, .popover-menu-value, .inbox-activity-row),
 :is(.inbox-approval-top, .chat-topbar-right, .shortcuts-row, .chat-topbar-left),
 .ui-field-label {
-    align-items: center;
-    display: flex;
     gap: 6px;
-}
-:where(.ui-field, .popover-menu-item-copy, .launchpad-container, .inbox-approval-card),
-:where(.ui-dialog, .inbox-question-card, .error-boundary-card, .inbox-popover-body, .inbox-list),
-:where(.form-field, .empty-panel-state, .shortcuts-group, .ui-switch-copy, .ui-dialog-body),
-:where(.inbox-section, .chat-workspace, .shortcuts-list, .inbox-popover) {
-    display: flex;
-    flex-direction: column;
-}
-:is(.popover-menu-label, .inbox-activity-title, .topbar-project-name, .inbox-approval-tool),
-.topbar-thread-title {
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-}
-:where(.kbd, .connection-status-pill, .launchpad-project-pill, .provider-glyph-wrap, .ui-badge),
-:where(.ui-btn, .topbar-project-btn, .inbox-count-badge, .project-monogram, .shortcuts-keys) {
-    align-items: center;
-    display: inline-flex;
-}
-:where(.chat-topbar, .error-boundary-shell, .modal-inline-footer, .inbox-popover-head),
-:where(.toast-error, .ui-dialog-backdrop, .popover-menu-item, .ui-dialog-header, .ui-switch-row),
-:where(.launchpad-view, .ui-dialog-footer) {
-    align-items: center;
-    display: flex;
-}
-:where(.chat-topbar, .inbox-approval-actions, .inbox-question-header, .popover-menu-trigger),
-:where(.ui-switch-row, .modal-inline-footer, .inbox-popover-head, .inbox-approval-top),
-:where(.shortcuts-row, .inbox-activity-row, .ui-dialog-header) {
-    justify-content: space-between;
-}
-:where(.ui-field, .popover-menu-item-copy, .topbar-surface-trio, .inbox-popover-wrap),
-:where(.form-field, .popover-menu-value, .topbar-title-group, .popover-menu-wrap),
-:where(.chat-workspace, .chat-topbar-right, .chat-topbar-left) {
-    min-width: 0;
 }
 .shortcuts-list,
 :where(.inbox-list, .launchpad-project-pill, .launchpad-project-row, .inbox-approval-card),
@@ -204,10 +674,6 @@
 :where(.form-error, .error-boundary-message, .ui-field-error, .toast-error) {
     color: var(--accent-rose);
     font-size: 12px;
-}
-:where(.form-row, .error-boundary-card, .modal-inline-footer, .inbox-popover-body, .toast-error),
-:where(.chat-topbar, .ui-dialog-header, .ui-dialog-footer, .ui-switch-row) {
-    gap: 10px;
 }
 :where(.ui-input, .popover-menu-trigger, .ui-textarea) {
     background: var(--bg-canvas);
@@ -229,14 +695,6 @@
     height: 6px;
     width: 6px;
 }
-:where(.ui-btn, .popover-menu-item-check, .popover-menu-chevron, .provider-glyph-wrap),
-:where(.ui-badge, .project-monogram, .chevron-rot, .chat-topbar, .status-dot, .ui-switch) {
-    flex-shrink: 0;
-}
-:where(.ui-dialog-title, .shortcuts-group-title, .error-boundary-title, .inbox-section-label),
-:where(.launchpad-headline, .inbox-popover-title, .topbar-thread-title) {
-    font-weight: 600;
-}
 :where(.ui-btn, .topbar-project-btn, .ui-switch-label, .ui-field-label, .form-label, .ui-badge) {
     font-weight: 500;
 }
@@ -244,16 +702,9 @@
     color: var(--text-secondary);
     font-size: 11.5px;
 }
-:where(.ui-btn, .popover-menu-trigger, .ui-field-error, .ui-textarea, .form-error, .ui-input) {
-    border-radius: var(--radius-sm);
-}
 .ui-dialog-body,
 :where(.launchpad-view, .popover-menu-item-copy, .inbox-popover-body, .popover-menu-value) {
     flex: 1;
-}
-:where(.kbd, .connection-status-pill, .launchpad-project-pill) {
-    background: var(--bg-card);
-    border: 1px solid var(--border-subtle);
 }
 .error-boundary-shell {
     height: 100%;
@@ -328,9 +779,6 @@
     padding: 12px 16px;
     border-bottom: 1px solid var(--border-hairline);
 }
-:where(.ui-field, .form-field) {
-    gap: 4px;
-}
 .error-boundary-card {
     max-width: 480px;
     padding: 20px;
@@ -400,9 +848,6 @@
     transform: translateX(-50%);
     z-index: 30;
     max-width: calc(100% - 24px);
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
     gap: 5px;
     padding: 2px 8px;
     border-radius: 999px;
@@ -471,22 +916,15 @@
     flex: 1;
     overflow: hidden;
 }
-.chat-topbar-right {
-    flex-shrink: 0;
-}
 .desktop-only {
     display: inline-flex;
 }
 .topbar-copy-path-btn {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
     width: 24px;
     height: 24px;
     border-radius: var(--radius-xs);
     color: var(--text-muted);
     opacity: 0;
-    flex-shrink: 0;
     transition:
         opacity 120ms ease,
         background-color 120ms ease,
@@ -647,7 +1085,6 @@
 }
 .topbar-project-monogram-solo {
     display: inline-flex;
-    flex-shrink: 0;
 }
 .topbar-mobile-more-wrap {
     position: relative;
@@ -664,14 +1101,10 @@
     border: 1px solid var(--border-strong);
     background: var(--bg-elevated);
     box-shadow: var(--shadow-lg);
-    display: flex;
-    flex-direction: column;
     gap: 2px;
     animation: popover-in 120ms ease;
 }
 .topbar-mobile-menu-item {
-    display: flex;
-    align-items: center;
     gap: 10px;
     width: 100%;
     min-height: 38px;
@@ -694,15 +1127,8 @@
 }
 .topbar-mobile-menu-label {
     flex: 1;
-    min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
 }
 .topbar-mobile-menu-badge {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
     min-width: 18px;
     height: 18px;
     padding: 0 5px;
@@ -711,7 +1137,6 @@
     color: #000;
     font-size: 10.5px;
     font-weight: 700;
-    flex-shrink: 0;
 }
 .topbar-mobile-menu-divider {
     height: 1px;
@@ -1216,25 +1641,17 @@
 }
 .shortcuts-desc {
     color: var(--text-primary);
-    min-width: 0;
 }
 .shortcuts-key-part {
     display: inline-flex;
     gap: 4px;
 }
-.shortcuts-key-sep {
-    font-size: 11px;
-    color: var(--text-muted);
-}
-
 .toast-undo {
     position: fixed;
     left: 50%;
     bottom: 20px;
     transform: translateX(-50%);
     z-index: 95;
-    display: inline-flex;
-    align-items: center;
     gap: 10px;
     padding: 7px 12px;
     border-radius: var(--radius-md);

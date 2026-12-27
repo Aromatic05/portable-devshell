@@ -232,10 +232,18 @@ export const Sidebar = memo(function Sidebar(props: SidebarProps) {
         });
     };
 
+    const safe =
+        props.onSafe ??
+        (<T,>(pr: Promise<T>) =>
+            pr.then(
+                (r) => r,
+                () => undefined,
+            ));
     const finishRename = (id: string, orig?: string) => {
         const t = renameDraft.trim();
         setRenamingId(undefined);
-        if (t && t !== orig) props.onRenameThread(id, t);
+        if (t && t !== orig && props.client)
+            void safe(props.client.updateThread({ threadId: id, title: t }));
     };
 
     const rowCtx: ThreadRowContext = {
@@ -311,8 +319,13 @@ export const Sidebar = memo(function Sidebar(props: SidebarProps) {
             pendingDel={pendingDel}
             onCancel={() => setPendingDel(undefined)}
             onConfirm={() => {
-                if (pendingDel.kind === "project") props.onDeleteProject(pendingDel.project.id);
-                else props.onDeleteThread(pendingDel.thread.id);
+                if (props.client) {
+                    void safe(
+                        pendingDel.kind === "project"
+                            ? props.client.deleteProject(pendingDel.project.id)
+                            : props.client.deleteThread(pendingDel.thread.id),
+                    );
+                }
                 setPendingDel(undefined);
             }}
         />

@@ -7,16 +7,16 @@ import {
     useMemo,
     useRef,
     useState,
-    type KeyboardEvent,
     type MouseEvent,
     type MutableRefObject,
     type ReactNode,
 } from "react";
 import { useI18n } from "../../lib/i18n.js";
 import { highlightLines, inferLanguageFromPath } from "../../lib/syntax.js";
+import { FindBar } from "../chat/FindBar.js";
 import { MarkdownView } from "../chat/MarkdownView.js";
 import * as Ic from "../ui/Icons.js";
-import { Btn, Tag, useCopyFeedback, useDebouncedQuery } from "../ui/Primitives.js";
+import { Btn, Tag, useCopyFeedback, useDebouncedQuery, useEscapeGuard } from "../ui/Primitives.js";
 
 const WRAP_STORAGE_KEY = "harness.fileViewer.wrap";
 const MAX_OPEN_TABS = 6;
@@ -197,7 +197,6 @@ export function WorkspaceFilesTab({
     const { copied: copiedContent, copy: copyContentFb } = useCopyFeedback(1400);
     const req = useRef(0);
     const codeBoxRef = useRef<HTMLDivElement | null>(null);
-    const findInputRef = useRef<HTMLInputElement | null>(null);
 
     const resetFind = useCallback(() => {
         setFindOpen(false);
@@ -331,52 +330,16 @@ export function WorkspaceFilesTab({
 
     // Bubble-phase Esc coordination: close in-file find first -> file reader back to tree -> let sheet close
     useEffect(() => {
-        if (escapeHandlerRef) {
-            escapeHandlerRef.current = handleEscapeDismiss;
-            return () => {
-                if (escapeHandlerRef.current === handleEscapeDismiss) {
-                    escapeHandlerRef.current = null;
-                }
-            };
-        }
-        if (viewMode !== "reader" && !findOpen) return undefined;
-        const onKey = (e: globalThis.KeyboardEvent) => {
-            if (e.defaultPrevented || e.isComposing || e.keyCode === 229 || e.key !== "Escape")
-                return;
-            const target =
-                e.target instanceof HTMLElement
-                    ? e.target
-                    : document.activeElement instanceof HTMLElement
-                      ? document.activeElement
-                      : null;
-            if (target?.closest(".terminal-drawer, .terminal-embedded, .xterm")) return;
-            const isEditable = Boolean(
-                target &&
-                (target.tagName === "INPUT" ||
-                    target.tagName === "TEXTAREA" ||
-                    target.tagName === "SELECT" ||
-                    target.isContentEditable),
-            );
-            if (isEditable && !target?.closest(".fv-find-bar")) return;
-            if (
-                document.querySelector(
-                    '.ui-dialog, [role="dialog"], [role="menu"], .find-bar, .popover-menu-panel, .trigger-popover, .step-edit-choice',
-                )
-            ) {
-                return;
-            }
-            if (handleEscapeDismiss()) e.preventDefault();
+        if (!escapeHandlerRef) return undefined;
+        escapeHandlerRef.current = handleEscapeDismiss;
+        return () => {
+            if (escapeHandlerRef.current === handleEscapeDismiss) escapeHandlerRef.current = null;
         };
-        window.addEventListener("keydown", onKey);
-        return () => window.removeEventListener("keydown", onKey);
-    }, [escapeHandlerRef, handleEscapeDismiss, viewMode, findOpen]);
+    }, [escapeHandlerRef, handleEscapeDismiss]);
 
-    useEffect(() => {
-        if (findOpen) {
-            findInputRef.current?.focus();
-            findInputRef.current?.select();
-        }
-    }, [findOpen]);
+    useEscapeGuard(!escapeHandlerRef && (viewMode === "reader" || findOpen), handleEscapeDismiss, {
+        allowEditableSelector: ".fv-find-bar",
+    });
 
     useEffect(() => {
         if (requestedFilePath && threadId) {
@@ -435,24 +398,6 @@ export function WorkspaceFilesTab({
             setLineRange(undefined);
         } else {
             setLineRange({ start: lineNum, end: lineNum });
-        }
-    };
-
-    const handleFindKey = (e: KeyboardEvent<HTMLInputElement>) => {
-        if (e.nativeEvent.isComposing || e.keyCode === 229) return;
-        if (e.key === "Escape") {
-            e.preventDefault();
-            e.stopPropagation();
-            resetFind();
-            return;
-        }
-        if (e.key === "Enter" && matchLines.length > 0) {
-            e.preventDefault();
-            setFindIdx((i) =>
-                e.shiftKey
-                    ? (i - 1 + matchLines.length) % matchLines.length
-                    : (i + 1) % matchLines.length,
-            );
         }
     };
 
@@ -557,167 +502,155 @@ export function WorkspaceFilesTab({
                             {content?.truncated && <Tag variant="amber">{t("truncated")}</Tag>}
                         </div>
                         <div className="fv-head-actions">
-                            {content && !mdPreview && (
-                                <button
-                                    type="button"
-                                    className={`fv-icon-btn${findOpen ? " fv-icon-btn--active" : ""}`}
-                                    aria-label={t("Find in file")}
-                                    title={t("Find in file")}
-                                    data-testid="fv-find-btn"
-                                    onClick={() => {
-                                        setFindOpen((v) => !v);
-                                        setFindIdx(0);
-                                    }}
-                                >
-                                    <Ic.SearchIcon size={12} />
-                                </button>
+                            {(
+                                [
+                                    Boolean(content && !mdPreview) && [
+                                        "find",
+                                        `fv-icon-btn${findOpen ? " fv-icon-btn--active" : ""}`,
+                                        () => {
+                                            setFindOpen((v) => !v);
+                                            setFindIdx(0);
+                                        },
+                                        <Ic.SearchIcon key="s" size={12} />,
+                                        t("Find in file"),
+                                        t("Find in file"),
+                                        "fv-find-btn",
+                                    ],
+                                    Boolean(content && isMarkdown) && [
+                                        "md",
+                                        `fv-text-btn${mdPreview ? " fv-text-btn--active" : ""}`,
+                                        () => setMdPreview((v) => !v),
+                                        mdPreview ? t("Source") : t("Preview"),
+                                        undefined,
+                                        undefined,
+                                        "fv-md-toggle",
+                                    ],
+                                    Boolean(content && !mdPreview) && [
+                                        "wrap",
+                                        `fv-text-btn${wrapLines ? " fv-text-btn--active" : ""}`,
+                                        toggleWrap,
+                                        t("Wrap"),
+                                        undefined,
+                                        t("Toggle word wrap"),
+                                        "fv-wrap-btn",
+                                        wrapLines,
+                                    ],
+                                    Boolean(onInsertMention && displayPath) && [
+                                        "cite",
+                                        "fv-text-btn mono",
+                                        () => onInsertMention!(`${displayPath}${lineRefSuffix}`),
+                                        "@",
+                                        undefined,
+                                        t("Cite in composer"),
+                                        "fv-cite-btn",
+                                    ],
+                                    [
+                                        "copy-path",
+                                        "fv-icon-btn",
+                                        () => {
+                                            const text = `${displayPath}${lineRefSuffix}`;
+                                            copyPathFb(text);
+                                            onCopyPath?.(text);
+                                        },
+                                        copiedPath ? (
+                                            <Ic.CheckIcon key="cp" size={12} />
+                                        ) : (
+                                            <Ic.LinkIcon key="cp" size={12} />
+                                        ),
+                                        t("Copy file path"),
+                                        copiedPath ? t("Copied") : t("Copy file path"),
+                                        "fv-copy-path-btn",
+                                    ],
+                                    Boolean(content) && [
+                                        "copy-content",
+                                        "fv-icon-btn",
+                                        () => copyContentFb(content!.content),
+                                        copiedContent ? (
+                                            <Ic.CheckIcon key="cc" size={12} />
+                                        ) : (
+                                            <Ic.CopyIcon key="cc" size={12} />
+                                        ),
+                                        t("Copy file content"),
+                                        copiedContent ? t("Copied") : t("Copy file content"),
+                                        "fv-copy-content-btn",
+                                    ],
+                                    [
+                                        "reload",
+                                        "fv-icon-btn",
+                                        () => openFile(displayPath, lineRange?.start),
+                                        <Ic.RefreshIcon key="r" size={12} />,
+                                        t("Reload file"),
+                                        t("Reload file"),
+                                    ],
+                                    [
+                                        "close",
+                                        "fv-icon-btn",
+                                        closeReader,
+                                        <Ic.XIcon key="x" size={13} />,
+                                        t("Close file preview"),
+                                        t("Close file preview"),
+                                        "fv-close-btn",
+                                    ],
+                                ] as readonly (
+                                    | false
+                                    | readonly [
+                                          string,
+                                          string,
+                                          () => void,
+                                          ReactNode,
+                                          string?,
+                                          string?,
+                                          string?,
+                                          boolean?,
+                                      ]
+                                )[]
+                            ).map(
+                                (a) =>
+                                    a && (
+                                        <button
+                                            key={a[0]}
+                                            type="button"
+                                            className={a[1]}
+                                            aria-label={a[4]}
+                                            aria-pressed={a[7]}
+                                            title={a[5]}
+                                            data-testid={a[6]}
+                                            onClick={a[2]}
+                                        >
+                                            {a[3]}
+                                        </button>
+                                    ),
                             )}
-                            {content && isMarkdown && (
-                                <button
-                                    type="button"
-                                    className={`fv-text-btn${mdPreview ? " fv-text-btn--active" : ""}`}
-                                    data-testid="fv-md-toggle"
-                                    onClick={() => setMdPreview((v) => !v)}
-                                >
-                                    {mdPreview ? t("Source") : t("Preview")}
-                                </button>
-                            )}
-                            {content && !mdPreview && (
-                                <button
-                                    type="button"
-                                    className={`fv-text-btn${wrapLines ? " fv-text-btn--active" : ""}`}
-                                    aria-pressed={wrapLines}
-                                    title={t("Toggle word wrap")}
-                                    data-testid="fv-wrap-btn"
-                                    onClick={toggleWrap}
-                                >
-                                    {t("Wrap")}
-                                </button>
-                            )}
-                            {onInsertMention && displayPath && (
-                                <button
-                                    type="button"
-                                    className="fv-text-btn mono"
-                                    title={t("Cite in composer")}
-                                    data-testid="fv-cite-btn"
-                                    onClick={() =>
-                                        onInsertMention(`${displayPath}${lineRefSuffix}`)
-                                    }
-                                >
-                                    @
-                                </button>
-                            )}
-                            <button
-                                type="button"
-                                className="fv-icon-btn"
-                                aria-label={t("Copy file path")}
-                                title={copiedPath ? t("Copied") : t("Copy file path")}
-                                data-testid="fv-copy-path-btn"
-                                onClick={() => {
-                                    const text = `${displayPath}${lineRefSuffix}`;
-                                    copyPathFb(text);
-                                    onCopyPath?.(text);
-                                }}
-                            >
-                                {copiedPath ? (
-                                    <Ic.CheckIcon size={12} />
-                                ) : (
-                                    <Ic.LinkIcon size={12} />
-                                )}
-                            </button>
-                            {content && (
-                                <button
-                                    type="button"
-                                    className="fv-icon-btn"
-                                    aria-label={t("Copy file content")}
-                                    title={copiedContent ? t("Copied") : t("Copy file content")}
-                                    data-testid="fv-copy-content-btn"
-                                    onClick={() => copyContentFb(content.content)}
-                                >
-                                    {copiedContent ? (
-                                        <Ic.CheckIcon size={12} />
-                                    ) : (
-                                        <Ic.CopyIcon size={12} />
-                                    )}
-                                </button>
-                            )}
-                            <button
-                                type="button"
-                                className="fv-icon-btn"
-                                aria-label={t("Reload file")}
-                                title={t("Reload file")}
-                                onClick={() => openFile(displayPath, lineRange?.start)}
-                            >
-                                <Ic.RefreshIcon size={12} />
-                            </button>
-                            <button
-                                type="button"
-                                className="fv-icon-btn"
-                                aria-label={t("Close file preview")}
-                                title={t("Close file preview")}
-                                data-testid="fv-close-btn"
-                                onClick={closeReader}
-                            >
-                                <Ic.XIcon size={13} />
-                            </button>
                         </div>
                     </div>
 
-                    {findOpen && content && !mdPreview && (
-                        <div className="fv-find-bar" role="search" data-testid="fv-find-bar">
-                            <Ic.SearchIcon size={12} className="fv-find-icon" />
-                            <input
-                                ref={findInputRef}
-                                type="search"
-                                className="fv-find-input"
-                                aria-label={t("Find in file")}
-                                placeholder={t("Find in file...")}
-                                value={findQuery}
-                                onChange={(e) => {
-                                    setFindQuery(e.target.value);
-                                    setFindIdx(0);
-                                }}
-                                onKeyDown={handleFindKey}
-                            />
-                            {findQuery.trim().length > 0 && (
-                                <span className="fv-find-count mono tabular-nums">
-                                    {matchLines.length > 0
-                                        ? `${safeFindIdx + 1}/${matchLines.length}`
-                                        : "0/0"}
-                                </span>
-                            )}
-                            <button
-                                type="button"
-                                className="fv-icon-btn"
-                                aria-label={t("Previous match")}
-                                disabled={matchLines.length === 0}
-                                onClick={() =>
-                                    setFindIdx(
-                                        (i) => (i - 1 + matchLines.length) % matchLines.length,
-                                    )
-                                }
-                            >
-                                <Ic.ChevronUpIcon size={12} />
-                            </button>
-                            <button
-                                type="button"
-                                className="fv-icon-btn"
-                                aria-label={t("Next match")}
-                                disabled={matchLines.length === 0}
-                                onClick={() => setFindIdx((i) => (i + 1) % matchLines.length)}
-                            >
-                                <Ic.ChevronDownIcon size={12} />
-                            </button>
-                            <button
-                                type="button"
-                                className="fv-icon-btn"
-                                aria-label={t("Close find")}
-                                onClick={resetFind}
-                            >
-                                <Ic.XIcon size={12} />
-                            </button>
-                        </div>
-                    )}
+                    <FindBar
+                        open={Boolean(findOpen && content && !mdPreview)}
+                        compact
+                        disableWindowEscape
+                        className="fv-find-bar"
+                        testId="fv-find-bar"
+                        inputAriaLabel={t("Find in file")}
+                        placeholder={t("Find in file...")}
+                        query={findQuery}
+                        matchCount={matchLines.length}
+                        activeMatchIndex={safeFindIdx}
+                        onChangeQuery={(q) => {
+                            setFindQuery(q);
+                            setFindIdx(0);
+                        }}
+                        onPrev={() =>
+                            setFindIdx((i) =>
+                                matchLines.length
+                                    ? (i - 1 + matchLines.length) % matchLines.length
+                                    : 0,
+                            )
+                        }
+                        onNext={() =>
+                            setFindIdx((i) => (matchLines.length ? (i + 1) % matchLines.length : 0))
+                        }
+                        onClose={resetFind}
+                    />
 
                     {loadingFile ? (
                         <div className="sheet-muted-note">{t("Reading file...")}</div>

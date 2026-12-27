@@ -11,6 +11,7 @@ import {
     formatCheckedAgo,
     formatCooldown,
     IconBtn,
+    quotaTone,
     Tag,
     useQuotaCooldown,
 } from "../../ui/Primitives.js";
@@ -347,12 +348,8 @@ export function ProviderQuotaAndCaps(p: {
                         {ul.windows.map((w) => {
                             const used = Math.max(0, Math.min(100, w.usedPercent));
                             const rem = Math.max(0, Math.min(100, w.remainingPercent));
-                            const tone =
-                                w.remainingPercent <= 15
-                                    ? "crit"
-                                    : w.remainingPercent <= 35
-                                      ? "warn"
-                                      : "ok";
+                            const qt = quotaTone(w.remainingPercent);
+                            const tone = qt === "danger" ? "crit" : qt || "ok";
                             return (
                                 <div key={w.id} className="quota-window-item">
                                     <div className="quota-window-header">

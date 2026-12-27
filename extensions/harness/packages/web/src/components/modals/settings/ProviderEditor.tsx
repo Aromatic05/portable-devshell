@@ -21,6 +21,7 @@ import {
     translateOpts,
     useAsyncAction,
     useDraftState,
+    withInherit,
     type FieldSpec,
 } from "../../ui/Primitives.js";
 import {
@@ -40,13 +41,13 @@ const API_PROTOCOL_OPTS = mkOpts([
     ["openai-chat", "OpenAI Chat Completions", "openai-chat"],
     ["google-gemini", "Google Gemini", "google-gemini"],
 ]);
-const withInherit = (
-    opts: readonly PopoverMenuOption[],
-    desc: string,
-): readonly PopoverMenuOption[] => [{ value: "", label: "Inherit", description: desc }, ...opts];
-const PROV_APPROVAL_OPTS = withInherit(APPROVAL_OPTS, "Use project or workspace default");
-const PROV_EXEC_OPTS = withInherit(EXEC_OPTS, "Use global or project default");
-const PROV_REASONING_OPTS = withInherit(REASONING_OPTS, "Use model default");
+const PROV_APPROVAL_OPTS = withInherit(
+    APPROVAL_OPTS,
+    "Inherit",
+    "Use project or workspace default",
+);
+const PROV_EXEC_OPTS = withInherit(EXEC_OPTS, "Inherit", "Use global or project default");
+const PROV_REASONING_OPTS = withInherit(REASONING_OPTS, "Inherit", "Use model default");
 const optStr = (s: string) => s.trim() || undefined;
 const optArr = (a: string[]) => (a.length ? a : undefined);
 

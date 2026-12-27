@@ -5,7 +5,7 @@ import { useI18n } from "../../../lib/i18n.js";
 import "../../../styles/transcript.css";
 import type { BadgeVariant } from "../../ui/Badge.js";
 import * as Ic from "../../ui/Icons.js";
-import { Btn, Tag, useCopyFeedback } from "../../ui/Primitives.js";
+import { Btn, ConfirmButton, CopyButton, Tag } from "../../ui/Primitives.js";
 import { HandoffRoute } from "../HandoffInlineBar.js";
 import { MarkdownView } from "../MarkdownView.js";
 import { SemanticToolCallView } from "./SemanticToolCallView.js";
@@ -90,18 +90,14 @@ export const StepItemView = memo(function StepItemView(p: StepItemViewProps) {
         highlighted = false,
         timestampFormat = "locale",
     } = p;
-    const { copied: copiedMd, copy: copyMd } = useCopyFeedback();
+    const [copiedMd, setCopiedMd] = useState(false);
     const [editMenuOpen, setEditMenuOpen] = useState(false);
-    const [confirmRollback, setConfirmRollback] = useState(false);
     const [msgExpanded, setMsgExpanded] = useState(false);
     const [handoffExpanded, setHandoffExpanded] = useState(false);
 
     useEffect(() => {
         if (highlighted) setMsgExpanded(true);
     }, [highlighted]);
-    useEffect(() => {
-        setConfirmRollback(false);
-    }, [turn?.id, item.id, canRollback]);
     const hl = highlighted ? " step-item--highlighted" : "";
 
     switch (item.kind) {
@@ -194,8 +190,6 @@ export const StepItemView = memo(function StepItemView(p: StepItemViewProps) {
                         item={item}
                         highlighted={highlighted}
                         onSendPrompt={p.onSendPrompt}
-                        onOpenFile={p.onOpenFile}
-                        onRunCommand={p.onRunCommand}
                     />
                 </Suspense>
             );
@@ -249,22 +243,17 @@ export const StepItemView = memo(function StepItemView(p: StepItemViewProps) {
                                 className={`step-assistant-actions${copiedMd || showRestore ? " step-assistant-actions--visible" : ""}`}
                             >
                                 {!streaming && item.text && (
-                                    <button
-                                        type="button"
-                                        className={`step-assistant-action-btn${copiedMd ? " step-assistant-action-btn--copied" : ""}`}
-                                        aria-label={t(
-                                            copiedMd ? "Copied markdown" : "Copy markdown",
-                                        )}
-                                        title={t(copiedMd ? "Copied markdown" : "Copy markdown")}
-                                        onClick={() => copyMd(item.text)}
-                                    >
-                                        {copiedMd ? (
-                                            <Ic.CheckIcon size={12} />
-                                        ) : (
-                                            <Ic.CopyIcon size={12} />
-                                        )}
-                                        <span>{t(copiedMd ? "Copied" : "Copy")}</span>
-                                    </button>
+                                    <CopyButton
+                                        text={item.text}
+                                        label={t("Copy")}
+                                        copiedLabel={t("Copied")}
+                                        ariaLabel={t("Copy markdown")}
+                                        copiedAriaLabel={t("Copied markdown")}
+                                        iconSize={12}
+                                        rawClass="step-assistant-action-btn"
+                                        copiedClass="step-assistant-action-btn--copied"
+                                        onCopiedChange={setCopiedMd}
+                                    />
                                 )}
                                 {showTurnFooter && turn && p.onForkFromTurn && (
                                     <button
@@ -278,52 +267,28 @@ export const StepItemView = memo(function StepItemView(p: StepItemViewProps) {
                                         <span>{t("Fork from here")}</span>
                                     </button>
                                 )}
-                                {showRestore &&
-                                    turn &&
-                                    p.onRollbackTurn &&
-                                    (confirmRollback && canRollback ? (
-                                        <span
-                                            className="turn-restore-confirm"
-                                            data-testid="turn-restore-confirm"
-                                        >
-                                            <Btn
-                                                size="xs"
-                                                variant="ghost"
-                                                onClick={() => setConfirmRollback(false)}
-                                            >
-                                                {t("Cancel")}
-                                            </Btn>
-                                            <Btn
-                                                size="xs"
-                                                variant="danger"
-                                                onClick={() => {
-                                                    setConfirmRollback(false);
-                                                    p.onRollbackTurn!(turn.id);
-                                                }}
-                                            >
-                                                {t("Confirm Restore")}
-                                            </Btn>
-                                        </span>
-                                    ) : (
-                                        <button
-                                            type="button"
-                                            className="turn-restore-btn"
-                                            disabled={!canRollback}
-                                            title={
-                                                canRollback
-                                                    ? t("Restore checkpoint {ref}", {
-                                                          ref: turn.checkpointRef ?? "",
-                                                      })
-                                                    : t(
-                                                          "Current driver does not support conversation rollback",
-                                                      )
-                                            }
-                                            onClick={() => setConfirmRollback(true)}
-                                        >
-                                            <Ic.RotateCcwIcon size={12} />
-                                            <span>{t("Restore checkpoint")}</span>
-                                        </button>
-                                    ))}
+                                {showRestore && turn && p.onRollbackTurn && (
+                                    <ConfirmButton
+                                        label={t("Restore checkpoint")}
+                                        confirmLabel={t("Confirm Restore")}
+                                        className="turn-restore-btn"
+                                        confirmWrapClass="turn-restore-confirm"
+                                        confirmWrapTestId="turn-restore-confirm"
+                                        icon={<Ic.RotateCcwIcon size={12} />}
+                                        disabled={!canRollback}
+                                        title={
+                                            canRollback
+                                                ? t("Restore checkpoint {ref}", {
+                                                      ref: turn.checkpointRef ?? "",
+                                                  })
+                                                : t(
+                                                      "Current driver does not support conversation rollback",
+                                                  )
+                                        }
+                                        resetKey={`${turn.id}:${item.id}:${canRollback}`}
+                                        onConfirm={() => p.onRollbackTurn!(turn.id)}
+                                    />
+                                )}
                             </div>
                             <div className="step-assistant-meta">
                                 {usage &&

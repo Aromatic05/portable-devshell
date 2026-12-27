@@ -1,11 +1,18 @@
 import type { HarnessClient } from "@portable-devshell/harness-client-runtime";
 import type * as C from "@portable-devshell/harness-contracts";
-import { useEffect, useMemo, useState, type FormEvent, type ReactNode } from "react";
+import { useEffect, useMemo, useState, type FormEvent } from "react";
 import { useI18n } from "../../../lib/i18n.js";
 import * as Ic from "../../ui/Icons.js";
 import { Textarea } from "../../ui/Input.js";
 import { PopoverMenu, type PopoverMenuOption } from "../../ui/PopoverMenu.js";
-import { Btn, FieldRow, Tag, useAsyncAction } from "../../ui/Primitives.js";
+import {
+    Btn,
+    FieldRow,
+    PromptFooter,
+    Tag,
+    useAsyncAction,
+    useDebouncedQuery,
+} from "../../ui/Primitives.js";
 import { Switch } from "../../ui/Switch.js";
 import { ErrBox, SecGroup, SpinBtn } from "./SettingsLeftRail.js";
 
@@ -47,30 +54,6 @@ const makeDraft = (cfg?: C.DriverInstanceConfig): AgentPromptDraft => ({
     sections: { ...(cfg?.promptConfig?.sections ?? {}) } as AgentPromptDraft["sections"],
 });
 
-const PromptFooter = (p: {
-    left: ReactNode;
-    dirty: boolean;
-    busy: boolean;
-    submitDisabled?: boolean;
-    saveLabel: string;
-    onReset: () => void;
-    t: (k: string) => string;
-}) => (
-    <div className="settings-form-actions">
-        <span className="settings-muted">{p.left}</span>
-        <div className="settings-card-actions">
-            {p.dirty && (
-                <Btn size="sm" disabled={p.busy} onClick={p.onReset}>
-                    {p.t("Reset")}
-                </Btn>
-            )}
-            <Btn variant="primary" size="sm" type="submit" disabled={p.submitDisabled ?? p.busy}>
-                {p.t(p.busy ? "Saving..." : p.saveLabel)}
-            </Btn>
-        </div>
-    </div>
-);
-
 export function PromptsPanel(p: {
     client: HarnessClient;
     gs: C.GlobalSettings;
@@ -97,45 +80,36 @@ export function PromptsPanel(p: {
         () => activeThread?.projectId ?? projects[0]?.id ?? "",
     );
     const [previewRaw, setPreviewRaw] = useState(false);
-    const [previewNonce, setPreviewNonce] = useState(0);
-    const [preview, setPreview] = useState<C.PromptPreviewResponse | undefined>();
-    const [previewBusy, setPreviewBusy] = useState(false);
-    const [previewErr, setPreviewErr] = useState<string | undefined>();
 
     useEffect(() => {
         if (previewProjectId && !projects.some((pr) => pr.id === previewProjectId))
             setPreviewProjectId(projects[0]?.id ?? "");
     }, [projects, previewProjectId]);
 
-    useEffect(() => {
-        if (!selDriver) return setPreview(undefined);
-        let cancelled = false;
-        setPreviewBusy(true);
-        setPreviewErr(undefined);
-        void client
-            .getPromptPreview(selDriver.config.id, previewProjectId || undefined)
-            .then(
-                (res) =>
-                    !cancelled && setPreview(res && Array.isArray(res.parts) ? res : undefined),
-            )
-            .catch((err: unknown) => {
-                if (!cancelled) {
-                    setPreview(undefined);
-                    setPreviewErr(err instanceof Error ? err.message : String(err));
-                }
-            })
-            .finally(() => !cancelled && setPreviewBusy(false));
-        return () => {
-            cancelled = true;
-        };
-    }, [
-        client,
-        selDriver?.config.id,
-        selDriver?.config.promptConfig,
-        gs.globalPrompt,
-        previewProjectId,
-        previewNonce,
-    ]);
+    const {
+        data: queriedPreview,
+        loading: previewBusy,
+        error: previewErr,
+        reload: reloadPreview,
+    } = useDebouncedQuery(
+        Boolean(selDriver),
+        [
+            client,
+            selDriver?.config.id,
+            selDriver?.config.promptConfig,
+            gs.globalPrompt,
+            previewProjectId,
+        ],
+        async () => {
+            const res = await client.getPromptPreview(
+                selDriver!.config.id,
+                previewProjectId || undefined,
+            );
+            return res && Array.isArray(res.parts) ? res : undefined;
+        },
+        0,
+    );
+    const preview = selDriver ? queriedPreview : undefined;
 
     const projectOpts = useMemo<PopoverMenuOption[]>(
         () => [
@@ -163,7 +137,7 @@ export function PromptsPanel(p: {
             .then((ok) => {
                 if (ok !== undefined) {
                     setGlobalOverride(null);
-                    setPreviewNonce((n) => n + 1);
+                    reloadPreview();
                 }
             });
     };
@@ -192,7 +166,7 @@ export function PromptsPanel(p: {
             .then((ok) => {
                 if (ok !== undefined) {
                     setAgentOverride(null);
-                    setPreviewNonce((n) => n + 1);
+                    reloadPreview();
                 }
             });
     };
@@ -480,7 +454,7 @@ export function PromptsPanel(p: {
                                 size="sm"
                                 busy={previewBusy}
                                 label={t("Refresh")}
-                                onClick={() => setPreviewNonce((n) => n + 1)}
+                                onClick={reloadPreview}
                             />
                         </div>
                     </div>

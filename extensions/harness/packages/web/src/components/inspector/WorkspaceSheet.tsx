@@ -15,7 +15,6 @@ import {
 } from "react";
 import {
     buildThreadTree,
-    extractThreadActivityFromItems,
     flattenThreadTree,
     formatBackgroundStatusLabel,
     formatDriverLabel,
@@ -38,7 +37,8 @@ import {
     IconBtn,
     Tag,
     useAsyncAction,
-    useDebouncedQuery,
+    useEscapeGuard,
+    useThreadSubagentActivity,
 } from "../ui/Primitives.js";
 import { WorkspaceFilesTab } from "./WorkspaceFilesTab.js";
 
@@ -126,8 +126,6 @@ const KEYS: ReadonlyArray<[Exclude<WorkspacePanelKind, "launcher">, string]> = [
 
 const EMPTY_ITEMS: readonly C.StepItem[] = [];
 const EMPTY_TURNS: readonly C.TurnRecord[] = [];
-const ESC_BLOCKING_OVERLAY_SEL =
-    '.ui-dialog, [role="dialog"], [role="menu"], .find-bar, .popover-menu-panel, .trigger-popover, .step-edit-choice';
 
 function SideChatTab({
     activeThread,
@@ -344,35 +342,17 @@ export function WorkspaceSheet(props: WorkspaceSheetProps) {
                 : [],
         [activeThread, allThreads],
     );
-    const { data: daemonSubActivityEntry } = useDebouncedQuery(
-        open &&
-            activeTab?.kind === "subagents" &&
-            Boolean(activeThread) &&
-            typeof client.getThreadActivity === "function",
-        [activeThread?.id, activeItems.length, activeThread?.runState, client],
-        async () => {
-            const tid = activeThread!.id;
-            return { threadId: tid, data: await client.getThreadActivity(tid) };
-        },
-        120,
-    );
-    const daemonSubActivity =
-        activeThread && daemonSubActivityEntry?.threadId === activeThread.id
-            ? daemonSubActivityEntry.data
-            : undefined;
-    const nativeActivity = useMemo(() => {
-        const local = extractThreadActivityFromItems(activeItems, {
-            turns: activeTurns,
-            threadRunState: activeThread?.runState,
-        });
-        const byId = new Map<string, C.ThreadBackgroundItem>();
-        for (const s of daemonSubActivity?.subagents ?? []) byId.set(s.id, s);
-        for (const s of local.subagents) byId.set(s.id, s);
-        return { ...local, subagents: [...byId.values()] };
-    }, [activeItems, activeTurns, activeThread?.runState, daemonSubActivity?.subagents]);
+    const loadSubActivity =
+        typeof client.getThreadActivity === "function" ? client.getThreadActivity : undefined;
+    const { mergedSubagents: nativeSubagents } = useThreadSubagentActivity({
+        enabled: open && activeTab?.kind === "subagents",
+        thread: activeThread,
+        items: activeItems,
+        turns: activeTurns,
+        loadActivity: loadSubActivity,
+    });
     const hasSubagents =
-        sessionNodes.some((n) => Boolean(n.thread.parentThreadId)) ||
-        nativeActivity.subagents.length > 0;
+        sessionNodes.some((n) => Boolean(n.thread.parentThreadId)) || nativeSubagents.length > 0;
     const hasRunning = sessionNodes.some((n) => isThreadActiveRunState(n.thread.runState));
     const effSideThreads = useMemo(
         () =>
@@ -396,8 +376,17 @@ export function WorkspaceSheet(props: WorkspaceSheetProps) {
         return () => clearInterval(id);
     }, [open, activeTab?.kind, hasRunning]);
 
+    useEscapeGuard(
+        open,
+        () => {
+            if (activeTab?.kind === "files" && filesEscapeRef.current?.()) return;
+            onCloseSheet();
+        },
+        { allowEditableSelector: ".fv-find-bar" },
+    );
+
     useEffect(() => {
-        if (!open) return undefined;
+        if (!open || activeTab?.kind !== "launcher") return undefined;
         const onKey = (e: globalThis.KeyboardEvent) => {
             if (
                 e.defaultPrevented ||
@@ -414,39 +403,24 @@ export function WorkspaceSheet(props: WorkspaceSheetProps) {
                     : document.activeElement instanceof HTMLElement
                       ? document.activeElement
                       : null;
-            const inTerminal = Boolean(
-                target?.closest(".terminal-drawer, .terminal-embedded, .xterm"),
-            );
-            const isEditable = Boolean(
+            if (
                 target &&
                 (target.tagName === "INPUT" ||
                     target.tagName === "TEXTAREA" ||
                     target.tagName === "SELECT" ||
-                    target.isContentEditable),
-            );
-            if (e.key === "Escape") {
-                if (inTerminal) return;
-                const isFilesFindInput = Boolean(target?.closest(".fv-find-bar"));
-                if (isEditable && !isFilesFindInput) return;
-                if (document.querySelector(ESC_BLOCKING_OVERLAY_SEL)) return;
-                if (activeTab?.kind === "files" && filesEscapeRef.current?.()) {
-                    e.preventDefault();
-                    return;
-                }
+                    target.isContentEditable ||
+                    Boolean(target.closest(".terminal-drawer, .terminal-embedded, .xterm")))
+            )
+                return;
+            const hit = KEYS.find(([, k]) => k === e.key.toUpperCase());
+            if (hit) {
                 e.preventDefault();
-                onCloseSheet();
-            } else if (activeTab?.kind === "launcher") {
-                if (isEditable || inTerminal) return;
-                const hit = KEYS.find(([, k]) => k === e.key.toUpperCase());
-                if (hit) {
-                    e.preventDefault();
-                    onOpenPanelInActiveTab(hit[0]);
-                }
+                onOpenPanelInActiveTab(hit[0]);
             }
         };
         window.addEventListener("keydown", onKey);
         return () => window.removeEventListener("keydown", onKey);
-    }, [open, activeTab?.kind, onCloseSheet, onOpenPanelInActiveTab]);
+    }, [open, activeTab?.kind, onOpenPanelInActiveTab]);
 
     if (!open || !activeTab) return null;
     const driverById = new Map(drivers.map((d) => [d.config.id, d]));
@@ -617,7 +591,7 @@ export function WorkspaceSheet(props: WorkspaceSheetProps) {
                     {t("Session Tree ({count})", { count: sessionNodes.length })}
                 </span>
             </div>
-            {!sessionNodes.length && !nativeActivity.subagents.length ? (
+            {!sessionNodes.length && !nativeSubagents.length ? (
                 <div className="empty-panel-state">
                     <Ic.BotIcon size={16} />
                     <span>{t("Select a session to view its subagent tree.")}</span>
@@ -629,14 +603,14 @@ export function WorkspaceSheet(props: WorkspaceSheetProps) {
                             {sessionNodes.map(renderSubagentRow)}
                         </div>
                     )}
-                    {nativeActivity.subagents.length > 0 && (
+                    {nativeSubagents.length > 0 && (
                         <div className="context-subagent-list" data-testid="sheet-native-subagents">
                             <div className="sheet-pane-head" style={{ marginTop: 8 }}>
                                 <span className="settings-subhead">
-                                    {t("Native Subagents")} ({nativeActivity.subagents.length})
+                                    {t("Native Subagents")} ({nativeSubagents.length})
                                 </span>
                             </div>
-                            {nativeActivity.subagents.map((sub) => {
+                            {nativeSubagents.map((sub) => {
                                 const shortId = sub.conversationId
                                     ? sub.conversationId.length > 12
                                         ? sub.conversationId.slice(0, 8)

@@ -1,4 +1,4 @@
-import type { ConnectionState } from "@portable-devshell/harness-client-runtime";
+import type { ConnectionState, HarnessClient } from "@portable-devshell/harness-client-runtime";
 import type * as C from "@portable-devshell/harness-contracts";
 import type { DragEvent, FormEvent, MouseEvent, MutableRefObject, ReactNode } from "react";
 import { buildThreadShareUrl, slugifyProject } from "../../lib/endpoint.js";
@@ -25,6 +25,8 @@ export type ProjGroup = {
 };
 
 export interface SidebarProps {
+    client?: HarnessClient;
+    onSafe?: <T>(p: Promise<T>) => Promise<T | void>;
     connectionState: ConnectionState;
     projects: readonly C.ProjectRecord[];
     threads: readonly C.ThreadRecord[];
@@ -48,22 +50,15 @@ export interface SidebarProps {
     onOpenParallelModal?: (projectId?: string) => void;
     onOpenNewProject: () => void;
     onOpenProjectSettings: (projectId: string) => void;
-    onDeleteProject: (projectId: string) => void;
     onOpenSettings: (tab: SettingsTabId) => void;
     onTogglePinThread: (thread: C.ThreadRecord) => void;
-    onRenameThread: (threadId: string, title: string) => void;
     onArchiveThread: (threadId: string, archived?: boolean) => void;
     onUnarchiveThread?: (threadId: string) => void;
     onSettleThread?: (threadId: string, unsettle?: boolean) => void;
     onSnoozeThread?: (threadId: string, snoozedUntil: string | null) => void;
-    onRegenerateTitle?: (threadId: string) => void;
     onDropFilesOnThread?: (threadId: string, files: File[]) => void;
-    onToggleUnread?: (threadId: string, unread: boolean) => void;
-    onMoveThreadProject?: (threadId: string, projectId: string) => void;
     onCopyThreadLink?: (thread: C.ThreadRecord) => void;
     onCopyTranscriptPath?: (thread: C.ThreadRecord) => void;
-    onDeleteThread: (threadId: string) => void;
-    onCopyPath: (path: string) => void;
     onCloseMobile: () => void;
 }
 

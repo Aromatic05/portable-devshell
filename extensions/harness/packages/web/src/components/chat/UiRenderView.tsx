@@ -20,14 +20,12 @@ import "../../styles/transcript.css";
 import type { BadgeVariant } from "../ui/Badge.js";
 import * as Ic from "../ui/Icons.js";
 import { CopyButton, Tag } from "../ui/Primitives.js";
-import { HighlightedCode, renderMarkdownInline } from "./MarkdownView.js";
+import { HighlightedCode, isSafeImageSrc, renderMarkdownInline } from "./MarkdownView.js";
 
 export interface UiRenderViewProps {
     item: C.UiRenderStepItem;
     highlighted?: boolean;
     onSendPrompt?: (prompt: string) => void;
-    onOpenFile?: (path: string, line?: number) => void;
-    onRunCommand?: (command: string) => void;
 }
 
 const stateCache = new Map<string, C.UiStateMap>();
@@ -70,21 +68,6 @@ const errNode = () => (
         {t("Unable to render element")}
     </span>
 );
-
-const isSafeSrc = (u: string): boolean => {
-    const t = u.trim();
-    if (!t || /^(?:javascript|vbscript):/iu.test(t)) return false;
-    if (
-        (t.startsWith("/") && !t.startsWith("//")) ||
-        /^data:image\/(?:png|jpeg|jpg|gif|webp|avif);base64,/iu.test(t)
-    )
-        return true;
-    try {
-        return /^https?:$/u.test(new URL(t).protocol);
-    } catch {
-        return false;
-    }
-};
 
 class NodeBoundary extends Component<{ children: ReactNode }, { err: boolean }> {
     state = { err: false };
@@ -743,7 +726,7 @@ export const UiRenderView = memo(function UiRenderView({
                         </div>
                     );
                 case "image":
-                    return isSafeSrc(node.src) ? (
+                    return isSafeImageSrc(node.src) ? (
                         <figure className="uir-figure">
                             <img
                                 src={node.src}

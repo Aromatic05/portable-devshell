@@ -1,8 +1,7 @@
 import type {
     ConnectionState,
-    TerminalExecResponse,
+    HarnessClient,
     ThreadDetailState,
-    UploadAttachmentInput,
 } from "@portable-devshell/harness-client-runtime";
 import { DEFAULT_GLOBAL_SETTINGS } from "@portable-devshell/harness-contracts";
 import type * as C from "@portable-devshell/harness-contracts";
@@ -11,7 +10,7 @@ import { useStableCallback } from "../../hooks/useStableCallback.js";
 import * as Fmt from "../../lib/format.js";
 import { useI18n } from "../../lib/i18n.js";
 import * as Ic from "../ui/Icons.js";
-import { Btn, Monogram, useDraftState } from "../ui/Primitives.js";
+import { Btn, copyClip, Monogram, useDraftState } from "../ui/Primitives.js";
 import { BranchToolbar } from "./BranchToolbar.js";
 import { ChatComposer } from "./ChatComposer.js";
 import { ChatHeader, ConnectionStatusPill } from "./ChatHeader.js";
@@ -39,6 +38,8 @@ const LazyThreadDetailsCard = lazy(() =>
 );
 
 export interface ChatViewProps {
+    client?: HarnessClient;
+    onSafe?: <T>(p: Promise<T>) => Promise<T | void>;
     connectionState: ConnectionState;
     connectionError?: string;
     activeThread?: C.ThreadRecord;
@@ -68,13 +69,6 @@ export interface ChatViewProps {
     initialLaunchProjectId?: string;
     onCloseFind: () => void;
     onSelectThread: (threadId: string) => void;
-    onSendMessage: (
-        threadId: string,
-        message: string,
-        mode: C.InteractMode,
-        executionMode: C.ExecutionMode,
-        attachments?: readonly C.AttachmentRecord[],
-    ) => void;
     onLaunchpadSend: (input: {
         projectId?: string;
         driverInstanceId?: string;
@@ -88,8 +82,7 @@ export interface ChatViewProps {
     }) => void;
     onOpenParallelModal?: (projectId?: string) => void;
     onOpenScratchSession: (instance?: string) => void | Promise<void>;
-    onAbortThread: (threadId: string) => void;
-    onRollbackTurn: (threadId: string, turnId: string) => void;
+    onAbortThread?: (threadId: string) => void;
     onEditAndResend?: (input: {
         threadId: string;
         turnId: string;
@@ -97,12 +90,10 @@ export interface ChatViewProps {
         restoreFiles?: boolean;
         attachments?: readonly C.AttachmentRecord[];
     }) => void;
-    onCompactThread: (threadId: string) => void;
     onHandoffThread?: (
         threadId: string,
         opts?: { targetDriverInstanceId?: string; targetModel?: string; cancel?: boolean },
     ) => void;
-    onClearThread: (threadId: string) => void;
     onForkThread: (
         threadId: string,
         opts?: {
@@ -114,28 +105,10 @@ export interface ChatViewProps {
     ) => void;
     onSettleThread?: (threadId: string, unsettle?: boolean) => void;
     onSnoozeThread?: (threadId: string, snoozedUntil: string | null) => void;
-    onRegenerateTitle?: (threadId: string) => void;
     onLoadOlderItems?: (threadId: string, beforeSeq: number) => Promise<void> | void;
     onToggleAutoResume?: (threadId: string, enabled: boolean) => void;
-    onLoadThreadPorts?: (threadId: string) => Promise<C.ListeningPortEntry[]>;
-    onLoadThreadActivity?: (threadId: string) => Promise<C.ThreadActivitySnapshot>;
     externalDraft?: { text: string; mode?: "replace" | "append"; nonce: number };
     externalFiles?: { files: File[]; nonce: number };
-    onSelectModel: (threadId: string, driverInstanceId: string, model?: string) => void;
-    onToggleFavoriteModel: (driverInstanceId: string, model: string) => void;
-    onRefreshDriverModels: (driverInstanceId: string) => void | Promise<void>;
-    onRefreshDriverUsage: (driverInstanceId: string) => Promise<void>;
-    onChangeReasoningEffort: (threadId: string, effort: C.ReasoningEffort) => void;
-    onChangeApprovalProfile: (threadId: string, profile: C.ApprovalProfile) => void;
-    onChangeExecutionMode: (threadId: string, mode: C.ExecutionMode) => void;
-    onSteerQueuedTurn: (threadId: string, turnId: string, message: string) => void;
-    onEditQueuedTurn: (threadId: string, turnId: string, message: string) => void;
-    onCancelQueuedTurn: (threadId: string, turnId: string) => void;
-    onResolveApproval: (payload: ResolveApprovalPayload) => Promise<void>;
-    onAnswerQuestion?: (payload: AnswerQuestionPayload) => Promise<void>;
-    onSearchWorkspaceFiles: (threadId: string, query: string) => Promise<string[]>;
-    onUploadAttachment: (input: UploadAttachmentInput) => Promise<C.AttachmentRecord>;
-    onRunTerminalCommand: (threadId: string, command: string) => Promise<TerminalExecResponse>;
     onConsumePendingScript: () => void;
     onSwitchBranch: (branch: string, options?: { create?: boolean }) => Promise<void>;
     onRefreshVcs: () => void;
@@ -160,12 +133,13 @@ export interface ChatViewProps {
     onOpenBrowserSheet?: () => void;
     onOpenSubagentsSheet: () => void;
     onToggleMobileSidebar: () => void;
-    onCopyPath: (path: string) => void;
+    onCopyPath?: (path: string) => void;
 }
 
 export function ChatView(p: ChatViewProps) {
     const { t } = useI18n();
     const {
+        client,
         activeThread,
         activeProject,
         projects,
@@ -180,6 +154,107 @@ export function ChatView(p: ChatViewProps) {
         initialLaunchProjectId,
     } = p;
     const gs = p.globalSettings ?? DEFAULT_GLOBAL_SETTINGS;
+    const sv = (pr: Promise<unknown>) =>
+        p.onSafe ? p.onSafe(pr).then(() => undefined) : pr.then(() => undefined);
+    const rs =
+        <A extends unknown[]>(fn?: (...a: A) => Promise<unknown>) =>
+        (...a: A) => {
+            if (fn) void sv(fn(...a));
+        };
+    const upd = (
+        threadId: string,
+        patch: Omit<Extract<C.HarnessCommand, { type: "thread.update" }>, "type" | "threadId">,
+    ) => client && void sv(client.updateThread({ threadId, ...patch }));
+    const sendMsg = (
+        threadId: string,
+        message: string,
+        mode: C.InteractMode,
+        executionMode: C.ExecutionMode,
+        attachments?: readonly C.AttachmentRecord[],
+    ) =>
+        client &&
+        void sv(
+            client.sendMessage({
+                threadId,
+                message,
+                mode,
+                executionMode,
+                ...(attachments?.length ? { attachments } : {}),
+            }),
+        );
+    const resolveApproval = (a: ResolveApprovalPayload) =>
+        client
+            ? sv(
+                  client.resolveApproval(a.approvalId, a.decision, undefined, {
+                      rulePattern: a.rulePattern,
+                      ruleLabel: a.ruleLabel,
+                  }),
+              )
+            : Promise.resolve();
+    const answerQuestion = client
+        ? (q: AnswerQuestionPayload) =>
+              sv(
+                  q.attachments?.length
+                      ? client.sendCommand({
+                            type: "question.answer",
+                            questionId: q.questionId,
+                            attachments: q.attachments,
+                            ...(q.selectedOptionIds
+                                ? { selectedOptionIds: q.selectedOptionIds }
+                                : {}),
+                            ...(q.answer ? { answer: q.answer } : {}),
+                            ...(q.cancelled ? { cancelled: q.cancelled } : {}),
+                        })
+                      : client.answerQuestion(q.questionId, {
+                            selectedOptionIds: q.selectedOptionIds,
+                            answer: q.answer,
+                            cancelled: q.cancelled,
+                        }),
+              )
+        : undefined;
+    const handoffThread =
+        p.onHandoffThread ??
+        (client
+            ? (
+                  threadId: string,
+                  opts?: {
+                      targetDriverInstanceId?: string;
+                      targetModel?: string;
+                      cancel?: boolean;
+                  },
+              ) =>
+                  void sv(
+                      client.sendCommand({
+                          type: "thread.handoff",
+                          threadId,
+                          ...(opts?.targetDriverInstanceId
+                              ? { targetDriverInstanceId: opts.targetDriverInstanceId }
+                              : {}),
+                          ...(opts?.targetModel ? { targetModel: opts.targetModel } : {}),
+                          ...(opts?.cancel ? { cancel: true } : {}),
+                      }),
+                  )
+            : undefined);
+    const loadOlder =
+        p.onLoadOlderItems ??
+        (client ? (id: string, b: number) => sv(client.loadOlderItems(id, b)) : undefined);
+    const editAndResend = p.onEditAndResend ?? (client ? rs(client.editAndResend) : undefined);
+    const toggleAutoResume =
+        p.onToggleAutoResume ??
+        (client ? (id: string, v: boolean) => upd(id, { usageLimitAutoResume: v }) : undefined);
+    const abortThread = p.onAbortThread ?? rs(client?.abortThread);
+    const steerQueued = (threadId: string, turnId: string, message: string) => {
+        if (!client) return;
+        const executionMode =
+            allThreads.find((th) => th.id === threadId)?.executionMode ?? gs.defaultExecutionMode;
+        void sv(
+            client
+                .cancelQueuedTurn(threadId, turnId)
+                .then(() =>
+                    client.sendMessage({ threadId, message, mode: "steer", executionMode }),
+                ),
+        );
+    };
 
     const [inboxOpen, setInboxOpen] = useState(false);
     const [terminalMounted, setTerminalMounted] = useState(p.terminalOpen);
@@ -423,17 +498,17 @@ export function ChatView(p: ChatViewProps) {
                     usage: () => p.onOpenSettings("providers"),
                     settings: () => p.onOpenSettings("general"),
                     ...(id && {
-                        compact: () => p.onCompactThread(id),
+                        compact: () => client && void sv(client.compactThread(id)),
                         handoff: () => {
                             if (arg?.trim().toLowerCase() === "cancel") {
-                                p.onHandoffThread?.(id, { cancel: true });
+                                handoffThread?.(id, { cancel: true });
                                 setHandoffPickerOpen(false);
                             } else setHandoffPickerOpen(true);
                         },
-                        clear: () => p.onClearThread(id),
+                        clear: () => client && void sv(client.clearThread(id)),
                         fork: () => p.onForkThread(id),
                         settle: () => p.onSettleThread?.(id, activeThread.lifecycle === "settled"),
-                        title: () => p.onRegenerateTitle?.(id),
+                        title: () => client && void sv(client.regenerateTitle(id)),
                         snooze: () =>
                             p.onSnoozeThread?.(
                                 id,
@@ -447,7 +522,7 @@ export function ChatView(p: ChatViewProps) {
                         btw: openSide,
                         rollback: () => {
                             const cp = [...turns].reverse().find((tr) => tr.checkpointRef);
-                            if (cp) p.onRollbackTurn(id, cp.id);
+                            if (cp && client) void sv(client.rollbackThread(id, cp.id));
                         },
                     }),
                 };
@@ -465,7 +540,8 @@ export function ChatView(p: ChatViewProps) {
     );
     const stableRunCommand = useStableCallback((cmd: string) => p.onRunCommand(cmd));
     const handleRollbackTurn = useStableCallback(
-        (tid: string) => activeThread && p.onRollbackTurn(activeThread.id, tid),
+        (tid: string) =>
+            activeThread && client && void sv(client.rollbackThread(activeThread.id, tid)),
     );
     const handleForkFromTurn = useStableCallback(
         (tid: string) => activeThread && p.onForkThread(activeThread.id, { fromTurnId: tid }),
@@ -478,16 +554,15 @@ export function ChatView(p: ChatViewProps) {
     );
     const handleSendPrompt = useStableCallback(
         (prompt: string) =>
-            activeThread && p.onSendMessage(activeThread.id, prompt, "followUp", effExecMode),
+            activeThread && sendMsg(activeThread.id, prompt, "followUp", effExecMode),
     );
     const handleLoadOlderItems = useStableCallback(() => {
-        if (!activeThread || !p.onLoadOlderItems || !threadDetail?.hasMoreItems || loadingOlder)
-            return;
+        if (!activeThread || !loadOlder || !threadDetail?.hasMoreItems || loadingOlder) return;
         const beforeSeq = threadDetail.oldestItemSeq ?? items[0]?.seq ?? 0;
         if (!beforeSeq) return;
         scroll.preparePrependScroll(activeThread.id);
         setLoadingOlder(true);
-        void Promise.resolve(p.onLoadOlderItems(activeThread.id, beforeSeq)).finally(() =>
+        void Promise.resolve(loadOlder(activeThread.id, beforeSeq)).finally(() =>
             setLoadingOlder(false),
         );
     });
@@ -507,7 +582,7 @@ export function ChatView(p: ChatViewProps) {
     const sharedBanner = {
         connectionState: p.connectionState,
         connectionError: p.connectionError,
-        onResolveApproval: p.onResolveApproval,
+        onResolveApproval: resolveApproval,
         onResync: p.onResync,
         onApplyToken: p.onApplyToken,
         onClearToken: p.onClearToken,
@@ -518,12 +593,12 @@ export function ChatView(p: ChatViewProps) {
         globalSettings: gs,
         skills: p.skills,
         externalDraft: mergedExternalDraft,
-        onToggleFavoriteModel: p.onToggleFavoriteModel,
-        onRefreshModels: p.onRefreshDriverModels,
+        onToggleFavoriteModel: rs(client?.toggleFavoriteModel),
+        onRefreshModels: client ? (id: string) => sv(client.refreshDriverModels(id)) : () => {},
         onOpenUsage: openProviders,
         onOpenProvidersSettings: openProviders,
         onSlashAction,
-        onUploadAttachment: p.onUploadAttachment,
+        onUploadAttachment: client?.uploadAttachment,
     };
 
     const headerEl = (
@@ -534,6 +609,9 @@ export function ChatView(p: ChatViewProps) {
             threadApprovalCount={threadApprovals.length}
             sheetActivityCount={diffFiles.length + threadApprovals.length + threadQuestions.length}
             onInboxChange={onInboxChange}
+            onResolveApproval={resolveApproval}
+            onAnswerQuestion={answerQuestion}
+            onAbortThread={abortThread}
         />
     );
 
@@ -723,9 +801,9 @@ export function ChatView(p: ChatViewProps) {
         activeThread.pendingHandoff ??
         (threadDetail as { pendingHandoff?: C.ThreadPendingHandoff } | undefined)?.pendingHandoff;
     const tid = activeThread.id;
-    const cancelHandoff = p.onHandoffThread
+    const cancelHandoff = handoffThread
         ? () => {
-              p.onHandoffThread!(tid, { cancel: true });
+              handoffThread(tid, { cancel: true });
               setHandoffPickerOpen(false);
           }
         : undefined;
@@ -767,7 +845,7 @@ export function ChatView(p: ChatViewProps) {
                                         testId="side-chat-add-to-parent"
                                         icon={<Ic.ArrowUpRightIcon size={11} />}
                                         onClick={() => {
-                                            p.onSendMessage(
+                                            sendMsg(
                                                 parentThread.id,
                                                 `From side chat (${activeThread.title}):\n\n${lastSideAnswer.text}`,
                                                 "followUp",
@@ -818,13 +896,13 @@ export function ChatView(p: ChatViewProps) {
                                 </strong>
                             </span>
                         </div>
-                        {p.onToggleAutoResume && (
+                        {toggleAutoResume && (
                             <label className="usage-limit-toggle">
                                 <input
                                     type="checkbox"
                                     checked={Boolean(activeThread.usageLimitAutoResume)}
                                     onChange={(e) =>
-                                        p.onToggleAutoResume!(activeThread.id, e.target.checked)
+                                        toggleAutoResume(activeThread.id, e.target.checked)
                                     }
                                 />
                                 <span>{t("Auto-resume")}</span>
@@ -894,8 +972,12 @@ export function ChatView(p: ChatViewProps) {
                             onToggleTerminal={p.onToggleTerminal}
                             onOpenSubagentsSheet={p.onOpenSubagentsSheet}
                             onClose={p.onCloseDetails}
-                            onCompactContext={() => p.onCompactThread(activeThread.id)}
-                            onRefreshDriverUsage={p.onRefreshDriverUsage}
+                            onCompactContext={() =>
+                                client && void sv(client.compactThread(activeThread.id))
+                            }
+                            onRefreshDriverUsage={
+                                client ? (id) => sv(client.refreshDriverUsage(id)) : undefined
+                            }
                             autoCompactThresholdPct={gs.autoCompactThresholdPct}
                             toolSurfaceStats={p.toolSurfaceStats ?? threadDetail?.toolSurfaceStats}
                             preparedCompactionReady={threadDetail?.preparedCompactionReady}
@@ -904,11 +986,11 @@ export function ChatView(p: ChatViewProps) {
                                 gs.enableProgrammaticToolCalling === true
                             }
                             onChangeExecutionMode={(m) =>
-                                p.onChangeExecutionMode(activeThread.id, m)
+                                upd(activeThread.id, { executionMode: m })
                             }
                             onSelectThread={p.onSelectThread}
-                            onLoadThreadPorts={p.onLoadThreadPorts}
-                            onLoadThreadActivity={p.onLoadThreadActivity}
+                            onLoadThreadPorts={client?.getThreadPorts}
+                            onLoadThreadActivity={client?.getThreadActivity}
                         />
                     </Suspense>
                 )}
@@ -916,7 +998,7 @@ export function ChatView(p: ChatViewProps) {
                 <TurnMinimap
                     entries={minimapEntries}
                     activeTurnKey={effectiveActiveTurnKey}
-                    hasOlderItems={Boolean(threadDetail?.hasMoreItems && p.onLoadOlderItems)}
+                    hasOlderItems={Boolean(threadDetail?.hasMoreItems && loadOlder)}
                     loadingOlder={loadingOlder}
                     onLoadOlder={handleLoadOlderItems}
                     onSelectTurn={scroll.handleSelectMinimapTurn}
@@ -930,7 +1012,7 @@ export function ChatView(p: ChatViewProps) {
                     onScroll={scroll.handleScroll}
                 >
                     <div ref={scroll.innerRef} className="chat-transcript-inner">
-                        {threadDetail?.hasMoreItems && p.onLoadOlderItems && (
+                        {threadDetail?.hasMoreItems && loadOlder && (
                             <div className="load-older-bar">
                                 <Btn
                                     size="xs"
@@ -1053,7 +1135,7 @@ export function ChatView(p: ChatViewProps) {
                                                     onRollbackTurn={handleRollbackTurn}
                                                     onForkFromTurn={handleForkFromTurn}
                                                     onEditFromTurn={
-                                                        p.onEditAndResend
+                                                        editAndResend
                                                             ? handleEditFromTurn
                                                             : undefined
                                                     }
@@ -1107,15 +1189,19 @@ export function ChatView(p: ChatViewProps) {
                         {...sharedBanner}
                         pendingApprovals={threadApprovals}
                         queuedTurns={queuedTurns}
-                        onSteerQueuedTurn={(qid, msg) => p.onSteerQueuedTurn(tid, qid, msg)}
-                        onEditQueuedTurn={(qid, msg) => p.onEditQueuedTurn(tid, qid, msg)}
-                        onCancelQueuedTurn={(qid) => p.onCancelQueuedTurn(tid, qid)}
+                        onSteerQueuedTurn={(qid, msg) => steerQueued(tid, qid, msg)}
+                        onEditQueuedTurn={(qid, msg) =>
+                            client && void sv(client.editQueuedTurn(tid, qid, msg))
+                        }
+                        onCancelQueuedTurn={(qid) =>
+                            client && void sv(client.cancelQueuedTurn(tid, qid))
+                        }
                     />
-                    {p.onAnswerQuestion && threadQuestions.length > 0 && (
+                    {answerQuestion && threadQuestions.length > 0 && (
                         <QuestionBanner
                             pendingQuestions={threadQuestions}
-                            onAnswerQuestion={p.onAnswerQuestion}
-                            onUploadAttachment={p.onUploadAttachment}
+                            onAnswerQuestion={answerQuestion}
+                            onUploadAttachment={client?.uploadAttachment}
                         />
                     )}
                     {editTarget && (
@@ -1140,16 +1226,18 @@ export function ChatView(p: ChatViewProps) {
                             pendingHandoff={pendingHandoff}
                             onClose={() => setHandoffPickerOpen(false)}
                             onPickTarget={(targetDriverInstanceId, targetModel) => {
-                                if (p.onHandoffThread)
-                                    p.onHandoffThread(activeThread.id, {
+                                if (handoffThread)
+                                    handoffThread(activeThread.id, {
                                         targetDriverInstanceId,
                                         targetModel,
                                     });
-                                else
-                                    p.onSelectModel(
-                                        activeThread.id,
-                                        targetDriverInstanceId,
-                                        targetModel,
+                                else if (client)
+                                    void sv(
+                                        client.switchDriver(
+                                            activeThread.id,
+                                            targetDriverInstanceId,
+                                            targetModel,
+                                        ),
                                     );
                                 setHandoffPickerOpen(false);
                             }}
@@ -1198,30 +1286,36 @@ export function ChatView(p: ChatViewProps) {
                                 onRefreshVcs={p.onRefreshVcs}
                                 onChangeInstance={p.onSwitchInstance}
                                 onToggleWorktree={p.onToggleWorktree}
-                                onCopyPath={p.onCopyPath}
+                                onCopyPath={p.onCopyPath ?? copyClip}
                             />
                         }
-                        onSelectModel={(did, m) => p.onSelectModel(activeThread.id, did, m)}
-                        onClearThread={() => p.onClearThread(activeThread.id)}
+                        onSelectModel={(did, m) =>
+                            client && void sv(client.switchDriver(activeThread.id, did, m))
+                        }
+                        onClearThread={() => client && void sv(client.clearThread(activeThread.id))}
                         onForkThread={() => p.onForkThread(activeThread.id)}
                         onChangeReasoningEffort={(e) =>
-                            p.onChangeReasoningEffort(activeThread.id, e)
+                            upd(activeThread.id, { reasoningEffort: e })
                         }
                         onChangeApprovalProfile={(pr) =>
-                            p.onChangeApprovalProfile(activeThread.id, pr)
+                            upd(activeThread.id, { approvalProfile: pr })
                         }
-                        onChangeExecutionMode={(m) => p.onChangeExecutionMode(activeThread.id, m)}
-                        onCancelQueuedTurn={(tid) => p.onCancelQueuedTurn(activeThread.id, tid)}
-                        onSteerQueuedTurn={(tid, msg) =>
-                            p.onSteerQueuedTurn(activeThread.id, tid, msg)
+                        onChangeExecutionMode={(m) => upd(activeThread.id, { executionMode: m })}
+                        onCancelQueuedTurn={(qid) =>
+                            client && void sv(client.cancelQueuedTurn(activeThread.id, qid))
                         }
-                        onSearchWorkspaceFiles={(q) => p.onSearchWorkspaceFiles(activeThread.id, q)}
+                        onSteerQueuedTurn={(qid, msg) => steerQueued(activeThread.id, qid, msg)}
+                        onSearchWorkspaceFiles={async (q) =>
+                            client
+                                ? (await client.listWorkspaceFiles(activeThread.id, q, 60)).files
+                                : []
+                        }
                         onSend={(msg, mode, atts) => {
                             scroll.scrollToBottom(false);
-                            if (editTarget && p.onEditAndResend) {
+                            if (editTarget && editAndResend) {
                                 const { turnId, restoreFiles } = editTarget;
                                 setEditTarget(undefined);
-                                p.onEditAndResend({
+                                editAndResend({
                                     threadId: activeThread.id,
                                     turnId,
                                     message: msg,
@@ -1230,9 +1324,9 @@ export function ChatView(p: ChatViewProps) {
                                 });
                                 return;
                             }
-                            p.onSendMessage(activeThread.id, msg, mode, effExecMode, atts);
+                            sendMsg(activeThread.id, msg, mode, effExecMode, atts);
                         }}
-                        onAbort={() => p.onAbortThread(activeThread.id)}
+                        onAbort={() => abortThread(activeThread.id)}
                     />
                 </div>
             </div>
@@ -1245,7 +1339,10 @@ export function ChatView(p: ChatViewProps) {
                         scripts={activeProject?.scripts}
                         pendingScriptCommand={p.pendingScriptCommand}
                         onConsumePendingScript={p.onConsumePendingScript}
-                        onRunCommand={p.onRunTerminalCommand}
+                        onRunCommand={
+                            client?.runTerminalCommand ??
+                            (async () => ({ stdout: "", stderr: "", exitCode: 1 }))
+                        }
                         onClose={p.onToggleTerminal}
                         terminalWsUrl={p.terminalWsUrl}
                         terminalToken={p.terminalToken}

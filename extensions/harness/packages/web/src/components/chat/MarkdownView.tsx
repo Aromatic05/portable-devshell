@@ -5,7 +5,7 @@ import { useI18n } from "../../lib/i18n.js";
 import { highlightLines } from "../../lib/syntax.js";
 import "../../styles/transcript.css";
 import * as Ic from "../ui/Icons.js";
-import { Btn, useCopyFeedback } from "../ui/Primitives.js";
+import { Btn, CopyButton } from "../ui/Primitives.js";
 
 export interface MarkdownViewProps {
     text: string;
@@ -111,7 +111,7 @@ const isSafeHref = (url: string): boolean => {
             : /^(?:https?:\/\/|mailto:)/iu.test(t) && isSafeProto(t, true))
     );
 };
-const isSafeImageSrc = (url: string): boolean => {
+export const isSafeImageSrc = (url: string): boolean => {
     const t = url.trim();
     if (!t || /^(?:javascript|vbscript):/iu.test(t)) return false;
     if (t.startsWith("/") && !t.startsWith("//")) return true;
@@ -423,7 +423,6 @@ function CodeBlock({
     onRunCommand?: (cmd: string) => void;
 }) {
     const { t } = useI18n();
-    const { copied, copy } = useCopyFeedback();
     const [wrap, setWrap] = useState(false);
     const normLang = lang.trim().toLowerCase();
     const isShell = SHELL_LANGS.has(normLang);
@@ -461,34 +460,20 @@ function CodeBlock({
                         className={`md-code-action-btn${wrap ? " md-code-action-btn--active" : ""}`}
                         aria-pressed={wrap}
                         aria-label={wrap ? t("Disable line wrap") : t("Enable line wrap")}
-                        icon={
-                            <svg
-                                width={12}
-                                height={12}
-                                viewBox="0 0 24 24"
-                                fill="none"
-                                stroke="currentColor"
-                                strokeWidth={1.75}
-                                strokeLinecap="round"
-                                strokeLinejoin="round"
-                                aria-hidden="true"
-                            >
-                                <path d="M3 6H21M3 12H18A3 3 0 0 1 18 18H13M15 15L12 18L15 21M3 18H9" />
-                            </svg>
-                        }
+                        icon={<Ic.WrapTextIcon size={12} />}
                         onClick={() => setWrap((p) => !p)}
                     >
                         {t("Wrap")}
                     </Btn>
-                    <Btn
-                        variant="ghost"
+                    <CopyButton
+                        text={content}
+                        label={t("Copy")}
+                        copiedLabel={t("Copied")}
+                        ariaLabel={t("Copy code")}
+                        copiedAriaLabel={t("Copied code")}
+                        iconSize={12}
                         className="md-code-copy-btn md-code-action-btn"
-                        aria-label={copied ? t("Copied code") : t("Copy code")}
-                        icon={copied ? <Ic.CheckIcon size={12} /> : <Ic.CopyIcon size={12} />}
-                        onClick={() => copy(content)}
-                    >
-                        {copied ? t("Copied") : t("Copy")}
-                    </Btn>
+                    />
                 </div>
             </div>
             <pre className={`md-code-pre${wrap ? " md-code-pre--wrap" : ""}`}>

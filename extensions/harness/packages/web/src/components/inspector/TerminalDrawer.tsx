@@ -87,58 +87,37 @@ function canUseXterm(): boolean {
     return true;
 }
 
+const XTERM_PALETTE: ReadonlyArray<readonly [keyof ITheme, string, string]> = [
+    ["background", "#0e1016", "#f4f5f7"],
+    ["black", "#484f58", "#24292f"],
+    ["blue", "#58a6ff", "#0969da"],
+    ["brightBlack", "#6e7681", "#57606a"],
+    ["brightBlue", "#79c0ff", "#218bff"],
+    ["brightCyan", "#56d4dd", "#3192aa"],
+    ["brightGreen", "#56d364", "#1a7f37"],
+    ["brightMagenta", "#d2a8ff", "#a475f9"],
+    ["brightRed", "#ffa198", "#cf222e"],
+    ["brightWhite", "#f0f6fc", "#8c959f"],
+    ["brightYellow", "#e3b341", "#633c01"],
+    ["cursor", "#8ab4ff", "#2563eb"],
+    ["cursorAccent", "#0e1016", "#f4f5f7"],
+    ["cyan", "#39c5cf", "#1b7c83"],
+    ["foreground", "#eef0f5", "#111827"],
+    ["green", "#6dd58c", "#146c3a"],
+    ["magenta", "#bc8cff", "#8250df"],
+    ["red", "#f28b82", "#b3261e"],
+    ["selectionBackground", "rgba(138, 180, 255, 0.28)", "rgba(37, 99, 235, 0.22)"],
+    ["white", "#b1bac4", "#6e7781"],
+    ["yellow", "#f6c177", "#8f5600"],
+];
+
 function resolveXtermTheme(): ITheme {
-    const isLight =
+    const idx =
         typeof document !== "undefined" &&
-        document.documentElement.getAttribute("data-theme") === "light";
-    if (isLight) {
-        return {
-            background: "#f4f5f7",
-            black: "#24292f",
-            blue: "#0969da",
-            brightBlack: "#57606a",
-            brightBlue: "#218bff",
-            brightCyan: "#3192aa",
-            brightGreen: "#1a7f37",
-            brightMagenta: "#a475f9",
-            brightRed: "#cf222e",
-            brightWhite: "#8c959f",
-            brightYellow: "#633c01",
-            cursor: "#2563eb",
-            cursorAccent: "#f4f5f7",
-            cyan: "#1b7c83",
-            foreground: "#111827",
-            green: "#146c3a",
-            magenta: "#8250df",
-            red: "#b3261e",
-            selectionBackground: "rgba(37, 99, 235, 0.22)",
-            white: "#6e7781",
-            yellow: "#8f5600",
-        };
-    }
-    return {
-        background: "#0e1016",
-        black: "#484f58",
-        blue: "#58a6ff",
-        brightBlack: "#6e7681",
-        brightBlue: "#79c0ff",
-        brightCyan: "#56d4dd",
-        brightGreen: "#56d364",
-        brightMagenta: "#d2a8ff",
-        brightRed: "#ffa198",
-        brightWhite: "#f0f6fc",
-        brightYellow: "#e3b341",
-        cursor: "#8ab4ff",
-        cursorAccent: "#0e1016",
-        cyan: "#39c5cf",
-        foreground: "#eef0f5",
-        green: "#6dd58c",
-        magenta: "#bc8cff",
-        red: "#f28b82",
-        selectionBackground: "rgba(138, 180, 255, 0.28)",
-        white: "#b1bac4",
-        yellow: "#f6c177",
-    };
+        document.documentElement.getAttribute("data-theme") === "light"
+            ? 2
+            : 1;
+    return Object.fromEntries(XTERM_PALETTE.map((row) => [row[0], row[idx]])) as ITheme;
 }
 
 const buildWsUrl = (base: string, threadId: string, token?: string): string | undefined => {

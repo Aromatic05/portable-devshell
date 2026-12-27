@@ -2,9 +2,18 @@ import type { ConnectionState } from "@portable-devshell/harness-client-runtime"
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useI18n } from "../../lib/i18n.js";
 import * as Ic from "../ui/Icons.js";
-import { Btn, IconBtn, Monogram, useCopyFeedback } from "../ui/Primitives.js";
+import {
+    Btn,
+    copyClip,
+    IconBtn,
+    Monogram,
+    useCopyFeedback,
+    useDismissible,
+} from "../ui/Primitives.js";
 import type { ChatViewProps } from "./ChatView.js";
+import type { ResolveApprovalPayload } from "./ComposerBanner.js";
 import { InboxPopover } from "./InboxPopover.js";
+import type { AnswerQuestionPayload } from "./QuestionBanner.js";
 
 const CONN_LABELS: Record<Exclude<ConnectionState, "connected">, string> = {
     reconnecting: "Reconnecting...",
@@ -45,6 +54,9 @@ export function ChatHeader({
     threadApprovalCount,
     sheetActivityCount,
     onInboxChange,
+    onResolveApproval,
+    onAnswerQuestion,
+    onAbortThread,
 }: {
     chat: ChatViewProps;
     isRunning: boolean;
@@ -52,6 +64,9 @@ export function ChatHeader({
     threadApprovalCount: number;
     sheetActivityCount: number;
     onInboxChange: (open: boolean) => void;
+    onResolveApproval: (payload: ResolveApprovalPayload) => Promise<void>;
+    onAnswerQuestion?: (payload: AnswerQuestionPayload) => Promise<void>;
+    onAbortThread: (threadId: string) => void;
 }) {
     const { t } = useI18n();
     const { activeThread, activeProject, connectionState, pendingQuestions = [] } = p;
@@ -60,25 +75,12 @@ export function ChatHeader({
     const mobileMenuRef = useRef<HTMLDivElement | null>(null);
 
     useEffect(() => setMobileMenuOpen(false), [activeThread?.id]);
-    useEffect(() => {
-        if (!mobileMenuOpen) return undefined;
-        const onKey = (e: KeyboardEvent) => {
-            if (e.key === "Escape") {
-                e.stopPropagation();
-                setMobileMenuOpen(false);
-            }
-        };
-        const onDown = (e: PointerEvent) => {
-            if (mobileMenuRef.current && !mobileMenuRef.current.contains(e.target as Node))
-                setMobileMenuOpen(false);
-        };
-        document.addEventListener("keydown", onKey, true);
-        document.addEventListener("pointerdown", onDown);
-        return () => {
-            document.removeEventListener("keydown", onKey, true);
-            document.removeEventListener("pointerdown", onDown);
-        };
-    }, [mobileMenuOpen]);
+    useDismissible(mobileMenuOpen, () => setMobileMenuOpen(false), {
+        ref: mobileMenuRef,
+        event: "pointerdown",
+        escapeCapture: true,
+        preventDefault: false,
+    });
 
     const sidebarBtns = (
         <>
@@ -110,8 +112,8 @@ export function ChatHeader({
             activeThreadId={activeThread?.id}
             open={inboxOpen}
             onOpenChange={onInboxChange}
-            onResolveApproval={p.onResolveApproval}
-            onAnswerQuestion={p.onAnswerQuestion}
+            onResolveApproval={onResolveApproval}
+            onAnswerQuestion={onAnswerQuestion}
             onSelectThread={p.onSelectThread}
         />
     );
@@ -182,7 +184,7 @@ export function ChatHeader({
     );
 
     const doCopyPath = () => {
-        p.onCopyPath(activeThread.path);
+        (p.onCopyPath ?? copyClip)(activeThread.path);
         markCopiedPath(activeThread.path);
     };
     const toggleDetails = () => {
@@ -276,7 +278,7 @@ export function ChatHeader({
                         className="topbar-stop-btn"
                         aria-label={t("Stop run")}
                         icon={<Ic.StopIcon size={11} />}
-                        onClick={() => p.onAbortThread(activeThread.id)}
+                        onClick={() => onAbortThread(activeThread.id)}
                     >
                         {t("Stop")}
                     </Btn>
@@ -419,7 +421,7 @@ export function ChatHeader({
                                         {menuItem(
                                             <Ic.StopIcon size={13} />,
                                             t("Stop run"),
-                                            () => p.onAbortThread(activeThread.id),
+                                            () => onAbortThread(activeThread.id),
                                             { danger: true },
                                         )}
                                     </>

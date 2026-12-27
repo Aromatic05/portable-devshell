@@ -1,9 +1,9 @@
 import type * as C from "@portable-devshell/harness-contracts";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import * as Fmt from "../../lib/format.js";
 import { useI18n } from "../../lib/i18n.js";
 import * as Ic from "../ui/Icons.js";
-import { Btn } from "../ui/Primitives.js";
+import { Btn, useDismissible } from "../ui/Primitives.js";
 
 const PENDING_HANDOFF_LABELS: Record<C.HandoffReason, string> = {
     cache_expired: "Cache expired · Context handoff pending",
@@ -126,33 +126,14 @@ export function HandoffTargetPicker(p: {
     const [filter, setFilter] = useState("");
     const ref = useRef<HTMLDivElement | null>(null);
 
-    useEffect(() => {
-        const onKey = (e: KeyboardEvent) => {
-            if (e.key === "Escape") {
-                e.stopPropagation();
-                p.onClose();
-            }
-        };
-        const onDown = (e: PointerEvent) => {
-            const target = e.target;
-            if (
-                ref.current &&
-                !e.composedPath().includes(ref.current) &&
-                !(
-                    target instanceof Element &&
-                    target.closest('[data-testid="handoff-pending-row"]')
-                )
-            ) {
-                p.onClose();
-            }
-        };
-        document.addEventListener("keydown", onKey, true);
-        document.addEventListener("pointerdown", onDown, true);
-        return () => {
-            document.removeEventListener("keydown", onKey, true);
-            document.removeEventListener("pointerdown", onDown, true);
-        };
-    }, [p.onClose]);
+    useDismissible(true, p.onClose, {
+        ref,
+        ignoreSelector: '[data-testid="handoff-pending-row"]',
+        event: "pointerdown",
+        capture: true,
+        escapeCapture: true,
+        preventDefault: false,
+    });
 
     const entries = useMemo(
         () =>

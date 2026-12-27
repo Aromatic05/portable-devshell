@@ -260,6 +260,8 @@ ArchiveIcon=13:r:3,4,18,4.5,1.2|M5 8.5V18.5C5 19.3 5.7 20 6.5 20H17.5C18.3 20 19
 ClockIcon=13:c:12,12,8.5|M12 7.5V12L15 14
 WrenchIcon=13:M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z
 ListChecksIcon=13:M3.5 6.5L5 8L8 4.5M3.5 12.5L5 14L8 10.5M3.5 18.5L5 20L8 16.5M11 6.5H20.5M11 12.5H20.5M11 18.5H20.5
+BellIcon=15:M6.5 9.5a5.5 5.5 0 0 1 11 0c0 4.5 1.8 6.2 2.5 7H4c.7-.8 2.5-2.5 2.5-7Z|M9.8 19a2.4 2.4 0 0 0 4.4 0
+WrapTextIcon=12:M3 6H21M3 12H18A3 3 0 0 1 18 18H13M15 15L12 18L15 21M3 18H9
 `;
 
 const I = Object.fromEntries(
@@ -336,4 +338,6 @@ export const {
     ClockIcon,
     WrenchIcon,
     ListChecksIcon,
+    BellIcon,
+    WrapTextIcon,
 } = I;

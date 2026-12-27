@@ -9,7 +9,7 @@ import {
 } from "react";
 import { useI18n } from "../../lib/i18n.js";
 import * as Ic from "../ui/Icons.js";
-import { Monogram } from "../ui/Primitives.js";
+import { copyClip, Monogram, useDismissible } from "../ui/Primitives.js";
 import {
     getThreadLink,
     type MenuState,
@@ -44,13 +44,7 @@ export function SidebarContextMenu({
     const [moveOpen, setMoveOpen] = useState(false);
     const [pos, setPos] = useState<{ left: number; top: number } | undefined>();
 
-    useEffect(() => {
-        const onDown = (e: globalThis.MouseEvent) => {
-            if (ref.current && !ref.current.contains(e.target as Node)) onClose();
-        };
-        window.addEventListener("mousedown", onDown);
-        return () => window.removeEventListener("mousedown", onDown);
-    }, [onClose]);
+    useDismissible(true, onClose, { ref, escape: false });
 
     useLayoutEffect(() => {
         const el = ref.current;
@@ -68,6 +62,8 @@ export function SidebarContextMenu({
             ?.focus({ preventScroll: true });
     }, [menu]);
 
+    const safe = (pr: Promise<unknown>) =>
+        void (p.onSafe ? p.onSafe(pr) : pr.catch(() => undefined));
     const act = (fn: () => void) => () => {
         fn();
         onClose();
@@ -144,7 +140,7 @@ export function SidebarContextMenu({
                 p.onOpenProjectSettings(pr.id),
             ),
             item(<Ic.CopyIcon size={13} />, "Copy Target Path", () =>
-                p.onCopyPath(`${pr.target.instance}:${pr.target.path}`),
+                copyClip(`${pr.target.instance}:${pr.target.path}`),
             ),
             "div",
             item(
@@ -169,16 +165,17 @@ export function SidebarContextMenu({
                         t.pinned || p.pinnedThreadIds.has(t.id) ? "Unpin" : "Pin",
                         () => p.onTogglePinThread(t),
                     ),
-                    p.onToggleUnread &&
+                    Boolean(p.client) &&
                         item(
                             <Ic.MessageSquareIcon size={13} />,
                             t.unread ? "Mark Read" : "Mark Unread",
-                            () => p.onToggleUnread!(t.id, !t.unread),
+                            () =>
+                                safe(p.client!.updateThread({ threadId: t.id, unread: !t.unread })),
                         ),
                     item(<Ic.PencilIcon size={13} />, "Rename…", () => onStartRename(t)),
-                    p.onRegenerateTitle &&
+                    Boolean(p.client) &&
                         item(<Ic.SparklesIcon size={13} />, "Regenerate Title", () =>
-                            p.onRegenerateTitle!(t.id),
+                            safe(p.client!.regenerateTitle(t.id)),
                         ),
                     p.onSettleThread &&
                         (settled || alive) &&
@@ -207,7 +204,7 @@ export function SidebarContextMenu({
                             p.onSnoozeThread!(t.id, tomorrowIso()),
                         ),
                 ])}
-                {p.onMoveThreadProject && moveTargets.length > 0 && (
+                {Boolean(p.client) && moveTargets.length > 0 && (
                     <>
                         <button
                             type="button"
@@ -233,7 +230,9 @@ export function SidebarContextMenu({
                                         type="button"
                                         role="menuitem"
                                         className="context-menu-subitem"
-                                        onClick={act(() => p.onMoveThreadProject!(t.id, tp.id))}
+                                        onClick={act(() =>
+                                            safe(p.client!.moveThreadProject(t.id, tp.id)),
+                                        )}
                                     >
                                         <Monogram name={tp.name} />
                                         <span>{tp.name}</span>
@@ -245,13 +244,13 @@ export function SidebarContextMenu({
                 )}
                 {renderRows([
                     "div",
-                    item(copyIcon, "Copy Path", () => p.onCopyPath(t.path), "mono"),
+                    item(copyIcon, "Copy Path", () => copyClip(t.path), "mono"),
                     item(copyIcon, "Copy Link", () =>
                         p.onCopyThreadLink
                             ? p.onCopyThreadLink(t)
-                            : p.onCopyPath(getThreadLink(t, p.projects)),
+                            : copyClip(getThreadLink(t, p.projects)),
                     ),
-                    item(copyIcon, "Copy Thread ID", () => p.onCopyPath(t.id)),
+                    item(copyIcon, "Copy Thread ID", () => copyClip(t.id)),
                     p.onCopyTranscriptPath &&
                         item(<Ic.FileIcon size={13} />, "Copy Transcript Path", () =>
                             p.onCopyTranscriptPath!(t),
@@ -273,7 +272,7 @@ export function SidebarContextMenu({
                         () =>
                             (p.confirmThreadDelete ?? true)
                                 ? onPendingDel({ kind: "thread", thread: t })
-                                : p.onDeleteThread(t.id),
+                                : p.client && safe(p.client.deleteThread(t.id)),
                         "danger",
                     ),
                 ])}

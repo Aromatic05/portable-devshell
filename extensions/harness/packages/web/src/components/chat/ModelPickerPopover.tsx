@@ -10,7 +10,7 @@ import {
 } from "../../lib/hiddenModels.js";
 import "../../styles/composer.css";
 import * as Ic from "../ui/Icons.js";
-import { collectDriverModels } from "../ui/Primitives.js";
+import { collectDriverModels, useDismissible } from "../ui/Primitives.js";
 
 export interface ModelPickerPopoverProps {
     open: boolean;
@@ -374,24 +374,14 @@ export function ModelPickerPopover({
         onChangeReasoningEffort(level);
     };
 
+    useDismissible(open, onClose, {
+        ref: popRef,
+        ignoreSelector: "[data-model-picker-trigger]",
+    });
+
     useEffect(() => {
         if (!open) return undefined;
-        const onOut = (e: MouseEvent) => {
-            const t = e.target as Element | null;
-            if (
-                !t?.closest("[data-model-picker-trigger]") &&
-                popRef.current &&
-                !popRef.current.contains(t)
-            )
-                onClose();
-        };
         const onKey = (e: KeyboardEvent) => {
-            if (e.key === "Escape") {
-                e.preventDefault();
-                e.stopPropagation();
-                onClose();
-                return;
-            }
             const t = e.target as HTMLElement | null;
             const typing =
                 t instanceof HTMLInputElement ||
@@ -474,15 +464,10 @@ export function ModelPickerPopover({
                 }
             }
         };
-        window.addEventListener("mousedown", onOut);
         window.addEventListener("keydown", onKey);
-        return () => {
-            window.removeEventListener("mousedown", onOut);
-            window.removeEventListener("keydown", onKey);
-        };
+        return () => window.removeEventListener("keydown", onKey);
     }, [
         open,
-        onClose,
         focusCol,
         railId,
         railOrder,

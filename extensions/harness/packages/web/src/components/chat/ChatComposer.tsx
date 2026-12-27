@@ -28,7 +28,7 @@ import { useI18n } from "../../lib/i18n.js";
 import "../../styles/composer.css";
 import * as Ic from "../ui/Icons.js";
 import { parseTable, useDebouncedQuery } from "../ui/Primitives.js";
-import { ComposerPermissionsPopover } from "./ComposerPermissionsPopover.js";
+import { ComposerPermissionsPopover, PermissionsControls } from "./ComposerPermissionsPopover.js";
 import {
     ComposerTriggerPopover,
     type TriggerAction,
@@ -135,18 +135,6 @@ interface StagedAttachment {
     pending?: boolean;
 }
 
-const MOBILE_APPROVAL_OPTS: readonly [C.ApprovalProfile, string, ReactNode][] = [
-    ["plan", "Plan", <Ic.FileIcon key="p" size={13} />],
-    ["supervised", "Supervised", <Ic.ShieldIcon key="s" size={13} />],
-    ["workspace-auto", "Workspace", <Ic.FolderIcon key="w" size={13} />],
-    ["full-auto", "Full Auto", <Ic.SparklesIcon key="f" size={13} />],
-];
-const MOBILE_EXEC_OPTS: readonly [C.ExecutionMode, string, ReactNode][] = [
-    ["devshell-strict", "Full DevShell", <Ic.LockIcon key="s" size={13} />],
-    ["local-hybrid", "Hybrid", <Ic.TerminalIcon key="h" size={13} />],
-    ["devshell-disabled", "Off", <Ic.XIcon key="o" size={13} />],
-];
-
 const EMPTY_FILES: readonly string[] = [];
 const COMPRESS_MIN_BYTES = 1_500_000;
 const COMPRESS_MAX_EDGE = 2560;
@@ -191,29 +179,28 @@ async function maybeCompressImage(file: File): Promise<File> {
             const scale = maxDim > COMPRESS_MAX_EDGE ? COMPRESS_MAX_EDGE / maxDim : 1;
             const w = Math.max(1, Math.round(bitmap.width * scale));
             const h = Math.max(1, Math.round(bitmap.height * scale));
+            const encodeCanvas = (
+                ctx: OffscreenCanvasRenderingContext2D | CanvasRenderingContext2D | null,
+                toBlob: (type: string) => Promise<Blob | null>,
+            ) => {
+                if (!ctx) return Promise.resolve(null);
+                ctx.drawImage(bitmap, 0, 0, w, h);
+                return toBlob("image/webp").then((b) => b ?? toBlob("image/jpeg"));
+            };
             let blob: Blob | null = null;
             if (typeof OffscreenCanvas !== "undefined") {
                 const canvas = new OffscreenCanvas(w, h);
-                const ctx = canvas.getContext("2d");
-                if (!ctx) return file;
-                ctx.drawImage(bitmap, 0, 0, w, h);
-                blob =
-                    (await canvas
-                        .convertToBlob({ type: "image/webp", quality: 0.85 })
-                        .catch(() => null)) ??
-                    (await canvas
-                        .convertToBlob({ type: "image/jpeg", quality: 0.85 })
-                        .catch(() => null));
+                blob = await encodeCanvas(canvas.getContext("2d"), (type) =>
+                    canvas.convertToBlob({ type, quality: 0.85 }).catch(() => null),
+                );
             } else if (typeof document !== "undefined") {
                 const canvas = document.createElement("canvas");
                 canvas.width = w;
                 canvas.height = h;
-                const ctx = canvas.getContext?.("2d");
-                if (!ctx) return file;
-                ctx.drawImage(bitmap, 0, 0, w, h);
-                const encode = (type: string) =>
-                    new Promise<Blob | null>((res) => canvas.toBlob((b) => res(b), type, 0.85));
-                blob = (await encode("image/webp")) ?? (await encode("image/jpeg"));
+                blob = await encodeCanvas(
+                    canvas.getContext?.("2d") ?? null,
+                    (type) => new Promise((res) => canvas.toBlob((b) => res(b), type, 0.85)),
+                );
             }
             if (!blob || blob.size >= file.size) return file;
             const ext = blob.type === "image/webp" ? ".webp" : ".jpg";
@@ -367,6 +354,11 @@ export function ChatComposer(p: ChatComposerProps) {
         }
         saveThreadDraft(k, v);
     });
+    const revokeOwnedUrl = (url?: string) => {
+        if (!url) return;
+        revokePreviewObjectUrl(url);
+        ownedObjectUrlsRef.current.delete(url);
+    };
 
     useEffect(
         () => () => {
@@ -710,11 +702,7 @@ export function ChatComposer(p: ChatComposerProps) {
                     }
                 } catch (err) {
                     const cur = loadAtts(key);
-                    const removed = cur.find((x) => x.localId === item.localId);
-                    if (removed?.objectUrl) {
-                        revokePreviewObjectUrl(removed.objectUrl);
-                        ownedObjectUrlsRef.current.delete(removed.objectUrl);
-                    }
+                    revokeOwnedUrl(cur.find((x) => x.localId === item.localId)?.objectUrl);
                     const next = cur.filter((x) => x.localId !== item.localId);
                     saveAtts(key, next);
                     if (prevKey.current === key) setAtts(next);
@@ -817,12 +805,7 @@ export function ChatComposer(p: ChatComposerProps) {
             isRunning && QUEUE_ONLY_SLASH_RE.test(trimmed) ? "followUp" : mode;
         if (trimmed) pushPromptHistory(trimmed, historyScopeKey);
         const curAtts = readyAtts.length ? readyAtts : undefined;
-        for (const a of atts) {
-            if (a.objectUrl) {
-                revokePreviewObjectUrl(a.objectUrl);
-                ownedObjectUrlsRef.current.delete(a.objectUrl);
-            }
-        }
+        for (const a of atts) revokeOwnedUrl(a.objectUrl);
         setDraft("");
         setCaretPos(0);
         setAtts([]);
@@ -1163,15 +1146,10 @@ export function ChatComposer(p: ChatComposerProps) {
                                         aria-label={`Remove ${a.name}`}
                                         onClick={() =>
                                             setAtts((prev) => {
-                                                const target = prev.find(
-                                                    (x) => x.localId === a.localId,
+                                                revokeOwnedUrl(
+                                                    prev.find((x) => x.localId === a.localId)
+                                                        ?.objectUrl,
                                                 );
-                                                if (target?.objectUrl) {
-                                                    revokePreviewObjectUrl(target.objectUrl);
-                                                    ownedObjectUrlsRef.current.delete(
-                                                        target.objectUrl,
-                                                    );
-                                                }
                                                 const n = prev.filter(
                                                     (x) => x.localId !== a.localId,
                                                 );
@@ -1571,71 +1549,15 @@ export function ChatComposer(p: ChatComposerProps) {
                             className="composer-mobile-sheet-section"
                             data-testid="mobile-sheet-permissions"
                         >
-                            <div className="composer-mobile-sheet-label">{t("Permissions")}</div>
-                            <div
-                                className="composer-perm-segmented composer-perm-segmented--4"
-                                role="radiogroup"
-                                aria-label={t("Approval profile")}
-                            >
-                                {MOBILE_APPROVAL_OPTS.map(([val, label, icon]) => {
-                                    const sel = approvalProfile === val;
-                                    return (
-                                        <button
-                                            key={val}
-                                            type="button"
-                                            role="radio"
-                                            aria-checked={sel}
-                                            className={`composer-perm-seg-btn${sel ? " composer-perm-seg-btn--active" : ""}`}
-                                            onClick={() => onChangeApprovalProfile(val)}
-                                        >
-                                            <span className="composer-perm-seg-icon">{icon}</span>
-                                            <span className="composer-perm-seg-label">
-                                                {t(label)}
-                                            </span>
-                                        </button>
-                                    );
-                                })}
-                            </div>
-                            <div className="composer-mobile-sheet-label">{t("DevShell Tools")}</div>
-                            <div
-                                className="composer-perm-segmented composer-perm-segmented--3"
-                                role="radiogroup"
-                                aria-label={t("DevShell tools mode")}
-                            >
-                                {MOBILE_EXEC_OPTS.map(([val, label, icon]) => {
-                                    const sel = executionMode === val;
-                                    const dis = val === "devshell-strict" && !supportsStrictMode;
-                                    return (
-                                        <button
-                                            key={val}
-                                            type="button"
-                                            role="radio"
-                                            aria-checked={sel}
-                                            disabled={dis}
-                                            className={`composer-perm-seg-btn${sel ? " composer-perm-seg-btn--active" : ""}${dis ? " composer-perm-seg-btn--disabled" : ""}`}
-                                            onClick={() => !dis && onChangeExecutionMode(val)}
-                                        >
-                                            <span className="composer-perm-seg-icon">{icon}</span>
-                                            <span className="composer-perm-seg-label">
-                                                {t(label)}
-                                            </span>
-                                        </button>
-                                    );
-                                })}
-                            </div>
-                            {isRemoteWorkspace && executionMode === "devshell-disabled" && (
-                                <div className="composer-perm-warning" role="status">
-                                    <Ic.ShieldAlertIcon
-                                        size={13}
-                                        className="composer-perm-warning-icon"
-                                    />
-                                    <span>
-                                        {t(
-                                            "Remote workspace: DevShell off disables remote file/shell access.",
-                                        )}
-                                    </span>
-                                </div>
-                            )}
+                            <PermissionsControls
+                                compact
+                                approvalProfile={approvalProfile}
+                                executionMode={executionMode}
+                                supportsStrictMode={supportsStrictMode}
+                                isRemoteWorkspace={isRemoteWorkspace}
+                                onChangeApprovalProfile={onChangeApprovalProfile}
+                                onChangeExecutionMode={onChangeExecutionMode}
+                            />
                         </div>
                     </div>
                 </>

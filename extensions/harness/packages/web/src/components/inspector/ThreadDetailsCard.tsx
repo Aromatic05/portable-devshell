@@ -1,16 +1,21 @@
 import type * as C from "@portable-devshell/harness-contracts";
-import { useContext, useEffect, useMemo, useState } from "react";
+import { useContext, useEffect, useMemo, useState, type ReactNode } from "react";
 import * as Fmt from "../../lib/format.js";
-import { t, useI18n } from "../../lib/i18n.js";
+import { useI18n } from "../../lib/i18n.js";
 import "../../styles/bots.css";
 import "../../styles/panels.css";
 import * as Ic from "../ui/Icons.js";
 import {
+    ConfirmButton,
     formatCheckedAgo,
     formatCooldown,
+    formatQuotaReset,
+    quotaTone,
     Tag,
     useDebouncedQuery,
+    useEscapeGuard,
     useQuotaCooldown,
+    useThreadSubagentActivity,
 } from "../ui/Primitives.js";
 import {
     ThreadAutomationContext,
@@ -56,8 +61,6 @@ const EMPTY_APPROVALS: readonly C.ApprovalRecord[] = [];
 const EMPTY_QUESTIONS: readonly C.UserQuestionRecord[] = [];
 const EMPTY_PLAN_STEPS: readonly C.ThreadPlanStep[] = [];
 const EMPTY_PORTS: readonly C.ListeningPortEntry[] = [];
-const ESC_BLOCKING_OVERLAY_SEL =
-    '.ui-dialog, [role="dialog"], [role="menu"], .find-bar, .fv-find-bar, .popover-menu-panel, .trigger-popover, .step-edit-choice';
 
 const EXEC_MODES: readonly [C.ExecutionMode, string][] = [
     ["devshell-strict", "Full DevShell"],
@@ -78,22 +81,6 @@ const triggerKind = (m?: C.EventMatcher) =>
               ? "Cron"
               : "Timer"
           : m.kind[0]!.toUpperCase() + m.kind.slice(1);
-
-const resetLabel = (iso: string | undefined, nowMs: number) => {
-    if (!iso) return undefined;
-    const ms = Date.parse(iso);
-    if (Number.isNaN(ms)) return undefined;
-    const sec = Math.floor((ms - nowMs) / 1000);
-    if (sec <= 0) return t("Resets soon");
-    if (sec < 3600) return t("Resets in {m}m", { m: Math.max(1, Math.ceil(sec / 60)) });
-    if (sec < 86_400) {
-        const h = Math.floor(sec / 3600),
-            m = Math.floor((sec % 3600) / 60);
-        return m > 0 ? t("Resets in {h}h {m}m", { h, m }) : t("Resets in {h}h", { h });
-    }
-    const s = Fmt.formatTimeShort(iso);
-    return s ? t("Resets {time}", { time: s }) : undefined;
-};
 
 const isActiveStatus = (s: C.ThreadBackgroundStatus): boolean =>
     s === "running" || s === "waiting" || s === "queued";
@@ -136,44 +123,16 @@ export function ThreadDetailsCard(p: ThreadDetailsCardProps) {
     const [bdOpen, setBdOpen] = useState(false);
     const [quotaOpen, setQuotaOpen] = useState(false);
     const [bgOpen, setBgOpen] = useState(true);
-    const [confirmTrigDelId, setConfirmTrigDelId] = useState<string | undefined>();
     const [activityTick, setActivityTick] = useState(0);
 
     useEffect(() => {
         setBdOpen(false);
         setQuotaOpen(false);
-        setConfirmTrigDelId(undefined);
     }, [activeThread?.id, open]);
 
-    // Escape closes floating details card (unless focused in editable/terminal or higher overlay is open)
-    useEffect(() => {
-        if (!open || !onClose) return undefined;
-        const onKey = (e: globalThis.KeyboardEvent) => {
-            if (e.defaultPrevented || e.isComposing || e.keyCode === 229 || e.key !== "Escape")
-                return;
-            const target =
-                e.target instanceof HTMLElement
-                    ? e.target
-                    : document.activeElement instanceof HTMLElement
-                      ? document.activeElement
-                      : null;
-            if (
-                target &&
-                (target.tagName === "INPUT" ||
-                    target.tagName === "TEXTAREA" ||
-                    target.tagName === "SELECT" ||
-                    target.isContentEditable ||
-                    Boolean(target.closest(".terminal-drawer, .terminal-embedded, .xterm")))
-            ) {
-                return;
-            }
-            if (document.querySelector(ESC_BLOCKING_OVERLAY_SEL)) return;
-            e.preventDefault();
-            onClose();
-        };
-        window.addEventListener("keydown", onKey);
-        return () => window.removeEventListener("keydown", onKey);
-    }, [open, onClose]);
+    useEscapeGuard(open && Boolean(onClose), () => onClose?.(), {
+        extraBlockingSelector: ".fv-find-bar",
+    });
 
     const threadRunning = Boolean(
         activeThread && Fmt.isThreadActiveRunState(activeThread.runState),
@@ -186,25 +145,14 @@ export function ThreadDetailsCard(p: ThreadDetailsCardProps) {
         return () => window.clearInterval(id);
     }, [open, activeThread?.id, onLoadThreadActivity, threadRunning]);
 
-    const { data: daemonActivityEntry } = useDebouncedQuery(
-        open && Boolean(activeThread && onLoadThreadActivity),
-        [
-            activeThread?.id,
-            onLoadThreadActivity,
-            activityTick,
-            items.length,
-            activeThread?.runState,
-        ],
-        async () => {
-            const tid = activeThread!.id;
-            return { threadId: tid, data: await onLoadThreadActivity!(tid) };
-        },
-        120,
-    );
-    const daemonActivity =
-        activeThread && daemonActivityEntry?.threadId === activeThread.id
-            ? daemonActivityEntry.data
-            : undefined;
+    const { daemonActivity, localActivity, mergedSubagents } = useThreadSubagentActivity({
+        enabled: open,
+        thread: activeThread,
+        items,
+        turns,
+        loadActivity: onLoadThreadActivity,
+        extraDeps: [activityTick],
+    });
 
     const { data: fallbackPortsEntry } = useDebouncedQuery(
         open && Boolean(activeThread && !onLoadThreadActivity && onLoadThreadPorts),
@@ -222,20 +170,11 @@ export function ThreadDetailsCard(p: ThreadDetailsCardProps) {
     const ports = daemonActivity?.ports ?? fallbackPorts;
 
     const tokSum = useMemo(() => Fmt.computeTokenUsageSummary(turns), [turns]);
-    const localActivity = useMemo(
-        () =>
-            Fmt.extractThreadActivityFromItems(items, {
-                turns,
-                threadRunState: activeThread?.runState,
-            }),
-        [items, turns, activeThread?.runState],
-    );
 
     // Merge Harness child threads + daemon full-thread native subagents + live client items
     const allSubagents = useMemo<C.ThreadBackgroundItem[]>(() => {
         if (!activeThread) return [];
         const byId = new Map<string, C.ThreadBackgroundItem>();
-        // 1. Harness child threads in this session
         for (const th of allThreads) {
             if (th.sid !== activeThread.sid || !th.parentThreadId || th.isSideChat) continue;
             const st: C.ThreadBackgroundStatus = Fmt.isThreadActiveRunState(th.runState)
@@ -255,17 +194,13 @@ export function ThreadDetailsCard(p: ThreadDetailsCardProps) {
                 threadId: th.id,
             });
         }
-        // 2. Daemon full-thread native subagents (no 60-item cutoff!)
-        for (const s of daemonActivity?.subagents ?? []) byId.set(s.id, s);
-        // 3. Live client overlay for 0ms instant updates
-        for (const s of localActivity.subagents) byId.set(s.id, s);
-        // Active first, then newest first
+        for (const s of mergedSubagents) byId.set(s.id, s);
         return [...byId.values()].reverse().sort((a, b) => {
             const aa = isActiveStatus(a.status) ? 0 : 1;
             const ba = isActiveStatus(b.status) ? 0 : 1;
             return aa - ba;
         });
-    }, [activeThread, allThreads, daemonActivity?.subagents, localActivity.subagents]);
+    }, [activeThread, allThreads, mergedSubagents]);
 
     const effTrigs = useMemo(
         () =>
@@ -453,24 +388,20 @@ export function ThreadDetailsCard(p: ThreadDetailsCardProps) {
                   ),
               )
             : undefined;
-    const lowestQuotaTone =
-        lowestQuotaRem !== undefined
-            ? lowestQuotaRem <= 15
-                ? "--danger"
-                : lowestQuotaRem <= 35
-                  ? "--warn"
-                  : ""
+    const lowestQuotaMod =
+        lowestQuotaRem !== undefined && quotaTone(lowestQuotaRem)
+            ? `--${quotaTone(lowestQuotaRem)}`
             : "";
 
-    const bdRows: readonly [string, string, boolean?][] = [
+    const bdRows: readonly (readonly [string, ReactNode, string?] | false)[] = [
         [
             t("Window"),
             hasWin && pct !== undefined
                 ? `${Fmt.formatCompactNumber(used)} / ${Fmt.formatCompactNumber(ctxWin)} · ${pct}%`
                 : `${Fmt.formatCompactNumber(used)} tok`,
-            true,
+            "mono tabular-nums",
         ],
-        [t("Auto-Compact"), `${Math.round(autoCompactThresholdPct)}%`, true],
+        [t("Auto-Compact"), `${Math.round(autoCompactThresholdPct)}%`, "mono tabular-nums"],
         [
             t("Prompt Cache"),
             cachePct !== undefined
@@ -479,9 +410,72 @@ export function ThreadDetailsCard(p: ThreadDetailsCardProps) {
                       cached: Fmt.formatCompactNumber(caTok),
                   })
                 : t("0% · no cache"),
-            true,
+            "mono tabular-nums",
         ],
     ];
+    const bdToolRows: readonly (readonly [string, ReactNode, string?] | false)[] = [
+        [t("Execution Mode"), t(EXEC_MODES.find(([v]) => v === effMode)?.[1] ?? "")],
+        Boolean(toolSurfaceStats) && [
+            t("Tool Exposure"),
+            t(EXPOSURE_LABELS[toolSurfaceStats!.exposureMode]),
+        ],
+        Boolean(toolSurfaceStats) && [
+            t("Tool Surface"),
+            t("{direct} core · {searchable} deferred", {
+                direct: toolSurfaceStats!.directCount,
+                searchable: toolSurfaceStats!.searchableCount,
+            }),
+            "mono tabular-nums",
+        ],
+        enableProgrammaticToolCalling && [
+            t("Batching"),
+            <span key="ptc" className="details-breakdown-ptc-badge">
+                {t("PTC Batch Mode")}
+            </span>,
+        ],
+    ];
+    const overviewNavs: readonly (readonly [string, ReactNode, () => void, ReactNode?] | false)[] =
+        [
+            [
+                t("Changes"),
+                <Ic.FileDiffIcon key="d" size={13} className="details-row-icon" />,
+                onOpenDiffSheet,
+                totalAdd > 0 || totalDel > 0 || diffFiles.length > 0 ? (
+                    <span className="diff-stats tabular-nums">
+                        <span className="diff-add-stat">+{totalAdd}</span>
+                        <span className="diff-del-stat">-{totalDel}</span>
+                    </span>
+                ) : undefined,
+            ],
+            Boolean(onOpenFilesSheet) && [
+                t("Files"),
+                <Ic.FileIcon key="f" size={13} className="details-row-icon" />,
+                onOpenFilesSheet!,
+            ],
+            Boolean(onToggleTerminal) && [
+                t("Terminal"),
+                <Ic.TerminalIcon key="t" size={13} className="details-row-icon" />,
+                onToggleTerminal!,
+            ],
+            Boolean(onOpenBrowserSheet) && [
+                t("Browser"),
+                <Ic.GlobeIcon key="b" size={13} className="details-row-icon" />,
+                onOpenBrowserSheet!,
+            ],
+        ];
+    const renderBdRow = (row: readonly [string, ReactNode, string?] | false) =>
+        row && (
+            <div key={row[0]} className="details-breakdown-row">
+                <span className="details-breakdown-key">{row[0]}</span>
+                {typeof row[1] === "string" ? (
+                    <span className={`details-breakdown-val${row[2] ? ` ${row[2]}` : ""}`}>
+                        {row[1]}
+                    </span>
+                ) : (
+                    row[1]
+                )}
+            </div>
+        );
 
     const planSteps = propPlanSteps ?? activeThread.planSteps ?? EMPTY_PLAN_STEPS;
     const doneSteps = planSteps.filter((s) => s.status === "done").length;
@@ -527,7 +521,7 @@ export function ThreadDetailsCard(p: ThreadDetailsCardProps) {
                     {drv && (allQuotaWindows.length > 0 || onRefreshDriverUsage) && (
                         <button
                             type="button"
-                            className={`details-quota-pill mono tabular-nums${lowestQuotaTone ? ` details-quota-pill${lowestQuotaTone}` : ""}`}
+                            className={`details-quota-pill mono tabular-nums${lowestQuotaMod ? ` details-quota-pill${lowestQuotaMod}` : ""}`}
                             aria-expanded={quotaOpen}
                             title={t("Quota")}
                             data-testid="details-quota-toggle-btn"
@@ -607,8 +601,8 @@ export function ThreadDetailsCard(p: ThreadDetailsCardProps) {
                                         0,
                                         Math.min(100, Math.round(w.remainingPercent)),
                                     );
-                                    const qt = rem <= 15 ? "--danger" : rem <= 35 ? "--warn" : "";
-                                    const rl = resetLabel(w.resetsAt, nowMs);
+                                    const qt = quotaTone(rem) ? `--${quotaTone(rem)}` : "";
+                                    const rl = formatQuotaReset(w.resetsAt, nowMs);
                                     return (
                                         <div key={w.id} className="details-quota-item">
                                             <div className="details-quota-item-top">
@@ -708,54 +702,9 @@ export function ThreadDetailsCard(p: ThreadDetailsCardProps) {
                         className="details-context-breakdown"
                         data-testid="details-context-breakdown"
                     >
-                        {bdRows.map(([k, v, m]) => (
-                            <div key={k} className="details-breakdown-row">
-                                <span className="details-breakdown-key">{k}</span>
-                                <span
-                                    className={`details-breakdown-val${m ? " mono tabular-nums" : ""}`}
-                                >
-                                    {v}
-                                </span>
-                            </div>
-                        ))}
+                        {bdRows.map(renderBdRow)}
                         <div className="details-breakdown-divider" />
-                        <div className="details-breakdown-row">
-                            <span className="details-breakdown-key">{t("Execution Mode")}</span>
-                            <span className="details-breakdown-val">
-                                {t(EXEC_MODES.find(([v]) => v === effMode)?.[1] ?? "")}
-                            </span>
-                        </div>
-                        {toolSurfaceStats && (
-                            <>
-                                <div className="details-breakdown-row">
-                                    <span className="details-breakdown-key">
-                                        {t("Tool Exposure")}
-                                    </span>
-                                    <span className="details-breakdown-val">
-                                        {t(EXPOSURE_LABELS[toolSurfaceStats.exposureMode])}
-                                    </span>
-                                </div>
-                                <div className="details-breakdown-row">
-                                    <span className="details-breakdown-key">
-                                        {t("Tool Surface")}
-                                    </span>
-                                    <span className="details-breakdown-val mono tabular-nums">
-                                        {t("{direct} core · {searchable} deferred", {
-                                            direct: toolSurfaceStats.directCount,
-                                            searchable: toolSurfaceStats.searchableCount,
-                                        })}
-                                    </span>
-                                </div>
-                            </>
-                        )}
-                        {enableProgrammaticToolCalling && (
-                            <div className="details-breakdown-row">
-                                <span className="details-breakdown-key">{t("Batching")}</span>
-                                <span className="details-breakdown-ptc-badge">
-                                    {t("PTC Batch Mode")}
-                                </span>
-                            </div>
-                        )}
+                        {bdToolRows.map(renderBdRow)}
                         <div className="details-breakdown-divider" />
                         {onChangeExecutionMode && (
                             <div
@@ -799,37 +748,20 @@ export function ThreadDetailsCard(p: ThreadDetailsCardProps) {
                 <div className="details-section-head">
                     <span className="details-quota-label">{t("Overview")}</span>
                 </div>
-                <button type="button" className="details-action-row" onClick={onOpenDiffSheet}>
-                    <Ic.FileDiffIcon size={13} className="details-row-icon" />
-                    <span className="details-row-text">{t("Changes")}</span>
-                    {(totalAdd > 0 || totalDel > 0 || diffFiles.length > 0) && (
-                        <span className="diff-stats tabular-nums">
-                            <span className="diff-add-stat">+{totalAdd}</span>
-                            <span className="diff-del-stat">-{totalDel}</span>
-                        </span>
-                    )}
-                </button>
-                {onOpenFilesSheet && (
-                    <button type="button" className="details-action-row" onClick={onOpenFilesSheet}>
-                        <Ic.FileIcon size={13} className="details-row-icon" />
-                        <span className="details-row-text">{t("Files")}</span>
-                    </button>
-                )}
-                {onToggleTerminal && (
-                    <button type="button" className="details-action-row" onClick={onToggleTerminal}>
-                        <Ic.TerminalIcon size={13} className="details-row-icon" />
-                        <span className="details-row-text">{t("Terminal")}</span>
-                    </button>
-                )}
-                {onOpenBrowserSheet && (
-                    <button
-                        type="button"
-                        className="details-action-row"
-                        onClick={onOpenBrowserSheet}
-                    >
-                        <Ic.GlobeIcon size={13} className="details-row-icon" />
-                        <span className="details-row-text">{t("Browser")}</span>
-                    </button>
+                {overviewNavs.map(
+                    (nav) =>
+                        nav && (
+                            <button
+                                key={nav[0]}
+                                type="button"
+                                className="details-action-row"
+                                onClick={nav[2]}
+                            >
+                                {nav[1]}
+                                <span className="details-row-text">{nav[0]}</span>
+                                {nav[3]}
+                            </button>
+                        ),
                 )}
             </div>
 
@@ -1148,30 +1080,20 @@ export function ThreadDetailsCard(p: ThreadDetailsCardProps) {
                                                     <Ic.PlayIcon size={10} />
                                                 </button>
                                             )}
-                                            {onDelTrig &&
-                                                (confirmTrigDelId === tr.id ? (
-                                                    <button
-                                                        type="button"
-                                                        className="details-mini-icon-btn details-mini-icon-btn--danger"
-                                                        aria-label={`Confirm delete trigger ${tr.label}`}
-                                                        onClick={() => {
-                                                            setConfirmTrigDelId(undefined);
-                                                            void onDelTrig(tr.id);
-                                                        }}
-                                                    >
-                                                        <Ic.CheckIcon size={10} />
-                                                    </button>
-                                                ) : (
-                                                    <button
-                                                        type="button"
-                                                        className="details-mini-icon-btn details-mini-icon-btn--danger"
-                                                        aria-label={`Delete trigger ${tr.label}`}
-                                                        title={t("Delete trigger")}
-                                                        onClick={() => setConfirmTrigDelId(tr.id)}
-                                                    >
-                                                        <Ic.TrashIcon size={10} />
-                                                    </button>
-                                                ))}
+                                            {onDelTrig && (
+                                                <ConfirmButton
+                                                    iconOnly
+                                                    compactConfirm
+                                                    className="details-mini-icon-btn details-mini-icon-btn--danger"
+                                                    ariaLabel={`Delete trigger ${tr.label}`}
+                                                    title={t("Delete trigger")}
+                                                    confirmAriaLabel={`Confirm delete trigger ${tr.label}`}
+                                                    icon={<Ic.TrashIcon size={10} />}
+                                                    confirmIcon={<Ic.CheckIcon size={10} />}
+                                                    resetKey={`${activeThread.id}:${open}`}
+                                                    onConfirm={() => onDelTrig(tr.id)}
+                                                />
+                                            )}
                                         </div>
                                     </div>
                                 ))}

@@ -78,12 +78,12 @@ function SessionChannelsSection({
 
     const save = (e: FormEvent) => {
         e.preventDefault();
-        if (!p.onUpsertChannelBinding) return;
+        if (!p.client) return;
         const chId = mount.channelId || bots[0]?.config.id || "";
         if (!chId) return act.setError(t("Select a channel adapter first."));
         void act.run(async () => {
             const allowed = parseCommaList(mount.allowedChatIdsText);
-            await p.onUpsertChannelBinding!({
+            await p.client!.upsertChannelBinding({
                 threadId: tid,
                 channelId: chId,
                 label: mount.label.trim() || undefined,
@@ -197,7 +197,9 @@ function SessionChannelsSection({
                                     ariaLabel={`Remove binding ${lbl}`}
                                     confirmLabel={t("Confirm Remove")}
                                     icon={<Ic.TrashIcon size={12} />}
-                                    onConfirm={() => p.onDeleteChannelBinding?.(b.id)}
+                                    onConfirm={() =>
+                                        p.client && p.onSafe?.(p.client.deleteChannelBinding(b.id))
+                                    }
                                 />
                             </div>
                         );
@@ -225,11 +227,11 @@ function SessionTriggersSection({
 
     const save = (e: FormEvent) => {
         e.preventDefault();
-        if (!p.onUpsertTrigger) return;
+        if (!p.client) return;
         const built = buildMatcher(trig);
         if (built.err || !built.matcher) return act.setError(built.err);
         void act.run(async () => {
-            await p.onUpsertTrigger!({
+            await p.client!.upsertTrigger({
                 threadId: tid,
                 label: trig.label.trim(),
                 enabled: true,
@@ -418,7 +420,10 @@ function SessionTriggersSection({
                                             checked={tr.enabled}
                                             ariaLabel={`Toggle trigger ${tr.label}`}
                                             onChange={(en) =>
-                                                void p.onSetTriggerEnabled?.(tr.id, en)
+                                                p.client &&
+                                                void p.onSafe?.(
+                                                    p.client.setTriggerEnabled(tr.id, en),
+                                                )
                                             }
                                         />
                                         <Btn
@@ -426,11 +431,12 @@ function SessionTriggersSection({
                                             disabled={firingId === tr.id}
                                             icon={<Ic.PlayIcon size={10} />}
                                             onClick={() => {
-                                                if (!p.onFireTrigger) return;
+                                                if (!p.client) return;
                                                 setFiringId(tr.id);
-                                                void p
-                                                    .onFireTrigger(tr.id)
-                                                    .finally(() => setFiringId(undefined));
+                                                void (
+                                                    p.onSafe?.(p.client.fireTrigger(tr.id)) ??
+                                                    p.client.fireTrigger(tr.id)
+                                                ).finally(() => setFiringId(undefined));
                                             }}
                                         >
                                             {t("Fire Now")}
@@ -440,7 +446,10 @@ function SessionTriggersSection({
                                             ariaLabel={`Delete trigger ${tr.label}`}
                                             confirmLabel={t("Confirm Delete")}
                                             icon={<Ic.TrashIcon size={12} />}
-                                            onConfirm={() => p.onDeleteTrigger?.(tr.id)}
+                                            onConfirm={() =>
+                                                p.client &&
+                                                p.onSafe?.(p.client.deleteTrigger(tr.id))
+                                            }
                                         />
                                     </div>
                                 </div>
@@ -511,10 +520,11 @@ export function BotSessionCard({
     const personaAct = useAsyncAction();
 
     const savePersona = () => {
-        if (!p.onUpdateThreadBot) return;
+        if (!p.client) return;
         void personaAct.run(
             async () => {
-                await p.onUpdateThreadBot!(tid, {
+                await p.client!.updateThread({
+                    threadId: tid,
                     title: persona.name.trim() || thread.title,
                     isBot: true,
                     botPersona: {
@@ -632,7 +642,7 @@ export function BotSessionCard({
                             )}
                             <Btn
                                 variant="primary"
-                                disabled={personaAct.busy || !p.onUpdateThreadBot}
+                                disabled={personaAct.busy || !p.client}
                                 onClick={savePersona}
                             >
                                 {t("Save Persona")}

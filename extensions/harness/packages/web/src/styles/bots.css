@@ -1,17 +1,3 @@
-:where(.bots-header, .bots-session-head-actions, .bots-delivery-dot, .bots-delivery-time) {
-    flex-shrink: 0;
-}
-:is(.details-trigger-item-actions, .bots-deliveries-title-wrap, .details-automation-head),
-:is(.details-automation-badges, .bots-endpoint-label-wrap, .bots-switch-inline-row),
-:is(.bots-session-title-row, .bots-callback-actions, .bots-endpoint-actions),
-:is(.bots-card-title-group, .bots-list-row, .bots-header-title-row, .bots-subsection-head),
-:is(.bots-card-head, .bots-session-toggle, .bots-header-actions, .bots-btn-group),
-:is(.bots-list-row-main, .bots-endpoint-head, .bots-header-left, .bots-adapter-caps),
-:is(.bots-form-actions, .bots-session-head, .bots-banner-copy) {
-    align-items: center;
-    display: flex;
-    min-width: 0;
-}
 :where(.bots-btn-group, .details-trigger-item-actions, .bots-deliveries-title-wrap),
 :where(.bots-preset-row, .details-automation-badges, .bots-endpoint-label-wrap),
 :where(.bots-banner-copy, .bots-session-title-row, .bots-switch-inline-row, .bots-list-row-main),
@@ -20,75 +6,29 @@
     flex-wrap: wrap;
     gap: 6px;
 }
-:where(.bots-hint, .details-trigger-item-kind, .details-automation-empty, .bots-adapter-desc),
+:where(.bots-hint, .details-trigger-item-kind, .bots-adapter-desc),
 :where(.bots-muted, .bots-session-desc, .bots-muted-empty, .bots-header-sub) {
     color: var(--text-muted);
     font-size: 11.5px;
     line-height: 1.4;
-}
-:is(.bots-view, .bots-list, .details-trigger-item-copy, .bots-card, .bots-header-title-wrap),
-:is(.bots-section, .details-triggers-list, .bots-session-summary, .bots-session-detail),
-:is(.bots-subsection, .bots-delivery-list, .bots-channels-pane, .bots-sessions-pane),
-:is(.bots-form-section, .bots-session-list) {
-    display: flex;
-    flex-direction: column;
-    min-width: 0;
-}
-:where(.bots-list-row, .details-automation-head, .bots-subsection-head, .bots-endpoint-head),
-:where(.bots-card-head, .bots-session-head, .bots-form-actions) {
-    gap: 10px;
-    justify-content: space-between;
-}
-:where(.bots-list, .details-triggers-list, .bots-session-toggle, .bots-delivery-list),
-:where(.bots-card-meta, .bots-session-list, .bots-form-section, .bots-subsection),
-:where(.bots-sub-check, .bots-subs-grid) {
-    gap: 8px;
 }
 :where(.bots-card-name, .bots-list-row-title, .bots-section-title, .bots-session-name) {
     color: var(--text-primary);
     font-size: 13px;
     font-weight: 600;
 }
-:is(.bots-card-name, .bots-list-row-title, .bots-session-name, .bots-delivery-summary),
-.details-trigger-item-name {
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-}
-:where(.bots-editor, .bots-creator-form, .bots-inline-form) {
-    display: flex;
-    flex-direction: column;
-    gap: 10px;
-}
 :where(.bots-session-summary, .details-trigger-item-copy, .bots-header-title-wrap) {
     flex: 1;
     gap: 2px;
-}
-:where(.bots-empty, .bots-callback-strip, .bots-endpoint-box, .bots-trigger-row) {
-    display: flex;
-    flex-direction: column;
-    gap: 6px;
-}
-:where(.bots-header, .details-trigger-item, .bots-banner) {
-    align-items: center;
-    display: flex;
-    justify-content: space-between;
 }
 :where(.bots-trigger-row, .bots-callback-strip, .bots-endpoint-box) {
     border: 1px solid var(--border-hairline);
     border-radius: var(--radius-sm);
     padding: 8px 10px;
 }
-:where(.bots-card, .bots-inline-form, .bots-banner, .bots-tabs) {
-    background: var(--bg-card);
-    border: 1px solid var(--border-subtle);
-}
-:where(.bots-tab, .details-automation-bot-pill, .details-mini-icon-btn, .details-channel-pill) {
-    align-items: center;
-    display: inline-flex;
-}
 :is(.bots-curl-details, .details-automation-title, .bots-deliveries-toggle),
-.bots-deliveries-more {
+.bots-deliveries-more,
+.bots-sub-check small {
     color: var(--text-muted);
     font-size: 11px;
 }
@@ -96,16 +36,9 @@
     background: var(--bg-panel);
     border: 1px solid var(--border-hairline);
 }
-:where(.bots-card-meta, .bots-delivery-row, .bots-card-footer) {
-    align-items: center;
-    display: flex;
-}
 :where(.bots-tab-count, .details-automation-bot-pill, .details-channel-pill) {
     border-radius: 999px;
     font-size: 10.5px;
-}
-:where(.bots-tabs, .bots-inline-form, .bots-preset-btn, .bots-subsection, .bots-sub-check) {
-    border-radius: var(--radius-sm);
 }
 :where(.bots-form-grid, .bots-adapters-grid, .bots-cards-grid, .bots-subs-grid, .bots-timer-row) {
     display: grid;
@@ -164,7 +97,6 @@
     border: 1px dashed var(--border-subtle);
     color: var(--text-muted);
     align-items: center;
-    justify-content: center;
 }
 .details-trigger-item {
     gap: 6px;
@@ -233,9 +165,6 @@
     text-transform: uppercase;
     letter-spacing: 0.04em;
 }
-:where(.bots-deliveries-more, .bots-deliveries-toggle) {
-    text-align: left;
-}
 .bots-subsection-title {
     color: var(--text-primary);
     font-weight: 600;
@@ -276,7 +205,6 @@
     height: 22px;
     border-radius: var(--radius-xs);
     color: var(--text-muted);
-    justify-content: center;
 }
 .bots-delivery-dot {
     width: 6px;
@@ -314,8 +242,6 @@
     color: var(--text-secondary);
 }
 .bots-curl-summary {
-    display: inline-flex;
-    align-items: center;
     gap: 4px;
     list-style: none;
     user-select: none;
@@ -341,9 +267,6 @@ details[open] > .bots-curl-summary::before {
     white-space: pre-wrap;
     word-break: break-all;
 }
-.bots-adapter-card {
-    justify-content: space-between;
-}
 .bots-err-inline {
     color: var(--accent-rose);
     font-size: 11px;
@@ -357,16 +280,11 @@ details[open] > .bots-curl-summary::before {
     grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
 }
 .bots-deliveries {
-    display: flex;
-    flex-direction: column;
     gap: 6px;
     border-top: 1px solid var(--border-hairline);
     padding-top: 6px;
 }
 .bots-deliveries-toggle {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
     width: 100%;
 }
 .bots-delivery-dir {
@@ -423,13 +341,10 @@ details[open] > .bots-curl-summary::before {
     background: var(--accent-rose);
 }
 .bots-session-card {
-    display: flex;
-    flex-direction: column;
     border-radius: var(--radius-lg);
     background: var(--bg-panel);
     border: 1px solid var(--border-hairline);
     overflow: hidden;
-    min-width: 0;
     transition: border-color 120ms ease;
 }
 .bots-session-card:hover,
@@ -457,10 +372,6 @@ details[open] > .bots-curl-summary::before {
     display: flex;
     flex-direction: column;
     gap: 2px;
-}
-.bots-sub-check small {
-    color: var(--text-muted);
-    font-size: 11px;
 }
 .bots-delivery-dir--in {
     background: var(--accent-blue-soft);

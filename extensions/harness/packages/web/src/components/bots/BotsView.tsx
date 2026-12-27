@@ -30,12 +30,7 @@ import {
 } from "./BotTypes.js";
 import { ChannelCard, ChannelEditorForm } from "./ChannelCards.js";
 
-export type {
-    BotsViewProps,
-    CreateBotSessionInput,
-    UpsertChannelBindingInput,
-    UpsertTriggerInput,
-} from "./BotTypes.js";
+export type { BotsViewProps, CreateBotSessionInput } from "./BotTypes.js";
 
 function groupByThread<T extends { threadId: string }>(items: readonly T[]) {
     const m = new Map<string, T[]>();
@@ -46,7 +41,28 @@ function groupByThread<T extends { threadId: string }>(items: readonly T[]) {
 
 export function BotsView(props: BotsViewProps) {
     const { t } = useI18n();
-    const { bots, botAdapters, projects, drivers, botThreads, initialTab = "sessions" } = props;
+    const {
+        client,
+        bots,
+        botAdapters,
+        projects,
+        drivers,
+        botThreads,
+        initialTab = "sessions",
+    } = props;
+    const upsertBot =
+        props.onUpsertBot ??
+        (client &&
+            ((b: Parameters<typeof client.upsertBot>[0]) =>
+                client.upsertBot(b).then(() => undefined)));
+    const deleteBot =
+        props.onDeleteBot ??
+        (client && ((id: string) => client.deleteBot(id).then(() => undefined)));
+    const setBotEnabled =
+        props.onSetBotEnabled ??
+        (client &&
+            ((id: string, en: boolean) => client.setBotEnabled(id, en).then(() => undefined)));
+    const testBot = props.onTestBot ?? client?.testBot;
     const [activeTab, setActiveTab] = useState<"sessions" | "channels">(initialTab);
     const [expId, setExpId] = useState<string | undefined>(props.initialSelectedSessionId);
     useEffect(() => setActiveTab(initialTab), [initialTab]);
@@ -174,7 +190,7 @@ export function BotsView(props: BotsViewProps) {
                     .filter(([, v]) => v),
             );
             const allowed = parseCommaList(bDraft.allowedChatIdsText);
-            await props.onUpsertBot({
+            await upsertBot?.({
                 ...(bDraft.id ? { id: bDraft.id } : {}),
                 name: bDraft.name.trim(),
                 kind: bDraft.kind,
@@ -196,9 +212,9 @@ export function BotsView(props: BotsViewProps) {
     };
 
     const runTestBot = (id: string) => {
+        if (!testBot) return;
         setTestId(id);
-        void props
-            .onTestBot(id)
+        void testBot(id)
             .then((r) => setTestRes((x) => ({ ...x, [id]: fmtTestRes(r) })))
             .catch((e: unknown) =>
                 setTestRes((x) => ({
@@ -463,13 +479,15 @@ export function BotsView(props: BotsViewProps) {
                                             testing={testId === entry.config.id}
                                             testResult={testRes[entry.config.id]}
                                             onToggleEnabled={(en) =>
-                                                void props.onSetBotEnabled(entry.config.id, en)
+                                                void setBotEnabled?.(entry.config.id, en)
                                             }
                                             onTest={() => runTestBot(entry.config.id)}
                                             onEdit={() =>
                                                 openEditor(entry.config.kind, entry.config)
                                             }
-                                            onDelete={() => props.onDeleteBot(entry.config.id)}
+                                            onDelete={() =>
+                                                deleteBot?.(entry.config.id) ?? Promise.resolve()
+                                            }
                                         />
                                     ))}
                                 </div>

@@ -24,11 +24,14 @@ import {
     menuFld,
     mkOpts,
     Monogram,
+    PromptFooter,
     REASONING_OPTS,
     Tag,
     translateOpts,
     useAsyncAction,
+    useDebouncedQuery,
     useDraftState,
+    withInherit,
     type FieldSpec,
 } from "../ui/Primitives.js";
 import { Switch } from "../ui/Switch.js";
@@ -134,18 +137,9 @@ const RULE_ACTION_OPTS = mkOpts([
     ["allow", "Allow", "Auto-approve matching calls"],
     ["deny", "Deny", "Block matching calls"],
 ]);
-const PROJ_APPROVAL_OPTS: readonly PopoverMenuOption[] = [
-    { value: "", label: "Inherit (Global Default)" },
-    ...APPROVAL_OPTS,
-];
-const PROJ_EXEC_OPTS: readonly PopoverMenuOption[] = [
-    { value: "", label: "Inherit" },
-    ...EXEC_OPTS,
-];
-const PROJ_REASONING_OPTS: readonly PopoverMenuOption[] = [
-    { value: "", label: "Inherit", description: "Use driver default" },
-    ...REASONING_OPTS,
-];
+const PROJ_APPROVAL_OPTS = withInherit(APPROVAL_OPTS, "Inherit (Global Default)");
+const PROJ_EXEC_OPTS = withInherit(EXEC_OPTS);
+const PROJ_REASONING_OPTS = withInherit(REASONING_OPTS, "Inherit", "Use driver default");
 const CUSTOM_INST = "__custom__";
 
 const deriveAttached = (p: C.ProjectRecord): C.ProjectAttachedEnvironment[] =>
@@ -695,9 +689,6 @@ export function ProjectSettingsEditor(p: ProjectSettingsEditorProps) {
     const [structuredDraft, setStructuredDraft] = useState<StructuredInstructions>(
         () => parseStructuredInstructions(project.instructions ?? "").sections,
     );
-    const [workspaceFiles, setWorkspaceFiles] = useState<
-        readonly { readonly filename: string; readonly chars: number; readonly preview: string }[]
-    >([]);
     const [attached, setAttached] = useState<C.ProjectAttachedEnvironment[]>(() =>
         deriveAttached(project),
     );
@@ -763,25 +754,16 @@ export function ProjectSettingsEditor(p: ProjectSettingsEditorProps) {
         project.defaultDriverInstanceId ??
         drivers.find((d) => d.config.enabled)?.config.id ??
         drivers[0]?.config.id;
-    useEffect(() => {
-        if (activeSection !== "instructions" || !previewDriverId) return;
-        let cancelled = false;
-        void client
-            .getPromptPreview(previewDriverId, project.id)
-            .then((res) => {
-                if (!cancelled && res && Array.isArray(res.workspaceFiles)) {
-                    setWorkspaceFiles(res.workspaceFiles);
-                } else if (!cancelled) {
-                    setWorkspaceFiles([]);
-                }
-            })
-            .catch(() => {
-                if (!cancelled) setWorkspaceFiles([]);
-            });
-        return () => {
-            cancelled = true;
-        };
-    }, [activeSection, client, previewDriverId, project.id]);
+    const { data: previewFiles } = useDebouncedQuery(
+        activeSection === "instructions" && Boolean(previewDriverId),
+        [client, previewDriverId, project.id],
+        async () => {
+            const res = await client.getPromptPreview(previewDriverId!, project.id);
+            return res && Array.isArray(res.workspaceFiles) ? res.workspaceFiles : [];
+        },
+        0,
+    );
+    const workspaceFiles = previewFiles ?? [];
 
     const runAction = async (fn: () => Promise<unknown>, successHint?: string) =>
         (await action.run(
@@ -1036,34 +1018,27 @@ export function ProjectSettingsEditor(p: ProjectSettingsEditorProps) {
                             </FieldRow>
                         )}
                     </div>
-                    <div className="settings-form-actions">
-                        <span className="settings-muted">
-                            {gen.defaultApprovalProfile
-                                ? Fmt.formatApprovalProfileLabel(gen.defaultApprovalProfile)
-                                : t("Inherit")}
-                            {" · "}
-                            {gen.defaultExecutionMode
-                                ? Fmt.formatExecutionModeLabel(gen.defaultExecutionMode, "long")
-                                : t("Inherit")}
-                            {gen.defaultReasoningEffort
-                                ? ` · ${Fmt.formatReasoningEffortLabel(gen.defaultReasoningEffort)}`
-                                : ""}
-                        </span>
-                        <div className="settings-card-actions">
-                            {generalDirty && (
-                                <Btn
-                                    size="sm"
-                                    disabled={action.busy}
-                                    onClick={() => syncGen(project)}
-                                >
-                                    {t("Reset")}
-                                </Btn>
-                            )}
-                            <Btn variant="primary" size="sm" type="submit" disabled={action.busy}>
-                                {action.busy ? t("Saving...") : t("Save Project Settings")}
-                            </Btn>
-                        </div>
-                    </div>
+                    <PromptFooter
+                        left={
+                            <>
+                                {gen.defaultApprovalProfile
+                                    ? Fmt.formatApprovalProfileLabel(gen.defaultApprovalProfile)
+                                    : t("Inherit")}
+                                {" · "}
+                                {gen.defaultExecutionMode
+                                    ? Fmt.formatExecutionModeLabel(gen.defaultExecutionMode, "long")
+                                    : t("Inherit")}
+                                {gen.defaultReasoningEffort
+                                    ? ` · ${Fmt.formatReasoningEffortLabel(gen.defaultReasoningEffort)}`
+                                    : ""}
+                            </>
+                        }
+                        dirty={generalDirty}
+                        busy={action.busy}
+                        saveLabel="Save Project Settings"
+                        onReset={() => syncGen(project)}
+                        t={t}
+                    />
                 </form>
             )}
             {activeSection === "instructions" &&
@@ -1215,35 +1190,21 @@ export function ProjectSettingsEditor(p: ProjectSettingsEditorProps) {
                                     />
                                 </FieldRow>
                             )}
-                            <div className="settings-form-actions">
-                                <span className="settings-muted mono tabular-nums">
-                                    {t("{chars} chars · ~{tokens} tokens", {
-                                        chars: instructions.length,
-                                        tokens: Math.ceil(instructions.length / 4),
-                                    })}
-                                </span>
-                                <div className="settings-card-actions">
-                                    {instrDirty && (
-                                        <Btn
-                                            size="sm"
-                                            disabled={action.busy}
-                                            onClick={() =>
-                                                syncInstructionsDraft(project.instructions ?? "")
-                                            }
-                                        >
-                                            {t("Reset")}
-                                        </Btn>
-                                    )}
-                                    <Btn
-                                        variant="primary"
-                                        size="sm"
-                                        type="submit"
-                                        disabled={action.busy}
-                                    >
-                                        {action.busy ? t("Saving...") : t("Save Instructions")}
-                                    </Btn>
-                                </div>
-                            </div>
+                            <PromptFooter
+                                left={
+                                    <span className="mono tabular-nums">
+                                        {t("{chars} chars · ~{tokens} tokens", {
+                                            chars: instructions.length,
+                                            tokens: Math.ceil(instructions.length / 4),
+                                        })}
+                                    </span>
+                                }
+                                dirty={instrDirty}
+                                busy={action.busy}
+                                saveLabel="Save Instructions"
+                                onReset={() => syncInstructionsDraft(project.instructions ?? "")}
+                                t={t}
+                            />
                         </form>
                     );
                 })()}

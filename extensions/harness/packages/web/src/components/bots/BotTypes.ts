@@ -1,9 +1,9 @@
+import type { HarnessClient } from "@portable-devshell/harness-client-runtime";
 import type * as C from "@portable-devshell/harness-contracts";
 import { resolveBaseUrlFromHref } from "../../lib/endpoint.js";
 import { t } from "../../lib/i18n.js";
 import type { BadgeVariant } from "../ui/Badge.js";
-import type { PopoverMenuOption } from "../ui/PopoverMenu.js";
-import { APPROVAL_OPTS, EXEC_OPTS, mkOpts } from "../ui/Primitives.js";
+import { APPROVAL_OPTS, EXEC_OPTS, mkOpts, withInherit } from "../ui/Primitives.js";
 
 export interface CreateBotSessionInput {
     readonly projectId: string;
@@ -15,32 +15,9 @@ export interface CreateBotSessionInput {
     readonly approvalProfile?: C.ApprovalProfile;
     readonly executionMode?: C.ExecutionMode;
 }
-export interface UpsertTriggerInput {
-    readonly id?: string;
-    readonly threadId: string;
-    readonly label: string;
-    readonly enabled?: boolean;
-    readonly once?: boolean;
-    readonly match?: C.EventWaitMatchMode;
-    readonly matchers: readonly C.EventMatcher[];
-    readonly deliveryMode?: C.InteractMode;
-    readonly contextMode?: C.TriggerContextMode;
-    readonly prompt?: string;
-    readonly callbackId?: string;
-    readonly callbackSecret?: string;
-}
-export interface UpsertChannelBindingInput {
-    readonly id?: string;
-    readonly threadId: string;
-    readonly channelId: string;
-    readonly label?: string;
-    readonly targetChatId?: string;
-    readonly allowedChatIds?: readonly string[];
-    readonly inboundEnabled?: boolean;
-    readonly outboundEnabled?: boolean;
-    readonly replyMode?: C.ChannelReplyMode;
-}
 export interface BotsViewProps {
+    client?: HarnessClient;
+    onSafe?: <T>(p: Promise<T>) => Promise<T | void>;
     bots: readonly C.BotStatusEntry[];
     botAdapters: readonly C.BotAdapterDescriptor[];
     projects: readonly C.ProjectRecord[];
@@ -52,22 +29,12 @@ export interface BotsViewProps {
     initialTab?: "sessions" | "channels";
     initialSelectedSessionId?: string;
     onCreateBotSession?: (input: CreateBotSessionInput) => Promise<string | undefined>;
-    onUpdateThreadBot?: (
-        threadId: string,
-        patch: { title?: string; isBot?: boolean; botPersona?: C.BotPersona | null },
-    ) => Promise<void>;
-    onUpsertTrigger?: (input: UpsertTriggerInput) => Promise<void>;
-    onDeleteTrigger?: (triggerId: string) => Promise<void>;
-    onSetTriggerEnabled?: (triggerId: string, enabled: boolean) => Promise<void>;
-    onFireTrigger?: (triggerId: string) => Promise<void>;
-    onUpsertChannelBinding?: (input: UpsertChannelBindingInput) => Promise<void>;
-    onDeleteChannelBinding?: (bindingId: string) => Promise<void>;
-    onUpsertBot: (
+    onUpsertBot?: (
         bot: Omit<C.BotConfigRecord, "id" | "createdAt" | "updatedAt"> & { readonly id?: string },
     ) => Promise<void>;
-    onDeleteBot: (botId: string) => Promise<void>;
-    onSetBotEnabled: (botId: string, enabled: boolean) => Promise<void>;
-    onTestBot: (botId: string) => Promise<C.JsonValue>;
+    onDeleteBot?: (botId: string) => Promise<void>;
+    onSetBotEnabled?: (botId: string, enabled: boolean) => Promise<void>;
+    onTestBot?: (botId: string) => Promise<C.JsonValue>;
     onSelectThread: (threadId: string) => void;
     onOpenMobileSidebar?: () => void;
     onBackToThreads?: () => void;
@@ -107,14 +74,8 @@ export const STATUS_BADGE: Record<C.BotRuntimeStatus, readonly [BadgeVariant, st
     stopped: ["neutral", "Stopped"],
 };
 
-export const BOT_APPROVAL_OPTS: readonly PopoverMenuOption[] = [
-    { value: "", label: "Inherit default" },
-    ...APPROVAL_OPTS,
-];
-export const BOT_EXEC_OPTS: readonly PopoverMenuOption[] = [
-    { value: "", label: "Inherit default" },
-    ...EXEC_OPTS,
-];
+export const BOT_APPROVAL_OPTS = withInherit(APPROVAL_OPTS, "Inherit default");
+export const BOT_EXEC_OPTS = withInherit(EXEC_OPTS, "Inherit default");
 export const REPLY_OPTS = mkOpts([
     ["fallback", "Fallback (auto reply if no channel tool call)"],
     ["auto", "Always auto-reply"],
