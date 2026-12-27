@@ -54,7 +54,16 @@ export function extractAcpToolIdentity(
         Core.pickString(toolCall, "toolName", "name") ??
         Core.pickString(meta, "toolName", "tool_name") ??
         Core.asOptionalString(Core.pickRecord(meta, "claudeCode")?.toolName);
-    if (explicit) return make(explicit, title ?? `Approve ACP permission for "${explicit}"`);
+    if (explicit) {
+        if (mcp && explicit.startsWith(`mcp_${mcp.serverName}_`)) {
+            const t = explicit.slice(`mcp_${mcp.serverName}_`.length);
+            if (t) {
+                const norm = `mcp__${mcp.serverName}__${t}`;
+                return make(norm, title ?? `Approve ACP permission for "${norm}"`, "bridge");
+            }
+        }
+        return make(explicit, title ?? `Approve ACP permission for "${explicit}"`);
+    }
     if (title && typeof rawIn?.CommandLine !== "string") {
         const rest = /^(?:Run|Running)\s+mcp_([A-Za-z0-9_-]+)\??$/u.exec(title)?.[1];
         if (rest) {

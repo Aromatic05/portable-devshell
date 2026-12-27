@@ -1170,3 +1170,146 @@ test("ClaudeCodeDriver emits thread_title_updated and supports generateText", as
     eq(killed, true);
     await Promise.all([genDrv.dispose(), failDrv.dispose(), abortDrv.dispose()]);
 });
+
+test("ClaudeCodeDriver parses user <task-notification> and system task_notification notices without colliding with thread_title_updated", async () => {
+    const userXmlStr = Cl.parseClaudeStreamLine(
+        JSON.stringify({
+            type: "user",
+            message: {
+                role: "user",
+                content:
+                    "<task-notification><task-id>agent-42</task-id><tool-use-id>toolu_1</tool-use-id><status>completed</status><summary>Finished security scan</summary></task-notification>",
+            },
+        }),
+    );
+    deq(userXmlStr, {
+        kind: "notice",
+        level: "info",
+        text: "Task agent-42 (completed): Finished security scan",
+    });
+
+    const userXmlBlocks = Cl.parseClaudeStreamLine(
+        JSON.stringify({
+            type: "user",
+            message: {
+                role: "user",
+                content: [
+                    {
+                        type: "text",
+                        text: "<task-notification><task-id>bg-bash-9</task-id><status>failed</status><summary>Command exited with code 1</summary></task-notification>",
+                    },
+                ],
+            },
+        }),
+    );
+    deq(userXmlBlocks, {
+        kind: "notice",
+        level: "warning",
+        text: "Task bg-bash-9 (failed): Command exited with code 1",
+    });
+
+    // tool_result body containing <task-notification> prose must NOT trigger a notice
+    const toolResultOnly = Cl.parseClaudeStreamLine(
+        JSON.stringify({
+            type: "user",
+            message: {
+                role: "user",
+                content: [
+                    {
+                        type: "tool_result",
+                        tool_use_id: "tu-read-1",
+                        content: "<task-notification><task-id>fake</task-id></task-notification>",
+                    },
+                ],
+            },
+        }),
+    );
+    deq(toolResultOnly, {
+        kind: "user",
+        toolResults: [
+            {
+                toolUseId: "tu-read-1",
+                content: "<task-notification><task-id>fake</task-id></task-notification>",
+                isError: false,
+            },
+        ],
+    });
+
+    const sysNotif = Cl.parseClaudeStreamLine(
+        JSON.stringify({
+            type: "system",
+            subtype: "task_notification",
+            task_id: "bg-77",
+            status: "killed",
+            title: "Should NOT become thread title",
+            summary: "Stopped by user",
+        }),
+    );
+    deq(sysNotif, {
+        kind: "notice",
+        level: "warning",
+        text: "Task bg-77 (killed): Stopped by user",
+    });
+
+    for (const subtype of ["task_started", "task_updated", "background_tasks_changed"]) {
+        eq(
+            Cl.parseClaudeStreamLine(
+                JSON.stringify({ type: "system", subtype, task_id: "bg-77", title: "Task Title" }),
+            ),
+            null,
+        );
+    }
+
+    const drv = mkDriver(
+        onUser((p) => {
+            p.raw(
+                JSON.stringify({
+                    type: "system",
+                    subtype: "task_started",
+                    task_id: "bg-1",
+                    title: "Background test run",
+                }),
+            );
+            p.raw(
+                JSON.stringify({
+                    type: "system",
+                    subtype: "task_updated",
+                    task_id: "bg-1",
+                    title: "Background test run",
+                }),
+            );
+            p.raw(
+                JSON.stringify({
+                    type: "user",
+                    message: {
+                        role: "user",
+                        content:
+                            "<task-notification><task-id>agent-sub-1</task-id><status>completed</status><summary>Subagent done</summary></task-notification>",
+                    },
+                }),
+            );
+            p.raw(
+                JSON.stringify({
+                    type: "system",
+                    subtype: "task_notification",
+                    task_id: "bg-1",
+                    status: "failed",
+                    summary: "Test suite failed",
+                }),
+            );
+            p.raw('{"type":"result","subtype":"success","session_id":"s-tn","result":"Done"}');
+            p.finish(0);
+        }),
+    );
+    const { context, events } = mkCtx();
+    eq((await drv.runTurn(mkInst(), context)).status, "completed");
+    eq(ofType(events, "thread_title_updated").length, 0);
+    deq(
+        ofType(events, "notice").map((n) => [n.level, n.text]),
+        [
+            ["info", "Task agent-sub-1 (completed): Subagent done"],
+            ["warning", "Task bg-1 (failed): Test suite failed"],
+        ],
+    );
+    await drv.dispose();
+});

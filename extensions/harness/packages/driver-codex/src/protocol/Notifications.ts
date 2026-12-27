@@ -216,6 +216,26 @@ export function handleCodexNotification(
         } else st.resolveTurn("completed");
     }
 }
+const execToolState = new WeakMap<
+    object,
+    {
+        readonly startedTools: Set<string>;
+        readonly toolStartTimes: Map<string, number>;
+        readonly emittedPlanSigs: Map<string, string>;
+    }
+>();
+function getExecToolState(st: object) {
+    let entry = execToolState.get(st);
+    if (!entry) {
+        entry = {
+            startedTools: new Set(),
+            toolStartTimes: new Map(),
+            emittedPlanSigs: new Map(),
+        };
+        execToolState.set(st, entry);
+    }
+    return entry;
+}
 export function applyExecJsonLine(
     line: string,
     ctx: Core.DriverTurnContext,
@@ -224,6 +244,7 @@ export function applyExecJsonLine(
         assistantText: string;
         tokenUsage?: C.TokenUsage;
         turnError?: string;
+        mcpBridge?: Core.DriverMcpInjection;
     },
 ): void {
     let parsed: unknown;
@@ -243,18 +264,51 @@ export function applyExecJsonLine(
         if (isTodoList(item)) {
             const steps = Core.parsePlanStepsFromPayload(item);
             if (steps !== undefined) ctx.emit({ type: "plan_updated", steps });
-        } else if (type === "item.completed") {
-            const text = asString(item.text);
-            const isMsg = item.type === "agent_message" || item.type === "agentMessage";
-            if (text && (isMsg || item.type === "reasoning")) {
-                if (isMsg) st.assistantText += text;
-                ctx.emit({
-                    type: isMsg ? "assistant_delta" : "thinking_delta",
-                    itemId:
-                        asString(item.id) ?? `${ctx.turnId}:${isMsg ? "assistant" : "thinking"}`,
-                    delta: text,
-                });
+            return;
+        }
+        const isDone = type === "item.completed";
+        const isMsg = item.type === "agent_message" || item.type === "agentMessage";
+        if (isMsg || item.type === "reasoning") {
+            if (isDone) {
+                const text = asString(item.text);
+                if (text) {
+                    if (isMsg) st.assistantText += text;
+                    ctx.emit({
+                        type: isMsg ? "assistant_delta" : "thinking_delta",
+                        itemId:
+                            asString(item.id) ??
+                            `${ctx.turnId}:${isMsg ? "assistant" : "thinking"}`,
+                        delta: text,
+                    });
+                }
             }
+            return;
+        }
+        const info = extractToolInfoFromItem(item, st.mcpBridge);
+        if (!info) return;
+        const ts = getExecToolState(st);
+        const { callId } = info;
+        if (!ts.startedTools.has(callId)) {
+            ts.startedTools.add(callId);
+            if (!isDone) ts.toolStartTimes.set(callId, Date.now());
+            ctx.emit({ type: "tool_start", ...info });
+        }
+        const steps = Core.parsePlanStepsFromToolInput(info.toolName, info.input);
+        if (steps !== undefined) {
+            const sig = JSON.stringify(steps);
+            if (ts.emittedPlanSigs.get(callId) !== sig) {
+                ts.emittedPlanSigs.set(callId, sig);
+                ctx.emit({ type: "plan_updated", steps });
+            }
+        }
+        if (isDone) {
+            ts.emittedPlanSigs.delete(callId);
+            const t0 = ts.toolStartTimes.get(callId);
+            ts.toolStartTimes.delete(callId);
+            const out = extractItemOutput(item);
+            const durationMs =
+                out.durationMs ?? (t0 !== undefined ? Math.max(0, Date.now() - t0) : undefined);
+            ctx.emit({ type: "tool_end", callId, ...compactObj({ ...out, durationMs }) });
         }
     } else if (type === "turn.completed") {
         const u = parseCodexTokenUsagePayload(parsed);

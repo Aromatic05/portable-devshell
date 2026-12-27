@@ -61,7 +61,9 @@ export type ParsedClaudeEvent =
     | {
           kind: "user";
           toolResults: readonly { toolUseId: string; content: string; isError: boolean }[];
+          notices?: readonly { level: C.SystemNoticeLevel; text: string }[];
       }
+    | { kind: "notice"; level: C.SystemNoticeLevel; text: string }
     | {
           kind: "result";
           sessionId?: string;
@@ -299,6 +301,84 @@ function parseStreamEvent(ev: Record<string, unknown>): ParsedClaudeEvent | null
     return null;
 }
 
+const TASK_NOTIFICATION_XML_RE = /<task-notification\b[^>]*>([\s\S]*?)<\/task-notification>/giu;
+const FAILED_TASK_STATUS_RE = /^(?:failed|error|errored|killed|cancelled|canceled|stopped)$/iu;
+const TASK_SYSTEM_IGNORE_SUBTYPES = new Set([
+    "task_started",
+    "task_updated",
+    "background_tasks_changed",
+]);
+
+function extractXmlTag(body: string, tag: string): string | undefined {
+    const m = new RegExp(`<${tag}\\b[^>]*>([\\s\\S]*?)<\\/${tag}>`, "iu").exec(body);
+    const val = m?.[1]?.trim();
+    return val || undefined;
+}
+
+function formatTaskNotification(info: {
+    taskId?: string;
+    toolUseId?: string;
+    status?: string;
+    summary?: string;
+}): { level: C.SystemNoticeLevel; text: string } | null {
+    const id = info.taskId ?? info.toolUseId;
+    const status = info.status?.trim();
+    const summary = info.summary?.replace(/\s+/gu, " ").trim();
+    if (!id && !summary) return null;
+    const normStatus = status || "completed";
+    const level: C.SystemNoticeLevel = FAILED_TASK_STATUS_RE.test(normStatus) ? "warning" : "info";
+    const head = id ? `Task ${id} (${normStatus})` : `Task (${normStatus})`;
+    return { level, text: summary ? `${head}: ${summary}` : head };
+}
+
+function parseXmlTaskNotifications(
+    text: string,
+): readonly { level: C.SystemNoticeLevel; text: string }[] {
+    if (!text.includes("<task-notification")) return [];
+    const notices: Array<{ level: C.SystemNoticeLevel; text: string }> = [];
+    for (const m of text.matchAll(TASK_NOTIFICATION_XML_RE)) {
+        const body = m[1] ?? "";
+        const notice = formatTaskNotification({
+            taskId: extractXmlTag(body, "task-id"),
+            toolUseId: extractXmlTag(body, "tool-use-id"),
+            status: extractXmlTag(body, "status"),
+            summary: extractXmlTag(body, "summary"),
+        });
+        if (notice) notices.push(notice);
+    }
+    return notices;
+}
+
+function parseSystemTaskNotification(raw: Record<string, unknown>): ParsedClaudeEvent | null {
+    const task = Core.isRecord(raw.task)
+        ? raw.task
+        : Core.isRecord(raw.data)
+          ? raw.data
+          : undefined;
+    const pick = (...keys: string[]) =>
+        Core.pickString(raw, ...keys) ?? Core.pickString(task, ...keys);
+    const xmlSource = [
+        pick("content", "text", "message", "summary"),
+        typeof raw.content === "string" ? raw.content : undefined,
+    ].find((s) => s?.includes("<task-notification"));
+    if (xmlSource) {
+        const notices = parseXmlTaskNotifications(xmlSource);
+        if (notices.length > 0)
+            return {
+                kind: "notice",
+                level: notices.some((n) => n.level === "warning") ? "warning" : "info",
+                text: notices.map((n) => n.text).join("\n"),
+            };
+    }
+    const notice = formatTaskNotification({
+        taskId: pick("task_id", "taskId", "id"),
+        toolUseId: pick("tool_use_id", "toolUseId"),
+        status: pick("status", "state"),
+        summary: pick("summary", "description", "result", "message", "output"),
+    });
+    return notice ? { kind: "notice", ...notice } : null;
+}
+
 export function parseClaudeStreamLine(
     line: string,
     activeModel?: string,
@@ -313,9 +393,10 @@ export function parseClaudeStreamLine(
     }
     if (!Core.isRecord(raw)) return null;
     const type = Core.asString(raw.type);
+    const subtype = Core.asString(raw.subtype);
     const content = (Core.isRecord(raw.message) ? raw.message : raw).content;
 
-    if (type === "system" && raw.subtype === "init")
+    if (type === "system" && subtype === "init")
         return {
             kind: "init",
             sessionId: Core.asString(raw.session_id),
@@ -327,9 +408,12 @@ export function parseClaudeStreamLine(
     if (
         type === "tool_progress" ||
         type === "progress" ||
-        (type === "system" && /^(tool|task|mcp)_progress$/u.test(Core.asString(raw.subtype) ?? ""))
+        (type === "system" && /^(tool|task|mcp)_progress$/u.test(subtype ?? ""))
     )
         return parseToolProgress(raw, type !== "tool_progress");
+    if (type === "system" && subtype === "task_notification")
+        return parseSystemTaskNotification(raw);
+    if (type === "system" && subtype && TASK_SYSTEM_IGNORE_SUBTYPES.has(subtype)) return null;
     if (type === "custom-title" || type === "summary" || type === "system") {
         const title =
             type === "summary"
@@ -364,23 +448,53 @@ export function parseClaudeStreamLine(
         }
         return blocks.length ? { kind: "assistant", blocks } : null;
     }
-    if (type === "user" && Array.isArray(content)) {
-        const toolResults = content.flatMap((e) => {
-            const id =
-                Core.isRecord(e) && Core.asString(e.type) === "tool_result"
-                    ? Core.asString(e.tool_use_id)
-                    : undefined;
-            return id
-                ? [
-                      {
-                          toolUseId: id,
-                          content: extractTextContent(e.content),
-                          isError: Core.asBoolean(e.is_error) ?? false,
-                      },
-                  ]
-                : [];
-        });
-        return toolResults.length ? { kind: "user", toolResults } : null;
+    if (type === "user") {
+        const toolResults = Array.isArray(content)
+            ? content.flatMap((e) => {
+                  const id =
+                      Core.isRecord(e) && Core.asString(e.type) === "tool_result"
+                          ? Core.asString(e.tool_use_id)
+                          : undefined;
+                  return id
+                      ? [
+                            {
+                                toolUseId: id,
+                                content: extractTextContent(e.content),
+                                isError: Core.asBoolean(e.is_error) ?? false,
+                            },
+                        ]
+                      : [];
+              })
+            : [];
+        const userText =
+            typeof content === "string"
+                ? content
+                : Array.isArray(content)
+                  ? content
+                        .flatMap((e) =>
+                            typeof e === "string"
+                                ? [e]
+                                : Core.isRecord(e) &&
+                                    Core.asString(e.type) !== "tool_result" &&
+                                    typeof e.text === "string"
+                                  ? [e.text]
+                                  : [],
+                        )
+                        .join("\n")
+                  : "";
+        const notices = parseXmlTaskNotifications(userText);
+        if (toolResults.length)
+            return notices.length
+                ? { kind: "user", toolResults, notices }
+                : { kind: "user", toolResults };
+        if (notices.length === 1) return { kind: "notice", ...notices[0]! };
+        if (notices.length > 1)
+            return {
+                kind: "notice",
+                level: notices.some((n) => n.level === "warning") ? "warning" : "info",
+                text: notices.map((n) => n.text).join("\n"),
+            };
+        return null;
     }
     if (type === "rate_limit_event") {
         const info =

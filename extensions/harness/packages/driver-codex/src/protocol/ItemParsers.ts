@@ -14,7 +14,8 @@ const {
     pickString,
     toJsonValue,
 } = Core;
-const DIRECT_COLLAB_RE = /^(?:spawn_?agent|wait|send_?input|resume_?agent|close_?agent)$/iu;
+const DIRECT_COLLAB_RE =
+    /^(?:spawn_?agent|wait(?:_?agent)?|send_?input|send_?message|followup_?task|resume_?agent|close_?agent|interrupt_?agent|list_?agents)$/iu;
 const VALID_EFFORTS: ReadonlySet<C.ReasoningEffort> = new Set(Core.REASONING_EFFORT_ORDER);
 export { parsePlanStepsFromPayload as parseCodexPlanSteps } from "@portable-devshell/harness-driver-core";
 export const isTodoList = (i: Record<string, unknown>) =>
@@ -113,6 +114,46 @@ export function computeTokenUsageDelta(
         ...compactObj({ cachedTokens: cached }),
     };
 }
+function cleanAgentPathLabel(agentPath: string): string | undefined {
+    const cleaned = agentPath
+        .trim()
+        .replace(/^\/?root\//iu, "")
+        .replace(/^\/+/u, "")
+        .trim();
+    return cleaned || undefined;
+}
+function parseReceiverAgents(raw: unknown) {
+    if (!Array.isArray(raw)) return undefined;
+    const agents: Array<Record<string, string>> = [];
+    const ids: string[] = [];
+    for (const entry of raw) {
+        if (typeof entry === "string") {
+            const trimmed = entry.trim();
+            if (trimmed) {
+                ids.push(trimmed);
+                agents.push({ threadId: trimmed });
+            }
+            continue;
+        }
+        if (!isRecord(entry)) continue;
+        const threadId = pickString(
+            entry,
+            "threadId",
+            "thread_id",
+            "agentThreadId",
+            "agent_thread_id",
+            "id",
+        );
+        const agentPath = pickString(entry, "agentPath", "agent_path", "path");
+        const nickname = pickString(entry, "nickname", "name");
+        const role = pickString(entry, "role", "agentRole", "agent_role");
+        const taskName = pickString(entry, "taskName", "task_name");
+        if (threadId) ids.push(threadId);
+        const rec = compactObj({ threadId, agentPath, nickname, role, taskName });
+        if (Object.keys(rec).length > 0) agents.push(rec);
+    }
+    return agents.length > 0 ? { agents, ids } : undefined;
+}
 function extractCollabToolInfo(callId: string, rawTool: string, item: Record<string, unknown>) {
     const tool =
         rawTool
@@ -120,15 +161,37 @@ function extractCollabToolInfo(callId: string, rawTool: string, item: Record<str
             .replace(/([a-z0-9])([A-Z])/gu, "$1_$2")
             .replace(/[\s-]+/gu, "_")
             .toLowerCase() || "collab";
-    const role = pickString(item, "role", "agentRole", "agent_role", "nickname");
+    const parsedReceivers = parseReceiverAgents(item.receiverAgents ?? item.receiver_agents);
+    const firstAgent = parsedReceivers?.agents[0];
+    const agentPath = pickString(item, "agentPath", "agent_path") ?? firstAgent?.agentPath;
+    const taskName = pickString(item, "taskName", "task_name") ?? firstAgent?.taskName;
+    const pathLabel = agentPath ? cleanAgentPathLabel(agentPath) : undefined;
+    const role =
+        pickString(item, "role", "agentRole", "agent_role", "nickname") ??
+        firstAgent?.role ??
+        firstAgent?.nickname ??
+        taskName ??
+        pathLabel;
     const prompt = pickString(item, "prompt", "message", "task");
     const norm = prompt?.replace(/\s+/gu, " ").trim();
     const promptSnippet = norm && norm.length > 140 ? `${norm.slice(0, 139).trimEnd()}…` : norm;
-    const rawIds = asStringArray(item.receiverThreadIds) ?? asStringArray(item.receiver_thread_ids);
-    const receiverThreadIds = rawIds?.map((e) => e.trim()).filter(Boolean);
+    const singleAgentThreadId = pickString(
+        item,
+        "agentThreadId",
+        "agent_thread_id",
+        "receiverThreadId",
+        "receiver_thread_id",
+    );
+    const rawIds = [
+        ...(asStringArray(item.receiverThreadIds) ?? asStringArray(item.receiver_thread_ids) ?? []),
+        ...(singleAgentThreadId ? [singleAgentThreadId] : []),
+        ...(parsedReceivers?.ids ?? []),
+    ];
+    const receiverThreadIds = [...new Set(rawIds.map((e) => e.trim()).filter(Boolean))];
+    const activityKind = pickString(item, "activityKind", "activity_kind");
     const detail =
         promptSnippet ??
-        (receiverThreadIds?.length ? `agents: ${receiverThreadIds.join(", ")}` : undefined);
+        (receiverThreadIds.length ? `agents: ${receiverThreadIds.join(", ")}` : activityKind);
     const summary = [role ? `[${role}]` : undefined, detail].filter(Boolean).join(" ") || tool;
     return {
         callId,
@@ -138,16 +201,31 @@ function extractCollabToolInfo(callId: string, rawTool: string, item: Record<str
             compactObj({
                 tool,
                 role,
+                agentPath,
+                taskName,
+                activityKind,
                 prompt,
                 promptSnippet,
                 summary,
                 model: asOptionalString(item.model),
                 reasoningEffort: pickString(item, "reasoningEffort", "reasoning_effort"),
                 senderThreadId: pickString(item, "senderThreadId", "sender_thread_id"),
-                receiverThreadIds: receiverThreadIds?.length ? receiverThreadIds : undefined,
+                agentThreadId: singleAgentThreadId,
+                receiverThreadIds: receiverThreadIds.length ? receiverThreadIds : undefined,
+                receiverAgents: parsedReceivers?.agents,
             }),
         ),
     };
+}
+function extractSubAgentActivityToolInfo(callId: string, item: Record<string, unknown>) {
+    const activityKind = pickString(item, "activityKind", "activity_kind")?.toLowerCase();
+    const mappedTool =
+        activityKind === "started"
+            ? "spawn_agent"
+            : activityKind === "interacted"
+              ? "send_input"
+              : "interact";
+    return extractCollabToolInfo(callId, mappedTool, item);
 }
 export function extractToolInfoFromItem(
     item: Record<string, unknown>,
@@ -180,6 +258,22 @@ export function extractToolInfoFromItem(
             srv ? `${srv}.${tool}` : tool,
             item.arguments,
             mcpBridge && srv === mcpBridge.serverName ? "bridge" : "mcp",
+        );
+    }
+    if (kind === "subagentactivity") return extractSubAgentActivityToolInfo(callId, item);
+    if (kind === "sleep") {
+        const duration =
+            typeof item.duration === "number" && Number.isFinite(item.duration)
+                ? item.duration
+                : asOptionalString(item.duration);
+        return mk(
+            "sleep",
+            compactObj({
+                duration,
+                durationMs: pickNumber(item, "durationMs", "duration_ms"),
+                durationSeconds: pickNumber(item, "durationSeconds", "duration_seconds", "seconds"),
+                reason: pickString(item, "reason", "message", "description", "label"),
+            }),
         );
     }
     const collabName =
@@ -225,6 +319,7 @@ export function extractItemOutput(item: Record<string, unknown>) {
               : status === "failed" || status === "declined" || status === "cancelled"
                 ? (asString(item.stderr) ??
                   asString(item.aggregatedOutput) ??
+                  asString(item.aggregated_output) ??
                   collabOut ??
                   `Tool ${status}`)
                 : undefined;
@@ -237,6 +332,7 @@ export function extractItemOutput(item: Record<string, unknown>) {
               : JSON.stringify(toJsonValue(res));
     const out =
         asString(item.aggregatedOutput) ??
+        asString(item.aggregated_output) ??
         asString(item.output) ??
         asString(item.stdout) ??
         collabOut ??

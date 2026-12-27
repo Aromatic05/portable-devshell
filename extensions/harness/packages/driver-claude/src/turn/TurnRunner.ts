@@ -357,6 +357,9 @@ export class ClaudeTurnRunner {
                         : { output: tr.content }),
                 });
             }
+            for (const n of p.notices ?? []) emit({ type: "notice", level: n.level, text: n.text });
+        } else if (p.kind === "notice") {
+            emit({ type: "notice", level: p.level, text: p.text });
         } else if (p.kind === "rate_limit_event") {
             this.rateLimits.set(p.window.id, p.window);
             if (p.window.resetsAt) {

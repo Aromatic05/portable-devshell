@@ -191,3 +191,226 @@ test("ACTIVE_RUN_STATES and applyStepItemDelta apply deltas purely and preserve 
     ) as ToolCallStepItem;
     deq([tcErr.error, tcErr.status], ["boom", "failed"]);
 });
+
+test("extractThreadActivityFromItems strips single-underscore MCP prefixes, unwraps native tool_call -> inner, and accepts numeric task IDs", () => {
+    const items: StepItem[] = [
+        mkTool(
+            "acp-bg",
+            "mcp_devshell-harness_ds_bash_run",
+            { command: "pnpm dev" },
+            { output: "task=101" },
+        ),
+        mkTool("acp-proxy-kill", "mcp_devshell-harness_tool_call", {
+            name: "ds_task_manage",
+            arguments: { action: "kill", task: 101 },
+        }),
+        mkTool(
+            "native-bg-live",
+            "tool_call -> ds_bash_run",
+            { name: "ds_bash_run", arguments: { command: "pnpm watch" } },
+            { output: "task=202" },
+        ),
+        mkTool(
+            "native-bg-killed",
+            "tool_call -> ds_bash_run",
+            { name: "ds_bash_run", arguments: { command: "pnpm build --watch" } },
+            { output: "task=203" },
+        ),
+        mkTool("native-kill", "tool_call -> ds_task_manage", {
+            name: "ds_task_manage",
+            arguments: { action: "kill", taskId: 203 },
+        }),
+        mkTool(
+            "native-wait",
+            "tool_call -> devshell-harness.event_wait",
+            {
+                name: "event_wait",
+                arguments: { events: [{ kind: "task", taskId: 202, on: "exit" }] },
+            },
+            { status: "running" },
+        ),
+    ];
+    const res = extractThreadActivityFromItems(items, {
+        turns: [mkTurn("turn-1", "running")],
+        threadRunState: "running",
+    });
+    deq(
+        res.backgroundTasks.map((t) => [t.kind, t.id, t.label, t.status]),
+        [
+            ["task", "202", "pnpm watch", "running"],
+            ["wait", "native-wait", "task 202 (exit)", "waiting"],
+        ],
+    );
+});
+
+test("extractThreadActivityFromItems tracks Codex MultiAgentV2 subagents, deduplicates send_input/interact, handles interrupt_agent, wait status, and sleep", () => {
+    const items: StepItem[] = [
+        mkTool("v2-spawn-1", "subagent.spawn_agent (review_daemon)", {
+            agentThreadId: "sub-v2-1",
+            agentPath: "/root/review_daemon",
+            model: "gpt-5.4-mini",
+        }),
+        mkTool("v2-interact-1", "subagent.send_input (review_daemon)", {
+            agent_thread_id: "sub-v2-1",
+            agent_path: "/root/review_daemon",
+        }),
+        mkTool("v2-spawn-2", "subagent.spawn_agent", {
+            receiverAgents: [
+                { threadId: "sub-v2-2", agentPath: "/root/auditor", nickname: "auditor" },
+            ],
+        }),
+        mkTool("v2-spawn-3", "subagent.spawn_agent (builder)", {
+            receiverThreadIds: ["sub-v2-3"],
+        }),
+        mkTool("v2-spawn-4", "subagent.spawn_agent (flaky)", {
+            receiverThreadIds: ["sub-v2-4"],
+        }),
+        mkTool("v2-interrupt", "subagent.interrupt_agent", {
+            receiverThreadIds: ["sub-v2-2"],
+        }),
+        mkTool(
+            "v2-wait",
+            "subagent.wait",
+            { receiverThreadIds: ["sub-v2-3", "sub-v2-4"] },
+            { output: "sub-v2-3 (completed): Built ok\nsub-v2-4 (errored): Compile failed" },
+        ),
+        mkTool("v2-interact-extra", "subagent.interact", {
+            agentThreadId: "sub-v2-1",
+        }),
+        mkTool(
+            "codex-sleep",
+            "sleep",
+            { durationMs: 5000, reason: "Waiting for deploy" },
+            { status: "running" },
+        ),
+    ];
+    const res = extractThreadActivityFromItems(items, {
+        turns: [mkTurn("turn-1", "running")],
+        threadRunState: "running",
+    });
+    deq(
+        res.subagents.map((s) => [s.label, s.conversationId, s.status, s.detail]),
+        [
+            ["review_daemon", "sub-v2-1", "running", "gpt-5.4-mini"],
+            ["auditor", "sub-v2-2", "done", "subagent.spawn_agent"],
+            ["builder", "sub-v2-3", "done", "builder"],
+            ["flaky", "sub-v2-4", "failed", "flaky"],
+        ],
+    );
+    deq(
+        res.backgroundTasks.map((t) => [t.kind, t.detail, t.label, t.status]),
+        [["wait", "sleep", "Waiting for deploy", "waiting"]],
+    );
+});
+
+test("extractThreadActivityFromItems handles Claude async Agent output detection, unquoted agentId, background Bash ID, CronDelete, SendMessage to, TaskStop, and task-notifications", () => {
+    const mkNotice = (id: string, text: string): StepItem => ({
+        id,
+        seq: 1,
+        threadId: "thr-1",
+        turnId: "turn-1",
+        createdAt: NOW,
+        kind: "system_notice",
+        level: "info",
+        text,
+    });
+    const items: StepItem[] = [
+        // Async Agent detected from output text + unquoted agentId, then completed via <task-notification>
+        mkTool(
+            "cl-sub-done",
+            "Agent (Explore)",
+            { subagent_type: "Explore", description: "Audit routes" },
+            {
+                output: "Async agent launched successfully.\nagentId: ag-101 (internal ID)\nThe agent is working in the background.",
+            },
+        ),
+        // Async Agent failed via concise notice from StreamJson
+        mkTool(
+            "cl-sub-fail",
+            "Task (general-purpose)",
+            { subagent_type: "general-purpose", description: "Run migration" },
+            { output: "Async agent launched.\nagentId: ag-102" },
+        ),
+        // Async Agent stopped via TaskStop
+        mkTool(
+            "cl-sub-stop",
+            "Agent (Reviewer)",
+            { subagent_type: "Reviewer", run_in_background: true },
+            { output: '{"agentId":"ag-103"}' },
+        ),
+        // Async Agent linked via SendMessage input.to
+        mkTool(
+            "cl-sub-msg",
+            "Agent (Helper)",
+            { subagent_type: "Helper", run_in_background: true },
+            { output: "started" },
+        ),
+        mkTool("cl-send-msg", "SendMessage", { to: "ag-104", message: "status?" }),
+        // Background Bash tasks
+        mkTool(
+            "cl-bash-done",
+            "Bash",
+            { command: "pytest -q" },
+            { output: "Command running in background with ID: b1f9a2. Output written to /tmp/log" },
+        ),
+        mkTool(
+            "cl-bash-live",
+            "Bash",
+            { command: "npm run dev" },
+            { output: "Command running in background with ID: b2c8d3." },
+        ),
+        mkTool(
+            "cl-bash-stop",
+            "Bash",
+            { command: "tail -f app.log" },
+            { output: "Command running in background with ID: 777." },
+        ),
+        // CronCreate + CronDelete
+        mkTool(
+            "cl-cron-del",
+            "CronCreate",
+            { cron: "*/5 * * * *", prompt: "Check staging" },
+            { output: '{"id":"cron-del-1"}' },
+        ),
+        mkTool(
+            "cl-cron-live",
+            "CronCreate",
+            { cron: "0 * * * *", prompt: "Hourly digest" },
+            { output: '{"id":"cron-live-2"}' },
+        ),
+        mkTool("cl-cron-rm", "CronDelete", { id: "cron-del-1" }),
+        mkTool("cl-stop-sub", "TaskStop", { task_id: "ag-103" }),
+        mkTool("cl-stop-bash", "TaskStop", { task_id: 777 }),
+        mkNotice(
+            "n-1",
+            "<task-notification><task-id>ag-101</task-id><status>completed</status><summary>Audited</summary></task-notification>",
+        ),
+        mkNotice("n-2", "Task ag-102 (failed): Exit code 1"),
+        mkNotice(
+            "n-3",
+            "<task-notification><task-id>b1f9a2</task-id><status>completed</status></task-notification>",
+        ),
+    ];
+
+    const res = extractThreadActivityFromItems(items, {
+        turns: [mkTurn("turn-1", "running")],
+        threadRunState: "running",
+    });
+
+    deq(
+        res.subagents.map((s) => [s.label, s.conversationId, s.status]),
+        [
+            ["Audit routes", "ag-101", "done"],
+            ["Run migration", "ag-102", "failed"],
+            ["Reviewer", "ag-103", "done"],
+            ["Helper", "ag-104", "running"],
+        ],
+    );
+    deq(
+        res.backgroundTasks.map((t) => [t.kind, t.id, t.label, t.status]),
+        [
+            ["task", "b2c8d3", "npm run dev", "running"],
+            ["schedule", "cron-live-2", "Hourly digest", "waiting"],
+        ],
+    );
+});

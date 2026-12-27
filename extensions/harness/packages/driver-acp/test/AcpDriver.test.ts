@@ -1356,6 +1356,33 @@ test("extractAcpToolIdentity and session/update enrich invoke_subagent and swarm
         const id = extractAcpToolIdentity(inp);
         deq([id.toolName, id.summary], [n, s]);
     }
+    const bridgeMcp: DriverMcpInjection = {
+        ...BASE_MCP,
+        serverName: "devshell-harness",
+    };
+    const mcpNormCases: Array<[Parameters<typeof extractAcpToolIdentity>[0], string, string]> = [
+        [
+            { toolName: "mcp_devshell-harness_ds_bash_run", title: "Run ds_bash_run" },
+            "mcp__devshell-harness__ds_bash_run",
+            "bridge",
+        ],
+        [{ name: "mcp_devshell-harness_tool_call" }, "mcp__devshell-harness__tool_call", "bridge"],
+        [
+            { _meta: { tool_name: "mcp_devshell-harness_event_wait" } },
+            "mcp__devshell-harness__event_wait",
+            "bridge",
+        ],
+        [
+            { toolName: "mcp__devshell-harness__ds_file_read" },
+            "mcp__devshell-harness__ds_file_read",
+            "bridge",
+        ],
+        [{ toolName: "mcp_other_tool" }, "mcp_other_tool", "mcp"],
+    ];
+    for (const [inp, expName, expSource] of mcpNormCases) {
+        const id = extractAcpToolIdentity(inp, bridgeMcp);
+        deq([id.toolName, id.source], [expName, expSource]);
+    }
     const subTc = tcObj("tc-sub-1", "Running invoke_subagent", {
         rawInput: { Role: "Security Auditor", TypeName: "research" },
     });

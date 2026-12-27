@@ -1072,3 +1072,191 @@ test("CodexDriver emits thread_title_updated for thread/name/updated and thread/
     );
     await drv.dispose();
 });
+
+test("CodexDriver parses MultiAgentV2 subAgentActivity, receiverAgents, expanded collab tools, sleep, and exec --json tool items", async () => {
+    const srv = mkAppServer({
+        threadId: "codex-v2-thr",
+        turnId: "codex-v2-turn",
+        onTurn: (p) => {
+            p.notify(
+                "item/started",
+                j(
+                    '{"item":{"type":"subAgentActivity","id":"v2-1","activityKind":"started","agentThreadId":"sub-v2-1","agentPath":"/root/review_daemon","model":"gpt-5.4-mini","reasoningEffort":"high"}}',
+                ),
+            );
+            p.notify(
+                "item/completed",
+                j(
+                    '{"item":{"type":"subAgentActivity","id":"v2-1","activityKind":"started","agentThreadId":"sub-v2-1","agentPath":"/root/review_daemon","status":"completed"}}',
+                ),
+            );
+            p.notify(
+                "item/completed",
+                j(
+                    '{"item":{"type":"sub_agent_activity","id":"v2-2","activity_kind":"interacted","agent_thread_id":"sub-v2-1","agent_path":"/root/review_daemon","reasoning_effort":"medium","status":"completed"}}',
+                ),
+            );
+            p.notify(
+                "item/completed",
+                j(
+                    '{"item":{"type":"subAgentActivity","id":"v2-3","activityKind":"observed","agentThreadId":"sub-v2-2","agentPath":"/root/team/auditor","status":"completed"}}',
+                ),
+            );
+            p.notify(
+                "item/completed",
+                j(
+                    '{"item":{"type":"collabAgentToolCall","id":"v2-ra","tool":"spawnAgent","task_name":"lint_check","receiver_agents":[{"thread_id":"sub-v2-3","agent_path":"/root/linter","nickname":"linter","role":"verifier"}],"status":"completed"}}',
+                ),
+            );
+            p.notify(
+                "item/completed",
+                j(
+                    '{"item":{"type":"wait_agent","id":"v2-wait","receiverThreadIds":["sub-v2-1"],"status":"completed","agentsStates":{"sub-v2-1":{"status":"completed","message":"All clean"}}}}',
+                ),
+            );
+            p.notify(
+                "item/completed",
+                j(
+                    '{"item":{"type":"followup_task","id":"v2-fu","agentThreadId":"sub-v2-1","prompt":"Also verify error paths","status":"completed"}}',
+                ),
+            );
+            p.notify(
+                "item/completed",
+                j(
+                    '{"item":{"type":"send_message","id":"v2-sm","receiverThreadIds":["sub-v2-1"],"message":"Ping","status":"completed"}}',
+                ),
+            );
+            p.notify(
+                "item/completed",
+                j(
+                    '{"item":{"type":"interrupt_agent","id":"v2-int","receiverThreadIds":["sub-v2-2"],"status":"completed"}}',
+                ),
+            );
+            p.notify(
+                "item/completed",
+                j('{"item":{"type":"list_agents","id":"v2-list","status":"completed"}}'),
+            );
+            p.notify(
+                "item/started",
+                j(
+                    '{"item":{"type":"sleep","id":"v2-sleep","durationMs":3000,"reason":"Wait for CI webhook"}}',
+                ),
+            );
+            p.notify(
+                "item/completed",
+                j(
+                    '{"item":{"type":"sleep","id":"v2-sleep","durationMs":3000,"reason":"Wait for CI webhook","status":"completed"}}',
+                ),
+            );
+        },
+    });
+    const drv = mkDriver(srv.spawner);
+    const { context, events } = mkCtx();
+    eq((await drv.runTurn(mkInst(), context)).status, "completed");
+
+    const starts = new Map(ofType(events, "tool_start").map((e) => [e.callId, e]));
+    const ends = new Map(ofType(events, "tool_end").map((e) => [e.callId, e]));
+
+    const s1 = starts.get("v2-1");
+    ok(s1);
+    deq(
+        [
+            s1.toolName,
+            (s1.input as Rec).role,
+            (s1.input as Rec).agentPath,
+            (s1.input as Rec).activityKind,
+            (s1.input as Rec).model,
+            (s1.input as Rec).reasoningEffort,
+            (s1.input as Rec).receiverThreadIds,
+        ],
+        [
+            "subagent.spawn_agent (review_daemon)",
+            "review_daemon",
+            "/root/review_daemon",
+            "started",
+            "gpt-5.4-mini",
+            "high",
+            ["sub-v2-1"],
+        ],
+    );
+    const s2 = starts.get("v2-2");
+    deq(
+        [s2?.toolName, (s2?.input as Rec)?.activityKind, (s2?.input as Rec)?.reasoningEffort],
+        ["subagent.send_input (review_daemon)", "interacted", "medium"],
+    );
+    eq(starts.get("v2-3")?.toolName, "subagent.interact (team/auditor)");
+
+    const sRa = starts.get("v2-ra");
+    deq(
+        [
+            sRa?.toolName,
+            (sRa?.input as Rec)?.taskName,
+            (sRa?.input as Rec)?.agentPath,
+            (sRa?.input as Rec)?.receiverThreadIds,
+        ],
+        ["subagent.spawn_agent (verifier)", "lint_check", "/root/linter", ["sub-v2-3"]],
+    );
+    deq((sRa?.input as Rec)?.receiverAgents, [
+        {
+            threadId: "sub-v2-3",
+            agentPath: "/root/linter",
+            nickname: "linter",
+            role: "verifier",
+        },
+    ]);
+
+    eq(starts.get("v2-wait")?.toolName, "subagent.wait_agent");
+    assert.match(ends.get("v2-wait")?.output ?? "", /sub-v2-1 \(completed\): All clean/);
+    eq(starts.get("v2-fu")?.toolName, "subagent.followup_task");
+    eq(starts.get("v2-sm")?.toolName, "subagent.send_message");
+    eq(starts.get("v2-int")?.toolName, "subagent.interrupt_agent");
+    eq(starts.get("v2-list")?.toolName, "subagent.list_agents");
+    deq(
+        [starts.get("v2-sleep")?.toolName, starts.get("v2-sleep")?.input],
+        ["sleep", { durationMs: 3000, reason: "Wait for CI webhook" }],
+    );
+
+    const execDrv = mkDriver(() => {
+        const p = new FakeProc();
+        queueMicrotask(() => {
+            p.raw('{"type":"thread.started","thread_id":"exec-tools-1"}');
+            p.raw(
+                '{"type":"item.started","item":{"id":"ec-1","type":"command_execution","command":"git status"}}',
+            );
+            p.raw(
+                '{"type":"item.completed","item":{"id":"ec-1","type":"command_execution","command":"git status","aggregated_output":"On branch main\\n","status":"completed"}}',
+            );
+            p.raw(
+                '{"type":"item.started","item":{"id":"ec-sub","type":"subAgentActivity","activityKind":"started","agentThreadId":"exec-sub-1","agentPath":"/root/worker"}}',
+            );
+            p.raw(
+                '{"type":"item.completed","item":{"id":"ec-sub","type":"subAgentActivity","activityKind":"started","agentThreadId":"exec-sub-1","agentPath":"/root/worker","status":"completed","output":"spawned"}}',
+            );
+            p.raw(
+                '{"type":"item.completed","item":{"id":"ec-msg","type":"agent_message","text":"Finished exec turn"}}',
+            );
+            p.finish(0);
+        });
+        return p;
+    });
+    const execCtx = mkCtx({ thread: mkThread({ id: "exec-tools-thr" }) });
+    const execRes = await execDrv.runTurn(mkInst({ args: ["exec"] }), execCtx.context);
+    deq([execRes.status, execRes.assistantText], ["completed", "Finished exec turn"]);
+    const execStarts = ofType(execCtx.events, "tool_start");
+    const execEnds = ofType(execCtx.events, "tool_end");
+    deq(
+        execStarts.map((e) => [e.callId, e.toolName]),
+        [
+            ["ec-1", "commandExecution"],
+            ["ec-sub", "subagent.spawn_agent (worker)"],
+        ],
+    );
+    deq(
+        execEnds.map((e) => [e.callId, e.output]),
+        [
+            ["ec-1", "On branch main\n"],
+            ["ec-sub", "spawned"],
+        ],
+    );
+    await Promise.all([drv.dispose(), execDrv.dispose()]);
+});
