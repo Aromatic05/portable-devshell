@@ -19,6 +19,8 @@ const { compactObj, isPathWithinRoot, isRecord } = Core;
 const { remoteStdout, shQuote } = Q;
 const execFileAsync = promisify(execFile);
 const INSTANCE_CACHE_TTL_MS = 15_000;
+const DEVSHELL_TASKS_CACHE_TTL_MS = 3_000;
+const MAX_TASK_CACHE_ENTRIES = 128;
 const MAX_READ_BYTES = 256 * 1024;
 const MAX_BFS = 20_000;
 const IGNORED_DIRS = new Set([
@@ -38,6 +40,11 @@ type DiffFn = (
 export class WorkspaceAccessService {
     readonly #rt: Q.OrchestratorRuntime;
     readonly #diffFn?: DiffFn;
+    readonly #devShellTasksCache = new Map<
+        string,
+        { readonly tasks: readonly C.ThreadBackgroundItem[]; readonly expiresAt: number }
+    >();
+    readonly #devShellTasksInFlight = new Map<string, Promise<C.ThreadBackgroundItem[]>>();
     constructor(rt: Q.OrchestratorRuntime, diffFn?: DiffFn) {
         this.#rt = rt;
         this.#diffFn = diffFn;
@@ -928,7 +935,7 @@ export class WorkspaceAccessService {
     ): Promise<C.ThreadActivitySnapshot> {
         const rt = this.#rt;
         const thread = rt.requireThread(threadId);
-        const extracted = extractThreadActivityFromItems(rt.store.listItems(threadId), {
+        const extracted = extractThreadActivityFromItems(rt.store.listActivityItems(threadId), {
             turns: rt.store.listTurns(threadId),
             threadRunState: thread.runState,
         });
@@ -964,50 +971,76 @@ export class WorkspaceAccessService {
         };
     }
     async #listRunningDevShellTasks(thread: C.ThreadRecord): Promise<C.ThreadBackgroundItem[]> {
-        const h = linkAbortController(2_500, "DevShell task list timed out");
-        try {
-            const active = this.#rt.activeToolSurfaces.get(thread.id);
-            const callArgs = {
-                toolName: "ds_task_manage",
-                input: { command: "list", state: "running" },
-                signal: h.controller.signal,
-            };
-            const res = active
-                ? await active.callTool(callArgs)
-                : await this.withRemoteSession(
-                      thread.target.instance.trim() || "local",
-                      thread.target.worktree?.path ?? thread.target.path,
-                      (s) => s.callTool(callArgs),
-                      h.controller.signal,
-                  );
-            const rawTasks =
-                isRecord(res.structured) && Array.isArray(res.structured.tasks)
-                    ? res.structured.tasks
-                    : [];
-            const out: C.ThreadBackgroundItem[] = [];
-            for (const raw of rawTasks) {
-                if (!isRecord(raw)) continue;
-                const id = typeof raw.id === "string" ? raw.id.trim() : "";
-                if (!id) continue;
-                const cmd =
-                    typeof raw.command === "string" && raw.command.trim() ? raw.command.trim() : id;
-                out.push({
-                    id,
-                    kind: "task",
-                    status: "running",
-                    label: cmd.length > 56 ? `${cmd.slice(0, 55)}…` : cmd,
-                    detail: raw.pty === true ? "pty" : "devshell",
-                    ...(typeof raw.createdAtMs === "number"
-                        ? { startedAt: new Date(raw.createdAtMs).toISOString() }
-                        : {}),
+        const instance = thread.target.instance.trim() || "local";
+        const workPath = thread.target.worktree?.path ?? thread.target.path;
+        const cacheKey = `${thread.id}\0${instance}\0${workPath}`;
+        const now = Date.now();
+        const cached = this.#devShellTasksCache.get(cacheKey);
+        if (cached && now < cached.expiresAt) return [...cached.tasks];
+        const existing = this.#devShellTasksInFlight.get(cacheKey);
+        if (existing) return [...(await existing)];
+        const task = (async (): Promise<C.ThreadBackgroundItem[]> => {
+            const h = linkAbortController(2_500, "DevShell task list timed out");
+            try {
+                const active = this.#rt.activeToolSurfaces.get(thread.id);
+                const callArgs = {
+                    toolName: "ds_task_manage",
+                    input: { command: "list", state: "running" },
+                    signal: h.controller.signal,
+                };
+                const res = active
+                    ? await active.callTool(callArgs)
+                    : await this.withRemoteSession(
+                          instance,
+                          workPath,
+                          (s) => s.callTool(callArgs),
+                          h.controller.signal,
+                      );
+                const rawTasks =
+                    isRecord(res.structured) && Array.isArray(res.structured.tasks)
+                        ? res.structured.tasks
+                        : [];
+                const out: C.ThreadBackgroundItem[] = [];
+                for (const raw of rawTasks) {
+                    if (!isRecord(raw)) continue;
+                    const id = typeof raw.id === "string" ? raw.id.trim() : "";
+                    if (!id) continue;
+                    const cmd =
+                        typeof raw.command === "string" && raw.command.trim()
+                            ? raw.command.trim()
+                            : id;
+                    out.push({
+                        id,
+                        kind: "task",
+                        status: "running",
+                        label: cmd.length > 56 ? `${cmd.slice(0, 55)}…` : cmd,
+                        detail: raw.pty === true ? "pty" : "devshell",
+                        ...(typeof raw.createdAtMs === "number"
+                            ? { startedAt: new Date(raw.createdAtMs).toISOString() }
+                            : {}),
+                    });
+                }
+                if (this.#devShellTasksCache.size >= MAX_TASK_CACHE_ENTRIES) {
+                    const firstKey = this.#devShellTasksCache.keys().next().value;
+                    if (firstKey !== undefined) this.#devShellTasksCache.delete(firstKey);
+                }
+                this.#devShellTasksCache.set(cacheKey, {
+                    tasks: out,
+                    expiresAt: Date.now() + DEVSHELL_TASKS_CACHE_TTL_MS,
                 });
+                return out;
+            } catch {
+                return [];
+            } finally {
+                h.cleanup();
             }
-            return out;
-        } catch {
-            return [];
-        } finally {
-            h.cleanup();
-        }
+        })().finally(() => {
+            if (this.#devShellTasksInFlight.get(cacheKey) === task) {
+                this.#devShellTasksInFlight.delete(cacheKey);
+            }
+        });
+        this.#devShellTasksInFlight.set(cacheKey, task);
+        return [...(await task)];
     }
     async inspectTaskForThread(params: {
         readonly threadId: string;

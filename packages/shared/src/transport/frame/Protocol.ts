@@ -15,7 +15,7 @@ import {
     type FrameStreamHost,
 } from "./Stream.js";
 
-const DEFAULT_RECEIVE_WINDOW = 256 * 1024;
+const DEFAULT_RECEIVE_WINDOW = 2 * 1024 * 1024;
 const UINT32_MAX = 0xffff_ffff;
 
 export interface FrameProtocolOptions {

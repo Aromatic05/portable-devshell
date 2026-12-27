@@ -70,6 +70,8 @@ const intQ = (c: Context, k: string): number | undefined => {
     const n = Number.parseInt(c.req.query(k) ?? "", 10);
     return Number.isFinite(n) ? n : undefined;
 };
+const PORTS_CACHE_TTL_MS = 3_000;
+const MAX_PORTS_CACHE_ENTRIES = 128;
 
 export function createThreadRoutes(
     orch: HarnessOrchestrator,
@@ -77,6 +79,36 @@ export function createThreadRoutes(
     dataDir: string,
 ): Hono {
     const app = new Hono();
+    const portsCache = new Map<
+        string,
+        { readonly ports: readonly C.ListeningPortEntry[]; readonly expiresAt: number }
+    >();
+    const portsInFlight = new Map<string, Promise<C.ListeningPortEntry[]>>();
+    const getThreadListeningPorts = async (threadId: string): Promise<C.ListeningPortEntry[]> => {
+        if (!terminals.hasSession(threadId)) {
+            portsCache.delete(threadId);
+            return [];
+        }
+        const now = Date.now();
+        const cached = portsCache.get(threadId);
+        if (cached && now < cached.expiresAt) return [...cached.ports];
+        const existing = portsInFlight.get(threadId);
+        if (existing) return [...(await existing)];
+        const task = (async (): Promise<C.ListeningPortEntry[]> => {
+            const pids = terminals.getThreadPids(threadId);
+            const ports = pids.length ? await scanListeningPorts(pids) : [];
+            if (portsCache.size >= MAX_PORTS_CACHE_ENTRIES) {
+                const firstKey = portsCache.keys().next().value;
+                if (firstKey !== undefined) portsCache.delete(firstKey);
+            }
+            portsCache.set(threadId, { ports, expiresAt: Date.now() + PORTS_CACHE_TTL_MS });
+            return ports;
+        })().finally(() => {
+            if (portsInFlight.get(threadId) === task) portsInFlight.delete(threadId);
+        });
+        portsInFlight.set(threadId, task);
+        return [...(await task)];
+    };
     const withThread = (c: Context, fn: (t: C.ThreadRecord) => Response | Promise<Response>) => {
         const id = c.req.param("threadId") ?? "";
         const t = orch.store.getThread(id);
@@ -138,6 +170,21 @@ export function createThreadRoutes(
                 : p.response;
         }),
     );
+    app.get("/:threadId/items/:itemId", (c) =>
+        withThread(c, (t) => {
+            const itemId = c.req.param("itemId") ?? "";
+            const item = orch.store.getItem(itemId);
+            if (!item || item.threadId !== t.id) {
+                return httpErr(
+                    c,
+                    404,
+                    "item.not_found",
+                    `Item "${itemId}" not found on thread "${t.id}".`,
+                );
+            }
+            return jsonRes(c, item);
+        }),
+    );
     app.get("/:threadId/items", (c) =>
         withThread(c, (t) =>
             jsonRes(
@@ -152,7 +199,7 @@ export function createThreadRoutes(
     app.get("/:threadId/ports", (c) =>
         withThread(c, (t) =>
             runApi(c, async () => ({
-                ports: await scanListeningPorts(terminals.getThreadPids(t.id)),
+                ports: await getThreadListeningPorts(t.id),
             })),
         ),
     );
@@ -161,7 +208,7 @@ export function createThreadRoutes(
             runApi(c, async () =>
                 orch.getThreadActivity(
                     t.id,
-                    await scanListeningPorts(terminals.getThreadPids(t.id)),
+                    await getThreadListeningPorts(t.id),
                     terminals.hasSession(t.id),
                 ),
             ),

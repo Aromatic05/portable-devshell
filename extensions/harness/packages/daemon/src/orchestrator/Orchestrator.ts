@@ -371,28 +371,37 @@ export class HarnessOrchestrator {
         const cached = rt.diffCache.get(threadId);
         if (!cached || Date.now() - cached.fetchedAt >= DIFF_CACHE_TTL_MS)
             this.#ws.refreshDiffInBackground(thread);
-        const pendingHandoff =
-            thread.pendingHandoff ??
-            (!rt.isThreadActive(thread)
-                ? evaluateCacheExpiryHandoff(
-                      thread,
-                      this.store.listTurns(threadId),
-                      this.store.listItems(threadId),
-                      this.store.getGlobalSettings(),
-                      Date.now(),
-                  )
-                : undefined);
         const base = this.store.getThreadDetail(threadId, cached?.diff ?? [], {
             availableCommands:
                 rt.threadAvailableCommands.get(threadId) ??
                 this.store.getThreadAvailableCommands(threadId),
             preparedCompactionReady: rt.bgCompaction.hasValid(thread),
-            pendingHandoff,
         });
         if (!base) return undefined;
+        const latestItem =
+            !base.pendingHandoff && !rt.isThreadActive(thread)
+                ? this.store.getLatestItem(threadId)
+                : undefined;
+        const pendingHandoff =
+            base.pendingHandoff ??
+            (!rt.isThreadActive(thread)
+                ? evaluateCacheExpiryHandoff(
+                      thread,
+                      base.turns,
+                      latestItem ? [latestItem] : [],
+                      this.store.getGlobalSettings(),
+                      Date.now(),
+                  )
+                : undefined);
         const policy = this.getEffectivePermissionPolicy(thread);
         return {
             ...base,
+            ...(pendingHandoff && !base.pendingHandoff
+                ? {
+                      thread: { ...base.thread, pendingHandoff },
+                      pendingHandoff,
+                  }
+                : {}),
             toolSurfaceStats: rt.threadToolSurfaceStats.get(threadId) ?? {
                 ...this.bridge.getToolSurfaceStats(buildScopeGrant(rt, thread, policy)),
                 devshellEnabled:

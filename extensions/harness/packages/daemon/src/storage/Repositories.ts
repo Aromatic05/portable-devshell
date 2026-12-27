@@ -109,6 +109,21 @@ export function listItemsPageRepo(
         .map((r) => S.stripDiffSummaryPatch(json<C.StepItem>(r.payload_json)));
     return { items, hasMore, ...compactObj({ oldestSeq: items[0]?.seq }) };
 }
+export function getLatestItemRepo(db: S.SqlDb, threadId: string): C.StepItem | undefined {
+    const row = db.get(
+        "SELECT payload_json FROM items WHERE thread_id = ? ORDER BY seq DESC, rowid DESC LIMIT 1",
+        threadId,
+    );
+    return row ? S.stripDiffSummaryPatch(json<C.StepItem>(row.payload_json)) : undefined;
+}
+export function listActivityItemsRepo(db: S.SqlDb, threadId: string): C.StepItem[] {
+    return db
+        .all(
+            "SELECT payload_json FROM items WHERE thread_id = ? AND kind IN ('tool_call', 'user_message', 'system_notice', 'agent_event') ORDER BY seq ASC, rowid ASC",
+            threadId,
+        )
+        .map((r) => json<C.StepItem>(r.payload_json));
+}
 export function runStepRetentionRepo(db: S.SqlDb, nowMs = Date.now()): { prunedItems: number } {
     const TWO_DAYS = 2 * 86_400_000;
     const THIRTY_DAYS = 30 * 86_400_000;

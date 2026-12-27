@@ -11,12 +11,20 @@ const execFileAsync = promisify(execFile);
 const MAX_GIT_BUFFER_BYTES = 8 * 1024 * 1024;
 const MAX_UNTRACKED_PATCH_BYTES = 64 * 1024;
 const INDEX_LOCK_BACKOFFS_MS = [80, 200] as const;
+const VCS_STATUS_CACHE_TTL_MS = 5_000;
+const MAX_STATUS_CACHE_ENTRIES = 128;
 export class VcsService {
     readonly #gitBin: string;
     readonly #timeoutMs: number;
     readonly #worktreesRoot?: string;
     readonly #gitExecutor?: G.GitExecutor;
     readonly #remote: boolean;
+    readonly #statusCache = new Map<
+        string,
+        { readonly value: C.VcsStatusResponse; readonly expiresAt: number }
+    >();
+    readonly #statusInFlight = new Map<string, Promise<C.VcsStatusResponse>>();
+    #statusCacheEpoch = 0;
     constructor(options: G.VcsServiceOptions = {}) {
         this.#gitBin = options.gitBin ?? "git";
         this.#timeoutMs = options.timeoutMs ?? 20_000;
@@ -47,7 +55,7 @@ export class VcsService {
             validatePathsInRepo: (p, paths, req) => this.#validatePathsInRepo(p, paths, req),
         };
     }
-    createWorktree = (
+    createWorktree = async (
         repoPath: string,
         branchName: string,
         worktreePath: string,
@@ -56,17 +64,48 @@ export class VcsService {
             readonly submodules?: C.WorktreeSubmodulesMode;
             readonly sparsePatternsPath?: string;
         },
-    ): Promise<C.WorktreeSpec> =>
-        WC.createWorktreeOp(this.#host(), repoPath, branchName, worktreePath, baseRef, options);
-    restoreMissingWorktree = (repoPath: string, spec: C.WorktreeSpec): Promise<boolean> =>
-        WC.restoreMissingWorktreeOp(this.#host(), repoPath, spec);
-    removeWorktree = (
+    ): Promise<C.WorktreeSpec> => {
+        try {
+            return await WC.createWorktreeOp(
+                this.#host(),
+                repoPath,
+                branchName,
+                worktreePath,
+                baseRef,
+                options,
+            );
+        } finally {
+            this.invalidateStatusCache(repoPath);
+            this.invalidateStatusCache(worktreePath);
+        }
+    };
+    restoreMissingWorktree = async (repoPath: string, spec: C.WorktreeSpec): Promise<boolean> => {
+        try {
+            return await WC.restoreMissingWorktreeOp(this.#host(), repoPath, spec);
+        } finally {
+            this.invalidateStatusCache(repoPath);
+            this.invalidateStatusCache(spec.path);
+        }
+    };
+    removeWorktree = async (
         repoPath: string,
         worktreePath: string,
         branchName?: string,
         allowedWorktreesRoot?: string,
-    ): Promise<void> =>
-        WC.removeWorktreeOp(this.#host(), repoPath, worktreePath, branchName, allowedWorktreesRoot);
+    ): Promise<void> => {
+        try {
+            await WC.removeWorktreeOp(
+                this.#host(),
+                repoPath,
+                worktreePath,
+                branchName,
+                allowedWorktreesRoot,
+            );
+        } finally {
+            this.invalidateStatusCache(repoPath);
+            this.invalidateStatusCache(worktreePath);
+        }
+    };
     captureTreeSnapshot = (repoPath: string): Promise<string | undefined> =>
         WC.captureTreeSnapshotOp(this.#host(), repoPath);
     captureCheckpoint = (
@@ -75,16 +114,88 @@ export class VcsService {
         turnId: string,
     ): Promise<string | undefined> =>
         WC.captureCheckpointOp(this.#host(), repoPath, threadId, turnId);
-    restoreCheckpoint = (repoPath: string, checkpointRef: string): Promise<boolean> =>
-        WC.restoreCheckpointOp(this.#host(), repoPath, checkpointRef);
+    restoreCheckpoint = async (repoPath: string, checkpointRef: string): Promise<boolean> => {
+        try {
+            return await WC.restoreCheckpointOp(this.#host(), repoPath, checkpointRef);
+        } finally {
+            this.invalidateStatusCache(repoPath);
+        }
+    };
+    invalidateStatusCache(repoPath?: string): void {
+        this.#statusCacheEpoch += 1;
+        if (!repoPath) {
+            this.#statusCache.clear();
+            return;
+        }
+        const key = this.#statusCacheKey(repoPath);
+        const related = new Set<string>([key]);
+        const direct = this.#statusCache.get(key);
+        if (direct?.value.worktrees) {
+            for (const wt of direct.value.worktrees) related.add(this.#statusCacheKey(wt.path));
+        }
+        for (const [k, entry] of this.#statusCache) {
+            if (
+                related.has(k) ||
+                entry.value.worktrees?.some((wt) => related.has(this.#statusCacheKey(wt.path)))
+            ) {
+                this.#statusCache.delete(k);
+            }
+        }
+    }
+    #statusCacheKey(workPath: string): string {
+        return this.#remote ? workPath : resolve(workPath);
+    }
+    #cloneStatus(res: C.VcsStatusResponse): C.VcsStatusResponse {
+        return {
+            ...res,
+            branches: res.branches.map((b) => ({ ...b })),
+            ...(res.worktrees ? { worktrees: res.worktrees.map((w) => ({ ...w })) } : {}),
+        };
+    }
     async getStatus(workPath: string): Promise<C.VcsStatusResponse> {
-        if (!(await this.isGitRepo(workPath))) return { isGitRepo: false, branches: [] };
+        const key = this.#statusCacheKey(workPath);
+        const now = Date.now();
+        const cached = this.#statusCache.get(key);
+        if (cached && now < cached.expiresAt) return this.#cloneStatus(cached.value);
+        const existing = this.#statusInFlight.get(key);
+        if (existing) return this.#cloneStatus(await existing);
+        const startEpoch = this.#statusCacheEpoch;
+        const task = (async (): Promise<C.VcsStatusResponse> => {
+            const value = await this.#computeStatus(workPath);
+            if (this.#statusCacheEpoch === startEpoch) {
+                if (this.#statusCache.size >= MAX_STATUS_CACHE_ENTRIES) {
+                    const firstKey = this.#statusCache.keys().next().value;
+                    if (firstKey !== undefined) this.#statusCache.delete(firstKey);
+                }
+                this.#statusCache.set(key, {
+                    value,
+                    expiresAt: Date.now() + VCS_STATUS_CACHE_TTL_MS,
+                });
+            }
+            return value;
+        })().finally(() => {
+            if (this.#statusInFlight.get(key) === task) this.#statusInFlight.delete(key);
+        });
+        this.#statusInFlight.set(key, task);
+        return this.#cloneStatus(await task);
+    }
+    async #computeStatus(workPath: string): Promise<C.VcsStatusResponse> {
         const gitOut = (args: readonly string[]) =>
             this.#git(workPath, args)
                 .then((r) => r.stdout)
                 .catch(() => "");
+        const [isRepo, symRefOut, worktreeOut, localRefsOut, remoteRefsOut, aheadBehind] =
+            await Promise.all([
+                this.isGitRepo(workPath),
+                gitOut(["symbolic-ref", "--short", "HEAD"]),
+                gitOut(["worktree", "list", "--porcelain"]),
+                gitOut(["for-each-ref", "--format=%(refname:short)\t%(HEAD)", "refs/heads"]),
+                gitOut(["for-each-ref", "--format=%(refname:short)", "refs/remotes"]),
+                this.getAheadBehind(workPath),
+            ]);
+        if (!isRepo) return { isGitRepo: false, branches: [] };
         const currentBranch =
-            (await gitOut(["symbolic-ref", "--short", "HEAD"])).trim() ||
+            symRefOut.trim() ||
             (await gitOut(["rev-parse", "--short", "HEAD"])).trim() ||
             undefined;
         const worktrees: Array<{ path: string; branch?: string; head?: string }> = [];
@@ -97,9 +208,7 @@ export class VcsService {
                 cur = undefined;
             }
         };
-        for (const line of (await gitOut(["worktree", "list", "--porcelain"]))
-            .split(/\r?\n/u)
-            .map((l) => l.trim())) {
+        for (const line of worktreeOut.split(/\r?\n/u).map((l) => l.trim())) {
             if (!line) flush();
             else if (line.startsWith("worktree ")) {
                 flush();
@@ -114,9 +223,7 @@ export class VcsService {
         flush();
         const branches: C.VcsBranchInfo[] = [];
         const seenLocal = new Set<string>();
-        for (const line of (
-            await gitOut(["for-each-ref", "--format=%(refname:short)\t%(HEAD)", "refs/heads"])
-        ).split(/\r?\n/u)) {
+        for (const line of localRefsOut.split(/\r?\n/u)) {
             const [name, headFlag] = line.split("\t");
             if (!name?.trim()) continue;
             seenLocal.add(name);
@@ -129,11 +236,7 @@ export class VcsService {
         }
         if (currentBranch && !seenLocal.has(currentBranch))
             branches.unshift({ name: currentBranch, current: true, remote: false });
-        for (const name of (
-            await gitOut(["for-each-ref", "--format=%(refname:short)", "refs/remotes"])
-        )
-            .split(/\r?\n/u)
-            .map((s) => s.trim()))
+        for (const name of remoteRefsOut.split(/\r?\n/u).map((s) => s.trim()))
             if (name && !name.endsWith("/HEAD"))
                 branches.push({ name, current: false, remote: true });
         return {
@@ -142,7 +245,7 @@ export class VcsService {
             ...compactObj({
                 currentBranch,
                 worktrees: worktrees.length ? worktrees : undefined,
-                ...(await this.getAheadBehind(workPath)),
+                ...aheadBehind,
             }),
         };
     }
@@ -180,6 +283,8 @@ export class VcsService {
             const safeBranch = G.validateGitRefName("branch", branch);
             await this.#git(repoPath, ["push", "-u", "origin", safeBranch]);
             return { ok: true, summary: `Pushed branch "${safeBranch}" to origin.` };
+        } finally {
+            this.invalidateStatusCache(repoPath);
         }
     }
     async createPullRequest(
@@ -236,36 +341,48 @@ export class VcsService {
             ? G.validateGitRefName("baseRef", options.baseRef)
             : undefined;
         await this.#requireRepo(workPath);
-        await this.#git(
-            workPath,
-            options?.create
-                ? ["checkout", "-b", safeBranch, ...(safeBase ? [safeBase] : [])]
-                : ["checkout", safeBranch],
-        );
-        return { branch: safeBranch, created: options?.create === true };
+        try {
+            await this.#git(
+                workPath,
+                options?.create
+                    ? ["checkout", "-b", safeBranch, ...(safeBase ? [safeBase] : [])]
+                    : ["checkout", safeBranch],
+            );
+            return { branch: safeBranch, created: options?.create === true };
+        } finally {
+            this.invalidateStatusCache(workPath);
+        }
     }
     async initRepo(targetDir: string): Promise<{ path: string; initialized: boolean }> {
         const resolved = this.#remote ? targetDir : resolve(targetDir);
         if (!this.#remote) await mkdir(resolved, { recursive: true });
-        await this.#git(resolved, ["init"]);
-        return { path: resolved, initialized: true };
+        try {
+            await this.#git(resolved, ["init"]);
+            return { path: resolved, initialized: true };
+        } finally {
+            this.invalidateStatusCache(resolved);
+        }
     }
     async cloneRepo(url: string, targetDir: string): Promise<{ path: string; url: string }> {
         const safeUrl = G.validateGitCloneUrl(url);
         const resolved = this.#remote ? targetDir : resolve(targetDir);
-        if (this.#remote) {
-            await this.#git(dirname(resolved), ["clone", "--", safeUrl, resolved]);
+        try {
+            if (this.#remote) {
+                await this.#git(dirname(resolved), ["clone", "--", safeUrl, resolved]);
+                return { path: resolved, url: safeUrl };
+            }
+            const parent = dirname(resolved);
+            await mkdir(parent, { recursive: true });
+            await execFileAsync(this.#gitBin, ["clone", "--", safeUrl, resolved], {
+                cwd: parent,
+                env: { ...process.env, GIT_TERMINAL_PROMPT: "0" },
+                timeout: Math.max(this.#timeoutMs, 120_000),
+                maxBuffer: MAX_GIT_BUFFER_BYTES,
+            });
             return { path: resolved, url: safeUrl };
+        } finally {
+            this.invalidateStatusCache(resolved);
         }
-        const parent = dirname(resolved);
-        await mkdir(parent, { recursive: true });
-        await execFileAsync(this.#gitBin, ["clone", "--", safeUrl, resolved], {
-            cwd: parent,
-            env: { ...process.env, GIT_TERMINAL_PROMPT: "0" },
-            timeout: Math.max(this.#timeoutMs, 120_000),
-            maxBuffer: MAX_GIT_BUFFER_BYTES,
-        });
-        return { path: resolved, url: safeUrl };
     }
     async getWorkingDiff(
         repoPath: string,
@@ -421,55 +538,71 @@ export class VcsService {
     }
     async stageChanges(repoPath: string, paths?: readonly string[]): Promise<C.VcsMutationResult> {
         await this.#requireRepo(repoPath);
-        if (!paths?.length) {
-            await this.#git(repoPath, ["add", "-A"]);
-            return { ok: true, summary: "Staged all changes." };
+        try {
+            if (!paths?.length) {
+                await this.#git(repoPath, ["add", "-A"]);
+                return { ok: true, summary: "Staged all changes." };
+            }
+            const safe = this.#validatePathsInRepo(repoPath, paths, false);
+            await this.#git(repoPath, ["add", "--", ...safe]);
+            return { ok: true, summary: `Staged ${safe.length} file(s).` };
+        } finally {
+            this.invalidateStatusCache(repoPath);
         }
-        const safe = this.#validatePathsInRepo(repoPath, paths, false);
-        await this.#git(repoPath, ["add", "--", ...safe]);
-        return { ok: true, summary: `Staged ${safe.length} file(s).` };
     }
     async unstageChanges(
         repoPath: string,
         paths?: readonly string[],
     ): Promise<C.VcsMutationResult> {
         await this.#requireRepo(repoPath);
-        const hasHead = await this.#hasHead(repoPath);
-        if (!paths?.length) {
-            if (hasHead) await this.#git(repoPath, ["reset", "HEAD"]);
-            else
-                await this.#git(repoPath, ["rm", "--cached", "-r", "--", "."]).catch(
-                    () => undefined,
-                );
-            return { ok: true, summary: "Unstaged all changes." };
+        try {
+            const hasHead = await this.#hasHead(repoPath);
+            if (!paths?.length) {
+                if (hasHead) await this.#git(repoPath, ["reset", "HEAD"]);
+                else
+                    await this.#git(repoPath, ["rm", "--cached", "-r", "--", "."]).catch(
+                        () => undefined,
+                    );
+                return { ok: true, summary: "Unstaged all changes." };
+            }
+            const safe = this.#validatePathsInRepo(repoPath, paths, false);
+            await this.#git(
+                repoPath,
+                hasHead
+                    ? ["reset", "HEAD", "--", ...safe]
+                    : ["rm", "--cached", "-r", "--", ...safe],
+            );
+            return { ok: true, summary: `Unstaged ${safe.length} file(s).` };
+        } finally {
+            this.invalidateStatusCache(repoPath);
         }
-        const safe = this.#validatePathsInRepo(repoPath, paths, false);
-        await this.#git(
-            repoPath,
-            hasHead ? ["reset", "HEAD", "--", ...safe] : ["rm", "--cached", "-r", "--", ...safe],
-        );
-        return { ok: true, summary: `Unstaged ${safe.length} file(s).` };
     }
     async discardChanges(repoPath: string, paths: readonly string[]): Promise<C.VcsMutationResult> {
         await this.#requireRepo(repoPath);
         const safe = this.#validatePathsInRepo(repoPath, paths, true);
-        const tracked = (
-            await this.#git(repoPath, ["ls-files", "-z", "--", ...safe]).catch(() => ({
-                stdout: "",
-            }))
-        ).stdout
-            .split("\0")
-            .filter(Boolean);
-        const trackedSet = new Set(tracked);
-        const trackedTargets = safe.filter(
-            (p) => trackedSet.has(p) || tracked.some((f) => f.startsWith(`${p}/`)),
-        );
-        const untrackedTargets = safe.filter((p) => !trackedTargets.includes(p));
-        if (trackedTargets.length)
-            await this.#git(repoPath, ["checkout", "--", ...trackedTargets]).catch(() => undefined);
-        if (untrackedTargets.length)
-            await this.#git(repoPath, ["clean", "-fd", "--", ...untrackedTargets]);
-        return { ok: true, summary: `Discarded changes for ${safe.length} path(s).` };
+        try {
+            const tracked = (
+                await this.#git(repoPath, ["ls-files", "-z", "--", ...safe]).catch(() => ({
+                    stdout: "",
+                }))
+            ).stdout
+                .split("\0")
+                .filter(Boolean);
+            const trackedSet = new Set(tracked);
+            const trackedTargets = safe.filter(
+                (p) => trackedSet.has(p) || tracked.some((f) => f.startsWith(`${p}/`)),
+            );
+            const untrackedTargets = safe.filter((p) => !trackedTargets.includes(p));
+            if (trackedTargets.length)
+                await this.#git(repoPath, ["checkout", "--", ...trackedTargets]).catch(
+                    () => undefined,
+                );
+            if (untrackedTargets.length)
+                await this.#git(repoPath, ["clean", "-fd", "--", ...untrackedTargets]);
+            return { ok: true, summary: `Discarded changes for ${safe.length} path(s).` };
+        } finally {
+            this.invalidateStatusCache(repoPath);
+        }
     }
     async commitChanges(
         repoPath: string,
@@ -479,26 +612,35 @@ export class VcsService {
         await this.#requireRepo(repoPath);
         const trimmed = typeof message === "string" ? message.trim() : "";
         if (!trimmed) throw new Error("Commit message must not be empty.");
-        if (stageAll) await this.#git(repoPath, ["add", "-A"]);
-        await this.#git(repoPath, ["commit", "-m", trimmed]);
-        const commitHash =
-            (await this.#git(repoPath, ["rev-parse", "--short", "HEAD"])).stdout.trim() ||
-            undefined;
-        const firstLine = trimmed.split(/\r?\n/u)[0] ?? trimmed;
-        return {
-            ok: true,
-            summary: commitHash
-                ? `Committed ${commitHash}: ${firstLine}`
-                : `Committed: ${firstLine}`,
-            ...compactObj({ commitHash }),
-        };
+        try {
+            if (stageAll) await this.#git(repoPath, ["add", "-A"]);
+            await this.#git(repoPath, ["commit", "-m", trimmed]);
+            const commitHash =
+                (await this.#git(repoPath, ["rev-parse", "--short", "HEAD"])).stdout.trim() ||
+                undefined;
+            const firstLine = trimmed.split(/\r?\n/u)[0] ?? trimmed;
+            return {
+                ok: true,
+                summary: commitHash
+                    ? `Committed ${commitHash}: ${firstLine}`
+                    : `Committed: ${firstLine}`,
+                ...compactObj({ commitHash }),
+            };
+        } finally {
+            this.invalidateStatusCache(repoPath);
+        }
     }
-    fetchQuiet = async (repoPath: string): Promise<boolean> =>
-        (await this.isGitRepo(repoPath)) &&
-        this.#git(repoPath, ["fetch", "--quiet"]).then(
-            () => true,
-            () => false,
-        );
+    fetchQuiet = async (repoPath: string): Promise<boolean> => {
+        if (!(await this.isGitRepo(repoPath))) return false;
+        try {
+            return await this.#git(repoPath, ["fetch", "--quiet"]).then(
+                () => true,
+                () => false,
+            );
+        } finally {
+            this.invalidateStatusCache(repoPath);
+        }
+    };
     async checkPullRequestMerged(
         repoPath: string,
         prUrl: string,

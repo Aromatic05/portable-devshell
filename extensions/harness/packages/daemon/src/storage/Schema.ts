@@ -25,6 +25,7 @@ export const GLOBAL_SETTINGS_ROW_ID = "default";
 export const DEFAULT_THREAD_DETAIL_ITEM_LIMIT = 60;
 export const MIGRATION_DRIVER_GLOBAL_DEFAULTS_V1 = "migrated_driver_global_defaults_v1";
 export const MAX_TOOL_CALL_OUTPUT_BYTES = 512 * 1024;
+export const SNAPSHOT_TOOL_CALL_OUTPUT_MAX_CHARS = 16 * 1024;
 const TOOL_OUTPUT_HEAD_BYTES = 64 * 1024;
 const TOOL_OUTPUT_TRUNCATION_MARKER =
     "\n... [tool output truncated to stay within 512KB cap] ...\n";
@@ -62,6 +63,20 @@ export function stripDiffSummaryPatch(item: C.StepItem): C.StepItem {
     return {
         ...item,
         files: item.files.map(({ path, additions, deletions }) => ({ path, additions, deletions })),
+    };
+}
+export function slimSnapshotToolCallOutput(item: C.StepItem): C.StepItem {
+    if (
+        item.kind !== "tool_call" ||
+        item.status === "running" ||
+        typeof item.output !== "string" ||
+        item.output.length <= SNAPSHOT_TOOL_CALL_OUTPUT_MAX_CHARS
+    ) {
+        return item;
+    }
+    return {
+        ...item,
+        output: `${item.output.slice(0, SNAPSHOT_TOOL_CALL_OUTPUT_MAX_CHARS)}\n... [truncated: ${item.output.length} chars — expand to load full output]`,
     };
 }
 export function extractItemIndexText(item: C.StepItem): string {
@@ -337,6 +352,7 @@ CREATE TABLE IF NOT EXISTS queued_turns (id TEXT PRIMARY KEY, thread_id TEXT NOT
 CREATE INDEX IF NOT EXISTS idx_queued_turns_thread ON queued_turns(thread_id, started_at);
 CREATE TABLE IF NOT EXISTS items (id TEXT PRIMARY KEY, thread_id TEXT NOT NULL, turn_id TEXT, seq INTEGER NOT NULL, kind TEXT NOT NULL, payload_json TEXT NOT NULL, created_at TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS idx_items_thread_seq ON items(thread_id, seq);
+CREATE INDEX IF NOT EXISTS idx_items_thread_kind_seq ON items(thread_id, kind, seq);
 CREATE TABLE IF NOT EXISTS approvals (id TEXT PRIMARY KEY, thread_id TEXT NOT NULL, thread_path TEXT NOT NULL, turn_id TEXT, source TEXT NOT NULL, tool_name TEXT NOT NULL, summary TEXT NOT NULL, input_json TEXT, suggested_rule_json TEXT, status TEXT NOT NULL, decision TEXT, reason TEXT, created_at TEXT NOT NULL, resolved_at TEXT);
 CREATE INDEX IF NOT EXISTS idx_approvals_status ON approvals(status);
 CREATE INDEX IF NOT EXISTS idx_approvals_thread ON approvals(thread_id, status);

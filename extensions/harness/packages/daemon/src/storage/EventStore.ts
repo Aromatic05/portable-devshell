@@ -88,7 +88,11 @@ export class EventStore {
     }
     appendEvent(event: C.HarnessEvent, scope: Log.EventScope = {}): C.StoredEventEnvelope {
         const ts = new Date().toISOString();
-        const derived = Log.deriveEventScope(event, scope);
+        const normalizedEvent: C.HarnessEvent =
+            event.type === "item.appended" && event.item.kind === "diff_summary"
+                ? { ...event, item: S.stripDiffSummaryPatch(event.item) }
+                : event;
+        const derived = Log.deriveEventScope(normalizedEvent, scope);
         let env!: C.StoredEventEnvelope;
         this.#db.tx(() => {
             const seq = this.#seq + 1;
@@ -97,7 +101,7 @@ export class EventStore {
                 eventLogId: this.#eventLogId,
                 timestamp: ts,
                 ...compactObj({ ...derived }),
-                event,
+                event: normalizedEvent,
             };
             this.#db.run(
                 "INSERT INTO events (seq, event_log_id, timestamp, project_id, sid, thread_id, event_type, payload) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
@@ -107,11 +111,11 @@ export class EventStore {
                 env.projectId ?? null,
                 env.sid ?? null,
                 env.threadId ?? null,
-                event.type,
-                JSON.stringify(event),
+                normalizedEvent.type,
+                JSON.stringify(normalizedEvent),
             );
             this.#db.setMeta("last_seq", String(seq));
-            applyProjection(this.#db, event, env);
+            applyProjection(this.#db, normalizedEvent, env);
             this.#seq = seq;
         });
         if (this.#maxEvents > 0 && this.#seq % 1000 === 0) {
@@ -200,7 +204,7 @@ export class EventStore {
                 pendingHandoff && !thread.pendingHandoff ? { ...thread, pendingHandoff } : thread,
             turns: this.listTurns(threadId),
             queuedTurns: this.listQueuedTurns(threadId),
-            items: page.items,
+            items: page.items.map(S.slimSnapshotToolCallOutput),
             children: this.listChildThreads(threadId),
             pendingApprovals: this.listPendingApprovals(threadId),
             pendingQuestions: this.listPendingQuestions(threadId),
@@ -283,12 +287,16 @@ export class EventStore {
             [["thread_id", tid]],
             "started_at ASC, rowid ASC",
         );
-    getItem = (id: string) =>
-        this.#jsonRow<C.StepItem>(
+    getItem = (id: string): C.StepItem | undefined => {
+        const item = this.#jsonRow<C.StepItem>(
             "SELECT payload_json FROM items WHERE id = ?",
             "payload_json",
             id,
         );
+        return item ? S.stripDiffSummaryPatch(item) : undefined;
+    };
+    getLatestItem = (tid: string): C.StepItem | undefined => Repo.getLatestItemRepo(this.#db, tid);
+    listActivityItems = (tid: string): C.StepItem[] => Repo.listActivityItemsRepo(this.#db, tid);
     listItems = (tid: string): C.StepItem[] =>
         this.#db
             .all(
