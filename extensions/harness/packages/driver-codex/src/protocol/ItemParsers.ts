@@ -1,11 +1,7 @@
 import type * as C from "@portable-devshell/harness-contracts";
 import * as Core from "@portable-devshell/harness-driver-core";
 
-import {
-    asRec,
-    CODEX_DEFAULT_MODEL_DESCRIPTORS,
-    CODEX_REASONING_LEVELS,
-} from "../process/WarmHandle.js";
+import { asRec, CODEX_REASONING_LEVELS } from "../process/WarmHandle.js";
 const {
     asBoolean,
     asOptionalString,
@@ -433,7 +429,7 @@ export function buildCodexModelDescriptors(
     const out: C.ModelDescriptor[] = [];
     const seen = new Set<string>();
     const hasDef = discovered.some((m) => m.isDefault === true);
-    for (const m of discovered.length ? discovered : CODEX_DEFAULT_MODEL_DESCRIPTORS) {
+    for (const m of discovered) {
         if (!m.id || seen.has(m.id)) continue;
         seen.add(m.id);
         out.push(!hasDef && m.id === defaultModel ? { ...m, isDefault: true } : m);
@@ -444,7 +440,6 @@ export function buildCodexModelDescriptors(
         seen.add(id);
         out.push({
             id,
-            contextWindow: Core.inferModelContextWindow(id),
             reasoningLevels: CODEX_REASONING_LEVELS,
             supportsVision: true,
         });

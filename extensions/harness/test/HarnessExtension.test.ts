@@ -149,9 +149,9 @@ test("devshell-extension.json declares capabilities and web points without tui.p
 test("HarnessDaemonSupervisor lazy-starts once, passes token & vault via env only, filters env", async () => {
     activeFake = makeFakeProc({ healthDelayMs: 40 });
     const envStr =
-        "ANTHROPIC_API_KEY=sk-ant-test|DEVSHELL_CONTROL_TOKEN=ctrl-tok-123|DEVSHELL_CONTROL_URL=http://127.0.0.1:4321|GEMINI_API_KEY=gem-test|HOME=/home/tester|HTTPS_PROXY=http://127.0.0.1:7890|HTTP_PROXY=http://127.0.0.1:7890|NO_PROXY=localhost,127.0.0.1|OPENAI_API_KEY=sk-openai-test|PATH=/usr/bin:/bin|PORTABLE_DEVSHELL_HOME=/tmp/devshell-home|SSH_AUTH_SOCK=/tmp/ssh.sock|TMPDIR=/tmp|XDG_CONFIG_HOME=/home/tester/.config|XDG_DATA_HOME=/home/tester/.local/share|XDG_RUNTIME_DIR=/run/user/1000";
+        "ANTHROPIC_API_KEY=sk-ant-test|DEVSHELL_CONTROL_TOKEN=ctrl-tok-123|DEVSHELL_CONTROL_URL=http://127.0.0.1:4321|GEMINI_API_KEY=gem-test|HOME=/home/tester|HTTPS_PROXY=http://127.0.0.1:7890|HTTP_PROXY=http://127.0.0.1:7890|NO_PROXY=localhost,127.0.0.1|PATH=/usr/bin:/bin|PORTABLE_DEVSHELL_HOME=/tmp/devshell-home|SSH_AUTH_SOCK=/tmp/ssh.sock|TMPDIR=/tmp|XDG_CONFIG_HOME=/home/tester/.config|XDG_DATA_HOME=/home/tester/.local/share|XDG_RUNTIME_DIR=/run/user/1000";
     const allowedEnv = Object.fromEntries(envStr.split("|").map((s) => s.split("=")));
-    const [key, val] = ["AROMATIC_API_KEY", "sk-aromatic-vault"];
+    const [key, val] = ["OPENAI_API_KEY", "sk-openai-vault"];
     const metadata = JSON.parse(
         `{"bytes":17,"createdAtMs":1,"key":"${key}","persistence":"persistent","scope":"extension:harness","updatedAtMs":1,"visibility":"model-hidden"}`,
     );
@@ -176,7 +176,7 @@ test("HarnessDaemonSupervisor lazy-starts once, passes token & vault via env onl
     const tok = rec.input.environment?.[S.GATEWAY_TOKEN_ENV];
     ok(typeof tok === "string" && tok.length === 64 && (rec.boundPort ?? 0) > 0);
     eq(u1.href, `http://devshell:${tok}@127.0.0.1:${rec.boundPort}/`);
-    const expEnv = { ...allowedEnv, AROMATIC_API_KEY: val, DEVSHELL_HARNESS_GATEWAY_TOKEN: tok };
+    const expEnv = { ...allowedEnv, OPENAI_API_KEY: val, DEVSHELL_HARNESS_GATEWAY_TOKEN: tok };
     deq(rec.input.environment, expEnv);
 
     const st = sup.status();

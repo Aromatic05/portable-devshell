@@ -11,7 +11,6 @@ import { ControlIpcConnector } from "@portable-devshell/harness-bridge-devshell"
 import type { DriverStatusEntry } from "@portable-devshell/harness-contracts";
 import { compactObj, formatErrorMessage } from "@portable-devshell/harness-driver-core";
 
-import { seedDemoWorkspace } from "./DemoSeed.js";
 import { HarnessOrchestrator } from "./orchestrator/Orchestrator.js";
 import {
     isProcessAlive,
@@ -45,7 +44,6 @@ export interface DaemonCliOptions {
     readonly tokenFromEnv: boolean;
     readonly controlUrl?: string;
     readonly controlToken?: string;
-    readonly seedDemo: boolean;
     readonly openBrowser: boolean;
     readonly watchStdin: boolean;
     readonly jsonReady: boolean;
@@ -81,7 +79,6 @@ export function parseDaemonCliArgs(
         tokenFromEnv: Boolean(env.DEVSHELL_HARNESS_GATEWAY_TOKEN),
         controlUrl: env.DEVSHELL_CONTROL_URL,
         controlToken: env.DEVSHELL_CONTROL_TOKEN,
-        seedDemo: false,
         openBrowser: false,
         watchStdin: false,
         jsonReady: false,
@@ -98,7 +95,6 @@ export function parseDaemonCliArgs(
     for (let i = hasSub ? 1 : 0; i < argv.length; i += 1) {
         const arg = argv[i]!;
         if (arg === "-h" || arg === "--help") s.command = "help";
-        else if (arg === "--seed-demo" || arg === "--demo") s.seedDemo = true;
         else if (arg === "--open") s.openBrowser = true;
         else if (arg === "--watch-stdin") s.watchStdin = true;
         else if (arg === "--json") s.jsonReady = true;
@@ -129,8 +125,6 @@ export async function startHarnessDaemon(options: DaemonCliOptions): Promise<Run
         dataDir: options.dataDir,
     });
     await orchestrator.start();
-    if (options.seedDemo && !store.listProjects().length)
-        await seedDemoWorkspace(orchestrator, store);
     const gatewayToken = options.gatewayToken ?? randomBytes(18).toString("base64url");
     const maxAttempts = options.portExplicit ? 1 : 20;
     let server: StartedHarnessDaemonServer | undefined;
@@ -232,7 +226,7 @@ async function runSubcommand(options: DaemonCliOptions): Promise<void> {
         void process.stdout.write(options.jsonReady ? `${JSON.stringify(json)}\n` : text);
     if (options.command === "help")
         return void process.stdout.write(
-            `Usage: devshell-harness [up|status|open|stop|doctor] [options]\n\nCommands:\n  up (default)   Start the DevShell Harness daemon & WebUI\n  status         Show running daemon status and WebUI URL\n  open           Open the authenticated WebUI URL in your browser\n  stop           Stop the running daemon cleanly\n  doctor         Check Node.js, node:sqlite, Control IPC, and installed CLIs\n\nOptions:\n  --host <host>           Bind host (default: 127.0.0.1)\n  --port <port>           Bind port (default: ${DEFAULT_HARNESS_PORT}, auto-increments if busy)\n  --data-dir <dir>        Data directory (default: ~/.devshell/extensions/harness)\n  --web-dist <dir>        WebUI static bundle directory\n  --demo, --seed-demo     Seed demo workspace when empty\n  --open                  Open WebUI in default browser on startup\n  --watch-stdin           Exit when stdin closes\n  --json                  Machine-readable single-line JSON output\n`,
+            `Usage: devshell-harness [up|status|open|stop|doctor] [options]\n\nCommands:\n  up (default)   Start the DevShell Harness daemon & WebUI\n  status         Show running daemon status and WebUI URL\n  open           Open the authenticated WebUI URL in your browser\n  stop           Stop the running daemon cleanly\n  doctor         Check Node.js, node:sqlite, Control IPC, and installed CLIs\n\nOptions:\n  --host <host>           Bind host (default: 127.0.0.1)\n  --port <port>           Bind port (default: ${DEFAULT_HARNESS_PORT}, auto-increments if busy)\n  --data-dir <dir>        Data directory (default: ~/.devshell/extensions/harness)\n  --web-dist <dir>        WebUI static bundle directory\n  --open                  Open WebUI in default browser on startup\n  --watch-stdin           Exit when stdin closes\n  --json                  Machine-readable single-line JSON output\n`,
         );
     if (options.command === "doctor") {
         const sqliteAvailable = await import("node:sqlite").then(

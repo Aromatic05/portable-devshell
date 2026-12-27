@@ -248,12 +248,6 @@ export function formatTimestamp(
     );
 }
 
-const isMock = (e: DriverStatusEntry) =>
-    e.config.apiProtocol === "mock" ||
-    (e.config.model ?? "").toLowerCase() === "native-mock" ||
-    e.config.id.toLowerCase().includes("mock") ||
-    e.config.name.toLowerCase() === "native mock";
-
 function driverPrio(e: DriverStatusEntry): number {
     const h = `${e.config.id} ${e.config.name} ${e.config.command ?? ""}`.toLowerCase();
     return h.includes("agy-acp") || h.includes("antigravity")
@@ -271,10 +265,8 @@ export function pickBestDefaultDriver(
     const best = (list: readonly DriverStatusEntry[]) =>
         [...list].sort((a, b) => driverPrio(a) - driverPrio(b))[0];
     return (
-        best(drivers.filter((d) => d.config.enabled && d.available && !isMock(d))) ??
-        best(drivers.filter((d) => d.config.enabled && !isMock(d))) ??
-        drivers.find((d) => d.config.enabled && d.available) ??
-        drivers.find((d) => d.config.enabled) ??
+        best(drivers.filter((d) => d.config.enabled && d.available)) ??
+        best(drivers.filter((d) => d.config.enabled)) ??
         drivers[0]
     );
 }

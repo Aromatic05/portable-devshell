@@ -38,7 +38,7 @@ const API_PROTOCOL_OPTS = mkOpts([
     ["openai-responses", "OpenAI Responses", "openai-responses (default)"],
     ["anthropic-messages", "Anthropic Messages", "anthropic-messages"],
     ["openai-chat", "OpenAI Chat Completions", "openai-chat"],
-    ["mock", "Mock Driver", "Local test protocol"],
+    ["google-gemini", "Google Gemini", "google-gemini"],
 ]);
 const withInherit = (
     opts: readonly PopoverMenuOption[],

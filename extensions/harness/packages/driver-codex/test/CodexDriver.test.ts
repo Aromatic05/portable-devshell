@@ -333,7 +333,7 @@ test("CodexDriver observes collabAgentToolCall native subagent items", async () 
 
 test("CodexDriver probe discovers paginated models, skills, configRequirements, and detects unauthenticated", async () => {
     const p1 = j(
-        '{"data":[{"model":"gpt-5.6-luna","displayName":"GPT-5.6 Luna","description":"Fast multimodal model","hidden":false,"isDefault":true,"defaultReasoningEffort":"high","supportedReasoningEfforts":[{"reasoningEffort":"low"},{"reasoningEffort":"medium"},{"reasoningEffort":"high"},{"reasoningEffort":"xhigh"},{"reasoningEffort":"max"}],"inputModalities":["text","image"]},{"model":"internal-hidden-model","displayName":"Hidden","hidden":true}],"nextCursor":"page-2"}',
+        '{"data":[{"model":"gpt-5.4","displayName":"GPT-5.4","description":"Fast multimodal model","hidden":false,"isDefault":true,"defaultReasoningEffort":"high","supportedReasoningEfforts":[{"reasoningEffort":"low"},{"reasoningEffort":"medium"},{"reasoningEffort":"high"},{"reasoningEffort":"xhigh"},{"reasoningEffort":"max"}],"inputModalities":["text","image"]},{"model":"internal-hidden-model","displayName":"Hidden","hidden":true}],"nextCursor":"page-2"}',
     );
     const p2 = j(
         '{"data":[{"model":"gpt-5.4-mini","displayName":"GPT-5.4 Mini","hidden":false,"defaultReasoningEffort":"medium","supportedReasoningEfforts":[{"reasoningEffort":"low"},{"reasoningEffort":"medium"}],"inputModalities":["text"]}],"nextCursor":null}',
@@ -360,7 +360,7 @@ test("CodexDriver probe discovers paginated models, skills, configRequirements, 
                 p.reply(
                     msg.id,
                     j(
-                        '{"config":{"model":"gpt-5.6-luna","model_provider":"openai","openai_base_url":null}}',
+                        '{"config":{"model":"gpt-5.4","model_provider":"openai","openai_base_url":null}}',
                     ),
                 );
             else if (m === "configRequirements/read")
@@ -401,7 +401,7 @@ test("CodexDriver probe discovers paginated models, skills, configRequirements, 
     deq(st.reasoningLevels, ["low", "medium", "high", "xhigh", "max"]);
     deq(
         (st.modelDescriptors ?? []).map((m) => m.id),
-        ["gpt-5.6-luna", "gpt-5.4-mini"],
+        ["gpt-5.4", "gpt-5.4-mini"],
     );
     const [m0, m1] = st.modelDescriptors ?? [];
     deq([m0?.isDefault, m0?.supportsVision, m1?.supportsVision], [true, true, false]);

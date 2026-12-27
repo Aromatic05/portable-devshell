@@ -4,7 +4,6 @@ import * as Core from "@portable-devshell/harness-driver-core";
 import * as E from "./ModelErrors.js";
 import { AnthropicMessagesChannel } from "./channel/AnthropicChannel.js";
 import { GoogleGeminiChannel } from "./channel/GoogleGeminiChannel.js";
-import { MockModelChannel } from "./channel/MockChannel.js";
 import { OpenAiResponsesChannel } from "./channel/OpenAiChannel.js";
 import type { CompiledMessage, FetchLike, ModelChannel } from "./channel/Types.js";
 import {
@@ -29,7 +28,6 @@ import {
     NATIVE_DRIVER_CAPABILITIES,
     NATIVE_MODES,
     NATIVE_REASONING_LEVELS,
-    NATIVE_SLASH_COMMANDS,
     parseModelsResponse,
     resolveApiKey,
 } from "./loop/ModelCatalog.js";
@@ -93,42 +91,36 @@ export class NativeDriver implements Core.EngineDriver {
             Core.DriverHealthStatus["status"],
             string,
             Core.DriverHealthStatus["auth"],
-        ] =
-            proto === "mock" || this.options.channelFactory
+        ] = this.options.channelFactory
+            ? [true, "ready", "Native custom model channel ready", undefined]
+            : !apiKey && !ep
+              ? [
+                    false,
+                    "error",
+                    `Missing API credentials for native protocol "${proto}"`,
+                    { status: "unauthenticated", label: proto },
+                ]
+              : !apiKey && ep
                 ? [
                       true,
-                      "ready",
-                      `Native ${proto === "mock" ? "mock" : "custom"} model channel ready`,
-                      undefined,
+                      local ? "ready" : "warning",
+                      `Native ${proto} ${local ? "local endpoint configured" : "endpoint configured without API key"}`,
+                      {
+                          status: local ? "unknown" : "unauthenticated",
+                          label: proto,
+                          endpoint: ep,
+                      },
                   ]
-                : !apiKey && !ep
-                  ? [
-                        false,
-                        "error",
-                        `Missing API credentials for native protocol "${proto}"`,
-                        { status: "unauthenticated", label: proto },
-                    ]
-                  : !apiKey && ep
-                    ? [
-                          true,
-                          local ? "ready" : "warning",
-                          `Native ${proto} ${local ? "local endpoint configured" : "endpoint configured without API key"}`,
-                          {
-                              status: local ? "unknown" : "unauthenticated",
-                              label: proto,
-                              endpoint: ep,
-                          },
-                      ]
-                    : [
-                          true,
-                          "ready",
-                          `Native ${proto} channel configured`,
-                          {
-                              status: "authenticated",
-                              label: proto,
-                              ...Core.compactObj({ endpoint: ep }),
-                          },
-                      ];
+                : [
+                      true,
+                      "ready",
+                      `Native ${proto} channel configured`,
+                      {
+                          status: "authenticated",
+                          label: proto,
+                          ...Core.compactObj({ endpoint: ep }),
+                      },
+                  ];
         return {
             installed: true,
             available,
@@ -138,7 +130,7 @@ export class NativeDriver implements Core.EngineDriver {
             modelDescriptors: descs,
             modes: NATIVE_MODES,
             reasoningLevels: NATIVE_REASONING_LEVELS,
-            commands: proto === "mock" ? NATIVE_SLASH_COMMANDS : [],
+            commands: [],
             ...Core.compactObj({ auth }),
         };
     }
@@ -148,7 +140,7 @@ export class NativeDriver implements Core.EngineDriver {
     ): Promise<readonly C.ModelDescriptor[]> {
         const proto = instance.apiProtocol ?? "openai-responses";
         const fallback = buildNativeModelDescriptors(instance);
-        if (proto === "mock" || signal?.aborted) return fallback;
+        if (signal?.aborted) return fallback;
         const clean = (
             instance.apiBaseUrl?.trim() ||
             (proto === "anthropic-messages"
@@ -254,10 +246,10 @@ export class NativeDriver implements Core.EngineDriver {
         systemPrompt?: string,
         signal?: AbortSignal,
     ) {
-        const proto = instance.apiProtocol ?? "openai-responses";
+        const model = defaultModelForInstance(instance);
         if (
             signal?.aborted ||
-            proto === "mock" ||
+            !model ||
             (!this.options.channelFactory &&
                 !resolveApiKey(instance, this.env) &&
                 !instance.apiBaseUrl)
@@ -271,7 +263,7 @@ export class NativeDriver implements Core.EngineDriver {
         try {
             let text = "";
             for await (const c of this.resolveChannel(instance).stream({
-                model: defaultModelForInstance(instance),
+                model,
                 messages,
                 tools: [],
                 reasoningEffort: "none",
@@ -316,6 +308,14 @@ export class NativeDriver implements Core.EngineDriver {
         instance: C.DriverInstanceConfig,
         ctx: Core.DriverTurnContext,
     ): Promise<Core.DriverTurnResult> {
+        if (ctx.signal.aborted) return { status: "aborted" };
+        const model = ctx.thread.model?.trim() || defaultModelForInstance(instance);
+        if (!model) {
+            return {
+                status: "failed",
+                error: `No model configured for native provider "${instance.name}" (${instance.id}). Select a model or configure one in provider settings.`,
+            };
+        }
         const runCtrl = new AbortController();
         const onAbort = () => runCtrl.abort(ctx.signal.reason);
         if (ctx.signal.aborted) runCtrl.abort(ctx.signal.reason);
@@ -324,7 +324,6 @@ export class NativeDriver implements Core.EngineDriver {
         const activeRun = { steerQueue: [] as string[], abortController: runCtrl };
         this.activeRuns.set(ctx.thread.id, activeRun);
         const maxSteps = this.options.maxSteps ?? 64;
-        const model = ctx.thread.model ?? defaultModelForInstance(instance);
         const ctxWin = ctx.thread.contextWindow ?? findKnownContextWindow(model);
         const profile: C.ApprovalProfile =
             ctx.approvalProfile ??
@@ -614,7 +613,6 @@ export class NativeDriver implements Core.EngineDriver {
     private resolveChannel(instance: C.DriverInstanceConfig): ModelChannel {
         if (this.options.channelFactory) return this.options.channelFactory(instance);
         const proto = instance.apiProtocol ?? "openai-responses";
-        if (proto === "mock") return new MockModelChannel();
         const shared = {
             baseUrl: instance.apiBaseUrl,
             apiKey: resolveApiKey(instance, this.env),

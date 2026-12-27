@@ -1,6 +1,7 @@
 import { mkdir, mkdtemp, readdir, readFile, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { describe, it } from "node:test";
 
 import type { DriverInstanceConfig, DriverStatusEntry } from "@portable-devshell/harness-contracts";
@@ -44,12 +45,15 @@ import {
 const ORDER = ["native-default", "codex-cli", "claude-cli", "agy-acp", "acp-generic"];
 
 describe("Provider Status, Driver Ordering, Usage Quota & Skill Scanner", () => {
-    it("1. Driver seeding (agy-acp), stock-mock upgrade, deterministic order, disabled reject, & real-driver preference", async (t) => {
+    it("1. Driver seeding (agy-acp), env protocol selection, legacy mock row migration, deterministic order, disabled reject, & driver preference", async (t) => {
         const dir = await mkdtemp(join(tmpdir(), "harness-prov-order-"));
         const dbPath = join(dir, "harness.db");
         const s1 = new EventStore({ dbPath, env: {} });
         const initCfgs = s1.listDriverConfigs();
-        eq(initCfgs[0]?.apiProtocol, "mock");
+        deq(
+            [initCfgs[0]?.apiProtocol, initCfgs[0]?.model, initCfgs[0]?.models],
+            ["openai-responses", undefined, undefined],
+        );
         deq(
             initCfgs.map((c) => c.id),
             ORDER,
@@ -57,13 +61,19 @@ describe("Provider Status, Driver Ordering, Usage Quota & Skill Scanner", () => 
         const agy = s1.getDriverConfig("agy-acp");
         ok(agy && agy.command === "agy" && agy.enabled && agy.args?.[0] === "acp");
         s1.close();
+        const gemStore = new EventStore({ dbPath: ":memory:", env: { GEMINI_API_KEY: "gem-key" } });
+        eq(gemStore.getDriverConfig("native-default")?.apiProtocol, "google-gemini");
+        eq(gemStore.getDriverConfig("native-default")?.model, undefined);
+        gemStore.close();
         const h = await createDaemonHarness(t, {
             dbPath,
             dataDir: join(dir, "data"),
-            env: { AROMATIC_API_KEY: "test-key" },
+            env: { ANTHROPIC_API_KEY: "test-key" },
         });
-        eq(h.cfg("native-default")?.apiProtocol, "openai-responses");
-        eq(h.cfg("native-default")?.name, "Native (Aromatic)");
+        eq(h.cfg("native-default")?.apiProtocol, "anthropic-messages");
+        eq(h.cfg("native-default")?.name, "Native Agent (Default)");
+        eq(h.cfg("native-default")?.model, undefined);
+        eq(h.cfg("native-default")?.models, undefined);
         eq(orderDriverConfigs([...h.store.listDriverConfigs()].reverse())[0]?.id, "native-default");
         deq(
             orderDriverStatuses([...(await h.orch.getDriverStatuses())].reverse()).map(
@@ -79,24 +89,27 @@ describe("Provider Status, Driver Ordering, Usage Quota & Skill Scanner", () => 
         const mkDef = (x: typeof h, p: string) =>
             x.run<{ threadId: string }>({ type: "thread.create", projectId: p });
         eq(h.th((await mkDef(h, pid)).threadId)?.driverInstanceId, "native-default");
-        const customDb = join(dir, "custom.db");
+        const customDb = join(dir, "legacy.db");
         const cs1 = new EventStore({ dbPath: customDb, env: {} });
-        cs1.upsertDriverConfig({
-            id: "native-default",
-            name: "My Custom Mock",
-            driver: "native",
-            enabled: true,
-            apiProtocol: "mock",
-            model: "native-mock",
-        });
         cs1.close();
-        const cs2 = new EventStore({ dbPath: customDb, env: { AROMATIC_API_KEY: "test-key" } });
+        const rawDb = new DatabaseSync(customDb);
+        rawDb.prepare("UPDATE drivers SET config_json = ? WHERE id = 'native-default'").run(
+            JSON.stringify({
+                id: "native-default",
+                name: "Legacy Custom Native",
+                driver: "native",
+                enabled: true,
+                apiProtocol: "mock",
+                model: "native-mock",
+                models: ["native-mock", "gpt-5.4"],
+            }),
+        );
+        rawDb.close();
+        const cs2 = new EventStore({ dbPath: customDb, env: { OPENAI_API_KEY: "test-key" } });
+        const migrated = cs2.getDriverConfig("native-default");
         deq(
-            [
-                cs2.getDriverConfig("native-default")?.name,
-                cs2.getDriverConfig("native-default")?.apiProtocol,
-            ],
-            ["My Custom Mock", "mock"],
+            [migrated?.name, migrated?.apiProtocol, migrated?.model, migrated?.models],
+            ["Legacy Custom Native", "openai-responses", undefined, ["gpt-5.4"]],
         );
         cs2.close();
         let codexOk = true;

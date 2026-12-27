@@ -6,7 +6,6 @@ export * from "./channels/ChannelManager.js";
 export * from "./channels/TelegramAdapter.js";
 export * from "./channels/WebhookAdapter.js";
 export * from "./Cli.js";
-export * from "./DemoSeed.js";
 export * from "./kernel/EventKernel.js";
 export * from "./kernel/Matcher.js";
 export * from "./kernel/ScheduleMath.js";

@@ -36,7 +36,6 @@ const apiProtocolE = z.enum([
     "anthropic-messages",
     "openai-chat",
     "google-gemini",
-    "mock",
 ]);
 const submodulesE = z.enum(["recursive", "top-level", "none"]);
 

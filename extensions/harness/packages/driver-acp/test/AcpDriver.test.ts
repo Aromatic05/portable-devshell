@@ -37,7 +37,6 @@ import {
     cleanupManagedAgyStrictAgents,
     ensureManagedAgyStrictAgent,
     extractAcpToolIdentity,
-    inferAgyModelContextWindow,
     parseAgyModelsOutput,
     parseAgyUsageJsonOutput,
     parseAgyUsageOutput,
@@ -79,11 +78,10 @@ const att = (
     size: number,
     ov: Partial<AttachmentRecord> = {},
 ): AttachmentRecord => ({ id, name, mimeType, size, ...ov });
-const md = (id: string, label: string, contextWindow: number, extra: Rec = {}) => ({
+const md = (id: string, label: string, extra: Rec = {}) => ({
     id,
     label,
     ...extra,
-    contextWindow,
     supportsVision: true,
 });
 const elicit = (id: string, message: string, properties?: Rec): ChainItem => ({
@@ -748,16 +746,16 @@ test("AcpDriver passive probe (--version only, strips creds), refreshModels, par
     deq(h.modelDescriptors, [{ id: "custom-fallback-low", defaultEffort: "low" }]);
     deq([calls[1]?.env?.GEMINI_API_KEY, calls[1]?.env?.AGY_ACCOUNT], [undefined, "personal"]);
     deq(await driver.refreshModels(inst), [
-        md("gemini-4-neon", "Gemini Neon", 1_000_000, {
+        md("gemini-4-neon", "Gemini Neon", {
             reasoningLevels: ["low", "medium", "high", "xhigh"],
             defaultEffort: "high",
             isDefault: true,
         }),
-        md("claude-opus-5-5", "Claude Opus 5.5", 200_000, {
+        md("claude-opus-5-5", "Claude Opus 5.5", {
             reasoningLevels: ["high", "max"],
             defaultEffort: "high",
         }),
-        md("orchestrator-neon", "Orchestrator (Neon)", 200_000),
+        md("orchestrator-neon", "Orchestrator (Neon)"),
         { id: "custom-fallback-low", defaultEffort: "low" },
     ]);
     deq(calls[2]?.args, ["models"]);
@@ -784,19 +782,12 @@ test("AcpDriver passive probe (--version only, strips creds), refreshModels, par
     match(rl.message ?? "", /429/u);
     ok(rl.backoffUntil);
     eq(Date.parse(rl.backoffUntil) - Date.parse(rl.checkedAt), 120_000);
-    for (const [m, w] of [
-        ["gemini-4-neon", 1_000_000],
-        ["claude-opus-5-5", 200_000],
-        ["gpt-5.4", 400_000],
-        ["orchestrator-neon", 200_000],
-    ] as const)
-        eq(inferAgyModelContextWindow(m), w);
     deq(
         parseAgyModelsOutput(
             "\rFetching available models...\rgemini-4-carbon-low   Gemini Carbon (Low)\n",
         ),
         [
-            md("gemini-4-carbon-low", "Gemini Carbon (Low)", 1_000_000, {
+            md("gemini-4-carbon-low", "Gemini Carbon (Low)", {
                 defaultEffort: "low",
                 reasoningLevels: ["low"],
                 isDefault: true,
@@ -809,9 +800,9 @@ test("AcpDriver passive probe (--version only, strips creds), refreshModels, par
     deq(
         expModels.map((m) => [m.id, m.label, m.contextWindow, m.supportsVision, m.isDefault]),
         [
-            ["claude-opus-5-5", "Claude Opus 5.5", 200_000, true, undefined],
-            ["gpt-5.4", "GPT-5.4", 400_000, true, true],
-            ["gemini-4-neon", "Gemini Neon", 1_000_000, true, undefined],
+            ["claude-opus-5-5", "Claude Opus 5.5", undefined, true, undefined],
+            ["gpt-5.4", "GPT-5.4", undefined, true, true],
+            ["gemini-4-neon", "Gemini Neon", undefined, true, undefined],
         ],
     );
     const noMark = parseAgyModelsOutput(
@@ -820,9 +811,9 @@ test("AcpDriver passive probe (--version only, strips creds), refreshModels, par
     deq(
         noMark.map((m) => [m.id, m.contextWindow, m.isDefault]),
         [
-            ["claude-sonnet-4-5", 200_000, true],
-            ["gpt-5.4", 400_000, undefined],
-            ["gemini-4-neon-high", 1_000_000, undefined],
+            ["claude-sonnet-4-5", undefined, true],
+            ["gpt-5.4", undefined, undefined],
+            ["gemini-4-neon-high", undefined, undefined],
         ],
     );
     const parsedU = parseAgyUsageOutput(

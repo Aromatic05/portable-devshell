@@ -22,20 +22,6 @@ export const CODEX_DEFAULT_SLASH_COMMANDS: readonly C.SlashCommandDescriptor[] =
         ["init", "Initialize repository instructions (AGENTS.md)"],
     ] as const
 ).map(([name, description]) => ({ name, description, source: "provider" }));
-export const CODEX_DEFAULT_MODEL_DESCRIPTORS: readonly C.ModelDescriptor[] = (
-    [
-        ["gpt-5.4", "GPT-5.4", 400_000],
-        ["gpt-5.3-codex", "GPT-5.3 Codex", 400_000],
-        ["o3", "o3", 200_000],
-    ] as const
-).map(([id, label, contextWindow]) => ({
-    id,
-    label,
-    contextWindow,
-    reasoningLevels: CODEX_REASONING_LEVELS,
-    defaultEffort: "medium",
-    supportsVision: true,
-}));
 export const CODEX_DRIVER_CAPABILITIES: C.DriverCapabilities = {
     streaming: true,
     thinking: true,

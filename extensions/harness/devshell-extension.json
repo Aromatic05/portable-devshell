@@ -10,12 +10,6 @@
   "secrets": {
     "slots": [
       {
-        "key": "AROMATIC_API_KEY",
-        "optional": true,
-        "visibility": "model-hidden",
-        "summary": "API key for Aromatic OpenAI Responses provider"
-      },
-      {
         "key": "OPENAI_API_KEY",
         "optional": true,
         "visibility": "model-hidden",

@@ -90,8 +90,6 @@ export const sanitizeWtName = (v: string): string =>
         .replace(/[^A-Za-z0-9._-]+/gu, "-")
         .replace(/^-+|-+$/gu, "")
         .slice(0, 48) || "agent";
-export const isMockDriver = (c: C.DriverInstanceConfig): boolean =>
-    c.apiProtocol === "mock" || c.model === "native-mock";
 export const remoteStdout = (res: { text: string; structured?: C.JsonValue }): string =>
     isRecord(res.structured) && typeof res.structured.stdout === "string"
         ? res.structured.stdout

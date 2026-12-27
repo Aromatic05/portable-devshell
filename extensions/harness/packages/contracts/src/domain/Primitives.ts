@@ -2,7 +2,7 @@ export type JsonObject = { [key: string]: JsonValue };
 export type JsonValue = string | number | boolean | null | JsonObject | JsonValue[];
 export type DriverKind = "native" | "claude" | "codex" | "acp";
 export type ApiProtocol =
-    "openai-responses" | "anthropic-messages" | "openai-chat" | "google-gemini" | "mock";
+    "openai-responses" | "anthropic-messages" | "openai-chat" | "google-gemini";
 export type ExecutionMode = "local-hybrid" | "devshell-strict" | "devshell-disabled";
 export type ToolDiscoveryMode = "progressive" | "eager";
 export type McpToolExposureMode = "eager" | "deferred" | "deferred-proxy";

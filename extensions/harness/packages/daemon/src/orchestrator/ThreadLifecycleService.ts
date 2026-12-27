@@ -31,11 +31,11 @@ export class ThreadLifecycleService {
     pickBestDriver(
         candidates: readonly C.DriverInstanceConfig[],
     ): C.DriverInstanceConfig | undefined {
-        const nonMock = candidates.filter((c) => !Q.isMockDriver(c));
         const byId = new Map(this.#rt.providerStatus.getStatuses().map((e) => [e.config.id, e]));
         return (
-            nonMock.find((c) => byId.get(c.id)?.available && byId.get(c.id)?.status === "ready") ??
-            nonMock.find((c) => byId.get(c.id)?.available) ??
+            candidates.find(
+                (c) => byId.get(c.id)?.available && byId.get(c.id)?.status === "ready",
+            ) ??
             candidates.find((c) => byId.get(c.id)?.available) ??
             candidates[0]
         );
@@ -891,11 +891,7 @@ export class ThreadLifecycleService {
         for (const c of store
             .listDriverConfigs()
             .filter((x) => x.enabled && !seen.has(x.id))
-            .sort(
-                (a, b) =>
-                    (Q.isMockDriver(a) ? 1 : 0) - (Q.isMockDriver(b) ? 1 : 0) ||
-                    (rank[a.driver] ?? 9) - (rank[b.driver] ?? 9),
-            ))
+            .sort((a, b) => (rank[a.driver] ?? 9) - (rank[b.driver] ?? 9)))
             add(c);
         return await Ops.generateLightweightText(
             kind,

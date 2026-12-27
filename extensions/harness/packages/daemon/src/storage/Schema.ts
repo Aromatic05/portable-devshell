@@ -266,52 +266,31 @@ export const orderDriverStatuses = (
 export function buildDefaultDriverConfigs(
     env: Readonly<Record<string, string | undefined>>,
 ): C.DriverInstanceConfig[] {
-    const base = { id: "native-default", driver: "native" as const, enabled: true };
-    const native: C.DriverInstanceConfig = env.AROMATIC_API_KEY?.trim()
-        ? {
-              ...base,
-              name: "Native (Aromatic)",
-              apiProtocol: "openai-responses",
-              envKeys: ["AROMATIC_API_KEY", "OPENAI_API_KEY"],
-              accountTag: "AR",
-              model: "deepseek-v4.1-flash",
-              models: [
-                  "deepseek-v4.1-flash",
-                  "gpt-5.6-luna",
-                  "gpt-6.2-sol",
-                  "gpt-6.3-astra",
-                  "k3.1-pro",
-                  "qwen4-max-preview",
-              ],
-              ...compactObj({ apiBaseUrl: env.AROMATIC_BASE_URL?.trim() || undefined }),
-          }
-        : env.OPENAI_API_KEY?.trim() || env.ANTHROPIC_API_KEY?.trim()
-          ? (() => {
-                const oa = Boolean(env.OPENAI_API_KEY?.trim());
-                return {
-                    ...base,
-                    name: "Native Agent (Default)",
-                    apiProtocol: oa
-                        ? ("openai-responses" as const)
-                        : ("anthropic-messages" as const),
-                    model: oa ? "gpt-5.4" : "claude-sonnet-4-6",
-                    models: oa
-                        ? ["gpt-5.4", "claude-sonnet-4-6", "native-mock"]
-                        : ["claude-sonnet-4-6", "gpt-5.4", "native-mock"],
-                    ...compactObj({
-                        apiBaseUrl:
-                            (oa ? env.OPENAI_BASE_URL : env.ANTHROPIC_BASE_URL)?.trim() ||
-                            undefined,
-                    }),
-                };
-            })()
-          : {
-                ...base,
-                name: "Native Agent (Default)",
-                apiProtocol: "mock",
-                model: "native-mock",
-                models: ["native-mock", "gpt-5.4", "claude-sonnet-4-6"],
-            };
+    const hasOpenAi = Boolean(env.OPENAI_API_KEY?.trim());
+    const hasAnthropic = Boolean(env.ANTHROPIC_API_KEY?.trim());
+    const hasGemini = Boolean(env.GEMINI_API_KEY?.trim() || env.GOOGLE_API_KEY?.trim());
+    const apiProtocol: C.ApiProtocol = hasOpenAi
+        ? "openai-responses"
+        : hasAnthropic
+          ? "anthropic-messages"
+          : hasGemini
+            ? "google-gemini"
+            : "openai-responses";
+    const apiBaseUrl =
+        (apiProtocol === "anthropic-messages"
+            ? env.ANTHROPIC_BASE_URL
+            : apiProtocol === "google-gemini"
+              ? env.GEMINI_BASE_URL
+              : env.OPENAI_BASE_URL
+        )?.trim() || undefined;
+    const native: C.DriverInstanceConfig = {
+        id: "native-default",
+        name: "Native Agent (Default)",
+        driver: "native",
+        enabled: true,
+        apiProtocol,
+        ...compactObj({ apiBaseUrl }),
+    };
     return [
         native,
         {

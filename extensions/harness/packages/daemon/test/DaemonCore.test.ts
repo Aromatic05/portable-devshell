@@ -15,7 +15,7 @@ import {
     type WsServerMessage,
 } from "@portable-devshell/harness-contracts";
 import { DriverCapabilityError } from "@portable-devshell/harness-driver-core";
-import { MockModelChannel, NativeDriver } from "@portable-devshell/harness-driver-native";
+import { NativeDriver } from "@portable-devshell/harness-driver-native";
 import { WebSocket } from "ws";
 
 import {
@@ -29,7 +29,6 @@ import {
     readRuntimeState,
     removeRuntimeState,
     resolveRuntimeStateDiscoveryDirs,
-    seedDemoWorkspace,
     validateHarnessCommand,
     writeRuntimeState,
 } from "../src/index.js";
@@ -65,9 +64,12 @@ describe("Daemon Core: Store, Turns, Streaming, Compaction, Questions & Transpor
         const s1 = new EventStore({ dbPath, env: {} });
         const logId = s1.eventLogId;
         const cfgs = s1.listDriverConfigs();
+        const nativeDef = cfgs.find((d) => d.id === "native-default");
         ok(
             logId.length > 0 &&
-                cfgs.some((d) => d.id === "native-default" && d.apiProtocol === "mock"),
+                nativeDef?.apiProtocol === "openai-responses" &&
+                nativeDef.model === undefined &&
+                nativeDef.models === undefined,
         );
         ok(cfgs.some((d) => d.id === "claude-cli") && cfgs.some((d) => d.id === "codex-cli"));
         ok(cfgs.some((d) => d.id === "acp-generic" && !d.enabled));
@@ -257,7 +259,12 @@ describe("Daemon Core: Store, Turns, Streaming, Compaction, Questions & Transpor
             ],
         });
         const { orch, store } = h;
-        store.updateGlobalSettings({ toolDiscoveryMode: "eager" });
+        store.upsertDriverConfig({ ...store.getDriverConfig("native-default")!, model: "gpt-5.4" });
+        store.updateGlobalSettings({
+            toolDiscoveryMode: "eager",
+            autoTitleEnabled: false,
+            suggestedNextPromptEnabled: false,
+        });
         const pid = await h.mkProj("TestProj");
         const { threadId: tid, path: tPath } = await h.mkThread(pid);
         await h.send(tid, "Save style guide");
@@ -631,7 +638,7 @@ describe("Daemon Core: Store, Turns, Streaming, Compaction, Questions & Transpor
                 name: "Temp",
                 driver: "native",
                 enabled,
-                apiProtocol: "mock",
+                apiProtocol: "openai-responses",
             });
         setTmp(true);
         const dRes = await h.send(tid, "turn-D", {
@@ -663,7 +670,7 @@ describe("Daemon Core: Store, Turns, Streaming, Compaction, Questions & Transpor
                 available: true,
                 installed: true,
                 status: "ready",
-                modelDescriptors: [{ id: "native-mock", contextWindow: 128_000, isDefault: true }],
+                modelDescriptors: [{ id: "gpt-5.4", contextWindow: 400_000, isDefault: true }],
             }),
         });
         const h = await createDaemonHarness(t, {
@@ -739,7 +746,7 @@ describe("Daemon Core: Store, Turns, Streaming, Compaction, Questions & Transpor
         const detail = await orch.getThreadDetail(tid);
         deq([detail?.availableCommands?.[0]?.name, detail?.planSteps], ["review", plan]);
         const th1 = h.th(tid)!;
-        deq([th1.contextWindow, th1.latestInputTokens, th1.latestCachedTokens], [128_000, 250, 50]);
+        deq([th1.contextWindow, th1.latestInputTokens, th1.latestCachedTokens], [400_000, 250, 50]);
         deq([th1.latestOutputTokens, th1.totalTokens], [30, 400]);
         const outD = wAll.list.filter(
             (e) =>
@@ -892,15 +899,21 @@ describe("Daemon Core: Store, Turns, Streaming, Compaction, Questions & Transpor
         deq([abortCancelled, store.getQuestion(aq.id)?.status], [true, "cancelled"]);
     });
 
-    it("8. Rollback capability honesty, hidden git ref checkpoint restore, & DemoSeed invariants", async (t) => {
+    it("8. Rollback capability honesty & hidden git ref checkpoint restore", async (t) => {
         const h = await createDaemonHarness(t, {
             drivers: [
-                new NativeDriver({ channelFactory: () => new MockModelChannel() }),
+                new NativeDriver({
+                    channelFactory: () =>
+                        createScriptedChannel([
+                            [{ type: "text_delta", delta: "ok" }, { type: "done" }],
+                        ]),
+                }),
                 createMockDriver("claude", { capabilities: { rollbackConversation: false } }),
             ],
             orchestrator: { vcs: new VcsService() },
         });
         const { orch, store } = h;
+        store.upsertDriverConfig({ ...store.getDriverConfig("native-default")!, model: "gpt-5.4" });
         const repoDir = join(h.tempDir, "repo");
         await initGitRepo(repoDir, { "app.txt": "version-1\n" });
         const pid = await h.mkProj("GitProj", repoDir);
@@ -937,18 +950,6 @@ describe("Daemon Core: Store, Turns, Streaming, Compaction, Questions & Transpor
             ],
             [true, "version-2-checkpointed\n", 1],
         );
-        const seed = await seedDemoWorkspace(orch, store);
-        ok(
-            seed.sid === "dm7k2m9p" &&
-                store.resolveActiveThreadByPath("/dm7k2m9p/main/claude-impl"),
-        );
-        eq(
-            store
-                .listItems(seed.claudeThreadId)
-                .find((i) => i.id === `approval-item:${seed.pendingApprovalId}`)?.seq,
-            6,
-        );
-        eq(store.getApproval(seed.pendingApprovalId)?.suggestedRule?.pattern, "pnpm *");
     });
 
     it("9. HTTP/WS/DevShell-RPC transport, SPA/proxy, /api/health, auth, hello_required, /rpc catch-up, & runtime.json/CLI", async (t) => {
@@ -973,6 +974,11 @@ describe("Daemon Core: Store, Turns, Streaming, Compaction, Questions & Transpor
         });
         t.after(() => rm(webDir, { recursive: true, force: true }));
         const { orch, store, dataDir, tempDir } = h;
+        store.upsertDriverConfig({ ...store.getDriverConfig("native-default")!, model: "gpt-5.4" });
+        store.updateGlobalSettings({
+            autoTitleEnabled: false,
+            suggestedNextPromptEnabled: false,
+        });
         const st = h.started!;
         for (const [p, hdr, sub] of [
             ["/", undefined, "Harness UI"],

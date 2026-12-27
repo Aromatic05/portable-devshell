@@ -42,7 +42,6 @@ import {
     OpenAiResponsesChannel,
     PARALLEL_SAFE_READ_ONLY_TOOLS,
     PLAN_MODE_READ_ONLY_TOOLS,
-    runReplayScenario,
     serializeReplayMetadata,
     StreamInterruptedError,
     summarizeForCompaction,
@@ -52,8 +51,8 @@ import {
     type ModelChannel,
     type ModelStreamChunk,
     type ModelStreamRequest,
-    type ReplayScenario,
 } from "../src/index.js";
+import { runReplayScenario, ScriptedModelChannel, type ReplayScenario } from "./TestChannel.js";
 
 const eq: typeof assert.equal = assert.equal;
 const deq: typeof assert.deepEqual = assert.deepEqual;
@@ -201,7 +200,8 @@ const mkInst = (ov: Partial<DriverInstanceConfig> = {}): DriverInstanceConfig =>
     name: "Native",
     driver: "native",
     enabled: true,
-    apiProtocol: "mock",
+    apiProtocol: "openai-responses",
+    model: "gpt-5.4",
     ...ov,
 });
 const mkTool = (
@@ -796,50 +796,74 @@ test("NativeDriver: abort mid-stream, approval denial, abort signal to approval,
     eq(second.res.assistantText, "Second run completed");
 });
 
-test("NativeDriver: mock mode, rollback, envKeys isolation, capabilities, modelDescriptors, and context windows", async () => {
+test("NativeDriver: custom channel, no-model fail-fast, rollback, envKeys isolation, capabilities, modelDescriptors, and context windows", async () => {
     for (const cap of ["planMode", "reasoningEffort", "availableCommands", "vision"] as const)
         eq(NATIVE_DRIVER_CAPABILITIES[cap], true);
-    const driver = new NativeDriver();
-    const mockInst = mkInst({ id: "native-mock", model: "mock-native-1" });
-    const thread = mkThread("thread-mock-1");
-    eq((await driver.probe(mockInst)).available, true);
-    eq(await driver.rollbackConversation(mockInst, thread, "turn-0"), true);
+    const seenReqs: ModelStreamRequest[] = [];
+    const scripted = new ScriptedModelChannel({
+        turns: [
+            [th("Planning read."), tc("call_1", "ds_file_read", { path: "README.md" }), DONE],
+            [td("Read README.md successfully."), DONE],
+            [th("Checking metadata."), td("Inspected."), DONE],
+        ],
+    });
+    const driver = new NativeDriver({
+        channelFactory: () => ({
+            async *stream(req) {
+                seenReqs.push(req);
+                yield* scripted.stream(req);
+            },
+        }),
+    });
+    const customInst = mkInst({ id: "native-custom", model: "gpt-5.4" });
+    const thread = mkThread("thread-custom-1", { model: "gpt-5.4" });
+    const probedCustom = await driver.probe(customInst);
+    eq(probedCustom.available, true);
+    deq(probedCustom.commands, []);
+    eq(await driver.rollbackConversation(customInst, thread, "turn-0"), true);
+
+    const noModelRes = await runTurn(
+        driver,
+        { thread: mkThread("thread-nomodel", { model: undefined }), inputText: "Hello" },
+        { model: undefined, models: undefined },
+    );
+    eq(noModelRes.res.status, "failed");
+    match(noModelRes.res.error ?? "", /No model configured for native provider/i);
+
     const echoExec = mkExec([readTool], async (_n, i) => ({
         output: `contents of ${JSON.stringify(i)}`,
     }));
-    const mockRun = await runTurn(
+    const toolRun = await runTurn(
         driver,
-        { thread, inputText: '/tool ds_file_read {"path":"README.md"}', toolExecutor: echoExec },
-        mockInst,
+        { thread, inputText: "Read README.md", toolExecutor: echoExec },
+        customInst,
     );
-    eq(mockRun.res.status, "completed");
-    match(mockRun.res.assistantText ?? "", /Tool result.*README\.md/s);
+    eq(toolRun.res.status, "completed");
+    eq(toolRun.res.assistantText, "Read README.md successfully.");
     ok(
-        mockRun.events.some((e) => e.type === "tool_start") &&
-            mockRun.events.some((e) => e.type === "tool_end"),
+        toolRun.events.some((e) => e.type === "tool_start") &&
+            toolRun.events.some((e) => e.type === "tool_end"),
     );
     const metaRun = await runTurn(
         driver,
         {
-            thread: mkThread("thread-meta", { model: "native-mock" }),
+            thread: mkThread("thread-meta", { model: "gpt-5.4" }),
             inputText: "Inspect log",
             approvalProfile: "workspace-auto",
             reasoningEffort: "high",
             attachments: [att("att-log", "error.log", "text/plain", 512)],
         },
-        { model: "native-mock" },
+        { model: "gpt-5.4" },
     );
     eq(metaRun.res.status, "completed");
-    assertAll(metaRun.res.assistantText ?? "", [
-        /\[mode=workspace-auto, effort=high\]/,
-        /\[Attachments: error\.log \(text\/plain, 512 bytes\)\]/,
-    ]);
+    const lastReq = seenReqs[seenReqs.length - 1];
+    eq(lastReq?.approvalProfile, "workspace-auto");
+    eq(lastReq?.reasoningEffort, "high");
     match(
-        evOf(metaRun.events, "thinking_delta")
-            .map((e) => e.delta)
-            .join(""),
-        /\[mode=workspace-auto, effort=high\]/,
+        lastReq?.messages.find((m) => m.role === "user")?.content ?? "",
+        /\[Attachments: error\.log \(text\/plain, 512 bytes\)\]/,
     );
+
     const envDrv = new NativeDriver({
         env: { OPENAI_API_KEY: "ambient-openai", ANTHROPIC_API_KEY: "ambient-anthropic" },
     });
@@ -849,40 +873,54 @@ test("NativeDriver: mock mode, rollback, envKeys isolation, capabilities, modelD
     ] as const) {
         eq((await envDrv.probe(mkInst({ apiProtocol, envKeys: [key] }))).available, false);
     }
-    const h = await driver.probe(mkInst({ models: ["gpt-5.4", "my-local-qwen"] }));
+    const hEmpty = await envDrv.probe(
+        mkInst({
+            apiProtocol: "openai-responses",
+            model: undefined,
+            models: undefined,
+            extraEnv: { OPENAI_API_KEY: "k" },
+        }),
+    );
+    eq(hEmpty.available, true);
+    deq(hEmpty.modelDescriptors, []);
+    deq(hEmpty.models, []);
+    deq(hEmpty.commands, []);
+
+    const h = await envDrv.probe(
+        mkInst({
+            apiProtocol: "openai-responses",
+            model: undefined,
+            models: ["gpt-5.4", "my-local-qwen"],
+            extraEnv: { OPENAI_API_KEY: "k" },
+        }),
+    );
     eq(h.available, true);
     deq(h.modes, ["plan", "supervised", "workspace-auto", "full-auto"]);
     deq(h.reasoningLevels, ["none", "low", "medium", "high", "xhigh", "max"]);
+    deq(h.models, ["gpt-5.4", "my-local-qwen"]);
     const byId = new Map(h.modelDescriptors?.map((d) => [d.id, d]));
-    for (const [id, ctxWin, levels, def] of [
-        ["native-mock", 128_000, ["low", "medium", "high"], "medium"],
-        ["gpt-5.4", 400_000, ["low", "medium", "high", "xhigh"], "high"],
-        ["claude-sonnet-4-6", 200_000, ["none", "low", "medium", "high"], "medium"],
-    ] as const) {
-        eq(byId.get(id)?.contextWindow, ctxWin);
-        deq(byId.get(id)?.reasoningLevels, levels);
-        eq(byId.get(id)?.defaultEffort, def);
-    }
-    ok(byId.has("my-local-qwen") && h.models?.includes("my-local-qwen"));
+    eq(byId.get("gpt-5.4")?.contextWindow, 400_000);
+    eq(byId.get("my-local-qwen")?.contextWindow, undefined);
     for (const [m, w] of [
         ["gemini-2.5-pro", 1_000_000],
         ["google/gemini-3-flash", 1_000_000],
-        ["gpt-6", 400_000],
-        ["gpt-6-mini", 400_000],
+        ["gpt-5.4", 400_000],
+        ["gpt-6", undefined],
         ["deepseek-chat", 128_000],
         ["deepseek/deepseek-reasoner", 128_000],
         ["qwen3-coder", 128_000],
         ["qwen-2.5-72b", 128_000],
         ["kimi-k2.5", 262_144],
-        ["k3-preview", 262_144],
+        ["k3-preview", undefined],
         ["unknown-custom-model", undefined],
     ] as const)
         eq(findKnownContextWindow(m), w);
-    const probeModels = ["gpt-6", "deepseek-r1", "qwen3-coder", "kimi-k2", "gemini-2.5-pro"];
-    const hKnown = await driver.probe(
+    const probeModels = ["gpt-5.4", "deepseek-r1", "qwen3-coder", "kimi-k2", "gemini-2.5-pro"];
+    const hKnown = await envDrv.probe(
         mkInst({
             apiProtocol: "openai-responses",
             extraEnv: { OPENAI_API_KEY: "k" },
+            model: undefined,
             models: probeModels,
         }),
     );
@@ -2243,7 +2281,10 @@ test("NativeDriver: Anthropic promptCacheExpiresAt, generateText, and ui_render 
         [genReqs[0]?.maxTokens, genReqs[0]?.reasoningEffort, genReqs[0]?.tools.length],
         [256, "none", 0],
     );
-    eq(await genDrv.generateText({ ...oai, apiProtocol: "mock" }, "Summarize"), undefined);
+    eq(
+        await genDrv.generateText({ ...oai, model: undefined, models: undefined }, "Summarize"),
+        undefined,
+    );
     eq(await new NativeDriver({ env: {} }).generateText(oai, "Summarize"), undefined);
     const errDrv = new NativeDriver({
         channelFactory: () => ({
@@ -2651,7 +2692,7 @@ test("Hardening: schema validation + scalar coercion, ds_file_edit changes appen
 
     // 2. formatFileOpsAppendix inspects input.changes and *** Rewrite File:
     const cmpDrv = new NativeDriver({ env: {} });
-    const cmp = await cmpDrv.compactConversation(mkInst({ apiProtocol: "mock" }), {
+    const cmp = await cmpDrv.compactConversation(mkInst({ apiProtocol: "openai-responses" }), {
         history: [
             tItem(
                 1,

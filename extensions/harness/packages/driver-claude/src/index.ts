@@ -2,7 +2,6 @@ export * from "./ClaudeDriver.js";
 export { hasClaudeManagedMcpConfig } from "./process/WarmHandle.js";
 export {
     buildClaudeStrictToolsWhitelist,
-    CLAUDE_DEFAULT_MODEL_DESCRIPTORS,
     CLAUDE_DEFAULT_SLASH_COMMANDS,
     CLAUDE_MODES,
     CLAUDE_REASONING_LEVELS,

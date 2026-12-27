@@ -12,7 +12,7 @@ import { DiffStdoutStream, TerminalScreenSession } from "./terminal/TerminalScre
 
 export const DEFAULT_HARNESS_URL = "http://127.0.0.1:17920";
 export const NO_RUNNING_DAEMON_MESSAGE =
-    "No running harness-daemon found. Start one with: pnpm harness:demo";
+    "No running harness-daemon found. Start one with: pnpm harness up";
 
 export interface HarnessTuiCliOptions {
     readonly url: string;

@@ -10,7 +10,6 @@ import * as Core from "@portable-devshell/harness-driver-core";
 import { pickRec, type TurnState } from "../process/WarmHandle.js";
 
 export const AGY_DEFAULT_MODES = ["default", "plan", "auto_edit", "auto"] as const;
-export const inferAgyModelContextWindow = Core.inferModelContextWindow;
 const AGY_USAGE_WIN: Readonly<Record<string, [C.UsageQuotaWindow["kind"], string, number]>> = {
     "5h": ["session", "Session", 300],
     weekly: ["weekly", "Weekly", 10_080],

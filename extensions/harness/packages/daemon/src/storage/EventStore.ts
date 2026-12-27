@@ -12,6 +12,44 @@ import { applyProjection, recoverInterruptedRuns } from "./ProjectionApplier.js"
 import * as Repo from "./Repositories.js";
 import * as S from "./Schema.js";
 const { decodeEntity, json, num, optJson, optStr, SCHEMAS, str } = S;
+const VALID_API_PROTOCOLS: ReadonlySet<string> = new Set<C.ApiProtocol>([
+    "openai-responses",
+    "anthropic-messages",
+    "openai-chat",
+    "google-gemini",
+]);
+const LEGACY_REMOVED_MODEL_RE = /^native[-_]mock$/iu;
+function sanitizeDriverConfig(raw: C.DriverInstanceConfig): {
+    config: C.DriverInstanceConfig;
+    changed: boolean;
+} {
+    let changed = false;
+    let apiProtocol = raw.apiProtocol;
+    if (apiProtocol !== undefined && !VALID_API_PROTOCOLS.has(apiProtocol)) {
+        apiProtocol = "openai-responses";
+        changed = true;
+    }
+    let model = raw.model;
+    if (model !== undefined && LEGACY_REMOVED_MODEL_RE.test(model.trim())) {
+        model = undefined;
+        changed = true;
+    }
+    let models = raw.models;
+    if (models?.some((m) => LEGACY_REMOVED_MODEL_RE.test(m.trim()))) {
+        const filtered = models.filter((m) => !LEGACY_REMOVED_MODEL_RE.test(m.trim()));
+        models = filtered.length ? filtered : undefined;
+        changed = true;
+    }
+    if (!changed) return { config: raw, changed: false };
+    const { apiProtocol: _p, model: _m, models: _ms, ...rest } = raw;
+    return {
+        config: {
+            ...rest,
+            ...compactObj({ apiProtocol, model, models }),
+        },
+        changed: true,
+    };
+}
 export class EventStore {
     readonly #db: S.SqlDb;
     readonly #maxEvents: number;
@@ -30,6 +68,7 @@ export class EventStore {
         this.#db = new S.SqlDb(raw);
         this.#db.initSchema();
         this.#loadMeta();
+        this.#sanitizeLegacyDrivers();
         this.#seedDefaultDrivers(options.env ?? process.env);
         this.#migrateBuiltinDriverGlobalDefaults();
     }
@@ -410,14 +449,18 @@ export class EventStore {
         S.orderDriverConfigs(
             this.#db
                 .all("SELECT config_json FROM drivers ORDER BY id ASC")
-                .map((r) => json<C.DriverInstanceConfig>(r.config_json)),
+                .map(
+                    (r) => sanitizeDriverConfig(json<C.DriverInstanceConfig>(r.config_json)).config,
+                ),
         );
-    getDriverConfig = (id: string) =>
-        this.#jsonRow<C.DriverInstanceConfig>(
+    getDriverConfig = (id: string) => {
+        const cfg = this.#jsonRow<C.DriverInstanceConfig>(
             "SELECT config_json FROM drivers WHERE id = ?",
             "config_json",
             id,
         );
+        return cfg ? sanitizeDriverConfig(cfg).config : undefined;
+    };
     upsertDriverConfig(config: C.DriverInstanceConfig): C.DriverInstanceConfig {
         this.#db.upsert("drivers", "id", {
             id: config.id,
@@ -586,6 +629,23 @@ export class EventStore {
             Array.isArray(parsed) ? parsed.filter((x): x is string => typeof x === "string") : [],
         );
     }
+    #sanitizeLegacyDrivers(): void {
+        const rows = this.#db.all("SELECT id, config_json FROM drivers");
+        const now = new Date().toISOString();
+        for (const r of rows) {
+            const id = str(r.id);
+            const raw = json<C.DriverInstanceConfig>(r.config_json);
+            const { config, changed } = sanitizeDriverConfig(raw);
+            if (changed) {
+                this.#db.run(
+                    "UPDATE drivers SET config_json = ?, updated_at = ? WHERE id = ?",
+                    JSON.stringify(config),
+                    now,
+                    id,
+                );
+            }
+        }
+    }
     #seedDefaultDrivers(env: Readonly<Record<string, string | undefined>>): void {
         const existing = new Set(this.#db.all("SELECT id FROM drivers").map((r) => str(r.id)));
         const deleted = this.#getDeletedBuiltins();
@@ -593,13 +653,17 @@ export class EventStore {
         for (const cfg of S.buildDefaultDriverConfigs(env)) {
             if (deleted.has(cfg.id)) continue;
             if (existing.has(cfg.id)) {
-                if (cfg.id === "native-default" && cfg.apiProtocol !== "mock") {
+                if (cfg.id === "native-default") {
                     const s = this.getDriverConfig("native-default");
                     if (
-                        s?.apiProtocol === "mock" &&
+                        s &&
+                        s.name === "Native Agent (Default)" &&
                         !s.apiBaseUrl &&
-                        (s.model === "native-mock" || !s.model) &&
-                        s.name === "Native Agent (Default)"
+                        !s.model &&
+                        !s.models?.length &&
+                        !s.envKeys?.length &&
+                        !s.extraEnv &&
+                        (s.apiProtocol !== cfg.apiProtocol || cfg.apiBaseUrl !== undefined)
                     )
                         this.#db.run(
                             "UPDATE drivers SET config_json = ?, updated_at = ? WHERE id = ?",

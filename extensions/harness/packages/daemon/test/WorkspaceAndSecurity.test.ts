@@ -18,7 +18,6 @@ import type {
     VcsStatusResponse,
 } from "@portable-devshell/harness-contracts";
 import {
-    MockModelChannel,
     NativeDriver,
     buildNativeSystemPrompt,
     type CompiledMessage,
@@ -42,6 +41,7 @@ import {
     createFakeControlClient,
     createFakeToolSurface,
     createMockDriver,
+    createScriptedChannel,
     deq,
     eq,
     getJson,
@@ -336,6 +336,7 @@ describe("Workspace, Security Invariants, MCP Bridge, Execution Modes, Locality 
             server: true,
         });
         const { orch, store, tempDir } = h;
+        store.upsertDriverConfig({ ...store.getDriverConfig("native-default")!, model: "gpt-5.4" });
         const mcpUrl = h.started!.mcpBridgeUrl;
         const sig = new AbortController().signal;
         const [projA, projB] = [
@@ -721,6 +722,7 @@ describe("Workspace, Security Invariants, MCP Bridge, Execution Modes, Locality 
             },
         });
         const { orch, store, tempDir } = h;
+        store.upsertDriverConfig({ ...store.getDriverConfig("native-default")!, model: "gpt-5.4" });
         const attached: ProjectAttachedEnvironment[] = [
             { instance: "gpu-box", workspace: "/data/ml", label: "GPU" },
         ];
@@ -923,8 +925,8 @@ describe("Workspace, Security Invariants, MCP Bridge, Execution Modes, Locality 
             name: "Native",
             driver: "native",
             enabled: true,
-            apiProtocol: "mock",
-            model: "native-mock",
+            apiProtocol: "openai-responses",
+            model: "gpt-5.4",
         };
         await new NativeDriver({ channelFactory: () => chan }).runTurn(ptcCfg, {
             thread: sampleTh,
@@ -1118,7 +1120,14 @@ describe("Workspace, Security Invariants, MCP Bridge, Execution Modes, Locality 
     it("6. VCS, Worktrees (B-7 & confinement), Diff (ignoreWhitespace, baseRef, mnemonicPrefix, comments), Mutations, Exec Guard & /terminal PTY", async (t) => {
         const tok = "vcs-pty-secret";
         const h = await createDaemonHarness(t, {
-            drivers: [new NativeDriver({ channelFactory: () => new MockModelChannel() })],
+            drivers: [
+                new NativeDriver({
+                    channelFactory: () =>
+                        createScriptedChannel([
+                            [{ type: "text_delta", delta: "ok" }, { type: "done" }],
+                        ]),
+                }),
+            ],
             server: { gatewayToken: tok },
         });
         const { orch, store, tempDir: dir, dataDir } = h;

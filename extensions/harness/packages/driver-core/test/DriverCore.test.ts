@@ -366,14 +366,15 @@ test("JSON guards, extended Driver contracts, and SharedUtils (PlanNormalizer, M
     eq(C.inferEffortFromModelId("gemini-4-neon-xhigh"), "xhigh");
     deq(C.stripEffortSuffix("gemini-4-neon-high"), { stem: "gemini-4-neon", effort: "high" });
     const rawM = j<K.ModelDescriptor[]>(
-        '[{"id":"gemini-4-neon-low","label":"Gemini Neon (Low)"},{"id":"gemini-4-neon-xhigh","label":"Gemini Neon (XHigh)","isDefault":true},{"id":"claude-sonnet-4-6","label":"Claude Sonnet 4.6"}]',
+        '[{"id":"gemini-4-neon-low","label":"Gemini Neon (Low)"},{"id":"gemini-4-neon-xhigh","label":"Gemini Neon (XHigh)","isDefault":true},{"id":"claude-sonnet-4-6","label":"Claude Sonnet 4.6","contextWindow":200000}]',
     );
     const folded = C.foldEffortSuffixedModels(rawM, { defaultSupportsVision: true });
     eq(folded.length, 2);
     const f0 = folded[0];
+    const f1 = folded[1];
     deq(
-        [f0.id, f0.label, f0.defaultEffort, f0.contextWindow, f0.isDefault],
-        ["gemini-4-neon", "Gemini Neon", "low", 1_000_000, true],
+        [f0.id, f0.label, f0.defaultEffort, f0.contextWindow, f0.isDefault, f1.contextWindow],
+        ["gemini-4-neon", "Gemini Neon", "low", undefined, true, 200_000],
     );
     deq(
         [f0.reasoningLevels, C.collectReasoningLevels(folded)],

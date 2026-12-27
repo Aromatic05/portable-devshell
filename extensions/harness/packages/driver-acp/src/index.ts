@@ -2,7 +2,6 @@ export { AcpDriver, type AcpDriverOptions } from "./AcpDriver.js";
 export {
     cleanupManagedAgyStrictAgents,
     ensureManagedAgyStrictAgent,
-    inferAgyModelContextWindow,
     parseAgyModelsOutput,
     parseAgyUsageJsonOutput,
     parseAgyUsageOutput,

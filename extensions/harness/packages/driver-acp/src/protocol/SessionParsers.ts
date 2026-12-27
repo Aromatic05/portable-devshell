@@ -59,9 +59,7 @@ export function emitDiscoveredMeta(ctx: Core.DriverTurnContext, st: AcpSessionSt
         defaultSupportsVision: true,
     }).map((m) => {
         const explicit = explicitWindows.get(m.id);
-        if (explicit !== undefined) return { ...m, contextWindow: explicit };
-        const { contextWindow: _inferred, ...rest } = m;
-        return rest;
+        return explicit !== undefined ? { ...m, contextWindow: explicit } : m;
     });
     if (models.length === 0 && modes.size === 0) return;
     ctx.emit({

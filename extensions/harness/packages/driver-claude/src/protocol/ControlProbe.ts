@@ -22,21 +22,6 @@ plan|Create a step-by-step plan before making edits
         return { name, description, source: "provider" };
     });
 
-export const CLAUDE_DEFAULT_MODEL_DESCRIPTORS: readonly C.ModelDescriptor[] = (
-    [
-        ["claude-sonnet-4-6", "Claude Sonnet 4.6", "medium"],
-        ["claude-opus-4-6", "Claude Opus 4.6", "high"],
-        ["claude-haiku-4-5", "Claude Haiku 4.5", "low"],
-    ] as const
-).map(([id, label, defaultEffort]) => ({
-    id,
-    label,
-    contextWindow: 200_000,
-    reasoningLevels: CLAUDE_REASONING_LEVELS,
-    defaultEffort,
-    supportsVision: true,
-}));
-
 export const BASE_STREAM_ARGS =
     "--print --verbose --input-format stream-json --output-format stream-json".split(" ");
 export const PROBE_ARGS = [
@@ -221,10 +206,9 @@ export function buildModelDescriptors(
               ]
             : [];
     });
-    return [
-        ...(discovered.length ? discovered : CLAUDE_DEFAULT_MODEL_DESCRIPTORS),
-        ...extra,
-    ].filter((m) => (m.id && !seen.has(m.id) ? Boolean(seen.add(m.id)) : false));
+    return [...discovered, ...extra].filter((m) =>
+        m.id && !seen.has(m.id) ? Boolean(seen.add(m.id)) : false,
+    );
 }
 
 export function parseGetUsagePayload(

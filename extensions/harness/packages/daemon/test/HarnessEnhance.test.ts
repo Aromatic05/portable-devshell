@@ -1191,6 +1191,7 @@ describe("Harness Daemon Enhancements: ContextLifecycle, Ops, VCS, FTS5, UI Rend
             drivers: [native, claude, acp],
         });
         const { orch } = h;
+        h.store.upsertDriverConfig({ ...h.cfg("native-default")!, model: "gpt-5.4" });
         const pid = await h.mkProj("TitleProj");
         await h.run({
             type: "settings.update",

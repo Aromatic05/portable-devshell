@@ -24,7 +24,7 @@ export interface RawModelEntry {
 }
 
 export interface FoldModelOptions {
-    readonly inferContextWindow?: (modelId: string) => number;
+    readonly inferContextWindow?: (modelId: string) => number | undefined;
     readonly defaultSupportsVision?: boolean;
     readonly ensureDefault?: boolean;
 }
@@ -43,11 +43,6 @@ export function stripEffortSuffix(id: string): { stem: string; effort?: Reasonin
     if (!match?.[1]) return { stem: id };
     const effort = match[1].toLowerCase() as ReasoningEffort;
     return { stem: id.slice(0, -(effort.length + 1)), effort };
-}
-
-export function inferModelContextWindow(modelId: string): number {
-    const lower = modelId.trim().toLowerCase();
-    return lower.startsWith("gemini-") ? 1_000_000 : lower.startsWith("gpt-") ? 400_000 : 200_000;
 }
 
 export function foldEffortSuffixedModels(
@@ -97,7 +92,7 @@ export function foldEffortSuffixedModels(
         group.rawEntries.push(entry);
     }
 
-    const resolveCtx = options.inferContextWindow ?? inferModelContextWindow;
+    const resolveCtx = options.inferContextWindow;
     const descriptors: ModelDescriptor[] = [];
 
     for (const group of byStem.values()) {
@@ -115,10 +110,10 @@ export function foldEffortSuffixedModels(
                     description: group.description,
                     isDefault: group.isDefault ? true : undefined,
                     supportsVision: group.supportsVision ?? options.defaultSupportsVision,
+                    contextWindow: group.contextWindow ?? resolveCtx?.(group.stem),
                 }),
                 reasoningLevels: orderedEfforts,
                 defaultEffort,
-                contextWindow: group.contextWindow ?? resolveCtx(group.stem),
             });
             continue;
         }
@@ -134,8 +129,8 @@ export function foldEffortSuffixedModels(
                 reasoningLevels: inferred ? [inferred] : undefined,
                 isDefault: single.isDefault ? true : undefined,
                 supportsVision: single.supportsVision ?? options.defaultSupportsVision,
+                contextWindow: single.contextWindow ?? resolveCtx?.(single.id),
             }),
-            contextWindow: single.contextWindow ?? resolveCtx(single.id),
         });
     }
 

@@ -6,9 +6,59 @@ import {
     type DriverTurnEvent,
     type DriverTurnResult,
 } from "@portable-devshell/harness-driver-core";
-import { MockModelChannel } from "../channel/MockChannel.js";
-import type { ModelStreamChunk, ModelStreamRequest } from "../channel/Types.js";
-import { NativeDriver } from "../NativeDriver.js";
+
+import {
+    createAbortError,
+    NativeDriver,
+    sleepWithAbort,
+    type ModelChannel,
+    type ModelStreamChunk,
+    type ModelStreamRequest,
+} from "../src/index.js";
+
+const ABORT_MSG = "Model stream aborted";
+const DONE_CHUNK: ModelStreamChunk = { type: "done" };
+
+export interface ScriptedModelChannelOptions {
+    turns?: readonly (readonly ModelStreamChunk[])[];
+    chunkDelayMs?: number;
+}
+
+export class ScriptedModelChannel implements ModelChannel {
+    private readonly scriptedTurns: readonly (readonly ModelStreamChunk[])[];
+    private readonly chunkDelayMs: number;
+    private turnIndex = 0;
+    readonly recordedRequests: ModelStreamRequest[] = [];
+
+    constructor(options: ScriptedModelChannelOptions = {}) {
+        this.scriptedTurns = options.turns ?? [];
+        this.chunkDelayMs = options.chunkDelayMs ?? 0;
+    }
+
+    async *stream(req: ModelStreamRequest): AsyncIterable<ModelStreamChunk> {
+        this.recordedRequests.push({
+            ...req,
+            messages: req.messages.map((m) => ({
+                ...m,
+                ...compactObj({
+                    contentParts: m.contentParts && [...m.contentParts],
+                    thinkingBlocks: m.thinkingBlocks && [...m.thinkingBlocks],
+                    toolCalls: m.toolCalls?.map((tc) => ({ ...tc })),
+                }),
+            })),
+            tools: [...req.tools],
+        });
+        const chunks = this.scriptedTurns[this.turnIndex++] ?? [DONE_CHUNK];
+        for (const chunk of chunks) {
+            if (req.signal.aborted) throw createAbortError(req.signal, ABORT_MSG);
+            if (this.chunkDelayMs > 0)
+                await sleepWithAbort(this.chunkDelayMs, req.signal, ABORT_MSG);
+            if (req.signal.aborted) throw createAbortError(req.signal, ABORT_MSG);
+            yield chunk;
+        }
+    }
+}
+
 export interface ReplayToolContext {
     callIndex: number;
     signal: AbortSignal;
@@ -16,18 +66,22 @@ export interface ReplayToolContext {
     steer: (message: string) => Promise<boolean>;
     abort: () => Promise<void>;
 }
+
 export type ReplayToolHandler = (
     input: C.JsonValue,
     context: ReplayToolContext,
 ) => Promise<DriverToolExecutionResult> | DriverToolExecutionResult;
+
 export interface ReplayToolSpec {
     descriptor: DriverToolDescriptor;
     handler: ReplayToolHandler;
 }
+
 export interface ReplaySteerTrigger {
     afterToolCall: number;
     message: string;
 }
+
 export interface ReplayScenario {
     name?: string;
     inputText: string;
@@ -50,6 +104,7 @@ export interface ReplayScenario {
     instance?: Partial<C.DriverInstanceConfig>;
     signal?: AbortSignal;
 }
+
 export interface RecordedToolInvocation {
     callIndex: number;
     name: string;
@@ -58,12 +113,14 @@ export interface RecordedToolInvocation {
     isError?: boolean;
     durationMs: number;
 }
+
 export interface ReplayResult {
     result: DriverTurnResult;
     events: DriverTurnEvent[];
     toolInvocations: RecordedToolInvocation[];
     modelRequests: ModelStreamRequest[];
 }
+
 export async function runReplayScenario(s: ReplayScenario): Promise<ReplayResult> {
     const now = "2026-01-01T00:00:00.000Z";
     const thread: C.ThreadRecord = {
@@ -91,15 +148,15 @@ export async function runReplayScenario(s: ReplayScenario): Promise<ReplayResult
         driver: "native",
         enabled: true,
         model: thread.model ?? "replay-model",
-        apiProtocol: "mock",
+        apiProtocol: "openai-responses",
         ...s.instance,
     };
-    const mockChannel = new MockModelChannel({
+    const channel = new ScriptedModelChannel({
         turns: s.scriptedTurns,
         chunkDelayMs: s.chunkDelayMs,
     });
     const driver = new NativeDriver({
-        channelFactory: () => mockChannel,
+        channelFactory: () => channel,
         maxSteps: s.maxSteps,
         maxCharBudget: s.maxCharBudget,
         requireApprovalForTools: s.requireApprovalForTools,
@@ -154,5 +211,5 @@ export async function runReplayScenario(s: ReplayScenario): Promise<ReplayResult
         emit: (ev) => events.push(ev),
         signal: s.signal ?? new AbortController().signal,
     });
-    return { result, events, toolInvocations, modelRequests: mockChannel.recordedRequests };
+    return { result, events, toolInvocations, modelRequests: channel.recordedRequests };
 }

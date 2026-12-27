@@ -4,7 +4,6 @@ export {
     mapApprovalProfileToCodexPolicy,
 } from "./policy/ApprovalPolicy.js";
 export {
-    CODEX_DEFAULT_MODEL_DESCRIPTORS,
     CODEX_DEFAULT_SLASH_COMMANDS,
     CODEX_DRIVER_CAPABILITIES,
     CODEX_MCP_TOKEN_ENV_VAR,

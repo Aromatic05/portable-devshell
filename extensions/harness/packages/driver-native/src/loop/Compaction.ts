@@ -132,10 +132,10 @@ export async function runCompaction(
         usedLlm: false,
     });
     if (!opts.history.length) return { summary: prev ?? "", compactedItemCount: 0, usedLlm: false };
-    const proto = instance.apiProtocol ?? "openai-responses";
+    const model = opts.model?.trim() || defaultModelForInstance(instance);
     if (
-        !deps.hasChannelFactory &&
-        (proto === "mock" || (!resolveApiKey(instance, deps.env) && !instance.apiBaseUrl))
+        !model ||
+        (!deps.hasChannelFactory && !resolveApiKey(instance, deps.env) && !instance.apiBaseUrl)
     )
         return fallback();
     const content = [
@@ -151,7 +151,7 @@ export async function runCompaction(
     let usage: C.TokenUsage | undefined;
     try {
         for await (const c of deps.resolveChannel(instance).stream({
-            model: opts.model ?? defaultModelForInstance(instance),
+            model,
             messages: [
                 { role: "system", content: COMPACTION_PROMPT },
                 { role: "user", content },
