@@ -3,61 +3,43 @@ import { fireEvent, render, screen, waitFor, within } from "@testing-library/rea
 import { describe, expect, it, vi } from "vitest";
 import { ChatComposer } from "../src/components/chat/ChatComposer.js";
 import { ChatView } from "../src/components/chat/ChatView.js";
-import { setLocale } from "../src/lib/i18n.js";
 import * as T from "./WebTestSupport.js";
 
 describe("Mobile-First Harness WebUI Redesign", () => {
     it("opens ChatComposer mobile + options bottom sheet with quick actions, model picker, branch slot, and permissions", async () => {
-        const onChangeApprovalProfile = vi.fn();
-        const onChangeExecutionMode = vi.fn();
-        const onLeftAction = vi.fn();
-        const onUploadAttachment = vi.fn(async () => ({
-            id: "att-1",
-            name: "demo.txt",
-            mimeType: "text/plain",
-            size: 4,
-            url: "/api/attachments/att-1",
-        }));
-
-        const { rerender } = render(
-            <ChatComposer
-                draftKey="mobile-sheet-test"
-                disabled={false}
-                isRunning={false}
-                canSteer={true}
-                drivers={[T.makeDriver()]}
-                favoriteModels={[]}
-                selectedDriverId="drv-native"
-                selectedModel="gpt-5.4"
-                reasoningEffort="high"
-                approvalProfile="supervised"
-                executionMode="local-hybrid"
-                globalSettings={DEFAULT_GLOBAL_SETTINGS}
-                isRemoteWorkspace={true}
-                instanceName="aromatic-pc"
-                leftActionLabel="New project"
-                branchSlot={<div data-testid="mobile-branch-slot">aromatic-pc · feat/mobile</div>}
-                onLeftAction={onLeftAction}
-                onSelectModel={vi.fn()}
-                onToggleFavoriteModel={vi.fn()}
-                onChangeReasoningEffort={vi.fn()}
-                onChangeApprovalProfile={onChangeApprovalProfile}
-                onChangeExecutionMode={onChangeExecutionMode}
-                onOpenProvidersSettings={vi.fn()}
-                onUploadAttachment={onUploadAttachment}
-                onSend={vi.fn()}
-                onAbort={vi.fn()}
-            />,
-        );
+        const [onChangeApprovalProfile, onChangeExecutionMode, onLeftAction] = [
+            vi.fn(),
+            vi.fn(),
+            vi.fn(),
+        ];
+        const baseProps = T.makeComposerProps({
+            draftKey: "mobile-sheet-test",
+            selectedModel: "gpt-5.4",
+            reasoningEffort: "high",
+            globalSettings: DEFAULT_GLOBAL_SETTINGS,
+            isRemoteWorkspace: true,
+            instanceName: "aromatic-pc",
+            leftActionLabel: "New project",
+            branchSlot: <div data-testid="mobile-branch-slot">aromatic-pc · feat/mobile</div>,
+            onLeftAction,
+            onChangeApprovalProfile,
+            onChangeExecutionMode,
+            onUploadAttachment: vi.fn(async () => ({
+                id: "att-1",
+                name: "demo.txt",
+                mimeType: "text/plain",
+                size: 4,
+                url: "/api/attachments/att-1",
+            })),
+        });
+        const { rerender } = render(<ChatComposer {...baseProps} />);
 
         T.noId("composer-mobile-sheet");
         T.clickId("composer-mobile-options-btn");
 
         const sheet = T.byId("composer-mobile-sheet");
-        expect(within(sheet).getByTestId("mobile-sheet-attach-btn")).toBeInTheDocument();
-        expect(within(sheet).getByTestId("mobile-branch-slot")).toHaveTextContent(
-            "aromatic-pc · feat/mobile",
-        );
+        T.hasId("mobile-sheet-attach-btn", sheet);
+        T.idHas("mobile-branch-slot", "aromatic-pc · feat/mobile", sheet);
 
         // Permissions & Execution Mode controls directly inside the bottom sheet
         const perms = T.byId("mobile-sheet-permissions", sheet);
@@ -69,35 +51,13 @@ describe("Mobile-First Harness WebUI Redesign", () => {
         // Re-render with devshell-disabled on remote workspace to verify remote warning renders in sheet
         rerender(
             <ChatComposer
-                draftKey="mobile-sheet-test"
-                disabled={false}
-                isRunning={false}
-                canSteer={true}
-                drivers={[T.makeDriver()]}
-                favoriteModels={[]}
-                selectedDriverId="drv-native"
-                selectedModel="gpt-5.4"
-                reasoningEffort="high"
+                {...baseProps}
                 approvalProfile="full-auto"
                 executionMode="devshell-disabled"
-                globalSettings={DEFAULT_GLOBAL_SETTINGS}
-                isRemoteWorkspace={true}
-                instanceName="aromatic-pc"
-                leftActionLabel="New project"
-                branchSlot={<div data-testid="mobile-branch-slot">aromatic-pc · feat/mobile</div>}
-                onLeftAction={onLeftAction}
-                onSelectModel={vi.fn()}
-                onToggleFavoriteModel={vi.fn()}
-                onChangeReasoningEffort={vi.fn()}
-                onChangeApprovalProfile={onChangeApprovalProfile}
-                onChangeExecutionMode={onChangeExecutionMode}
-                onOpenProvidersSettings={vi.fn()}
-                onUploadAttachment={onUploadAttachment}
-                onSend={vi.fn()}
-                onAbort={vi.fn()}
             />,
         );
-        expect(T.byId("composer-mobile-sheet")).toHaveTextContent(
+        T.idHas(
+            "composer-mobile-sheet",
             /Remote workspace: DevShell off disables remote file\/shell access/i,
         );
 
@@ -108,7 +68,7 @@ describe("Mobile-First Harness WebUI Redesign", () => {
 
         // Reopen and dismiss via Escape and backdrop
         T.clickId("composer-mobile-options-btn");
-        expect(T.byId("composer-mobile-sheet")).toBeInTheDocument();
+        T.hasId("composer-mobile-sheet");
         fireEvent.keyDown(window, { key: "Escape" });
         T.noId("composer-mobile-sheet");
 
@@ -118,14 +78,15 @@ describe("Mobile-First Harness WebUI Redesign", () => {
     });
 
     it("renders AGY-style ChatView mobile header subtitle, sheet activity pill, and ⋮ overflow menu", () => {
-        const onToggleSheet = vi.fn();
-        const onToggleDetails = vi.fn();
-        const onToggleTerminal = vi.fn();
-        const onOpenCommandPalette = vi.fn();
-        const onOpenProjectSettings = vi.fn();
-        const onCopyPath = vi.fn();
-        const onAbortThread = vi.fn();
-
+        const [
+            onToggleSheet,
+            onToggleDetails,
+            onToggleTerminal,
+            onOpenCommandPalette,
+            onOpenProjectSettings,
+            onCopyPath,
+            onAbortThread,
+        ] = Array.from({ length: 7 }, () => vi.fn());
         const props = T.makeChatViewProps({
             activeThread: T.makeThread({ runState: "running" }),
             diffFiles: [
@@ -173,27 +134,23 @@ describe("Mobile-First Harness WebUI Redesign", () => {
         expect(within(menu).getByRole("menuitem", { name: /Inbox/i })).toHaveTextContent("1");
         T.clickRole("menuitem", /Inbox/i, menu);
         T.noId("mobile-header-menu");
-        expect(T.byId("inbox-popover")).toBeInTheDocument();
+        T.hasId("inbox-popover");
 
-        T.clickId("mobile-header-more-btn");
-        T.clickRole("menuitem", "Thread details", T.byId("mobile-header-menu"));
-        expect(onToggleDetails).toHaveBeenCalledTimes(1);
-
-        T.clickId("mobile-header-more-btn");
-        T.clickRole("menuitem", "Terminal drawer", T.byId("mobile-header-menu"));
-        expect(onToggleTerminal).toHaveBeenCalledTimes(1);
-
-        T.clickId("mobile-header-more-btn");
-        T.clickRole("menuitem", "Command palette", T.byId("mobile-header-menu"));
-        expect(onOpenCommandPalette).toHaveBeenCalledTimes(1);
-
-        T.clickId("mobile-header-more-btn");
-        T.clickRole("menuitem", "Copy Path", T.byId("mobile-header-menu"));
-        expect(onCopyPath).toHaveBeenCalledWith(props.activeThread!.path);
-
-        T.clickId("mobile-header-more-btn");
-        T.clickRole("menuitem", "Stop run", T.byId("mobile-header-menu"));
-        expect(onAbortThread).toHaveBeenCalledWith(props.activeThread!.id);
+        const pickMenu = (name: string) => {
+            T.clickId("mobile-header-more-btn");
+            T.clickRole("menuitem", name, T.byId("mobile-header-menu"));
+        };
+        for (const [label, fn, expected] of [
+            ["Thread details", onToggleDetails, undefined],
+            ["Terminal drawer", onToggleTerminal, undefined],
+            ["Command palette", onOpenCommandPalette, undefined],
+            ["Copy Path", onCopyPath, props.activeThread!.path],
+            ["Stop run", onAbortThread, props.activeThread!.id],
+        ] as const) {
+            pickMenu(label);
+            if (expected === undefined) expect(fn).toHaveBeenCalledTimes(1);
+            else expect(fn).toHaveBeenCalledWith(expected);
+        }
     });
 
     it("supports full-screen SettingsModal mobile scope header, search toggle, and horizontal tab navigation", async () => {
@@ -213,8 +170,7 @@ describe("Mobile-First Harness WebUI Redesign", () => {
         expect(nav).toHaveClass("settings-nav--compact-open");
         expect(searchBtn).toHaveAttribute("aria-pressed", "true");
 
-        const searchInput = within(nav).getByPlaceholderText("Search settings...");
-        T.typeIn(searchInput, "Theme");
+        T.fillPh("Search settings...", "Theme", nav);
         T.clickRole("option", /Theme & Appearance/i, nav);
         await waitFor(() => expect(nav).not.toHaveClass("settings-nav--compact-open"));
 
@@ -228,12 +184,12 @@ describe("Mobile-First Harness WebUI Redesign", () => {
         unmount();
 
         // Verify zh-CN translations for new mobile strings
-        setLocale("zh-CN");
-        const { unmount: unmountZh } = render(<ChatView {...T.makeChatViewProps()} />);
-        expect(screen.getByLabelText("工作区动态")).toBeInTheDocument();
-        expect(screen.getByLabelText("更多操作")).toBeInTheDocument();
-        expect(screen.getByLabelText("输入选项")).toBeInTheDocument();
-        unmountZh();
-        setLocale("en");
+        T.withLocale("zh-CN", () => {
+            const { unmount: unmountZh } = render(<ChatView {...T.makeChatViewProps()} />);
+            for (const label of ["工作区动态", "更多操作", "输入选项"]) {
+                expect(screen.getByLabelText(label)).toBeInTheDocument();
+            }
+            unmountZh();
+        });
     });
 });

@@ -17,12 +17,36 @@ import {
     groupTranscriptBlocks,
     parseUnifiedPatch,
 } from "../src/lib/format.js";
-import { setLocale } from "../src/lib/i18n.js";
 import * as T from "./WebTestSupport.js";
 
 const T0 = "2026-12-26T06:00:00.000Z";
 const T1 = "2026-12-26T06:01:05.000Z";
 const STEP_CB = { onJumpToPath: vi.fn(), onOpenDiffTab: vi.fn() };
+const mkHandoffNotice = (
+    id: string,
+    threadId: string,
+    seq: number,
+    text: string,
+    sourceSeq: number,
+) => ({
+    kind: "system_notice" as const,
+    id,
+    threadId,
+    seq,
+    level: "info" as const,
+    text,
+    handoff: {
+        reason: "cache_expired" as const,
+        fromDriverInstanceId: "agy-acp",
+        fromDriverKind: "acp" as const,
+        fromModel: "gemini-4-neon",
+        toDriverInstanceId: "agy-acp",
+        toDriverKind: "acp" as const,
+        toModel: "gemini-4-neon",
+        sourceSeq,
+    },
+    createdAt: T0,
+});
 
 describe("Codex / T3 Code Style Transcript & Streaming Tool Output", () => {
     it("groups intermediate commentary in TurnProcessGroup while keeping the final answer top-level", () => {
@@ -1018,73 +1042,26 @@ describe("WorkspaceSheet Diff/Files, TerminalDrawer, BranchToolbar & ThreadDetai
     });
 
     it("renders compact inline handoff divider with toggleable preview in StepItemView", () => {
-        const agyDriver = T.makeDriver({
-            config: {
-                id: "agy-acp",
-                name: "Antigravity (agy)",
-                driver: "acp",
-                enabled: true,
-                command: "agy",
-                accountTag: "AN",
-                model: "gemini-4-neon",
-            },
-            models: [{ id: "gemini-4-neon", label: "Gemini Neon", contextWindow: 512_000 }],
-        });
-        const handoffItem = {
-            kind: "system_notice" as const,
-            id: "notice:handoff:h-1",
-            threadId: "t-1",
-            seq: 5,
-            level: "info" as const,
-            text: "Portable Handoff (Demo)\n\nOriginal Goal:\nShip decoupled handoff",
-            handoff: {
-                reason: "cache_expired" as const,
-                fromDriverInstanceId: "agy-acp",
-                fromDriverKind: "acp" as const,
-                fromModel: "gemini-4-neon",
-                toDriverInstanceId: "agy-acp",
-                toDriverKind: "acp" as const,
-                toModel: "gemini-4-neon",
-                sourceSeq: 4,
-            },
-            createdAt: T0,
-        };
-        render(<StepItemView {...STEP_CB} item={handoffItem} drivers={[agyDriver]} />);
+        const handoffItem = mkHandoffNotice(
+            "notice:handoff:h-1",
+            "t-1",
+            5,
+            "Portable Handoff (Demo)\n\nOriginal Goal:\nShip decoupled handoff",
+            4,
+        );
+        render(<StepItemView {...STEP_CB} item={handoffItem} drivers={[T.AGY_DRIVER]} />);
         const row = T.byId("handoff-completed-row");
         expect(row).toHaveTextContent("Context handed off");
         expect(row).toHaveTextContent("Neon");
         expect(row).toHaveTextContent("AN");
         T.noId("handoff-preview-panel");
-        fireEvent.click(within(row).getByRole("button"));
+        T.click(within(row).getByRole("button"));
         const panel = T.byId("handoff-preview-panel");
         expect(panel).toHaveTextContent("Prompt cache expired");
         expect(panel).toHaveTextContent("Ship decoupled handoff");
     });
 
     it("renders pending handoff row in ChatView (zh-CN) and exempts handoff notices from Zen filtering", () => {
-        const agyDriver = T.makeDriver({
-            config: {
-                id: "agy-acp",
-                name: "Antigravity (agy)",
-                driver: "acp",
-                enabled: true,
-                command: "agy",
-                accountTag: "AN",
-                model: "gemini-4-neon",
-            },
-            models: [{ id: "gemini-4-neon", label: "Gemini Neon", contextWindow: 512_000 }],
-        });
-        const claudeDriver = T.makeDriver({
-            config: {
-                id: "claude-cli",
-                name: "Claude Code CLI",
-                driver: "claude",
-                enabled: true,
-                command: "claude",
-                model: "claude-opus-4-6",
-            },
-            models: [{ id: "claude-opus-4-6", label: "Claude Opus 4.6", contextWindow: 200_000 }],
-        });
         const thread = T.makeThread({
             id: "t-ho",
             driverInstanceId: "claude-cli",
@@ -1111,52 +1088,16 @@ describe("WorkspaceSheet Diff/Files, TerminalDrawer, BranchToolbar & ThreadDetai
                 text: "Hidden in zen mode",
                 createdAt: T0,
             },
-            {
-                kind: "system_notice" as const,
-                id: "notice:handoff:zen-keep",
-                threadId: "t-ho",
-                seq: 3,
-                level: "info" as const,
-                text: "Portable Handoff summary",
-                handoff: {
-                    reason: "cache_expired" as const,
-                    fromDriverInstanceId: "agy-acp",
-                    fromDriverKind: "acp" as const,
-                    fromModel: "gemini-4-neon",
-                    toDriverInstanceId: "agy-acp",
-                    toDriverKind: "acp" as const,
-                    toModel: "gemini-4-neon",
-                    sourceSeq: 1,
-                },
-                createdAt: T0,
-            },
+            mkHandoffNotice("notice:handoff:zen-keep", "t-ho", 3, "Portable Handoff summary", 1),
         ];
-        setLocale("zh-CN");
-        try {
+        T.withLocale("zh-CN", () => {
             render(
                 <ChatView
                     {...T.makeChatViewProps({
                         activeThread: thread,
-                        drivers: [agyDriver, claudeDriver],
-                        globalSettings: {
-                            ...DEFAULT_GLOBAL_SETTINGS,
-                            toolCallVisibility: "zen",
-                        },
-                        threadDetail: {
-                            seq: 3,
-                            eventLogId: "log-ho",
-                            turns: [],
-                            queuedTurns: [],
-                            items,
-                            diff: [],
-                            diffComments: [],
-                            permissionRules: [],
-                            availableCommands: [],
-                            pendingQuestions: [],
-                            triggers: [],
-                            channelBindings: [],
-                            planSteps: [],
-                        },
+                        drivers: [T.AGY_DRIVER, T.CLAUDE_DRIVER],
+                        globalSettings: { ...DEFAULT_GLOBAL_SETTINGS, toolCallVisibility: "zen" },
+                        threadDetail: T.makeThreadDetail({ seq: 3, eventLogId: "log-ho", items }),
                     })}
                 />,
             );
@@ -1164,37 +1105,12 @@ describe("WorkspaceSheet Diff/Files, TerminalDrawer, BranchToolbar & ThreadDetai
             expect(pendingRow).toHaveTextContent("已切换模型 · 上下文交接待处理");
             expect(pendingRow).toHaveTextContent("Neon");
             expect(pendingRow).toHaveTextContent("Opus 4.6");
-            expect(T.byId("handoff-completed-row")).toHaveTextContent("上下文已交接");
-            expect(screen.queryByText("Hidden in zen mode")).not.toBeInTheDocument();
-        } finally {
-            setLocale("en");
-        }
+            T.idHas("handoff-completed-row", "上下文已交接");
+            T.noText("Hidden in zen mode");
+        });
     });
 
     it("shows explicit cache-expired handoff copy and supports /handoff target picker & manual cancel", () => {
-        const agyDriver = T.makeDriver({
-            config: {
-                id: "agy-acp",
-                name: "Antigravity (agy)",
-                driver: "acp",
-                enabled: true,
-                command: "agy",
-                accountTag: "AN",
-                model: "gemini-4-neon",
-            },
-            models: [{ id: "gemini-4-neon", label: "Gemini Neon", contextWindow: 512_000 }],
-        });
-        const claudeDriver = T.makeDriver({
-            config: {
-                id: "claude-cli",
-                name: "Claude Code CLI",
-                driver: "claude",
-                enabled: true,
-                command: "claude",
-                model: "claude-opus-4-6",
-            },
-            models: [{ id: "claude-opus-4-6", label: "Claude Opus 4.6", contextWindow: 200_000 }],
-        });
         const onHandoffThread = vi.fn();
         const expiredThread = T.makeThread({
             id: "t-ho-exp",
@@ -1211,32 +1127,19 @@ describe("WorkspaceSheet Diff/Files, TerminalDrawer, BranchToolbar & ThreadDetai
                 createdAt: T0,
             },
         });
-        setLocale("zh-CN");
-        try {
-            const { rerender } = render(
-                <ChatView
-                    {...T.makeChatViewProps({
-                        activeThread: expiredThread,
-                        drivers: [agyDriver, claudeDriver],
-                        onHandoffThread,
-                        threadDetail: {
-                            seq: 2,
-                            eventLogId: "log-exp",
-                            turns: [],
-                            queuedTurns: [],
-                            items: [T.msgStep("user_message", "u-exp-1", "Hi", 1, T0)],
-                            diff: [],
-                            diffComments: [],
-                            permissionRules: [],
-                            availableCommands: [],
-                            pendingQuestions: [],
-                            triggers: [],
-                            channelBindings: [],
-                            planSteps: [],
-                        },
-                    })}
-                />,
-            );
+        const detail = T.makeThreadDetail({
+            seq: 2,
+            eventLogId: "log-exp",
+            items: [T.msgStep("user_message", "u-exp-1", "Hi", 1, T0)],
+        });
+        const baseChatProps = T.makeChatViewProps({
+            activeThread: expiredThread,
+            drivers: [T.AGY_DRIVER, T.CLAUDE_DRIVER],
+            onHandoffThread,
+            threadDetail: detail,
+        });
+        T.withLocale("zh-CN", () => {
+            const { rerender } = render(<ChatView {...baseChatProps} />);
             const row = T.byId("handoff-pending-row");
             expect(row).toHaveTextContent("缓存已过期 · 上下文交接待处理");
             expect(row).toHaveTextContent("Neon");
@@ -1245,11 +1148,11 @@ describe("WorkspaceSheet Diff/Files, TerminalDrawer, BranchToolbar & ThreadDetai
             // Typing /handoff and submitting opens the target picker
             const ta = screen.getByLabelText("消息输入框");
             fireEvent.change(ta, { target: { value: "/handoff", selectionStart: 8 } });
-            fireEvent.keyDown(ta, { key: "Enter" });
+            T.keyDown(ta, "Enter");
             const picker = T.byId("handoff-target-picker");
             expect(picker).toHaveTextContent("上下文交接目标");
             expect(picker).toHaveTextContent("当前模型全新会话");
-            fireEvent.click(within(picker).getByText("Claude Opus 4.6"));
+            T.click(within(picker).getByText("Claude Opus 4.6"));
             expect(onHandoffThread).toHaveBeenCalledWith("t-ho-exp", {
                 targetDriverInstanceId: "claude-cli",
                 targetModel: "claude-opus-4-6",
@@ -1259,38 +1162,15 @@ describe("WorkspaceSheet Diff/Files, TerminalDrawer, BranchToolbar & ThreadDetai
             // Manual pendingHandoff shows cancel button
             rerender(
                 <ChatView
-                    {...T.makeChatViewProps({
-                        activeThread: {
-                            ...expiredThread,
-                            pendingHandoff: {
-                                ...expiredThread.pendingHandoff!,
-                                reason: "manual",
-                            },
-                        },
-                        drivers: [agyDriver, claudeDriver],
-                        onHandoffThread,
-                        threadDetail: {
-                            seq: 2,
-                            eventLogId: "log-exp",
-                            turns: [],
-                            queuedTurns: [],
-                            items: [T.msgStep("user_message", "u-exp-1", "Hi", 1, T0)],
-                            diff: [],
-                            diffComments: [],
-                            permissionRules: [],
-                            availableCommands: [],
-                            pendingQuestions: [],
-                            triggers: [],
-                            channelBindings: [],
-                            planSteps: [],
-                        },
-                    })}
+                    {...baseChatProps}
+                    activeThread={{
+                        ...expiredThread,
+                        pendingHandoff: { ...expiredThread.pendingHandoff!, reason: "manual" },
+                    }}
                 />,
             );
-            fireEvent.click(T.byId("handoff-cancel-btn"));
+            T.clickId("handoff-cancel-btn");
             expect(onHandoffThread).toHaveBeenCalledWith("t-ho-exp", { cancel: true });
-        } finally {
-            setLocale("en");
-        }
+        });
     });
 });

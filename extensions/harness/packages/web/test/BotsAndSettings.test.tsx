@@ -114,6 +114,12 @@ describe("Bots & Channels Hub, Triggers & ThreadDetailsCard Automation", () => {
     it("renders webhook inbound URL/curl copy + Recent Deliveries (3->4 expand) and clean Telegram Ready form", async () => {
         const writeText = T.mockClipboard();
         const onUpsertBot = vi.fn(async () => undefined);
+        const mkDeliv = (
+            direction: "in" | "out",
+            ok: boolean,
+            statusCode: number,
+            summary: string,
+        ) => ({ timestamp: T.NOW, direction, ok, statusCode, summary });
         const webhookBot = T.makeBot({
             config: {
                 id: "bot-hook-1",
@@ -123,34 +129,10 @@ describe("Bots & Channels Hub, Triggers & ThreadDetailsCard Automation", () => {
             },
             lastActivityAt: T.NOW,
             recentDeliveries: [
-                {
-                    timestamp: T.NOW,
-                    direction: "in",
-                    ok: true,
-                    statusCode: 200,
-                    summary: "Inbound command from chat ops",
-                },
-                {
-                    timestamp: T.NOW,
-                    direction: "out",
-                    ok: false,
-                    statusCode: 502,
-                    summary: "Outbound delivery failed: Bad Gateway",
-                },
-                {
-                    timestamp: T.NOW,
-                    direction: "out",
-                    ok: true,
-                    statusCode: 200,
-                    summary: "Delivered turn.completed summary",
-                },
-                {
-                    timestamp: T.NOW,
-                    direction: "in",
-                    ok: true,
-                    statusCode: 202,
-                    summary: "Queued follow-up message",
-                },
+                mkDeliv("in", true, 200, "Inbound command from chat ops"),
+                mkDeliv("out", false, 502, "Outbound delivery failed: Bad Gateway"),
+                mkDeliv("out", true, 200, "Delivered turn.completed summary"),
+                mkDeliv("in", true, 202, "Queued follow-up message"),
             ],
         });
         render(<BotsView {...T.makeBotsViewProps({ bots: [webhookBot], onUpsertBot })} />);
@@ -458,6 +440,15 @@ describe("ProjectSettingsModal & Global SettingsModal", () => {
 
     it("manages layered prompts (global prompt, per-agent toggles/appendix, composed preview) and project workspace file banner", async () => {
         const { client, socket } = T.renderHarnessApp();
+        const mkPart = (
+            id: string,
+            source: "base" | "global" | "memory",
+            label: string,
+            content: string,
+            enabled: boolean,
+            chars: number,
+            estimatedTokens: number,
+        ) => ({ id, source, label, content, enabled, chars, estimatedTokens });
         const previewSpy = vi
             .spyOn(client, "getPromptPreview")
             .mockImplementation(async (driverId) => ({
@@ -468,44 +459,40 @@ describe("ProjectSettingsModal & Global SettingsModal", () => {
                     ...(driverId === "drv-codex"
                         ? []
                         : [
-                              {
-                                  id: "base",
-                                  source: "base" as const,
-                                  label: "Base System Prompt (Built-in)",
-                                  content: "Core working guidelines.",
-                                  enabled: true,
-                                  chars: 24,
-                                  estimatedTokens: 6,
-                              },
+                              mkPart(
+                                  "base",
+                                  "base",
+                                  "Base System Prompt (Built-in)",
+                                  "Core working guidelines.",
+                                  true,
+                                  24,
+                                  6,
+                              ),
                           ]),
-                    {
-                        id: "global",
-                        source: "global" as const,
-                        label: "Global Instructions",
-                        content: "## Global Instructions\nBe concise.",
-                        enabled: true,
-                        chars: 34,
-                        estimatedTokens: 9,
-                    },
-                    {
-                        id: "memory",
-                        source: "memory" as const,
-                        label: "Relevant Memory",
-                        content: "## Relevant Memory\n- Use 4 spaces.",
-                        enabled: false,
-                        chars: 34,
-                        estimatedTokens: 9,
-                    },
+                    mkPart(
+                        "global",
+                        "global",
+                        "Global Instructions",
+                        "## Global Instructions\nBe concise.",
+                        true,
+                        34,
+                        9,
+                    ),
+                    mkPart(
+                        "memory",
+                        "memory",
+                        "Relevant Memory",
+                        "## Relevant Memory\n- Use 4 spaces.",
+                        false,
+                        34,
+                        9,
+                    ),
                 ],
                 combined: "## Global Instructions\nBe concise.",
                 totalChars: 34,
                 totalEstimatedTokens: 9,
                 workspaceFiles: [
-                    {
-                        filename: "AGENTS.md",
-                        chars: 1200,
-                        preview: "# Repo Guidelines",
-                    },
+                    { filename: "AGENTS.md", chars: 1200, preview: "# Repo Guidelines" },
                 ],
             }));
 

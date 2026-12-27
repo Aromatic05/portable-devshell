@@ -655,27 +655,14 @@ describe("AppCore: Endpoints, Sidebar, Composer, Popovers, Shortcuts & Mobile", 
             const onSend = vi.fn();
             const { container } = render(
                 <ChatComposer
-                    draftKey="composer-opt-upload-test"
-                    disabled={false}
-                    isRunning={false}
-                    canSteer={false}
-                    drivers={[T.makeDriver()]}
-                    favoriteModels={[]}
-                    selectedDriverId="drv-native"
-                    approvalProfile="supervised"
-                    executionMode="local-hybrid"
-                    instanceName="local"
-                    leftActionLabel="New"
-                    onLeftAction={vi.fn()}
-                    onSelectModel={vi.fn()}
-                    onToggleFavoriteModel={vi.fn()}
-                    onChangeReasoningEffort={vi.fn()}
-                    onChangeApprovalProfile={vi.fn()}
-                    onChangeExecutionMode={vi.fn()}
-                    onOpenProvidersSettings={vi.fn()}
-                    onUploadAttachment={onUploadAttachment}
-                    onSend={onSend}
-                    onAbort={vi.fn()}
+                    {...T.makeComposerProps({
+                        draftKey: "composer-opt-upload-test",
+                        canSteer: false,
+                        leftActionLabel: "New",
+                        onLeftAction: vi.fn(),
+                        onUploadAttachment,
+                        onSend,
+                    })}
                 />,
             );
 
@@ -759,20 +746,7 @@ describe("AppCore: Endpoints, Sidebar, Composer, Popovers, Shortcuts & Mobile", 
 
         const props = T.makeChatViewProps({
             findOpen: true,
-            threadDetail: {
-                threadId: "t-main",
-                turns,
-                queuedTurns: [],
-                items,
-                children: [],
-                diff: [],
-                diffComments: [],
-                availableCommands: [],
-                triggers: [],
-                channelBindings: [],
-                hydrated: true,
-                lastSeq: 16,
-            },
+            threadDetail: T.makeThreadDetail({ seq: 16, turns, items }),
         });
 
         render(<ChatView {...props} />);
@@ -782,16 +756,20 @@ describe("AppCore: Endpoints, Sidebar, Composer, Popovers, Shortcuts & Mobile", 
         expect(ticks).toHaveLength(8);
 
         fireEvent.mouseEnter(ticks[0]!);
-        const card = T.byId("turn-minimap-card");
-        T.hasTexts(card, "Prompt number 1", "Detailed assistant answer token-1-body");
+        T.hasTexts(
+            T.byId("turn-minimap-card"),
+            "Prompt number 1",
+            "Detailed assistant answer token-1-body",
+        );
 
         // Turns 1..3 auto-collapsed (most recent 5 turns 4..8 stay expanded)
-        expect(T.byId("collapsed-turn-turn-1")).toBeInTheDocument();
-        expect(T.byId("collapsed-turn-turn-2")).toBeInTheDocument();
-        expect(T.byId("collapsed-turn-turn-3")).toBeInTheDocument();
-        expect(T.byId("expand-all-old-turns-btn")).toHaveTextContent(
-            "Expand all (3 earlier turns)",
-        );
+        for (const id of [
+            "collapsed-turn-turn-1",
+            "collapsed-turn-turn-2",
+            "collapsed-turn-turn-3",
+        ])
+            T.hasId(id);
+        T.idHas("expand-all-old-turns-btn", "Expand all (3 earlier turns)");
         expect(document.querySelector('[data-item-id="a-1"]')).not.toBeInTheDocument();
         expect(document.querySelector('[data-item-id="a-4"]')).toBeInTheDocument();
 
@@ -806,8 +784,7 @@ describe("AppCore: Endpoints, Sidebar, Composer, Popovers, Shortcuts & Mobile", 
         expect(document.querySelector('[data-item-id="a-2"]')).toBeInTheDocument();
 
         // FindBar match inside turn-3 auto-expands turn-3
-        const findInput = screen.getByLabelText("Find in conversation");
-        T.typeIn(findInput, "token-3-body");
+        T.fillLabel("Find in conversation", "token-3-body");
         await waitFor(() => T.noId("collapsed-turn-turn-3"));
         expect(document.querySelector('[data-item-id="a-3"]')).toBeInTheDocument();
     });
@@ -817,10 +794,9 @@ describe("AppCore: Endpoints, Sidebar, Composer, Popovers, Shortcuts & Mobile", 
         const turn1 = T.makeTurn({ id: "turn-only", inputText: "Latest turn prompt" });
         const props = T.makeChatViewProps({
             onLoadOlderItems,
-            threadDetail: {
-                threadId: "t-main",
+            threadDetail: T.makeThreadDetail({
+                seq: 26,
                 turns: [turn1],
-                queuedTurns: [],
                 items: [
                     {
                         ...T.msgStep("user_message", "u-only", "Latest turn prompt", 25),
@@ -831,17 +807,9 @@ describe("AppCore: Endpoints, Sidebar, Composer, Popovers, Shortcuts & Mobile", 
                         turnId: turn1.id,
                     },
                 ],
-                children: [],
-                diff: [],
-                diffComments: [],
-                availableCommands: [],
-                triggers: [],
-                channelBindings: [],
-                hydrated: true,
-                lastSeq: 26,
                 hasMoreItems: true,
                 oldestItemSeq: 25,
-            },
+            }),
         });
 
         const { rerender } = render(<ChatView {...props} />);

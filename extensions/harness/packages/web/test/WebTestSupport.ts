@@ -2,6 +2,7 @@ import {
     HarnessClient,
     WS_READY_STATE_OPEN,
     type FetchLike,
+    type ThreadDetailState,
     type WebSocketLike,
 } from "@portable-devshell/harness-client-runtime";
 import {
@@ -14,10 +15,12 @@ import { createElement } from "react";
 import { afterEach, expect, vi } from "vitest";
 import { App } from "../src/App.js";
 import type { BotsViewProps } from "../src/components/bots/BotsView.js";
+import type { ChatComposerProps } from "../src/components/chat/ChatComposer.js";
 import type { ChatViewProps } from "../src/components/chat/ChatView.js";
 import type { ThreadDetailsCardProps } from "../src/components/inspector/ThreadDetailsCard.js";
 import type { WorkspaceSheetProps } from "../src/components/inspector/WorkspaceSheet.js";
 import type { SidebarProps } from "../src/components/sidebar/Sidebar.js";
+import { setLocale, type Locale } from "../src/lib/i18n.js";
 
 export const NOW = "2026-12-26T06:00:00.000Z";
 const TS = { createdAt: NOW, updatedAt: NOW };
@@ -132,10 +135,13 @@ export class MockHarnessSocket implements WebSocketLike {
 
 const sc = (r?: HTMLElement) => (r ? within(r) : screen);
 export const byId = (id: string, r?: HTMLElement) => sc(r).getByTestId(id);
+export const hasId = (id: string, r?: HTMLElement) => expect(byId(id, r)).toBeInTheDocument();
 export const noId = (id: string, r?: HTMLElement) =>
     expect(sc(r).queryByTestId(id)).not.toBeInTheDocument();
 export const idHas = (id: string, t: string | RegExp, r?: HTMLElement) =>
     expect(byId(id, r)).toHaveTextContent(t);
+export const noText = (t: string | RegExp, r?: HTMLElement) =>
+    expect(sc(r).queryByText(t)).not.toBeInTheDocument();
 export const click = (el: Element) => fireEvent.click(el);
 export const clickRole = (role: string, name: string | RegExp, r?: HTMLElement) =>
     fireEvent.click(sc(r).getByRole(role, { name }));
@@ -150,6 +156,14 @@ export const keyDown = (t: Element | Window, key: string, mods?: Record<string, 
     fireEvent.keyDown(t, { key, ...mods });
 export const hasTexts = (r: HTMLElement | undefined, ...texts: (string | RegExp)[]) => {
     for (const t of texts) expect(sc(r).getByText(t)).toBeInTheDocument();
+};
+export const withLocale = <R>(loc: Locale, fn: () => R): R => {
+    setLocale(loc);
+    try {
+        return fn();
+    } finally {
+        setLocale("en");
+    }
 };
 
 const mkModel = (
@@ -269,6 +283,29 @@ const CODEX_DRIVER = makeDriver({
         mkModel("codex-max", "Codex Max", 400_000, EFF_MHX),
     ],
 });
+export const AGY_DRIVER = makeDriver({
+    config: {
+        id: "agy-acp",
+        name: "Antigravity (agy)",
+        driver: "acp",
+        enabled: true,
+        command: "agy",
+        accountTag: "AN",
+        model: "gemini-4-neon",
+    },
+    models: [{ id: "gemini-4-neon", label: "Gemini Neon", contextWindow: 512_000 }],
+});
+export const CLAUDE_DRIVER = makeDriver({
+    config: {
+        id: "claude-cli",
+        name: "Claude Code CLI",
+        driver: "claude",
+        enabled: true,
+        command: "claude",
+        model: "claude-opus-4-6",
+    },
+    models: [{ id: "claude-opus-4-6", label: "Claude Opus 4.6", contextWindow: 200_000 }],
+});
 
 export const makeBot = (
     o?: Omit<Partial<C.BotStatusEntry>, "config"> & {
@@ -332,9 +369,41 @@ const APP_PROJ = makeProject({
     name: "app-repo",
     target: { instance: "local", path: "/repo/app" },
 });
+export const DIFF_FILE: C.DiffFileRecord = {
+    path: "src/App.tsx",
+    status: "modified",
+    additions: 2,
+    deletions: 1,
+    patch: PATCH_TEXT,
+};
+export const makeThreadDetail = (o?: Partial<ThreadDetailState>): ThreadDetailState => ({
+    ...mapVal<ThreadDetailState>(
+        "turns queuedTurns items diff diffComments permissionRules availableCommands pendingQuestions triggers channelBindings planSteps",
+        () => [],
+    ),
+    seq: 1,
+    eventLogId: "log-1",
+    ...o,
+});
+export const makeComposerProps = (o?: Partial<ChatComposerProps>): ChatComposerProps => ({
+    ...fnMap<ChatComposerProps>(
+        "onSelectModel onToggleFavoriteModel onChangeReasoningEffort onChangeApprovalProfile onChangeExecutionMode onOpenProvidersSettings onSend onAbort",
+    ),
+    draftKey: "t-comp",
+    disabled: false,
+    isRunning: false,
+    canSteer: true,
+    drivers: [makeDriver()],
+    favoriteModels: [],
+    selectedDriverId: "drv-native",
+    approvalProfile: "supervised",
+    executionMode: "local-hybrid",
+    instanceName: "local",
+    ...o,
+});
 export const makeSidebarProps = (o?: Partial<SidebarProps>): SidebarProps => ({
     ...fnMap<SidebarProps>(
-        "onSelectThread onOpenLaunchpad onToggleTheme onToggleCollapse onOpenNewThread onOpenNewProject onOpenProjectSettings onDeleteProject onOpenSettings onTogglePinThread onRenameThread onArchiveThread onDeleteThread onCopyPath onCloseMobile",
+        "onSelectThread onOpenLaunchpad onToggleTheme onToggleCollapse onOpenNewThread onOpenNewProject onOpenProjectSettings onOpenSettings onTogglePinThread onArchiveThread onCloseMobile",
     ),
     connectionState: "connected",
     projects: [APP_PROJ],
@@ -382,7 +451,7 @@ export const makeChatViewProps = (o?: Partial<ChatViewProps>): ChatViewProps => 
     const thread = makeThread();
     return {
         ...fnMap<ChatViewProps>(
-            "onCloseFind onSelectThread onSendMessage onLaunchpadSend onOpenScratchSession onAbortThread onRollbackTurn onCompactThread onClearThread onForkThread onSelectModel onToggleFavoriteModel onRefreshDriverModels onChangeReasoningEffort onChangeApprovalProfile onChangeExecutionMode onSteerQueuedTurn onEditQueuedTurn onCancelQueuedTurn onConsumePendingScript onRefreshVcs onSwitchInstance onToggleWorktree onOpenFile onRunCommand onResync onApplyToken onClearToken onOpenNewProject onOpenProjectSettings onOpenSettings onOpenCommandPalette onToggleSidebarCollapse onToggleDetails onCloseDetails onToggleTerminal onToggleSheet onOpenDiffSheet onOpenSubagentsSheet onToggleMobileSidebar onCopyPath onRefreshDriverUsage onResolveApproval onSwitchBranch onSearchWorkspaceFiles onUploadAttachment onRunTerminalCommand",
+            "onCloseFind onSelectThread onSendMessage onLaunchpadSend onOpenScratchSession onAbortThread onForkThread onConsumePendingScript onRefreshVcs onOpenFile onRunCommand onResync onApplyToken onClearToken onOpenNewProject onOpenProjectSettings onOpenSettings onOpenCommandPalette onToggleSidebarCollapse onToggleDetails onCloseDetails onToggleTerminal onToggleSheet onOpenDiffSheet onOpenSubagentsSheet onToggleMobileSidebar onCopyPath",
         ),
         ...mapVal<ChatViewProps>("favoriteModels skills pendingApprovals diffFiles", () => []),
         ...mapVal<ChatViewProps>("sidebarCollapsed terminalOpen sheetOpen findOpen", () => false),
