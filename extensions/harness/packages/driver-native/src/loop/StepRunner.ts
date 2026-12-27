@@ -300,13 +300,13 @@ export async function streamStep(
                     const { type: _t, ...call } = c;
                     out.calls.push(call);
                 } else if (c.type === "usage") {
-                    const promptCacheExpiresAt =
-                        t.isAnthropic &&
-                        ((c.cacheCreationTokens ?? 0) > 0 ||
-                            (t.ctx.refreshPromptCacheTtlOnRead === true &&
-                                (c.cachedTokens ?? 0) > 0))
-                            ? new Date(Date.now() + 300_000).toISOString()
-                            : undefined;
+                    const promptCacheExpiresAt = t.isAnthropic
+                        ? Core.computePromptCacheExpiry(
+                              c,
+                              Core.DEFAULT_PROMPT_CACHE_TTL_MS,
+                              t.ctx.refreshPromptCacheTtlOnRead,
+                          )
+                        : undefined;
                     Object.assign(t.usage, {
                         has: true,
                         inTok: c.inputTokens,

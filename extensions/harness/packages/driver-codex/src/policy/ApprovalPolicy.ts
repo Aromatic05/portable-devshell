@@ -1,11 +1,7 @@
 import type * as C from "@portable-devshell/harness-contracts";
 import * as Core from "@portable-devshell/harness-driver-core";
 
-import {
-    asRec,
-    CODEX_MCP_TOKEN_ENV_VAR,
-    CODEX_STRICT_DISABLED_FEATURES,
-} from "../process/WarmHandle.js";
+import { CODEX_MCP_TOKEN_ENV_VAR, CODEX_STRICT_DISABLED_FEATURES } from "../process/WarmHandle.js";
 export type CodexTurnPolicy = {
     readonly sandboxMode: "read-only" | "workspace-write" | "danger-full-access";
     readonly sandboxPolicy: { readonly type: "readOnly" | "workspaceWrite" | "dangerFullAccess" };
@@ -60,37 +56,26 @@ export function resolveTurnRuntime(
     instance: C.DriverInstanceConfig,
     context: Core.DriverTurnContext,
 ) {
-    const modes = [context.thread.executionMode, context.capabilityBoundary?.executionMode];
-    const mode: C.ExecutionMode = modes.includes("devshell-strict")
-        ? "devshell-strict"
-        : modes.includes("devshell-disabled")
-          ? "devshell-disabled"
-          : context.thread.executionMode;
-    const profile: C.ApprovalProfile =
-        context.approvalProfile ??
-        context.thread.approvalProfile ??
-        instance.defaultApprovalProfile ??
-        "supervised";
+    const resolved = Core.resolveTurnOptions(instance, context);
+    const mode = resolved.executionMode;
+    const profile = resolved.approvalProfile;
     const policy = mapApprovalProfileToCodexPolicy(profile, mode);
     const cfgVals = collectFlagValues(instance.args, "-c", "--config");
     const sbCfg = cfgVals
         .map((v) => /^sandbox_mode\s*=\s*"?([^"\s]+)"?$/u.exec(v.trim())?.[1])
         .find(Boolean);
     const reqSandbox = collectFlagValues(instance.args, "-s", "--sandbox").find(Boolean) ?? sbCfg;
-    const rawEffort =
-        context.reasoningEffort ??
-        context.thread.reasoningEffort ??
-        instance.defaultReasoningEffort;
+    const rawEffort = resolved.reasoningEffort;
     return {
         mode,
-        mcp: mode === "devshell-disabled" ? undefined : context.mcpBridge,
+        mcp: resolved.mcpBridge,
         profile,
         policy,
         cfgVals,
         reqSandbox,
         sandbox: mode === "devshell-strict" ? "read-only" : (reqSandbox ?? policy.sandboxMode),
         effort: rawEffort && rawEffort !== "none" ? rawEffort : undefined,
-        model: context.thread.model ?? instance.model,
+        model: resolved.model,
     };
 }
 export type CodexTurnRuntime = ReturnType<typeof resolveTurnRuntime>;
@@ -103,7 +88,7 @@ export function isBridgeMcpPayload(
     const bName = rt.mcp?.serverName.trim();
     if (bName) names.push(bName, bName.replace(/-/gu, "_"));
     const lower = new Set(names.map((n) => n.toLowerCase()));
-    for (const s of [payload, asRec(payload._meta), asRec(payload.item)]) {
+    for (const s of [payload, Core.asRecord(payload._meta), Core.asRecord(payload.item)]) {
         if (!s) continue;
         const srv = Core.pickString(
             s,

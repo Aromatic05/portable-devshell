@@ -1,10 +1,11 @@
 import type * as C from "@portable-devshell/harness-contracts";
 import * as Core from "@portable-devshell/harness-driver-core";
 
-import { asRec, CODEX_REASONING_LEVELS } from "../process/WarmHandle.js";
+import { CODEX_REASONING_LEVELS } from "../process/WarmHandle.js";
 const {
     asBoolean,
     asOptionalString,
+    asRecord,
     asString,
     asStringArray,
     compactObj,
@@ -15,16 +16,9 @@ const {
 } = Core;
 const DIRECT_COLLAB_RE = /^(?:spawn_?agent|wait|send_?input|resume_?agent|close_?agent)$/iu;
 const VALID_EFFORTS: ReadonlySet<C.ReasoningEffort> = new Set(Core.REASONING_EFFORT_ORDER);
-const PROMPT_CACHE_TTL_MS = 5 * 60_000;
 export { parsePlanStepsFromPayload as parseCodexPlanSteps } from "@portable-devshell/harness-driver-core";
 export const isTodoList = (i: Record<string, unknown>) =>
     i.type === "todo_list" || i.type === "todoList";
-export const computeCodexCacheExpiry = (u: C.TokenUsage, refresh?: boolean): string | undefined => {
-    const c = u.cachedTokens ?? 0;
-    return (u.inputTokens <= 0 && c <= 0) || (u.inputTokens <= c && !(refresh === true && c > 0))
-        ? undefined
-        : new Date(Date.now() + PROMPT_CACHE_TTL_MS).toISOString();
-};
 export const emitUsage = (
     emit: Core.DriverTurnContext["emit"],
     u: C.TokenUsage,
@@ -83,15 +77,15 @@ export function parseCodexTokenUsagePayload(raw: unknown):
           readonly modelContextWindow?: number;
       }
     | undefined {
-    const rec = asRec(raw);
+    const rec = asRecord(raw);
     if (!rec) return undefined;
-    const box = asRec(rec.tokenUsage) ?? asRec(rec.token_usage) ?? rec;
+    const box = asRecord(rec.tokenUsage) ?? asRecord(rec.token_usage) ?? rec;
     const win =
         pickNumber(box, "modelContextWindow", "model_context_window") ??
         pickNumber(rec, "modelContextWindow", "model_context_window");
     const modelContextWindow = win && win > 0 ? Math.floor(win) : undefined;
-    const total = parseSingleTokenBreakdown(asRec(box.total) ?? asRec(box.usage) ?? box);
-    const last = parseSingleTokenBreakdown(asRec(box.last));
+    const total = parseSingleTokenBreakdown(asRecord(box.total) ?? asRecord(box.usage) ?? box);
+    const last = parseSingleTokenBreakdown(asRecord(box.last));
     return total || last || modelContextWindow !== undefined
         ? compactObj({ total, last, modelContextWindow })
         : undefined;
@@ -209,11 +203,11 @@ export function extractToolInfoFromItem(
 }
 export function extractItemOutput(item: Record<string, unknown>) {
     const status = asString(item.status);
-    const states = asRec(item.agentsStates) ?? asRec(item.agents_states);
+    const states = asRecord(item.agentsStates) ?? asRecord(item.agents_states);
     const collabOut = states
         ? Object.entries(states)
               .flatMap(([id, s]) => {
-                  const r = asRec(s);
+                  const r = asRecord(s);
                   if (!r) return [];
                   const msg = asOptionalString(r.message);
                   return [
@@ -254,10 +248,12 @@ export function extractItemOutput(item: Record<string, unknown>) {
     });
 }
 export function parseCodexRouting(config: unknown) {
-    const rec = asRec(config);
+    const rec = asRecord(config);
     const providerId = asOptionalString(rec?.model_provider) ?? "openai";
     const entry =
-        providerId !== "openai" ? asRec(asRec(rec?.model_providers)?.[providerId]) : undefined;
+        providerId !== "openai"
+            ? asRecord(asRecord(rec?.model_providers)?.[providerId])
+            : undefined;
     const baseUrl = !rec
         ? undefined
         : providerId === "openai"
@@ -307,7 +303,7 @@ export function parseCodexSkillsList(
         seen.add(name.toLowerCase());
         const description =
             asOptionalString(s.shortDescription) ??
-            asOptionalString(asRec(s.interface)?.shortDescription) ??
+            asOptionalString(asRecord(s.interface)?.shortDescription) ??
             asOptionalString(s.description) ??
             `Codex skill $${name}`;
         const rawScope = asOptionalString(s.scope);
@@ -332,7 +328,7 @@ function parseSingleRateWindow(
     fallbackKind: C.UsageQuotaWindow["kind"],
     fallbackLabel: string,
 ): C.UsageQuotaWindow | undefined {
-    const rec = asRec(raw);
+    const rec = asRecord(raw);
     if (!rec) return undefined;
     const rawUsed = pickNumber(rec, "usedPercent", "used_percent");
     const rawRem = pickNumber(rec, "remainingPercent", "remaining_percent");
@@ -375,11 +371,11 @@ export function parseCodexRateLimits(
     raw: unknown,
     source: C.DriverUsageLimits["source"],
 ): C.DriverUsageLimits | undefined {
-    const rec = asRec(raw);
+    const rec = asRecord(raw);
     if (!rec) return undefined;
-    const byId = asRec(rec.rateLimitsByLimitId) ?? asRec(rec.rate_limits_by_limit_id);
-    const codexBucket = asRec(byId?.codex);
-    const box = codexBucket ?? asRec(rec.rateLimits) ?? asRec(rec.rate_limits) ?? rec;
+    const byId = asRecord(rec.rateLimitsByLimitId) ?? asRecord(rec.rate_limits_by_limit_id);
+    const codexBucket = asRecord(byId?.codex);
+    const box = codexBucket ?? asRecord(rec.rateLimits) ?? asRecord(rec.rate_limits) ?? rec;
     const limitId =
         pickString(box, "limitId", "limit_id") ??
         (codexBucket ? undefined : pickString(rec, "limitId", "limit_id"));
@@ -476,7 +472,7 @@ export function parseCodexRpcModelList(raw: unknown): C.ModelDescriptor[] {
             entry.reasoningLevels;
         for (const e of Array.isArray(rawEff) ? rawEff : []) {
             const eff = toEffort(
-                typeof e === "string" ? e : (asRec(e)?.reasoningEffort ?? asRec(e)?.effort),
+                typeof e === "string" ? e : (asRecord(e)?.reasoningEffort ?? asRecord(e)?.effort),
             );
             if (eff && !levels.includes(eff)) levels.push(eff);
         }

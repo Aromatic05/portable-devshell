@@ -9,23 +9,7 @@ import * as SJ from "./protocol/StreamJson.js";
 import { prepareUserPayload } from "./turn/AskUserAdapter.js";
 import { ClaudeTurnRunner } from "./turn/TurnRunner.js";
 
-export const CLAUDE_DRIVER_CAPABILITIES: C.DriverCapabilities = {
-    streaming: true,
-    thinking: true,
-    resume: true,
-    steer: true,
-    followUp: true,
-    fork: false,
-    rollbackConversation: false,
-    approvalInterception: true,
-    mcpInjection: true,
-    disableBuiltinTools: true,
-    modelSelection: true,
-    reasoningEffort: true,
-    planMode: true,
-    availableCommands: true,
-    vision: true,
-};
+export const CLAUDE_DRIVER_CAPABILITIES: C.DriverCapabilities = Core.createDriverCapabilities();
 
 export interface ClaudeDriverOptions {
     spawner?: Core.ProcessSpawner;
@@ -178,21 +162,14 @@ export class ClaudeCodeDriver implements Core.EngineDriver {
         const { thread } = ctx;
         const command = inst.command ?? "claude";
         const env = WH.buildClaudeChildEnv(this.baseEnv, inst);
-        const cwd = thread.target.worktree?.path ?? thread.target.path;
-        const modes = [thread.executionMode, ctx.capabilityBoundary?.executionMode];
-        const executionMode: C.ExecutionMode = modes.includes("devshell-strict")
-            ? "devshell-strict"
-            : modes.includes("devshell-disabled")
-              ? "devshell-disabled"
-              : thread.executionMode;
-        const mcpBridge = executionMode === "devshell-disabled" ? undefined : ctx.mcpBridge;
-        const approvalProfile =
-            ctx.approvalProfile ??
-            thread.approvalProfile ??
-            inst.defaultApprovalProfile ??
-            "supervised";
-        const model = thread.model ?? inst.model;
-        const effort = ctx.reasoningEffort ?? thread.reasoningEffort ?? inst.defaultReasoningEffort;
+        const {
+            cwd,
+            executionMode,
+            mcpBridge,
+            approvalProfile,
+            model,
+            reasoningEffort: effort,
+        } = Core.resolveTurnOptions(inst, ctx);
         const sysPrompt = Core.buildDriverDevShellContext(ctx, {
             mcpToolPrefix: "mcp__devshell-harness__",
             executionMode,
@@ -210,30 +187,23 @@ export class ClaudeCodeDriver implements Core.EngineDriver {
             ]);
             if (ctx.signal.aborted) return { status: "aborted" };
 
-            const mcpHeaders = Object.entries(mcpBridge?.headers ?? {})
-                .filter(([k]) => k.toLowerCase() !== "authorization")
-                .sort(([a], [b]) => a.localeCompare(b));
-            const fingerprint = JSON.stringify([
-                inst.id,
-                command,
-                cwd || "",
-                executionMode,
-                approvalProfile,
-                model,
-                effort,
-                sysPrompt,
-                inst.args,
-                mcpBridge && [
-                    mcpBridge.endpointUrl,
-                    mcpBridge.bearerToken,
-                    mcpBridge.serverName,
-                    mcpBridge.exposureMode,
-                    mcpHeaders,
+            const fingerprint = Core.buildWarmFingerprint(
+                [
+                    inst.id,
+                    command,
+                    cwd || "",
+                    executionMode,
+                    approvalProfile,
+                    model,
+                    effort,
+                    sysPrompt,
+                    inst.args,
+                    executionMode === "devshell-strict"
+                        ? [ctx.strictKeepWebSearch !== false, managedMcp]
+                        : null,
                 ],
-                executionMode === "devshell-strict"
-                    ? [ctx.strictKeepWebSearch !== false, managedMcp]
-                    : null,
-            ]);
+                mcpBridge,
+            );
 
             const warm = this.warmPool.take(thread.id, fingerprint);
             if (warm) {

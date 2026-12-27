@@ -7,7 +7,7 @@ import { DatabaseSync } from "node:sqlite";
 import type * as C from "@portable-devshell/harness-contracts";
 import * as Core from "@portable-devshell/harness-driver-core";
 
-import { pickRec, type TurnState } from "../process/WarmHandle.js";
+import { type TurnState } from "../process/WarmHandle.js";
 
 export const AGY_DEFAULT_MODES = ["default", "plan", "auto_edit", "auto"] as const;
 const AGY_USAGE_WIN: Readonly<Record<string, [C.UsageQuotaWindow["kind"], string, number]>> = {
@@ -33,7 +33,10 @@ export function parseAntigravityVersion(
     return m ? [Number(m[1]), Number(m[2]), Number(m[3])] : undefined;
 }
 export function getAgyPromptAppendFlag(caps: Record<string, unknown>): boolean | undefined {
-    const sp = pickRec(pickRec(pickRec(caps, "_meta"), "antigravity"), "systemPrompt");
+    const sp = Core.pickRecord(
+        Core.pickRecord(Core.pickRecord(caps, "_meta"), "antigravity"),
+        "systemPrompt",
+    );
     return typeof sp?.append === "boolean" ? sp.append : undefined;
 }
 export function resolveAntigravitySessionMode(
@@ -251,8 +254,8 @@ export function parseAgyUsageJsonOutput(
         return undefined;
     }
     if (!Core.isRecord(raw)) return undefined;
-    const cmd = pickRec(raw, "command");
-    const data = pickRec(cmd, "data");
+    const cmd = Core.pickRecord(raw, "command");
+    const data = Core.pickRecord(cmd, "data");
     const groups = data && Array.isArray(data.groups) ? data.groups : undefined;
     if (
         Core.asString(raw.status) !== "SUCCESS" ||
@@ -262,7 +265,7 @@ export function parseAgyUsageJsonOutput(
     ) {
         return usageRes(checkedAt, { message: "Failed to read Antigravity usage limits." });
     }
-    const acct = pickRec(raw, "account") ?? pickRec(data, "account");
+    const acct = Core.pickRecord(raw, "account") ?? Core.pickRecord(data, "account");
     const email = [
         Core.pickString(data, "email", "accountEmail", "account_email", "id_token_email"),
         Core.asOptionalString(acct?.email),

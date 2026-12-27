@@ -5,7 +5,6 @@ import * as Core from "@portable-devshell/harness-driver-core";
 import * as E from "../ModelErrors.js";
 import {
     ABORT_MSG,
-    asObj,
     blkChunk,
     DONE_CHUNK,
     incChunk,
@@ -22,7 +21,7 @@ import {
 } from "./Types.js";
 
 export const DEFAULT_ANTHROPIC_MAX_TOKENS = 16_384;
-const { asNumber, asString, compactObj, isRecord, toJsonValue } = Core;
+const { asNumber, asRecord, asString, compactObj, isRecord, toJsonValue } = Core;
 const EPHEMERAL = { type: "ephemeral" } as const;
 const ANTHROPIC_BUDGET: Readonly<Record<Exclude<C.ReasoningEffort, "none">, number>> = {
     low: 2048,
@@ -249,10 +248,10 @@ export class AnthropicMessagesChannel implements ModelChannel {
                 const ev = asString(p.type) ?? "";
                 const idx = asNumber(p.index) ?? 0;
                 if (ev === "message_start") {
-                    const u = asObj(asObj(p.message)?.usage);
+                    const u = asRecord(asRecord(p.message)?.usage);
                     if (u) updUsage(u);
                 } else if (ev === "content_block_start") {
-                    const blk = asObj(p.content_block);
+                    const blk = asRecord(p.content_block);
                     const t = asString(blk?.type);
                     if (blk && t === "tool_use")
                         blocks.set(idx, {
@@ -278,7 +277,7 @@ export class AnthropicMessagesChannel implements ModelChannel {
                         });
                     }
                 } else if (ev === "content_block_delta") {
-                    const d = asObj(p.delta);
+                    const d = asRecord(p.delta);
                     const active = blocks.get(idx);
                     const dt = asString(d?.type);
                     if (dt === "text_delta" && asString(d?.text))
@@ -309,9 +308,9 @@ export class AnthropicMessagesChannel implements ModelChannel {
                         });
                     else yield blkChunk({ type: "redacted_thinking", data: active.data });
                 } else if (ev === "message_delta") {
-                    if (asString(asObj(p.delta)?.stop_reason) === "max_tokens")
+                    if (asString(asRecord(p.delta)?.stop_reason) === "max_tokens")
                         yield incChunk("max_tokens");
-                    const u = asObj(p.usage);
+                    const u = asRecord(p.usage);
                     if (u) {
                         updUsage(u);
                         usageEmitted = true;

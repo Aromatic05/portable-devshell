@@ -35,6 +35,28 @@ export const isSessionScopeApproval = (decision: ApprovalDecision): boolean =>
     decision === "approve_rule" ||
     decision === "approve_project_rule";
 
+const DEFAULT_DRIVER_CAPABILITIES: DriverCapabilities = {
+    streaming: true,
+    thinking: true,
+    resume: true,
+    steer: true,
+    followUp: true,
+    fork: false,
+    rollbackConversation: false,
+    approvalInterception: true,
+    mcpInjection: true,
+    disableBuiltinTools: true,
+    modelSelection: true,
+    reasoningEffort: true,
+    planMode: true,
+    availableCommands: true,
+    vision: true,
+};
+
+export const createDriverCapabilities = (
+    overrides?: Partial<DriverCapabilities>,
+): DriverCapabilities => ({ ...DEFAULT_DRIVER_CAPABILITIES, ...overrides });
+
 export interface DriverToolDescriptor {
     name: string;
     description: string;

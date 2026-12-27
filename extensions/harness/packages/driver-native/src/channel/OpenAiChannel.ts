@@ -5,7 +5,6 @@ import OpenAI from "openai";
 import * as E from "../ModelErrors.js";
 import {
     ABORT_MSG,
-    asObj,
     blkChunk,
     DONE_CHUNK,
     incChunk,
@@ -21,7 +20,7 @@ import {
     type ModelStreamRequest,
 } from "./Types.js";
 
-const { asNumber, asString, compactObj, isRecord, pickString, toJsonValue } = Core;
+const { asNumber, asRecord, asString, compactObj, isRecord, pickString, toJsonValue } = Core;
 const FALLBACK_STATUSES = [404, 405, 501] as const;
 
 const normalizeOpenAiBaseUrl = (raw?: string) =>
@@ -35,7 +34,7 @@ const mapOpenAiEffort = (e?: C.ReasoningEffort) =>
 function extractReasoningSummary(item: Record<string, unknown>): string {
     for (const list of [item.summary, item.content]) {
         if (!Array.isArray(list)) continue;
-        const parts = list.map((e) => asString(asObj(e)?.text)).filter(Boolean);
+        const parts = list.map((e) => asString(asRecord(e)?.text)).filter(Boolean);
         if (parts.length) return parts.join("\n\n");
     }
     return "";
@@ -327,7 +326,7 @@ export class OpenAiResponsesChannel implements ModelChannel {
             )
                 yield thkChunk(delta);
             else if (ev === "response.output_item.added") {
-                const it = asObj(p.item);
+                const it = asRecord(p.item);
                 const itemId =
                     it && asString(it.type) === "function_call"
                         ? (asString(it.id) ?? asString(it.call_id) ?? "")
@@ -346,7 +345,7 @@ export class OpenAiResponsesChannel implements ModelChannel {
                 const c = emitCall(p, asString(p.item_id) ?? "");
                 if (c) yield c;
             } else if (ev === "response.output_item.done") {
-                const it = asObj(p.item);
+                const it = asRecord(p.item);
                 const t = asString(it?.type);
                 if (it && t === "function_call") {
                     const c = emitCall(it, asString(it.id) ?? "");
@@ -359,24 +358,24 @@ export class OpenAiResponsesChannel implements ModelChannel {
                 }
             } else if (ev === "response.completed" || ev === "response.incomplete") {
                 sawTerminal = true;
-                const resp = asObj(p.response);
+                const resp = asRecord(p.response);
                 for (const outItem of Array.isArray(resp?.output) ? resp.output : []) {
-                    const it = asObj(outItem);
+                    const it = asRecord(outItem);
                     const c =
                         it && asString(it.type) === "reasoning" ? emitReasoning(it) : undefined;
                     if (c) yield c;
                 }
-                const u = asObj(resp?.usage);
+                const u = asRecord(resp?.usage);
                 if (u)
                     yield usageChunk(
                         asNumber(u.input_tokens) ?? 0,
                         asNumber(u.output_tokens) ?? 0,
-                        asNumber(asObj(u.input_tokens_details)?.cached_tokens),
+                        asNumber(asRecord(u.input_tokens_details)?.cached_tokens),
                     );
                 if (ev === "response.incomplete") {
                     const reason =
                         asString(
-                            (asObj(resp?.incomplete_details) ?? asObj(p.incomplete_details))
+                            (asRecord(resp?.incomplete_details) ?? asRecord(p.incomplete_details))
                                 ?.reason,
                         ) ?? "incomplete";
                     for (const e of pending.values()) {
@@ -394,7 +393,7 @@ export class OpenAiResponsesChannel implements ModelChannel {
                     yield DONE_CHUNK;
                 }
             } else if (ev === "response.failed" || ev === "error") {
-                const errObj = asObj(p.error) ?? asObj(asObj(p.response)?.error);
+                const errObj = asRecord(p.error) ?? asRecord(asRecord(p.response)?.error);
                 throw E.classifyStreamError(
                     asString(errObj?.message) ??
                         asString(p.message) ??
@@ -445,15 +444,15 @@ export class OpenAiResponsesChannel implements ModelChannel {
             for await (const raw of sdkStream) {
                 sawAnyChunk = true;
                 const p = raw as unknown as Record<string, unknown>;
-                const choice = Array.isArray(p.choices) ? asObj(p.choices[0]) : undefined;
-                const d = asObj(choice?.delta);
+                const choice = Array.isArray(p.choices) ? asRecord(p.choices[0]) : undefined;
+                const d = asRecord(choice?.delta);
                 if (d) {
                     const reasoning = pickString(d, "reasoning_content", "reasoning");
                     if (reasoning) yield thkChunk(reasoning);
                     const content = asString(d.content);
                     if (content) yield txtChunk(content);
                     for (const tcRaw of Array.isArray(d.tool_calls) ? d.tool_calls : []) {
-                        const tc = asObj(tcRaw);
+                        const tc = asRecord(tcRaw);
                         if (!tc) continue;
                         const explicit = asNumber(tc.index);
                         const id = asString(tc.id);
@@ -471,7 +470,7 @@ export class OpenAiResponsesChannel implements ModelChannel {
                             cur.id = id;
                             idxById.set(id, idx);
                         }
-                        const fn = asObj(tc.function);
+                        const fn = asRecord(tc.function);
                         const name = asString(fn?.name);
                         if (name && name !== cur.name) cur.name = cur.name ? cur.name + name : name;
                         const args = asString(fn?.arguments);
@@ -493,12 +492,12 @@ export class OpenAiResponsesChannel implements ModelChannel {
                     } else if (finish === "content_filter") yield incChunk("content_filter");
                     else if (finish === "tool_calls" || finish === "stop") yield* flush();
                 }
-                const u = asObj(p.usage);
+                const u = asRecord(p.usage);
                 if (u)
                     yield usageChunk(
                         asNumber(u.prompt_tokens) ?? 0,
                         asNumber(u.completion_tokens) ?? 0,
-                        asNumber(asObj(u.prompt_tokens_details)?.cached_tokens),
+                        asNumber(asRecord(u.prompt_tokens_details)?.cached_tokens),
                     );
             }
             if (sawAnyChunk && !sawTerminal)

@@ -45,12 +45,6 @@ export interface AgentPollAgentState {
     runState: RunState;
     pendingApprovalCount: number;
 }
-export interface AgentPollResult {
-    self: string;
-    cursor: number;
-    events: AgentPollEvent[];
-    agents: AgentPollAgentState[];
-}
 export interface AgentInteractInput {
     agent: string;
     message: string;

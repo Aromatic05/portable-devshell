@@ -30,6 +30,13 @@ export type RunState =
     | "failed"
     | "aborted"
     | "interrupted";
+export const ACTIVE_RUN_STATES: readonly RunState[] = [
+    "queued",
+    "starting",
+    "running",
+    "waiting_approval",
+    "settling",
+];
 export type InteractMode = "followUp" | "steer" | "interrupt";
 export type ApprovalSource = "driver" | "bridge";
 export type ApprovalDecision =

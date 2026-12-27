@@ -89,7 +89,6 @@ export interface HttpChannelConfig {
 }
 export const ABORT_MSG = "Model stream aborted";
 export const DONE_CHUNK: ModelStreamChunk = { type: "done" };
-export const asObj = (v: unknown) => (Core.isRecord(v) ? v : undefined);
 export const posNum = (n?: number) => (n && n > 0 ? n : undefined);
 export const txtChunk = (delta: string): ModelStreamChunk => ({ type: "text_delta", delta });
 export const thkChunk = (delta: string): ModelStreamChunk => ({ type: "thinking_delta", delta });

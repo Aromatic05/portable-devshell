@@ -1,7 +1,7 @@
 import type * as C from "@portable-devshell/harness-contracts";
 import * as Core from "@portable-devshell/harness-driver-core";
 
-import { emitNotice, pickRec, type TurnState } from "../process/WarmHandle.js";
+import { emitNotice, type TurnState } from "../process/WarmHandle.js";
 import {
     CANCEL_OUTCOME,
     evalAgyPerm,
@@ -11,39 +11,11 @@ import {
     selectPermOutcome,
     type AcpPermOpt,
 } from "./ToolIdentity.js";
-const isScalar = (v: unknown): v is string | number | boolean =>
-    typeof v === "string" || typeof v === "number" || typeof v === "boolean";
-function schemaOpts(target: Record<string, unknown>): C.UserQuestionOption[] | undefined {
-    const opts: C.UserQuestionOption[] = [];
-    if (Array.isArray(target.enum)) {
-        const names = Array.isArray(target.enumNames) ? target.enumNames : undefined;
-        target.enum.forEach((v, i) => {
-            if (isScalar(v))
-                opts.push({ id: String(v), label: Core.asOptionalString(names?.[i]) ?? String(v) });
-        });
-        if (opts.length > 0) return opts;
-    }
-    const list = Array.isArray(target.oneOf)
-        ? target.oneOf
-        : Array.isArray(target.anyOf)
-          ? target.anyOf
-          : [];
-    for (const item of list) {
-        if (!Core.isRecord(item) || !isScalar(item.const)) continue;
-        const id = String(item.const);
-        opts.push({
-            id,
-            label: Core.asOptionalString(item.title) ?? id,
-            ...Core.compactObj({ description: Core.asOptionalString(item.description) }),
-        });
-    }
-    return opts.length > 0 ? opts : undefined;
-}
 function parseElicitation(params: unknown) {
     const fallback = "ACP agent requested interactive user input (elicitation cancelled).";
     if (!Core.isRecord(params)) return { prompt: "Agent requested input", notice: fallback };
     const msg = Core.asOptionalString(params.message);
-    const props = pickRec(pickRec(params, "requestedSchema"), "properties");
+    const props = Core.pickRecord(Core.pickRecord(params, "requestedSchema"), "properties");
     const rawT: string[] = [];
     const detT: string[] = [];
     let options: readonly C.UserQuestionOption[] | undefined;
@@ -57,11 +29,14 @@ function parseElicitation(params: unknown) {
             detT.push(d ? `${t}: ${d}` : t);
         } else if (d) detT.push(d);
         if (!options) {
-            options = schemaOpts(f);
-            const sub = !options && Core.isRecord(f.items) ? schemaOpts(f.items) : undefined;
-            if (sub) {
-                options = sub;
-                multiSelect = true;
+            const direct = Core.parseJsonSchemaOptions(f, { includeItems: false });
+            if (direct.length > 0) options = direct;
+            else if (Core.isRecord(f.items)) {
+                const sub = Core.parseJsonSchemaOptions(f.items, { includeItems: false });
+                if (sub.length > 0) {
+                    options = sub;
+                    multiSelect = true;
+                }
             }
         }
     }
@@ -124,7 +99,7 @@ export async function onRequest(ts: TurnState, method: string, params: unknown):
         throw new Core.JsonRpcError(-32601, `Method not found: ${method}`);
     if (dead) return CANCEL_OUTCOME;
     const payload = Core.isRecord(params) ? params : {};
-    const tc = pickRec(payload, "toolCall") ?? {};
+    const tc = Core.pickRecord(payload, "toolCall") ?? {};
     const id = extractAcpToolIdentity(tc, ts.mcp, "permission");
     const opts: AcpPermOpt[] = [];
     for (const o of Array.isArray(payload.options) ? payload.options : []) {

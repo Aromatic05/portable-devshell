@@ -1,23 +1,11 @@
 import type * as C from "@portable-devshell/harness-contracts";
 import * as Core from "@portable-devshell/harness-driver-core";
 
-export const NATIVE_DRIVER_CAPABILITIES: C.DriverCapabilities = {
-    streaming: true,
-    thinking: true,
-    resume: true,
-    steer: true,
-    followUp: true,
+export const NATIVE_DRIVER_CAPABILITIES: C.DriverCapabilities = Core.createDriverCapabilities({
     fork: true,
     rollbackConversation: true,
-    approvalInterception: true,
     mcpInjection: false,
-    disableBuiltinTools: true,
-    modelSelection: true,
-    reasoningEffort: true,
-    planMode: true,
-    availableCommands: true,
-    vision: true,
-};
+});
 export const NATIVE_MODES: readonly C.ApprovalProfile[] = [
     "plan",
     "supervised",

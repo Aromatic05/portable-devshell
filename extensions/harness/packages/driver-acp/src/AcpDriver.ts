@@ -22,7 +22,6 @@ import {
     ACP_PROTOCOL_VERSION,
     emitNotice,
     findCfg,
-    pickRec,
     PROFILE_MODES,
     TurnState,
     WarmAcpProcessHandle,
@@ -274,22 +273,22 @@ export class AcpDriver implements Core.EngineDriver {
             clientCapabilities: {},
             clientInfo: { name: "portable-devshell-harness", version: "0.1.0" },
         });
-        const info = pickRec(initRes, "agentInfo");
+        const info = Core.pickRecord(initRes, "agentInfo");
         if (/antigravity|^agy(?:\b|_|-)/iu.test(Core.asString(info?.name)?.trim() ?? ""))
             handle.isAgySession = true;
         const ver = parseAntigravityVersion(Core.asString(info?.version));
         handle.canSteer = handle.isAgySession && ver !== undefined && cmpVer(ver, [1, 5, 0]) >= 0;
-        const caps = pickRec(initRes, "agentCapabilities") ?? {};
+        const caps = Core.pickRecord(initRes, "agentCapabilities") ?? {};
         handle.agentCapabilities = caps;
         const canLoad = caps.loadSession === true || caps.load_session === true;
-        const sessCaps = pickRec(caps, "sessionCapabilities", "session_capabilities");
+        const sessCaps = Core.pickRecord(caps, "sessionCapabilities", "session_capabilities");
         const canResume =
             (sessCaps?.resume != null && sessCaps.resume !== false) ||
             caps.resumeSession === true ||
             caps.resume_session === true;
-        const mcpCaps = pickRec(caps, "mcpCapabilities", "mcp_capabilities");
+        const mcpCaps = Core.pickRecord(caps, "mcpCapabilities", "mcp_capabilities");
         handle.supportsImagePrompt =
-            pickRec(caps, "promptCapabilities", "prompt_capabilities")?.image === true;
+            Core.pickRecord(caps, "promptCapabilities", "prompt_capabilities")?.image === true;
         let mcpServers: ReturnType<typeof buildAcpMcpServers> = [];
         if (mcp) {
             if (mcpCaps?.http === true || handle.isAgySession) mcpServers = buildAcpMcpServers(mcp);
@@ -537,14 +536,10 @@ export class AcpDriver implements Core.EngineDriver {
         if (!instance.command)
             return { status: "failed", error: "ACP driver instance requires command" };
         const { thread } = context;
-        const cb = context.capabilityBoundary ?? thread.capabilityBoundary;
-        const isStrict = [
-            thread.executionMode,
-            context.capabilityBoundary?.executionMode,
-            thread.capabilityBoundary?.executionMode,
-        ].includes("devshell-strict");
-        const execMode = isStrict ? "devshell-strict" : (cb?.executionMode ?? thread.executionMode);
-        const mcp = execMode === "devshell-disabled" ? undefined : context.mcpBridge;
+        const resolved = Core.resolveTurnOptions(instance, context);
+        const execMode = resolved.executionMode;
+        const isStrict = execMode === "devshell-strict";
+        const mcp = resolved.mcpBridge;
         const keepWeb = context.strictKeepWebSearch !== false;
         const agyCmd = isAgyCmd(instance.command);
         if (isStrict && !agyCmd)
@@ -553,7 +548,7 @@ export class AcpDriver implements Core.EngineDriver {
                 error: 'Driver "acp" only supports "devshell-strict" mode with Antigravity ("agy")',
             };
         const env = buildEnv(this.baseEnv, instance);
-        const rawCwd = thread.target.worktree?.path ?? thread.target.path;
+        const rawCwd = resolved.cwd;
         const cwd = rawCwd || process.cwd();
         const rawArgs = [...(instance.args ?? [])];
         const args = agyCmd && !rawArgs.includes("acp") ? ["acp", ...rawArgs] : [...rawArgs];
@@ -572,28 +567,23 @@ export class AcpDriver implements Core.EngineDriver {
                 };
             }
         }
-        const profile =
-            context.approvalProfile ?? thread.approvalProfile ?? instance.defaultApprovalProfile;
-        const effort =
-            context.reasoningEffort ?? thread.reasoningEffort ?? instance.defaultReasoningEffort;
-        const model = thread.model ?? instance.model;
-        const hdrs = mcp?.headers
-            ? Object.entries(mcp.headers).sort(([a], [b]) => a.localeCompare(b))
-            : null;
-        const fp = JSON.stringify([
-            instance.id,
-            instance.command,
-            args,
-            cwd,
-            execMode,
-            profile ?? "",
-            mcp
-                ? [mcp.endpointUrl, mcp.bearerToken, mcp.exposureMode ?? "", mcp.serverName, hdrs]
-                : null,
-            model ?? "",
-            effort ?? "",
-            isStrict ? keepWeb : true,
-        ]);
+        const profile = resolved.explicitApprovalProfile;
+        const effort = resolved.reasoningEffort;
+        const model = resolved.model;
+        const fp = Core.buildWarmFingerprint(
+            [
+                instance.id,
+                instance.command,
+                args,
+                cwd,
+                execMode,
+                profile ?? "",
+                model ?? "",
+                effort ?? "",
+                isStrict ? keepWeb : true,
+            ],
+            mcp,
+        );
         const warm = this.#warmPool.take(thread.id, fp);
         const isWarm =
             warm !== undefined &&
@@ -608,26 +598,20 @@ export class AcpDriver implements Core.EngineDriver {
             context.emit({ type: "startup_phase", phase: "reusing_acp" });
         } else {
             context.emit({ type: "startup_phase", phase: "spawning_acp" });
-            let child: Core.ManagedChildProcess;
-            try {
-                child = this.spawner(instance.command, args, {
-                    cwd: rawCwd || undefined,
-                    env,
-                    stdio: ["pipe", "pipe", "pipe"],
-                });
-            } catch (e) {
-                return { status: "failed", error: Core.formatErrorMessage(e) };
-            }
-            if (!child.stdin || !child.stdout) {
-                Core.terminateChildProcess(child, this.abortGraceMs);
-                return { status: "failed", error: "ACP stdio streams are unavailable" };
-            }
-            const rpc = new Core.StdioJsonRpcClient(
-                child.stdin,
-                child.stdout,
-                this.opts.rpcTimeoutMs ?? 30_000,
+            const spawned = Core.spawnJsonRpcChild(this.spawner, instance.command, args, {
+                cwd: rawCwd || undefined,
+                env,
+                rpcTimeoutMs: this.opts.rpcTimeoutMs ?? 30_000,
+                abortGraceMs: this.abortGraceMs,
+                label: "ACP",
+            });
+            if (!spawned.ok) return { status: "failed", error: spawned.error };
+            handle = new WarmAcpProcessHandle(
+                spawned.child,
+                spawned.rpc,
+                agyCmd,
+                this.abortGraceMs,
             );
-            handle = new WarmAcpProcessHandle(child, rpc, agyCmd, this.abortGraceMs);
             handle.sessionId = thread.externalSessionId;
         }
         const ts = new TurnState(
@@ -732,14 +716,7 @@ export class AcpDriver implements Core.EngineDriver {
             if (handle.sessionId && canPool()) {
                 await handle.rpc.drainServerRequests();
                 if (canPool()) {
-                    handle.onProcessExit = undefined;
-                    handle.rpc.setNotificationHandler(() => undefined);
-                    handle.rpc.setRequestHandler(async (m) => {
-                        throw new Core.JsonRpcError(
-                            -32601,
-                            `No active turn to handle request: ${m}`,
-                        );
-                    });
+                    handle.detachTurnHandlers("No active turn to handle request");
                     this.#warmPool.release(thread.id, fp, handle);
                     this.#warmFp.set(thread.id, fp);
                     released = true;
@@ -774,7 +751,7 @@ export class AcpDriver implements Core.EngineDriver {
         const warm = fp ? this.#warmPool.take(sourceThread.id, fp) : undefined;
         if (!warm) return { forked: false };
         try {
-            const caps = pickRec(
+            const caps = Core.pickRecord(
                 warm.agentCapabilities,
                 "sessionCapabilities",
                 "session_capabilities",

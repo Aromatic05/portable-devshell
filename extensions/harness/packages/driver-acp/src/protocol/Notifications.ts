@@ -3,7 +3,6 @@ import * as Core from "@portable-devshell/harness-driver-core";
 
 import {
     emitNotice,
-    pickRec,
     type AcpToolId,
     type ToolTrack,
     type TurnState,
@@ -27,7 +26,7 @@ function startTool(
 ): ToolTrack {
     let e = ts.tools.get(callId);
     if (!e) {
-        e = { identity: id, started: false, ended: false, progress: "" };
+        e = { identity: id, started: false, ended: false };
         ts.tools.set(callId, e);
     }
     if (e.started) return e;
@@ -69,7 +68,7 @@ function maybePlan(ts: TurnState, callId: string, toolName: string, rawIn: unkno
 export function onNotification(ts: TurnState, method: string, params: unknown): void {
     ts.idle?.();
     if (method !== "session/update" || !Core.isRecord(params)) return;
-    const upd = pickRec(params, "update") ?? params;
+    const upd = Core.pickRecord(params, "update") ?? params;
     const kind = Core.pickString(upd, "sessionUpdate", "session_update");
     if (kind === "usage_update") {
         if (!ts.suppress) emitUsage(ts, parseUsage(upd, true) ?? parseUsage(params, true));
@@ -133,7 +132,7 @@ export function onNotification(ts: TurnState, method: string, params: unknown): 
     if (!callId) return;
     const prev = ts.tools.get(callId);
     const id = kind === "tool_call" || !prev ? extractAcpToolIdentity(upd, ts.mcp) : prev.identity;
-    const entry = prev ?? { identity: id, started: false, ended: false, progress: "" };
+    const entry = prev ?? { identity: id, started: false, ended: false };
     if (!prev) ts.tools.set(callId, entry);
     else if (kind === "tool_call") entry.identity = id;
     if (kind === "tool_call") {
@@ -147,7 +146,7 @@ export function onNotification(ts: TurnState, method: string, params: unknown): 
         if (entry.ended) return;
         startTool(ts, callId, id, upd.rawInput, false);
         entry.ended = true;
-        entry.progress = "";
+        ts.progress.delete(callId);
         if (
             status === "completed" &&
             /^(?:invoke_subagent|swarm|schedule|run_workflow)$/iu.test(entry.identity.toolName)
@@ -167,16 +166,7 @@ export function onNotification(ts: TurnState, method: string, params: unknown): 
         return;
     }
     const chunk = formatOut(upd.rawOutput, upd.content);
-    if (!chunk) return;
-    let delta: string | undefined;
-    if (!entry.progress) {
-        entry.progress = chunk;
-        delta = chunk;
-    } else if (chunk !== entry.progress && !entry.progress.startsWith(chunk)) {
-        const isCum = chunk.startsWith(entry.progress);
-        delta = isCum ? chunk.slice(entry.progress.length) || undefined : chunk;
-        entry.progress = isCum ? chunk : entry.progress + chunk;
-    }
+    const delta = chunk ? ts.progress.push(callId, chunk) : undefined;
     if (delta) {
         startTool(ts, callId, id, upd.rawInput, true);
         ts.ctx.emit({ type: "tool_progress", callId, chunk: delta });

@@ -10,7 +10,6 @@ import {
     type CodexTurnRuntime,
 } from "./policy/ApprovalPolicy.js";
 import {
-    asRec,
     buildTurnResult,
     CODEX_DEFAULT_SLASH_COMMANDS,
     CODEX_DRIVER_CAPABILITIES,
@@ -37,8 +36,15 @@ import {
     type CodexNotifState,
 } from "./protocol/Notifications.js";
 import { handleCodexRpcRequest } from "./protocol/RpcRequests.js";
-const { asBoolean, asOptionalString, asString, asStringArray, compactObj, formatErrorMessage } =
-    Core;
+const {
+    asBoolean,
+    asOptionalString,
+    asRecord,
+    asString,
+    asStringArray,
+    compactObj,
+    formatErrorMessage,
+} = Core;
 const STEER_WARN = "Steer message may not have been delivered before turn ended.";
 const ACCT_LABELS: Record<string, string> = {
     apiKey: "OpenAI API Key",
@@ -94,7 +100,7 @@ export class CodexDriver implements Core.EngineDriver {
         };
         const ms = this.probeTimeoutMs;
         const session = await this.withAppServerSession(inst, ms, signal, async (rpc, initRes) => {
-            const ua = asString(asRec(initRes)?.userAgent);
+            const ua = asString(asRecord(initRes)?.userAgent);
             const version = ua ? /\/([^\s]+)/u.exec(ua)?.[1]?.trim() || undefined : undefined;
             const { acct, reqAuth } = await this.readAccount(rpc, ms);
             if (acct === null && reqAuth) return { unauth: true as const, version };
@@ -158,7 +164,7 @@ export class CodexDriver implements Core.EngineDriver {
               (routing.providerId !== "openai" ? routing.providerId : undefined) ||
               (routing.customEndpoint ? "Custom API endpoint" : "Codex");
         const allowed = new Set(
-            asStringArray(asRec(asRec(d.reqs)?.requirements)?.allowedSandboxModes) ?? [],
+            asStringArray(asRecord(asRecord(d.reqs)?.requirements)?.allowedSandboxModes) ?? [],
         );
         const modes = allowed.size
             ? CODEX_MODES.filter((m) => allowed.has(CODEX_PROFILE_POLICIES[m].sandboxMode))
@@ -350,9 +356,9 @@ export class CodexDriver implements Core.EngineDriver {
         };
     }
     private async readAccount(rpc: Core.StdioJsonRpcClient, ms: number) {
-        const res = asRec(await rpc.request("account/read", {}, ms));
+        const res = asRecord(await rpc.request("account/read", {}, ms));
         return {
-            acct: asRec(res?.account) ?? null,
+            acct: asRecord(res?.account) ?? null,
             reqAuth: asBoolean(res?.requiresOpenaiAuth) ?? false,
         };
     }
@@ -374,7 +380,7 @@ export class CodexDriver implements Core.EngineDriver {
                     seen.add(d.id);
                     models.push(d);
                 }
-            if (!(cursor = asOptionalString(asRec(res)?.nextCursor))) break;
+            if (!(cursor = asOptionalString(asRecord(res)?.nextCursor))) break;
         }
         return models;
     }
@@ -386,37 +392,24 @@ export class CodexDriver implements Core.EngineDriver {
         cwd?: string,
         stderrLimit = 16_384,
     ) {
-        let child: Core.ManagedChildProcess;
-        try {
-            child = this.spawner(command, args, {
-                cwd: cwd || undefined,
-                env,
-                stdio: ["pipe", "pipe", "pipe"],
-            });
-        } catch (error) {
-            return {
-                ok: false as const,
-                installed: (error as NodeJS.ErrnoException).code !== "ENOENT",
-                error: formatErrorMessage(error),
-            };
-        }
-        if (!child.stdin || !child.stdout) {
-            Core.terminateChildProcess(child, this.abortGraceMs);
-            return {
-                ok: false as const,
-                installed: true,
-                error: "Codex app-server stdio streams are unavailable",
-            };
-        }
-        return {
-            ok: true as const,
-            handle: new WarmCodexProcessHandle(
-                child,
-                new Core.StdioJsonRpcClient(child.stdin, child.stdout, rpcMs),
-                this.abortGraceMs,
-                stderrLimit,
-            ),
-        };
+        const sp = Core.spawnJsonRpcChild(this.spawner, command, args, {
+            env,
+            cwd,
+            rpcTimeoutMs: rpcMs,
+            abortGraceMs: this.abortGraceMs,
+            label: "Codex app-server",
+        });
+        return sp.ok
+            ? {
+                  ok: true as const,
+                  handle: new WarmCodexProcessHandle(
+                      sp.child,
+                      sp.rpc,
+                      this.abortGraceMs,
+                      stderrLimit,
+                  ),
+              }
+            : sp;
     }
     private async withAppServerSession<T>(
         inst: C.DriverInstanceConfig,
@@ -472,7 +465,11 @@ export class CodexDriver implements Core.EngineDriver {
             driverKind: "codex",
         });
         const warmKey = ctx.thread.id;
-        const warmFp = JSON.stringify([inst.id, command, args, cwd, rt, devInstr]);
+        const { mcp: _mcp, ...rtWithoutMcp } = rt;
+        const warmFp = Core.buildWarmFingerprint(
+            [inst.id, command, args, cwd, rtWithoutMcp, devInstr],
+            rt.mcp,
+        );
         const cand = this.warmPool.take(warmKey, warmFp);
         const reused = Boolean(
             cand?.isAlive() &&
@@ -620,7 +617,8 @@ export class CodexDriver implements Core.EngineDriver {
                     ctx.emit({ type: "external_session", externalSessionId: resolvedId });
                 }
                 handle.resolvedThreadModel =
-                    asString(asRec(tRes)?.model) ?? asString(asRec(asRec(tRes)?.thread)?.model);
+                    asString(asRecord(tRes)?.model) ??
+                    asString(asRecord(asRecord(tRes)?.thread)?.model);
             } else if (extId) ctx.emit({ type: "external_session", externalSessionId: extId });
             if (state.aborted)
                 return (finalRes = buildTurnResult("aborted", { externalSessionId: extId }));

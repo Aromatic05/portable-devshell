@@ -4,16 +4,22 @@ import * as Core from "@portable-devshell/harness-driver-core";
 import { resolveAgyContextWindow } from "../agy/AntigravityCompat.js";
 import {
     EMPTY_STATE,
-    pickRec,
     PROFILE_MODES,
     type AcpChoice,
     type AcpConfigOpt,
     type AcpSessionState,
     type TurnState,
 } from "../process/WarmHandle.js";
-const { asOptionalString, asString, compactObj, isRecord, pickNumber, pickString, toJsonValue } =
-    Core;
-const PROMPT_CACHE_TTL_MS = 5 * 60_000;
+const {
+    asOptionalString,
+    asString,
+    compactObj,
+    isRecord,
+    pickNumber,
+    pickRecord,
+    pickString,
+    toJsonValue,
+} = Core;
 export const parseAcpPlanSteps = Core.parsePlanStepsFromPayload;
 export type ParsedUsage = {
     inputTokens?: number;
@@ -113,7 +119,7 @@ function parseChoiceContextWindow(e: Record<string, unknown>): number | undefine
         "maxContextTokens",
         "max_context_tokens",
     ] as const;
-    const raw = pickNumber(e, ...keys) ?? pickNumber(pickRec(e, "_meta"), ...keys);
+    const raw = pickNumber(e, ...keys) ?? pickNumber(pickRecord(e, "_meta"), ...keys);
     return raw !== undefined && raw >= 1 ? Math.floor(raw) : undefined;
 }
 function parseChoices(rawList: unknown, idKeys: readonly string[]): AcpChoice[] {
@@ -140,8 +146,8 @@ function parseChoices(rawList: unknown, idKeys: readonly string[]): AcpChoice[] 
 }
 export function parseSessionState(raw: unknown): AcpSessionState {
     if (!isRecord(raw)) return EMPTY_STATE;
-    const mObj = pickRec(raw, "models");
-    const mdObj = pickRec(raw, "modes");
+    const mObj = pickRecord(raw, "models");
+    const mdObj = pickRecord(raw, "modes");
     const rawOpts = raw.configOptions ?? raw.config_options;
     const configOptions: AcpConfigOpt[] = [];
     for (const e of Array.isArray(rawOpts) ? rawOpts : []) {
@@ -180,7 +186,7 @@ export function parseCommands(raw: unknown): C.SlashCommandDescriptor[] {
         const name = rawName?.startsWith("/") ? rawName.slice(1) : rawName;
         if (!name || byName.has(name)) continue;
         const hint =
-            asOptionalString(pickRec(item, "input")?.hint) ??
+            asOptionalString(pickRecord(item, "input")?.hint) ??
             pickString(item, "argumentHint", "argument_hint");
         byName.set(name, {
             name,
@@ -226,7 +232,7 @@ const nonNegInt = (v: number | undefined) =>
     v !== undefined && v >= 0 ? Math.floor(v) : undefined;
 export function parseUsage(raw: unknown, allowShorthand = false): ParsedUsage | undefined {
     if (!isRecord(raw)) return undefined;
-    const nested = pickRec(raw, "usage", "tokenUsage", "token_usage");
+    const nested = pickRecord(raw, "usage", "tokenUsage", "token_usage");
     const u = nested ?? raw;
     const shorthand = allowShorthand || nested !== undefined;
     const contextUsed = nonNegInt(
@@ -299,18 +305,6 @@ export function parseUsage(raw: unknown, allowShorthand = false): ParsedUsage | 
         isContextSnapshot: contextUsed !== undefined ? true : undefined,
     });
 }
-function computeAcpCacheExpiry(
-    inputTokens: number,
-    cachedTokens: number | undefined,
-    cachedWriteTokens: number | undefined,
-    refreshOnRead?: boolean,
-): string | undefined {
-    const cached = cachedTokens ?? 0;
-    if (inputTokens <= 0 && cached <= 0) return undefined;
-    const wroteNew = (cachedWriteTokens ?? 0) > 0 || inputTokens > cached;
-    if (!wroteNew && !(refreshOnRead === true && cached > 0)) return undefined;
-    return new Date(Date.now() + PROMPT_CACHE_TTL_MS).toISOString();
-}
 export function emitUsage(ts: TurnState, u: ParsedUsage | undefined, isFinal = false): void {
     if (!u) return;
     const contextWindow = resolveAgyContextWindow(ts) ?? u.contextWindow ?? ts.contextWindow;
@@ -331,11 +325,11 @@ export function emitUsage(ts: TurnState, u: ParsedUsage | undefined, isFinal = f
                 u.cachedTokens !== undefined
                     ? Math.min(inputTokens, u.cachedTokens)
                     : prev?.cachedTokens;
-            const promptCacheExpiresAt = computeAcpCacheExpiry(
-                inputTokens,
-                cachedTokens,
-                u.cachedWriteTokens,
+            const promptCacheExpiresAt = Core.computePromptCacheExpiry(
+                { inputTokens, cachedTokens, cacheCreationTokens: u.cachedWriteTokens },
+                Core.DEFAULT_PROMPT_CACHE_TTL_MS,
                 ts.ctx.refreshPromptCacheTtlOnRead,
+                true,
             );
             ts.tokenUsage = {
                 inputTokens,
@@ -352,11 +346,15 @@ export function emitUsage(ts: TurnState, u: ParsedUsage | undefined, isFinal = f
                   ? Math.max(rawIn, cachedRead)
                   : rawIn;
             const outputTokens = u.outputTokens ?? prev?.outputTokens ?? 0;
-            const promptCacheExpiresAt = computeAcpCacheExpiry(
-                normalizedInput,
-                cachedRead,
-                cachedWrite,
+            const promptCacheExpiresAt = Core.computePromptCacheExpiry(
+                {
+                    inputTokens: normalizedInput,
+                    cachedTokens: cachedRead,
+                    cacheCreationTokens: cachedWrite,
+                },
+                Core.DEFAULT_PROMPT_CACHE_TTL_MS,
                 ts.ctx.refreshPromptCacheTtlOnRead,
+                true,
             );
             const turnUsage: C.TokenUsage = {
                 inputTokens: normalizedInput,

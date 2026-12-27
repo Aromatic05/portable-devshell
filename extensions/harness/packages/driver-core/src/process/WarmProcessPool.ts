@@ -1,9 +1,12 @@
+import { formatErrorMessage } from "../normalize/JsonUtils.js";
+import { JsonRpcError, StdioJsonRpcClient } from "./JsonRpc.js";
 import {
     createStderrRing,
     formatChildExit,
     isChildProcessAlive,
     terminateChildProcess,
     type ManagedChildProcess,
+    type ProcessSpawner,
     type StderrRing,
 } from "./Process.js";
 
@@ -48,6 +51,102 @@ export abstract class BaseWarmCliHandle implements WarmProcessHandle {
         if (!this.exited) terminateChildProcess(this.child, this.abortGraceMs);
     }
     abstract close(): Promise<void> | void;
+}
+
+export interface WarmJsonRpcExitEvent {
+    readonly error?: Error;
+    readonly detail?: string;
+}
+
+export class BaseWarmJsonRpcHandle extends BaseWarmCliHandle {
+    spawnErrCode?: string;
+    onProcessExit?: (ev: WarmJsonRpcExitEvent) => void;
+
+    constructor(
+        child: ManagedChildProcess,
+        readonly rpc: StdioJsonRpcClient,
+        processLabel: string,
+        abortGraceMs: number,
+        stderrLimit = 16_384,
+    ) {
+        super(child, abortGraceMs, stderrLimit);
+        child.once("error", (error) => {
+            this.exited = true;
+            this.spawnErrCode = (error as NodeJS.ErrnoException).code;
+            this.onProcessExit?.({ error });
+            this.rpc.close(error);
+        });
+        child.once("close", (code, sig) => {
+            this.exited = true;
+            const detail = this.formatExit(processLabel, code, sig);
+            this.onProcessExit?.({ detail });
+            this.rpc.close(new Error(detail));
+        });
+    }
+
+    detachTurnHandlers(inactiveMessage?: string): void {
+        this.onProcessExit = undefined;
+        this.rpc.setNotificationHandler(() => undefined);
+        this.rpc.setRequestHandler(async (method) => {
+            throw new JsonRpcError(
+                -32601,
+                inactiveMessage ? `${inactiveMessage}: ${method}` : `Method not found: ${method}`,
+            );
+        });
+    }
+
+    close(): void {
+        if (this.closed) return;
+        this.closed = true;
+        this.detachTurnHandlers();
+        this.rpc.close();
+        this.terminateIfRunning();
+    }
+}
+
+export type SpawnJsonRpcChildResult =
+    | { readonly ok: true; readonly child: ManagedChildProcess; readonly rpc: StdioJsonRpcClient }
+    | { readonly ok: false; readonly installed: boolean; readonly error: string };
+
+export function spawnJsonRpcChild(
+    spawner: ProcessSpawner,
+    command: string,
+    args: readonly string[],
+    opts: {
+        readonly env: Record<string, string>;
+        readonly cwd?: string;
+        readonly rpcTimeoutMs: number;
+        readonly abortGraceMs: number;
+        readonly label?: string;
+    },
+): SpawnJsonRpcChildResult {
+    let child: ManagedChildProcess;
+    try {
+        child = spawner(command, args, {
+            cwd: opts.cwd || undefined,
+            env: opts.env,
+            stdio: ["pipe", "pipe", "pipe"],
+        });
+    } catch (error) {
+        return {
+            ok: false,
+            installed: (error as NodeJS.ErrnoException).code !== "ENOENT",
+            error: formatErrorMessage(error),
+        };
+    }
+    if (!child.stdin || !child.stdout) {
+        terminateChildProcess(child, opts.abortGraceMs);
+        return {
+            ok: false,
+            installed: true,
+            error: `${opts.label ?? "JSON-RPC"} stdio streams are unavailable`,
+        };
+    }
+    return {
+        ok: true,
+        child,
+        rpc: new StdioJsonRpcClient(child.stdin, child.stdout, opts.rpcTimeoutMs),
+    };
 }
 
 export interface WarmProcessPoolOptions {

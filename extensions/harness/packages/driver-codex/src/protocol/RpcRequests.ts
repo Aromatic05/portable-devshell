@@ -6,12 +6,11 @@ import {
     mapApprovalDecisionToCodex,
     type CodexTurnRuntime,
 } from "../policy/ApprovalPolicy.js";
-import { asRec } from "../process/WarmHandle.js";
 const {
     asBoolean,
     asOptionalString,
+    asRecord,
     asString,
-    asStringArray,
     compactObj,
     isApprovalAllowed,
     isRecord,
@@ -19,38 +18,6 @@ const {
     pickString,
     toJsonValue,
 } = Core;
-function parseSchemaFieldOptions(prop: Record<string, unknown>) {
-    const out: Array<{ id: string; label: string; description?: string }> = [];
-    const seen = new Set<string>();
-    const push = (id: string, label: string, desc?: string) => {
-        const [tid, tlabel] = [id.trim(), label.trim()];
-        if (!tid || !tlabel || seen.has(tid)) return;
-        seen.add(tid);
-        out.push({
-            id: tid,
-            label: tlabel,
-            ...compactObj({ description: desc?.trim() || undefined }),
-        });
-    };
-    const pushConst = (list: unknown) => {
-        for (const e of Array.isArray(list) ? list : []) {
-            const r = asRec(e);
-            const v = r ? asString(r.const) : undefined;
-            if (v) push(v, asString(r!.title) ?? v, asString(r!.description));
-        }
-    };
-    pushConst(prop.oneOf);
-    if (!out.length && Array.isArray(prop.enum)) {
-        const names = Array.isArray(prop.enumNames) ? prop.enumNames : [];
-        prop.enum.forEach((v, i) => typeof v === "string" && push(v, asString(names[i]) ?? v));
-    }
-    const items = asRec(prop.items);
-    if (!out.length && items) {
-        if (Array.isArray(items.anyOf)) pushConst(items.anyOf);
-        else for (const v of asStringArray(items.enum) ?? []) push(v, v);
-    }
-    return out;
-}
 function coerceFormVal(
     type: string | undefined,
     res: { answer?: string; selectedOptionIds?: readonly string[] },
@@ -85,10 +52,10 @@ async function handleElicitationForm(
     const baseMsg = asOptionalString(payload.message);
     const content: Record<string, C.JsonValue> = {};
     for (const [key, rawProp] of Object.entries(formProps)) {
-        const prop = asRec(rawProp);
+        const prop = asRecord(rawProp);
         if (!prop) continue;
         const title = asOptionalString(prop.title);
-        const options = parseSchemaFieldOptions(prop);
+        const options = Core.parseJsonSchemaOptions(prop);
         const res = await ask({
             prompt: asOptionalString(prop.description) ?? title ?? baseMsg ?? `Provide ${key}`,
             source: "driver",
@@ -114,7 +81,7 @@ async function handleRequestUserInput(
     if (isInactive() || !ask) return { answers };
     const questions = Array.isArray(payload.questions) ? payload.questions : [];
     for (let idx = 0; idx < questions.length; idx += 1) {
-        const q = asRec(questions[idx]);
+        const q = asRecord(questions[idx]);
         if (!q) continue;
         const header = asOptionalString(q.header);
         const { options, idToLabel } = Core.normalizeElicitationOptions(q.options);
@@ -166,8 +133,8 @@ export async function handleCodexRpcRequest(
         content,
         _meta: null,
     });
-    const schema = asRec(payload.requestedSchema) ?? asRec(payload.requested_schema);
-    const rawProps = asRec(schema?.properties);
+    const schema = asRecord(payload.requestedSchema) ?? asRecord(payload.requested_schema);
+    const rawProps = asRecord(schema?.properties);
     const formProps = rawProps && Object.keys(rawProps).length > 0 ? rawProps : undefined;
     const runForm = (meta: boolean) =>
         handleElicitationForm(payload, formProps!, meta, context.requestUserInput, isInactive);

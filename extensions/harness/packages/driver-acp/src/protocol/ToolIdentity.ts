@@ -3,7 +3,7 @@ import { isAbsolute, resolve, sep } from "node:path";
 import type * as C from "@portable-devshell/harness-contracts";
 import * as Core from "@portable-devshell/harness-driver-core";
 
-import { pickRec, type AcpToolId, type TurnState } from "../process/WarmHandle.js";
+import { type AcpToolId, type TurnState } from "../process/WarmHandle.js";
 
 const DIFF_SINGLE_OPS = new Set(["add", "delete", "modify", "copy"]);
 const PATH_KEYS = ["path", "filePath", "file_path", "TargetFile", "AbsolutePath", "target_file"];
@@ -29,8 +29,8 @@ export function extractAcpToolIdentity(
 ): AcpToolId {
     const title = Core.asOptionalString(toolCall.title);
     const kind = Core.asOptionalString(toolCall.kind);
-    const rawIn = pickRec(toolCall, "rawInput");
-    const meta = pickRec(toolCall, "_meta");
+    const rawIn = Core.pickRecord(toolCall, "rawInput");
+    const meta = Core.pickRecord(toolCall, "_meta");
     const make = (toolName: string, fb: string, forced?: C.ToolCallSource): AcpToolId => {
         let summary = fb;
         if (toolName === "invoke_subagent") {
@@ -46,14 +46,14 @@ export function extractAcpToolIdentity(
         }
         return { toolName, source: forced ?? resolveToolSource(toolName, mcp), summary };
     };
-    const metaMcp = pickRec(meta, "mcp");
+    const metaMcp = Core.pickRecord(meta, "mcp");
     const srv = Core.asOptionalString(rawIn?.ServerName) ?? Core.asOptionalString(metaMcp?.server);
     const tool = Core.asOptionalString(rawIn?.ToolName) ?? Core.asOptionalString(metaMcp?.tool);
     if (srv && tool) return make(`mcp__${srv}__${tool}`, title ?? `Call mcp__${srv}__${tool}`);
     const explicit =
         Core.pickString(toolCall, "toolName", "name") ??
         Core.pickString(meta, "toolName", "tool_name") ??
-        Core.asOptionalString(pickRec(meta, "claudeCode")?.toolName);
+        Core.asOptionalString(Core.pickRecord(meta, "claudeCode")?.toolName);
     if (explicit) return make(explicit, title ?? `Approve ACP permission for "${explicit}"`);
     if (title && typeof rawIn?.CommandLine !== "string") {
         const rest = /^(?:Run|Running)\s+mcp_([A-Za-z0-9_-]+)\??$/u.exec(title)?.[1];
@@ -76,7 +76,7 @@ export const isBridgePerm = (
     mcp?: Core.DriverMcpInjection,
 ): boolean =>
     mcp !== undefined &&
-    typeof pickRec(tc, "rawInput")?.CommandLine !== "string" &&
+    typeof Core.pickRecord(tc, "rawInput")?.CommandLine !== "string" &&
     resolveToolSource(toolName, mcp) === "bridge";
 export function selectPermOutcome(
     decision: C.ApprovalDecision,
@@ -135,7 +135,7 @@ function extractChangedPaths(tc: Record<string, unknown>): readonly string[] | "
             }
         }
     } else if (tc.content != null) ok = false;
-    const rawIn = pickRec(tc, "rawInput");
+    const rawIn = Core.pickRecord(tc, "rawInput");
     for (const k of PATH_KEYS) if (rawIn?.[k] != null) add(rawIn[k]);
     return ok && paths.size <= 256 ? [...paths] : "unknown";
 }

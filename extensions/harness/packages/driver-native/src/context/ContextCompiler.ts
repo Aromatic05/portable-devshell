@@ -16,7 +16,6 @@ import { DEFAULT_NATIVE_SYSTEM_PROMPT } from "./SystemPrompt.js";
 export { DEFAULT_NATIVE_SYSTEM_PROMPT };
 export const PLAN_MODE_SYSTEM_INSTRUCTION =
     "## Plan Mode (Read-Only)\nYou are in read-only planning mode (`plan`). Only read-only inspection tools are available. Do not modify files, execute shell commands, or mutate workspace state; focus on researching the codebase and producing a clear, actionable plan.";
-export const DEFAULT_MAX_CHAR_BUDGET = 64_000;
 export const DEFAULT_MAX_SUMMARY_CHARS = 4_000;
 export const MAX_INLINE_MEMORY_CHARS = 1_800;
 export const DEFAULT_CONTEXT_WINDOW_TOKENS = 128_000;

@@ -50,7 +50,7 @@ export class ClaudeTurnRunner {
     private streamed = { assistant: false, thinking: false };
     private readonly emittedTools = new Set<string>();
     private readonly toolStarts = new Map<string, number>();
-    private readonly progressText = new Map<string, string>();
+    private readonly progress = new Core.IncrementalProgressTracker();
     private readonly planTracker = new ClaudePlanTracker();
     private readonly rateLimits = new Map<string, C.UsageQuotaWindow>();
     private readonly pendingControls = new Set<Promise<void>>();
@@ -276,12 +276,11 @@ export class ClaudeTurnRunner {
         if (!p) return;
         const { emit } = context;
         const emitUsage = (u: C.TokenUsage, emitStep = true) => {
-            const ttl = this.cfg.hasApiKey ? 300_000 : 3_600_000;
-            const exp =
-                (u.cacheCreationTokens ?? 0) > 0 ||
-                (context.refreshPromptCacheTtlOnRead === true && (u.cachedTokens ?? 0) > 0)
-                    ? new Date(Date.now() + ttl).toISOString()
-                    : undefined;
+            const exp = Core.computePromptCacheExpiry(
+                u,
+                this.cfg.hasApiKey ? 300_000 : 3_600_000,
+                context.refreshPromptCacheTtlOnRead,
+            );
             this.usage = { ...u, ...Core.compactObj({ promptCacheExpiresAt: exp }) };
             if (emitStep) emit({ type: "token_usage", ...this.usage });
         };
@@ -335,18 +334,11 @@ export class ClaudeTurnRunner {
             }
             resetMsg();
         } else if (p.kind === "tool_progress") {
-            const prev = this.progressText.get(p.toolUseId) ?? "";
-            if (p.isCumulative && prev && (p.chunk === prev || prev.startsWith(p.chunk))) return;
-            const isExt = Boolean(p.isCumulative && prev && p.chunk.startsWith(prev));
-            this.progressText.set(p.toolUseId, isExt ? p.chunk : prev + p.chunk);
-            emit({
-                type: "tool_progress",
-                callId: p.toolUseId,
-                chunk: isExt ? p.chunk.slice(prev.length) : p.chunk,
-            });
+            const chunk = this.progress.push(p.toolUseId, p.chunk, Boolean(p.isCumulative));
+            if (chunk) emit({ type: "tool_progress", callId: p.toolUseId, chunk });
         } else if (p.kind === "user") {
             for (const tr of p.toolResults) {
-                this.progressText.delete(tr.toolUseId);
+                this.progress.delete(tr.toolUseId);
                 const steps = this.planTracker.applyToolResult(
                     tr.toolUseId,
                     tr.content,

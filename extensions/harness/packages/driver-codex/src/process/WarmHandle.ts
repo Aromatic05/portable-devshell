@@ -22,33 +22,15 @@ export const CODEX_DEFAULT_SLASH_COMMANDS: readonly C.SlashCommandDescriptor[] =
         ["init", "Initialize repository instructions (AGENTS.md)"],
     ] as const
 ).map(([name, description]) => ({ name, description, source: "provider" }));
-export const CODEX_DRIVER_CAPABILITIES: C.DriverCapabilities = {
-    streaming: true,
-    thinking: true,
-    resume: true,
-    steer: true,
-    followUp: true,
-    fork: false,
-    rollbackConversation: false,
-    approvalInterception: true,
-    mcpInjection: true,
-    disableBuiltinTools: true,
-    modelSelection: true,
-    reasoningEffort: true,
-    planMode: true,
-    availableCommands: true,
-    vision: true,
-};
+export const CODEX_DRIVER_CAPABILITIES: C.DriverCapabilities = Core.createDriverCapabilities();
 export const CODEX_INIT_PARAMS = {
     clientInfo: { name: "portable-devshell-harness", version: "0.1.0" },
     capabilities: { experimentalApi: true },
 } as const;
-export const asRec = (v: unknown): Record<string, unknown> | undefined =>
-    Core.isRecord(v) ? v : undefined;
 export const extractNestedId = (raw: unknown, nestedKey: string, flatKey: string) => {
-    const rec = asRec(raw);
+    const rec = Core.asRecord(raw);
     return rec
-        ? (Core.asString(asRec(rec[nestedKey])?.id) ??
+        ? (Core.asString(Core.asRecord(rec[nestedKey])?.id) ??
               Core.asString(rec[flatKey]) ??
               Core.asString(rec.id))
         : undefined;
@@ -66,44 +48,16 @@ export const buildTurnResult = (
     status,
     ...Core.compactObj({ ...f, assistantText: f.assistantText || undefined }),
 });
-export class WarmCodexProcessHandle extends Core.BaseWarmCliHandle {
+export class WarmCodexProcessHandle extends Core.BaseWarmJsonRpcHandle {
     codexThreadId?: string;
     resolvedThreadModel?: string;
     lastTotalUsage?: C.TokenUsage;
-    spawnErrCode?: string;
-    onProcessExit?: (ev: { readonly error?: Error; readonly detail?: string }) => void;
     constructor(
         child: Core.ManagedChildProcess,
-        readonly rpc: Core.StdioJsonRpcClient,
+        rpc: Core.StdioJsonRpcClient,
         abortGraceMs: number,
         stderrLimit = 16_384,
     ) {
-        super(child, abortGraceMs, stderrLimit);
-        child.once("error", (error) => {
-            this.exited = true;
-            this.spawnErrCode = (error as NodeJS.ErrnoException).code;
-            this.rpc.close(error);
-            this.onProcessExit?.({ error });
-        });
-        child.once("close", (code, sig) => {
-            this.exited = true;
-            const detail = this.formatExit("Codex app-server", code, sig);
-            this.rpc.close(new Error(detail));
-            this.onProcessExit?.({ detail });
-        });
-    }
-    detachTurnHandlers(): void {
-        this.onProcessExit = undefined;
-        this.rpc.setNotificationHandler(() => {});
-        this.rpc.setRequestHandler(async (m) => {
-            throw new Core.JsonRpcError(-32601, `Method not found: ${m}`);
-        });
-    }
-    close(): void {
-        if (this.closed) return;
-        this.closed = true;
-        this.detachTurnHandlers();
-        this.rpc.close();
-        this.terminateIfRunning();
+        super(child, rpc, "Codex app-server", abortGraceMs, stderrLimit);
     }
 }

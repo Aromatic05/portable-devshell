@@ -2,12 +2,20 @@ import { readFileSync, statSync } from "node:fs";
 import { readFile, stat } from "node:fs/promises";
 
 import type {
+    ApprovalProfile,
     AttachmentRecord,
     AttachmentRef,
+    DriverInstanceConfig,
+    ExecutionMode,
+    ReasoningEffort,
     UserQuestionOption,
 } from "@portable-devshell/harness-contracts";
 
-import type { DriverMcpInjection, DriverUserInputResponse } from "../contract/Driver.js";
+import type {
+    DriverMcpInjection,
+    DriverTurnContext,
+    DriverUserInputResponse,
+} from "../contract/Driver.js";
 import { asOptionalString, compactObj, isRecord, pickString } from "./JsonUtils.js";
 
 export const MAX_ATTACHMENT_IMAGE_BYTES = 20 * 1024 * 1024;
@@ -188,4 +196,147 @@ export function formatSelectedUserInput(
         ],
         freeText: response.answer?.trim() ?? "",
     };
+}
+
+const isSchemaScalar = (v: unknown): v is string | number | boolean =>
+    typeof v === "string" || typeof v === "number" || typeof v === "boolean";
+
+export function parseJsonSchemaOptions(
+    prop: Record<string, unknown>,
+    opts?: { includeItems?: boolean },
+): UserQuestionOption[] {
+    const out: UserQuestionOption[] = [];
+    const seen = new Set<string>();
+    const push = (rawId: string, rawLabel: string, rawDesc?: string): void => {
+        const [id, label] = [rawId.trim(), rawLabel.trim()];
+        if (!id || !label || seen.has(id)) return;
+        seen.add(id);
+        out.push({ id, label, ...compactObj({ description: asOptionalString(rawDesc) }) });
+    };
+    const collect = (t: Record<string, unknown>): void => {
+        const list = Array.isArray(t.oneOf) ? t.oneOf : Array.isArray(t.anyOf) ? t.anyOf : [];
+        for (const e of list)
+            if (isRecord(e) && isSchemaScalar(e.const))
+                push(
+                    String(e.const),
+                    asOptionalString(e.title) ?? String(e.const),
+                    asOptionalString(e.description),
+                );
+        if (!out.length && Array.isArray(t.enum)) {
+            const names = Array.isArray(t.enumNames) ? t.enumNames : undefined;
+            t.enum.forEach(
+                (v, i) =>
+                    isSchemaScalar(v) && push(String(v), asOptionalString(names?.[i]) ?? String(v)),
+            );
+        }
+    };
+    collect(prop);
+    if (!out.length && opts?.includeItems !== false && isRecord(prop.items)) collect(prop.items);
+    return out;
+}
+
+export const DEFAULT_PROMPT_CACHE_TTL_MS = 5 * 60_000;
+
+export function computePromptCacheExpiry(
+    usage: {
+        readonly inputTokens?: number;
+        readonly cachedTokens?: number;
+        readonly cacheCreationTokens?: number;
+    },
+    ttlMs = DEFAULT_PROMPT_CACHE_TTL_MS,
+    refreshOnRead?: boolean,
+    inferWrite = false,
+): string | undefined {
+    const [input, cached, created] = [
+        usage.inputTokens ?? 0,
+        usage.cachedTokens ?? 0,
+        usage.cacheCreationTokens ?? 0,
+    ];
+    if (input <= 0 && cached <= 0 && created <= 0) return undefined;
+    const wrote = created > 0 || (inferWrite && input > cached);
+    return wrote || (refreshOnRead === true && cached > 0)
+        ? new Date(Date.now() + ttlMs).toISOString()
+        : undefined;
+}
+
+export class IncrementalProgressTracker {
+    readonly #buffers = new Map<string, string>();
+    push(id: string, chunk: string, isCumulative = true): string | undefined {
+        if (!chunk) return undefined;
+        const prev = this.#buffers.get(id) ?? "";
+        if (!prev) {
+            this.#buffers.set(id, chunk);
+            return chunk;
+        }
+        if (isCumulative) {
+            if (chunk === prev || prev.startsWith(chunk)) return undefined;
+            if (chunk.startsWith(prev)) {
+                this.#buffers.set(id, chunk);
+                return chunk.slice(prev.length) || undefined;
+            }
+        }
+        this.#buffers.set(id, prev + chunk);
+        return chunk;
+    }
+    delete(id: string): void {
+        this.#buffers.delete(id);
+    }
+    clear(): void {
+        this.#buffers.clear();
+    }
+}
+
+export interface ResolvedTurnOptions {
+    readonly executionMode: ExecutionMode;
+    readonly mcpBridge?: DriverMcpInjection;
+    readonly approvalProfile: ApprovalProfile;
+    readonly explicitApprovalProfile?: ApprovalProfile;
+    readonly model?: string;
+    readonly reasoningEffort?: ReasoningEffort;
+    readonly cwd: string;
+}
+
+export function resolveTurnOptions(
+    inst: DriverInstanceConfig,
+    ctx: DriverTurnContext,
+): ResolvedTurnOptions {
+    const { thread } = ctx;
+    const modes = [
+        thread.executionMode,
+        ctx.capabilityBoundary?.executionMode,
+        thread.capabilityBoundary?.executionMode,
+    ];
+    const executionMode: ExecutionMode = modes.includes("devshell-strict")
+        ? "devshell-strict"
+        : modes.slice(0, 2).includes("devshell-disabled")
+          ? "devshell-disabled"
+          : ((ctx.capabilityBoundary ?? thread.capabilityBoundary)?.executionMode ??
+            thread.executionMode);
+    const explicitApprovalProfile =
+        ctx.approvalProfile ?? thread.approvalProfile ?? inst.defaultApprovalProfile;
+    return {
+        executionMode,
+        mcpBridge: executionMode === "devshell-disabled" ? undefined : ctx.mcpBridge,
+        approvalProfile: explicitApprovalProfile ?? "supervised",
+        explicitApprovalProfile,
+        model: thread.model ?? inst.model,
+        reasoningEffort:
+            ctx.reasoningEffort ?? thread.reasoningEffort ?? inst.defaultReasoningEffort,
+        cwd: thread.target.worktree?.path ?? thread.target.path,
+    };
+}
+
+export function buildWarmFingerprint(parts: readonly unknown[], mcp?: DriverMcpInjection): string {
+    const mcpKey = mcp
+        ? [
+              mcp.endpointUrl,
+              mcp.bearerToken,
+              mcp.serverName,
+              mcp.exposureMode ?? "",
+              Object.entries(mcp.headers ?? {})
+                  .filter(([k]) => k.toLowerCase() !== "authorization")
+                  .sort(([a], [b]) => a.localeCompare(b)),
+          ]
+        : null;
+    return JSON.stringify([...parts, mcpKey]);
 }

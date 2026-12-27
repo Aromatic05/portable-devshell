@@ -3,6 +3,18 @@ import type { JsonObject, JsonValue } from "@portable-devshell/harness-contracts
 export const isRecord = (value: unknown): value is Record<string, unknown> =>
     typeof value === "object" && value !== null && !Array.isArray(value);
 
+export const asRecord = (value: unknown): Record<string, unknown> | undefined =>
+    isRecord(value) ? value : undefined;
+
+export function pickRecord(obj: unknown, ...keys: string[]): Record<string, unknown> | undefined {
+    if (!isRecord(obj)) return undefined;
+    for (const key of keys) {
+        const value = obj[key];
+        if (isRecord(value)) return value;
+    }
+    return undefined;
+}
+
 export const asString = (value: unknown): string | undefined =>
     typeof value === "string" ? value : undefined;
 

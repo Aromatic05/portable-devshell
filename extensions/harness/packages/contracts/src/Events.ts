@@ -162,3 +162,52 @@ export interface StoredEventEnvelope {
     threadId?: string;
     event: HarnessEvent;
 }
+export function applyStepItemDelta(
+    item: StepItem,
+    ev: Extract<HarnessEvent, { type: "item.delta" }>,
+    capOutput?: (output: string) => string,
+): StepItem {
+    if (item.kind === "assistant_message" || item.kind === "thinking") {
+        const text =
+            ev.field === "text" && ev.delta !== undefined ? `${item.text}${ev.delta}` : item.text;
+        const streaming = ev.streaming ?? item.streaming;
+        return text === item.text && streaming === item.streaming
+            ? item
+            : streaming !== undefined
+              ? { ...item, text, streaming }
+              : { ...item, text };
+    }
+    if (item.kind === "user_message" || item.kind === "system_notice")
+        return ev.field === "text" && ev.delta
+            ? { ...item, text: `${item.text}${ev.delta}` }
+            : item;
+    if (item.kind !== "tool_call") return item;
+    const hasOut = (ev.field === "output" || ev.field === "text") && ev.delta !== undefined;
+    const rawOut = hasOut
+        ? ev.replace
+            ? ev.delta!
+            : `${item.output ?? ""}${ev.delta!}`
+        : item.output;
+    const output = hasOut && capOutput ? capOutput(rawOut!) : rawOut;
+    const status = ev.status ?? item.status;
+    const error =
+        ev.error ??
+        (ev.field === "error" && ev.delta !== undefined
+            ? `${item.error ?? ""}${ev.delta}`
+            : item.error);
+    const durationMs = ev.durationMs ?? item.durationMs;
+    if (
+        output === item.output &&
+        status === item.status &&
+        error === item.error &&
+        durationMs === item.durationMs
+    )
+        return item;
+    return {
+        ...item,
+        ...(output !== undefined ? { output } : {}),
+        status,
+        ...(error !== undefined ? { error } : {}),
+        ...(durationMs !== undefined ? { durationMs } : {}),
+    };
+}

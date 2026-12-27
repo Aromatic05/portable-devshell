@@ -56,7 +56,6 @@ export interface NativeDriverOptions {
     enableProgrammaticToolCalling?: boolean;
     requireApprovalForTools?: readonly string[] | ((tool: Core.DriverToolDescriptor) => boolean);
 }
-export type NativeTurnContext = Core.DriverTurnContext;
 export class NativeDriver implements Core.EngineDriver {
     readonly kind = "native" as const;
     readonly capabilities: C.DriverCapabilities = NATIVE_DRIVER_CAPABILITIES;
@@ -325,11 +324,10 @@ export class NativeDriver implements Core.EngineDriver {
         this.activeRuns.set(ctx.thread.id, activeRun);
         const maxSteps = this.options.maxSteps ?? 64;
         const ctxWin = ctx.thread.contextWindow ?? findKnownContextWindow(model);
-        const profile: C.ApprovalProfile =
-            ctx.approvalProfile ??
-            ctx.thread.approvalProfile ??
-            instance.defaultApprovalProfile ??
-            "supervised";
+        const { approvalProfile: profile, reasoningEffort: effort } = Core.resolveTurnOptions(
+            instance,
+            ctx,
+        );
         const t: TurnState = {
             opts: this.options,
             ctx,
@@ -339,10 +337,7 @@ export class NativeDriver implements Core.EngineDriver {
             signal: runCtrl.signal,
             model,
             profile,
-            effort:
-                ctx.reasoningEffort ??
-                ctx.thread.reasoningEffort ??
-                instance.defaultReasoningEffort,
+            effort,
             history: [...ctx.history],
             nextSeq: ctx.history.length ? ctx.history[ctx.history.length - 1].seq + 1 : 1,
             tools: [],
